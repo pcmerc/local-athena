@@ -78,7 +78,11 @@ jobs:
           - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
           - { os: darwin, arch: arm64, runner: macos-latest }
           - { os: darwin, arch: amd64, runner: macos-15-intel }
+          - { os: windows, arch: amd64, runner: windows-latest }
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     env:
       TAG: ${{ needs.tag.outputs.tag }}
     steps:
@@ -88,24 +92,46 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # DuckDB's Windows library needs MinGW GCC built for the UCRT.
+      - id: msys2
+        if: matrix.os == 'windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+      - if: matrix.os == 'windows'
+        shell: pwsh
+        run: '"${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8'
       - name: Build
         env:
           CGO_ENABLED: "1"
         run: |
           name="local-athena_${TAG#v}_${{ matrix.os }}_${{ matrix.arch }}"
           mkdir -p "dist/$name"
-          if [ "${{ matrix.os }}" = linux ]; then
-            # Inside manylinux_2_28, so the binary runs on glibc 2.28+ and
-            # not only on distros as new as the runner.
-            scripts/build-linux.sh "dist/$name/local-athena" "$TAG"
-          else
-            go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o "dist/$name/local-athena" .
-          fi
-          "dist/$name/local-athena" version
+          bin="dist/$name/local-athena"
+          case "${{ matrix.os }}" in
+            linux)
+              # Inside manylinux_2_28, so the binary runs on glibc 2.28+ and
+              # not only on distros as new as the runner.
+              scripts/build-linux.sh "$bin" "$TAG" ;;
+            windows)
+              bin="$bin.exe"
+              scripts/build-windows.sh "$bin" "$TAG" ;;
+            *)
+              go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o "$bin" . ;;
+          esac
+          "$bin" version
           cp README.md "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          echo "BIN=dist/$name/local-athena" >> "$GITHUB_ENV"
-          echo "ARCHIVE=dist/$name.tar.gz" >> "$GITHUB_ENV"
+          if [ "${{ matrix.os }}" = windows ]; then
+            (cd dist && 7z a -tzip "$name.zip" "$name" > /dev/null)
+            archive="dist/$name.zip"
+          else
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            archive="dist/$name.tar.gz"
+          fi
+          echo "BIN=$bin" >> "$GITHUB_ENV"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
       - name: Smoke test
         run: |
           "$BIN" sample "$RUNNER_TEMP/demo" --rows 500
@@ -140,6 +166,6 @@ jobs:
           TAG: ${{ needs.tag.outputs.tag }}
         run: |
           cd dist
-          sha256sum *.tar.gz > checksums.txt
+          sha256sum *.tar.gz *.zip > checksums.txt
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes \
-            *.tar.gz checksums.txt
+            *.tar.gz *.zip checksums.txt

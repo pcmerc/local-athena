@@ -36,3 +36,34 @@ jobs:
             docker run --rm -v "$PWD/dist/local-athena:/la:ro" -v "$RUNNER_TEMP/demo:/demo:ro" "$img" \
               /la /demo --no-cache -e "SELECT count(*) FROM alb_logs" --format csv
           done
+
+  # The release's Windows build, plus the test suite on Windows.
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+      - shell: pwsh
+        run: '"${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8'
+      - run: scripts/build-windows.sh dist/local-athena.exe ci
+      - name: Smoke test
+        run: |
+          dist/local-athena.exe version
+          dist/local-athena.exe sample "$RUNNER_TEMP/demo" --rows 500
+          dist/local-athena.exe "$RUNNER_TEMP/demo" -e "SELECT count(*) FROM alb_logs" --format csv
+          # Second run uses the cache: nothing new to import.
+          dist/local-athena.exe "$RUNNER_TEMP/demo" -e "SELECT count(DISTINCT source_file) FROM alb_logs" --format csv
+      - run: go test ./...
+        env:
+          CGO_ENABLED: "1"
