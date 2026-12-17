@@ -16,10 +16,11 @@ are new.
 
 ## Install
 
-Download a binary from the [releases page](../../releases) (Linux and macOS,
-amd64 and arm64; the Linux builds run on any distro with glibc 2.28 or newer,
-such as Ubuntu 20.04+, Debian 10+, RHEL 8+ and Amazon Linux 2), or build it
-yourself with Go 1.24+ and a C compiler (DuckDB needs cgo):
+Download a binary from the [releases page](../../releases): Linux and macOS
+(amd64 and arm64) and Windows (amd64, a single `.exe` in a zip). The Linux
+builds run on any distro with glibc 2.28 or newer, such as Ubuntu 20.04+,
+Debian 10+, RHEL 8+ and Amazon Linux 2. Or build it yourself with Go 1.24+ and
+a C compiler (DuckDB needs cgo):
 
 ```bash
 go install github.com/pcmerc/local-athena@latest
@@ -182,6 +183,13 @@ libstdc++, so it may not start on older distros. `scripts/build-linux.sh`
 (what releases use) builds inside the manylinux_2_28 image instead, and fails
 if the result needs anything newer than glibc 2.28.
 
+On Windows, build with `scripts/build-windows.sh` from Git Bash, with a
+MinGW-w64 GCC on `PATH` that matches DuckDB's prebuilt library (UCRT, emulated
+TLS), such as the one preinstalled on GitHub's `windows-2025` runners. MSVC
+can't link DuckDB's library, and neither can MSYS2's current GCC (16+). The
+script links everything statically and checks that the `.exe` needs no MinGW
+DLLs.
+
 Layout: `internal/alb` (log format and parsing SQL), `internal/engine`
 (DuckDB, import, queries), `internal/s3sync`, `internal/server` (HTTP API and
 the embedded UI in `static/`), `internal/repl`, `internal/sample`.
@@ -198,7 +206,7 @@ next version from the commit messages since the last `v*` tag, following
 | `feat: …` | minor |
 | `feat!: …` or a `BREAKING CHANGE:` footer | major (minor while the version is 0.x) |
 
-The workflow pushes the tag, builds Linux and macOS binaries on native runners,
+The workflow pushes the tag, builds Linux, macOS and Windows binaries on native runners,
 and publishes a GitHub release with them and a `checksums.txt`. The first
 release is `v0.1.0`. Put `[skip release]` in a commit message to leave that
 commit out. To force a bump, run the **Release** workflow by hand.
