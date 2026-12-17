@@ -94,16 +94,30 @@ jobs:
         run: |
           name="local-athena_${TAG#v}_${{ matrix.os }}_${{ matrix.arch }}"
           mkdir -p "dist/$name"
-          go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o "dist/$name/local-athena" .
+          if [ "${{ matrix.os }}" = linux ]; then
+            # Inside manylinux_2_28, so the binary runs on glibc 2.28+ and
+            # not only on distros as new as the runner.
+            scripts/build-linux.sh "dist/$name/local-athena" "$TAG"
+          else
+            go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o "dist/$name/local-athena" .
+          fi
           "dist/$name/local-athena" version
           cp README.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
+          echo "BIN=dist/$name/local-athena" >> "$GITHUB_ENV"
           echo "ARCHIVE=dist/$name.tar.gz" >> "$GITHUB_ENV"
       - name: Smoke test
         run: |
-          bin="$(dirname "$ARCHIVE")/$(basename "$ARCHIVE" .tar.gz)/local-athena"
-          "$bin" sample "$RUNNER_TEMP/demo" --rows 500
-          "$bin" "$RUNNER_TEMP/demo" --no-cache -e "SELECT count(*) FROM alb_logs" --format csv
+          "$BIN" sample "$RUNNER_TEMP/demo" --rows 500
+          "$BIN" "$RUNNER_TEMP/demo" --no-cache -e "SELECT count(*) FROM alb_logs" --format csv
+      - name: Smoke test on old distros
+        if: matrix.os == 'linux'
+        run: |
+          for img in ubuntu:20.04 amazonlinux:2; do
+            echo "== $img"
+            docker run --rm -v "$PWD/$BIN:/la:ro" -v "$RUNNER_TEMP/demo:/demo:ro" "$img" \
+              /la /demo --no-cache -e "SELECT count(*) FROM alb_logs" --format csv
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.os }}-${{ matrix.arch }}

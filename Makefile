@@ -1,9 +1,12 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: build test demo clean
+.PHONY: build build-linux test demo clean
 
 build:
 	CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o local-athena .
+
+build-linux:
+	scripts/build-linux.sh dist/local-athena $(VERSION)
 
 test:
 	go vet ./...

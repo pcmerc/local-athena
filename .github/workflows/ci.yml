@@ -18,3 +18,21 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
+
+  # The release's Linux build: manylinux_2_28, checked on old distros.
+  linux-compat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: scripts/build-linux.sh dist/local-athena ci
+      - name: Run on old distros
+        run: |
+          dist/local-athena sample "$RUNNER_TEMP/demo" --rows 500
+          for img in ubuntu:20.04 amazonlinux:2; do
+            echo "== $img"
+            docker run --rm -v "$PWD/dist/local-athena:/la:ro" -v "$RUNNER_TEMP/demo:/demo:ro" "$img" \
+              /la /demo --no-cache -e "SELECT count(*) FROM alb_logs" --format csv
+          done
