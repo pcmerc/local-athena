@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="local-athena-token" content="__LOCAL_ATHENA_TOKEN__">
+<title>local-athena</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><img src="/favicon.svg" alt="" width="20" height="20"><span>local-athena</span></div>
+  <div class="source" id="source" title="">loading…</div>
+  <div class="stats" id="stats"></div>
+  <button class="btn ghost" id="reload" title="Look for new log files and import them">Reload logs</button>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <div class="side-tabs" role="tablist">
+      <button role="tab" class="side-tab active" data-pane="tables">Tables</button>
+      <button role="tab" class="side-tab" data-pane="samples">Samples</button>
+      <button role="tab" class="side-tab" data-pane="history">History</button>
+    </div>
+    <div class="side-pane" id="pane-tables">
+      <input class="filter" id="schema-filter" placeholder="Filter columns…" spellcheck="false">
+      <div id="schema"></div>
+      <div class="side-note" id="functions"></div>
+    </div>
+    <div class="side-pane hidden" id="pane-samples"><div id="samples"></div></div>
+    <div class="side-pane hidden" id="pane-history">
+      <div id="history"></div>
+      <button class="btn ghost small" id="clear-history">Clear history</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="tabs" id="tabs">
+      <button class="tab-add" id="tab-add" title="New query tab">+</button>
+    </div>
+    <div class="editor-wrap">
+      <div class="gutter" id="gutter" aria-hidden="true"></div>
+      <div class="editor">
+        <pre class="highlight" id="highlight" aria-hidden="true"></pre>
+        <textarea id="sql" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="SQL query"></textarea>
+      </div>
+    </div>
+    <div class="toolbar">
+      <button class="btn primary" id="run" title="Run (Ctrl/⌘+Enter). Runs the selection if there is one.">Run</button>
+      <button class="btn danger hidden" id="cancel">Cancel</button>
+      <label class="limit">Show
+        <select id="limit">
+          <option value="100">100 rows</option>
+          <option value="1000" selected>1,000 rows</option>
+          <option value="10000">10,000 rows</option>
+          <option value="100000">100,000 rows</option>
+        </select>
+      </label>
+      <span class="hint">Ctrl/⌘+Enter runs · Tab indents · Ctrl/⌘+/ comments</span>
+      <span class="spacer"></span>
+      <button class="btn ghost" id="copy" disabled title="Copy shown rows as tab-separated text">Copy</button>
+      <button class="btn ghost" id="download" disabled title="Run the query again and download every row as CSV">Download CSV</button>
+    </div>
+    <div class="progress hidden" id="progress"><div class="bar" id="bar"></div></div>
+    <section class="results" id="results">
+      <div class="status" id="status">Pick a sample on the left or write a query, then press Run.</div>
+      <div class="error hidden" id="error"></div>
+      <div class="grid-wrap" id="grid-wrap"><table class="grid" id="grid"></table></div>
+    </section>
+  </main>
+</div>
+
+<form id="export-form" method="post" action="/api/export" class="hidden">
+  <input type="hidden" name="token"><input type="hidden" name="sql"><input type="hidden" name="filename">
+</form>
+<script src="/app.js"></script>
+</body>
+</html>

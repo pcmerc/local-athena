@@ -1,0 +1,6 @@
+/local-athena
+/dist/
+/demo-logs/
+*.duckdb
+*.duckdb.wal
+.DS_Store

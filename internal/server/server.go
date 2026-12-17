@@ -1,0 +1,347 @@
+// Package server serves the query UI and a small JSON API over the engine.
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pcmerc/local-athena/internal/engine"
+)
+
+//go:embed static
+var static embed.FS
+
+const (
+	maxBody  = 8 << 20
+	maxLimit = 100000
+	// TokenHeader carries the per-run token on API calls.
+	TokenHeader = "X-Local-Athena-Token"
+)
+
+// Server is the HTTP front end.
+type Server struct {
+	Engine  *engine.Engine
+	Token   string
+	Verbose bool
+
+	bindHost  string
+	checkHost bool
+	http      *http.Server
+	listener  net.Listener
+}
+
+// New creates a server with a fresh random token.
+func New(e *engine.Engine) *Server {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	return &Server{Engine: e, Token: base64.RawURLEncoding.EncodeToString(b)}
+}
+
+func isLoopback(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1", "[::1]":
+		return true
+	}
+	return false
+}
+
+// Listen binds host:port, or the next free port if it is taken (0 = any).
+func (s *Server) Listen(host string, port int) error {
+	s.bindHost = strings.ToLower(host)
+	s.checkHost = isLoopback(host)
+	tries := 20
+	if port == 0 {
+		tries = 1
+	}
+	var last error
+	for p := port; p < port+tries; p++ {
+		l, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(p)))
+		if err == nil {
+			s.listener = l
+			return nil
+		}
+		last = err
+	}
+	return fmt.Errorf("no free port in %d-%d: %w", port, port+tries-1, last)
+}
+
+// URL is where the UI can be opened.
+func (s *Server) URL() string {
+	addr := s.listener.Addr().(*net.TCPAddr)
+	host := s.bindHost
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(addr.Port)) + "/"
+}
+
+// Serve handles requests until ctx is done.
+func (s *Server) Serve(ctx context.Context) error {
+	s.http = &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		s.http.Shutdown(sctx)
+	}()
+	err := s.http.Serve(s.listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// Handler returns the HTTP routes.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.index)
+	mux.HandleFunc("GET /index.html", s.index)
+	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /style.css", s.asset("static/style.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /favicon.svg", s.asset("static/favicon.svg", "image/svg+xml"))
+	mux.HandleFunc("GET /api/info", s.api(s.info))
+	mux.HandleFunc("GET /api/schema", s.api(s.schema))
+	mux.HandleFunc("GET /api/progress", s.api(s.progress))
+	mux.HandleFunc("POST /api/query", s.api(s.query))
+	mux.HandleFunc("POST /api/cancel", s.api(s.cancel))
+	mux.HandleFunc("POST /api/reload", s.api(s.reload))
+	mux.HandleFunc("POST /api/export", s.export)
+	return s.guard(mux)
+}
+
+// guard blocks DNS rebinding: when bound to loopback, only answer requests
+// addressed to us by a loopback name.
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.Verbose {
+			log.Printf("%s %s", r.Method, r.URL.Path)
+		}
+		if s.checkHost {
+			host := r.Host
+			if h, _, err := net.SplitHostPort(host); err == nil {
+				host = h
+			}
+			if !isLoopback(host) && !strings.EqualFold(host, s.bindHost) {
+				writeError(w, http.StatusForbidden, "forbidden host", "error")
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) tokenOK(t string) bool {
+	return t != "" && subtle.ConstantTimeCompare([]byte(t), []byte(s.Token)) == 1
+}
+
+func (s *Server) index(w http.ResponseWriter, r *http.Request) {
+	b, err := static.ReadFile("static/index.html")
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	b = []byte(strings.Replace(string(b), "__LOCAL_ATHENA_TOKEN__", s.Token, 1))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Write(b)
+}
+
+func (s *Server) asset(name, ctype string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		b, err := static.ReadFile(name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", ctype)
+		w.Write(b)
+	}
+}
+
+type apiError struct {
+	status int
+	msg    string
+	kind   string
+}
+
+func (e *apiError) Error() string { return e.msg }
+
+func badRequest(msg string) error { return &apiError{http.StatusBadRequest, msg, "error"} }
+
+func (s *Server) api(fn func(*http.Request) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.tokenOK(r.Header.Get(TokenHeader)) {
+			writeError(w, http.StatusForbidden, "missing or bad token; reload the page", "error")
+			return
+		}
+		out, err := fn(r)
+		if err != nil {
+			var ae *apiError
+			switch {
+			case errors.As(err, &ae):
+				writeError(w, ae.status, ae.msg, ae.kind)
+			case errors.Is(err, engine.ErrCancelled):
+				writeError(w, http.StatusBadRequest, "Query cancelled", "cancelled")
+			default:
+				writeError(w, http.StatusBadRequest, err.Error(), "sql")
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg, kind string) {
+	writeJSON(w, status, map[string]string{"error": msg, "kind": kind})
+}
+
+func decode(r *http.Request, v any) error {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil {
+		return badRequest(err.Error())
+	}
+	if len(body) > maxBody {
+		return &apiError{http.StatusRequestEntityTooLarge, "request too large", "error"}
+	}
+	if len(body) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return badRequest("bad JSON: " + err.Error())
+	}
+	return nil
+}
+
+func (s *Server) info(r *http.Request) (any, error) { return s.Engine.Info(), nil }
+
+func (s *Server) schema(r *http.Request) (any, error) { return s.Engine.Schema(r.Context()) }
+
+func (s *Server) progress(r *http.Request) (any, error) {
+	return s.Engine.Progress(r.URL.Query().Get("id")), nil
+}
+
+func (s *Server) query(r *http.Request) (any, error) {
+	var req struct {
+		SQL     string `json:"sql"`
+		Limit   int    `json:"limit"`
+		QueryID string `json:"query_id"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if engine.CleanSQL(req.SQL) == "" {
+		return nil, badRequest("Query is empty")
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 1000
+	}
+	limit = min(limit, maxLimit)
+	// The request's context: closing the tab or aborting the fetch stops the query.
+	return s.Engine.Query(r.Context(), req.SQL, limit, req.QueryID)
+}
+
+func (s *Server) cancel(r *http.Request) (any, error) {
+	var req struct {
+		QueryID string `json:"query_id"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"cancelled": s.Engine.Cancel(req.QueryID)}, nil
+}
+
+func (s *Server) reload(r *http.Request) (any, error) {
+	st, err := s.Engine.Load(r.Context())
+	if err != nil && !errors.Is(err, engine.ErrNoLogs) {
+		return nil, &apiError{http.StatusInternalServerError, err.Error(), "error"}
+	}
+	return st, nil
+}
+
+// export is a plain form POST, so the browser streams the download to disk.
+func (s *Server) export(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	if !s.tokenOK(r.PostForm.Get("token")) {
+		http.Error(w, "missing or bad token; reload the page", http.StatusForbidden)
+		return
+	}
+	query := r.PostForm.Get("sql")
+	if engine.CleanSQL(query) == "" {
+		http.Error(w, "Export failed: query is empty", http.StatusBadRequest)
+		return
+	}
+	name := sanitizeFilename(r.PostForm.Get("filename"))
+	cw := &lazyWriter{w: w, start: func() {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	}}
+	err := s.Engine.ExportCSV(r.Context(), query, "", cw)
+	if err != nil && !cw.started {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, "Export failed: %v", err)
+	}
+}
+
+func sanitizeFilename(n string) string {
+	var b strings.Builder
+	for _, c := range n {
+		if c < 128 && (c == '.' || c == '_' || c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			b.WriteRune(c)
+		}
+	}
+	if b.Len() == 0 {
+		return "results.csv"
+	}
+	return b.String()
+}
+
+// lazyWriter sets download headers only once the first bytes arrive, so a
+// query that fails up front can still answer with an error page.
+type lazyWriter struct {
+	w       http.ResponseWriter
+	start   func()
+	started bool
+}
+
+func (l *lazyWriter) Write(p []byte) (int, error) {
+	if !l.started {
+		l.started = true
+		l.start()
+	}
+	n, err := l.w.Write(p)
+	if f, ok := l.w.(http.Flusher); ok {
+		f.Flush()
+	}
+	return n, err
+}

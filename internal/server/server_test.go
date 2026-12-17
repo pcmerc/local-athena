@@ -1,0 +1,155 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/sample"
+)
+
+func setup(t *testing.T) (*Server, *httptest.Server) {
+	t.Helper()
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 200, FilesPerDay: 2}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Open(engine.Options{Source: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := New(e)
+	s.checkHost = true
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { ts.Close(); e.Close() })
+	return s, ts
+}
+
+func do(t *testing.T, ts *httptest.Server, method, path, token, body string) (int, map[string]any) {
+	t.Helper()
+	req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+	if token != "" {
+		req.Header.Set(TokenHeader, token)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out map[string]any
+	b, _ := io.ReadAll(res.Body)
+	json.Unmarshal(b, &out)
+	return res.StatusCode, out
+}
+
+func TestIndexHasToken(t *testing.T) {
+	s, ts := setup(t)
+	res, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	if !strings.Contains(string(b), s.Token) || strings.Contains(string(b), "__LOCAL_ATHENA_TOKEN__") {
+		t.Fatal("token not injected")
+	}
+	if !strings.Contains(res.Header.Get("Content-Security-Policy"), "default-src 'self'") {
+		t.Fatal("missing CSP")
+	}
+	for _, p := range []string{"/app.js", "/style.css", "/favicon.svg"} {
+		r, _ := http.Get(ts.URL + p)
+		if r.StatusCode != 200 {
+			t.Fatalf("%s: %d", p, r.StatusCode)
+		}
+	}
+}
+
+func TestAPIAuth(t *testing.T) {
+	_, ts := setup(t)
+	if code, _ := do(t, ts, "GET", "/api/info", "", ""); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	if code, _ := do(t, ts, "GET", "/api/info", "wrong", ""); code != 403 {
+		t.Fatalf("bad token: %d", code)
+	}
+	// DNS rebinding: a foreign Host header is refused even with the token.
+	s, ts2 := setup(t)
+	req, _ := http.NewRequest("GET", ts2.URL+"/api/info", nil)
+	req.Host = "evil.example.com"
+	req.Header.Set(TokenHeader, s.Token)
+	res, _ := http.DefaultClient.Do(req)
+	if res.StatusCode != 403 {
+		t.Fatalf("foreign host: %d", res.StatusCode)
+	}
+}
+
+func TestQueryFlow(t *testing.T) {
+	s, ts := setup(t)
+	code, info := do(t, ts, "GET", "/api/info", s.Token, "")
+	if code != 200 || info["table"] != "alb_logs" || len(info["samples"].([]any)) == 0 {
+		t.Fatalf("info: %d %v", code, info)
+	}
+	code, out := do(t, ts, "POST", "/api/query", s.Token, `{"sql":"SELECT count(*) AS n FROM alb_logs;","limit":5}`)
+	if code != 200 || out["rows"].([]any)[0].([]any)[0].(float64) != 200 {
+		t.Fatalf("query: %d %v", code, out)
+	}
+	code, out = do(t, ts, "POST", "/api/query", s.Token, `{"sql":"SELEC 1"}`)
+	if code != 400 || out["kind"] != "sql" {
+		t.Fatalf("bad sql: %d %v", code, out)
+	}
+	code, out = do(t, ts, "POST", "/api/query", s.Token, `{"sql":"  ; "}`)
+	if code != 400 {
+		t.Fatalf("empty: %d %v", code, out)
+	}
+	code, out = do(t, ts, "GET", "/api/progress?id=nothing", s.Token, "")
+	if code != 200 || out["done"] != true {
+		t.Fatalf("progress: %d %v", code, out)
+	}
+	code, out = do(t, ts, "POST", "/api/reload", s.Token, `{}`)
+	if code != 200 || out["files_loaded_now"].(float64) != 0 || out["rows"].(float64) != 200 { // nothing new
+		t.Fatalf("reload: %d %v", code, out)
+	}
+	req, _ := http.NewRequest("GET", ts.URL+"/api/schema", nil)
+	req.Header.Set(TokenHeader, s.Token)
+	res, _ := http.DefaultClient.Do(req)
+	var schema []engine.TableInfo
+	json.NewDecoder(res.Body).Decode(&schema)
+	if len(schema) < 2 || schema[0].Name != "alb_logs" || schema[0].Columns[0].Doc == "" {
+		t.Fatalf("schema: %+v", schema)
+	}
+}
+
+func TestExport(t *testing.T) {
+	s, ts := setup(t)
+	form := url.Values{"token": {s.Token}, "sql": {"SELECT elb_status_code, count(*) n FROM alb_logs GROUP BY 1 ORDER BY 1"}, "filename": {"../x y.csv"}}
+	res, err := http.PostForm(ts.URL+"/api/export", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	if res.StatusCode != 200 || !strings.HasPrefix(string(b), "elb_status_code,n\n") {
+		t.Fatalf("export: %d %q", res.StatusCode, b)
+	}
+	if cd := res.Header.Get("Content-Disposition"); cd != `attachment; filename="..xy.csv"` {
+		t.Fatalf("disposition %q", cd)
+	}
+	form.Set("token", "bad")
+	if res, _ := http.PostForm(ts.URL+"/api/export", form); res.StatusCode != 403 {
+		t.Fatalf("bad token export: %d", res.StatusCode)
+	}
+	form.Set("token", s.Token)
+	form.Set("sql", "SELECT broken(")
+	res, _ = http.PostForm(ts.URL+"/api/export", form)
+	b, _ = io.ReadAll(res.Body)
+	if res.StatusCode != 400 || !strings.Contains(string(b), "Export failed") {
+		t.Fatalf("bad sql export: %d %s", res.StatusCode, b)
+	}
+}

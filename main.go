@@ -1,0 +1,476 @@
+// Command local-athena queries AWS Application Load Balancer access logs
+// with SQL, from a local folder or straight from S3, in the browser or the
+// terminal.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/repl"
+	"github.com/pcmerc/local-athena/internal/s3sync"
+	"github.com/pcmerc/local-athena/internal/sample"
+	"github.com/pcmerc/local-athena/internal/server"
+)
+
+// version is set at build time: -ldflags "-X main.version=v1.2.3".
+var version = "dev"
+
+const usage = `local-athena: query ALB access logs with SQL, locally.
+
+Usage:
+  local-athena [flags] <folder | file | s3://bucket/prefix>
+  local-athena sample <folder> [--days N] [--rows N]   write demo logs
+  local-athena version
+
+Opens a SQL editor in your browser. The first run parses every log file
+into a cache; later runs import only new files.
+
+Examples:
+  local-athena ./logs
+  local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --since 2026-12-01
+  local-athena ./logs --repl
+  local-athena ./logs -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv
+
+Flags:
+`
+
+type cli struct {
+	port      int
+	host      string
+	noBrowser bool
+	repl      bool
+	execute   string
+	format    string
+	limit     int
+
+	dbPath   string
+	noCache  bool
+	lazy     bool
+	rebuild  bool
+	table    string
+	since    string
+	until    string
+	cacheDir string
+
+	profile    string
+	region     string
+	s3Endpoint string
+
+	threads     int
+	memoryLimit string
+	verbose     bool
+	showVersion bool
+}
+
+func (c *cli) flags(fs *flag.FlagSet) {
+	fs.IntVar(&c.port, "port", 8642, "port for the web UI (the next free one is used if taken)")
+	fs.StringVar(&c.host, "host", "127.0.0.1", "address to listen on; keep it on loopback unless you mean to share")
+	fs.BoolVar(&c.noBrowser, "no-browser", false, "do not open a browser; just print the URL")
+	fs.BoolVar(&c.repl, "repl", false, "query in the terminal instead of the browser (reads a script if stdin is not a terminal)")
+	fs.StringVar(&c.execute, "e", "", "run these SQL statements, print the results and exit")
+	fs.StringVar(&c.execute, "execute", "", "same as -e")
+	fs.StringVar(&c.format, "format", "table", "terminal output: "+strings.Join(repl.Modes, ", "))
+	fs.IntVar(&c.limit, "limit", -1, "most rows printed in the terminal (0 = all; default 1000 for table, all otherwise)")
+
+	fs.StringVar(&c.dbPath, "db", "", "DuckDB file to cache parsed logs in (default: one per source under --cache-dir)")
+	fs.BoolVar(&c.noCache, "no-cache", false, "keep parsed logs in memory only; every start re-reads every file")
+	fs.BoolVar(&c.lazy, "lazy", false, "do not import: parse the files on every query (no cache, slower queries)")
+	fs.BoolVar(&c.rebuild, "rebuild", false, "throw away the cache and import every file again")
+	fs.StringVar(&c.table, "table", "alb_logs", "name of the table of parsed logs")
+	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
+	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
+	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
+
+	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
+	fs.StringVar(&c.region, "region", "", "bucket region for s3:// sources (default: detected)")
+	fs.StringVar(&c.s3Endpoint, "s3-endpoint", "", "custom S3 endpoint URL, e.g. MinIO or LocalStack")
+
+	fs.IntVar(&c.threads, "threads", 0, "DuckDB threads (default: all cores)")
+	fs.StringVar(&c.memoryLimit, "memory-limit", "", "DuckDB memory limit, e.g. 8GB (default: 80% of RAM)")
+	fs.BoolVar(&c.verbose, "v", false, "log each HTTP request")
+	fs.BoolVar(&c.showVersion, "version", false, "print the version and exit")
+}
+
+func defaultCacheDir() string {
+	if d, err := os.UserCacheDir(); err == nil {
+		return filepath.Join(d, "local-athena")
+	}
+	return filepath.Join(os.TempDir(), "local-athena")
+}
+
+// parseArgs lets flags and the positional argument come in any order.
+func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		if args[0] == "--" {
+			return append(pos, args[1:]...), nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(os.Stderr, "local-athena:", err)
+		}
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "sample":
+			return runSample(args[1:])
+		case "version":
+			fmt.Println("local-athena", version)
+			return nil
+		}
+	}
+	var c cli
+	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), usage)
+		fs.PrintDefaults()
+	}
+	c.flags(fs)
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if c.showVersion {
+		fmt.Println("local-athena", version)
+		return nil
+	}
+	if len(pos) != 1 {
+		fs.Usage()
+		return errors.New("give exactly one folder, file or s3:// URI to read logs from")
+	}
+	if !repl.ValidMode(c.format) {
+		return fmt.Errorf("--format must be one of %s", strings.Join(repl.Modes, ", "))
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dates, err := parseDates(c.since, c.until, time.Now())
+	if err != nil {
+		return err
+	}
+	opts := engine.Options{
+		Table:       c.table,
+		Lazy:        c.lazy,
+		Rebuild:     c.rebuild,
+		Dates:       dates,
+		Threads:     c.threads,
+		MemoryLimit: c.memoryLimit,
+	}
+	src := pos[0]
+	interactive := term.IsTerminal(int(os.Stderr.Fd()))
+
+	if s3sync.IsS3(src) {
+		u, err := s3sync.ParseURI(src)
+		if err != nil {
+			return err
+		}
+		so := s3sync.Options{
+			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates,
+			Profile: c.profile, Region: c.region, Endpoint: c.s3Endpoint,
+			Progress: syncProgress(interactive),
+			Logf:     func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
+		}
+		opts.Source = s3sync.LocalDir(so.CacheDir, u)
+		opts.SourceLabel = "s3://" + u.Bucket + "/" + u.DirPrefix()
+		opts.NamePrefix = strings.TrimPrefix(u.Prefix, u.DirPrefix())
+		if err := os.MkdirAll(opts.Source, 0o755); err != nil {
+			return err
+		}
+		opts.Refresh = func(ctx context.Context) error {
+			fmt.Fprintf(os.Stderr, "Checking %s for new logs…\n", u)
+			res, err := s3sync.Sync(ctx, so)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "%d log files in S3, %d downloaded (%s)\n", res.Listed, res.Downloaded, s3sync.HumanBytes(res.Bytes))
+			return nil
+		}
+	} else {
+		abs, err := filepath.Abs(src)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(abs); err != nil {
+			return err
+		}
+		opts.Source = abs
+	}
+
+	switch {
+	case c.lazy, c.noCache:
+	case c.dbPath != "":
+		opts.DBPath = c.dbPath
+	default:
+		opts.DBPath = defaultDBPath(c.cacheDir, src)
+	}
+	opts.Progress = loadProgress(interactive)
+
+	e, err := engine.Open(opts)
+	if err != nil {
+		return err
+	}
+	defer e.Close()
+
+	what := "Importing"
+	if c.lazy {
+		what = "Mapping"
+	}
+	fmt.Fprintf(os.Stderr, "%s logs from %s\n", what, src)
+	st, err := e.Load(ctx)
+	if err != nil {
+		if errors.Is(err, engine.ErrNoLogs) && st.Rows > 0 {
+			fmt.Fprintln(os.Stderr, "warning:", err)
+		} else if errors.Is(err, engine.ErrNoLogs) {
+			return fmt.Errorf("%w\nPoint local-athena at the folder you synced with `aws s3 sync`, or try `local-athena sample ./demo-logs` for demo data", err)
+		} else {
+			return err
+		}
+	}
+	printStats(st, opts)
+
+	limit := c.limit
+	if limit < 0 {
+		limit = 0
+		if c.format == "table" {
+			limit = 1000
+		}
+	}
+	r := &repl.REPL{Engine: e, Mode: c.format, Limit: limit,
+		HistoryPath: filepath.Join(c.cacheDir, "history")}
+
+	switch {
+	case c.execute != "":
+		return r.RunScript(ctx, strings.NewReader(c.execute))
+	case c.repl && !term.IsTerminal(int(os.Stdin.Fd())):
+		return r.RunScript(ctx, os.Stdin)
+	case c.repl:
+		// The prompt handles Ctrl+C itself; stop treating it as "quit".
+		stop()
+		return r.Interactive(context.Background(), fmt.Sprintf(
+			"Table %s: %d rows. Type .help for commands, .samples for example queries.", e.Table(), st.Rows))
+	}
+
+	srv := server.New(e)
+	srv.Verbose = c.verbose
+	if err := srv.Listen(c.host, c.port); err != nil {
+		return err
+	}
+	url := srv.URL()
+	fmt.Fprintf(os.Stderr, "\nlocal-athena is running at %s\nPress Ctrl+C to stop.\n", url)
+	if !isLoopbackHost(c.host) {
+		fmt.Fprintln(os.Stderr, "warning: listening beyond this machine; anyone who can reach it and loads the page can query your logs")
+	}
+	if !c.noBrowser {
+		openBrowser(url)
+	}
+	return srv.Serve(ctx)
+}
+
+func isLoopbackHost(h string) bool {
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+var safeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// defaultDBPath gives each source its own cache file.
+func defaultDBPath(cacheDir, src string) string {
+	key := src
+	if !s3sync.IsS3(src) {
+		if abs, err := filepath.Abs(src); err == nil {
+			key = abs
+		}
+	}
+	sum := sha256.Sum256([]byte(key))
+	base := filepath.Base(strings.TrimRight(strings.TrimPrefix(key, "s3://"), "/"))
+	base = strings.Trim(safeName.ReplaceAllString(base, "-"), "-")
+	if base == "" || base == "." {
+		base = "logs"
+	}
+	if len(base) > 40 {
+		base = base[:40]
+	}
+	return filepath.Join(cacheDir, "db", base+"-"+hex.EncodeToString(sum[:])[:10]+".duckdb")
+}
+
+var relDays = regexp.MustCompile(`^(\d+)d$`)
+
+func parseDay(s string, now time.Time) (time.Time, error) {
+	if m := relDays.FindStringSubmatch(s); m != nil {
+		var n int
+		fmt.Sscan(m[1], &n)
+		today := now.UTC().Truncate(24 * time.Hour)
+		return today.AddDate(0, 0, -(n - 1)), nil
+	}
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return t, fmt.Errorf("bad date %q: use YYYY-MM-DD or Nd (last N days)", s)
+	}
+	return t, nil
+}
+
+func parseDates(since, until string, now time.Time) (engine.DateRange, error) {
+	var r engine.DateRange
+	var err error
+	if since != "" {
+		if r.Since, err = parseDay(since, now); err != nil {
+			return r, err
+		}
+	}
+	if until != "" {
+		if r.Until, err = parseDay(until, now); err != nil {
+			return r, err
+		}
+	}
+	if !r.Since.IsZero() && !r.Until.IsZero() && r.Until.Before(r.Since) {
+		return r, errors.New("--until is before --since")
+	}
+	return r, nil
+}
+
+func syncProgress(tty bool) func(s3sync.Progress) {
+	var last time.Time
+	return func(p s3sync.Progress) {
+		if !tty || time.Since(last) < 150*time.Millisecond {
+			return
+		}
+		last = time.Now()
+		if p.Listing {
+			fmt.Fprintf(os.Stderr, "\r\033[KListing… %d log files found", p.Listed)
+		} else if p.ToDownload > 0 {
+			fmt.Fprintf(os.Stderr, "\r\033[KDownloading %d/%d files (%s / %s)", p.Downloaded, p.ToDownload,
+				s3sync.HumanBytes(p.BytesDownloaded), s3sync.HumanBytes(p.BytesToDownload))
+			if p.Downloaded == p.ToDownload {
+				fmt.Fprintln(os.Stderr)
+			}
+		} else {
+			fmt.Fprint(os.Stderr, "\r\033[K")
+		}
+	}
+}
+
+func loadProgress(tty bool) func(engine.LoadProgress) {
+	started := time.Now()
+	return func(p engine.LoadProgress) {
+		if p.FilesTotal == 0 {
+			return
+		}
+		pct := 100.0
+		if p.BytesTotal > 0 {
+			pct = 100 * float64(p.BytesDone) / float64(p.BytesTotal)
+		}
+		msg := fmt.Sprintf("Parsed %d/%d files (%s / %s, %.0f%%)", p.FilesDone, p.FilesTotal,
+			s3sync.HumanBytes(p.BytesDone), s3sync.HumanBytes(p.BytesTotal), pct)
+		if p.FilesDone > 0 && p.FilesDone < p.FilesTotal {
+			el := time.Since(started)
+			left := time.Duration(float64(el) / float64(p.BytesDone+1) * float64(p.BytesTotal-p.BytesDone))
+			msg += fmt.Sprintf(", about %s left", left.Round(time.Second))
+		}
+		if tty {
+			fmt.Fprintf(os.Stderr, "\r\033[K%s", msg)
+			if p.FilesDone == p.FilesTotal {
+				fmt.Fprintln(os.Stderr)
+			}
+		} else if p.FilesDone == p.FilesTotal || p.FilesDone == 0 {
+			fmt.Fprintln(os.Stderr, msg)
+		}
+	}
+}
+
+func printStats(st engine.LoadStats, o engine.Options) {
+	if st.Rebuilt != "" {
+		fmt.Fprintf(os.Stderr, "Rebuilt the cache: %s.\n", st.Rebuilt)
+	}
+	fmt.Fprintf(os.Stderr, "%d rows from %d files", st.Rows, st.FilesTotal)
+	if !o.Lazy && o.DBPath != "" {
+		fmt.Fprintf(os.Stderr, " (%d new", st.FilesLoadedNow)
+		if st.FilesRemoved > 0 {
+			fmt.Fprintf(os.Stderr, ", %d gone", st.FilesRemoved)
+		}
+		fmt.Fprint(os.Stderr, ")")
+	}
+	if st.MinTime != nil {
+		fmt.Fprintf(os.Stderr, ", %v to %v UTC", st.MinTime, st.MaxTime)
+	}
+	fmt.Fprintf(os.Stderr, " in %.1fs\n", st.Seconds)
+	if st.UnparsedRows > 0 {
+		fmt.Fprintf(os.Stderr, "note: %d lines did not look like ALB logs; see table %s_unparsed\n", st.UnparsedRows, o.Table)
+	}
+	if o.DBPath != "" {
+		fmt.Fprintf(os.Stderr, "Cache: %s\n", o.DBPath)
+	}
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	if err := cmd.Start(); err == nil {
+		go cmd.Wait()
+	}
+}
+
+func runSample(args []string) error {
+	fs := flag.NewFlagSet("local-athena sample", flag.ContinueOnError)
+	days := fs.Int("days", 3, "days of logs")
+	rows := fs.Int("rows", 10000, "total log lines")
+	seed := fs.Int64("seed", 7, "random seed")
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "Usage: local-athena sample <folder> [--days N] [--rows N]\n\nWrites synthetic ALB logs laid out the way S3 stores them.")
+		fs.PrintDefaults()
+	}
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		fs.Usage()
+		return errors.New("give the folder to write to")
+	}
+	files, err := sample.Write(pos[0], sample.Options{Days: *days, Rows: *rows, Seed: *seed})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Wrote %d files to %s\nTry: local-athena %s\n", len(files), pos[0], pos[0])
+	return nil
+}
