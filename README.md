@@ -183,11 +183,12 @@ libstdc++, so it may not start on older distros. `scripts/build-linux.sh`
 (what releases use) builds inside the manylinux_2_28 image instead, and fails
 if the result needs anything newer than glibc 2.28.
 
-On Windows, build with `scripts/build-windows.sh` from Git Bash or MSYS2,
-with the MSYS2 UCRT64 GCC on `PATH` (`pacman -S mingw-w64-ucrt-x86_64-gcc`).
-DuckDB's Windows library is built with that toolchain, so MSVC and older
-MinGW builds can't link it. The script links everything statically and checks
-that the `.exe` needs no MinGW DLLs.
+On Windows, build with `scripts/build-windows.sh` from Git Bash, with a
+MinGW-w64 GCC on `PATH` that matches DuckDB's prebuilt library (UCRT, emulated
+TLS), such as the one preinstalled on GitHub's `windows-2025` runners. MSVC
+can't link DuckDB's library, and neither can MSYS2's current GCC (16+). The
+script links everything statically and checks that the `.exe` needs no MinGW
+DLLs.
 
 Layout: `internal/alb` (log format and parsing SQL), `internal/engine`
 (DuckDB, import, queries), `internal/s3sync`, `internal/server` (HTTP API and

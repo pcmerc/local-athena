@@ -78,7 +78,7 @@ jobs:
           - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
           - { os: darwin, arch: arm64, runner: macos-latest }
           - { os: darwin, arch: amd64, runner: macos-15-intel }
-          - { os: windows, arch: amd64, runner: windows-latest }
+          - { os: windows, arch: amd64, runner: windows-2025 }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -92,17 +92,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      # DuckDB's Windows library needs MinGW GCC built for the UCRT.
-      - id: msys2
-        if: matrix.os == 'windows'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: false
-          install: mingw-w64-ucrt-x86_64-gcc
-      - if: matrix.os == 'windows'
-        shell: pwsh
-        run: '"${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8'
       - name: Build
         env:
           CGO_ENABLED: "1"

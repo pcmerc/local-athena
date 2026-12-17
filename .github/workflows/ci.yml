@@ -39,7 +39,7 @@ jobs:
 
   # The release's Windows build, plus the test suite on Windows.
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
     defaults:
       run:
         shell: bash
@@ -48,14 +48,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - id: msys2
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: false
-          install: mingw-w64-ucrt-x86_64-gcc
-      - shell: pwsh
-        run: '"${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8'
       - run: scripts/build-windows.sh dist/local-athena.exe ci
       - name: Smoke test
         run: |
