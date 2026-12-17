@@ -1,1 +1,197 @@
 # local-athena
+
+Query AWS Application Load Balancer access logs with SQL on your own machine:
+point it at a folder (or an `s3://` prefix) and a SQL editor opens in your
+browser. It works like Athena, without the Glue table, partitions or per-query
+bill.
+
+```bash
+local-athena ./logs
+```
+
+Under the hood it's a single Go binary with [DuckDB](https://duckdb.org)
+built in. The first run parses every `.log.gz` / `.log` file into a local
+cache, so queries take milliseconds. Later runs import only the files that
+are new.
+
+## Install
+
+Download a binary from the [releases page](../../releases) (Linux and macOS,
+amd64 and arm64), or build it yourself with Go 1.24+ and a C compiler (DuckDB
+needs cgo):
+
+```bash
+go install github.com/pcmerc/local-athena@latest
+```
+
+## Use it
+
+### Logs you already downloaded
+
+```bash
+aws s3 sync s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/2026/12/ ./logs
+local-athena ./logs
+```
+
+Any folder layout works. Hidden files and folders are skipped.
+
+### Straight from S3
+
+```bash
+local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --since 7d
+```
+
+This uses your normal AWS credentials (environment variables,
+`~/.aws/config`, SSO, `--profile`). It needs `s3:ListBucket` and
+`s3:GetObject`, and it detects the bucket's region. New files are downloaded
+to `--cache-dir` (default `~/.cache/local-athena/s3/…`) and then imported;
+files you already have are never downloaded again. With `--since` and a
+prefix that ends at the region folder, it lists only the day folders it
+needs, not the bucket's whole history. Press **Reload logs** in the UI to
+pull new files.
+
+`--s3-endpoint http://localhost:9000` points it at MinIO, LocalStack and
+similar services.
+
+### Try it without AWS
+
+```bash
+local-athena sample ./demo-logs --days 3 --rows 50000
+local-athena ./demo-logs
+```
+
+## The browser UI
+
+- SQL editor with highlighting, tabs that survive a page reload, and
+  `Ctrl/⌘+Enter` to run (it runs the selection if there is one).
+- Tables sidebar: every column with its type and meaning. Click a column to
+  insert it, or *preview* to see the first rows.
+- Sample queries: requests per day, status codes, top IPs, p50/p95/p99 by
+  path, 5xx errors, traffic per minute, and more.
+- Results grid: click a header to sort, click a cell to expand it, **Copy**
+  as tab-separated text, **Download CSV** for every row (not just the ones
+  shown).
+- Progress bar and **Cancel** for long queries, plus a history of what you ran.
+
+The server listens on `127.0.0.1` only, checks the `Host` header (so other
+websites can't reach it through DNS rebinding), and requires a random token
+generated on each run.
+
+## The terminal
+
+```bash
+local-athena ./logs --repl                     # interactive prompt
+local-athena ./logs -e "SELECT count(*) FROM alb_logs"
+local-athena ./logs -e "SELECT * FROM alb_logs WHERE elb_status_code >= 500" --format csv > errors.csv
+local-athena ./logs --repl < report.sql        # run a script
+```
+
+Statements end with `;`. Ctrl+C cancels a running query. Tab completes
+table, column and function names. Dot commands:
+
+| Command | Does |
+|---|---|
+| `.tables`, `.schema [table]` | list tables / columns with descriptions |
+| `.samples`, `.sample N` | list / run the sample queries |
+| `.mode table\|csv\|tsv\|json\|jsonl\|line` | output format |
+| `.limit N` | most rows shown (0 = all) |
+| `.output FILE` | write results to a file (`.output` alone to go back) |
+| `.timer on` | show query times |
+| `.reload` | import new log files |
+
+## The table
+
+Everything lands in `alb_logs`, one row per request, with typed columns:
+`time` and `request_creation_time` (UTC `TIMESTAMP`), `day` (a `DATE`, so you
+can filter on it the way you would on an Athena partition), `client_ip`,
+`client_port`, `target_ip`, `target_port`, `elb_status_code`,
+`target_status_code`, the three `*_processing_time` columns (seconds, `-1`
+when the request failed), `received_bytes`, `sent_bytes`, `request_verb`,
+`request_url`, `request_proto`, `user_agent`, `ssl_cipher`, `ssl_protocol`,
+`target_group_arn`, `trace_id`, `domain_name`, `chosen_cert_arn`,
+`matched_rule_priority`, `actions_executed`, `redirect_url`, `error_reason`,
+`target_port_list`, `target_status_code_list`, `classification`,
+`classification_reason`, `conn_trace_id`, `transformed_host`,
+`transformed_uri`, `request_transform_status`, plus `source_file`.
+
+Logs from every era parse: fields AWS added later are `NULL` in older lines,
+and any field newer than this tool ends up in `extra`. Lines that don't look
+like ALB logs go to `alb_logs_unparsed` with their file name, so nothing is
+dropped silently. Files that aren't valid UTF-8 are read as Latin-1 instead of
+failing the import.
+
+### SQL dialect
+
+The SQL is DuckDB's, which is close to Athena's (Trino). The Athena functions
+people reach for most in ALB queries work as-is: `url_extract_path`,
+`url_extract_host`, `url_extract_parameter`, `date_format`, `date_parse`,
+`from_iso8601_timestamp`, `to_unixtime`, `approx_distinct`,
+`approx_percentile`, `regexp_like`, `json_extract_scalar` and others
+(`.functions` lists them). DuckDB extras like `GROUP BY ALL`, `FILTER
+(WHERE …)`, `quantile_cont`, `QUALIFY` and `SUMMARIZE alb_logs` are there too.
+
+```sql
+-- 5xx rate per hour for one path
+SELECT date_trunc('hour', time) AS hour,
+       count(*) AS requests,
+       round(100.0 * count(*) FILTER (WHERE elb_status_code >= 500) / count(*), 2) AS pct_5xx
+FROM alb_logs
+WHERE day >= DATE '2026-12-01' AND url_extract_path(request_url) LIKE '/api/%'
+GROUP BY ALL
+ORDER BY hour;
+```
+
+You can also create your own tables and views, and they persist in the cache.
+
+## Flags
+
+| Flag | Default | |
+|---|---|---|
+| `--since`, `--until` | | only files from these UTC days (`2026-12-01`, or `7d` for the last 7 days), judged by the `YYYY/MM/DD` folders |
+| `--port`, `--host` | `8642`, `127.0.0.1` | web UI address (the next free port is used if taken) |
+| `--no-browser` | | just print the URL |
+| `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above) |
+| `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
+| `--no-cache` | | keep parsed logs in memory only |
+| `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
+| `--rebuild` | | throw the cache away and import everything again |
+| `--table` | `alb_logs` | table name |
+| `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, REPL history |
+| `--profile`, `--region`, `--s3-endpoint` | | S3 access |
+| `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |
+
+How the cache behaves: files are tracked by path, size and modification time.
+New files are imported, changed files are re-imported, and files that
+disappeared (or now fall outside `--since`/`--until`) are removed from the
+table, so the table always matches what is on disk. The cache is a regular
+DuckDB database, so you can open it with the `duckdb` CLI as well. Only one
+process can have it open for writing at a time.
+
+## Development
+
+```bash
+make test      # go vet + go test ./...
+make build     # ./local-athena
+make demo      # build, write sample logs, open the UI
+```
+
+Layout: `internal/alb` (log format and parsing SQL), `internal/engine`
+(DuckDB, import, queries), `internal/s3sync`, `internal/server` (HTTP API and
+the embedded UI in `static/`), `internal/repl`, `internal/sample`.
+
+### Releases
+
+Every push to `main` runs the tests, then `scripts/next-version.sh` picks the
+next version from the commit messages since the last `v*` tag, following
+[Conventional Commits](https://www.conventionalcommits.org):
+
+| Commit | Bump |
+|---|---|
+| `fix: …`, `chore: …`, anything else | patch |
+| `feat: …` | minor |
+| `feat!: …` or a `BREAKING CHANGE:` footer | major (minor while the version is 0.x) |
+
+The workflow pushes the tag, builds Linux and macOS binaries on native runners,
+and publishes a GitHub release with them and a `checksums.txt`. The first
+release is `v0.1.0`. Put `[skip release]` in a commit message to leave that
+commit out. To force a bump, run the **Release** workflow by hand.

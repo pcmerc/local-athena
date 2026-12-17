@@ -1,0 +1,287 @@
+package repl
+
+import (
+	"bufio"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+
+	"github.com/mattn/go-runewidth"
+
+	"github.com/pcmerc/local-athena/internal/engine"
+)
+
+// Modes lists the output formats.
+var Modes = []string{"table", "csv", "tsv", "json", "jsonl", "line"}
+
+// ValidMode reports whether m is a known output format.
+func ValidMode(m string) bool {
+	for _, x := range Modes {
+		if x == m {
+			return true
+		}
+	}
+	return false
+}
+
+var numericType = regexp.MustCompile(`(?i)^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|FLOAT|DOUBLE|REAL|DECIMAL.*)$`)
+
+// Printer writes query results in one format.
+type Printer struct {
+	W     io.Writer
+	Mode  string
+	Width int // terminal width for table mode; 0 = unlimited
+	// MaxCell caps a table cell's width (runes); 0 = 60.
+	MaxCell int
+}
+
+// Outcome says what a Print call printed.
+type Outcome struct {
+	Rows      int
+	Truncated bool
+	NoResult  bool
+}
+
+// Print runs sql and writes at most limit rows (0 = all).
+func (p *Printer) Print(ctx context.Context, e *engine.Engine, sql string, limit int) (Outcome, error) {
+	var out Outcome
+	bw := bufio.NewWriterSize(p.W, 64<<10)
+	defer bw.Flush()
+
+	var (
+		cols, types []string
+		buffered    [][]*string // table mode
+		cw          *csv.Writer
+	)
+	text := func(v any, t string) *string {
+		if v == nil {
+			return nil
+		}
+		s := engine.TextValue(v, t)
+		return &s
+	}
+	err := e.Stream(ctx, sql, "", engine.RowFunc{
+		Header: func(c, t []string) error {
+			cols, types = append([]string(nil), c...), append([]string(nil), t...)
+			switch p.Mode {
+			case "csv", "tsv":
+				cw = csv.NewWriter(bw)
+				if p.Mode == "tsv" {
+					cw.Comma = '\t'
+				}
+				return cw.Write(cols)
+			case "json":
+				_, err := bw.WriteString("[")
+				return err
+			}
+			return nil
+		},
+		Row: func(vals []any) error {
+			if limit > 0 && out.Rows >= limit {
+				out.Truncated = true
+				return engine.ErrStop
+			}
+			out.Rows++
+			switch p.Mode {
+			case "csv", "tsv":
+				rec := make([]string, len(vals))
+				for i, v := range vals {
+					if s := text(v, types[i]); s != nil {
+						rec[i] = *s
+					}
+				}
+				return cw.Write(rec)
+			case "json", "jsonl":
+				obj := orderedObject{keys: cols, vals: make([]any, len(vals))}
+				for i, v := range vals {
+					obj.vals[i] = engine.JSONValue(v, types[i])
+				}
+				b, err := json.Marshal(obj)
+				if err != nil {
+					return err
+				}
+				if p.Mode == "json" {
+					if out.Rows > 1 {
+						bw.WriteString(",")
+					}
+					bw.WriteString("\n  ")
+				}
+				bw.Write(b)
+				if p.Mode == "jsonl" {
+					bw.WriteString("\n")
+				}
+				return nil
+			case "line":
+				if out.Rows > 1 {
+					bw.WriteString("\n")
+				}
+				w := 0
+				for _, c := range cols {
+					w = max(w, runewidth.StringWidth(c))
+				}
+				for i, v := range vals {
+					s := "NULL"
+					if t := text(v, types[i]); t != nil {
+						s = *t
+					}
+					fmt.Fprintf(bw, "%s = %s\n", runewidth.FillLeft(cols[i], w), s)
+				}
+				return nil
+			default:
+				row := make([]*string, len(vals))
+				for i, v := range vals {
+					row[i] = text(v, types[i])
+				}
+				buffered = append(buffered, row)
+				return nil
+			}
+		},
+	})
+	if err != nil {
+		return out, err
+	}
+	if cols == nil {
+		out.NoResult = true
+		return out, nil
+	}
+	switch p.Mode {
+	case "csv", "tsv":
+		cw.Flush()
+		return out, cw.Error()
+	case "json":
+		if out.Rows > 0 {
+			bw.WriteString("\n")
+		}
+		bw.WriteString("]\n")
+	case "table", "":
+		p.table(bw, cols, types, buffered)
+	}
+	return out, nil
+}
+
+// orderedObject marshals as a JSON object with keys in column order.
+type orderedObject struct {
+	keys []string
+	vals []any
+}
+
+func (o orderedObject) MarshalJSON() ([]byte, error) {
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, k := range o.keys {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		kb, _ := json.Marshal(k)
+		vb, err := json.Marshal(o.vals[i])
+		if err != nil {
+			return nil, err
+		}
+		b.Write(kb)
+		b.WriteByte(':')
+		b.Write(vb)
+	}
+	b.WriteByte('}')
+	return []byte(b.String()), nil
+}
+
+func clean(s string) string {
+	return strings.NewReplacer("\n", "↵", "\r", "", "\t", " ").Replace(s)
+}
+
+func (p *Printer) table(w *bufio.Writer, cols, types []string, rows [][]*string) {
+	n := len(cols)
+	maxCell := p.MaxCell
+	if maxCell <= 0 {
+		maxCell = 60
+	}
+	widths := make([]int, n)
+	for i := range cols {
+		widths[i] = max(runewidth.StringWidth(cols[i]), runewidth.StringWidth(strings.ToLower(types[i])))
+	}
+	for _, r := range rows {
+		for i, v := range r {
+			s := "NULL"
+			if v != nil {
+				s = clean(*v)
+			}
+			widths[i] = max(widths[i], runewidth.StringWidth(s))
+		}
+	}
+	for i := range widths {
+		widths[i] = min(widths[i], maxCell)
+	}
+	// Squeeze the widest columns until the table fits the terminal.
+	if p.Width > 0 {
+		total := func() int {
+			t := 1
+			for _, x := range widths {
+				t += x + 3
+			}
+			return t
+		}
+		for total() > p.Width {
+			wi := 0
+			for i := range widths {
+				if widths[i] > widths[wi] {
+					wi = i
+				}
+			}
+			if widths[wi] <= 6 {
+				break
+			}
+			widths[wi]--
+		}
+	}
+	numeric := make([]bool, n)
+	for i, t := range types {
+		numeric[i] = numericType.MatchString(t)
+	}
+	line := func(l, m, r string) {
+		w.WriteString(l)
+		for i, x := range widths {
+			if i > 0 {
+				w.WriteString(m)
+			}
+			w.WriteString(strings.Repeat("─", x+2))
+		}
+		w.WriteString(r + "\n")
+	}
+	cells := func(vals []string, right []bool) {
+		w.WriteString("│")
+		for i, v := range vals {
+			v = runewidth.Truncate(clean(v), widths[i], "…")
+			if right != nil && right[i] {
+				v = runewidth.FillLeft(v, widths[i])
+			} else {
+				v = runewidth.FillRight(v, widths[i])
+			}
+			w.WriteString(" " + v + " │")
+		}
+		w.WriteString("\n")
+	}
+	line("┌", "┬", "┐")
+	cells(cols, nil)
+	lt := make([]string, n)
+	for i, t := range types {
+		lt[i] = strings.ToLower(t)
+	}
+	cells(lt, nil)
+	line("├", "┼", "┤")
+	vals := make([]string, n)
+	for _, r := range rows {
+		for i, v := range r {
+			if v == nil {
+				vals[i] = "NULL"
+			} else {
+				vals[i] = *v
+			}
+		}
+		cells(vals, numeric)
+	}
+	line("└", "┴", "┘")
+}

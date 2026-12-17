@@ -1,0 +1,131 @@
+# On every push to main: test, work out the next version from the commit
+# messages (scripts/next-version.sh), push a vX.Y.Z tag, build binaries on
+# native runners (DuckDB needs cgo, so no cross-compiling) and publish a
+# GitHub release with them.
+#
+# Run it by hand (Actions > Release > Run workflow) to force a patch, minor
+# or major bump. Put [skip release] in a commit message to leave it out.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+
+  tag:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: next
+        name: Work out the next version
+        run: |
+          tag="$(scripts/next-version.sh "${{ inputs.bump || 'auto' }}")"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -z "$tag" ]; then
+            echo "Nothing to release." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Releasing **$tag**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Push the tag
+        if: steps.next.outputs.tag != ''
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$TAG"
+          git push origin "$TAG"
+
+  build:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: linux, arch: amd64, runner: ubuntu-latest }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { os: darwin, arch: arm64, runner: macos-latest }
+          - { os: darwin, arch: amd64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    env:
+      TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          name="local-athena_${TAG#v}_${{ matrix.os }}_${{ matrix.arch }}"
+          mkdir -p "dist/$name"
+          go build -trimpath -ldflags "-s -w -X main.version=$TAG" -o "dist/$name/local-athena" .
+          "dist/$name/local-athena" version
+          cp README.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          echo "ARCHIVE=dist/$name.tar.gz" >> "$GITHUB_ENV"
+      - name: Smoke test
+        run: |
+          bin="$(dirname "$ARCHIVE")/$(basename "$ARCHIVE" .tar.gz)/local-athena"
+          "$bin" sample "$RUNNER_TEMP/demo" --rows 500
+          "$bin" "$RUNNER_TEMP/demo" --no-cache -e "SELECT count(*) FROM alb_logs" --format csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}-${{ matrix.arch }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  release:
+    needs: [tag, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          cd dist
+          sha256sum *.tar.gz > checksums.txt
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes \
+            *.tar.gz checksums.txt
