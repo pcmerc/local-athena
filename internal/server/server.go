@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -36,11 +37,14 @@ type Server struct {
 	Engine  *engine.Engine
 	Token   string
 	Verbose bool
+	// AllowedHosts are extra names the UI may be reached by (the Host
+	// header), on top of localhost, IP addresses, the bind address and this
+	// machine's hostname. "*" allows any name.
+	AllowedHosts []string
 
-	bindHost  string
-	checkHost bool
-	http      *http.Server
-	listener  net.Listener
+	bindHost string
+	http     *http.Server
+	listener net.Listener
 }
 
 // New creates a server with a fresh random token.
@@ -61,7 +65,6 @@ func isLoopback(host string) bool {
 // Listen binds host:port, or the next free port if it is taken (0 = any).
 func (s *Server) Listen(host string, port int) error {
 	s.bindHost = strings.ToLower(host)
-	s.checkHost = isLoopback(host)
 	tries := 20
 	if port == 0 {
 		tries = 1
@@ -122,22 +125,55 @@ func (s *Server) Handler() http.Handler {
 	return s.guard(mux)
 }
 
-// guard blocks DNS rebinding: when bound to loopback, only answer requests
-// addressed to us by a loopback name.
+// hostAllowed reports whether a request's Host header names this server.
+//
+// The page carries the API token, so this check is what stops DNS
+// rebinding: a site that points its own name at 127.0.0.1 (or at a published
+// container port) could otherwise load the page and read the token. Such an
+// attack always uses a DNS name, so IP addresses are safe to accept; other
+// names must be localhost, the bind address, this machine's hostname or one
+// given in AllowedHosts. The check applies whatever address we listen on.
+func (s *Server) hostAllowed(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if host == "" {
+		return false
+	}
+	if isLoopback(host) || net.ParseIP(host) != nil || host == s.bindHost {
+		return true
+	}
+	if hn, err := os.Hostname(); err == nil {
+		hn = strings.ToLower(hn)
+		if host == hn || host == hn+".local" {
+			return true
+		}
+	}
+	for _, a := range s.AllowedHosts {
+		a = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(a)), ".")
+		if a == "*" || a == host {
+			return true
+		}
+	}
+	return false
+}
+
+// guard blocks DNS rebinding (see hostAllowed) and sets safe headers.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.Verbose {
 			log.Printf("%s %s", r.Method, r.URL.Path)
 		}
-		if s.checkHost {
-			host := r.Host
-			if h, _, err := net.SplitHostPort(host); err == nil {
-				host = h
+		if !s.hostAllowed(r.Host) {
+			name := r.Host
+			if h, _, err := net.SplitHostPort(name); err == nil {
+				name = h
 			}
-			if !isLoopback(host) && !strings.EqualFold(host, s.bindHost) {
-				writeError(w, http.StatusForbidden, "forbidden host", "error")
-				return
-			}
+			writeError(w, http.StatusForbidden,
+				fmt.Sprintf("this server does not answer to the name %q; to allow it, restart local-athena with --allow-host %s", name, name), "error")
+			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

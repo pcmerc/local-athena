@@ -19,8 +19,9 @@ are new.
 Download a binary from the [releases page](../../releases): Linux and macOS
 (amd64 and arm64) and Windows (amd64, a single `.exe` in a zip). The Linux
 builds run on any distro with glibc 2.28 or newer, such as Ubuntu 20.04+,
-Debian 10+, RHEL 8+ and Amazon Linux 2. Or build it yourself with Go 1.24+ and
-a C compiler (DuckDB needs cgo):
+Debian 10+, RHEL 8+ and Amazon Linux 2. There is also a [Docker
+image](#docker). Or build it yourself with Go 1.26+ and a C compiler (DuckDB
+needs cgo):
 
 ```bash
 go install github.com/pcmerc/local-athena@latest
@@ -62,6 +63,63 @@ local-athena sample ./demo-logs --days 3 --rows 50000
 local-athena ./demo-logs
 ```
 
+## Docker
+
+Each release is also an image for amd64 and arm64 on the GitHub Container
+Registry:
+
+```bash
+docker run --rm -p 127.0.0.1:8642:8642 \
+  -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+  ghcr.io/pcmerc/local-athena
+```
+
+Then open <http://localhost:8642>. The container reads logs from `/data` and
+keeps the parsed-log cache, S3 downloads and REPL history in `/cache`; with a
+named volume there, later runs import only new files. Pin a version with a
+tag such as `ghcr.io/pcmerc/local-athena:0.3`.
+
+Arguments go straight to `local-athena`, so every mode and flag works:
+
+```bash
+# terminal SQL prompt
+docker run --rm -it -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena --repl
+
+# one query, CSV out
+docker run --rm -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena \
+  -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv > status.csv
+```
+
+For S3, hand the container your credentials as environment variables. This
+works for SSO and assumed roles too:
+
+```bash
+eval "$(aws configure export-credentials --format env)"   # add --profile NAME if needed
+docker run --rm -p 127.0.0.1:8642:8642 -v local-athena-cache:/cache \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+  ghcr.io/pcmerc/local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --since 7d
+```
+
+Good to know:
+
+- Inside the container the UI listens on `0.0.0.0` so the published port can
+  reach it. `-p 127.0.0.1:…` keeps it on your machine; `-p 8642:8642` would
+  share it with your network. Either way it answers only to `localhost`, IP
+  addresses and the host's own name; reaching it by another DNS name (say,
+  behind a proxy) needs `--allow-host that.name`.
+- The URL it prints uses the container's port. If you publish another one
+  (`-p 127.0.0.1:9000:8642`), open that instead.
+- It runs as a non-root user (uid 65532) on a distroless base, with no shell.
+  Your logs only need to be world-readable. To write into a bind mount, as
+  `sample` does or with a host folder for `/cache`, add
+  `--user "$(id -u):$(id -g)"`.
+- The image sets its defaults through environment variables
+  (`LOCAL_ATHENA_SOURCE=/data`, `LOCAL_ATHENA_HOST=0.0.0.0`,
+  `LOCAL_ATHENA_NO_BROWSER=true`, `LOCAL_ATHENA_CACHE_DIR=/cache`). Every
+  flag works that way, e.g. `-e LOCAL_ATHENA_MEMORY_LIMIT=4GB`.
+
+To build the image yourself: `docker build -t local-athena .`
+
 ## The browser UI
 
 - SQL editor with highlighting, tabs that survive a page reload, and
@@ -77,7 +135,9 @@ local-athena ./demo-logs
 
 The server listens on `127.0.0.1` only, checks the `Host` header (so other
 websites can't reach it through DNS rebinding), and requires a random token
-generated on each run.
+generated on each run. The `Host` check stays on with `--host 0.0.0.0` too:
+besides `localhost` it accepts IP addresses and the machine's hostname, plus
+any names you give with `--allow-host`.
 
 ## The terminal
 
@@ -151,6 +211,7 @@ You can also create your own tables and views, and they persist in the cache.
 |---|---|---|
 | `--since`, `--until` | | only files from these UTC days (`2026-12-01`, or `7d` for the last 7 days), judged by the `YYYY/MM/DD` folders |
 | `--port`, `--host` | `8642`, `127.0.0.1` | web UI address (the next free port is used if taken) |
+| `--allow-host` | | extra names the UI may be reached by, comma-separated (`*` for any) |
 | `--no-browser` | | just print the URL |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above) |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
@@ -161,6 +222,10 @@ You can also create your own tables and views, and they persist in the cache.
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, REPL history |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |
+
+Every flag can also be set in the environment as `LOCAL_ATHENA_<FLAG>`
+(`LOCAL_ATHENA_PORT=9000`, `LOCAL_ATHENA_NO_BROWSER=true`), and the source as
+`LOCAL_ATHENA_SOURCE`. Flags on the command line win.
 
 How the cache behaves: files are tracked by path, size and modification time.
 New files are imported, changed files are re-imported, and files that
@@ -176,6 +241,7 @@ make test      # go vet + go test ./...
 make build     # ./local-athena
 make demo      # build, write sample logs, open the UI
 make build-linux  # portable Linux binary in dist/ (needs Docker)
+make docker    # Docker image local-athena:dev, built from source
 ```
 
 A plain `go build` on Linux ties the binary to your machine's glibc and
@@ -207,6 +273,9 @@ next version from the commit messages since the last `v*` tag, following
 | `feat!: …` or a `BREAKING CHANGE:` footer | major (minor while the version is 0.x) |
 
 The workflow pushes the tag, builds Linux, macOS and Windows binaries on native runners,
-and publishes a GitHub release with them and a `checksums.txt`. The first
+and publishes a GitHub release with them and a `checksums.txt`. It also
+pushes a Docker image of the Linux binaries to `ghcr.io/<owner>/local-athena`,
+tagged `X.Y.Z`, `X.Y` and `latest` (the Dockerfile's `release` target, so
+nothing is compiled under emulation). The first
 release is `v0.1.0`. Put `[skip release]` in a commit message to leave that
 commit out. To force a bump, run the **Release** workflow by hand.

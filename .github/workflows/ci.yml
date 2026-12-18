@@ -36,6 +36,13 @@ jobs:
             docker run --rm -v "$PWD/dist/local-athena:/la:ro" -v "$RUNNER_TEMP/demo:/demo:ro" "$img" \
               /la /demo --no-cache -e "SELECT count(*) FROM alb_logs" --format csv
           done
+      - name: Release Docker image from this binary
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin/amd64"
+          cp dist/local-athena "$RUNNER_TEMP/bin/amd64/"
+          docker build --target release --build-context bin="$RUNNER_TEMP/bin" -t local-athena:release .
+          docker run --rm -v "$RUNNER_TEMP/demo:/data:ro" local-athena:release \
+            --no-cache -e "SELECT count(*) FROM alb_logs" --format csv
 
   # The release's Windows build, plus the test suite on Windows.
   windows:
@@ -59,3 +66,31 @@ jobs:
       - run: go test ./...
         env:
           CGO_ENABLED: "1"
+
+  # The Docker image, built from source as `docker build .` would.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg VERSION=ci -t local-athena:ci .
+      - name: Smoke test
+        run: |
+          mkdir -m 777 "$RUNNER_TEMP/demo"
+          docker run --rm local-athena:ci version
+          docker run --rm -v "$RUNNER_TEMP/demo:/data" local-athena:ci sample /data --rows 500
+          docker volume create la-cache
+          docker run --rm -v "$RUNNER_TEMP/demo:/data:ro" -v la-cache:/cache local-athena:ci \
+            -e "SELECT count(*) FROM alb_logs" --format csv
+          # Second run uses the cache in the volume: nothing new to import.
+          docker run --rm -v "$RUNNER_TEMP/demo:/data:ro" -v la-cache:/cache local-athena:ci \
+            -e "SELECT count(DISTINCT source_file) FROM alb_logs" --format csv 2>&1 | tee out.txt
+          grep -q "(0 new)" out.txt
+      - name: Web UI through a published port
+        run: |
+          docker run -d --name web -p 127.0.0.1:8642:8642 -v "$RUNNER_TEMP/demo:/data:ro" local-athena:ci --no-cache
+          for i in $(seq 30); do curl -fsS -o /dev/null http://localhost:8642/ && break; sleep 1; done
+          curl -fsS http://localhost:8642/ | grep -q "local-athena"
+          # A foreign name is refused even though the container listens on 0.0.0.0.
+          code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example.com' http://127.0.0.1:8642/)"
+          test "$code" = 403
+          docker stop web
