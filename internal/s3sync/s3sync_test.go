@@ -142,7 +142,7 @@ func TestParseURI(t *testing.T) {
 	if _, err := ParseURI("s3://"); err == nil {
 		t.Fatal("want error")
 	}
-	if p := localPath("/c", "b", "../../etc/passwd"); p != "/c/b/etc/passwd" {
+	if p := localPath("/c", "b", "../../etc/passwd"); p != filepath.Join("/c", "b", "etc", "passwd") {
 		t.Fatal(p)
 	}
 }

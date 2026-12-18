@@ -18,3 +18,44 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
+
+  # The release's Linux build: manylinux_2_28, checked on old distros.
+  linux-compat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: scripts/build-linux.sh dist/local-athena ci
+      - name: Run on old distros
+        run: |
+          dist/local-athena sample "$RUNNER_TEMP/demo" --rows 500
+          for img in ubuntu:20.04 amazonlinux:2; do
+            echo "== $img"
+            docker run --rm -v "$PWD/dist/local-athena:/la:ro" -v "$RUNNER_TEMP/demo:/demo:ro" "$img" \
+              /la /demo --no-cache -e "SELECT count(*) FROM alb_logs" --format csv
+          done
+
+  # The release's Windows build, plus the test suite on Windows.
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: scripts/build-windows.sh dist/local-athena.exe ci
+      - name: Smoke test
+        run: |
+          dist/local-athena.exe version
+          dist/local-athena.exe sample "$RUNNER_TEMP/demo" --rows 500
+          dist/local-athena.exe "$RUNNER_TEMP/demo" -e "SELECT count(*) FROM alb_logs" --format csv
+          # Second run uses the cache: nothing new to import.
+          dist/local-athena.exe "$RUNNER_TEMP/demo" -e "SELECT count(DISTINCT source_file) FROM alb_logs" --format csv
+      - run: go test ./...
+        env:
+          CGO_ENABLED: "1"

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -264,12 +265,19 @@ func (e *Engine) sourceFor(local string) string {
 	return e.opts.SourceLabel + strings.TrimPrefix(p, e.sourceRoot)
 }
 
+// sourceExpr is the SQL for source_file. It must agree with sourceFor, which
+// finds the rows of a changed file: both use forward slashes, so on Windows
+// the backslashes DuckDB reports in filename are turned around.
 func (e *Engine) sourceExpr() string {
-	if e.opts.SourceLabel == e.sourceRoot {
-		return "filename"
+	name := "filename"
+	if runtime.GOOS == "windows" {
+		name = `replace(filename, '\', '/')`
 	}
-	return fmt.Sprintf("concat(%s, substr(replace(filename, '\\', '/'), %d))",
-		alb.SQLString(e.opts.SourceLabel), utf8.RuneCountInString(e.sourceRoot)+1)
+	if e.opts.SourceLabel == e.sourceRoot {
+		return name
+	}
+	return fmt.Sprintf("concat(%s, substr(%s, %d))",
+		alb.SQLString(e.opts.SourceLabel), name, utf8.RuneCountInString(e.sourceRoot)+1)
 }
 
 func linesRelation(files []string, encoding string) string {
