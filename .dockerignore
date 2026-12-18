@@ -1,0 +1,8 @@
+.git
+.github
+dist
+demo-logs
+local-athena
+*.duckdb
+*.duckdb.wal
+*.tmp

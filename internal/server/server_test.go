@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -28,7 +29,6 @@ func setup(t *testing.T) (*Server, *httptest.Server) {
 		t.Fatal(err)
 	}
 	s := New(e)
-	s.checkHost = true
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(func() { ts.Close(); e.Close() })
 	return s, ts
@@ -88,6 +88,43 @@ func TestAPIAuth(t *testing.T) {
 	res, _ := http.DefaultClient.Do(req)
 	if res.StatusCode != 403 {
 		t.Fatalf("foreign host: %d", res.StatusCode)
+	}
+}
+
+func TestHostAllowed(t *testing.T) {
+	hn, _ := os.Hostname()
+	// Bound to every interface, as in the Docker image: the check still holds.
+	s := &Server{bindHost: "0.0.0.0"}
+	for host, want := range map[string]bool{
+		"localhost:8642":          true,
+		"LOCALHOST":               true,
+		"127.0.0.1:8642":          true,
+		"[::1]:8642":              true,
+		"192.168.1.20:8642":       true,
+		"[fe80::1]:8642":          true,
+		hn + ":8642":              true,
+		"evil.example.com:8642":   false,
+		"evil.example.com":        false,
+		"localhost.evil.example":  false,
+		"athena.internal.example": false,
+		"":                        false,
+	} {
+		if got := s.hostAllowed(host); got != want {
+			t.Errorf("hostAllowed(%q) = %v, want %v", host, got, want)
+		}
+	}
+	s.AllowedHosts = []string{"Athena.Internal.Example"}
+	if !s.hostAllowed("athena.internal.example:443") || s.hostAllowed("evil.example.com") {
+		t.Error("AllowedHosts not honoured")
+	}
+	s.AllowedHosts = []string{"*"}
+	if !s.hostAllowed("evil.example.com") {
+		t.Error("* should allow any host")
+	}
+	// The bind name itself is always fine.
+	s = &Server{bindHost: "athena.lan"}
+	if !s.hostAllowed("athena.lan:8642") {
+		t.Error("bind host refused")
 	}
 }
 

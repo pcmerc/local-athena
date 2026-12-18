@@ -48,6 +48,10 @@ Examples:
   local-athena ./logs --repl
   local-athena ./logs -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv
 
+Every flag can also come from the environment as LOCAL_ATHENA_<FLAG>
+(e.g. LOCAL_ATHENA_PORT=9000, LOCAL_ATHENA_NO_BROWSER=true), and the source
+from LOCAL_ATHENA_SOURCE. Flags on the command line win.
+
 Flags:
 `
 
@@ -77,11 +81,13 @@ type cli struct {
 	memoryLimit string
 	verbose     bool
 	showVersion bool
+	allowHosts  string
 }
 
 func (c *cli) flags(fs *flag.FlagSet) {
 	fs.IntVar(&c.port, "port", 8642, "port for the web UI (the next free one is used if taken)")
 	fs.StringVar(&c.host, "host", "127.0.0.1", "address to listen on; keep it on loopback unless you mean to share")
+	fs.StringVar(&c.allowHosts, "allow-host", "", "extra host names the web UI may be reached by, comma-separated (e.g. behind a proxy; * allows any)")
 	fs.BoolVar(&c.noBrowser, "no-browser", false, "do not open a browser; just print the URL")
 	fs.BoolVar(&c.repl, "repl", false, "query in the terminal instead of the browser (reads a script if stdin is not a terminal)")
 	fs.StringVar(&c.execute, "e", "", "run these SQL statements, print the results and exit")
@@ -113,6 +119,29 @@ func defaultCacheDir() string {
 		return filepath.Join(d, "local-athena")
 	}
 	return filepath.Join(os.TempDir(), "local-athena")
+}
+
+const envPrefix = "LOCAL_ATHENA_"
+
+// flagsFromEnv sets each flag found in the environment as LOCAL_ATHENA_<NAME>
+// (upper case, dashes as underscores), before the command line is parsed so
+// that flags given there still win. The Docker image sets its defaults so.
+// Single-letter aliases and --version are left out: LOCAL_ATHENA_VERSION is
+// too likely to mean something else (say, which image tag to run).
+func flagsFromEnv(fs *flag.FlagSet, getenv func(string) string) error {
+	var err error
+	fs.VisitAll(func(f *flag.Flag) {
+		if len(f.Name) == 1 || f.Name == "version" {
+			return
+		}
+		name := envPrefix + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
+		if v := getenv(name); v != "" && err == nil {
+			if e := fs.Set(f.Name, v); e != nil {
+				err = fmt.Errorf("%s=%q: %v", name, v, e)
+			}
+		}
+	})
+	return err
 }
 
 // parseArgs lets flags and the positional argument come in any order.
@@ -160,9 +189,15 @@ func run(args []string) error {
 		fs.PrintDefaults()
 	}
 	c.flags(fs)
+	if err := flagsFromEnv(fs, os.Getenv); err != nil {
+		return err
+	}
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
+	}
+	if src := os.Getenv(envPrefix + "SOURCE"); len(pos) == 0 && src != "" {
+		pos = []string{src}
 	}
 	if c.showVersion {
 		fmt.Println("local-athena", version)
@@ -287,12 +322,22 @@ func run(args []string) error {
 
 	srv := server.New(e)
 	srv.Verbose = c.verbose
+	for _, h := range strings.Split(c.allowHosts, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			srv.AllowedHosts = append(srv.AllowedHosts, h)
+		}
+	}
 	if err := srv.Listen(c.host, c.port); err != nil {
 		return err
 	}
 	url := srv.URL()
 	fmt.Fprintf(os.Stderr, "\nlocal-athena is running at %s\nPress Ctrl+C to stop.\n", url)
-	if !isLoopbackHost(c.host) {
+	switch {
+	case os.Getenv("LOCAL_ATHENA_CONTAINER") != "":
+		// The Docker image listens on every interface inside the container;
+		// what is reachable from outside is decided by how the port is published.
+		fmt.Fprintln(os.Stderr, "(In a container: the URL assumes the port is published as is, e.g. -p 127.0.0.1:8642:8642.)")
+	case !isLoopbackHost(c.host):
 		fmt.Fprintln(os.Stderr, "warning: listening beyond this machine; anyone who can reach it and loads the page can query your logs")
 	}
 	if !c.noBrowser {
