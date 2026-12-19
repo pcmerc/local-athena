@@ -1514,12 +1514,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const ERROR_SERIES = [{ key: "r5", label: "5xx %", cls: "c-5xx" }, { key: "r4", label: "4xx %", cls: "c-4xx" }];
   const LAT_SERIES = [{ key: "p50", label: "p50", cls: "c-p50" }, { key: "p95", label: "p95", cls: "c-p95" }, { key: "p99", label: "p99", cls: "c-p99" }];
 
+  // Where the time goes: the parts of a request's time, as the format names them.
+  const phaseSeries = () => (dashData.phases || []).slice(0, 3).map((name, i) => ({ key: "ph" + i, label: name, cls: "c-ph" + i }));
+  // Each part's share of all the time in the range: the buckets' averages
+  // weighted by their requests.
+  function phaseShare(pts) {
+    const ser = phaseSeries();
+    const tot = ser.map((s) => pts.reduce((a, p) => a + (p[s.key] || 0) * p.requests, 0));
+    const all = tot.reduce((a, b) => a + b, 0);
+    if (!all) return "";
+    const pct = (x) => { const v = (100 * x) / all; return v > 0 && v < 1 ? "<1%" : Math.round(v) + "%"; };
+    return "share of the time: " + ser.map((s, i) => `${s.label} ${pct(tot[i])}`).join(" · ");
+  }
   function seriesPoints() {
     return rowsOf(dashData.panels.series.result).map((r) => {
       const req = num(r.requests);
       return { t: parseTs(r.bucket), requests: req, s2xx: num(r.s2xx), s3xx: num(r.s3xx), s4xx: num(r.s4xx), s5xx: num(r.s5xx),
         own5: num(r.own_5xx), r5: req ? (100 * num(r.s5xx)) / req : null, r4: req ? (100 * num(r.s4xx)) / req : null,
-        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99) };
+        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99), ph0: num(r.ph0), ph1: num(r.ph1), ph2: num(r.ph2) };
     });
   }
 
@@ -1704,7 +1716,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true }));
     charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks }));
     charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks }));
-    for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES]]) {
+    const phases = phaseSeries();
+    $("chart-phases").classList.toggle("hidden", !phases.length);
+    if (phases.length) charts.push(drawChart($("chart-phases"), pts, phases, { stacked: true, fmt: fmtSec, marks }));
+    $("phase-share").textContent = phases.length ? phaseShare(pts) : "";
+    for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES], ["phases", phases]]) {
       const lg = document.querySelector(`.legend[data-for="${id}"]`);
       lg.replaceChildren(...series.map((s) => el("span", { class: "lg" }, el("i", { class: s.cls }), s.label)));
     }
@@ -1756,6 +1772,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...(p.own5 ? [tipRow("c-5xx", "5xx " + L().own_5xx, fmtInt(p.own5))] : []),
       tipRow("c-5xx", "5xx rate", fmtPct(p.r5)), tipRow("c-4xx", "4xx rate", fmtPct(p.r4)),
       ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))),
+      ...phaseSeries().filter((s) => p[s.key] != null).map((s) => tipRow(s.cls, s.label + " (avg)", fmtSec(p[s.key]))),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
         .map((m) => el("div", { class: "ev" + (m.detected ? " detected" : "") }, el("time", { text: hhmm(m.time) }),
           el("span", { text: m.label + (m.detail ? ` (${m.detail.length > 160 ? m.detail.slice(0, 160) + "…" : m.detail})` : "") }))));
@@ -1775,6 +1792,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: "Numbers and UUIDs in paths are grouped as {n} and {uuid}" },
     { id: "targets", title: () => L().targets, key: "target", hint: () => L().targets_hint },
     { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
+    { id: "time_paths", title: "Where the time goes, by path", key: "path", wide: true,
+      hint: () => `The paths that took the most time all told (requests × time): where a slowdown costs most. Then the average milliseconds in each part of a request's time (${(dashData.phases || []).join("; ")}). Click a row to filter by it.` },
     { id: "clients", title: "Top clients", key: "client_ip" },
     { id: "countries", title: "Countries", key: "country", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
     { id: "networks", title: "Networks", key: "asn", hint: () => geoHint("Whose networks the clients are on (autonomous systems)") },

@@ -239,7 +239,15 @@ It opens on the **Dashboard**, built for "what just happened?":
   week-long range, so that falls back to the period just before and says so.
   Links and the incident report keep the choice.
 - Charts of requests by status, error rate and p50/p95/p99 response time,
-  with the worst bucket called out. Drag across a chart to zoom in, or click a
+  with the worst bucket called out. **Where the time goes** splits the
+  average request into its parts, as the logs time them: the load balancer
+  taking the request, the target (or back end) answering, and the response
+  going back for ALB and Classic ELB; to the first byte and the rest for
+  CloudFront; S3's own processing and the transfer for S3. A slowdown at
+  the target and one in the load balancer or on the network look the same
+  on the response time chart, not on this one. A panel lists the paths that
+  took the most time all told (requests × time), each split the same way:
+  where a slowdown costs most. Drag across a chart to zoom in, or click a
   bar to look at the few minutes around it at finer resolution. **Back**
   (or `Esc`) undoes it.
 - **What changed**: the range against the period it is compared with. It

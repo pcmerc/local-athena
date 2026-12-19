@@ -103,6 +103,9 @@ type Dashboard struct {
 	Filter        DashboardFilter            `json:"filter"`
 	Panels        map[string]*DashboardPanel `json:"panels"`
 	Groups        []string                   `json:"groups"`
+	// Phases name the parts a request's time splits into, as the series'
+	// ph0, ph1… columns (average seconds) and the time_paths panel show.
+	Phases []string `json:"phases"`
 	// Events marked in the range, in time order (the latest 200).
 	Events []Event `json:"events"`
 	// Deploys: target changes read from the logs, in time order; null when
@@ -309,9 +312,25 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	if spec.Detail != "" {
 		errorCols += "\n       coalesce({detail}, '') AS " + snake(spec.Labels.Detail) + ","
 	}
+	// Where the time goes: each part's average in the series, and per path.
+	var phaseNames, phaseAggs, phaseCols, phaseExprs, phaseOK, phaseAvgs []string
+	for i, ph := range spec.Phases {
+		phaseNames = append(phaseNames, ph.Name)
+		phaseExprs = append(phaseExprs, fmt.Sprintf("(%s) AS p%d", ph.SQL, i))
+		phaseOK = append(phaseOK, fmt.Sprintf("(%s) >= 0", ph.SQL))
+		phaseAvgs = append(phaseAvgs, fmt.Sprintf("round(1000 * avg(p%d)) AS %s_ms", i, ph.Col))
+	}
+	if len(spec.Phases) > 0 {
+		ok := strings.Join(phaseOK, " AND ")
+		for i, ph := range spec.Phases {
+			phaseAggs = append(phaseAggs, fmt.Sprintf(",\n         avg(%s) FILTER (WHERE %s) AS ph%d", ph.SQL, ok, i))
+			phaseCols = append(phaseCols, fmt.Sprintf(", ph%d", i))
+		}
+	}
 	// Three passes, so a filter value (filled last) is never read as a
 	// placeholder.
-	parts := strings.NewReplacer("{target_cols}", targetCols, "{target_order}", targetOrder, "{error_cols}", errorCols)
+	parts := strings.NewReplacer("{target_cols}", targetCols, "{target_order}", targetOrder, "{error_cols}", errorCols,
+		"{phase_aggs}", strings.Join(phaseAggs, ""), "{phase_cols}", strings.Join(phaseCols, ""))
 	fill := strings.NewReplacer(
 		"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
 		"{cur}", "("+inRange+")",
@@ -360,14 +379,14 @@ WHERE {prev_where}`),
          count(*) FILTER (WHERE {own}) AS own_5xx,
          quantile_cont({lat}, 0.50) FILTER (WHERE {ok}) AS p50,
          quantile_cont({lat}, 0.95) FILTER (WHERE {ok}) AS p95,
-         quantile_cont({lat}, 0.99) FILTER (WHERE {ok}) AS p99
+         quantile_cont({lat}, 0.99) FILTER (WHERE {ok}) AS p99{phase_aggs}
   FROM {t}
   WHERE {where}
   GROUP BY 1
 )
 SELECT bucket, coalesce(requests, 0) AS requests, coalesce(s2xx, 0) AS s2xx,
        coalesce(s3xx, 0) AS s3xx, coalesce(s4xx, 0) AS s4xx, coalesce(s5xx, 0) AS s5xx,
-       coalesce(own_5xx, 0) AS own_5xx, p50, p95, p99
+       coalesce(own_5xx, 0) AS own_5xx, p50, p95, p99{phase_cols}
 FROM buckets LEFT JOIN agg USING (bucket)
 ORDER BY bucket`),
 
@@ -498,6 +517,30 @@ LIMIT 10`)
 	}
 
 	queries["suspects"] = q(suspectsSQL(geo, e.wafTable()))
+	// The paths that take the most time, all told: where a slowdown costs
+	// most, split into the parts of a request's time.
+	if len(spec.Phases) > 0 {
+		var sum []string
+		for i := range spec.Phases {
+			sum = append(sum, fmt.Sprintf("p%d", i))
+		}
+		total := strings.Join(sum, " + ")
+		queries["time_paths"] = q(`WITH r AS (
+  SELECT {path} AS path, ` + strings.Join(phaseExprs, ", ") + `
+  FROM {t}
+  WHERE {where}
+    AND ` + strings.Join(phaseOK, " AND ") + `
+)
+SELECT path, count(*) AS requests,
+       round(sum(` + total + `), 1) AS seconds,
+       round(100.0 * sum(` + total + `) / sum(sum(` + total + `)) OVER (), 1) AS "share %",
+       round(1000 * avg(` + total + `)) AS avg_ms,
+       ` + strings.Join(phaseAvgs, ",\n       ") + `
+FROM r
+GROUP BY 1
+ORDER BY seconds DESC
+LIMIT 10`)
+	}
 	if c := changesSQL(spec, req.Filter, geo); c != "" {
 		queries["changes"] = q(c)
 	}
@@ -544,6 +587,7 @@ LIMIT 50`)
 		Filter:        req.Filter,
 		Panels:        make(map[string]*DashboardPanel, len(queries)),
 		Groups:        []string{},
+		Phases:        phaseNames,
 		Events:        e.Events(from, to, maxDashEvents),
 	}
 	ctx, cancel := context.WithCancel(ctx)

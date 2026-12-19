@@ -248,3 +248,37 @@ func TestCompare(t *testing.T) {
 		}
 	}
 }
+
+func TestWhereTimeGoes(t *testing.T) {
+	e := changesFixture(t)
+	d, err := e.Dashboard(context.Background(), DashboardRequest{From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(d.Phases, "|") != "Load balancer, request|Target|Load balancer, response" {
+		t.Fatalf("phases %q", d.Phases)
+	}
+	s := d.Panels["series"].Result
+	if got := strings.Join(s.Columns[len(s.Columns)-3:], ","); got != "ph0,ph1,ph2" {
+		t.Errorf("series columns end %s", got)
+	}
+	p := d.Panels["time_paths"].Result
+	if got := strings.Join(p.Columns, ","); got != "path,requests,seconds,share %,avg_ms,lb_in_ms,target_ms,lb_out_ms" {
+		t.Errorf("time_paths columns %s", got)
+	}
+	// /a and /b each spend 40 minutes × 1.5 s on the failing target, and
+	// 140 × 0.05 s on the others: far more than anything else.
+	var share float64
+	for i, r := range p.Rows {
+		share += r[3].(float64)
+		if i < 2 && r[0] != "/a" && r[0] != "/b" {
+			t.Errorf("row %d: %v", i, r)
+		}
+	}
+	if share < 99.5 || share > 100.5 {
+		t.Errorf("shares add up to %.1f", share)
+	}
+	if r := p.Rows[0]; r[1] != int64(180) || r[2].(float64) != 67.2 || r[4].(float64) != 373 || r[5].(float64) != 1 || r[6].(float64) != 372 || r[7].(float64) != 0 {
+		t.Errorf("top path %v", r)
+	}
+}

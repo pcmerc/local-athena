@@ -23,6 +23,9 @@
   --c-p50: #9aa3b5;
   --c-p95: #5b4fd6;
   --c-p99: #d06a24;
+  --c-ph0: #7aa6c2;
+  --c-ph1: #5b4fd6;
+  --c-ph2: #e0a03a;
   --good: #1f8a5b;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -54,6 +57,9 @@
     --c-p50: #6f7789;
     --c-p95: #9a91f5;
     --c-p99: #f0a060;
+    --c-ph0: #8fbad6;
+    --c-ph1: #9a91f5;
+    --c-ph2: #f0b860;
     --good: #5fd3a0;
     color-scheme: dark;
   }
@@ -358,6 +364,9 @@ select {
 .c-p50 { fill: var(--c-p50); stroke: var(--c-p50); background: var(--c-p50) !important; }
 .c-p95 { fill: var(--c-p95); stroke: var(--c-p95); background: var(--c-p95) !important; }
 .c-p99 { fill: var(--c-p99); stroke: var(--c-p99); background: var(--c-p99) !important; }
+.c-ph0 { fill: var(--c-ph0); stroke: var(--c-ph0); background: var(--c-ph0) !important; }
+.c-ph1 { fill: var(--c-ph1); stroke: var(--c-ph1); background: var(--c-ph1) !important; }
+.c-ph2 { fill: var(--c-ph2); stroke: var(--c-ph2); background: var(--c-ph2) !important; }
 .chart-svg .line.c-2xx, .chart-svg .line.c-4xx, .chart-svg .line.c-5xx,
 .chart-svg .line.c-p50, .chart-svg .line.c-p95, .chart-svg .line.c-p99 { fill: none; }
 .chart-hint { color: var(--muted); font-size: calc(11.5px * var(--ts)); padding-top: 4px; }
