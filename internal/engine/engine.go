@@ -104,6 +104,10 @@ type Options struct {
 	// CallRules pick the CloudTrail calls the dashboard marks on its
 	// charts (DefaultCallRules, say); none marks none.
 	CallRules []CallRule
+	// RollupRows is how many rows an HTTP log table needs before it gets
+	// per-minute summaries, which long dashboard ranges read: 0 means
+	// DefaultRollupRows, -1 never. Lazy tables never have them.
+	RollupRows int64
 }
 
 // Source is one place logs are read from.
@@ -147,6 +151,10 @@ type LoadStats struct {
 	MinTime        any     `json:"min_time"`
 	MaxTime        any     `json:"max_time"`
 	Rebuilt        string  `json:"rebuilt,omitempty"`
+	// RollupsBuilt names the tables whose per-minute summaries this load
+	// built from scratch, in RollupSeconds.
+	RollupsBuilt  []string `json:"rollups_built,omitempty"`
+	RollupSeconds float64  `json:"rollup_seconds,omitempty"`
 	// Generation goes up by one with every load that changed the data.
 	Generation uint64 `json:"generation"`
 	// One entry per log table, in order.
@@ -174,9 +182,11 @@ type Engine struct {
 	macros  []string
 
 	loadMu  sync.Mutex
-	statsMu sync.RWMutex // guards stats, tables, generation and changedAt
+	statsMu sync.RWMutex // guards stats, tables, generation, changedAt and rollups
 	stats   LoadStats
 	tables  []*tableSet
+	// rollups: the tables whose per-minute summaries are up to date.
+	rollups map[string]bool
 	// generation counts the loads that changed the data; changedAt is the
 	// last such load's time.
 	generation uint64

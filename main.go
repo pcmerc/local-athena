@@ -129,6 +129,7 @@ type cli struct {
 	until     string
 	cacheDir  string
 	cacheAge  string
+	rollups   string
 	geoip     string
 	ipranges  string
 	queries   string
@@ -187,6 +188,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this `long` (e.g. 30d or 12h; off keeps everything)")
+	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
 	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
@@ -445,6 +447,10 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return fmt.Errorf("--cache-max-age: %w", err)
 	}
+	rollupRows, err := parseRollups(c.rollups)
+	if err != nil {
+		return err
+	}
 	metricsToken, metricsFrom, metricsMade, err := c.metricsTokenFor(os.Getenv)
 	if err != nil {
 		return err
@@ -510,6 +516,7 @@ func runMain(args []string, mode string) error {
 		AlertQuiet:  c.alertQuiet,
 		SLOs:        c.slos,
 		CallRules:   callRules,
+		RollupRows:  rollupRows,
 		OnAlert: func(a engine.AlertChange) {
 			eprintf("%s %s\n", time.Now().Format("15:04:05"), a.Message)
 			notifier.Send(alertMessage(a, notifySource, time.Now()))
@@ -1347,6 +1354,19 @@ func shortDuration(d time.Duration) string {
 	return s
 }
 
+// parseRollups reads --rollups as engine.Options.RollupRows.
+func parseRollups(s string) (int64, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "auto", "":
+		return 0, nil
+	case "on":
+		return 1, nil
+	case "off":
+		return -1, nil
+	}
+	return 0, fmt.Errorf("--rollups %q: give auto, on or off", s)
+}
+
 // checkAsk refuses --ask where there is no web UI to ask from.
 func checkAsk(c cli) error {
 	if c.ask && (c.check || c.export || c.execute != "" || c.repl) {
@@ -1540,6 +1560,10 @@ func printStats(st engine.LoadStats, o engine.Options) {
 		for _, t := range st.Tables {
 			eprintf("  %-16s %10d rows from %s (%s)\n", t.Table, t.Rows, plural(t.Files, "file"), t.Title)
 		}
+	}
+	if len(st.RollupsBuilt) > 0 {
+		eprintf("Summed %s by the minute in %.1fs: the dashboard reads these summaries for ranges over 3 hours.\n",
+			strings.Join(st.RollupsBuilt, ", "), st.RollupSeconds)
 	}
 	for _, t := range st.Tables {
 		switch {

@@ -20,6 +20,11 @@ type tableSet struct {
 	format *logformat.Format
 	name   string // parsed entries
 	errors string // lines that did not parse
+	// rollupKept: the table has per-minute summaries, so the load notes
+	// in changed the stretches of time it adds or removes rows in. Only
+	// the loading goroutine touches these two.
+	rollupKept bool
+	changed    []timeSpan
 }
 
 // TableStats describe one format's table after a load.
@@ -312,6 +317,17 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 		if err := e.db.QueryRowContext(ctx, "SELECT count(*) FROM "+t.errors).Scan(&ts.UnparsedRows); err != nil {
 			return stats, err
 		}
+		if !e.opts.Lazy {
+			began := time.Now()
+			built, err := e.syncRollup(ctx, t, ts.Rows)
+			if err != nil {
+				return stats, err
+			}
+			if built {
+				stats.RollupsBuilt = append(stats.RollupsBuilt, t.name)
+				stats.RollupSeconds += time.Since(began).Seconds()
+			}
+		}
 		stats.Rows += ts.Rows
 		stats.UnparsedRows += ts.UnparsedRows
 		stats.Tables = append(stats.Tables, ts)
@@ -479,6 +495,9 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 			if err := e.exec(ctx, "DROP TABLE IF EXISTS "+t.name, "DROP TABLE IF EXISTS "+t.errors); err != nil {
 				return fmt.Errorf("dropping cached tables: %w", err)
 			}
+			if err := e.dropRollups(ctx, t.name); err != nil {
+				return fmt.Errorf("dropping cached tables: %w", err)
+			}
 		}
 		if err := e.exec(ctx, "DELETE FROM "+filesTable); err != nil {
 			return err
@@ -501,6 +520,9 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 			); err != nil {
 				return fmt.Errorf("dropping cached tables: %w", err)
 			}
+			if err := e.dropRollups(ctx, t.name); err != nil {
+				return fmt.Errorf("dropping cached tables: %w", err)
+			}
 		}
 		if err := e.exec(ctx,
 			fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s AS %s", t.name, t.format.ParseSQL(emptyLines, "filename")),
@@ -509,6 +531,7 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 		); err != nil {
 			return err
 		}
+		t.rollupKept = e.rollupsKept(ctx, t)
 	}
 
 	seen := map[string]fileInfo{}
@@ -559,6 +582,20 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 		if !present[p] {
 			stale = append(stale, f)
 			stats.FilesRemoved++
+		}
+	}
+	// Summaries stop being read while the rows under them change, until
+	// the end of the load brings them up to date.
+	for _, t := range tables {
+		if !t.rollupKept {
+			continue
+		}
+		busy := len(todo[t.format.Name]) > 0
+		for _, f := range stale {
+			busy = busy || f.format == t.format.Name
+		}
+		if busy {
+			e.setRollup(t.name, false)
 		}
 	}
 	if len(stale) > 0 {
@@ -689,9 +726,29 @@ func (e *Engine) importFiles(ctx context.Context, t *tableSet, batch []fileInfo,
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+t.errors).Scan(&kept); err != nil {
 		return err
 	}
+	type span struct{ min, max sql.NullTime }
+	var spans []span
 	for i := range parse {
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s %s", t.name, parse[i])); err != nil {
-			return wrap(err)
+		if !t.rollupKept {
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s %s", t.name, parse[i])); err != nil {
+				return wrap(err)
+			}
+		} else {
+			// Through a scratch table, to see the times the rows span.
+			var s span
+			if _, err := tx.ExecContext(ctx, "CREATE OR REPLACE TEMP TABLE _import AS "+parse[i]); err != nil {
+				return wrap(err)
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO "+t.name+" SELECT * FROM _import"); err != nil {
+				return wrap(err)
+			}
+			if err := tx.QueryRowContext(ctx, "SELECT min(time), max(time) FROM _import").Scan(&s.min, &s.max); err != nil {
+				return wrap(err)
+			}
+			if _, err := tx.ExecContext(ctx, "DROP TABLE _import"); err != nil {
+				return wrap(err)
+			}
+			spans = append(spans, s)
 		}
 		room := MaxUnparsedKept - kept
 		if room <= 0 {
@@ -710,7 +767,13 @@ func (e *Engine) importFiles(ctx context.Context, t *tableSet, batch []fileInfo,
 	if err := e.recordFiles(ctx, tx, batch); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, s := range spans {
+		t.markChanged(s.min, s.max)
+	}
+	return nil
 }
 
 // recordFiles notes files as imported, in tx or a transaction of its own.
@@ -756,12 +819,24 @@ func (e *Engine) forget(ctx context.Context, files []fileInfo, tables map[string
 		}
 	}
 	var stmts []string
+	type span struct {
+		t        *tableSet
+		min, max sql.NullTime
+	}
+	var spans []span
 	for name := range formats {
 		t := tables[name]
 		if t == nil {
 			continue
 		}
 		in := "(SELECT source FROM _forget WHERE format = " + logformat.SQLString(name) + ")"
+		if t.rollupKept {
+			s := span{t: t}
+			if err := tx.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t.name+" WHERE source_file IN "+in).Scan(&s.min, &s.max); err != nil {
+				return err
+			}
+			spans = append(spans, s)
+		}
 		stmts = append(stmts,
 			"DELETE FROM "+t.name+" WHERE source_file IN "+in,
 			"DELETE FROM "+t.errors+" WHERE source_file IN "+in)
@@ -772,7 +847,13 @@ func (e *Engine) forget(ctx context.Context, files []fileInfo, tables map[string
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, s := range spans {
+		s.t.markChanged(s.min, s.max)
+	}
+	return nil
 }
 
 // TablesLine describes the tables in a line, such as "Table alb_logs: 12

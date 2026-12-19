@@ -475,3 +475,14 @@ func TestCheckAsk(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRollups(t *testing.T) {
+	for in, want := range map[string]int64{"auto": 0, "": 0, "ON": 1, "off": -1} {
+		if got, err := parseRollups(in); err != nil || got != want {
+			t.Errorf("%q: %d, %v", in, got, err)
+		}
+	}
+	if _, err := parseRollups("5m"); err == nil {
+		t.Error("5m taken")
+	}
+}

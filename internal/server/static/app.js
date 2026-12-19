@@ -1537,7 +1537,7 @@
       prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
       bucket: fmtBucket(d.bucket_seconds),
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), filterValue(k, d.filter[k])]),
-      peak: $("dash-peak").textContent, link, kpis, slos, panels, generated: new Date(),
+      peak: $("dash-peak").textContent, link, kpis, slos, panels, generated: new Date(), approx: !!d.approx,
       events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
@@ -1576,6 +1576,7 @@
       el("span", { class: "k", text: k + ":" }), " ", el("span", { class: "v", text: v }))) : ["none"]));
     row("Dashboard", el("a", { href: r.link, text: "Open in local-athena" }), " (while it runs, with these logs)");
     row("Generated", isoMin(r.generated) + " UTC by local-athena");
+    if (r.approx) row("≈", "Percentiles read from per-minute summaries, within a few percent; the counts are exact");
     body.append(el("h1", { text: r.title }), dl);
 
     if (r.events.length) {
@@ -1680,7 +1681,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       `- **Compared with:** ${mdEsc(rangeText(r.prevFrom, r.prevTo) + (r.compareNote ? ` (${r.compareNote})` : ""))}`,
       `- **Filters:** ${r.filters.length ? r.filters.map(([k, v]) => `${mdEsc(k)}: \`${mdCode(v)}\``).join(", ") : "none"}`,
       `- **Dashboard:** <${r.link}> (while local\\-athena runs, with these logs)`,
-      `- **Generated:** ${mdEsc(isoMin(r.generated) + " UTC by local-athena")}`, "");
+      `- **Generated:** ${mdEsc(isoMin(r.generated) + " UTC by local-athena")}`);
+    if (r.approx) out.push("- **≈:** percentiles read from per\\-minute summaries, within a few percent; the counts are exact");
+    out.push("");
     if (r.events.length) out.push("## Events", "", mdTable(["Time (UTC)", "What happened", "Source"], r.events.map((e) => [e.when, e.label, e.source])), "");
     out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
     if (r.peak) out.push(`Error rate, ${mdEsc(r.peak)}`, "");
@@ -1880,7 +1883,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const from = parseTs(d.from), to = parseTs(d.to);
     const tot = rowsOf(d.panels.totals.result)[0];
     $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}` +
-      (d.compare_note ? " · " + d.compare_note : "");
+      (d.compare_note ? " · " + d.compare_note : "") + (d.approx ? " · ≈ percentiles from per-minute summaries" : "");
+    $("dash-status").title = d.approx ? APPROX_NOTE : "";
     renderKpis(tot, (to - from) / 1000);
     renderSlos();
     renderCharts();
@@ -1904,11 +1908,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const cls = small ? "muted" : bad === 0 ? "" : (diff > 0) === (bad > 0) ? "bad" : "good";
       return el("span", { class: "delta " + cls, title: "Compared with " + compareName(dashData, true), text: text + " " + compareName() });
     };
-    const tile = (label, value, sub, d, cls = "") => box.append(el("div", { class: "kpi " + cls },
-      el("div", { class: "label", text: label }), el("div", { class: "value", text: value }),
-      el("div", { class: "sub", text: sub }), d));
+    const tile = (label, value, sub, d, cls = "") => {
+      const n = el("div", { class: "kpi " + cls },
+        el("div", { class: "label", text: label }), el("div", { class: "value", text: value }),
+        el("div", { class: "sub", text: sub }), d);
+      box.append(n);
+      return n;
+    };
     return { delta, tile };
   }
+  // Percentiles read from the per-minute summaries (long ranges of big
+  // tables) are within a few percent, and say so with a ≈.
+  const APPROX_NOTE = "Within a few percent: read from per-minute summaries of the logs, as the range is long. The counts are exact.";
+  const approxSec = (v, on) => (on && v != null ? "≈ " : "") + fmtSec(v);
 
   function renderKpis(t, seconds) {
     const req = num(t.requests), prevReq = num(t.prev_requests);
@@ -1918,8 +1930,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     tile("Requests", fmtCompact(req), `${(req / seconds).toFixed(req / seconds < 10 ? 2 : 0)} per second`, delta(req, prevReq, "rel", 0));
     tile("5xx errors", fmtPct(r5), `${fmtInt(num(t.s5xx))}` + (L().own_5xx ? ` · ${fmtInt(num(t.own_5xx))} ${L().own_5xx}` : " requests"), delta(r5, p5, "pts", 1), r5 >= 1 ? "alert" : "");
     tile("4xx errors", fmtPct(r4), `${fmtInt(num(t.s4xx))} requests`, delta(r4, p4, "pts", 1));
-    tile("p95 response", fmtSec(num(t.p95)), `p50 ${fmtSec(num(t.p50))} · ${L().latency}`, delta(num(t.p95), num(t.prev_p95), "rel", 1));
-    tile("p99 response", fmtSec(num(t.p99)), "slowest 1% of requests", delta(num(t.p99), num(t.prev_p99), "rel", 1));
+    const ap = !!dashData.approx;
+    const pt = [tile("p95 response", approxSec(num(t.p95), ap), `p50 ${approxSec(num(t.p50), ap)} · ${L().latency}`, delta(num(t.p95), num(t.prev_p95), "rel", 1)),
+      tile("p99 response", approxSec(num(t.p99), ap), "slowest 1% of requests", delta(num(t.p99), num(t.prev_p99), "rel", 1))];
+    if (ap) pt.forEach((n) => { n.title = APPROX_NOTE; });
     tile("Clients", fmtCompact(num(t.clients)), `${fmtBytes(t.sent_bytes)} sent`, delta(num(t.clients), num(t.prev_clients), "rel", 0));
   }
 
@@ -1996,7 +2010,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     plot.replaceChildren();
     if (!byTarget.size) return;
     const targets = [...byTarget.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    const from = parseTs(dashData.from).getTime(), to = parseTs(dashData.to).getTime();
+    // Cells start where the server buckets from: the range start, down to the minute.
+    const from = parseTs(dashData.heat_from || dashData.from).getTime(), to = parseTs(dashData.to).getTime();
     const step = dashData.heat_seconds * 1000, n = Math.max(1, Math.ceil((to - from) / step));
     const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
     const rowH = Math.round(18 * ts), T = 4, B = Math.round(20 * ts), R = 10;
@@ -2070,7 +2085,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     plot.replaceChildren();
     $("latheat-note").textContent = "";
     if (!rows.length || !edges.length) return;
-    const from = parseTs(dashData.from).getTime(), to = parseTs(dashData.to).getTime();
+    // Cells start where the server buckets from: the range start, down to the minute.
+    const from = parseTs(dashData.heat_from || dashData.from).getTime(), to = parseTs(dashData.to).getTime();
     const step = dashData.heat_seconds * 1000, n = Math.max(1, Math.ceil((to - from) / step));
     const cells = new Map(), colTotal = new Map(), bandTotal = new Map();
     let lo = Infinity, hi = -1, all = 0;
@@ -2439,9 +2455,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       lg.replaceChildren(...series.map((s) => el("span", { class: "lg" }, el("i", { class: s.cls }), s.label)));
       if (bands[id]) {
         const days = Math.max(...pts.map((p) => p.base ? p.base.days : 0));
-        lg.append(el("span", { class: "lg", title: `The lowest to highest at the same time of day over the previous ${days} days of logs. A dot marks a ${fmtBucketShort(dashData.bucket_seconds)} well outside it.` },
+        const approx = id === "latency" && dashData.approx_band ? " Its p95 is read from per-minute summaries, within a few percent." : "";
+        lg.append(el("span", { class: "lg", title: `The lowest to highest at the same time of day over the previous ${days} days of logs. A dot marks a ${fmtBucketShort(dashData.bucket_seconds)} well outside it.` + approx },
           el("i", { class: "c-band" }), bandName[id]));
       }
+      if (id === "latency" && dashData.approx) lg.append(el("span", { class: "lg muted", title: APPROX_NOTE, text: "≈ from per-minute summaries" }));
     }
     let peak = -1;
     pts.forEach((p, i) => { if (p.s5xx > 0 && (peak < 0 || p.r5 > pts[peak].r5)) peak = i; });
@@ -2491,11 +2509,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...STATUS_SERIES.filter((s) => p[s.key]).map((s) => tipRow(s.cls, s.label, fmtInt(p[s.key]))),
       ...(p.own5 ? [tipRow("c-5xx", "5xx " + L().own_5xx, fmtInt(p.own5))] : []),
       tipRow("c-5xx", "5xx rate", fmtPct(p.r5)), tipRow("c-4xx", "4xx rate", fmtPct(p.r4)),
-      ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))),
+      ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, approxSec(p[s.key], dashData.approx))),
       ...(p.base ? [el("div", { class: "tip-sub", text: `Normal at this time (previous ${p.base.days} days)` }),
         tipRow("c-band" + (p.out.requests ? " out" : ""), "Requests", `${fmtInt(p.base.reqLo)} – ${fmtInt(p.base.reqHi)}`),
         ...(p.base.r5Hi != null ? [tipRow("c-band" + (p.out.r5 ? " out" : ""), "5xx rate", `${fmtPct(p.base.r5Lo)} – ${fmtPct(p.base.r5Hi)}`)] : []),
-        ...(p.base.p95Hi != null ? [tipRow("c-band" + (p.out.p95 ? " out" : ""), "p95", `${fmtSec(p.base.p95Lo)} – ${fmtSec(p.base.p95Hi)}`)] : [])] : []),
+        ...(p.base.p95Hi != null ? [tipRow("c-band" + (p.out.p95 ? " out" : ""), "p95", `${approxSec(p.base.p95Lo, dashData.approx_band)} – ${fmtSec(p.base.p95Hi)}`)] : [])] : []),
       ...phaseSeries().filter((s) => p[s.key] != null).map((s) => tipRow(s.cls, s.label + " (avg)", fmtSec(p[s.key]))),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
         .map((m) => el("div", { class: "ev" + markClass(m) }, el("time", { text: hhmm(m.time) }),

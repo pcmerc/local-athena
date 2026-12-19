@@ -188,8 +188,18 @@ type Dashboard struct {
 	CompareTo     string `json:"compare_to"`
 	CompareNote   string `json:"compare_note,omitempty"`
 	BucketSeconds int    `json:"bucket_seconds"`
-	// HeatSeconds is the heatmaps' bucket, coarser than the charts'.
-	HeatSeconds int `json:"heat_seconds"`
+	// HeatSeconds is the heatmaps' bucket, coarser than the charts'; their
+	// first starts at HeatFrom (From, back to the minute), so each holds
+	// whole minutes.
+	HeatSeconds int    `json:"heat_seconds"`
+	HeatFrom    string `json:"heat_from,omitempty"`
+	// Approx: the range is long and the table big, so the totals, the
+	// series and the latency heatmap were read from per-minute summaries.
+	// Their counts are exact; p50/p95/p99 are within a few percent.
+	Approx bool `json:"approx,omitempty"`
+	// ApproxBand: the normal range was read from the summaries, at any
+	// range: its counts are exact, its p95 within a few percent.
+	ApproxBand bool `json:"approx_band,omitempty"`
 	// LatencyEdges: the latency heatmap's bands, as LatencyEdges.
 	LatencyEdges []float64                  `json:"latency_edges"`
 	Filter       DashboardFilter            `json:"filter"`
@@ -307,7 +317,11 @@ var baselineSQL = fmt.Sprintf(`WITH hist AS (
   WHERE time >= {from} - INTERVAL %[2]d DAY AND time < {to} - INTERVAL 1 DAY
     AND {conds}
   GROUP BY 1, 2
-), grid AS (
+), `, baselineDays+1, baselineDays) + baselineRest
+
+// baselineRest is the normal range after its hist: the grid of buckets
+// and days, and the lows and highs.
+var baselineRest = fmt.Sprintf(`grid AS (
   SELECT b.generate_series AS bucket, d.k
   FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval}) b, range(1, %[1]d) d(k)
   WHERE b.generate_series - to_days(CAST(d.k AS INTEGER)) >= {data_from}
@@ -622,6 +636,11 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
 	where := strings.Join(append([]string{inRange}, conds...), "\n  AND ")
+	heatFrom := from.Truncate(time.Minute)
+	// Per-minute summaries answer the long ranges of big tables, when the
+	// filters are ones they keep.
+	summed := e.hasRollup(t) && rollupFilter(req.Filter)
+	useRollup := summed && span > rollupLongRange
 	// The range and the period it is compared with, as long, for the "vs
 	// before" figures and the "what changed" panel. They never overlap, so
 	// {cur} tells them apart.
@@ -635,6 +654,7 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 		both = fmt.Sprintf("(%s OR (time >= %s AND time < %s))", inRange, tsLiteral(cmpFrom), tsLiteral(cmpTo))
 	}
 	prevWhere := strings.Join(append([]string{both}, conds...), "\n  AND ")
+	prevOnly := strings.Join(append([]string{fmt.Sprintf("time >= %s AND time < %s", tsLiteral(cmpFrom), tsLiteral(cmpTo))}, conds...), "\n  AND ")
 
 	// Placeholders in the queries below, filled from the format's mapping.
 	own := "false" // the front end answered 5xx itself
@@ -682,6 +702,8 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 		"{from}", tsLiteral(from), "{to}", tsLiteral(to),
 		"{conds}", condsSQL(conds),
 		"{data_from}", tsLiteral(dataFrom), "{data_to}", tsLiteral(dataTo),
+		"{heat_from}", tsLiteral(heatFrom),
+		"{rconds}", condsSQL(rollupConds(req.Filter)), "{prev_only}", prevOnly,
 	)
 	fields := strings.NewReplacer(
 		"{status}", spec.Status, "{upstream}", spec.Upstream, "{own}", own,
@@ -914,7 +936,7 @@ LIMIT 10`)
   UNION
   (SELECT target FROM per WHERE n5 > 0 ORDER BY n5 DESC, target LIMIT 4)
 )
-SELECT time_bucket({heat_interval}, time, {from}) AS bucket, {target} AS {target_col},
+SELECT time_bucket({heat_interval}, time, {heat_from}) AS bucket, {target} AS {target_col},
        count(*) AS requests,
        count(*) FILTER (WHERE {status} >= 500) AS "5xx"
 FROM {t}
@@ -924,7 +946,7 @@ GROUP BY 1, 2
 ORDER BY 2, 1`)
 	// How long requests took over time, in bands: what a p95 line hides,
 	// such as two speeds of request, or many piling up at a timeout.
-	queries["latency_heat"] = q(`SELECT time_bucket({heat_interval}, time, {from}) AS bucket, ` + latencyBand("lat") + ` AS band,
+	queries["latency_heat"] = q(`SELECT time_bucket({heat_interval}, time, {heat_from}) AS bucket, ` + latencyBand("lat") + ` AS band,
        count(*) AS requests,
        count(*) FILTER (WHERE s >= 500) AS "5xx"
 FROM (
@@ -961,8 +983,19 @@ LIMIT 10`)
 	}
 	// The normal range: what the previous days looked like at the same time
 	// of day, for ranges where a time of day means something.
+	approxBand := false
 	if bucket < 86400 && span <= maxBaselineSpan {
-		queries["baseline"] = q(baselineSQL)
+		if approxBand = summed; summed {
+			// Eight days of the table: the summaries, at any range.
+			queries["baseline"] = q("WITH " + rollupBaselineHist(t, from, to) + ", " + baselineRest)
+		} else {
+			queries["baseline"] = q(baselineSQL)
+		}
+	}
+	if useRollup {
+		queries["totals"] = q(rollupTotalsSQL(t, spec, from, to, cmpFrom, cmpTo))
+		queries["series"] = q(rollupSeriesSQL(t, spec, from, to))
+		queries["latency_heat"] = q(rollupLatencyHeatSQL(t, from, to))
 	}
 	if spec.TLSProtocol != "" {
 		tq := strings.NewReplacer("{tls_proto}", tlsExpr(spec.TLSProtocol), "{tls_cipher}", tlsExpr(spec.TLSCipher))
@@ -1015,6 +1048,9 @@ LIMIT 50`)
 		CompareNote:   cmpNote,
 		BucketSeconds: bucket,
 		HeatSeconds:   heatBucket,
+		HeatFrom:      heatFrom.Format(time.RFC3339),
+		Approx:        useRollup,
+		ApproxBand:    approxBand,
 		LatencyEdges:  LatencyEdges,
 		Filter:        req.Filter,
 		Panels:        make(map[string]*DashboardPanel, len(queries)),
