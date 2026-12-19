@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -92,7 +93,9 @@ func TestEvents(t *testing.T) {
 	if ev.ID == "" || ev.Time != "2026-12-10T10:31:30Z" || ev.Label != hostile || ev.Source != "" {
 		t.Fatalf("added: %+v", ev)
 	}
-	if st, err := os.Stat(store); err != nil || st.Mode().Perm() != 0o600 {
+	// Windows has no Unix permission bits: there the file is private by
+	// living in the user's own profile folder.
+	if st, err := os.Stat(store); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("saved file: %v %v", st, err)
 	}
 	if g := e.Status().Generation; g != gen+1 {
