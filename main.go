@@ -475,6 +475,18 @@ func printStats(st engine.LoadStats, o engine.Options) {
 	if st.UnparsedRows > 0 {
 		fmt.Fprintf(os.Stderr, "note: %d lines did not look like ALB logs; see table %s_unparsed\n", st.UnparsedRows, o.Table)
 	}
+	if st.FilesSkipped > 0 {
+		fmt.Fprintf(os.Stderr, "warning: skipped %d unreadable files (they are retried on the next start):\n", st.FilesSkipped)
+		for i, f := range st.Skipped {
+			if i == 5 {
+				break
+			}
+			fmt.Fprintf(os.Stderr, "  %s: %s\n", f.Path, f.Reason)
+		}
+		if st.FilesSkipped > 5 {
+			fmt.Fprintf(os.Stderr, "  ...and %d more\n", st.FilesSkipped-5)
+		}
+	}
 	if o.DBPath != "" {
 		fmt.Fprintf(os.Stderr, "Cache: %s\n", o.DBPath)
 	}

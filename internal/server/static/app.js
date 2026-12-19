@@ -42,11 +42,13 @@
     const s = info.stats;
     const stats = $("stats");
     stats.replaceChildren();
-    const add = (label, value, cls) => stats.append(el("span", { class: cls || "" }, el("b", { text: value }), " " + label));
+    const add = (label, value, cls, title) => stats.append(el("span", { class: cls || "", title: title || "" }, el("b", { text: value }), " " + label));
     add("rows", fmtInt(s.rows));
     add("files", fmtInt(s.files));
     if (s.min_time) add("", s.min_time.slice(0, 16) + " → " + s.max_time.slice(0, 16));
     if (s.unparsed_rows) add("unparsed lines", fmtInt(s.unparsed_rows), "warn");
+    if (s.files_skipped) add("unreadable files", fmtInt(s.files_skipped), "warn",
+      (s.skipped || []).map(f => `${f.path}: ${f.reason}`).join("\n"));
 
     const samples = $("samples");
     samples.replaceChildren();

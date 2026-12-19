@@ -1,0 +1,108 @@
+package engine
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// writeBadFiles fills dir with good logs and every kind of bad file seen in
+// real buckets, and returns the names that must be skipped.
+func writeBadFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	writeGz(t, filepath.Join(dir, "good1.log.gz"), lineFull, lineOld)
+	writeGz(t, filepath.Join(dir, "good2.log.gz"), lineFull)
+	write := func(name string, data []byte) {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write([]byte(strings.Repeat(lineFull+"\n", 200)))
+	zw.Close()
+
+	write("empty.log.gz", nil)                         // imported: no rows
+	write("plain-text.log.gz", []byte(lineFull+"\n"))  // imported as text
+	write("gzipped.log", gz.Bytes())                   // imported as gzip
+	write("truncated.log.gz", gz.Bytes()[:gz.Len()/2]) // skipped
+	write("magic-only.log.gz", []byte{0x1f, 0x8b})     // skipped
+	write("binary.log.gz", []byte{0x00, 0x01, 0x02})   // skipped
+	return []string{"binary.log.gz", "magic-only.log.gz", "truncated.log.gz"}
+}
+
+func skippedNames(st LoadStats) []string {
+	var names []string
+	for _, f := range st.Skipped {
+		names = append(names, filepath.Base(f.Path))
+	}
+	sort.Strings(names)
+	return names
+}
+
+func TestSkipsUnreadableFiles(t *testing.T) {
+	for _, lazy := range []bool{false, true} {
+		dir := t.TempDir()
+		wantSkipped := writeBadFiles(t, dir)
+		o := Options{Source: dir, Lazy: lazy}
+		if !lazy {
+			o.DBPath = filepath.Join(t.TempDir(), "c.duckdb")
+		}
+		e := open(t, o)
+		st, err := e.Load(context.Background())
+		if err != nil {
+			t.Fatalf("lazy=%v: %v", lazy, err)
+		}
+		// good1 (2) + good2 (1) + plain-text (1) + gzipped (200)
+		if st.Rows != 204 {
+			t.Errorf("lazy=%v: rows = %d, want 204", lazy, st.Rows)
+		}
+		if got := skippedNames(st); strings.Join(got, ",") != strings.Join(wantSkipped, ",") || st.FilesSkipped != 3 {
+			t.Errorf("lazy=%v: skipped %d %v, want %v", lazy, st.FilesSkipped, got, wantSkipped)
+		}
+		for _, f := range st.Skipped {
+			if f.Reason == "" || strings.Contains(f.Reason, f.Path) {
+				t.Errorf("lazy=%v: reason for %s: %q", lazy, f.Path, f.Reason)
+			}
+		}
+		if !lazy {
+			if st.FilesLoadedNow != 5 {
+				t.Errorf("files loaded now = %d, want 5", st.FilesLoadedNow)
+			}
+			// Skipped files are retried; the rest are cached.
+			e.Close()
+			e2 := open(t, o)
+			st2, err := e2.Load(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st2.Rows != 204 || st2.FilesSkipped != 3 || st2.FilesLoadedNow != 0 {
+				t.Errorf("second load: rows %d, skipped %d, new %d", st2.Rows, st2.FilesSkipped, st2.FilesLoadedNow)
+			}
+		}
+	}
+}
+
+// A bad file in the middle of a big batch costs only itself.
+func TestSkipsBadFileInBatch(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 50; i++ {
+		writeGz(t, filepath.Join(dir, "f"+string(rune('a'+i/26))+string(rune('a'+i%26))+".log.gz"), lineFull)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "zzz.log.gz"), []byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := open(t, Options{Source: dir, DBPath: filepath.Join(t.TempDir(), "c.duckdb")})
+	st, err := e.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Rows != 50 || st.FilesSkipped != 1 || filepath.Base(st.Skipped[0].Path) != "zzz.log.gz" {
+		t.Errorf("rows %d, skipped %+v", st.Rows, st.Skipped)
+	}
+}
