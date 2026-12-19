@@ -130,7 +130,50 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
     Browsers allow these on `localhost` only (or HTTPS), not over plain HTTP
     on another address.
 - The checks run in the local-athena process: the browser doesn't need to be
-  open. Nothing is sent anywhere else. In Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
+  open. Nothing is sent anywhere else unless you add `--notify` (below). In
+  Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
+
+#### Sending alerts to Slack or a webhook
+
+`--notify` also posts each alert, and its end, to a webhook:
+
+```bash
+export SLACK_HOOK='https://hooks.slack.com/services/…'   # or keep it in a secrets manager
+local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,stale>20m' --notify env:SLACK_HOOK
+local-athena notify-test env:SLACK_HOOK                   # check it works first
+```
+
+- A Slack [incoming webhook](https://api.slack.com/messaging/webhooks) gets
+  a readable message: the rule, the table, the value against the threshold,
+  and for the end how long it lasted and the worst it got. Any other URL
+  gets JSON:
+
+  ```json
+  {"type": "alert", "state": "resolved", "rule": "5xx>2%", "table": "alb_logs",
+   "value": "5xx 0.4%", "detail": "85 of 20400 requests in the newest 5 min of logs",
+   "peak": "5xx 21.2%", "since": "2026-12-19T09:20:20Z", "lasted_seconds": 20,
+   "at": "2026-12-19T09:20:40Z", "source": "s3://my-bucket/AWSLogs/…",
+   "message": "Resolved 5xx>2% after 20 s: …"}
+  ```
+
+  `state` is `firing`, `resolved`, or `test` from `notify-test`. Put
+  `slack:` or `json:` in front of the URL to pick the format yourself (for a
+  Slack-compatible service, or JSON to a Slack workflow).
+- A webhook URL is a password: anyone who has it can post. `env:NAME` reads
+  it from an environment variable, so it stays out of your shell history and
+  the process list (`LOCAL_ATHENA_NOTIFY` works too). local-athena never
+  prints it: the terminal says `Slack (hooks.slack.com)`, and errors name
+  only the host.
+- Only `https://` URLs are accepted, and redirects aren't followed (a
+  redirect would send the alert somewhere you didn't name). The proxy
+  settings in `HTTPS_PROXY` apply.
+- Sending happens in the background, so a slow webhook doesn't hold up the
+  checks. A failed send is tried again 3 times over about 40 seconds (longer
+  if the server asks with `Retry-After`), then the terminal says it wasn't
+  sent. At most 10 messages a minute go to each webhook; past that, the
+  terminal says so and they resume once the minute allows.
+- Repeat `--notify` for more than one webhook. It needs `--follow` and
+  `--alert`; `check` doesn't send anything, its exit code is for your script.
 
 #### Checking from a script
 
@@ -608,6 +651,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
 | `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--notify` | | with `--alert`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access |

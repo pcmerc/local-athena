@@ -29,6 +29,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/logformat"
+	"github.com/pcmerc/local-athena/internal/notify"
 	"github.com/pcmerc/local-athena/internal/repl"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -45,6 +46,7 @@ Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix>
   local-athena sample <folder> [--log-format F|all]   write demo logs
   local-athena check <source> --alert RULE [flags]    check alert rules once; exit 1 if any fires
+  local-athena notify-test <webhook | env:NAME>...    send a test message to --notify webhooks
   local-athena geoip download                         fetch free GeoIP databases
   local-athena version
 
@@ -94,6 +96,7 @@ type cli struct {
 	events      string
 	alerts      alertFlags
 	alertQuiet  time.Duration
+	notify      listFlag
 
 	profile    string
 	region     string
@@ -133,6 +136,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
 	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m or stale>20m (no new logs for 20 minutes); repeat it or separate rules with commas")
+	fs.Var(&c.notify, "notify", "with --alert: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
@@ -241,6 +245,8 @@ func run(args []string) error {
 			return runSample(args[1:])
 		case "check":
 			return runCheck(args[1:])
+		case "notify-test":
+			return runNotifyTest(args[1:])
 		case "geoip":
 			return runGeoIP(args[1:])
 		case "version":
@@ -288,6 +294,10 @@ func runMain(args []string, check bool) error {
 	if err != nil {
 		return err
 	}
+	targets, err := notifyTargets(c, os.Getenv)
+	if err != nil {
+		return err
+	}
 	switch {
 	case c.check:
 		if err := checkCheck(c); err != nil {
@@ -301,6 +311,22 @@ func runMain(args []string, check bool) error {
 	// following is set once the first import is done and --follow takes
 	// over: from then on an S3 check is quiet unless it finds something.
 	var following atomic.Bool
+	var notifier *notify.Notifier
+	if len(targets) > 0 {
+		notifier = notify.New(targets, notify.Options{
+			UserAgent: "local-athena/" + version,
+			Logf: func(f string, a ...any) {
+				fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(f, a...))
+			},
+		})
+		defer func() {
+			// What is queued gets a few seconds to go out.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			notifier.Close(ctx)
+		}()
+	}
+	var notifySource string
 	opts := engine.Options{
 		Table:       c.table,
 		Format:      c.logFormat,
@@ -313,6 +339,7 @@ func runMain(args []string, check bool) error {
 		AlertQuiet:  c.alertQuiet,
 		OnAlert: func(a engine.AlertChange) {
 			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), a.Message)
+			notifier.Send(alertMessage(a, notifySource, time.Now()))
 		},
 	}
 	src := pos[0]
@@ -363,6 +390,10 @@ func runMain(args []string, check bool) error {
 			return err
 		}
 		opts.Source = abs
+	}
+	notifySource = opts.SourceLabel
+	if notifySource == "" {
+		notifySource = opts.Source
 	}
 
 	switch {
@@ -484,12 +515,107 @@ func runMain(args []string, check bool) error {
 			}
 			fmt.Fprintf(os.Stderr, "Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
 		}
+		if len(targets) > 0 {
+			var names []string
+			for _, t := range targets {
+				names = append(names, t.Label)
+			}
+			fmt.Fprintf(os.Stderr, "Sending alerts to %s.\n", strings.Join(names, ", "))
+		}
 		go e.Follow(ctx, c.followEvery, followReport(e.Stats()))
 	}
 	if !c.noBrowser {
 		openBrowser(url)
 	}
 	return srv.Serve(ctx)
+}
+
+// listFlag collects a flag given more than once.
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+
+func (l *listFlag) Set(v string) error {
+	if strings.TrimSpace(v) == "" {
+		return errors.New("give a value")
+	}
+	*l = append(*l, v)
+	return nil
+}
+
+// notifyTargets reads the --notify webhooks, and refuses them where no alert
+// would ever be sent.
+func notifyTargets(c cli, getenv func(string) string) ([]notify.Target, error) {
+	if len(c.notify) == 0 {
+		return nil, nil
+	}
+	switch {
+	case c.check:
+		return nil, errors.New("--notify is for --follow: check reports on stdout and in its exit code, so a script decides what to send")
+	case len(c.alerts) == 0:
+		return nil, errors.New("--notify sends alerts: give the rules with --alert (and --follow)")
+	}
+	var out []notify.Target
+	for _, spec := range c.notify {
+		t, err := notify.Parse(spec, getenv)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// alertMessage is an alert change as a notification.
+func alertMessage(a engine.AlertChange, source string, now time.Time) notify.Message {
+	m := notify.Message{State: "resolved", Rule: a.Rule, Table: a.Table, Value: a.Value, Detail: a.Detail,
+		Text: a.Message, Since: a.Started, Lasted: a.Lasted, Peak: a.Peak, At: now, Source: source}
+	if a.Firing {
+		m.State = "firing"
+	}
+	return m
+}
+
+// runNotifyTest sends a test message to each webhook given, or to the ones
+// LOCAL_ATHENA_NOTIFY names, and says which got there.
+func runNotifyTest(args []string) error {
+	fs := flag.NewFlagSet("local-athena notify-test", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), "Usage: local-athena notify-test <webhook | env:NAME>...\n\nSends a test message to each webhook, as --notify would send an alert.\nWith none given, uses LOCAL_ATHENA_NOTIFY.\n")
+	}
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		if v := os.Getenv(envPrefix + "NOTIFY"); v != "" {
+			pos = []string{v}
+		}
+	}
+	if len(pos) == 0 {
+		fs.Usage()
+		return errors.New("give a webhook URL, or env:NAME for one in an environment variable")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	failed := 0
+	for _, spec := range pos {
+		t, err := notify.Parse(spec, os.Getenv)
+		if err != nil {
+			return err
+		}
+		m := notify.Message{Rule: "test", Text: "local-athena can post here: a test of --notify", At: time.Now()}
+		if err := notify.Test(ctx, t, m, notify.Options{UserAgent: "local-athena/" + version}); err != nil {
+			failed++
+			fmt.Fprintf(os.Stderr, "%s: %v\n", t.Label, err)
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "%s: sent\n", t.Label)
+	}
+	if failed > 0 {
+		return codeError{1, nil}
+	}
+	return nil
 }
 
 // alertFlags collects --alert rules, from repeated flags or a comma list.

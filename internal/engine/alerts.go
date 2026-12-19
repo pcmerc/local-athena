@@ -133,6 +133,10 @@ const maxAlertHistory = 50
 type AlertChange struct {
 	Alert
 	Message string // one line, for the terminal and the event marker
+	// Started is when it started firing; Lasted, for one that stopped, how
+	// long it fired.
+	Started time.Time
+	Lasted  time.Duration
 }
 
 type alertState struct {
@@ -394,6 +398,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 			if firing != st.firing {
 				st.firing = firing
 				st.clearSince = time.Time{}
+				var peak string
 				if firing {
 					ep := &AlertEpisode{Rule: r.Text, Table: t.name, Start: now.UTC().Format(time.RFC3339), Value: text, Peak: text, start: now}
 					st.episode, st.peak = ep, v
@@ -402,6 +407,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 						e.alertHistory = e.alertHistory[len(e.alertHistory)-maxAlertHistory:]
 					}
 				} else if ep := st.episode; ep != nil {
+					peak = ep.Peak
 					ep.End = now.UTC().Format(time.RFC3339)
 					ep.Seconds = now.Sub(ep.start).Seconds()
 					st.episode = nil
@@ -413,9 +419,12 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				if firing {
 					st.since = now
 				}
-				a := Alert{Rule: r.Text, Table: t.name, Firing: firing, Value: text, Detail: detail}
+				a := Alert{Rule: r.Text, Table: t.name, Firing: firing, Value: text, Detail: detail, Peak: peak}
+				change := AlertChange{Alert: a, Started: st.since}
 				if firing {
-					a.Since = now.UTC().Format(time.RFC3339)
+					change.Since = now.UTC().Format(time.RFC3339)
+				} else {
+					change.Lasted = now.Sub(st.since)
 				}
 				msg := fmt.Sprintf("Alert %s: %s, over %s (%s) in %s", r.Text, text, r.threshold(), detail, t.name)
 				if !r.Above {
@@ -424,7 +433,8 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				if !firing {
 					msg = fmt.Sprintf("Resolved %s after %s: %s (%s) in %s", r.Text, fmtLasted(now.Sub(st.since)), text, detail, t.name)
 				}
-				changes = append(changes, AlertChange{Alert: a, Message: msg})
+				change.Message = msg
+				changes = append(changes, change)
 				e.alertMu.Unlock()
 				e.markAlert(at, msg)
 				continue

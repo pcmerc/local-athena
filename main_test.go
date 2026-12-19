@@ -223,3 +223,46 @@ func TestReportCheck(t *testing.T) {
 		t.Errorf("nothing to check: %v", err)
 	}
 }
+
+func TestNotifyTargets(t *testing.T) {
+	env := map[string]string{"HOOK": "https://hooks.slack.com/services/T/B/secret"}
+	getenv := func(k string) string { return env[k] }
+	rules := alertFlags{}
+	if err := rules.Set("5xx>2%"); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := notifyTargets(cli{follow: true, alerts: rules, notify: listFlag{"env:HOOK", "https://example.com/h"}}, getenv)
+	if err != nil || len(ts) != 2 || ts[0].Label != "Slack (hooks.slack.com)" || ts[1].Label != "JSON (example.com)" {
+		t.Errorf("%+v %v", ts, err)
+	}
+	if ts, err := notifyTargets(cli{follow: true, alerts: rules}, getenv); ts != nil || err != nil {
+		t.Errorf("none: %v %v", ts, err)
+	}
+	for _, c := range []cli{
+		{follow: true, notify: listFlag{"https://example.com/h"}},              // no rules
+		{check: true, alerts: rules, notify: listFlag{"https://example.com/h"}}, // check
+		{follow: true, alerts: rules, notify: listFlag{"http://example.com/h"}}, // not https
+	} {
+		if _, err := notifyTargets(c, getenv); err == nil {
+			t.Errorf("%+v: accepted", c)
+		}
+	}
+	var l listFlag
+	if l.Set("  ") == nil {
+		t.Error("empty --notify accepted")
+	}
+}
+
+func TestAlertMessage(t *testing.T) {
+	start := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	a := engine.AlertChange{Alert: engine.Alert{Rule: "5xx>2%", Table: "alb_logs", Value: "5xx 0.2%", Peak: "5xx 7.0%"},
+		Message: "Resolved 5xx>2% after 12 min: …", Started: start, Lasted: 12 * time.Minute}
+	m := alertMessage(a, "s3://b/p", start.Add(12*time.Minute))
+	if m.State != "resolved" || m.Peak != "5xx 7.0%" || m.Lasted != 12*time.Minute || m.Source != "s3://b/p" || !m.Since.Equal(start) {
+		t.Errorf("%+v", m)
+	}
+	a.Firing = true
+	if m := alertMessage(a, "", start); m.State != "firing" {
+		t.Errorf("%+v", m)
+	}
+}
