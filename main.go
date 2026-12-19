@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -45,7 +47,7 @@ NLB, Classic), CloudFront, S3 server access, VPC Flow Logs and WAF.
 Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix>
   local-athena sample <folder> [--log-format F|all]   write demo logs
-  local-athena check <source> --alert RULE [flags]    check alert rules once; exit 1 if any fires
+  local-athena check <source> --alert RULE [flags]    check alert rules (or --slo burn rates) once; exit 1 if any fires
   local-athena notify-test <webhook | env:NAME>...    send a test message to --notify webhooks
   local-athena geoip download                         fetch free GeoIP databases
   local-athena version
@@ -97,6 +99,7 @@ type cli struct {
 	alerts      alertFlags
 	alertQuiet  time.Duration
 	notify      listFlag
+	slos        sloFlags
 
 	profile    string
 	region     string
@@ -136,6 +139,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
 	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m or stale>20m (no new logs for 20 minutes); repeat it or separate rules with commas")
+	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
@@ -308,6 +312,10 @@ func runMain(args []string, check bool) error {
 			return err
 		}
 	}
+	if c.follow || c.check {
+		// An objective's fast and slow burns are alerts like the others.
+		c.alerts = append(c.alerts, engine.BurnRules(c.slos)...)
+	}
 	// following is set once the first import is done and --follow takes
 	// over: from then on an S3 check is quiet unless it finds something.
 	var following atomic.Bool
@@ -337,6 +345,7 @@ func runMain(args []string, check bool) error {
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
 		AlertQuiet:  c.alertQuiet,
+		SLOs:        c.slos,
 		OnAlert: func(a engine.AlertChange) {
 			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), a.Message)
 			notifier.Send(alertMessage(a, notifySource, time.Now()))
@@ -460,7 +469,11 @@ func runMain(args []string, check bool) error {
 	}
 	printStats(st, opts)
 	if c.check {
-		return reportCheck(os.Stdout, e.Alerts(), c.format == "json")
+		slos, err := e.SLOs(ctx, "")
+		if err != nil {
+			return err
+		}
+		return reportCheck(os.Stdout, e.Alerts(), slos, c.format == "json")
 	}
 
 	limit := c.limit
@@ -552,8 +565,8 @@ func notifyTargets(c cli, getenv func(string) string) ([]notify.Target, error) {
 	switch {
 	case c.check:
 		return nil, errors.New("--notify is for --follow: check reports on stdout and in its exit code, so a script decides what to send")
-	case len(c.alerts) == 0:
-		return nil, errors.New("--notify sends alerts: give the rules with --alert (and --follow)")
+	case len(c.alerts) == 0 && len(c.slos) == 0:
+		return nil, errors.New("--notify sends alerts: give the rules with --alert or --slo (and --follow)")
 	}
 	var out []notify.Target
 	for _, spec := range c.notify {
@@ -616,6 +629,74 @@ func runNotifyTest(args []string) error {
 		return codeError{1, nil}
 	}
 	return nil
+}
+
+// sloFlags collects --slo objectives, from repeated flags or a comma list.
+type sloFlags []engine.SLO
+
+func (s *sloFlags) String() string {
+	var out []string
+	for _, o := range *s {
+		out = append(out, o.Text)
+	}
+	return strings.Join(out, ",")
+}
+
+func (s *sloFlags) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		o, err := engine.ParseSLO(part)
+		if err != nil {
+			return err
+		}
+		*s = append(*s, o)
+	}
+	return nil
+}
+
+func days(d float64) string {
+	if d == 1 {
+		return "1 day"
+	}
+	return strconv.FormatFloat(d, 'f', -1, 64) + " days"
+}
+
+// budgetText says how an objective stands: "99.95% good of 5790 requests;
+// 48% of the error budget left (3.2 days of logs)".
+func budgetText(st engine.SLOStatus) string {
+	if st.Good == nil || st.BudgetLeft == nil {
+		return "no requests to judge"
+	}
+	s := fmt.Sprintf("%s good of %d requests; ", pct(*st.Good), st.Requests)
+	switch left := *st.BudgetLeft; {
+	case left >= 1:
+		s += fmt.Sprintf("%.0f%% of the error budget left", math.Floor(left))
+	case left > 0:
+		s += "under 1% of the error budget left"
+	default:
+		s += fmt.Sprintf("error budget spent (%.0f%% of it used)", 100-left)
+	}
+	if covered := st.CoveredSeconds / 86400; covered < st.PeriodDays*0.99 {
+		s += fmt.Sprintf(", from %.1f days of logs", covered)
+	}
+	if st.State != "ok" && st.State != "exhausted" {
+		s += "; " + st.State
+	}
+	return s
+}
+
+// pct writes a share of good requests with enough digits to tell 99.9 from
+// 99.95.
+func pct(v float64) string {
+	switch {
+	case v >= 99.99 && v < 100:
+		return strconv.FormatFloat(math.Floor(v*1000)/1000, 'f', 3, 64) + "%"
+	case v >= 99:
+		return strconv.FormatFloat(math.Floor(v*100)/100, 'f', 2, 64) + "%"
+	}
+	return strconv.FormatFloat(v, 'f', 1, 64) + "%"
 }
 
 // alertFlags collects --alert rules, from repeated flags or a comma list.
@@ -1008,17 +1089,17 @@ func plural(n int, what string) string {
 // checkCheck vets the flags of the check command.
 func checkCheck(c cli) error {
 	switch {
-	case len(c.alerts) == 0:
-		return errors.New("check needs a rule: --alert '5xx>1%', say (repeat it or separate rules with commas)")
+	case len(c.alerts) == 0 && len(c.slos) == 0:
+		return errors.New("check needs a rule: --alert '5xx>1%', say, or an objective: --slo 'availability=99.9%' (repeat them or separate with commas)")
 	case c.follow || c.execute != "" || c.repl:
 		return errors.New("check runs once and exits: leave out --follow, -e and --repl")
 	}
 	return nil
 }
 
-// reportCheck prints how each rule stands, a line each (or JSON), and ends
-// with exit code 1 if any fires.
-func reportCheck(w io.Writer, alerts []engine.Alert, asJSON bool) error {
+// reportCheck prints how each rule stands, a line each (or JSON), then each
+// objective's error budget, and ends with exit code 1 if any rule fires.
+func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, asJSON bool) error {
 	if len(alerts) == 0 {
 		return codeError{2, errors.New("nothing to check: the rules apply to HTTP logs (ALB, Classic ELB, CloudFront, S3 access) and there are none")}
 	}
@@ -1044,7 +1125,11 @@ func reportCheck(w io.Writer, alerts []engine.Alert, asJSON bool) error {
 	if asJSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(map[string]any{"firing": firing, "results": out}); err != nil {
+		v := map[string]any{"firing": firing, "results": out}
+		if slos != nil {
+			v["slos"] = slos
+		}
+		if err := enc.Encode(v); err != nil {
 			return err
 		}
 	} else {
@@ -1060,6 +1145,9 @@ func reportCheck(w io.Writer, alerts []engine.Alert, asJSON bool) error {
 				what += " (" + r.Detail + ")"
 			}
 			fmt.Fprintf(w, "%-7s %s on %s: %s\n", strings.ToUpper(r.Status), r.Rule, r.Table, what)
+		}
+		for _, st := range slos {
+			fmt.Fprintf(w, "%-7s %s over %s on %s: %s\n", "BUDGET", st.Name, days(st.PeriodDays), st.Table, budgetText(st))
 		}
 	}
 	if firing > 0 {

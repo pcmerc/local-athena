@@ -15,10 +15,13 @@ import (
 // "requests<100/10m", or "stale>20m" (no new log entry for 20 minutes).
 type AlertRule struct {
 	Text      string        `json:"rule"`
-	Metric    string        `json:"metric"` // 5xx, 4xx, p50, p95, p99, requests or stale
+	Metric    string        `json:"metric"` // 5xx, 4xx, p50, p95, p99, requests, stale or burn
 	Above     bool          `json:"above"`  // > rather than <
 	Threshold float64       `json:"threshold"`
 	Window    time.Duration `json:"-"`
+	// For a burn rule (BurnRules): the objective, and which burn alert.
+	slo  *SLO
+	burn int
 }
 
 const (
@@ -302,6 +305,8 @@ func (r AlertRule) threshold() string {
 		return strconv.FormatFloat(r.Threshold, 'f', -1, 64)
 	case "stale":
 		return fmtAge(time.Duration(r.Threshold))
+	case "burn":
+		return strconv.FormatFloat(r.Threshold, 'f', -1, 64) + "x"
 	}
 	return fmtSeconds(r.Threshold)
 }
@@ -328,6 +333,12 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	}
 	cache := map[key]windowStats{}
 	errs := map[key]error{}
+	type sloKey struct {
+		t *tableSet
+		s *SLO
+	}
+	sloCache := map[sloKey]SLOStatus{}
+	sloErrs := map[sloKey]error{}
 	var changes []AlertChange
 	e.alertMu.Lock()
 	e.alertTables = names
@@ -337,17 +348,42 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	e.alertMu.Unlock()
 	for _, r := range e.opts.Alerts {
 		for _, t := range tables {
-			k := key{t, r.Window}
-			if r.Metric == "stale" {
-				k.w = time.Minute // any window: only the newest time is used
-			}
-			w, seen := cache[k]
-			if !seen && errs[k] == nil {
-				var err error
-				if w, err = e.windowStats(ctx, t, k.w); err != nil {
-					errs[k] = err
+			var (
+				v            float64
+				text, detail string
+				ok           bool
+				newest       time.Time
+				measureErr   error
+			)
+			if r.slo != nil {
+				k := sloKey{t, r.slo}
+				st, seen := sloCache[k]
+				if !seen {
+					var err error
+					if st, err = e.sloStatus(ctx, t, *r.slo); err != nil {
+						sloErrs[k] = err
+					}
+					sloCache[k] = st
 				}
-				cache[k] = w
+				measureErr = sloErrs[k]
+				v, text, detail, ok = r.measureBurn(st)
+				newest = st.at
+			} else {
+				k := key{t, r.Window}
+				if r.Metric == "stale" {
+					k.w = time.Minute // any window: only the newest time is used
+				}
+				w, seen := cache[k]
+				if !seen && errs[k] == nil {
+					var err error
+					if w, err = e.windowStats(ctx, t, k.w); err != nil {
+						errs[k] = err
+					}
+					cache[k] = w
+				}
+				measureErr = errs[k]
+				v, text, detail, ok = r.measure(w, now)
+				newest = w.newest
 			}
 			e.alertMu.Lock()
 			st := e.alertState[alertKey(r.Text, t.name)]
@@ -355,12 +391,11 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				st = &alertState{}
 				e.alertState[alertKey(r.Text, t.name)] = st
 			}
-			if err := errs[k]; err != nil {
-				st.err = err.Error()
+			if measureErr != nil {
+				st.err = measureErr.Error()
 				e.alertMu.Unlock()
 				continue
 			}
-			v, text, detail, ok := r.measure(w, now)
 			st.err, st.detail = "", detail
 			if !ok {
 				// Too little to go on: the rule stays as it was.
@@ -412,7 +447,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 					ep.Seconds = now.Sub(ep.start).Seconds()
 					st.episode = nil
 				}
-				at := w.newest
+				at := newest
 				if r.Metric == "stale" || at.IsZero() {
 					at = now
 				}

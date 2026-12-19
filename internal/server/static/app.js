@@ -1196,6 +1196,11 @@
       label: k.querySelector(".label").textContent, value: k.querySelector(".value").textContent,
       sub: k.querySelector(".sub").textContent, delta: (k.querySelector(".delta") || {}).textContent || "",
     }));
+    const slos = [...$("dash-slos").querySelectorAll(".slo")].map((k) => ({
+      label: k.querySelector(".label span").textContent, value: k.querySelector(".value").textContent,
+      sub: k.querySelector(".sub").textContent, state: (k.querySelector(".slo-state") || {}).textContent || "ok",
+      burn: [...k.querySelectorAll(".burn")].map((b) => b.textContent).join(", "),
+    }));
     const panels = [];
     for (const p of PANELS) {
       const panel = d.panels[p.id];
@@ -1217,7 +1222,7 @@
       prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
       bucket: fmtBucket(d.bucket_seconds),
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
-      peak: $("dash-peak").textContent, link, kpis, panels, generated: new Date(),
+      peak: $("dash-peak").textContent, link, kpis, slos, panels, generated: new Date(),
       events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
@@ -1265,6 +1270,7 @@
         el("table", { class: "mini" }, el("thead", {}, el("tr", {}, el("th", { text: "time" }), el("th", { text: "what happened" }), el("th", { text: "source" }))), tb))));
     }
     body.append(el("h2", { text: "Figures" }), $("dash-kpis").cloneNode(true));
+    if (r.slos.length) body.append(el("h2", { text: "Objectives" }), $("dash-slos").cloneNode(true));
     const charts = el("div", { class: "charts" });
     for (const f of $("dash-charts").querySelectorAll("figure.chart")) {
       if (f.classList.contains("hidden")) continue;
@@ -1357,6 +1363,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
     if (r.peak) out.push(`Error rate, ${mdEsc(r.peak)}`, "");
     out.push("The charts are in the HTML report.", "");
+    if (r.slos.length) out.push("## Objectives", "", mdTable(["Objective", "Error budget", "Requests", "State", "Burn rate"], r.slos.map((k) => [k.label, k.value, k.sub, k.state, k.burn])), "");
     for (const p of r.panels) {
       out.push(`## ${mdEsc(p.title)}`, "");
       if (p.hint) out.push(mdEsc(p.hint), "");
@@ -1523,6 +1530,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}` +
       (d.compare_note ? " · " + d.compare_note : "");
     renderKpis(tot, (to - from) / 1000);
+    renderSlos();
     renderCharts();
     renderPanels();
     renderEvents();
@@ -1554,6 +1562,51 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     tile("p95 response", fmtSec(num(t.p95)), `p50 ${fmtSec(num(t.p50))} · ${L().latency}`, delta(num(t.p95), num(t.prev_p95), "rel", 1));
     tile("p99 response", fmtSec(num(t.p99)), "slowest 1% of requests", delta(num(t.p99), num(t.prev_p99), "rel", 1));
     tile("Clients", fmtCompact(num(t.clients)), `${fmtBytes(t.sent_bytes)} sent`, delta(num(t.clients), num(t.prev_clients), "rel", 0));
+  }
+
+  // Objectives (--slo): the error budget left over each one's own period, up
+  // to the newest log entry, whatever range and filters are on show.
+  const fmtRate = (r) => r >= 10 ? String(Math.round(r)) : String(+r.toFixed(1));
+  const fmtGood = (v) => v >= 99.99 && v < 100 ? (Math.floor(v * 1000) / 1000).toFixed(3) + "%" : v >= 99 ? (Math.floor(v * 100) / 100).toFixed(2) + "%" : v.toFixed(1) + "%";
+  const SLO_HELP = {
+    ok: "Within budget, and not burning it fast.",
+    "slow burn": "Spending the budget 6× faster than lasts the period, over the newest 6 hours and 30 minutes: 5% of a 30-day budget in 6 hours.",
+    "fast burn": "Spending the budget 14.4× faster than lasts the period, over the newest hour and 5 minutes: 2% of a 30-day budget in an hour.",
+    exhausted: "More bad requests in the period than the objective allows.",
+    unknown: "Too few requests in the period to judge.",
+  };
+  function renderSlos() {
+    const box = $("dash-slos"), list = dashData.slos || [];
+    box.classList.toggle("hidden", !list.length);
+    box.replaceChildren();
+    for (const s of list) {
+      const left = s.budget_left, state = s.state;
+      const cls = state === "fast burn" || state === "exhausted" ? "bad" : state === "slow burn" || (left != null && left < 25) ? "warn" : state === "unknown" ? "muted" : "good";
+      const period = s.period_days === 1 ? "1 day" : `${s.period_days} days`;
+      const what = s.kind === "latency" ? `requests faster than ${fmtSec(s.threshold_seconds)}` : "requests without a 5xx";
+      const label = el("div", { class: "label" }, el("span", { text: `${s.name[0].toUpperCase()}${s.name.slice(1)} · ${period}` }));
+      if (state !== "ok") label.append(el("span", { class: "slo-state " + cls, text: state }));
+      const fill = el("div", { class: "slo-fill " + cls });
+      fill.style.setProperty("--w", Math.max(0, Math.min(100, left || 0)).toFixed(1) + "%");
+      const covered = s.covered_seconds || 0;
+      const sub = s.good == null ? "No requests in the period" :
+        `${fmtGood(s.good)} good of ${fmtCompact(s.requests)} requests` + (covered < s.period_days * 86400 * 0.99 ? ` · ${fmtSpan(covered)} of logs` : "");
+      const burns = el("div", { class: "slo-burn" }, el("span", { class: "muted", text: "Burn" }));
+      for (const b of s.burn) {
+        burns.append(el("span", {
+          class: "burn" + (b.rate == null ? " muted" : b.rate >= 6 ? " hot" : b.rate > 1 ? " warm" : ""),
+          title: b.rate == null ? `${fmtInt(b.requests)} requests in the newest ${b.window}: too few to judge` :
+            `${fmtInt(b.bad)} of ${fmtInt(b.requests)} requests bad in the newest ${b.window} of logs; 1× spends the budget exactly over ${period}`,
+          text: `${b.window} ${b.rate == null ? "–" : fmtRate(b.rate) + "×"}`,
+        }));
+      }
+      box.append(el("div", {
+        class: "slo " + cls,
+        title: `${s.target}% of ${what}, over the ${period} up to the newest log entry, for all of ${s.table} (filters don't apply). ` +
+          (left == null ? "" : `${fmtInt(s.bad)} bad of ${fmtInt(Math.floor(s.allowed))} allowed. `) + SLO_HELP[state],
+      }, label, el("div", { class: "value", text: left == null ? "–" : left >= 1 ? `${Math.floor(left)}% of budget left` : left > 0 ? "Under 1% of budget left" : "Budget spent" }),
+      el("div", { class: "slo-bar" }, fill), el("div", { class: "sub", text: sub }), burns));
+    }
   }
 
   // ---- charts

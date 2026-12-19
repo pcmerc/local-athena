@@ -133,6 +133,41 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   open. Nothing is sent anywhere else unless you add `--notify` (below). In
   Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
 
+#### Objectives and error budgets
+
+`--slo` sets service level objectives. The dashboard shows how much of each
+one's error budget is left, and with `--follow` (or `check`) a budget
+burning fast is an alert:
+
+```bash
+local-athena ./logs --slo 'availability=99.9%,latency=p95<500ms/7d'
+```
+
+| Objective | Means |
+|---|---|
+| `availability=99.9%` | 99.9% of requests don't get a 5xx, over 30 days |
+| `latency=p95<500ms` | 95% of timed requests take under 500 ms (`latency=95%<500ms` says the same) |
+| `…/7d` | over 7 days instead (1d to 90d) |
+
+- The error budget is the bad requests the objective allows: 0.1% of them
+  for 99.9%. The period ends at the newest log entry and covers what logs
+  there are in it; the tile says when that is less than the whole period.
+  An objective is for the whole table: the dashboard's filters don't apply.
+- The **burn rate** is how fast the budget goes: 1× spends it exactly over
+  the period, 14.4× spends 2% of a 30-day budget in an hour. The tile shows
+  it over the newest 5 minutes, 30 minutes, 1 hour and 6 hours.
+- Two alerts come with each objective, the usual [multiwindow burn-rate
+  alerts](https://sre.google/workbook/alerting-on-slos/): a **fast burn**
+  (over 14.4× for the newest hour and the newest 5 minutes) and a **slow
+  burn** (over 6× for 6 hours and 30 minutes). Needing the short window too
+  ends the alert soon after the burning stops. They behave like any other
+  `--alert` rule: the terminal, the charts, the Live badge and `--notify`.
+- `check` prints each objective's budget after the rules (`BUDGET
+  availability 99.9% over 30 days on alb_logs: 99.95% good of 1.2M requests;
+  48% of the error budget left`) and exits 1 if one burns fast or slow.
+- Each burn rate needs 20 requests in both of its windows to judge; with
+  fewer, the alert stays as it was.
+
 #### Sending alerts to Slack or a webhook
 
 `--notify` also posts each alert, and its end, to a webhook:
@@ -301,6 +336,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   the load balancer's own and the targets'), p95 and p99 target response
   time, and distinct clients, each compared with the same length of time just
   before.
+- With `--slo`, a tile per [objective](#objectives-and-error-budgets): the
+  error budget left, the share of good requests, and the burn rate over the
+  newest 5 minutes to 6 hours. Hover it for the numbers behind it.
 - **vs** next to the time range picks what those figures and **What changed**
   compare against: the period just before (the default), the same hours **a
   day earlier** or **a week earlier**, which tells a normal Monday-morning
@@ -651,6 +689,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
 | `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow` and `check` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |

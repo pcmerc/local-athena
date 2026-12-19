@@ -90,6 +90,9 @@ type Options struct {
 	// AlertQuiet is how long an alert must stay clear to be resolved: one
 	// that comes back sooner carries on, reported once.
 	AlertQuiet time.Duration
+	// SLOs are objectives the dashboard shows the error budget of; for
+	// alerts on them, add BurnRules(SLOs) to Alerts.
+	SLOs []SLO
 }
 
 // LoadProgress reports import progress.

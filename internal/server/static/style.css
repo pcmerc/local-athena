@@ -344,6 +344,24 @@ select {
 .kpi .delta.good { color: var(--good); }
 .kpi .delta.muted { color: var(--muted); font-weight: 400; }
 .kpi.alert { border-color: var(--c-5xx); }
+.slos { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(250px * var(--ts)), 1fr)); gap: 10px; margin-top: 10px; }
+.slo { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.slo.bad { border-color: var(--danger); }
+.slo .label { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: calc(12px * var(--ts)); font-weight: 550; }
+.slo .value { font-size: calc(20px * var(--ts)); font-weight: 650; font-variant-numeric: tabular-nums; margin: 2px 0 6px; }
+.slo .sub { color: var(--muted); font-size: calc(11.5px * var(--ts)); margin-top: 6px; }
+.slo-bar { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.slo-fill { height: 100%; width: var(--w, 0%); background: var(--good); }
+.slo-fill.warn { background: var(--c-4xx); }
+.slo-fill.bad { background: var(--danger); }
+.slo-fill.muted { background: var(--muted); }
+.slo-state { white-space: nowrap; align-self: flex-start; border-radius: 999px; padding: 0 7px; font-size: calc(11px * var(--ts)); font-weight: 650; color: var(--bg); background: var(--muted); }
+.slo-state.bad { background: var(--danger); }
+.slo-state.warn { background: var(--c-4xx); }
+.slo-burn { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; font-size: calc(11.5px * var(--ts)); font-variant-numeric: tabular-nums; }
+.slo-burn .burn.warm { color: var(--c-4xx); font-weight: 600; }
+.slo-burn .burn.hot { color: var(--danger); font-weight: 650; }
+.slo-burn .muted, .slo-burn .burn.muted { color: var(--muted); }
 .kpi.alert .value { color: var(--c-5xx); }
 
 .charts { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 6px 12px 8px; }
@@ -546,3 +564,4 @@ select {
   .pal-4 { fill: #6fb0f0; stroke: #6fb0f0; background: #6fb0f0 !important; }
   .pal-5 { fill: #c49a80; stroke: #c49a80; background: #c49a80 !important; }
 }
+.slo.bad .slo-bar { background: var(--danger-soft); }

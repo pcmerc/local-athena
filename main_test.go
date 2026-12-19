@@ -197,7 +197,7 @@ func TestReportCheck(t *testing.T) {
 		{Rule: "p99>2s", Table: "alb_logs", Detail: "3 timed requests in the newest 5 min of logs"},
 	}
 	var b strings.Builder
-	err := reportCheck(&b, alerts, false)
+	err := reportCheck(&b, alerts, nil, false)
 	var ce codeError
 	if !errors.As(err, &ce) || ce.code != 1 || ce.err != nil {
 		t.Fatalf("firing: %v", err)
@@ -209,7 +209,7 @@ func TestReportCheck(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
 	}
 	b.Reset()
-	if err := reportCheck(&b, alerts[1:], true); err != nil {
+	if err := reportCheck(&b, alerts[1:], nil, true); err != nil {
 		t.Fatalf("all clear: %v", err)
 	}
 	var js struct {
@@ -219,7 +219,7 @@ func TestReportCheck(t *testing.T) {
 	if err := json.Unmarshal([]byte(b.String()), &js); err != nil || js.Firing != 0 || len(js.Results) != 2 || js.Results[1].Status != "unknown" {
 		t.Errorf("json %v %s", err, b.String())
 	}
-	if err := reportCheck(&b, nil, false); !errors.As(err, &ce) || ce.code != 2 {
+	if err := reportCheck(&b, nil, nil, false); !errors.As(err, &ce) || ce.code != 2 {
 		t.Errorf("nothing to check: %v", err)
 	}
 }
@@ -239,7 +239,7 @@ func TestNotifyTargets(t *testing.T) {
 		t.Errorf("none: %v %v", ts, err)
 	}
 	for _, c := range []cli{
-		{follow: true, notify: listFlag{"https://example.com/h"}},              // no rules
+		{follow: true, notify: listFlag{"https://example.com/h"}},               // no rules
 		{check: true, alerts: rules, notify: listFlag{"https://example.com/h"}}, // check
 		{follow: true, alerts: rules, notify: listFlag{"http://example.com/h"}}, // not https
 	} {
@@ -264,5 +264,44 @@ func TestAlertMessage(t *testing.T) {
 	a.Firing = true
 	if m := alertMessage(a, "", start); m.State != "firing" {
 		t.Errorf("%+v", m)
+	}
+}
+
+func TestSLOFlags(t *testing.T) {
+	var s sloFlags
+	if err := s.Set("availability=99.9%, latency=p95<500ms/7d"); err != nil || len(s) != 2 || s.String() != "availability=99.9%/30d,latency=p95<500ms/7d" {
+		t.Errorf("%v %q", err, s.String())
+	}
+	if s.Set("availability=100%") == nil {
+		t.Error("100% accepted")
+	}
+	// check takes objectives alone.
+	if err := checkCheck(cli{check: true, slos: s}); err != nil {
+		t.Error(err)
+	}
+	if _, err := notifyTargets(cli{follow: true, slos: s, notify: listFlag{"https://example.com/h"}}, os.Getenv); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestBudgetText(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	for _, c := range []struct {
+		st   engine.SLOStatus
+		want string
+	}{
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Requests: 5790, Good: f(99.48), BudgetLeft: f(-418), CoveredSeconds: 2 * 86400, State: "fast burn"},
+			"99.48% good of 5790 requests; error budget spent (518% of it used), from 2.0 days of logs; fast burn"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 7}, Requests: 100000, Good: f(99.9549), BudgetLeft: f(54.9), CoveredSeconds: 7 * 86400, State: "ok"},
+			"99.95% good of 100000 requests; 54% of the error budget left"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Requests: 100000, Good: f(99.9951), BudgetLeft: f(51), CoveredSeconds: 30 * 86400, State: "ok"},
+			"99.995% good of 100000 requests; 51% of the error budget left"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Requests: 10, Good: f(99.9), BudgetLeft: f(0.4), CoveredSeconds: 30 * 86400, State: "ok"},
+			"99.90% good of 10 requests; under 1% of the error budget left"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}}, "no requests to judge"},
+	} {
+		if got := budgetText(c.st); got != c.want {
+			t.Errorf("got  %s\nwant %s", got, c.want)
+		}
 	}
 }

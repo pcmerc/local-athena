@@ -113,6 +113,9 @@ type Dashboard struct {
 	// Deploys: target changes read from the logs, in time order; null when
 	// the format's targets aren't servers (CloudFront, S3).
 	Deploys []Deploy `json:"deploys"`
+	// SLOs: how each --slo objective stands on this table, over its own
+	// period up to the newest log entry (null when none are set).
+	SLOs []SLOStatus `json:"slos"`
 	// Traceable: the "requests" panel's rows open in the trace view, by
 	// TraceIDColumn when the logs have request IDs, else by time and client.
 	Traceable     bool    `json:"traceable"`
@@ -648,6 +651,31 @@ LIMIT 50`)
 		}
 		d.Deploys = ds
 	}()
+	if len(e.opts.SLOs) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var out []SLOStatus
+			var err error
+			for _, s := range e.opts.SLOs {
+				var st SLOStatus
+				if st, err = e.sloStatus(ctx, tbl, s); err != nil {
+					break
+				}
+				out = append(out, st)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("slos: %w", err)
+					cancel()
+				}
+				return
+			}
+			d.SLOs = out
+		}()
+	}
 	for name, q := range queries {
 		wg.Add(1)
 		go func() {
