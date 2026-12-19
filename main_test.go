@@ -317,3 +317,43 @@ func TestSavedQueriesFlag(t *testing.T) {
 		t.Fatalf("--queries team/queries = %v, %v", st, err)
 	}
 }
+
+func TestCheckExport(t *testing.T) {
+	ok := cli{export: true, exportTo: "out", compression: "snappy"}
+	if err := checkExport(ok); err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string]func(*cli){
+		"no --to":     func(c *cli) { c.exportTo = " " },
+		"s3 --to":     func(c *cli) { c.exportTo = "s3://bucket/x" },
+		"compression": func(c *cli) { c.compression = "lz4" },
+		"follow":      func(c *cli) { c.follow = true },
+		"-e":          func(c *cli) { c.execute = "select 1" },
+		"alert":       func(c *cli) { c.alerts.Set("5xx>1%") },
+		"notify":      func(c *cli) { c.notify = listFlag{"https://example.com/x"} },
+	}
+	for name, f := range bad {
+		c := ok
+		f(&c)
+		if err := checkExport(c); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	for n, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -1234: "-1,234"} {
+		if got := humanInt(n); got != want {
+			t.Errorf("humanInt(%d) = %q, want %q", n, got, want)
+		}
+	}
+	// --overwrite never comes from the environment.
+	fs := flag.NewFlagSet("x", flag.ContinueOnError)
+	var c cli
+	c.exportFlags(fs)
+	if err := flagsFromEnv(fs, func(k string) string {
+		return map[string]string{"LOCAL_ATHENA_OVERWRITE": "true", "LOCAL_ATHENA_TO": "d"}[k]
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if c.overwrite || c.exportTo != "d" {
+		t.Fatalf("from the environment: overwrite %v, to %q", c.overwrite, c.exportTo)
+	}
+}

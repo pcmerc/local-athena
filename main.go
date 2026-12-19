@@ -20,11 +20,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -49,6 +51,7 @@ Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix>
   local-athena sample <folder> [--log-format F|all]   write demo logs
   local-athena check <source> --alert RULE [flags]    check alert rules (or --slo burn rates) once; exit 1 if any fires
+  local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena notify-test <webhook | env:NAME>...    send a test message to --notify webhooks
   local-athena geoip download                         fetch free GeoIP databases
   local-athena version
@@ -69,6 +72,25 @@ Examples:
 Every flag can also come from the environment as LOCAL_ATHENA_<FLAG>
 (e.g. LOCAL_ATHENA_PORT=9000, LOCAL_ATHENA_NO_BROWSER=true), and the source
 from LOCAL_ATHENA_SOURCE. Flags on the command line win.
+
+Flags:
+`
+
+const exportUsage = `Usage: local-athena export <folder | file | s3://bucket/prefix/> --to DIR [flags]
+
+Writes each log table as Parquet, a folder per table and a folder per day
+inside it (DIR/alb_logs/day=2026-12-15/data_0.parquet), which Athena, Spark,
+pandas and DuckDB read as they are. Next to each folder goes
+<table>.athena.sql, a CREATE TABLE for Athena over the files once uploaded.
+
+It reads the logs as local-athena always does, through the same cache, so
+--since, --until and --log-format work here too. A table already in DIR is
+left alone unless --overwrite is given, and then only if it is an earlier
+export.
+
+Examples:
+  local-athena export ./logs --to ./parquet
+  local-athena export s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --to ./parquet --tables alb_logs
 
 Flags:
 `
@@ -96,6 +118,11 @@ type cli struct {
 
 	follow      bool
 	check       bool // the check command: the --alert rules once, then exit
+	export      bool // the export command: write the tables as Parquet, then exit
+	exportTo    string
+	overwrite   bool
+	compression string
+	tablesOnly  string
 	followEvery time.Duration
 	events      string
 	alerts      alertFlags
@@ -169,11 +196,12 @@ const envPrefix = "LOCAL_ATHENA_"
 // (upper case, dashes as underscores), before the command line is parsed so
 // that flags given there still win. The Docker image sets its defaults so.
 // Single-letter aliases and --version are left out: LOCAL_ATHENA_VERSION is
-// too likely to mean something else (say, which image tag to run).
+// too likely to mean something else (say, which image tag to run). So is
+// --overwrite: replacing files is asked for on the command line or not at all.
 func flagsFromEnv(fs *flag.FlagSet, getenv func(string) string) error {
 	var err error
 	fs.VisitAll(func(f *flag.Flag) {
-		if len(f.Name) == 1 || f.Name == "version" {
+		if len(f.Name) == 1 || f.Name == "version" || f.Name == "overwrite" {
 			return
 		}
 		name := envPrefix + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
@@ -237,7 +265,7 @@ func (c codeError) Unwrap() error { return c.err }
 // runCheck is the check command: exit 0 when no rule fires, 1 when one
 // does, 2 when the logs can't be checked.
 func runCheck(args []string) error {
-	err := runMain(args, true)
+	err := runMain(args, "check")
 	var ce codeError
 	if err == nil || errors.As(err, &ce) {
 		return err
@@ -252,6 +280,8 @@ func run(args []string) error {
 			return runSample(args[1:])
 		case "check":
 			return runCheck(args[1:])
+		case "export":
+			return runMain(args[1:], "export")
 		case "notify-test":
 			return runNotifyTest(args[1:])
 		case "geoip":
@@ -261,17 +291,27 @@ func run(args []string) error {
 			return nil
 		}
 	}
-	return runMain(args, false)
+	return runMain(args, "")
 }
 
-func runMain(args []string, check bool) error {
-	c := cli{check: check}
+// runMain runs local-athena in mode: "" (the UI or the terminal), "check" or
+// "export".
+func runMain(args []string, mode string) error {
+	c := cli{check: mode == "check", export: mode == "export"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
 		fs.PrintDefaults()
 	}
 	c.flags(fs)
+	if c.export {
+		fs.Init("local-athena export", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), exportUsage)
+			fs.PrintDefaults()
+		}
+		c.exportFlags(fs)
+	}
 	if err := flagsFromEnv(fs, os.Getenv); err != nil {
 		return err
 	}
@@ -322,6 +362,10 @@ func runMain(args []string, check bool) error {
 		runSaved = &q
 	}
 	switch {
+	case c.export:
+		if err := checkExport(c); err != nil {
+			return err
+		}
 	case c.check:
 		if err := checkCheck(c); err != nil {
 			return err
@@ -435,8 +479,8 @@ func runMain(args []string, check bool) error {
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
 	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourceKey(src)+".json")
-	if c.check {
-		// A check reports on stdout and leaves no events behind.
+	if c.check || c.export {
+		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
 	}
 	for _, p := range strings.Split(c.events, ",") {
@@ -487,6 +531,9 @@ func runMain(args []string, check bool) error {
 		}
 	}
 	printStats(st, opts)
+	if c.export {
+		return runExport(ctx, os.Stdout, e, c)
+	}
 	if c.check {
 		slos, err := e.SLOs(ctx, "")
 		if err != nil {
@@ -576,6 +623,86 @@ func (l *listFlag) Set(v string) error {
 	}
 	*l = append(*l, v)
 	return nil
+}
+
+// exportFlags are the export command's own flags.
+func (c *cli) exportFlags(fs *flag.FlagSet) {
+	fs.StringVar(&c.exportTo, "to", "", "`folder` to write to: a folder per table goes in it (made if missing)")
+	fs.BoolVar(&c.overwrite, "overwrite", false, "replace tables exported to --to before (only folders of day=… Parquet files are replaced)")
+	fs.StringVar(&c.compression, "compression", "snappy", "Parquet compression: "+strings.Join(engine.ExportCodecs, ", ")+" (snappy is what every reader takes)")
+	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every log table)")
+}
+
+func checkExport(c cli) error {
+	switch {
+	case strings.TrimSpace(c.exportTo) == "":
+		return errors.New("say where the Parquet files go: --to DIR")
+	case strings.Contains(c.exportTo, "://"):
+		return errors.New("--to is a folder on this machine; upload it afterwards (say, with aws s3 sync)")
+	case !slices.Contains(engine.ExportCodecs, strings.ToLower(strings.TrimSpace(c.compression))):
+		return fmt.Errorf("--compression must be one of %s", strings.Join(engine.ExportCodecs, ", "))
+	case c.follow || c.execute != "" || c.repl:
+		return errors.New("export writes the files once and exits: leave out --follow, -e and --repl")
+	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0:
+		return errors.New("export doesn't watch anything: leave out --alert, --slo and --notify")
+	}
+	return nil
+}
+
+// runExport writes the tables and lists what it wrote.
+func runExport(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
+	var tables []string
+	for _, t := range strings.Split(c.tablesOnly, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			tables = append(tables, t)
+		}
+	}
+	started := time.Now()
+	got, err := e.ExportParquet(ctx, engine.ExportOptions{
+		Dir: c.exportTo, Tables: tables, Compression: c.compression, Overwrite: c.overwrite,
+		Progress: func(table string, rows int64) {
+			fmt.Fprintf(os.Stderr, "Writing %s (%s rows)…\n", table, humanInt(rows))
+		},
+	})
+	if err != nil {
+		return err
+	}
+	// Names on the left, figures lined up on the right, then the folder.
+	cells := make([][]string, len(got))
+	width := make([]int, 5)
+	var notes []string
+	for i, x := range got {
+		cells[i] = []string{x.Table, humanInt(x.Rows) + " rows", plural(x.Days, "day"), plural(x.Files, "file"), s3sync.HumanBytes(x.Bytes)}
+		for j, v := range cells[i] {
+			width[j] = max(width[j], utf8.RuneCountInString(v))
+		}
+		if x.DDLNote != "" {
+			notes = append(notes, fmt.Sprintf("No Athena CREATE TABLE for %s: %s.", x.Table, x.DDLNote))
+		}
+	}
+	for i, x := range got {
+		fmt.Fprintf(w, "%-*s", width[0], cells[i][0])
+		for j := 1; j < len(cells[i]); j++ {
+			fmt.Fprintf(w, "  %*s", width[j], cells[i][j])
+		}
+		fmt.Fprintf(w, "  %s\n", x.Dir)
+	}
+	for _, n := range notes {
+		fmt.Fprintln(os.Stderr, n)
+	}
+	dir, _ := filepath.Abs(c.exportTo)
+	fmt.Fprintf(os.Stderr, "Done in %s. For Athena, upload the folder (aws s3 sync %s s3://YOUR-BUCKET/YOUR-PREFIX/)\nand run the <table>.athena.sql next to each table folder, with that location filled in.\n",
+		time.Since(started).Round(100*time.Millisecond), dir)
+	return nil
+}
+
+// humanInt writes n with thousands separators.
+func humanInt(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0 && s[i-1] != '-'; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 // savedQueries is the --queries folder, or nil when saving is off.

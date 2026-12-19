@@ -231,6 +231,50 @@ the usual flags (`--since`, `--cache-dir`, `--profile`…), imports what is
 new into the cache, and leaves no events behind. `stale>20m` checks against
 the clock: no new logs for 20 minutes.
 
+### Converting to Parquet
+
+`local-athena export` writes each table as Parquet: a folder per table and
+a folder per day inside it, Hive style, which Athena, Spark, pandas and
+DuckDB read as they are. The files are a fraction of the size of the
+gzipped logs, and much faster to query.
+
+```bash
+local-athena export ./logs --to ./parquet
+local-athena export s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --to ./parquet --tables alb_logs
+```
+
+```text
+alb_logs  20,560 rows  3 days  3 files  1.6 MB  /home/me/parquet/alb_logs
+waf_logs  39,984 rows  3 days  3 files  2.9 MB  /home/me/parquet/waf_logs
+```
+
+```text
+parquet/
+  alb_logs/
+    day=2026-12-13/data_0.parquet
+    day=2026-12-14/data_0.parquet
+  alb_logs.athena.sql
+```
+
+Next to each table folder goes `<table>.athena.sql`: a `CREATE EXTERNAL
+TABLE` for Athena with partition projection, so new `day=` folders show up
+without `MSCK REPAIR TABLE`. Upload the folder (`aws s3 sync parquet
+s3://your-bucket/prefix/`), put that location in the file where it says
+`s3://YOUR-BUCKET/YOUR-PREFIX`, and run it in Athena.
+
+- It reads the logs as every other mode does, through the same cache, so
+  `--since`, `--until`, `--log-format` and the S3 flags work here too.
+  `--tables` picks tables (comma-separated), `--compression` picks `snappy`
+  (the default, which every reader takes), `zstd`, `gzip` or `none`.
+- `source_file` is written relative to the source folder (or as the
+  `s3://` URI), so the files don't carry your machine's folder names.
+- A table that is already in `--to` stops the export before anything is
+  written. `--overwrite` replaces it, but only if it looks like an earlier
+  export (nothing but `day=…` folders of `.parquet` files); anything else is
+  left alone. A table is written to a hidden folder first, checked to hold
+  every row, and only then swapped in, so a failed or cancelled export
+  leaves the previous one as it was. A new `--to` folder is made `0700`.
+
 ### Try it without AWS
 
 ```bash
