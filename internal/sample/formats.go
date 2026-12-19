@@ -231,7 +231,7 @@ var layouts = map[string]layout{
 		line: func(r *rand.Rand, ts time.Time, incident bool) string {
 			q := newRequest(r, ts, incident)
 			action, rule, ruleType, labels := "ALLOW", "Default_Action", "REGULAR", ""
-			country := pick(r, []string{"US", "DE", "JP", "GB", "BR"})
+			country := pick(r, countries)
 			switch x := r.Float64(); {
 			case incident && x < 0.6: // a botnet hammering the login page
 				q.client = fmt.Sprintf("203.0.113.%d", 1+r.Intn(20))
@@ -243,10 +243,7 @@ var layouts = map[string]layout{
 			case x < 0.05:
 				labels = `,"labels":[{"name":"awswaf:managed:aws:bot-control:bot:category:http_library"}]`
 			}
-			uri, args, _ := strings.Cut(q.path, "?")
-			return fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d","terminatingRuleId":"%s","terminatingRuleType":"%s","action":"%s","terminatingRuleMatchDetails":[],"httpSourceName":"ALB","httpSourceId":"%s-%s","ruleGroupList":[],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[],"requestHeadersInserted":null,"responseCodeSent":null,"httpRequest":{"clientIp":"%s","country":"%s","headers":[{"name":"Host","value":"shop.example.com"},{"name":"User-Agent","value":"%s"}],"uri":"%s","args":"%s","httpVersion":"HTTP/1.1","httpMethod":"%s","requestId":"1-%08x-%024x"}%s,"ja3Fingerprint":"%032x"}`,
-				ts.UnixMilli(), region, account, webACL, rule, ruleType, action, account, lb, q.client, country, q.agent, uri, args, q.verb,
-				ts.Unix(), r.Uint64(), labels, r.Uint64())
+			return wafJSON(r, ts, q, country, action, rule, ruleType, labels, fmt.Sprintf("1-%08x-%024x", ts.Unix(), r.Uint64()))
 		},
 	},
 }
@@ -288,4 +285,14 @@ func writeFile(path string, lay layout, r *rand.Rand, stamps []time.Time, inc [2
 
 func sortTimes(ts []time.Time) {
 	sort.Slice(ts, func(a, b int) bool { return ts[a].Before(ts[b]) })
+}
+
+var countries = []string{"US", "DE", "JP", "GB", "BR"}
+
+// wafJSON is one WAF log entry for q, which WAF knows as requestID.
+func wafJSON(r *rand.Rand, ts time.Time, q request, country, action, rule, ruleType, labels, requestID string) string {
+	uri, args, _ := strings.Cut(q.path, "?")
+	return fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d","terminatingRuleId":"%s","terminatingRuleType":"%s","action":"%s","terminatingRuleMatchDetails":[],"httpSourceName":"ALB","httpSourceId":"%s-%s","ruleGroupList":[],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[],"requestHeadersInserted":null,"responseCodeSent":null,"httpRequest":{"clientIp":"%s","country":"%s","headers":[{"name":"Host","value":"shop.example.com"},{"name":"User-Agent","value":"%s"}],"uri":"%s","args":"%s","httpVersion":"HTTP/1.1","httpMethod":"%s","requestId":"%s"}%s,"ja3Fingerprint":"%032x"}`,
+		ts.UnixMilli(), region, account, webACL, rule, ruleType, action, account, lb, q.client, country, q.agent, uri, args, q.verb,
+		requestID, labels, r.Uint64())
 }

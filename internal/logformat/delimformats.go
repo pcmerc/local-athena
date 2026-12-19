@@ -78,6 +78,10 @@ ORDER BY time DESC
 LIMIT 100;`},
 			unparsedSample(),
 		},
+		Trace: &Trace{
+			ID: "request_id", IDName: "request_id", Client: "request_ip",
+			Summary: "time, host, location, status, method, uri, time_taken, x_edge_detailed_result_type AS result, request_id",
+		},
 		Dash: &Dash{
 			Status:    "status",
 			Latency:   "time_taken",

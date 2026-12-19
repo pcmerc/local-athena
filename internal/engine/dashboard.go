@@ -55,7 +55,11 @@ type Dashboard struct {
 	Filter        DashboardFilter            `json:"filter"`
 	Panels        map[string]*DashboardPanel `json:"panels"`
 	Groups        []string                   `json:"groups"`
-	ElapsedMS     float64                    `json:"elapsed_ms"`
+	// Traceable: the "requests" panel's rows open in the trace view, by
+	// TraceIDColumn when the logs have request IDs, else by time and client.
+	Traceable     bool    `json:"traceable"`
+	TraceIDColumn string  `json:"trace_id_column"`
+	ElapsedMS     float64 `json:"elapsed_ms"`
 }
 
 // ErrNoDashboard means no table has HTTP logs to chart.
@@ -242,7 +246,7 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 		"{lat}", spec.Latency, "{ok}", "("+spec.Latency+") >= 0",
 		"{path}", pathPattern(spec.Path), "{target}", spec.Target, "{target_col}", targetCol,
 		"{client}", spec.Client, "{ua}", spec.UserAgent, "{bytes}", spec.Bytes,
-		"{group}", spec.Group, "{detail}", spec.Detail,
+		"{group}", spec.Group, "{detail}", spec.Detail, "{raw_path}", spec.Path,
 	)
 	q := func(s string) string { return fill.Replace(fields.Replace(parts.Replace(s))) }
 
@@ -367,7 +371,31 @@ ORDER BY requests DESC
 LIMIT 50`),
 	}
 
+	// The newest requests, one by one, to open in the trace view.
+	traceID := ""
+	if tr := tbl.format.Trace; tr != nil {
+		if tr.ID != "" {
+			traceID = tr.IDName
+			queries["requests"] = q(`SELECT time, {status} AS status, {raw_path} AS path, round({lat}, 3) AS seconds,
+       {target} AS {target_col}, CAST({client} AS VARCHAR) AS client_ip,
+       CAST(` + tr.ID + ` AS VARCHAR) AS ` + tr.IDName + `
+FROM {t}
+WHERE {where}
+ORDER BY time DESC
+LIMIT 50`)
+		} else {
+			queries["requests"] = q(`SELECT time, {status} AS status, {raw_path} AS path, round({lat}, 3) AS seconds,
+       {target} AS {target_col}, CAST({client} AS VARCHAR) AS client_ip
+FROM {t}
+WHERE {where}
+ORDER BY time DESC
+LIMIT 50`)
+		}
+	}
+
 	d := &Dashboard{
+		Traceable:     tbl.format.Trace != nil,
+		TraceIDColumn: traceID,
 		Table:         t,
 		Tables:        charted,
 		Format:        tbl.format.Name,

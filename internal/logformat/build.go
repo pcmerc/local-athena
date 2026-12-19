@@ -24,6 +24,17 @@ type Dash struct {
 	Labels    DashLabels
 }
 
+// Trace says how a format's rows name one request, for the trace view:
+// the same request in other logs, and what its client did around it.
+type Trace struct {
+	ID     string // SQL: the request's ID ("" if the format logs none)
+	IDName string // what the ID is called, as a column name
+	XRay   bool   // ID is an X-Amzn-Trace-Id header (Root=1-...;Self=1-...); rows match on any X-Ray ID in it
+	Client string // SQL: the client's IP address
+	// Summary is the select list for a short row: time first.
+	Summary string
+}
+
 // DashLabels are the words the dashboard uses for a format.
 type DashLabels struct {
 	Group        string `json:"group"`         // "Load balancer"

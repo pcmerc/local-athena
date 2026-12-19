@@ -49,7 +49,11 @@
     const db = document.querySelector('.view-btn[data-view="dashboard"]');
     db.disabled = noDashboard;
     db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access). These logs are for SQL." : "";
-    if (noDashboard && view === "dashboard") setView("sql");
+    noTrace = tables.length > 0 && !tables.some((t) => t.traceable);
+    const tb = document.querySelector('.view-btn[data-view="trace"]');
+    tb.disabled = noTrace;
+    tb.title = noTrace ? "Traces follow requests (ALB, Classic ELB, CloudFront, S3 access and WAF logs). These logs are for SQL." : "";
+    if ((noDashboard && view === "dashboard") || (noTrace && view === "trace")) setView(view);
     add(tables.length > 1 ? `rows in ${tables.length} tables` : "rows", fmtInt(s.rows), "",
       tables.map((t) => `${t.table}: ${fmtInt(t.rows)} rows from ${fmtInt(t.files)} files (${t.title})`).join("\n"));
     add("files", fmtInt(s.files));
@@ -684,7 +688,7 @@
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
-  const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D)/gi, (m) => decodeURIComponent(m));
+  const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
   const linkTime = (s) => {
     const d = new Date(s);
     return isNaN(d) ? "" : d.toISOString().replace(/(:00)?\.000Z$/, "Z");
@@ -703,8 +707,9 @@
     if (h === "sql") return { view: "sql" };
     let p;
     try { p = new URLSearchParams(h); } catch { return null; }
-    if (!p.has("dashboard")) return null;
     const get = (k) => { const v = p.get(k); return v != null && v.length <= LINK_MAX ? v : ""; };
+    if (p.has("trace")) return { view: "trace", trace: cleanTrace({ table: get("table"), id: get("id"), time: get("time"), client: get("client") }) };
+    if (!p.has("dashboard")) return null;
     const s = { ...DASH_DEFAULT, filter: {} };
     s.table = get("table");
     const last = get("last");
@@ -719,7 +724,25 @@
     for (const k of LINK_FILTERS) { const v = get(k); if (v) s.filter[k] = v; }
     return { view: "dashboard", dash: s };
   }
+
+  // A request to trace: { table, id, time, client }. Links and stored state
+  // are untrusted, so only strings of sane length and a well-formed time
+  // pass; the server checks them again and quotes them in SQL.
+  const TRACE_TIME = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d{1,9})?Z?$/;
+  function cleanTrace(o) {
+    if (!o || typeof o !== "object") return null;
+    const str = (v, max) => (typeof v === "string" && v.length <= max ? v.trim() : "");
+    const t = { table: str(o.table, 128), id: str(o.id, 1024), time: str(o.time, 40), client: str(o.client, 256) };
+    if (!TRACE_TIME.test(t.time)) t.time = "";
+    return (t.id && t.id !== "-") || (t.time && t.client) ? t : null;
+  }
+  function traceLink(t) {
+    const parts = ["trace"];
+    if (t) for (const k of ["table", "id", "time", "client"]) if (t[k]) parts.push(k + "=" + linkEnc(k === "time" ? t[k].replace(" ", "T") : t[k]));
+    return "#" + parts.join("&");
+  }
   const startLink = readLink(location.hash);
+  let traceReq = startLink && startLink.view === "trace" ? startLink.trace : cleanTrace(store.get("trace", null));
 
   let dash = startLink && startLink.dash ? startLink.dash : Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
   if (!dash.filter || typeof dash.filter !== "object") dash.filter = {};
@@ -736,7 +759,7 @@
   // writeLink puts the current view in the address bar, without adding to
   // the browser's history (Back in the dashboard steps through that).
   function writeLink() {
-    const h = view === "sql" ? "#sql" : dashLink(dash);
+    const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : dashLink(dash);
     if (location.hash !== h) history.replaceState(history.state, "", h);
   }
   // A link pasted into the address bar of an open page.
@@ -744,6 +767,11 @@
     const link = readLink(location.hash);
     if (!link) return writeLink();
     if (link.dash && JSON.stringify(link.dash) !== JSON.stringify(dash) && !noDashboard) setDash(link.dash);
+    if (link.view === "trace" && JSON.stringify(link.trace) !== JSON.stringify(traceReq)) {
+      traceReq = link.trace;
+      if (traceReq) store.set("trace", traceReq);
+      traceStale = true;
+    }
     setView(link.view);
   });
   // Copy link: the exact time range on show, so the link shows the same
@@ -1156,6 +1184,8 @@
     { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
     { id: "clients", title: "Top clients", key: "client_ip" },
     { id: "user_agents", title: "Top user agents", key: "user_agent" },
+    { id: "requests", title: "Latest requests", trace: true,
+      hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
 
   function renderPanels() {
@@ -1170,7 +1200,7 @@
       const head = el("div", { class: "panel-head" }, el("h3", { text: title }),
         el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
           onclick: () => { setView("sql"); openSql(panel.sql, title, true); } }));
-      const card = el("section", { class: "panel" }, head);
+      const card = el("section", { class: p.trace ? "panel wide" : "panel" }, head);
       if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
       if (!res.rows.length) {
         card.append(el("div", { class: "panel-empty", text: "Nothing in this range." }));
@@ -1186,9 +1216,10 @@
       const body = el("tbody");
       for (const r of res.rows) {
         const value = r[keyCol];
-        const active = dash.filter[p.key] === String(value);
-        const tr = el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(p.key).toLowerCase()} ${value === "" ? "(empty)" : value}`,
-          onclick: () => { if (!active) addFilter(p.key, value === "" ? "" : value); } });
+        const active = !p.trace && dash.filter[p.key] === String(value);
+        const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
+          el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(p.key).toLowerCase()} ${value === "" ? "(empty)" : value}`,
+            onclick: () => { if (!active) addFilter(p.key, value === "" ? "" : value); } });
         r.forEach((v, i) => {
           const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
           const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : ""), text: t === "" ? "(empty)" : t });
@@ -1209,6 +1240,198 @@
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => { if (dashData && view === "dashboard") renderCharts(); }, 120);
   }).observe($("dash-charts"));
+
+  // --------------------------------------------------------------- trace
+  let traceData = null;
+  let traceCtrl = null;
+  let traceStale = true;
+  let noTrace = false;
+  const ID_COLUMNS = ["trace_id", "request_id", "requestid"];
+
+  // requestOf is what identifies row r of res to the trace API.
+  function requestOf(res, r, table = dashData && dashData.table, client) {
+    const at = (c) => { const i = res.columns.indexOf(c); return i < 0 || r[i] == null ? "" : String(r[i]); };
+    const idc = ID_COLUMNS.find((c) => res.columns.includes(c));
+    return { table, id: idc ? at(idc) : "", time: at("time"), client: client != null ? client : at("client_ip") };
+  }
+
+  // openTrace shows the trace of t. push: a new browser history entry, so
+  // Back returns to where you were.
+  function openTrace(t, push = true) {
+    t = cleanTrace(t);
+    if (!t) return;
+    traceReq = t;
+    store.set("trace", t);
+    traceStale = true;
+    if (push) history.pushState({ la: 1 }, "", traceLink(t));
+    setView("trace");
+  }
+
+  async function loadTrace() {
+    traceStale = false;
+    if (traceCtrl) traceCtrl.abort();
+    $("trace-id").value = traceReq && traceReq.id !== "-" ? traceReq.id : "";
+    renderTraceControls();
+    $("trace-error").classList.add("hidden");
+    if (!traceReq) {
+      traceData = null;
+      $("trace-body").replaceChildren();
+      $("trace-intro").classList.remove("hidden");
+      $("trace-status").textContent = "";
+      return;
+    }
+    const ctrl = (traceCtrl = new AbortController());
+    $("trace-progress").classList.remove("hidden");
+    $("trace-progress").classList.add("indeterminate");
+    $("trace-status").textContent = "Looking…";
+    try {
+      const d = await api("/api/trace", traceReq, ctrl.signal);
+      if (ctrl !== traceCtrl) return;
+      traceData = d;
+      renderTrace();
+    } catch (e) {
+      if (ctrl !== traceCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      traceData = null;
+      $("trace-body").replaceChildren();
+      $("trace-intro").classList.remove("hidden");
+      $("trace-error").textContent = e.message;
+      $("trace-error").classList.remove("hidden");
+      $("trace-status").textContent = "";
+    } finally {
+      if (ctrl === traceCtrl) {
+        $("trace-progress").classList.add("hidden");
+        traceCtrl = null;
+      }
+      renderTraceControls();
+    }
+  }
+
+  function renderTraceControls() {
+    $("trace-back").disabled = !(history.state && history.state.la);
+    $("trace-link").disabled = !traceData;
+  }
+
+  const docOf = (table, col) => {
+    const t = schema.find((x) => x.name === table);
+    const c = t && t.columns.find((x) => x.name === col);
+    return (c && c.doc) || "";
+  };
+
+  // tracePanel is a card like the dashboard's, with Open in SQL.
+  function tracePanel(title, sub, sql) {
+    const head = el("div", { class: "panel-head" }, el("h3", {}, title, el("span", { class: "trace-sub", text: sub })));
+    if (sql) head.append(el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this query in the SQL editor",
+      onclick: () => { setView("sql"); openSql(sql, title, true); } }));
+    return el("section", { class: "panel" }, head);
+  }
+
+  // traceRows is a part's rows as a table: the traced request marked, the
+  // others a click away from their own trace.
+  function traceRows(part, client) {
+    const d = traceData, res = part.result;
+    const numeric = res.types.map((t) => NUMERIC.test(t));
+    const table = el("table", { class: "mini" });
+    table.append(el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", text: c, title: docOf(part.table, c) })))));
+    const body = el("tbody");
+    for (const r of res.rows) {
+      const req = requestOf(res, r, part.table, client);
+      const anchor = part.table === d.table && req.time === d.time && (!d.id_name || req.id === d.id);
+      const tr = el("tr", anchor ? { class: "anchor", title: "The request traced here" } :
+        { title: "Trace this request", onclick: () => openTrace(req) });
+      r.forEach((v, i) => {
+        const t = cellText(v);
+        const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : ""), text: t == null ? "NULL" : t });
+        if (t && t.length > 40) td.title = t;
+        tr.append(td);
+      });
+      body.append(tr);
+    }
+    table.append(body);
+    return el("div", { class: "mini-wrap" }, table);
+  }
+
+  function renderTrace() {
+    const d = traceData;
+    const box = $("trace-body");
+    box.replaceChildren();
+    $("trace-intro").classList.add("hidden");
+    $("trace-status").textContent = `${d.title} · ${d.time} UTC · ${fmtMs(d.elapsed_ms)}`;
+
+    // The request, every field.
+    const res = d.request.result;
+    const row = res.rows[0] || [];
+    const dl = el("dl", { class: "record" });
+    res.columns.forEach((c, i) => {
+      const t = cellText(row[i]);
+      dl.append(el("div", { class: "kv" }, el("dt", { text: c, title: docOf(d.table, c) }), el("dd", { class: t == null ? "null" : "", text: t == null ? "NULL" : t })));
+    });
+    const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}`, d.request.sql);
+    req.append(dl);
+    box.append(req);
+
+    // The same ID in every log.
+    const ids = d.id_name && d.id && d.id !== "-" ? `${d.id_name} ${d.id}` : "";
+    const rel = tracePanel("The same request in every log", ids);
+    if (!d.id_name) {
+      rel.append(el("div", { class: "panel-hint", text: `${d.title} logs have no request ID, so the request can't be followed into other logs. The client's requests around it are below.` }));
+    } else if (!ids) {
+      rel.append(el("div", { class: "panel-hint", text: "This request has no trace ID, so it can't be followed into other logs." }));
+    } else {
+      rel.append(el("div", { class: "panel-hint", text: d.xray_ids.length ?
+        `Matched on the X-Ray trace ID ${d.xray_ids[0]}${d.xray_ids.length > 1 ? " (and " + d.xray_ids.slice(1).join(", ") + ")" : ""}: each load balancer the request passed logs it, and WAF logs it as the request ID.` :
+        "Matched on the request ID." }));
+      if (d.related.length === 1 && d.related[0].result.rows.length === 1) {
+        rel.append(el("div", { class: "panel-empty", text: "No other log has an entry with this ID." }));
+      }
+      for (const p of d.related) {
+        const n = p.result.rows.length;
+        const part = el("div", { class: "trace-part" }, el("h4", {}, p.title,
+          el("span", { class: "trace-sub", text: `${p.table} · ${fmtInt(n)} ${n === 1 ? "entry" : "entries"}` }),
+          el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this query in the SQL editor",
+            onclick: () => { setView("sql"); openSql(p.sql, p.table, true); } })));
+        part.append(traceRows(p, ""));
+        rel.append(part);
+      }
+    }
+    box.append(rel);
+
+    // The client, a few minutes either side.
+    if (d.nearby) {
+      const n = d.nearby.result.rows.length;
+      const near = tracePanel("This client around it",
+        `${d.client} · ${Math.round(d.window_seconds / 60)} minutes either side · ${fmtInt(n)} ${n === 1 ? "request" : "requests"}${d.nearby.result.truncated ? " (the first " + fmtInt(n) + ")" : ""}`,
+        d.nearby.sql);
+      near.append(traceRows(d.nearby, d.client));
+      box.append(near);
+    }
+  }
+
+  $("trace-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const id = $("trace-id").value.trim();
+    if (!id) return;
+    if (!cleanTrace({ id })) {
+      $("trace-error").textContent = "That doesn't look like an ID.";
+      $("trace-error").classList.remove("hidden");
+      return;
+    }
+    openTrace({ id });
+  });
+  $("trace-back").addEventListener("click", () => { if (history.state && history.state.la) history.back(); });
+  $("trace-link").addEventListener("click", async () => {
+    const d = traceData;
+    if (!d) return;
+    const url = location.origin + location.pathname + traceLink({ table: d.table, id: d.id_name ? d.id : "", time: d.time, client: d.client });
+    try {
+      await navigator.clipboard.writeText(url);
+      flash($("trace-link"), "Link copied");
+    } catch {
+      window.prompt("Copy this link:", url);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && view === "trace" && !$("trace-back").disabled && e.target !== $("trace-id")) $("trace-back").click();
+  });
 
   // ----------------------------------------------------------- text size
   // The ids match html[data-text-size] in style.css, which scales every font
@@ -1298,13 +1521,17 @@
   // --------------------------------------------------------------- views
   let view = startLink ? startLink.view : store.get("view", "dashboard");
   function setView(v) {
-    if (v === "dashboard" && noDashboard) v = "sql";
+    if (!["dashboard", "trace", "sql"].includes(v)) v = "dashboard";
+    if (v === "dashboard" && noDashboard) v = noTrace ? "sql" : "trace";
+    if (v === "trace" && noTrace) v = "sql";
     view = v;
     store.set("view", v);
     writeLink();
     document.querySelectorAll(".view-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
     $("view-dashboard").classList.toggle("hidden", v !== "dashboard");
     $("view-sql").classList.toggle("hidden", v !== "sql");
+    $("view-trace").classList.toggle("hidden", v !== "trace");
+    if (v === "trace") { if (traceStale) loadTrace(); else renderTraceControls(); }
     if (v === "dashboard" && dashStale) loadDashboard();
     else if (v === "dashboard" && dashData) renderCharts();
     if (v === "sql") { refresh(); ed.focus(); }
@@ -1330,6 +1557,6 @@
     renderTabs();
     renderHistory();
     saveTabs();
-    setView(view === "sql" || noDashboard ? "sql" : "dashboard");
+    setView(view);
   })();
 })();

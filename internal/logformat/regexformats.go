@@ -58,6 +58,10 @@ GROUP BY ALL
 ORDER BY requests DESC;`},
 			unparsedSample(),
 		},
+		Trace: &Trace{
+			Client:  "request_ip",
+			Summary: "time, elb_name, elb_response_code AS status, request_verb AS method, url, backend_processing_time AS backend_s, backend_ip AS backend",
+		},
 		Dash: &Dash{
 			Status:    "elb_response_code",
 			Upstream:  "backend_response_code",
@@ -250,6 +254,10 @@ WHERE sigv IS DISTINCT FROM 'SigV4' OR tlsversion IN ('TLSv1', 'TLSv1.1')
 GROUP BY ALL
 ORDER BY requests DESC;`},
 			unparsedSample(),
+		},
+		Trace: &Trace{
+			ID: "requestid", IDName: "requestid", Client: "remoteip",
+			Summary: "time, bucket_name, operation, key, httpstatus, errorcode, totaltime, requestid",
 		},
 		Dash: &Dash{
 			Status:    "httpstatus",

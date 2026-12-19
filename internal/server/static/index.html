@@ -13,6 +13,7 @@
   <div class="brand"><img src="/favicon.svg" alt="" width="20" height="20"><span>local-athena</span></div>
   <nav class="views" role="tablist" aria-label="View">
     <button role="tab" class="view-btn" data-view="dashboard">Dashboard</button>
+    <button role="tab" class="view-btn" data-view="trace">Trace</button>
     <button role="tab" class="view-btn" data-view="sql">SQL</button>
   </nav>
   <div class="source" id="source" title="">loading…</div>
@@ -50,12 +51,37 @@
       <figure class="chart" id="chart-requests"><figcaption><b>Requests</b> by status <span class="legend" data-for="requests"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-errors"><figcaption><b>Error rate</b> <span class="legend" data-for="errors"></span><span class="peak" id="dash-peak"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-latency"><figcaption><b id="lat-title">Target response time</b> <span class="legend" data-for="latency"></span></figcaption><div class="plot"></div></figure>
-      <div class="chart-hint">Drag across a chart to zoom in · click a bar to look closer · click a row below to filter</div>
+      <div class="chart-hint">Drag across a chart to zoom in · click a bar to look closer · click a row below to filter, or a request to trace it</div>
     </div>
     <div class="dash-panels" id="dash-panels"></div>
   </div>
 </div>
 <div class="tip hidden" id="dash-tip" role="tooltip"></div>
+
+<div class="dash hidden" id="view-trace">
+  <div class="dash-bar">
+    <button class="btn ghost small" id="trace-back" disabled title="Back to where you were (Esc)">‹ Back</button>
+    <button class="btn ghost small" id="trace-link" disabled title="Copy a link to this trace">Copy link</button>
+    <form class="trace-find" id="trace-form" role="search">
+      <input type="search" id="trace-id" maxlength="1024" spellcheck="false" autocomplete="off"
+        aria-label="Trace or request ID" placeholder="Trace ID (Root=1-…), or a CloudFront, S3 or WAF request ID">
+      <button class="btn small" type="submit">Find</button>
+    </form>
+    <span class="spacer"></span>
+    <span class="dash-status" id="trace-status"></span>
+  </div>
+  <div class="progress hidden" id="trace-progress"><div class="bar"></div></div>
+  <div class="dash-body" id="trace-body-wrap">
+    <div class="error hidden" id="trace-error"></div>
+    <div class="trace-intro" id="trace-intro">
+      <p>Pick a request on the <b>Dashboard</b> (the <i>Latest requests</i> panel), or paste an ID above.</p>
+      <p>A trace shows the request with every field, the same request in every log that names it
+        (each load balancer it passed, by its X-Ray trace ID, and the WAF's decision on it),
+        and what the same client did in the minutes around it.</p>
+    </div>
+    <div class="trace-body" id="trace-body"></div>
+  </div>
+</div>
 
 <div class="layout hidden" id="view-sql">
   <aside class="sidebar">

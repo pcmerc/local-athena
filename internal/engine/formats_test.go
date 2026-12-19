@@ -394,4 +394,18 @@ func TestSampleEveryFormat(t *testing.T) {
 			t.Errorf("%s: no incident in the dashboard: %s 5xx of %s", ts.Table, s5, req)
 		}
 	}
+	// The sample WAF logs each request it let through to the ALB under the
+	// request's trace ID, so a trace finds both.
+	id := one(t, e, "SELECT trace_id FROM alb_logs ORDER BY time LIMIT 1 OFFSET 100")[0].(string)
+	tr, err := e.Trace(context.Background(), TraceRequest{ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for _, p := range tr.Related {
+		tables = append(tables, fmt.Sprintf("%s:%d", p.Table, len(p.Result.Rows)))
+	}
+	if tr.Table != "alb_logs" || fmt.Sprint(tables) != "[alb_logs:1 waf_logs:1]" {
+		t.Errorf("sample trace %s: found in %s, related %v", id, tr.Table, tables)
+	}
 }

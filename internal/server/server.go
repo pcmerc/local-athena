@@ -122,6 +122,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/cancel", s.api(s.cancel))
 	mux.HandleFunc("POST /api/reload", s.api(s.reload))
 	mux.HandleFunc("POST /api/dashboard", s.api(s.dashboard))
+	mux.HandleFunc("POST /api/trace", s.api(s.trace))
 	mux.HandleFunc("POST /api/export", s.export)
 	return s.guard(mux)
 }
@@ -324,6 +325,18 @@ func (s *Server) dashboard(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return d, err
+}
+
+func (s *Server) trace(r *http.Request) (any, error) {
+	var req engine.TraceRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	t, err := s.Engine.Trace(r.Context(), req)
+	if errors.Is(err, engine.ErrNotFound) {
+		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs.", "not_found"}
+	}
+	return t, err
 }
 
 func (s *Server) reload(r *http.Request) (any, error) {

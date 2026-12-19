@@ -68,7 +68,9 @@ local-athena ./demo-logs
 
 That writes ALB logs. `--log-format cloudfront` (or `nlb`, `elb`, `s3`,
 `vpc`, `waf`) writes another kind, and `--log-format all` writes every kind
-side by side, each in the folders and file names AWS uses.
+side by side, each in the folders and file names AWS uses. With `all`, the
+WAF also logs each request it let through to the load balancer under the
+request's trace ID, as AWS does, so the trace view has something to follow.
 
 ## Docker
 
@@ -180,6 +182,32 @@ blocking rules and blocked clients, TLS handshake times).
 
 `local-athena sample` stages a 30-minute outage at 14:05 UTC on its last day
 (one target failing, the rest slowing down) to try this on.
+
+**Latest requests**, the last panel, lists requests one by one, newest first,
+with the range and filters above. Click one to **trace** it.
+
+The **Trace** view follows one request through the logs:
+
+- **The request**: every field of its log entry.
+- **The same request in every log**: ALB logs carry the request's X-Ray trace
+  ID (`trace_id`, `Root=1-…`). Each load balancer the request passed logs the
+  same root, an internal one behind another adding its own `Self=` ID, and
+  AWS WAF logs it as `httprequest.requestid`. So a trace shows each hop and the
+  WAF's decision on it. CloudFront and S3 requests are matched on their
+  request IDs. Classic Load Balancer logs have no request ID, so there it
+  shows only the next part.
+- **This client around it**: the same client's requests 5 minutes either
+  side, the traced one marked. Click any row to trace that request instead.
+
+Paste an ID into the box to find a request directly: an ALB trace ID (`Root=1-…`,
+`1-…`, or the whole header), or a CloudFront, S3 or WAF request ID. A WAF
+request ID finds the load balancer's entry when there is one, and the WAF's
+own (a blocked request never reached the load balancer) when there isn't.
+**Back** (or `Esc`) and the browser's Back button return to where you were,
+and a trace has a link of its own (`#trace&id=…`) to copy.
+
+CloudFront logs don't carry the ALB trace ID, so a request through CloudFront
+to an ALB isn't joined across the two.
 
 The **SQL** view:
 
