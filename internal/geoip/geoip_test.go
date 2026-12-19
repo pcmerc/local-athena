@@ -164,3 +164,21 @@ func TestDownload(t *testing.T) {
 		t.Errorf("unpublished: %v", err)
 	}
 }
+
+// The databases never come over plain HTTP, even by a redirect.
+func TestDownloadRefusesPlainRedirect(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("fetched %s over plain HTTP", r.URL)
+	}))
+	defer plain.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer srv.Close()
+	client := geoip.NewClient()
+	client.Transport = srv.Client().Transport // trusts the test certificate
+	_, err := geoip.Download(context.Background(), client, srv.URL+"/free/", t.TempDir(), time.Now(), func(string, ...any) {})
+	if err == nil || !strings.Contains(err.Error(), "not https") {
+		t.Fatalf("got %v, want a refused redirect", err)
+	}
+}

@@ -133,11 +133,11 @@
         store.set("open-tables", [...now]);
       });
       const preview = el("button", { class: "preview", text: "preview", title: "SELECT * … LIMIT 100",
-        onclick: (e) => { e.preventDefault(); openSql(`SELECT *\nFROM ${t.name}\nLIMIT 100;`, t.name, true); } });
+        onclick: (e) => { e.preventDefault(); openSql(`SELECT *\nFROM ${sqlIdent(t.name)}\nLIMIT 100;`, t.name, true); } });
       d.append(el("summary", {}, el("span", { text: t.name }), el("span", { class: "kind", text: t.kind }), preview));
       for (const c of cols) {
         d.append(el("div", { class: "col", title: (c.doc ? c.doc + "\n" : "") + "Click to insert",
-          onclick: () => insertText(c.name) }, el("span", { text: c.name }), el("span", { class: "t", text: c.type })));
+          onclick: () => insertText(sqlIdent(c.name)) }, el("span", { text: c.name }), el("span", { class: "t", text: c.type })));
       }
       box.append(d);
     });
@@ -471,13 +471,24 @@
   $("copy").addEventListener("click", async () => {
     if (!shown) return;
     const d = shown.res.data;
-    const clean = (v) => { const t = cellText(v); return t === null ? "" : t.replace(/[\t\n\r]/g, " "); };
-    const lines = [d.columns.join("\t"), ...shown.order.map((k) => d.rows[k].map(clean).join("\t"))];
+    const clean = (v) => { const t = cellText(v); return t === null ? "" : formulaSafe(t.replace(/[\t\n\r]/g, " ")); };
+    const lines = [d.columns.map(clean).join("\t"), ...shown.order.map((k) => d.rows[k].map(clean).join("\t"))];
     try {
       await navigator.clipboard.writeText(lines.join("\n"));
       flash($("copy"), "Copied");
     } catch { flash($("copy"), "Copy failed"); }
   });
+  // sqlIdent writes a name the way SQL reads it: as it is when plain,
+  // otherwise in double quotes.
+  const sqlIdent = (n) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(n) ? n : `"${n.replace(/"/g, '""')}"`);
+  // formulaSafe keeps a spreadsheet from running a cell as a formula: log
+  // fields are anyone's, and =HYPERLINK(...) in a user agent would be
+  // live once pasted. Such text gets a ' in front; numbers and a bare -
+  // stay as they are. The same rule as the CSV export's.
+  function formulaSafe(t) {
+    if (!/^[=+\-@\t\r]/.test(t) || t === "-" || /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) return t;
+    return "'" + t;
+  }
   function flash(btn, text) {
     const old = btn.textContent;
     btn.textContent = text;
@@ -1502,10 +1513,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const f = "`".repeat(Math.max(3, run + 1));
     return `${f}sql\n${text}\n${f}`;
   }
-  const mdTable = (head, rows, right = []) => [
+  // code marks the columns whose cells are values from the logs: those go
+  // in code spans, where a URL or an @name in a user agent is not made a
+  // link or a mention once the report is pasted into GitHub or Jira.
+  const mdTable = (head, rows, right = [], code = []) => [
     "| " + head.map(mdEsc).join(" | ") + " |",
     "| " + head.map((_, i) => (right[i] ? "---:" : "---")).join(" | ") + " |",
-    ...rows.map((r) => "| " + r.map(mdEsc).join(" | ") + " |"),
+    ...rows.map((r) => "| " + r.map((v, i) => (code[i] ? mdCell(v) : mdEsc(v))).join(" | ") + " |"),
   ].join("\n");
   function reportMarkdown(r) {
     const out = [`# ${mdEsc(r.title)}`, ""];
@@ -1524,7 +1538,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     for (const p of r.panels) {
       out.push(`## ${mdEsc(p.title)}`, "");
       if (p.hint) out.push(mdEsc(p.hint), "");
-      out.push(p.rows.length ? mdTable(p.cols.map((c) => c.name), p.rows, p.cols.map((c) => c.numeric)) : `_${mdEsc(p.empty)}_`, "");
+      out.push(p.rows.length ? mdTable(p.cols.map((c) => c.name), p.rows, p.cols.map((c) => c.numeric), p.cols.map((c) => !c.numeric)) : `_${mdEsc(p.empty)}_`, "");
       out.push("<details><summary>SQL</summary>", "", mdFence(p.sql), "", "</details>", "");
     }
     return out.join("\n");
@@ -1532,6 +1546,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // A value in a code span: backticks cannot be escaped there, so they and
   // line breaks become plain quotes and spaces.
   const mdCode = (s) => String(s).replace(/[\r\n\t]+/g, " ").replace(/`/g, "'");
+  // A table cell's code span: a | still ends the cell there unless escaped.
+  const mdCell = (s) => {
+    const t = mdCode(s).trim();
+    return t === "" ? "" : "`" + t.replace(/\|/g, "\\|") + "`";
+  };
 
   function setDash(next) {
     dashHistory.push(JSON.parse(JSON.stringify(dash)));

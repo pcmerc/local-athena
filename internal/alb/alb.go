@@ -12,6 +12,7 @@ package alb
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 )
 
@@ -176,6 +177,26 @@ var ColumnDocs = func() map[string]string {
 // SQLString quotes s as a SQL string literal.
 func SQLString(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// SQLPath quotes a file's path for DuckDB's readers (read_csv,
+// read_parquet, ...), which take a path as a glob: *, ? and [ in a name are
+// written as a one-character class, [*], [?] and [[], so the path matches
+// that file alone. A path GlobSafe refuses can't be written this way.
+func SQLPath(p string) string {
+	if strings.ContainsAny(p, "*?[") {
+		p = globEscaper.Replace(p)
+	}
+	return SQLString(p)
+}
+
+var globEscaper = strings.NewReplacer("*", "[*]", "?", "[?]", "[", "[[]")
+
+// GlobSafe reports whether SQLPath can name p. DuckDB does not match a
+// backslash next to a glob character the way the file is named, and
+// outside Windows a backslash is part of a name.
+func GlobSafe(p string) bool {
+	return runtime.GOOS == "windows" || !strings.Contains(p, `\`) || !strings.ContainsAny(p, "*?[")
 }
 
 // SQLIdent quotes s as a SQL identifier.

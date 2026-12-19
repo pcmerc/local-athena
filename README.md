@@ -57,7 +57,10 @@ needs, not the bucket's whole history. Press **Reload logs** in the UI to
 pull new files.
 
 `--s3-endpoint http://localhost:9000` points it at MinIO, LocalStack and
-similar services.
+similar services. An endpoint must be `https://`, or plain `http://` on this
+machine (`localhost`, `127.0.0.1`, `::1`): over plain HTTP anyone on the
+network reads the logs and could change them. For a server on a network you
+trust, `--s3-allow-http` lets an `http://` endpoint on another host through.
 
 ### Following new logs
 
@@ -515,8 +518,9 @@ It opens on the **Dashboard**, built for "what just happened?":
     tables, for GitHub, GitLab or a wiki. Markdown has no charts.
 
   Values from the logs (paths, user agents, network names) go in as text,
-  escaped, so a crafted one can't add markup to the report (though a
-  Markdown viewer may still turn a URL in one into a link). A report holds
+  escaped, so a crafted one can't add markup to the report; in Markdown
+  they sit in code spans, so a URL or an `@name` in one is not made a link
+  or a mention once pasted into GitHub or Jira. A report holds
   what the dashboard shows, which can include client IPs and user agents:
   check it before posting it anywhere public.
 
@@ -608,7 +612,10 @@ The **SQL** view:
   IPs, p50/p95/p99 by path, 5xx errors, rejected flows, WAF blocks, and more.
 - Results grid: click a header to sort, click a cell to expand it, **Copy**
   as tab-separated text, **Download CSV** for every row (not just the ones
-  shown).
+  shown). In both, text that starts with `=`, `+`, `-`, `@`, a tab or a CR
+  gets a `'` in front, so a spreadsheet shows it rather than running it as a
+  formula (log fields are anyone's); numbers and a bare `-` stay as they
+  are. The CLI's `--format csv` writes values unchanged.
 - **Chart** any result: a line over time when there's a time column, bars per
   value otherwise. Pick the X column and which number columns to plot; each
   tab remembers its choice.
@@ -747,7 +754,10 @@ and any field newer than this tool ends up in `extra` (in the ALB, NLB,
 Classic and S3 tables too; CloudFront and VPC files name their fields in a
 header, so new ones are simply read). Lines that don't parse go to a `<table>_unparsed` table
 (`alb_logs_unparsed`, `waf_logs_unparsed`, …) with their file name, so nothing
-is dropped silently; header and comment lines are not counted. Files that aren't valid UTF-8 are read as Latin-1 instead of
+is dropped silently; header and comment lines are not counted. An imported
+table's `_unparsed` table keeps the first 1,000,000 such lines (a small file
+of junk can hold tens of millions); the note at start says when it is full.
+Files that aren't valid UTF-8 are read as Latin-1 instead of
 failing the import.
 
 Files are read by what their first bytes say, not by their name: a `.log.gz`
@@ -757,6 +767,9 @@ truncated or corrupt gzip, binary data) is skipped with
 a warning that names it and says why (what kind of file it is, or its first
 bytes); the rest of the import goes on, and skipped files are tried again on
 the next start. In the web UI they show up as "unreadable files" next to the row count.
+A name with `*`, `?` or `[` in it is read as that one file, not as a pattern;
+outside Windows, a name that also holds a backslash can't be passed to DuckDB
+that way and is skipped with a warning (rename the file).
 
 ALB access logs can also be Parquet files (CloudWatch's log delivery to S3
 can write them that way), whatever their name (`.log.gz` or `.parquet`).
@@ -816,7 +829,8 @@ You can also create your own tables and views, and they persist in the cache.
 | `--notify` | | with `--alert`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
-| `--profile`, `--region`, `--s3-endpoint` | | S3 access |
+| `--profile`, `--region`, `--s3-endpoint` | | S3 access; the endpoint is `https://`, or `http://` on this machine |
+| `--s3-allow-http` | off | allow a plain `http://` `--s3-endpoint` on another host |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |
 
 Every flag can also be set in the environment as `LOCAL_ATHENA_<FLAG>`

@@ -133,6 +133,11 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 	if len(req.ID) > traceMaxID || len(req.Client) > 256 || len(req.Table) > 256 {
 		return nil, errors.New("that ID is too long to be one")
 	}
+	for _, v := range []struct{ what, s string }{{"ID", req.ID}, {"client", req.Client}, {"table", req.Table}, {"time", req.Time}} {
+		if err := checkText(v.what, v.s); err != nil {
+			return nil, err
+		}
+	}
 	var at time.Time
 	if req.Time != "" {
 		t, err := parseDashTime(req.Time)

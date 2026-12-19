@@ -274,3 +274,29 @@ func TestListPrefixes(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckEndpoint(t *testing.T) {
+	for _, c := range []struct {
+		endpoint  string
+		allowHTTP bool
+		ok        bool
+	}{
+		{"https://s3.example.com", false, true},
+		{"https://minio.internal:9000/", false, true},
+		{"http://localhost:9000", false, true},
+		{"http://127.0.0.1:4566", false, true},
+		{"http://[::1]:9000", false, true},
+		{"http://minio.internal:9000", false, false},
+		{"http://10.0.0.5:9000", false, false},
+		{"http://minio.internal:9000", true, true},
+		{"http://localhost.example.com", false, false},
+		{"https://user:pass@s3.example.com", false, false},
+		{"ftp://s3.example.com", false, false},
+		{"s3.example.com", false, false},
+		{"https://", false, false},
+	} {
+		if err := CheckEndpoint(c.endpoint, c.allowHTTP); (err == nil) != c.ok {
+			t.Errorf("CheckEndpoint(%q, %v) = %v", c.endpoint, c.allowHTTP, err)
+		}
+	}
+}

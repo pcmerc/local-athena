@@ -14,7 +14,6 @@ import (
 	"html"
 	"io"
 	"math"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -136,9 +135,10 @@ type cli struct {
 	notify      listFlag
 	slos        sloFlags
 
-	profile    string
-	region     string
-	s3Endpoint string
+	profile     string
+	region      string
+	s3Endpoint  string
+	s3AllowHTTP bool
 
 	threads     int
 	memoryLimit string
@@ -182,7 +182,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
 	fs.StringVar(&c.region, "region", "", "bucket region for s3:// sources (default: detected)")
-	fs.StringVar(&c.s3Endpoint, "s3-endpoint", "", "custom S3 endpoint URL, e.g. MinIO or LocalStack")
+	fs.StringVar(&c.s3Endpoint, "s3-endpoint", "", "custom S3 endpoint URL, e.g. MinIO or LocalStack; https, or http on this machine")
+	fs.BoolVar(&c.s3AllowHTTP, "s3-allow-http", false, "allow a plain http:// --s3-endpoint on another host (the logs cross the network unencrypted)")
 
 	fs.IntVar(&c.threads, "threads", 0, "DuckDB threads (default: all cores)")
 	fs.StringVar(&c.memoryLimit, "memory-limit", "", "DuckDB memory limit, e.g. 8GB (default: 80% of RAM)")
@@ -472,9 +473,14 @@ func runMain(args []string, mode string) error {
 		if err != nil {
 			return err
 		}
+		if c.s3Endpoint != "" {
+			if err := s3sync.CheckEndpoint(c.s3Endpoint, c.s3AllowHTTP); err != nil {
+				return err
+			}
+		}
 		so := s3sync.Options{
 			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates,
-			Profile: c.profile, Region: c.region, Endpoint: c.s3Endpoint,
+			Profile: c.profile, Region: c.region, Endpoint: c.s3Endpoint, AllowHTTP: c.s3AllowHTTP,
 			Progress: syncProgress(interactive),
 			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
 		}
@@ -1358,7 +1364,11 @@ func printStats(st engine.LoadStats, o engine.Options) {
 		}
 	}
 	for _, t := range st.Tables {
-		if t.UnparsedRows > 0 {
+		switch {
+		case t.UnparsedRows >= engine.MaxUnparsedKept && !o.Lazy:
+			eprintf("note: at least %s did not parse as %s entries; table %s keeps the first %s\n",
+				plural(int(t.UnparsedRows), "line"), t.Title, t.ErrorsTable, humanInt(engine.MaxUnparsedKept))
+		case t.UnparsedRows > 0:
 			eprintf("note: %s did not parse as %s entries; see table %s\n", plural(int(t.UnparsedRows), "line"), t.Title, t.ErrorsTable)
 		}
 	}
@@ -1578,9 +1588,8 @@ func runGeoIP(args []string) error {
 	defer stop()
 	dir := filepath.Join(*cacheDir, "geoip")
 	eprintf("Downloading DB-IP Lite databases into %s\n", dir)
-	client := &http.Client{Timeout: 10 * time.Minute}
 	logf := func(f string, a ...any) { eprintf(f, a...) }
-	if _, err := geoip.Download(ctx, client, geoip.DBIPBase, dir, time.Now(), logf); err != nil {
+	if _, err := geoip.Download(ctx, geoip.NewClient(), geoip.DBIPBase, dir, time.Now(), logf); err != nil {
 		return err
 	}
 	eprintf("Done. %s\nlocal-athena now looks client addresses up in them: try geo_country(client_ip) in SQL.\n", geoip.Attribution)

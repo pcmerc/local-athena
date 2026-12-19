@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -110,6 +111,9 @@ type Options struct {
 	Profile  string // AWS shared-config profile
 	Region   string // bucket region; detected when empty
 	Endpoint string // custom S3 endpoint (MinIO, LocalStack); implies path-style
+	// AllowHTTP lets Endpoint be plain http:// on a host other than this
+	// machine; see CheckEndpoint.
+	AllowHTTP bool
 
 	Concurrency int
 	Progress    func(Progress)
@@ -151,9 +155,41 @@ type object struct {
 	modified time.Time
 }
 
+// CheckEndpoint vets a custom S3 endpoint: an http or https URL with a
+// host, and no user name or password in it. Plain HTTP is for a server on
+// this machine (localhost, 127.0.0.1, ::1): requests are signed, but
+// anyone on the way reads the logs and could change them, so another host
+// needs allowHTTP.
+func CheckEndpoint(endpoint string, allowHTTP bool) error {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return fmt.Errorf("--s3-endpoint %q is not an http or https URL", endpoint)
+	}
+	if u.User != nil {
+		return errors.New("--s3-endpoint must not hold a user name or password; credentials come from the AWS profile")
+	}
+	if u.Scheme == "http" && !allowHTTP && !loopback(u.Hostname()) {
+		return fmt.Errorf("--s3-endpoint %s is plain HTTP, where anyone on the network sees the logs and can change them: use https, or add --s3-allow-http for a server on a network you trust", u.Redacted())
+	}
+	return nil
+}
+
+func loopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
+}
+
 // Client builds an S3 client from the usual AWS configuration (env vars,
 // ~/.aws/config and credentials, SSO, instance roles).
 func Client(ctx context.Context, o Options) (*s3.Client, error) {
+	if o.Endpoint != "" {
+		if err := CheckEndpoint(o.Endpoint, o.AllowHTTP); err != nil {
+			return nil, err
+		}
+	}
 	var opts []func(*config.LoadOptions) error
 	if o.Profile != "" {
 		opts = append(opts, config.WithSharedConfigProfile(o.Profile))

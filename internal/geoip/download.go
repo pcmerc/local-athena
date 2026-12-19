@@ -32,6 +32,23 @@ const (
 	maxUnzipped = 1 << 30
 )
 
+// NewClient is the client Download is meant for. A redirect may only go to
+// another https address, so the databases never come over plain HTTP,
+// where anyone on the way could swap them.
+func NewClient() *http.Client {
+	return &http.Client{Timeout: 10 * time.Minute, CheckRedirect: httpsOnly}
+}
+
+func httpsOnly(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing a redirect to %s: not https", req.URL.Redacted())
+	}
+	if len(via) >= 5 {
+		return errors.New("stopped after 5 redirects")
+	}
+	return nil
+}
+
 // DBIPFile is the name Download saves a kind under.
 func DBIPFile(kind string) string { return "dbip-" + kind + "-lite.mmdb" }
 

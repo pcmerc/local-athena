@@ -240,7 +240,7 @@ func (e *Engine) exportTable(ctx context.Context, t *tableSet, dir, codec string
 		if err != nil {
 			return err
 		}
-		files = append(files, alb.SQLString(p))
+		files = append(files, alb.SQLPath(p))
 		x.Bytes += fi.Size()
 		days[filepath.Base(filepath.Dir(p))] = true
 		return nil

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/logformat"
@@ -281,14 +283,50 @@ func tsLiteral(t time.Time) string {
 
 // parseDashTime reads the times the UI sends: RFC 3339, or a bare UTC
 // timestamp with a space or a T.
+// Times outside 1970-2200 are refused, which keeps a range from a link to
+// a size the charts' buckets can be worked out for.
 func parseDashTime(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	for _, l := range []string{time.RFC3339Nano, "2006-01-02T15:04Z07:00", "2006-01-02T15:04:05.999999", dashTimeLayout, "2006-01-02T15:04", "2006-01-02"} {
 		if t, err := time.Parse(l, s); err == nil {
+			if t.Before(minDashTime) || !t.Before(maxDashTime) {
+				return time.Time{}, fmt.Errorf("the time %q is not between 1970 and 2200", s)
+			}
 			return t.UTC(), nil
 		}
 	}
 	return time.Time{}, fmt.Errorf("cannot read the time %q", s)
+}
+
+var (
+	minDashTime = time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+	maxDashTime = time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
+// checkText refuses a value from a request with a control character in
+// it, which no log field to match holds and a NUL cuts short in places.
+func checkText(what, s string) error {
+	if len(s) > 4096 {
+		return fmt.Errorf("the %s is too long", what)
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return fmt.Errorf("the %s has a control character or invalid UTF-8 in it", what)
+		}
+	}
+	return nil
+}
+
+func (f DashboardFilter) check() error {
+	for _, v := range []struct{ what, s string }{
+		{"load balancer", f.Group}, {"path", f.Path}, {"target", f.Target}, {"client", f.ClientIP},
+		{"user agent", f.UserAgent}, {"status", f.Status}, {"country", f.Country}, {"network", f.ASN}, {"TLS version", f.TLS},
+	} {
+		if err := checkText(v.what+" filter", v.s); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // pathPattern groups request paths, with numeric segments as {n} and UUIDs
@@ -402,7 +440,12 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	case req.Last < 0:
 		from = dataFrom
 	case req.Last > 0:
-		from = dataTo.Add(-time.Duration(req.Last) * time.Second)
+		// More than the years there are times for is all of it.
+		if req.Last >= int(maxDashTime.Sub(minDashTime)/time.Second) {
+			from = dataFrom
+		} else {
+			from = dataTo.Add(-time.Duration(req.Last) * time.Second)
+		}
 	}
 	if req.Last == 0 && req.From != "" {
 		if from, err = parseDashTime(req.From); err != nil {
@@ -422,6 +465,9 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	heatBucket := heatBucketFor(span)
 
 	geo := e.opts.GeoIP != nil
+	if err := req.Filter.check(); err != nil {
+		return nil, err
+	}
 	conds, err := req.Filter.where(spec, t, geo)
 	if err != nil {
 		return nil, err

@@ -205,6 +205,10 @@ func FromLines(lines []string) *Format {
 	return nil
 }
 
+// maxZstdWindow is the largest zstd window headLines accepts: zstd at
+// level 22 writes 128 MB windows, and a larger one is refused as unreadable.
+const maxZstdWindow = 128 << 20
+
 // headLines reads the first few lines of a file, gunzipping if need be.
 func headLines(path string) ([]string, error) {
 	fh, err := os.Open(path)
@@ -224,7 +228,11 @@ func headLines(path string) ([]string, error) {
 		defer zr.Close()
 		r = zr
 	case bytes.Equal(magic, []byte{0x28, 0xb5, 0x2f, 0xfd}):
-		zr, err := zstd.NewReader(br, zstd.WithDecoderConcurrency(1))
+		// A frame names its window, up to 512 MB by default, and the
+		// decoder sets that much aside for a file of a few bytes: 16 KB is
+		// all that is read here, so a small window will do.
+		zr, err := zstd.NewReader(br, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true),
+			zstd.WithDecoderMaxWindow(maxZstdWindow), zstd.WithDecoderMaxMemory(maxZstdWindow))
 		if err != nil {
 			return nil, err
 		}

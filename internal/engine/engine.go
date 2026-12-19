@@ -350,7 +350,7 @@ func (e *Engine) sourceExprFor(col string) string {
 func linesRelation(files []string, encoding, compression string) string {
 	q := make([]string, len(files))
 	for i, f := range files {
-		q[i] = alb.SQLString(f)
+		q[i] = alb.SQLPath(f)
 	}
 	// One VARCHAR column per line: a delimiter and quote that never occur in
 	// ALB logs, so DuckDB hands over each raw line for the regex to parse.
@@ -365,7 +365,7 @@ func linesRelation(files []string, encoding, compression string) string {
 func parquetRelation(files []string) string {
 	q := make([]string, len(files))
 	for i, f := range files {
-		q[i] = alb.SQLString(f)
+		q[i] = alb.SQLPath(f)
 	}
 	return "read_parquet([" + strings.Join(q, ", ") + "], union_by_name = true, filename = " +
 		alb.SQLString(logformat.ParquetFileColumn) + ")"
@@ -398,7 +398,7 @@ func parquetColumns(ctx context.Context, q interface {
 func (e *Engine) parquetSQL(ctx context.Context, f *logformat.Format, files []string) (parse, unparsed []string, err error) {
 	q := make([]string, len(files))
 	for i, p := range files {
-		q[i] = alb.SQLString(p)
+		q[i] = alb.SQLPath(p)
 	}
 	rows, err := e.db.QueryContext(ctx, `SELECT file_name, CAST(list_sort(list(concat_ws(':',
 		coalesce(name, ''), coalesce(CAST(type AS VARCHAR), ''), coalesce(CAST(converted_type AS VARCHAR), ''),
@@ -748,7 +748,25 @@ func (e *Engine) Stream(ctx context.Context, query, id string, fn RowFunc) error
 	})
 }
 
-// ExportCSV runs sql and writes every row to w as CSV, header first.
+// FormulaSafe keeps a spreadsheet from running a CSV cell as a formula:
+// log fields are anyone's, and =HYPERLINK(...) in a user agent would be
+// live in Excel or Sheets. Text that starts with = + - @ tab or CR gets a
+// ' in front, the way spreadsheets mark text; numbers, such as -1, and a
+// bare - (a log's "no value") stay as they are.
+func FormulaSafe(s string) string {
+	if s == "" || s == "-" || !strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return s
+	}
+	if plainNumber.MatchString(s) {
+		return s
+	}
+	return "'" + s
+}
+
+var plainNumber = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$`)
+
+// ExportCSV runs sql and writes every row to w as CSV, header first. Cells
+// go through FormulaSafe: the file is for spreadsheets.
 func (e *Engine) ExportCSV(ctx context.Context, query, id string, w io.Writer) error {
 	cw := csv.NewWriter(w)
 	n := 0
@@ -757,11 +775,14 @@ func (e *Engine) ExportCSV(ctx context.Context, query, id string, w io.Writer) e
 	err := e.Stream(ctx, query, id, RowFunc{
 		Header: func(cols, t []string) error {
 			types, out = t, make([]string, len(cols))
-			return cw.Write(cols)
+			for i, c := range cols {
+				out[i] = FormulaSafe(c)
+			}
+			return cw.Write(out)
 		},
 		Row: func(vals []any) error {
 			for i, v := range vals {
-				out[i] = TextValue(v, types[i])
+				out[i] = FormulaSafe(TextValue(v, types[i]))
 			}
 			if err := cw.Write(out); err != nil {
 				return err
