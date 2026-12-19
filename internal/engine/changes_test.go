@@ -282,3 +282,35 @@ func TestWhereTimeGoes(t *testing.T) {
 		t.Errorf("top path %v", r)
 	}
 }
+
+func TestTargetHeat(t *testing.T) {
+	e := changesFixture(t)
+	d, err := e.Dashboard(context.Background(), DashboardRequest{From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.HeatSeconds != 60 {
+		t.Errorf("heat bucket %d", d.HeatSeconds)
+	}
+	r := d.Panels["target_heat"].Result
+	if strings.Join(r.Columns, ",") != "bucket,target,requests,5xx" {
+		t.Fatalf("columns %v", r.Columns)
+	}
+	cells := map[string][2]int64{} // target@minute: requests, 5xx
+	for _, row := range r.Rows {
+		at := fmt.Sprint(row[0])
+		cells[row[1].(string)+"@"+at[strings.Index(at, " ")+1:strings.Index(at, " ")+6]] = [2]int64{row[2].(int64), row[3].(int64)}
+	}
+	if got := cells["10.0.0.3:80@10:19"]; got != [2]int64{2, 0} {
+		t.Errorf("10.0.0.3 at 10:19: %v", got)
+	}
+	if got := cells["10.0.0.3:80@10:20"]; got != [2]int64{2, 2} {
+		t.Errorf("10.0.0.3 at 10:20: %v", got)
+	}
+	if got := cells["10.0.0.1:80@10:30"]; got[1] != 0 || got[0] == 0 {
+		t.Errorf("10.0.0.1 at 10:30: %v", got)
+	}
+	if len(r.Rows) != 3*60 {
+		t.Errorf("%d cells, want 3 targets × 60 minutes", len(r.Rows))
+	}
+}

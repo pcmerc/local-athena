@@ -1514,6 +1514,77 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const ERROR_SERIES = [{ key: "r5", label: "5xx %", cls: "c-5xx" }, { key: "r4", label: "4xx %", cls: "c-4xx" }];
   const LAT_SERIES = [{ key: "p50", label: "p50", cls: "c-p50" }, { key: "p95", label: "p95", cls: "c-p95" }, { key: "p99", label: "p99", cls: "c-p99" }];
 
+  // 5xx by target over time: a row per target (the busiest, and the ones
+  // with the most 5xx), a cell per heat bucket, darker the higher its 5xx
+  // rate. A cell zooms to that target and time; a name filters by it.
+  const HEAT_FULL = 25; // a 5xx rate (%) at or above this is the darkest
+  function renderHeat(marks) {
+    const fig = $("chart-heat"), plot = fig.querySelector(".plot");
+    const p = dashData.panels.target_heat;
+    const rows = p ? rowsOf(p.result) : [];
+    const tcol = p ? p.result.columns[1] : "";
+    const byTarget = new Map();
+    for (const r of rows) {
+      const k = String(r[tcol]);
+      if (!byTarget.has(k)) byTarget.set(k, new Map());
+      byTarget.get(k).set(parseTs(r.bucket).getTime(), { n: num(r.requests), e: num(r["5xx"]) });
+    }
+    fig.classList.toggle("hidden", byTarget.size === 0);
+    $("heat-title").textContent = `5xx by ${L().target.toLowerCase()}`;
+    plot.replaceChildren();
+    if (!byTarget.size) return;
+    const targets = [...byTarget.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const from = parseTs(dashData.from).getTime(), to = parseTs(dashData.to).getTime();
+    const step = dashData.heat_seconds * 1000, n = Math.max(1, Math.ceil((to - from) / step));
+    const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
+    const rowH = Math.round(18 * ts), T = 4, B = Math.round(20 * ts), R = 10;
+    const Lw = Math.min(260, Math.round(8 + 7 * ts * Math.max(...targets.map((t) => Math.min(t.length, 32)))));
+    const W = Math.max(320, plot.clientWidth), H = T + rowH * targets.length + B;
+    const cw = (W - Lw - R) / n;
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "chart-svg heat-svg" });
+    let worst = null;
+    targets.forEach((tg, ri) => {
+      const y = T + ri * rowH;
+      const label = svgEl("text", { x: Lw - 6, y: y + rowH * 0.7, "text-anchor": "end", class: "heat-label" });
+      label.textContent = tg.length > 32 ? tg.slice(0, 31) + "…" : tg;
+      label.addEventListener("click", () => addFilter("target", tg));
+      label.append(svgEl("title"));
+      label.lastChild.textContent = `${tg}: click to see only this ${L().target.toLowerCase()}`;
+      svg.append(label);
+      const cells = byTarget.get(tg);
+      for (let i = 0; i < n; i++) {
+        const t = from + i * step, c = cells.get(t);
+        if (!c || !c.n) continue;
+        const rate = (100 * c.e) / c.n;
+        const rect = svgEl("rect", { x: (Lw + i * cw + 0.5).toFixed(1), y: y + 1, width: Math.max(1, cw - 1).toFixed(1), height: rowH - 2, rx: 2,
+          class: "heat-cell" + (c.e ? " bad" : "") });
+        if (c.e) rect.setAttribute("fill-opacity", (0.3 + 0.7 * Math.min(1, rate / HEAT_FULL)).toFixed(2));
+        if (c.e && (!worst || rate > worst.rate)) worst = { rate, tg, t };
+        const end = new Date(Math.min(t + step, to));
+        rect.addEventListener("mousemove", (ev) => showTip(ev, el("div", { class: "th", text: `${tg} · ${fmtWhen(new Date(t))} – ${hhmm(end)} UTC` }),
+          tipRow("", "Requests", fmtInt(c.n)), tipRow("c-5xx", "5xx", fmtInt(c.e)), tipRow("c-5xx", "5xx rate", fmtPct(rate)),
+          el("div", { class: "muted", text: "Click to zoom in on this " + L().target.toLowerCase() + " then" })));
+        rect.addEventListener("mouseleave", hideTip);
+        rect.addEventListener("click", () => { hideTip(); setDash({ ...dash, last: 0, from: new Date(t).toISOString(), to: end.toISOString(), filter: { ...dash.filter, target: tg } }); });
+        svg.append(rect);
+      }
+    });
+    // Events, and the time axis: a few labels.
+    for (const m of marks) {
+      const x = Lw + ((m.time.getTime() - from) / step) * cw;
+      if (x >= Lw && x <= W - R) svg.append(svgEl("line", { x1: x, x2: x, y1: T, y2: T + rowH * targets.length, class: "mark" + (m.detected ? " detected" : m.link ? " link" : "") }));
+    }
+    const every = Math.max(1, Math.ceil(n / Math.floor((W - Lw) / (90 * ts))));
+    const multiDay = dayStr(new Date(from)) !== dayStr(new Date(to - 1));
+    for (let i = 0; i < n; i += every) {
+      const t = new Date(from + i * step);
+      const tx = svgEl("text", { x: Lw + i * cw, y: H - 6, class: "axis" });
+      tx.textContent = dashData.heat_seconds >= 86400 ? dayStr(t) : multiDay ? fmtWhen(t, true) : hhmm(t);
+      svg.append(tx);
+    }
+    plot.append(svg);
+    $("heat-note").textContent = worst ? `worst: ${worst.tg} at ${fmtWhen(new Date(worst.t), true)}, ${fmtPct(worst.rate)} 5xx` : "no 5xx";
+  }
   // Where the time goes: the parts of a request's time, as the format names them.
   const phaseSeries = () => (dashData.phases || []).slice(0, 3).map((name, i) => ({ key: "ph" + i, label: name, cls: "c-ph" + i }));
   // Each part's share of all the time in the range: the buckets' averages
@@ -1720,6 +1791,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("chart-phases").classList.toggle("hidden", !phases.length);
     if (phases.length) charts.push(drawChart($("chart-phases"), pts, phases, { stacked: true, fmt: fmtSec, marks }));
     $("phase-share").textContent = phases.length ? phaseShare(pts) : "";
+    renderHeat(marks);
     for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES], ["phases", phases]]) {
       const lg = document.querySelector(`.legend[data-for="${id}"]`);
       lg.replaceChildren(...series.map((s) => el("span", { class: "lg" }, el("i", { class: s.cls }), s.label)));

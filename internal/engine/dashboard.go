@@ -95,14 +95,16 @@ type Dashboard struct {
 	DataTo   string               `json:"data_to"`
 	// What the range is compared with: previous, day, week or custom, the
 	// period [CompareFrom, CompareTo), and why, if not what was asked.
-	Compare       string                     `json:"compare"`
-	CompareFrom   string                     `json:"compare_from"`
-	CompareTo     string                     `json:"compare_to"`
-	CompareNote   string                     `json:"compare_note,omitempty"`
-	BucketSeconds int                        `json:"bucket_seconds"`
-	Filter        DashboardFilter            `json:"filter"`
-	Panels        map[string]*DashboardPanel `json:"panels"`
-	Groups        []string                   `json:"groups"`
+	Compare       string `json:"compare"`
+	CompareFrom   string `json:"compare_from"`
+	CompareTo     string `json:"compare_to"`
+	CompareNote   string `json:"compare_note,omitempty"`
+	BucketSeconds int    `json:"bucket_seconds"`
+	// HeatSeconds is the target heatmap's bucket, coarser than the charts'.
+	HeatSeconds int                        `json:"heat_seconds"`
+	Filter      DashboardFilter            `json:"filter"`
+	Panels      map[string]*DashboardPanel `json:"panels"`
+	Groups      []string                   `json:"groups"`
 	// Phases name the parts a request's time splits into, as the series'
 	// ph0, ph1… columns (average seconds) and the time_paths panel show.
 	Phases []string `json:"phases"`
@@ -124,6 +126,17 @@ var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic EL
 
 // bucketSizes are the chart resolutions, smallest first.
 var bucketSizes = []int{60, 300, 600, 900, 1800, 3600, 10800, 21600, 43200, 86400}
+
+// heatBucketFor picks the smallest bucket that keeps the target heatmap to
+// about 60 columns.
+func heatBucketFor(span time.Duration) int {
+	for _, b := range bucketSizes {
+		if span <= time.Duration(b)*60*time.Second {
+			return b
+		}
+	}
+	return bucketSizes[len(bucketSizes)-1]
+}
 
 // bucketFor picks the smallest bucket that keeps a chart to ~180 bars.
 func bucketFor(span time.Duration) int {
@@ -271,6 +284,7 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	}
 	span := to.Sub(from)
 	bucket := bucketFor(span)
+	heatBucket := heatBucketFor(span)
 
 	geo := e.opts.GeoIP != nil
 	conds, err := req.Filter.where(spec, t, geo)
@@ -335,6 +349,7 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 		"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
 		"{cur}", "("+inRange+")",
 		"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
+		"{heat_interval}", fmt.Sprintf("INTERVAL '%d seconds'", heatBucket),
 		"{from}", tsLiteral(from), "{to}", tsLiteral(to),
 	)
 	fields := strings.NewReplacer(
@@ -517,6 +532,26 @@ LIMIT 10`)
 	}
 
 	queries["suspects"] = q(suspectsSQL(geo, e.wafTable()))
+	// Errors by target over time: the busiest targets and the ones with the
+	// most 5xx (12 at most), in buckets of about a 60th of the range.
+	queries["target_heat"] = q(`WITH per AS (
+  SELECT {target} AS target, count(*) AS n, count(*) FILTER (WHERE {status} >= 500) AS n5
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1
+), top AS (
+  (SELECT target FROM per ORDER BY n DESC, target LIMIT 8)
+  UNION
+  (SELECT target FROM per WHERE n5 > 0 ORDER BY n5 DESC, target LIMIT 4)
+)
+SELECT time_bucket({heat_interval}, time, {from}) AS bucket, {target} AS {target_col},
+       count(*) AS requests,
+       count(*) FILTER (WHERE {status} >= 500) AS "5xx"
+FROM {t}
+WHERE {where}
+  AND {target} IN (SELECT target FROM top)
+GROUP BY 1, 2
+ORDER BY 2, 1`)
 	// The paths that take the most time, all told: where a slowdown costs
 	// most, split into the parts of a request's time.
 	if len(spec.Phases) > 0 {
@@ -584,6 +619,7 @@ LIMIT 50`)
 		CompareTo:     cmpTo.Format(time.RFC3339),
 		CompareNote:   cmpNote,
 		BucketSeconds: bucket,
+		HeatSeconds:   heatBucket,
 		Filter:        req.Filter,
 		Panels:        make(map[string]*DashboardPanel, len(queries)),
 		Groups:        []string{},

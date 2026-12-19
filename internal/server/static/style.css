@@ -364,6 +364,15 @@ select {
 .c-p50 { fill: var(--c-p50); stroke: var(--c-p50); background: var(--c-p50) !important; }
 .c-p95 { fill: var(--c-p95); stroke: var(--c-p95); background: var(--c-p95) !important; }
 .c-p99 { fill: var(--c-p99); stroke: var(--c-p99); background: var(--c-p99) !important; }
+.heat-cell { fill: var(--c-2xx); }
+.heat-cell:not(.bad) { fill-opacity: .18; } /* a bad cell's opacity is its fill-opacity attribute, by its rate */
+.heat-cell.bad { fill: var(--c-5xx); }
+.heat-cell:hover { stroke: var(--text); stroke-width: 1.5; }
+.heat-label { fill: var(--text); font: calc(11px * var(--ts)) var(--mono); cursor: pointer; }
+.heat-label:hover { fill: var(--accent); text-decoration: underline; }
+.heat-legend i.heat-none { background: transparent; border: 1px solid var(--border); }
+.heat-legend i.heat-ok { background: var(--c-2xx); opacity: .35; }
+.heat-legend i.heat-scale { background: linear-gradient(90deg, color-mix(in srgb, var(--c-5xx) 30%, transparent), var(--c-5xx)); width: 28px; }
 .c-ph0 { fill: var(--c-ph0); stroke: var(--c-ph0); background: var(--c-ph0) !important; }
 .c-ph1 { fill: var(--c-ph1); stroke: var(--c-ph1); background: var(--c-ph1) !important; }
 .c-ph2 { fill: var(--c-ph2); stroke: var(--c-ph2); background: var(--c-ph2) !important; }

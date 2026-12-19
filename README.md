@@ -247,7 +247,14 @@ It opens on the **Dashboard**, built for "what just happened?":
   the target and one in the load balancer or on the network look the same
   on the response time chart, not on this one. A panel lists the paths that
   took the most time all told (requests × time), each split the same way:
-  where a slowdown costs most. Drag across a chart to zoom in, or click a
+  where a slowdown costs most.
+- **5xx by target** is a heatmap: a row per target (edge location for
+  CloudFront, operation for S3), a column per slice of the range, darker
+  the higher that slice's 5xx rate (full at 25%). One bad instance stands
+  out as a dark row even when the total error rate looks mild. It shows the
+  8 busiest targets and the 4 with the most 5xx. Hover a cell for its
+  figures; click it to zoom in on that target then, or click a name to
+  filter by it. Drag across a chart to zoom in, or click a
   bar to look at the few minutes around it at finer resolution. **Back**
   (or `Esc`) undoes it.
 - **What changed**: the range against the period it is compared with. It

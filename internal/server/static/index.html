@@ -89,6 +89,8 @@
       <figure class="chart" id="chart-requests"><figcaption><b>Requests</b> by status <span class="legend" data-for="requests"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-errors"><figcaption><b>Error rate</b> <span class="legend" data-for="errors"></span><span class="peak" id="dash-peak"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-latency"><figcaption><b id="lat-title">Target response time</b> <span class="legend" data-for="latency"></span></figcaption><div class="plot"></div></figure>
+      <figure class="chart hidden" id="chart-heat"><figcaption><b id="heat-title">5xx by target</b> over time
+        <span class="legend heat-legend"><span class="lg"><i class="heat-none"></i>no requests</span><span class="lg"><i class="heat-ok"></i>no 5xx</span><span class="lg"><i class="heat-scale"></i>5xx rate, to 25%+</span></span><span class="peak" id="heat-note"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart hidden" id="chart-phases"><figcaption><b>Where the time goes</b> average per request <span class="legend" data-for="phases"></span><span class="peak" id="phase-share"></span></figcaption><div class="plot"></div></figure>
       <div class="chart-hint">Drag across a chart to zoom in · click a bar to look closer · Shift+click to mark an event · click a row below to filter, or a request to trace it</div>
     </div>
