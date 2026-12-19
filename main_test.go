@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -393,5 +394,40 @@ func TestListCache(t *testing.T) {
 	}
 	if out := b.String(); !strings.Contains(out, "logs-abc.duckdb  (goes at the next start)") || !strings.Contains(out, "1 entry. What no run uses for 30 days") {
 		t.Fatalf("list:\n%s", out)
+	}
+}
+
+func TestRedirectFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache")
+	url := "http://127.0.0.1:8642/#token=abc_DEF-123"
+	f, err := redirectFile(url, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(f) != dir || !strings.HasSuffix(f, ".html") {
+		t.Fatalf("file %s", f)
+	}
+	b, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `content="0;url=`+url+`"`) {
+		t.Fatalf("no redirect to %s in:\n%s", url, b)
+	}
+	if runtime.GOOS != "windows" {
+		st, _ := os.Stat(f)
+		dst, _ := os.Stat(dir)
+		if st.Mode().Perm() != 0o600 || dst.Mode().Perm() != 0o700 {
+			t.Fatalf("modes %v %v", st.Mode(), dst.Mode())
+		}
+	}
+	// A URL is escaped, not trusted, in the page.
+	f2, err := redirectFile(`http://x/"><script>`, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(f2)
+	if strings.Contains(string(b), "<script>") {
+		t.Fatalf("unescaped: %s", b)
 	}
 }

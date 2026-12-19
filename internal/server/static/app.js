@@ -1,6 +1,24 @@
 "use strict";
 (() => {
-  const TOKEN = document.querySelector('meta[name="local-athena-token"]').content;
+  // The API token comes in the link local-athena prints and opens
+  // (…/#token=…); the page itself never carries it, so nothing that can
+  // reach the port can read it from there. It is kept for this origin
+  // (other tabs, a reload) and taken out of the address bar at once.
+  const TOKEN = (() => {
+    const KEY = "local-athena.token";
+    const parts = location.hash.replace(/^#/, "").split("&");
+    const i = parts.findIndex((p) => p.startsWith("token="));
+    if (i >= 0) {
+      const t = parts.splice(i, 1)[0].slice(6);
+      const rest = parts.filter(Boolean).join("&");
+      history.replaceState(history.state, "", location.pathname + location.search + (rest ? "#" + rest : ""));
+      if (/^[A-Za-z0-9_-]{16,128}$/.test(t)) {
+        try { localStorage.setItem(KEY, t); } catch {}
+        return t;
+      }
+    }
+    try { return localStorage.getItem(KEY) || ""; } catch { return ""; }
+  })();
   const $ = (id) => document.getElementById(id);
   const el = (tag, attrs = {}, ...kids) => {
     const n = document.createElement(tag);
@@ -30,7 +48,10 @@
     const res = await fetch(path, opts);
     let data;
     try { data = await res.json(); } catch { data = { error: res.statusText } }
-    if (!res.ok) { const e = new Error(data.error || res.statusText); e.kind = data.kind; throw e; }
+    if (!res.ok) {
+      if (data.kind === "token") $("token-banner").classList.remove("hidden");
+      const e = new Error(data.error || res.statusText); e.kind = data.kind; throw e;
+    }
     return data;
   }
 

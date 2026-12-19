@@ -53,24 +53,50 @@ func do(t *testing.T, ts *httptest.Server, method, path, token, body string) (in
 	return res.StatusCode, out
 }
 
-func TestIndexHasToken(t *testing.T) {
+// The page is served to anyone who can reach the port, so it must not
+// carry the token; the token comes in the link (OpenURL).
+func TestIndexHasNoToken(t *testing.T) {
 	s, ts := setup(t)
 	res, err := http.Get(ts.URL + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := io.ReadAll(res.Body)
-	if !strings.Contains(string(b), s.Token) || strings.Contains(string(b), "__LOCAL_ATHENA_TOKEN__") {
-		t.Fatal("token not injected")
+	if strings.Contains(string(b), s.Token) || strings.Contains(string(b), "local-athena-token") {
+		t.Fatal("the page carries the token")
 	}
-	if !strings.Contains(res.Header.Get("Content-Security-Policy"), "default-src 'self'") {
-		t.Fatal("missing CSP")
+	csp := res.Header.Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'self'", "base-uri 'none'", "object-src 'none'", "frame-ancestors 'none'"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("CSP %q lacks %q", csp, want)
+		}
+	}
+	for h, want := range map[string]string{"Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin", "X-Frame-Options": "DENY"} {
+		if got := res.Header.Get(h); got != want {
+			t.Errorf("%s = %q, want %q", h, got, want)
+		}
 	}
 	for _, p := range []string{"/app.js", "/style.css", "/favicon.svg"} {
 		r, _ := http.Get(ts.URL + p)
 		if r.StatusCode != 200 {
 			t.Fatalf("%s: %d", p, r.StatusCode)
 		}
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), s.Token) {
+			t.Fatalf("%s carries the token", p)
+		}
+	}
+}
+
+func TestOpenURL(t *testing.T) {
+	s := New(nil)
+	if err := s.Listen("127.0.0.1", 0); err != nil {
+		t.Fatal(err)
+	}
+	defer s.listener.Close()
+	u := s.OpenURL()
+	if !strings.HasPrefix(u, s.URL()+"#token=") || !strings.HasSuffix(u, s.Token) || len(s.Token) < 32 {
+		t.Fatalf("OpenURL() = %q", u)
 	}
 }
 
@@ -79,8 +105,8 @@ func TestAPIAuth(t *testing.T) {
 	if code, _ := do(t, ts, "GET", "/api/info", "", ""); code != 403 {
 		t.Fatalf("no token: %d", code)
 	}
-	if code, _ := do(t, ts, "GET", "/api/info", "wrong", ""); code != 403 {
-		t.Fatalf("bad token: %d", code)
+	if code, out := do(t, ts, "GET", "/api/info", "wrong", ""); code != 403 || out["kind"] != "token" {
+		t.Fatalf("bad token: %d %v", code, out)
 	}
 	if code, _ := do(t, ts, "GET", "/api/status", "", ""); code != 403 {
 		t.Fatalf("status, no token: %d", code)

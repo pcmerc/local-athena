@@ -305,7 +305,8 @@ docker run --rm -p 127.0.0.1:8642:8642 \
   ghcr.io/pcmerc/local-athena
 ```
 
-Then open <http://localhost:8642>. The container reads logs from `/data` and
+Then open the link it prints, `http://localhost:8642/#token=…`. The
+container reads logs from `/data` and
 keeps the parsed-log cache, S3 downloads, saved queries and REPL history in `/cache`; with a
 named volume there, later runs import only new files. Pin a version with a
 tag such as `ghcr.io/pcmerc/local-athena:0.3`.
@@ -342,11 +343,14 @@ Good to know:
 
 - Inside the container the UI listens on `0.0.0.0` so the published port can
   reach it. `-p 127.0.0.1:…` keeps it on your machine; `-p 8642:8642` would
-  share it with your network. Either way it answers only to `localhost`, IP
-  addresses and the host's own name; reaching it by another DNS name (say,
-  behind a proxy) needs `--allow-host that.name`.
-- The URL it prints uses the container's port. If you publish another one
-  (`-p 127.0.0.1:9000:8642`), open that instead.
+  share it with your network, where the token travels in plain HTTP. Either
+  way it answers only to `localhost`, IP addresses and the host's own name;
+  reaching it by another DNS name (say, behind a proxy) needs
+  `--allow-host that.name`.
+- Open the link it prints (with `-d`, find it with `docker logs`): the
+  `#token=…` part is what lets the page query. The link uses the container's
+  port. If you publish another one (`-p 127.0.0.1:9000:8642`), change the
+  port and keep the rest.
 - It runs as a non-root user (uid 65532) on a distroless base, with no shell.
   Your logs only need to be world-readable. To write into a bind mount, as
   `sample` does or with a host folder for `/cache`, add
@@ -363,7 +367,7 @@ Good to know:
 `127.0.0.1`, your logs read-only on `/data`, and a named volume for the cache.
 
 ```bash
-LOGS=./logs docker compose up        # then open http://localhost:8642
+LOGS=./logs docker compose up        # then open the link it prints
 ```
 
 `LOGS`, `SOURCE` (an `s3://` prefix instead of a folder), `SINCE`, `PORT` and
@@ -464,7 +468,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   (`from=…&to=…`), for an incident channel: anyone running local-athena on
   the same logs sees the same minutes. The link holds no token or data, only
   the view, and it opens on whatever port local-athena is running on there
-  (8642 unless changed).
+  (8642 unless changed), in a browser that has opened that run's printed
+  link.
 - **Events** mark moments on the charts (a deploy, a config change, when
   someone was paged) as dashed lines with their labels, and list them in a
   chart's tooltip. **Shift+click** a chart to mark that minute, or open
@@ -642,11 +647,26 @@ keys: a query someone else put there would run as you.
 `Ctrl/⌘+Alt+=` and `Ctrl/⌘+Alt+−` step it, `Ctrl/⌘+Alt+0` resets it). The
 browser remembers the choice.
 
-The server listens on `127.0.0.1` only, checks the `Host` header (so other
-websites can't reach it through DNS rebinding), and requires a random token
-generated on each run. The `Host` check stays on with `--host 0.0.0.0` too:
+The server listens on `127.0.0.1` only, and every query needs a random
+token made on each run. The token is in the link local-athena prints and
+opens (`http://localhost:8642/#token=…`), never in the page itself, so other
+users of the machine, or anything else that can reach the port, can load the
+page but not query. The page keeps the token for this browser and takes it
+out of the address bar; a page opened without it says to open the printed
+link. On macOS and Linux the browser is opened through a file only you can
+read, so the token never appears in a command line that `ps` shows.
+
+The server also checks the `Host` header, so other websites can't reach it
+through DNS rebinding. That check stays on with `--host 0.0.0.0` too:
 besides `localhost` it accepts IP addresses and the machine's hostname, plus
-any names you give with `--allow-host`.
+any names you give with `--allow-host`. Beyond this machine the traffic is
+plain HTTP, so anyone who can watch it can take the token.
+
+SQL from the web UI runs fenced in: it can read only the logs being served,
+cannot read or write other files, install or load DuckDB extensions, or
+change settings. It can still write inside the logs folder (with `COPY …
+TO`). SQL typed in [the terminal](#the-terminal) runs without the fence,
+except that DuckDB's community extensions are off everywhere.
 
 ## The terminal
 

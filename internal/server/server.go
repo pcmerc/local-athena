@@ -84,7 +84,8 @@ func (s *Server) Listen(host string, port int) error {
 	return fmt.Errorf("no free port in %d-%d: %w", port, port+tries-1, last)
 }
 
-// URL is where the UI can be opened.
+// URL is where the UI is served. Without the token (see OpenURL) the page
+// loads but cannot query anything.
 func (s *Server) URL() string {
 	addr := s.listener.Addr().(*net.TCPAddr)
 	host := s.bindHost
@@ -94,9 +95,22 @@ func (s *Server) URL() string {
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(addr.Port)) + "/"
 }
 
+// OpenURL is the link to open the UI with: URL plus the token, after the
+// "#" so that it never reaches a server, a log or a Referer header. The
+// page takes it from there and removes it from the address bar.
+func (s *Server) OpenURL() string { return s.URL() + "#token=" + s.Token }
+
 // Serve handles requests until ctx is done.
 func (s *Server) Serve(ctx context.Context) error {
-	s.http = &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	s.http = &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		// Reading a request (an export form included) takes seconds; this
+		// stops a client that trickles one in from holding a connection.
+		// It covers reading only: long queries and downloads are unaffected.
+		ReadTimeout: 2 * time.Minute,
+		IdleTimeout: 2 * time.Minute,
+	}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -138,12 +152,12 @@ func (s *Server) Handler() http.Handler {
 
 // hostAllowed reports whether a request's Host header names this server.
 //
-// The page carries the API token, so this check is what stops DNS
-// rebinding: a site that points its own name at 127.0.0.1 (or at a published
-// container port) could otherwise load the page and read the token. Such an
-// attack always uses a DNS name, so IP addresses are safe to accept; other
-// names must be localhost, the bind address, this machine's hostname or one
-// given in AllowedHosts. The check applies whatever address we listen on.
+// This stops DNS rebinding: a site that points its own name at 127.0.0.1
+// (or at a published container port) could otherwise script the page and
+// the API as if it were the same site. Such an attack always uses a DNS
+// name, so IP addresses are safe to accept; other names must be localhost,
+// the bind address, this machine's hostname or one given in AllowedHosts.
+// The check applies whatever address we listen on.
 func (s *Server) hostAllowed(hostport string) bool {
 	host := hostport
 	if h, _, err := net.SplitHostPort(hostport); err == nil {
@@ -175,7 +189,9 @@ func (s *Server) hostAllowed(hostport string) bool {
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.Verbose {
-			log.Printf("%s %s", r.Method, r.URL.Path)
+			// Quoted: the path is the client's, and may hold newlines or
+			// terminal escape sequences.
+			log.Printf("%s %q", r.Method, r.URL.Path)
 		}
 		if !s.hostAllowed(r.Host) {
 			name := r.Host
@@ -189,6 +205,10 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		// Other sites can neither keep a handle on a window of the UI
+		// they opened nor embed its responses.
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -203,9 +223,9 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	b = []byte(strings.Replace(string(b), "__LOCAL_ATHENA_TOKEN__", s.Token, 1))
+	// The page holds no token: anyone who can reach the port can load it.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Write(b)
 }
@@ -222,6 +242,8 @@ func (s *Server) asset(name, ctype string) http.HandlerFunc {
 	}
 }
 
+const tokenMessage = "missing or bad token: open the link local-athena printed when it started (it ends in #token=…)"
+
 type apiError struct {
 	status int
 	msg    string
@@ -235,7 +257,7 @@ func badRequest(msg string) error { return &apiError{http.StatusBadRequest, msg,
 func (s *Server) api(fn func(*http.Request) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.tokenOK(r.Header.Get(TokenHeader)) {
-			writeError(w, http.StatusForbidden, "missing or bad token; reload the page", "error")
+			writeError(w, http.StatusForbidden, tokenMessage, "token")
 			return
 		}
 		out, err := fn(r)
@@ -400,7 +422,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.tokenOK(r.PostForm.Get("token")) {
-		http.Error(w, "missing or bad token; reload the page", http.StatusForbidden)
+		http.Error(w, tokenMessage, http.StatusForbidden)
 		return
 	}
 	query := r.PostForm.Get("sql")

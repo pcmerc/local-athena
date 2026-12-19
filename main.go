@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"math"
 	"net/http"
@@ -598,18 +599,23 @@ func runMain(args []string, mode string) error {
 			srv.AllowedHosts = append(srv.AllowedHosts, h)
 		}
 	}
+	// From here on SQL can read only the logs being served: the web API
+	// answers anything that holds the token, not only what was typed here.
+	if err := e.Sandbox(ctx); err != nil {
+		return err
+	}
 	if err := srv.Listen(c.host, c.port); err != nil {
 		return err
 	}
-	url := srv.URL()
-	fmt.Fprintf(os.Stderr, "\nlocal-athena is running at %s\nPress Ctrl+C to stop.\n", url)
+	url := srv.OpenURL()
+	fmt.Fprintf(os.Stderr, "\nlocal-athena is running at %s\nOpen that link (the token after # is what lets the page query); press Ctrl+C to stop.\n", url)
 	switch {
 	case os.Getenv("LOCAL_ATHENA_CONTAINER") != "":
 		// The Docker image listens on every interface inside the container;
 		// what is reachable from outside is decided by how the port is published.
 		fmt.Fprintln(os.Stderr, "(In a container: the URL assumes the port is published as is, e.g. -p 127.0.0.1:8642:8642.)")
 	case !isLoopbackHost(c.host):
-		fmt.Fprintln(os.Stderr, "warning: listening beyond this machine; anyone who can reach it and loads the page can query your logs")
+		fmt.Fprintln(os.Stderr, "warning: listening beyond this machine over plain HTTP; anyone who can see the traffic can take the token from it and query your logs")
 	}
 	if c.follow {
 		following.Store(true)
@@ -631,7 +637,7 @@ func runMain(args []string, mode string) error {
 		go e.Follow(ctx, c.followEvery, followReport(e.Stats()))
 	}
 	if !c.noBrowser {
-		openBrowser(url)
+		defer openBrowser(url, c.cacheDir)()
 	}
 	return srv.Serve(ctx)
 }
@@ -1335,19 +1341,85 @@ func printStats(st engine.LoadStats, o engine.Options) {
 	}
 }
 
-func openBrowser(url string) {
+// openBrowser opens url, which carries the token, in the default browser.
+// A command line can be read by every user of the machine (ps), so on
+// macOS and Linux the browser is given a file that only this user can
+// read, which sends it on to url, as Jupyter does. Browsers in a snap or a
+// flatpak cannot read that file, so they get url itself. The returned
+// function removes the file.
+func openBrowser(url, privateDir string) func() {
+	target, cleanup := url, func() {}
+	if runtime.GOOS != "windows" && !sandboxedBrowser() {
+		if f, err := redirectFile(url, privateDir); err == nil {
+			target, cleanup = f, func() { os.Remove(f) }
+		}
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", url)
+		cmd = exec.Command("open", target)
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+		// Other users cannot read a process's command line on Windows.
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
 	default:
-		cmd = exec.Command("xdg-open", url)
+		cmd = exec.Command("xdg-open", target)
 	}
 	if err := cmd.Start(); err == nil {
 		go cmd.Wait()
 	}
+	return cleanup
+}
+
+// redirectFile writes a page that sends the browser on to url, readable by
+// this user only.
+func redirectFile(url, dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, "open-*.html") // 0600
+	if err != nil {
+		return "", err
+	}
+	u := html.EscapeString(url)
+	_, err = fmt.Fprintf(f, `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=%s">
+<title>local-athena</title></head>
+<body><p><a href="%s">Open local-athena</a></p></body></html>
+`, u, u)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// sandboxedBrowser reports whether the default browser on Linux is a snap
+// or a flatpak, which cannot open files in hidden folders such as ~/.cache.
+func sandboxedBrowser() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	out, err := exec.Command("xdg-settings", "get", "default-web-browser").Output()
+	if err != nil {
+		return false
+	}
+	name := strings.TrimSpace(string(out))
+	if name == "" || strings.ContainsAny(name, "/\\") {
+		return false
+	}
+	dirs := []string{"/var/lib/snapd/desktop/applications", "/var/lib/flatpak/exports/share/applications"}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, ".local/share/flatpak/exports/share/applications"))
+	}
+	for _, d := range dirs {
+		if _, err := os.Stat(filepath.Join(d, name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func runSample(args []string) error {

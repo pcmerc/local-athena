@@ -217,12 +217,19 @@ func Open(opts Options) (*Engine, error) {
 
 	dsn := ""
 	if opts.DBPath != "" {
+		// DuckDB reads everything after a "?" as settings, not as the path.
+		if strings.Contains(opts.DBPath, "?") {
+			return nil, fmt.Errorf("the cache path %s has a ? in it, which DuckDB cannot open; use --db or --cache-dir with another path", opts.DBPath)
+		}
 		if err := os.MkdirAll(filepath.Dir(opts.DBPath), 0o700); err != nil {
 			return nil, err
 		}
 		dsn = opts.DBPath
 	}
 	q := url.Values{}
+	// Community extensions are not reviewed by DuckDB, and some run
+	// commands (shellfs). This can only be set when the database opens.
+	q.Set("allow_community_extensions", "false")
 	if opts.Threads > 0 {
 		q.Set("threads", fmt.Sprint(opts.Threads))
 	}

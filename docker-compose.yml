@@ -1,5 +1,6 @@
-# local-athena with Docker Compose: the web UI on http://localhost:8642
-# (or on PORT; the URL the container prints always says 8642).
+# local-athena with Docker Compose: the web UI on http://localhost:8642 (or
+# on PORT). Open the link `docker compose logs` shows, which carries the
+# token after "#"; it always says 8642, so change the port if you set PORT.
 #
 #   docker compose up                          # logs from ./logs
 #   LOGS=~/alb-logs docker compose up          # logs from another folder
