@@ -119,7 +119,7 @@ const help = `SQL statements end with ;  Ctrl+C cancels a running query, Ctrl+D 
 .schema [TABLE]         Show columns (default: the log table)
 .samples                List sample queries
 .sample N               Run sample query N
-.functions              Athena/Presto functions added on top of DuckDB
+.functions              Athena/Presto functions added on top of DuckDB, and geo_ ones
 .mode [MODE]            Output format: table, csv, tsv, json, jsonl, line
 .limit [N]              Show at most N rows (0 = all)
 .output [FILE]          Send results to FILE; .output alone goes back to the screen
@@ -188,7 +188,16 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 		fmt.Fprintf(r.Err, "-- %s\n%s\n", samples[n-1].Name, samples[n-1].SQL)
 		return r.Exec(ctx, samples[n-1].SQL)
 	case ".functions":
-		fmt.Fprintln(r.out, strings.Join(e.Info().Functions, "\n"))
+		info := e.Info()
+		fmt.Fprintln(r.out, strings.Join(info.Functions, "\n"))
+		if info.GeoIP != nil {
+			for _, f := range info.GeoIP.Functions {
+				fmt.Fprintf(r.out, "%s(ip)\t%s\n", f.Name, f.Doc)
+			}
+			if info.GeoIP.Attribution != "" {
+				fmt.Fprintln(r.Err, info.GeoIP.Attribution)
+			}
+		}
 	case ".mode":
 		if arg(0) == "" {
 			fmt.Fprintf(r.Err, "mode is %s (choose from %s)\n", r.Mode, strings.Join(Modes, ", "))
@@ -363,7 +372,13 @@ func (r *REPL) completer(ctx context.Context) liner.WordCompleter {
 			}
 		}
 	}
-	words = append(words, r.Engine.Info().Functions...)
+	info := r.Engine.Info()
+	words = append(words, info.Functions...)
+	if info.GeoIP != nil {
+		for _, f := range info.GeoIP.Functions {
+			words = append(words, f.Name)
+		}
+	}
 	for _, k := range strings.Fields("SELECT FROM WHERE GROUP BY ORDER HAVING LIMIT COUNT DISTINCT AND OR NOT NULL LIKE ILIKE BETWEEN CASE WHEN THEN ELSE END AS DESC ASC FILTER") {
 		words = append(words, k)
 	}

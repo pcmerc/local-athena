@@ -99,6 +99,13 @@ docker run --rm -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache ghcr.io/pcm
   -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv > status.csv
 ```
 
+GeoIP databases live in the cache volume too, so download them once and
+every later run uses them:
+
+```bash
+docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena geoip download
+```
+
 For S3, hand the container your credentials as environment variables. This
 works for SSO and assumed roles too:
 
@@ -140,7 +147,8 @@ LOGS=./logs docker compose up        # then open http://localhost:8642
 `IMAGE` come from your shell or a `.env` file, and AWS credentials pass
 through when set. `docker compose up --build` builds the image from your
 checkout instead of pulling it; `docker compose down -v` also deletes the
-cache.
+cache. `docker compose run --rm local-athena geoip download` puts the GeoIP
+databases in the cache volume.
 
 To build the image yourself: `docker build -t local-athena .`
 
@@ -208,6 +216,46 @@ and a trace has a link of its own (`#trace&id=…`) to copy.
 
 CloudFront logs don't carry the ALB trace ID, so a request through CloudFront
 to an ALB isn't joined across the two.
+
+### Where clients are (GeoIP)
+
+With a GeoIP database, the dashboard adds **Countries** and **Networks**
+panels (click one to filter by it, `#dashboard&country=DE` or `asn=AS16509`
+in a link), Top clients shows each client's country and network, and a trace
+says where its client is. SQL gets four functions, which take an address as
+text (`1.2.3.4`, `1.2.3.4:443` or `[2001:db8::1]:443`) and return NULL for
+private and unknown ones:
+
+```sql
+SELECT geo_country(client_ip) AS country, geo_org(client_ip) AS network, count(*)
+FROM alb_logs
+WHERE elb_status_code >= 500
+GROUP BY ALL ORDER BY 3 DESC;
+```
+
+| Function | Returns |
+|---|---|
+| `geo_country(ip)` | ISO country code, such as `US` |
+| `geo_country_name(ip)` | country name, in English |
+| `geo_asn(ip)` | autonomous system number, such as `16509` |
+| `geo_org(ip)` | who runs the network, such as `Amazon.com, Inc.` |
+
+Lookups happen on your machine, in a database file: no address in your logs
+is sent anywhere. To get the free DB-IP Lite country and ASN databases:
+
+```bash
+local-athena geoip download
+```
+
+That saves them under `--cache-dir/geoip`, where local-athena finds them by
+itself from then on; run it again for the monthly update. The data is
+[DB-IP](https://db-ip.com)'s, licensed CC BY 4.0, so credit them if you
+publish what you find with it (the UI shows the credit line).
+
+To use other `.mmdb` files instead, such as MaxMind GeoLite2 (free with an
+account) or IPinfo Lite, pass them, or the folder they're in, with
+`--geoip`. Several files work as one: a country database and an ASN
+database together give both. `--geoip off` turns GeoIP off.
 
 The **SQL** view:
 
@@ -370,7 +418,8 @@ You can also create your own tables and views, and they persist in the cache.
 | `--rebuild` | | throw the cache away and import everything again |
 | `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc` or `waf` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
-| `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, REPL history |
+| `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
+| `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |
 
@@ -409,7 +458,8 @@ DLLs.
 
 Layout: `internal/alb` (log format and parsing SQL), `internal/engine`
 (DuckDB, import, queries), `internal/s3sync`, `internal/server` (HTTP API and
-the embedded UI in `static/`), `internal/repl`, `internal/sample`.
+the embedded UI in `static/`), `internal/repl`, `internal/sample`,
+`internal/geoip` (`.mmdb` lookups and the DB-IP download).
 
 ### Releases
 

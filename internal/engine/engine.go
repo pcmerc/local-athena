@@ -26,6 +26,7 @@ import (
 	"github.com/duckdb/duckdb-go/v2/mapping"
 
 	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
@@ -69,6 +70,9 @@ type Options struct {
 	// NamePrefix keeps only files whose path under Source starts with it
 	// (slash-separated), e.g. the "2026/12/1" of s3://b/.../2026/12/1.
 	NamePrefix string
+	// GeoIP, if set, answers the geo_ SQL functions and adds countries and
+	// networks to the dashboard. The engine does not close it.
+	GeoIP *geoip.DB
 	// Refresh, if set, runs at the start of every Load (an S3 sync, say).
 	Refresh func(context.Context) error
 	// Progress, if set, is told how an import is going.
@@ -200,6 +204,10 @@ func Open(opts Options) (*Engine, error) {
 	}
 	e.db = sql.OpenDB(conn)
 	if err := e.db.QueryRow("SELECT version()").Scan(&e.version); err != nil {
+		e.db.Close()
+		return nil, err
+	}
+	if err := e.registerGeo(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
 	}
@@ -479,10 +487,23 @@ type Info struct {
 	Samples       []Sample  `json:"samples"`
 	Functions     []string  `json:"functions"`
 	Stats         LoadStats `json:"stats"`
+	GeoIP         *GeoInfo  `json:"geoip,omitempty"` // nil without a database
+}
+
+// GeoInfo describes the GeoIP databases in use.
+type GeoInfo struct {
+	Files       []geoip.File  `json:"files"`
+	Attribution string        `json:"attribution,omitempty"`
+	Functions   []GeoFunction `json:"functions"`
 }
 
 func (e *Engine) Info() Info {
+	var geo *GeoInfo
+	if db := e.opts.GeoIP; db != nil {
+		geo = &GeoInfo{Files: db.Files(), Attribution: db.Attribution(), Functions: GeoFunctions}
+	}
 	return Info{
+		GeoIP:         geo,
 		Source:        e.opts.SourceLabel,
 		Table:         e.Table(),
 		ErrorsTable:   e.ErrorsTable(),

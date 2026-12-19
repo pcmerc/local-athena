@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/geoip"
 )
 
 // TraceRequest picks one request to trace: by its ID (an ALB trace ID, a
@@ -38,7 +39,9 @@ type Trace struct {
 	IDName  string   `json:"id_name"`
 	XRayIDs []string `json:"xray_ids"` // the X-Ray IDs in it (Root, Self)
 	Client  string   `json:"client"`
-	Time    string   `json:"time"` // as the result rows show it
+	// ClientGeo is what the GeoIP database knows of the client, if there is one.
+	ClientGeo *geoip.Info `json:"client_geo,omitempty"`
+	Time      string      `json:"time"` // as the result rows show it
 	// Request is the request itself, every column.
 	Request *TracePart `json:"request"`
 	// Related are the rows with the same ID, per table: the request in each
@@ -222,6 +225,10 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 		Table: anchor.name, Title: anchor.format.Title, ID: aID.String, IDName: tr.IDName,
 		Client: aClient.String, Time: FormatTime(aTime, "TIMESTAMP"),
 		Related: []*TracePart{}, WindowSeconds: int(traceWindow / time.Second),
+	}
+	if e.opts.GeoIP != nil && out.Client != "" {
+		g := e.opts.GeoIP.Lookup(out.Client)
+		out.ClientGeo = &g
 	}
 	out.XRayIDs = xrayIDs(out.ID)
 	if out.XRayIDs == nil {

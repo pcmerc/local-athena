@@ -3,8 +3,14 @@ package main
 import (
 	"flag"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/maxmind/mmdbwriter/mmdbtype"
+	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/geoip/geoiptest"
 )
 
 func newFlags() (*cli, *flag.FlagSet) {
@@ -64,4 +70,44 @@ func TestParseArgsAnyOrder(t *testing.T) {
 	if !c.repl || c.limit != 5 || strings.Join(pos, "|") != "./logs|-odd" {
 		t.Fatalf("repl=%v limit=%d pos=%v", c.repl, c.limit, pos)
 	}
+}
+
+func TestOpenGeoIP(t *testing.T) {
+	cache := t.TempDir()
+	if db, err := openGeoIP("", cache); db != nil || err != nil {
+		t.Errorf("empty cache: %v %v", db, err)
+	}
+	if _, err := openGeoIP(filepath.Join(cache, "missing.mmdb"), cache); err == nil {
+		t.Error("missing file: no error")
+	}
+	bad := filepath.Join(cache, "bad.mmdb")
+	if err := os.WriteFile(bad, []byte("not a database"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openGeoIP(bad, cache); err == nil {
+		t.Error("bad file: no error")
+	}
+	if err := os.Mkdir(filepath.Join(cache, "geoip"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	geoiptest.Write(t, filepath.Join(cache, "geoip", geoip.DBIPFile("country")), "DBIP-Country-Lite",
+		map[string]mmdbtype.Map{"203.0.113.0/24": geoiptest.Country("US", "United States")})
+	db, err := openGeoIP("", cache)
+	if err != nil || db == nil {
+		t.Fatalf("downloaded: %v %v", db, err)
+	}
+	defer db.Close()
+	if db.Lookup("203.0.113.9").Country != "US" || db.Attribution() == "" {
+		t.Errorf("downloaded: %+v", db.Lookup("203.0.113.9"))
+	}
+	for _, off := range []string{"off", "OFF", " none "} {
+		if db, err := openGeoIP(off, cache); db != nil || err != nil {
+			t.Errorf("%q: %v %v", off, db, err)
+		}
+	}
+	db2, err := openGeoIP(" "+filepath.Join(cache, "geoip")+" , ", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db2.Close()
 }
