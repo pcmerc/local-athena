@@ -519,6 +519,24 @@ func TestSampleEveryFormat(t *testing.T) {
 		len(got) != 3 {
 		t.Errorf("suspects:\n%s", s)
 	}
+	// The last day's deploy brings a target that fails from 14:05.
+	var dep *Deploy
+	for i := range d.Deploys {
+		if strings.HasPrefix(d.Deploys[i].Time, "2026-12-15T13:5") {
+			dep = &d.Deploys[i]
+		}
+	}
+	if dep == nil {
+		t.Fatalf("no 13:55 deploy: %+v", d.Deploys)
+	}
+	dc, err := e.DeployCompare(context.Background(), DeployCompareRequest{Table: "alb_logs", At: dep.Time, Window: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s\n%s", dc.Headline, strings.Join(dc.Findings, "\n"))
+	if !dc.ByTarget || dc.Verdict != "worse" || !strings.Contains(strings.Join(dc.Findings, " "), "One new target answered") {
+		t.Errorf("sample deploy: %+v", dc)
+	}
 	// The sample WAF logs each request it let through to the ALB under the
 	// request's trace ID, so a trace finds both.
 	id := one(t, e, "SELECT trace_id FROM alb_logs ORDER BY time LIMIT 1 OFFSET 100")[0].(string)

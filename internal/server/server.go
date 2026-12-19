@@ -146,6 +146,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/dashboard", s.api(s.dashboard))
 	mux.HandleFunc("POST /api/panels", s.api(s.panels))
 	mux.HandleFunc("POST /api/blocklist", s.api(s.blocklist))
+	mux.HandleFunc("POST /api/deploy-compare", s.api(s.deployCompare))
 	mux.HandleFunc("POST /api/trace", s.api(s.trace))
 	mux.HandleFunc("POST /api/curl", s.api(s.curl))
 	mux.HandleFunc("POST /api/events", s.api(s.events))
@@ -384,6 +385,19 @@ func (s *Server) blocklist(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return b, err
+}
+
+// deployCompare compares the requests before and after a moment.
+func (s *Server) deployCompare(r *http.Request) (any, error) {
+	var req engine.DeployCompareRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c, err := s.Engine.DeployCompare(r.Context(), req)
+	if errors.Is(err, engine.ErrNoDashboard) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	return c, err
 }
 
 func (s *Server) panels(r *http.Request) (any, error) {

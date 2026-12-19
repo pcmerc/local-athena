@@ -609,6 +609,34 @@ select {
 .panel.wide .mini-wrap { max-height: calc(420px * var(--ts)); overflow: auto; }
 .panel.wide .mini th { position: sticky; top: 0; background: var(--panel); }
 
+/* --------------------------------------------------------- before/after */
+.deploy-cmp { padding-bottom: 8px; }
+.deploy-cmp .panel-head .panel-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.deploy-cmp .panel-head select { font: inherit; font-size: calc(12px * var(--ts)); }
+.cmp-at { color: var(--muted); font: calc(11.5px * var(--ts)) var(--mono); }
+.cmp-verdict { margin: 8px 12px 0; font-size: calc(15px * var(--ts)); font-weight: 650; }
+.cmp-verdict::before { display: inline-block; width: 1.2em; }
+.cmp-verdict.worse { color: var(--danger); }
+.cmp-verdict.worse::before { content: "▲"; }
+.cmp-verdict.better { color: var(--good); }
+.cmp-verdict.better::before { content: "▼"; }
+.cmp-verdict.same::before { content: "="; color: var(--muted); }
+.cmp-verdict.unknown { color: var(--muted); }
+.cmp-verdict.unknown::before { content: "?"; }
+.cmp-findings { margin: 6px 12px 2px; padding-left: 1.4em; line-height: 1.5; }
+.cmp-grid { width: auto; min-width: 50%; }
+.cmp-grid tbody tr { cursor: default; }
+.cmp-grid tbody tr:hover td { background: none; }
+.cmp-grid tbody th { text-align: left; font: 600 calc(11.5px * var(--ts)) var(--sans); color: var(--muted); padding: 4px 12px; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.cmp-grid tbody tr:last-child th { border-bottom: 0; }
+.mini td.bad { color: var(--danger); font-weight: 650; }
+.mini td.good { color: var(--good); font-weight: 650; }
+.cmp-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(440px * var(--ts)), 1fr)); gap: 0 14px; border-top: 1px solid var(--border); margin-top: 6px; }
+.cmp-table { min-width: 0; }
+.cmp-table .mini-wrap { max-height: calc(360px * var(--ts)); overflow: auto; }
+.cmp-table .mini th { position: sticky; top: 0; background: var(--panel); }
+.events-list button.cmp-open { white-space: nowrap; font-size: calc(11.5px * var(--ts)); }
+
 /* ------------------------------------------------------------------ trace */
 .trace-find { display: flex; gap: 6px; align-items: center; flex: 1 1 calc(360px * var(--ts)); max-width: calc(640px * var(--ts)); }
 .trace-find input {

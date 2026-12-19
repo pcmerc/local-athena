@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/queries"
@@ -440,5 +441,31 @@ func TestBlocklistAPI(t *testing.T) {
 	}
 	if code, out := do(t, ts, "POST", "/api/blocklist", s.Token, `{"filter":{"ua_kind":"x"}}`); code != 400 {
 		t.Errorf("bad filter: %d %v", code, out)
+	}
+}
+
+func TestDeployCompareAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, _ := do(t, ts, "POST", "/api/deploy-compare", "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	code, d := do(t, ts, "POST", "/api/dashboard", s.Token, `{"last":-1}`)
+	if code != 200 {
+		t.Fatalf("%d %v", code, d)
+	}
+	from, _ := time.Parse(time.RFC3339, d["data_from"].(string))
+	to, _ := time.Parse(time.RFC3339, d["data_to"].(string))
+	at := from.Add(to.Sub(from) / 2).Format(time.RFC3339)
+	code, out := do(t, ts, "POST", "/api/deploy-compare", s.Token, `{"at":"`+at+`","window":120}`)
+	if code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	if out["at"] != at || out["window"] != 120.0 || len(out["sides"].([]any)) < 2 || out["paths"] == nil || out["verdict"] == "" {
+		t.Errorf("%v", out)
+	}
+	for _, body := range []string{`{"at":"yesterday"}`, `{"at":"` + at + `","window":2}`, `{"at":"1999-01-01T00:00:00Z"}`} {
+		if code, out := do(t, ts, "POST", "/api/deploy-compare", s.Token, body); code != 400 {
+			t.Errorf("%s: %d %v", body, code, out)
+		}
 	}
 }

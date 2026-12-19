@@ -1056,7 +1056,12 @@
     if (a && b) return `${fmtEdge(lo)} – ${fmtEdge(hi)}`;
     return a ? `${fmtEdge(lo)} and slower` : b ? `under ${fmtEdge(hi)}` : v;
   };
-  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "" };
+  // deploy: a moment to compare before and after (an ISO time, or ""),
+  // over dwin minutes either side (0 for the default).
+  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "", deploy: "", dwin: 0 };
+  const CMP_WINDOWS = [15, 30, 60, 120, 360, 1440];
+  const cleanDeploy = (v) => LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
+  const cleanDwin = (v) => CMP_WINDOWS.includes(Number(v)) ? Number(v) : 0;
   // compare: "" (the period just before), "day", "week", or an ISO time.
   const COMPARE_NAMED = ["day", "week"];
   const cleanCompare = (v) => COMPARE_NAMED.includes(v) ? v : LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
@@ -1084,6 +1089,7 @@
     else if (s.from && s.to) parts.push("from=" + linkTime(s.from), "to=" + linkTime(s.to));
     for (const k of LINK_FILTERS) if (s.filter[k]) parts.push(k + "=" + linkEnc(s.filter[k]));
     if (s.compare) parts.push("compare=" + (COMPARE_NAMED.includes(s.compare) ? s.compare : linkTime(s.compare)));
+    if (s.deploy) parts.push("deploy=" + linkTime(s.deploy), ...(s.dwin ? ["dwin=" + s.dwin] : []));
     for (const m of marks.slice(-LINK_MARKS)) parts.push("mark=" + linkEnc(linkTime(m.time) + "~" + m.label));
     return "#" + parts.join("&");
   }
@@ -1124,6 +1130,8 @@
     }
     for (const k of LINK_FILTERS) { const v = get(k); if (v) s.filter[k] = v; }
     s.compare = cleanCompare(get("compare"));
+    s.deploy = cleanDeploy(get("deploy"));
+    s.dwin = s.deploy ? cleanDwin(get("dwin")) : 0;
     return { view: "dashboard", dash: s, marks: readMarks(p) };
   }
 
@@ -1149,6 +1157,8 @@
   let dash = startLink && startLink.dash ? startLink.dash : Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
   if (!dash.filter || typeof dash.filter !== "object") dash.filter = {};
   dash.compare = cleanCompare(String(dash.compare || ""));
+  dash.deploy = cleanDeploy(String(dash.deploy || ""));
+  dash.dwin = dash.deploy ? cleanDwin(dash.dwin) : 0;
   if (dash.filter.elb) { dash.filter.group = dash.filter.elb; delete dash.filter.elb; } // saved by older versions
   if (startLink && startLink.dash) store.set("dash", dash);
   // Events that came in a link and are not saved here: shown on the charts
@@ -1250,6 +1260,8 @@
     if (!marks.length) list.append(el("li", { class: "none", text: "None yet." }));
     for (const m of marks) {
       const li = el("li", {}, el("time", { datetime: m.time.toISOString(), text: fmtWhen(m.time) }), el("span", { class: "what", text: m.label }));
+      if (dashData && dashData.kind === "http") li.append(el("button", { type: "button", class: "cmp-open", text: "Before/after",
+        title: "Compare the requests before and after this", onclick: () => { closeEvents(false); openCompare(m.time, m.label); } }));
       if (m.detected) {
         li.classList.add("detected");
         if (m.cloudtrail) li.classList.add("infra");
@@ -1798,7 +1810,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("board-charts").classList.toggle("hidden", !board);
     repBtn.disabled = board;
     repBtn.title = board ? "Reports cover HTTP logs: pick an HTTP table" : "Save what is on show as a report";
-    if (board) return renderBoard();
+    if (board) { loadCompare(); return renderBoard(); }
     renderDashControls();
     $("lat-title").textContent = L().latency_chart;
     const from = parseTs(d.from), to = parseTs(d.to);
@@ -1810,6 +1822,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     renderCharts();
     renderPanels();
     renderEvents();
+    loadCompare();
   }
 
   const rate = (n, of) => (of ? (100 * n) / of : null);
@@ -2543,6 +2556,143 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
   }
 
+
+  // ------------------------------------------------------- before/after
+  // How requests went either side of a deploy or event: before against
+  // the targets that started then (or everything after), per path and per
+  // target, with a verdict. Opened from the events list; dash.deploy keeps
+  // it open across reloads and in links.
+  let cmpCtrl = null, cmpKey = "", cmpData = null, cmpLabel = "";
+  const cmpReqKey = () => JSON.stringify([dashData && dashData.table, dash.filter, dash.deploy, dash.dwin]);
+  function openCompare(time, label) {
+    dash.deploy = new Date(time).toISOString();
+    cmpLabel = label || "";
+    saveDash();
+    loadCompare();
+    $("deploy-cmp").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  function closeCompare() {
+    if (cmpCtrl) cmpCtrl.abort();
+    dash.deploy = "";
+    dash.dwin = 0;
+    cmpKey = "";
+    cmpData = null;
+    saveDash();
+    $("deploy-cmp").classList.add("hidden");
+  }
+  async function loadCompare() {
+    const box = $("deploy-cmp");
+    if (!dash.deploy || !dashData || dashData.kind !== "http") { box.classList.add("hidden"); return; }
+    box.classList.remove("hidden");
+    const key = cmpReqKey();
+    if (key === cmpKey && cmpData) return renderCompare(cmpData);
+    if (cmpCtrl) cmpCtrl.abort();
+    const ctrl = cmpCtrl = new AbortController();
+    cmpKey = key;
+    cmpData = null;
+    box.replaceChildren(cmpHead(), el("div", { class: "panel-empty", text: "Comparing…" }));
+    let d;
+    try {
+      d = await api("/api/deploy-compare", { table: dashData.table, filter: dash.filter, at: dash.deploy, window: dash.dwin || undefined }, ctrl.signal);
+    } catch (e) {
+      if (ctrl !== cmpCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      cmpKey = "";
+      box.replaceChildren(cmpHead(), el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    } finally {
+      if (ctrl === cmpCtrl) cmpCtrl = null;
+    }
+    cmpData = d;
+    renderCompare(d);
+  }
+  // The moment's name: the label it was opened with, or a mark's then.
+  function cmpName() {
+    const at = new Date(dash.deploy);
+    if (!cmpLabel) {
+      const m = currentMarks().find((x) => Math.abs(x.time - at) < 1000);
+      if (m) cmpLabel = m.label;
+    }
+    return cmpLabel;
+  }
+  function cmpHead() {
+    const at = new Date(dash.deploy), name = cmpName();
+    const win = el("select", { "aria-label": "Minutes either side", title: "How long before and after to compare" },
+      ...CMP_WINDOWS.map((w) => el("option", { value: String(w), text: (w < 60 ? w + " min" : w / 60 + " h") + " either side" })));
+    win.value = String(dash.dwin || 30);
+    win.addEventListener("change", () => { dash.dwin = win.value === "30" ? 0 : Number(win.value); saveDash(); loadCompare(); });
+    return el("div", { class: "panel-head" },
+      el("h3", { text: "Before and after " + (name ? `“${name}”` : "this moment") }),
+      el("span", { class: "cmp-at", text: `${fmtWhen(at, true)} UTC` }),
+      el("span", { class: "panel-tools" }, win,
+        el("button", { type: "button", class: "dlg-close", text: "×", "aria-label": "Close the comparison", title: "Close", onclick: closeCompare })));
+  }
+  function renderCompare(d) {
+    const box = $("deploy-cmp");
+    const tgt = L().target.toLowerCase();
+    const sides = d.sides || [];
+    const after = sides.find((s) => s.key === "after");
+    // One column per side, one row per figure; the figure that moved is
+    // marked on the side after.
+    const span = (s) => `${hhmm(parseTs(s.from))} – ${hhmm(parseTs(s.to))}`;
+    const r5 = (s) => s.requests ? `${fmtPct(rate(s.s5xx, s.requests))} (${fmtInt(s.s5xx)})` : "–";
+    const r4 = (s) => s.requests ? `${fmtPct(rate(s.s4xx, s.requests))} (${fmtInt(s.s4xx)})` : "–";
+    const mark = (s, ch) => s === after && ch ? (ch > 0 ? " bad" : " good") : "";
+    const rows = [
+      ["UTC", span, () => ""],
+      ["Requests", (s) => fmtInt(s.requests), () => ""],
+      ["5xx", r5, (s) => mark(s, d.err_change)],
+      ["4xx", r4, () => ""],
+      ["p50 " + L().latency, (s) => fmtSec(s.p50), () => ""],
+      ["p95 " + L().latency, (s) => fmtSec(s.p95), (s) => mark(s, d.lat_change)],
+      ["p99 " + L().latency, (s) => fmtSec(s.p99), () => ""],
+    ];
+    const grid = el("table", { class: "mini cmp-grid" },
+      el("thead", {}, el("tr", {}, el("th"), ...sides.map((s) => el("th", { class: "n", text: s.name })))),
+      el("tbody", {}, ...rows.map(([label, f, cls]) => el("tr", { class: "static" }, el("th", { text: label }),
+        ...sides.map((s) => el("td", { class: "n" + cls(s), text: f(s) }))))));
+    const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
+    const what = d.by_target ? `After: the ${fmtInt(d.n_new)} new ${tgt}${d.n_new === 1 ? "" : "s"} that started then (${list(d.new_targets, d.n_new)}).` +
+        (sides.some((s) => s.key === "others") ? ` The other ${tgt}s after show the old version in the same minutes.` : "") :
+      d.targets ? `No new ${tgt}s started then: every request after is compared with every request before.` : "Every request after is compared with every request before.";
+    box.replaceChildren(cmpHead(),
+      el("div", { class: "cmp-verdict " + d.verdict, text: d.headline }),
+      el("ul", { class: "cmp-findings" }, ...d.findings.map((f) => el("li", { text: f }))),
+      el("div", { class: "panel-hint", text: what + " Filters other than status and response time apply." }),
+      el("div", { class: "mini-wrap" }, grid),
+      el("div", { class: "cmp-tables" },
+        cmpTable(d.paths, "Paths", "The most extra 5xx first: those past what the rate before would give. Click one to filter by it.", "path", "requests_after"),
+        ...(d.targets ? [cmpTable(d.targets, L().targets, `Each ${tgt} either side, the most 5xx after first. Click one to filter by it.`, "target", "requests_after")] : [])));
+  }
+  function cmpTable(panel, title, hint, key, bar) {
+    const res = panel.result;
+    const card = el("div", { class: "cmp-table" }, el("div", { class: "panel-head" }, el("h3", { text: title }),
+      el("span", { class: "panel-tools" }, el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this query in the SQL editor",
+        onclick: () => { setView("sql"); openSql(panel.sql, "Before and after: " + title.toLowerCase(), true); } }))),
+      el("div", { class: "panel-hint", text: hint }));
+    if (!res.rows.length) { card.append(el("div", { class: "panel-empty", text: "No requests either side." })); return card; }
+    const numeric = res.types.map((t) => NUMERIC.test(t));
+    const barCol = res.columns.indexOf(bar), max = Math.max(...res.rows.map((r) => Number(r[barCol]) || 0));
+    const changeCol = res.columns.indexOf("change");
+    const body = el("tbody");
+    for (const r of res.rows) {
+      const value = String(r[0]);
+      const active = dash.filter[key] === value;
+      const tr = el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value}`,
+        onclick: () => { if (!active) addFilter(key, value); } });
+      r.forEach((v, i) => {
+        const t = v == null ? "–" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
+        const ch = i === changeCol ? (/more 5xx|slower|new path/.test(t) ? " bad" : /fewer 5xx|faster/.test(t) ? " good" : "") : "";
+        const td = el("td", { class: (numeric[i] ? "n" : "") + ch, text: t });
+        if (i === barCol && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / max).toFixed(1) + "%"); }
+        if (t.length > 60) td.title = visible(t);
+        tr.append(td);
+      });
+      body.append(tr);
+    }
+    card.append(el("div", { class: "mini-wrap" }, el("table", { class: "mini" },
+      el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", text: c })))), body)));
+    return card;
+  }
 
   // ------------------------------------------------------------ boards
   // AWS WAF and VPC Flow Logs: their own figures, charts and panels, on the

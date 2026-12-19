@@ -651,6 +651,33 @@ It opens on the **Dashboard**, built for "what just happened?":
     ```
 
     Untick **Mark infrastructure changes** in **Events** to hide them.
+- **Before/after**: next to each event, deploy and change in **Events**, it
+  compares the requests either side of that moment (30 minutes by default,
+  from 15 minutes to a day) and says in plain words whether things got
+  worse, better or neither:
+  - When new targets started taking requests then (a deploy found in the
+    logs, or your own event at the same time), *after* is their requests,
+    so the new version is measured on its own. The old targets still
+    serving after it (a rolling deploy) are shown alongside: if they got
+    worse too, the cause may be something other than the deploy, and it
+    says so. With no new targets, every request after is compared with
+    every request before.
+  - The verdict looks at the 5xx rate (worse when the rise is clear by a
+    two-proportion test, at least half a point, and half as much again)
+    and at p95 (a quarter longer and at least 20 ms). With fewer than 50
+    requests either side it says there are too few to tell; pick a longer
+    window.
+  - It names the path with the most extra 5xx and, with several new
+    targets, one that answered most of them.
+  - A table of the figures either side (requests, 5xx, 4xx, p50, p95,
+    p99), then **Paths** (the most extra 5xx first, with what changed:
+    more or fewer 5xx, slower, faster, new) and **Targets** (new, kept or
+    gone, with their 5xx and p95 after). Click a path or target to filter
+    the dashboard by it; the comparison follows the filters, but for status
+    and response time, which would decide the answer.
+  - Links carry it (`deploy=` and `dwin=`), so it opens again for whoever
+    you send them to. The sample's last-day deploy shows one new target
+    failing (pick **2 h either side**: the sample is small).
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its
