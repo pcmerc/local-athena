@@ -379,4 +379,6 @@ pushes a Docker image of the Linux binaries to `ghcr.io/<owner>/local-athena`,
 tagged `X.Y.Z`, `X.Y` and `latest` (the Dockerfile's `release` target, so
 nothing is compiled under emulation). The first
 release is `v0.1.0`. Put `[skip release]` in a commit message to leave that
-commit out. To force a bump, run the **Release** workflow by hand.
+commit out. To force a bump, run the **Release** workflow by hand; that
+works on an already released commit too, to re-cut it as a minor or major
+version.

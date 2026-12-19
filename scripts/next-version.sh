@@ -8,16 +8,20 @@
 #   "feat!:", "fix(x)!:" or a "BREAKING CHANGE:" footer  -> major (minor while 0.x)
 #   "feat:" / "feat(scope):"                             -> minor
 #   anything else                                        -> patch
-# Nothing is printed when HEAD is already tagged, there are no new commits,
-# or every new commit says [skip release].
+# With "auto", nothing is printed when HEAD is already tagged, there are no
+# new commits, or every new commit says [skip release]. A forced bump always
+# prints a version, so a release can be re-cut as minor or major after the
+# fact (the commit then carries both tags; the higher one counts).
 set -euo pipefail
 
 bump="${1:-auto}"
 case "$bump" in auto|patch|minor|major) ;; *) echo "usage: $0 [auto|patch|minor|major]" >&2; exit 2 ;; esac
 
-last="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)"
+# The highest version tag on HEAD's history (not the nearest one, which is
+# ambiguous when a commit carries two tags).
+last="$(git tag --merged HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)"
 if [[ -n "$last" ]]; then
-  if [[ "$(git rev-list -n1 "$last")" == "$(git rev-parse HEAD)" ]]; then
+  if [[ "$bump" == auto && "$(git rev-list -n1 "$last")" == "$(git rev-parse HEAD)" ]]; then
     exit 0 # already released
   fi
   range="$last..HEAD"
