@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -90,6 +91,10 @@ type LoadStats struct {
 	MinTime        any     `json:"min_time"`
 	MaxTime        any     `json:"max_time"`
 	Rebuilt        string  `json:"rebuilt,omitempty"`
+	// Files that could not be read (empty, corrupt or truncated gzip, ...).
+	// Skipped lists at most the first 20; FilesSkipped counts them all.
+	FilesSkipped int           `json:"files_skipped,omitempty"`
+	Skipped      []SkippedFile `json:"skipped,omitempty"`
 }
 
 // Engine owns the DuckDB database.
@@ -280,7 +285,7 @@ func (e *Engine) sourceExpr() string {
 		alb.SQLString(e.opts.SourceLabel), name, utf8.RuneCountInString(e.sourceRoot)+1)
 }
 
-func linesRelation(files []string, encoding string) string {
+func linesRelation(files []string, encoding, compression string) string {
 	q := make([]string, len(files))
 	for i, f := range files {
 		q[i] = alb.SQLString(f)
@@ -290,7 +295,7 @@ func linesRelation(files []string, encoding string) string {
 	return "read_csv([" + strings.Join(q, ", ") + "], columns = {'line': 'VARCHAR'}, header = false," +
 		" delim = '\x1f', quote = '', escape = '', auto_detect = false," +
 		" filename = true, strict_mode = false, null_padding = true," +
-		" max_line_size = 16777216, compression = 'auto', encoding = " + alb.SQLString(encoding) + ")"
+		" max_line_size = 16777216, compression = " + alb.SQLString(compression) + ", encoding = " + alb.SQLString(encoding) + ")"
 }
 
 func layoutHash() string {
@@ -333,19 +338,41 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 		return stats, fmt.Errorf("%w under %s", ErrNoLogs, e.opts.Source)
 	}
 
-	if e.opts.Lazy {
-		err = e.createViews(ctx, files, &stats)
-	} else {
-		err = e.loadTables(ctx, files, &stats)
-	}
-	if err != nil {
-		return stats, err
-	}
-
 	var minT, maxT sql.NullTime
-	row := e.db.QueryRowContext(ctx, fmt.Sprintf("SELECT count(*), min(time), max(time) FROM %s", e.opts.Table))
-	if err := row.Scan(&stats.Rows, &minT, &maxT); err != nil {
-		return stats, err
+	if e.opts.Lazy {
+		// The views read every file on each query, so the count below
+		// finds any file DuckDB cannot read. Leave such files out of the
+		// views and try again.
+		for {
+			viewStats := LoadStats{FilesTotal: stats.FilesTotal, FilesSkipped: stats.FilesSkipped, Skipped: stats.Skipped}
+			if err := e.createViews(ctx, files, &viewStats); err != nil {
+				return stats, err
+			}
+			err := e.db.QueryRowContext(ctx, fmt.Sprintf("SELECT count(*), min(time), max(time) FROM %s", e.opts.Table)).
+				Scan(&viewStats.Rows, &minT, &maxT)
+			if err == nil {
+				stats = viewStats
+				break
+			}
+			bad, ok := fileInError(err, files)
+			if !ok || fatalImportError(ctx, err) {
+				return stats, err
+			}
+			var comp string
+			if st, err := os.Stat(bad); err == nil {
+				comp, _ = sniff(bad, st.Size())
+			}
+			stats.skip(bad, skipReason(bad, comp, err))
+			files = slices.DeleteFunc(files, func(f string) bool { return f == bad })
+		}
+	} else {
+		if err := e.loadTables(ctx, files, &stats); err != nil {
+			return stats, err
+		}
+		row := e.db.QueryRowContext(ctx, fmt.Sprintf("SELECT count(*), min(time), max(time) FROM %s", e.opts.Table))
+		if err := row.Scan(&stats.Rows, &minT, &maxT); err != nil {
+			return stats, err
+		}
 	}
 	if minT.Valid {
 		stats.MinTime = FormatTime(minT.Time, "TIMESTAMP")
@@ -365,7 +392,36 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 }
 
 func (e *Engine) createViews(ctx context.Context, files []string, stats *LoadStats) error {
-	rel := linesRelation(files, "utf-8")
+	// One read_csv per compression, so a mislabelled file still reads.
+	groups := map[string][]string{}
+	var order []string
+	for _, p := range files {
+		st, err := os.Stat(p)
+		if err != nil {
+			stats.skip(p, err.Error())
+			continue
+		}
+		comp, err := sniff(p, st.Size())
+		switch {
+		case err != nil:
+			stats.skip(p, err.Error())
+			continue
+		case comp == compEmpty:
+			continue
+		}
+		if groups[comp] == nil {
+			order = append(order, comp)
+		}
+		groups[comp] = append(groups[comp], p)
+	}
+	rel := "(SELECT NULL::VARCHAR AS line, NULL::VARCHAR AS filename WHERE false)"
+	if len(order) > 0 {
+		parts := make([]string, len(order))
+		for i, comp := range order {
+			parts[i] = "SELECT line, filename FROM " + linesRelation(groups[comp], "utf-8", comp)
+		}
+		rel = "(" + strings.Join(parts, " UNION ALL ") + ")"
+	}
 	src := e.sourceExpr()
 	for _, s := range []string{
 		fmt.Sprintf("CREATE OR REPLACE VIEW %s AS %s", e.opts.Table, alb.ParseSelectSQL(rel, src)),
@@ -487,50 +543,70 @@ func (e *Engine) loadTables(ctx context.Context, files []string, stats *LoadStat
 	}
 
 	// Batches of ~64 MB (compressed) keep progress moving and memory flat.
-	var batch []fileInfo
-	var batchBytes int64
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		err := e.importFiles(ctx, batch, "utf-8")
-		if err != nil && isEncodingError(err) {
-			// Some file in the batch is not valid UTF-8 (odd bytes in a
-			// user agent, say). Import one by one; read the bad ones as Latin-1.
-			err = nil
-			for _, f := range batch {
-				one := []fileInfo{f}
-				ferr := e.importFiles(ctx, one, "utf-8")
-				if ferr != nil && isEncodingError(ferr) {
-					ferr = e.importFiles(ctx, one, "latin-1")
-				}
-				if ferr != nil {
-					err = ferr
-					break
-				}
-			}
-		}
-		if err != nil {
-			return err
-		}
-		prog.FilesDone += len(batch)
-		prog.BytesDone += batchBytes
-		batch, batchBytes = nil, 0
+	// Each batch holds files of one compression, sniffed from their first
+	// bytes; empty files are recorded as imported with no rows.
+	type pending struct {
+		files []fileInfo
+		bytes int64
+	}
+	batches := map[string]*pending{}
+	var emptyFiles []fileInfo
+	advance := func(files int, bytes int64) {
+		prog.FilesDone += files
+		prog.BytesDone += bytes
 		if e.opts.Progress != nil {
 			e.opts.Progress(prog)
 		}
+	}
+	flush := func(comp string) error {
+		b := batches[comp]
+		if b == nil || len(b.files) == 0 {
+			return nil
+		}
+		if err := e.importBatch(ctx, b.files, comp, stats); err != nil {
+			return err
+		}
+		advance(len(b.files), b.bytes)
+		b.files, b.bytes = nil, 0
 		return nil
 	}
 	for _, f := range todo {
-		batch = append(batch, f)
-		batchBytes += f.size
-		if batchBytes >= 64<<20 || len(batch) >= 2000 {
-			if err := flush(); err != nil {
+		comp, err := sniff(f.path, f.size)
+		switch {
+		case err != nil:
+			stats.skip(f.path, err.Error())
+			advance(1, f.size)
+			continue
+		case comp == compEmpty:
+			emptyFiles = append(emptyFiles, f)
+			continue
+		}
+		b := batches[comp]
+		if b == nil {
+			b = &pending{}
+			batches[comp] = b
+		}
+		b.files = append(b.files, f)
+		b.bytes += f.size
+		if b.bytes >= 64<<20 || len(b.files) >= 2000 {
+			if err := flush(comp); err != nil {
 				return err
 			}
 		}
 	}
-	return flush()
+	for _, comp := range []string{compGzip, compNone} {
+		if err := flush(comp); err != nil {
+			return err
+		}
+	}
+	if err := e.recordEmpty(ctx, emptyFiles); err != nil {
+		return err
+	}
+	stats.FilesLoadedNow -= stats.FilesSkipped
+	if len(emptyFiles) > 0 {
+		advance(len(emptyFiles), 0)
+	}
+	return nil
 }
 
 func isEncodingError(err error) bool {
@@ -539,12 +615,12 @@ func isEncodingError(err error) bool {
 }
 
 // importFiles parses files into the tables in one transaction.
-func (e *Engine) importFiles(ctx context.Context, batch []fileInfo, encoding string) error {
+func (e *Engine) importFiles(ctx context.Context, batch []fileInfo, encoding, compression string) error {
 	paths := make([]string, len(batch))
 	for i, f := range batch {
 		paths[i] = f.path
 	}
-	rel := linesRelation(paths, encoding)
+	rel := linesRelation(paths, encoding, compression)
 	src := e.sourceExpr()
 	tx, err := e.db.BeginTx(ctx, nil)
 	if err != nil {

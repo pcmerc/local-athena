@@ -223,6 +223,13 @@ like ALB logs go to `alb_logs_unparsed` with their file name, so nothing is
 dropped silently. Files that aren't valid UTF-8 are read as Latin-1 instead of
 failing the import.
 
+Files are read by what their first bytes say, not by their name: a `.log.gz`
+that is really plain text, or a gzipped `.log`, imports fine, and empty files
+import as no rows. A file that can't be read at all (a truncated or corrupt
+gzip, binary data) is skipped with a warning that names it and says why; the
+rest of the import goes on, and skipped files are tried again on the next
+start. In the web UI they show up as "unreadable files" next to the row count.
+
 ### SQL dialect
 
 The SQL is DuckDB's, which is close to Athena's (Trino). The Athena functions
