@@ -15,7 +15,7 @@ import (
 )
 
 // Formats lists the kinds of log Write can produce.
-var Formats = []string{"alb", "nlb", "elb", "cloudfront", "s3", "vpc", "waf"}
+var Formats = []string{"alb", "nlb", "elb", "cloudfront", "s3", "vpc", "waf", "cloudtrail"}
 
 // request is one HTTP request, for the formats that log them.
 type request struct {

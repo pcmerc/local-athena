@@ -411,7 +411,7 @@ func (e *Engine) createViews(ctx context.Context, t *tableSet, files []string, s
 		var lines []string
 		for _, comp := range order {
 			if comp != compParquet {
-				lines = append(lines, "SELECT line, filename FROM "+linesRelation(groups[comp], "utf-8", comp))
+				lines = append(lines, "SELECT line, filename FROM "+linesRelation(groups[comp], "utf-8", comp, t.format))
 			}
 		}
 		if len(lines) > 0 {
@@ -674,7 +674,7 @@ func (e *Engine) importFiles(ctx context.Context, t *tableSet, batch []fileInfo,
 			return wrap(err)
 		}
 	} else {
-		rel := linesRelation(paths, encoding, compression)
+		rel := linesRelation(paths, encoding, compression, t.format)
 		parse = []string{t.format.ParseSQL(rel, e.sourceExpr())}
 		unparsed = []string{t.format.UnparsedSQL(rel, e.sourceExpr())}
 	}

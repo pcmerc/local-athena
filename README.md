@@ -3,8 +3,8 @@
 Query AWS logs with SQL on your own machine: point it at a folder (or an
 `s3://` prefix) and a SQL editor opens in your browser. It reads Application,
 Network and Classic Load Balancer access logs, CloudFront standard logs, S3
-server access logs, VPC Flow Logs and AWS WAF logs, and works out which is
-which by itself. It works like Athena, without the Glue table, partitions or per-query
+server access logs, VPC Flow Logs, AWS WAF logs and CloudTrail logs, and
+works out which is which by itself. It works like Athena, without the Glue table, partitions or per-query
 bill.
 
 ```bash
@@ -318,10 +318,12 @@ local-athena ./demo-logs
 ```
 
 That writes ALB logs. `--log-format cloudfront` (or `nlb`, `elb`, `s3`,
-`vpc`, `waf`) writes another kind, and `--log-format all` writes every kind
+`vpc`, `waf`, `cloudtrail`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
-request's trace ID, as AWS does, so the trace view has something to follow.
+request's trace ID, as AWS does, so the trace view has something to follow,
+and the CloudTrail logs hold a daily deploy and a security group change just
+before the incident, marked on the charts.
 When there are ALB logs, their last day also has a few suspicious clients
 to find: a scanning tool probing for secrets, a client guessing
 passwords, and a burst. A deploy replaces the targets every day at 13:55
@@ -537,6 +539,31 @@ It opens on the **Dashboard**, built for "what just happened?":
     also goes quiet. They are worked out from the logs each time, so links
     don't carry them; untick **Mark target changes** in **Events** to hide
     them.
+  - **Infrastructure changes from CloudTrail**: with CloudTrail logs among
+    the sources (`AWSLogs/<account>/CloudTrail/…`), the calls that changed
+    something show as purple dotted lines, such as
+    "RevokeSecurityGroupIngress (ec2)", with who made the call, what it
+    changed (the security group, target group, service, role, …), the
+    region and the account in the tooltip and the report. Only calls that
+    worked and wrote something are marked, never reads or calls that were
+    denied, and the latest 200 in the range at most; the dashboard's filters
+    don't apply to them. Which calls count is up to `--cloudtrail-marks`.
+    By default it is changes to networking (security groups, routes, network
+    ACLs, gateways, endpoints, WAF, CloudFront distributions), load
+    balancers and auto scaling, compute and containers (instances, launch
+    templates, ECS services and task definitions, EKS, Lambda functions),
+    IAM, Route 53, certificates and deployments (CodeDeploy,
+    CloudFormation, Elastic Beanstalk, API Gateway). Rules are
+    `service:Call`, with `*` matching anything; given as they are they
+    replace the defaults, with `+` before each they add to them, and `off`
+    marks none:
+
+    ```bash
+    local-athena ./logs --cloudtrail-marks +rds:Modify*,+s3:PutBucketPolicy   # the defaults and these
+    local-athena ./logs --cloudtrail-marks ecs:UpdateService,codedeploy:*     # only deploys
+    ```
+
+    Untick **Mark infrastructure changes** in **Events** to hide them.
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its
@@ -753,6 +780,7 @@ mostly run unchanged:
 | S3 server access logs | `s3_access_logs` | `bucket_name`, `operation`, `key`, `httpstatus`, `errorcode`, `totaltime` (ms), … |
 | VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, plus `protocol_name` and `end_time` |
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
+| AWS CloudTrail | `cloudtrail_logs` | one row per event in each file's `Records`: `eventtime`, `eventsource`, `eventname`, `useridentity` as a struct (`useridentity.arn`), `requestparameters` and `responseelements` as JSON (`requestparameters->>'groupId'`), `errorcode`, `readonly`, `resources`, plus shortcuts `service` (`ec2`, `iam`, …) and `actor` (the user, role and session, or service); digest files are skipped |
 
 Every table also has `time` (a UTC `TIMESTAMP`) and `day` (a `DATE`, so you
 can filter on it the way you would on an Athena partition), and
@@ -862,11 +890,12 @@ You can also create your own tables and views, and they persist in the cache.
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
 | `--rebuild` | | throw the cache away and import everything again |
-| `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc` or `waf` |
+| `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc`, `waf` or `cloudtrail` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
 | `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
+| `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
 | `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow` and `check` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |

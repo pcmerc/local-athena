@@ -32,7 +32,7 @@ import (
 var ErrCancelled = errors.New("query cancelled")
 
 // ErrNoLogs means the source holds no log files of a known format.
-var ErrNoLogs = errors.New("no AWS log files (ALB, NLB, Classic ELB, CloudFront, S3 access, VPC Flow Logs or WAF) found")
+var ErrNoLogs = errors.New("no AWS log files (ALB, NLB, Classic ELB, CloudFront, S3 access, VPC Flow Logs, WAF or CloudTrail) found")
 
 const (
 	filesTable = "_local_athena_files"
@@ -96,6 +96,9 @@ type Options struct {
 	// SLOs are objectives the dashboard shows the error budget of; for
 	// alerts on them, add BurnRules(SLOs) to Alerts.
 	SLOs []SLO
+	// CallRules pick the CloudTrail calls the dashboard marks on its
+	// charts (DefaultCallRules, say); none marks none.
+	CallRules []CallRule
 }
 
 // Source is one place logs are read from.
@@ -343,17 +346,31 @@ func (e *Engine) Stats() LoadStats {
 	return e.stats
 }
 
-func linesRelation(files []string, encoding, compression string) string {
+// linesRelation reads files as a relation of (line, filename): a line each,
+// or for a WholeFile format a JSON document each.
+func linesRelation(files []string, encoding, compression string, f *logformat.Format) string {
 	q := make([]string, len(files))
-	for i, f := range files {
-		q[i] = alb.SQLPath(f)
+	for i, p := range files {
+		q[i] = alb.SQLPath(p)
+	}
+	max := f.MaxLine
+	if max <= 0 {
+		max = 16 << 20
+	}
+	if f.WholeFile {
+		// read_csv sets aside room for its longest line in every file it
+		// has open, which for a document is too much; this reads each as
+		// it comes.
+		return "(SELECT CAST(json AS VARCHAR) AS line, filename FROM read_json_objects([" + strings.Join(q, ", ") + "]," +
+			" format = 'unstructured', maximum_object_size = " + fmt.Sprint(max) + ", filename = true," +
+			" compression = " + alb.SQLString(compression) + "))"
 	}
 	// One VARCHAR column per line: a delimiter and quote that never occur in
 	// ALB logs, so DuckDB hands over each raw line for the regex to parse.
 	return "read_csv([" + strings.Join(q, ", ") + "], columns = {'line': 'VARCHAR'}, header = false," +
 		" delim = '\x1f', quote = '', escape = '', auto_detect = false," +
 		" filename = true, strict_mode = false, null_padding = true," +
-		" max_line_size = 16777216, compression = " + alb.SQLString(compression) + ", encoding = " + alb.SQLString(encoding) + ")"
+		" max_line_size = " + fmt.Sprint(max) + ", compression = " + alb.SQLString(compression) + ", encoding = " + alb.SQLString(encoding) + ")"
 }
 
 // parquetRelation reads Parquet files, matching their columns by name, with

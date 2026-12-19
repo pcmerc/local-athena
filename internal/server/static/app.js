@@ -1183,9 +1183,15 @@
     // Target changes read from the logs: worked out again wherever the
     // dashboard opens, so links and saved events leave them out.
     const detected = showDeploys ? (dashData.deploys || []).map((d) => ({ time: parseTs(d.time), label: d.label, detected: true, detail: deployDetail(d) })) : [];
-    return [...saved, ...fromLink, ...detected].sort((a, b) => a.time - b.time);
+    // Calls in CloudTrail that changed something (--cloudtrail-marks).
+    const changes = showChanges ? (dashData.changes || []).map((c) => ({ time: parseTs(c.time), label: c.label, detected: true, cloudtrail: true, detail: changeDetail(c) })) : [];
+    return [...saved, ...fromLink, ...detected, ...changes].sort((a, b) => a.time - b.time);
   }
   let showDeploys = store.get("deploys", true) !== false;
+  let showChanges = store.get("changes", true) !== false;
+  // How a mark is drawn: found in the logs, a CloudTrail change, or from a link.
+  const markClass = (m) => m.cloudtrail ? " detected infra" : m.detected ? " detected" : m.link ? " link" : "";
+  const changeDetail = (c) => [c.actor && "by " + c.actor, c.target, c.region, c.account && "account " + c.account].filter(Boolean).join(" · ");
   function deployDetail(d) {
     const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
     return [d.n_added ? `${L().target}s in: ${list(d.added, d.n_added)}` : "", d.n_removed ? `out: ${list(d.removed, d.n_removed)}` : ""]
@@ -1194,6 +1200,12 @@
   $("ev-deploys").addEventListener("change", (e) => {
     showDeploys = e.target.checked;
     store.set("deploys", showDeploys);
+    renderEvents();
+    renderCharts();
+  });
+  $("ev-changes").addEventListener("change", (e) => {
+    showChanges = e.target.checked;
+    store.set("changes", showChanges);
     renderEvents();
     renderCharts();
   });
@@ -1209,7 +1221,8 @@
       const li = el("li", {}, el("time", { datetime: m.time.toISOString(), text: fmtWhen(m.time) }), el("span", { class: "what", text: m.label }));
       if (m.detected) {
         li.classList.add("detected");
-        li.append(el("span", { class: "src", text: "from the logs", title: m.detail }));
+        if (m.cloudtrail) li.classList.add("infra");
+        li.append(el("span", { class: "src", text: m.cloudtrail ? "CloudTrail" : "from the logs", title: m.detail }));
       } else if (m.link) {
         li.append(el("span", { class: "src", text: "from the link" }));
         if (evEditable()) li.append(el("button", { type: "button", text: "Save", title: "Keep this event here",
@@ -1221,6 +1234,8 @@
     }
     $("ev-deploys-wrap").classList.toggle("hidden", !dashData || dashData.deploys == null);
     $("ev-deploys").checked = showDeploys;
+    $("ev-changes-wrap").classList.toggle("hidden", !dashData || dashData.changes == null);
+    $("ev-changes").checked = showChanges;
     const ev = (info && info.events) || {};
     $("events-form").classList.toggle("hidden", !ev.editable);
     const note = $("events-note");
@@ -1399,7 +1414,7 @@
       bucket: fmtBucket(d.bucket_seconds),
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
       peak: $("dash-peak").textContent, link, kpis, slos, panels, generated: new Date(),
-      events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
+      events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
   }
@@ -1875,7 +1890,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // Events, and the time axis: a few labels.
     for (const m of marks) {
       const x = Lw + ((m.time.getTime() - from) / step) * cw;
-      if (x >= Lw && x <= W - R) svg.append(svgEl("line", { x1: x, x2: x, y1: T, y2: T + rowH * targets.length, class: "mark" + (m.detected ? " detected" : m.link ? " link" : "") }));
+      if (x >= Lw && x <= W - R) svg.append(svgEl("line", { x1: x, x2: x, y1: T, y2: T + rowH * targets.length, class: "mark" + markClass(m) }));
     }
     const every = Math.max(1, Math.ceil(n / Math.floor((W - Lw) / (90 * ts))));
     const multiDay = dayStr(new Date(from)) !== dayStr(new Date(to - 1));
@@ -2084,7 +2099,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
     }
     marks.forEach((m, k) => {
-      const mx = L + m.pos * bw, cls = m.detected ? " detected" : m.link ? " link" : "";
+      const mx = L + m.pos * bw, cls = markClass(m);
       svg.append(svgEl("line", { x1: mx, x2: mx, y1: T, y2: T + ph, class: "mark" + cls }),
         svgEl("path", { d: `M${(mx - 4).toFixed(1)} ${T}h8l-4 5z`, class: "mark-flag" + cls }));
       if (!markLabels) return;
@@ -2246,7 +2261,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         ...(p.base.p95Hi != null ? [tipRow("c-band" + (p.out.p95 ? " out" : ""), "p95", `${fmtSec(p.base.p95Lo)} – ${fmtSec(p.base.p95Hi)}`)] : [])] : []),
       ...phaseSeries().filter((s) => p[s.key] != null).map((s) => tipRow(s.cls, s.label + " (avg)", fmtSec(p[s.key]))),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
-        .map((m) => el("div", { class: "ev" + (m.detected ? " detected" : "") }, el("time", { text: hhmm(m.time) }),
+        .map((m) => el("div", { class: "ev" + markClass(m) }, el("time", { text: hhmm(m.time) }),
           el("span", { text: m.label + (m.detail ? ` (${m.detail.length > 160 ? m.detail.slice(0, 160) + "…" : m.detail})` : "") }))));
   }
 

@@ -129,6 +129,9 @@ type Dashboard struct {
 	// Deploys: target changes read from the logs, in time order; null when
 	// the format's targets aren't servers (CloudFront, S3).
 	Deploys []Deploy `json:"deploys"`
+	// Changes: CloudTrail calls that changed things in the range (the
+	// latest 200), in time order; null without CloudTrail logs or rules.
+	Changes []InfraChange `json:"changes"`
 	// SLOs: how each --slo objective stands on this table, over its own
 	// period up to the newest log entry (null when none are set).
 	SLOs []SLOStatus `json:"slos"`
@@ -850,6 +853,21 @@ LIMIT 50`)
 			return
 		}
 		d.Deploys = ds
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		cs, err := e.infraChanges(ctx, from, to)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("CloudTrail changes: %w", err)
+				cancel()
+			}
+			return
+		}
+		d.Changes = cs
 	}()
 	if len(e.opts.SLOs) > 0 {
 		wg.Add(1)

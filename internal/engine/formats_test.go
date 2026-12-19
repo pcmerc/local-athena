@@ -62,6 +62,10 @@ var (
 		`{"not": "a waf entry"}`,
 		`{broken json`,
 	}
+	// CloudTrail: each file one line of JSON, its Records the events.
+	cloudTrailLines  = []string{`{"Records":[{"eventVersion":"1.09","userIdentity":{"type":"AssumedRole","principalId":"AROAEXAMPLE:alice","arn":"arn:aws:sts::111122223333:assumed-role/Admin/alice","accountId":"111122223333","accessKeyId":"ASIAEXAMPLE","sessionContext":{"sessionIssuer":{"type":"Role","principalId":"AROAEXAMPLE","arn":"arn:aws:iam::111122223333:role/Admin","accountId":"111122223333","userName":"Admin"},"attributes":{"creationDate":"2026-12-01T09:00:00Z","mfaAuthenticated":"true"}}},"eventTime":"2026-12-01T10:30:00Z","eventSource":"ec2.amazonaws.com","eventName":"AuthorizeSecurityGroupIngress","awsRegion":"us-east-1","sourceIPAddress":"203.0.113.5","userAgent":"aws-cli/2.15.0","requestParameters":{"groupId":"sg-0123456789abcdef0","ipPermissions":{"items":[{"ipProtocol":"tcp","fromPort":443,"toPort":443}]}},"responseElements":{"_return":true},"requestID":"req-AuthorizeSecurityGroupIngress","eventID":"ev-AuthorizeSecurityGroupIngress2026-12-01T10:30:00Z","readOnly":false,"eventType":"AwsApiCall","managementEvent":true,"recipientAccountId":"111122223333","eventCategory":"Management","tlsDetails":{"tlsVersion":"TLSv1.3","cipherSuite":"TLS_AES_128_GCM_SHA256","clientProvidedHostHeader":"ec2.us-east-1.amazonaws.com"}},{"eventVersion":"1.09","userIdentity":{"type":"IAMUser","principalId":"AIDAEXAMPLE","arn":"arn:aws:iam::111122223333:user/bob","accountId":"111122223333","accessKeyId":"AKIAEXAMPLE","userName":"bob"},"eventTime":"2026-12-01T10:31:00Z","eventSource":"ec2.amazonaws.com","eventName":"DescribeInstances","awsRegion":"us-east-1","sourceIPAddress":"203.0.113.5","userAgent":"aws-cli/2.15.0","requestParameters":null,"responseElements":null,"requestID":"req-DescribeInstances","eventID":"ev-DescribeInstances2026-12-01T10:31:00Z","readOnly":true,"eventType":"AwsApiCall","managementEvent":true,"recipientAccountId":"111122223333","eventCategory":"Management"},{"eventVersion":"1.09","userIdentity":{"type":"Root","principalId":"111122223333","arn":"arn:aws:iam::111122223333:root","accountId":"111122223333"},"eventTime":"2026-12-01T10:32:00Z","eventSource":"signin.amazonaws.com","eventName":"ConsoleLogin","awsRegion":"us-east-1","sourceIPAddress":"203.0.113.5","userAgent":"aws-cli/2.15.0","requestParameters":null,"responseElements":{"ConsoleLogin":"Success"},"requestID":"req-ConsoleLogin","eventID":"ev-ConsoleLogin2026-12-01T10:32:00Z","readOnly":false,"eventType":"AwsConsoleSignIn","managementEvent":true,"recipientAccountId":"111122223333","eventCategory":"Management","additionalEventData":{"MFAUsed":"No","LoginTo":"https://console.aws.amazon.com/"}},{"eventVersion":"1.09","userIdentity":{"type":"IAMUser","principalId":"AIDAEXAMPLE","arn":"arn:aws:iam::111122223333:user/bob","accountId":"111122223333","accessKeyId":"AKIAEXAMPLE","userName":"bob"},"eventTime":"2026-12-01T10:33:00Z","eventSource":"elasticloadbalancing.amazonaws.com","eventName":"ModifyTargetGroup","awsRegion":"us-east-1","sourceIPAddress":"203.0.113.5","userAgent":"aws-cli/2.15.0","requestParameters":null,"responseElements":null,"requestID":"req-ModifyTargetGroup","eventID":"ev-ModifyTargetGroup2026-12-01T10:33:00Z","readOnly":false,"eventType":"AwsApiCall","managementEvent":true,"recipientAccountId":"111122223333","eventCategory":"Management","errorCode":"AccessDenied","errorMessage":"User: bob is not authorized"},{"eventVersion":"1.09","userIdentity":{"accountId":"111122223333","invokedBy":"acm.amazonaws.com"},"eventTime":"2026-12-01T10:34:00Z","eventSource":"acm.amazonaws.com","eventName":"RenewCertificate","awsRegion":"us-east-1","sourceIPAddress":"acm.amazonaws.com","userAgent":"aws-cli/2.15.0","requestParameters":null,"responseElements":null,"requestID":"req-RenewCertificate","eventID":"ev-RenewCertificate2026-12-01T10:34:00Z","readOnly":false,"eventType":"AwsServiceEvent","managementEvent":true,"recipientAccountId":"111122223333","eventCategory":"Management","serviceEventDetails":{"renewalStatus":"SUCCESS"}},{"eventVersion":"1.09","userIdentity":{"type":"AssumedRole","principalId":"AROAEXAMPLE:gha-1234","arn":"arn:aws:sts::111122223333:assumed-role/deployer/gha-1234","accountId":"111122223333","accessKeyId":"ASIAEXAMPLE","sessionContext":{"sessionIssuer":{"type":"Role","principalId":"AROAEXAMPLE","arn":"arn:aws:iam::111122223333:role/deployer","accountId":"111122223333","userName":"deployer"},"attributes":{"creationDate":"2026-12-01T09:00:00Z","mfaAuthenticated":"true"}}},"eventTime":"2026-12-01T10:35:00Z","eventSource":"elasticloadbalancing.amazonaws.com","eventName":"ModifyTargetGroup","awsRegion":"us-east-1","sourceIPAddress":"203.0.113.5","userAgent":"aws-cli/2.15.0","requestParameters":{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web/abc","healthCheckPath":"/health"},"responseElements":null,"requestID":"req-ModifyTargetGroup","eventID":"ev-ModifyTargetGroup2026-12-01T10:35:00Z","readOnly":false,"eventType":"AwsApiCall","managementEvent":true,"recipientAccountId":"111122223333","eventCategory":"Management","resources":[{"ARN":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web/abc","accountId":"111122223333","type":"AWS::ElasticLoadBalancingV2::TargetGroup"}]}]}`}
+	cloudTrailOther  = []string{`{"Records":[{"eventVersion":"1.09","userIdentity":{"type":"IAMUser","principalId":"AIDAEXAMPLE","arn":"arn:aws:iam::111122223333:user/carol","accountId":"111122223333","accessKeyId":"AKIAEXAMPLE","userName":"carol"},"eventTime":"2026-12-01T11:00:00Z","eventSource":"iam.amazonaws.com","eventName":"AttachRolePolicy","awsRegion":"us-east-1","sourceIPAddress":"203.0.113.5","userAgent":"aws-cli/2.15.0","requestParameters":{"roleName":"web","policyArn":"arn:aws:iam::aws:policy/AdministratorAccess"},"responseElements":null,"requestID":"req-AttachRolePolicy","eventID":"ev-AttachRolePolicy2026-12-01T11:00:00Z","readOnly":false,"eventType":"AwsApiCall","managementEvent":true,"recipientAccountId":"111122223333","eventCategory":"Management"}]}`}
+	cloudTrailDigest = []string{`{"awsAccountId": "111122223333", "digestStartTime": "2026-12-01T10:00:00Z", "digestEndTime": "2026-12-01T11:00:00Z", "logFiles": []}`}
 )
 
 func writePlain(t *testing.T, path string, lines ...string) {
@@ -101,9 +105,14 @@ func writeEveryFormat(t *testing.T, dir string) {
 	writeGz(t, filepath.Join(dir, "AWSLogs/1/vpcflowlogs/us-east-1/2026/12/01/1_vpcflowlogs_us-east-1_fl-1_20261201T0000Z_h.log.gz"), vpcLines...)
 	writeGz(t, filepath.Join(dir, "AWSLogs/1/vpcflowlogs/us-east-1/2026/12/01/1_vpcflowlogs_us-east-1_fl-2_20261201T0000Z_i.log.gz"), vpcCustomLines...)
 	writeGz(t, filepath.Join(dir, "AWSLogs/1/WAFLogs/us-east-1/acl/2026/12/01/00/00/1_waflogs_us-east-1_acl_20261201T0000Z_j.log.gz"), wafLines...)
+	ct := "AWSLogs/111122223333/CloudTrail/us-east-1/2026/12/01/"
+	writeGz(t, filepath.Join(dir, ct+"111122223333_CloudTrail_us-east-1_20261201T1035Z_k.json.gz"), cloudTrailLines...)
+	writeGz(t, filepath.Join(dir, ct+"111122223333_CloudTrail_us-east-1_20261201T1040Z_l.json.gz"), `{"Records": "not a list"}`)
+	writeGz(t, filepath.Join(dir, "AWSLogs/111122223333/CloudTrail-Digest/us-east-1/2026/12/01/111122223333_CloudTrail-Digest_us-east-1_trail_us-east-1_20261201T110000Z.json.gz"), cloudTrailDigest...)
 	// Names that say nothing: found by what is inside.
 	writeGz(t, filepath.Join(dir, "exports/cloudfront.gz"), cloudFrontLines...)
 	writePlain(t, filepath.Join(dir, "exports/flows.log"), vpcLines...)
+	writePlain(t, filepath.Join(dir, "exports/trail.json"), cloudTrailOther...)
 	writePlain(t, filepath.Join(dir, "exports/notes.log"), "just some notes")
 	writePlain(t, filepath.Join(dir, "README.md"), "not a log")
 }
@@ -128,7 +137,7 @@ func TestEveryFormat(t *testing.T) {
 			}
 			want := map[string]string{
 				"alb_logs": "2/0", "nlb_logs": "2/0", "elb_logs": "4/0", "cloudfront_logs": "5/2",
-				"s3_access_logs": "3/0", "vpc_flow_logs": "7/2", "waf_logs": "2/2",
+				"s3_access_logs": "3/0", "vpc_flow_logs": "7/2", "waf_logs": "2/2", "cloudtrail_logs": "7/1",
 			}
 			if fmt.Sprint(counts) != fmt.Sprint(want) {
 				t.Errorf("rows/unparsed per table:\n got %v\nwant %v", counts, want)
@@ -178,6 +187,19 @@ func TestEveryFormat(t *testing.T) {
 				{`SELECT time, action, terminatingruleid, httprequest.clientip, httprequest.country, client_ip, host, uri, args, httpmethod, user_agent, labels[1].name, nonterminatingmatchingrules->0->>'ruleId' FROM waf_logs WHERE action = 'BLOCK'`,
 					"2019-12-13 23:40:12.771|BLOCK|STMTest_SQLi_XSS|1.1.1.1|AU|1.1.1.1|localhost:1989|/myUri|a=1|GET|curl/7.61.1|awswaf:managed:aws:sql-database:SQLi_Header|count-rule"},
 				{`SELECT client_ip, args, user_agent, labels FROM waf_logs WHERE action = 'ALLOW'`, "2.2.2.2|NULL|NULL|NULL"},
+				// CloudTrail: Athena's columns, useridentity as a struct, the JSON ones, and the shortcuts.
+				{`SELECT time, eventtime, service, eventname, actor, useridentity.type, useridentity.sessioncontext.sessionissuer.username,
+				         useridentity.sessioncontext.attributes.mfaauthenticated, requestparameters->>'groupId', readonly, tlsdetails.tlsversion,
+				         recipientaccountid, day, errorcode
+				  FROM cloudtrail_logs WHERE eventname = 'AuthorizeSecurityGroupIngress'`,
+					"2026-12-01 10:30:00|2026-12-01T10:30:00Z|ec2|AuthorizeSecurityGroupIngress|Admin/alice|AssumedRole|Admin|true|sg-0123456789abcdef0|false|TLSv1.3|111122223333|2026-12-01|NULL"},
+				{`SELECT actor, readonly FROM cloudtrail_logs WHERE eventname = 'DescribeInstances'`, "bob|true"},
+				{`SELECT actor, eventtype, responseelements->>'ConsoleLogin', additionaleventdata->>'MFAUsed' FROM cloudtrail_logs WHERE eventname = 'ConsoleLogin'`, "root|AwsConsoleSignIn|Success|No"},
+				{`SELECT actor, eventtype, serviceeventdetails->>'renewalStatus', requestparameters FROM cloudtrail_logs WHERE service = 'acm'`, "acm.amazonaws.com|AwsServiceEvent|SUCCESS|NULL"},
+				{`SELECT actor, errorcode, resources[1].arn, resources[1].type FROM cloudtrail_logs WHERE eventname = 'ModifyTargetGroup' AND errorcode IS NULL`,
+					"deployer/gha-1234|NULL|arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web/abc|AWS::ElasticLoadBalancingV2::TargetGroup"},
+				{`SELECT actor, requestparameters->>'policyArn' FROM cloudtrail_logs WHERE service = 'iam'`, "carol|arn:aws:iam::aws:policy/AdministratorAccess"},
+				{`SELECT count(*) FROM cloudtrail_logs_unparsed WHERE line LIKE '%not a list%'`, "1"},
 			}
 			for _, c := range checks {
 				if got := rowString(t, e, c.q); got != c.want {
@@ -268,6 +290,9 @@ func TestDetect(t *testing.T) {
 		"2019-02-06-00-00-38-E568B2907131C0C0":                                                                   "s3",
 		"123_vpcflowlogs_us-east-1_fl-1234abcd_20180620T1620Z_fe123456.log.gz":                                   "vpc",
 		"123_waflogs_us-east-1_my-acl_20200624T1950Z_1a2b3c4d.log.gz":                                            "waf",
+		"111122223333_CloudTrail_us-east-1_20261201T1035Z_aBcD.json.gz":                                          "cloudtrail",
+		"111122223333_CloudTrail-Insight_us-east-1_20261201T1035Z_aBcD.json.gz":                                  "cloudtrail",
+		"111122223333_CloudTrail-Digest_us-east-1_t_us-east-1_20261201T110000Z.json.gz":                          "",
 		"random.log.gz": "",
 	} {
 		got := ""
@@ -284,6 +309,8 @@ func TestDetect(t *testing.T) {
 	}{
 		{[]string{lineFull}, "alb"}, {elbLines, "elb"}, {nlbLines, "nlb"}, {s3Lines, "s3"},
 		{cloudFrontLines, "cloudfront"}, {vpcLines, "vpc"}, {vpcCustomLines, "vpc"}, {wafLines, "waf"},
+		{cloudTrailLines, "cloudtrail"}, {cloudTrailOther, "cloudtrail"}, {cloudTrailDigest, ""},
+		{[]string{`{"Records":[{"eventVersion":"1.09","eventSource":"wafv2.amazonaws.com","requestParameters":{"webaclId":"x"}}]}`}, "cloudtrail"},
 		{[]string{"hello world"}, ""},
 	} {
 		got := ""

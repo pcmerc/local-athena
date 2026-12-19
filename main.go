@@ -49,7 +49,7 @@ import (
 var version = "dev"
 
 const usage = `local-athena: query AWS logs with SQL, locally: load balancer (ALB,
-NLB, Classic), CloudFront, S3 server access, VPC Flow Logs and WAF.
+NLB, Classic), CloudFront, S3 server access, VPC Flow Logs, WAF and CloudTrail.
 
 Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix>...
@@ -65,7 +65,8 @@ Opens a SQL editor in your browser. The first run parses every log file
 into a cache; later runs import only new files. Each file's format is
 worked out from its name or first lines, and each format gets its own
 table: alb_logs, nlb_logs, elb_logs, cloudfront_logs, s3_access_logs,
-vpc_flow_logs and waf_logs. Give several sources and they are read
+vpc_flow_logs, waf_logs and cloudtrail_logs. CloudTrail calls that change
+infrastructure are marked on the dashboard's charts (--cloudtrail-marks). Give several sources and they are read
 together: one table per format, with source_file (and log_source(source_file),
 a short name) saying which source a row came from.
 
@@ -134,6 +135,7 @@ type cli struct {
 	tablesOnly  string
 	followEvery time.Duration
 	events      string
+	ctMarks     string
 	alerts      alertFlags
 	alertQuiet  time.Duration
 	notify      listFlag
@@ -182,6 +184,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m or stale>20m (no new logs for 20 minutes); repeat it or separate rules with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
+	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
@@ -400,6 +403,10 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return err
 	}
+	callRules, err := engine.ParseCallRules(c.ctMarks)
+	if err != nil {
+		return fmt.Errorf("--cloudtrail-marks: %w", err)
+	}
 	maxAge, err := parseCacheAge(c.cacheAge)
 	if err != nil {
 		return fmt.Errorf("--cache-max-age: %w", err)
@@ -464,6 +471,7 @@ func runMain(args []string, mode string) error {
 		Alerts:      c.alerts,
 		AlertQuiet:  c.alertQuiet,
 		SLOs:        c.slos,
+		CallRules:   callRules,
 		OnAlert: func(a engine.AlertChange) {
 			eprintf("%s %s\n", time.Now().Format("15:04:05"), a.Message)
 			notifier.Send(alertMessage(a, notifySource, time.Now()))

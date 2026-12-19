@@ -92,7 +92,10 @@ WHERE j IS NULL OR j->>'webaclId' IS NULL
 		byName: func(b string) bool {
 			return strings.Contains(strings.ToLower(b), "_waflogs_")
 		},
-		byLines: anyLine(regexp.MustCompile(`^\s*\{.*"webaclId"\s*:`)),
+		byLines: func(lines []string) bool {
+			// A CloudTrail file is one line, and a WAF call in it can name a web ACL.
+			return anyLine(regexp.MustCompile(`^\s*\{.*"webaclId"\s*:`))(lines) && !CloudTrail.byLines(lines)
+		},
 		Samples: []Sample{
 			{"Actions per day", `SELECT day, action, count(*) AS requests
 FROM {table}
