@@ -437,6 +437,10 @@ ORDER BY requests DESC
 LIMIT 10`)
 	}
 
+	if c := changesSQL(spec, req.Filter, geo); c != "" {
+		queries["changes"] = q(c)
+	}
+
 	// The newest requests, one by one, to open in the trace view.
 	traceID := ""
 	if tr := tbl.format.Trace; tr != nil {
