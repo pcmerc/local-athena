@@ -43,6 +43,20 @@
         <button type="button" role="menuitem" tabindex="-1" data-act="copy">Copy Markdown</button>
       </div>
     </div>
+    <div class="events-wrap">
+      <button class="btn ghost small" id="dash-events" aria-expanded="false" aria-controls="events-pop"
+        title="Moments marked on the charts: deploys, changes, pages. Shift+click a chart to mark one">Events</button>
+      <div class="pop hidden" id="events-pop" role="dialog" aria-label="Events on the charts">
+        <div class="pop-title">Events in this range</div>
+        <ul class="events-list" id="events-list"></ul>
+        <form class="events-form" id="events-form">
+          <label><span>Time <span class="muted">(UTC)</span></span><input type="datetime-local" id="ev-time" step="60" required></label>
+          <label>What happened<input type="text" id="ev-label" maxlength="200" required autocomplete="off" placeholder="Deploy v1.4.2"></label>
+          <button class="btn small" type="submit">Add event</button>
+        </form>
+        <div class="pop-note" id="events-note"></div>
+      </div>
+    </div>
     <label class="dash-auto hidden" id="dash-auto-wrap"
       title="Reload the dashboard when new logs come in, for a range that ends at the newest log (Last 15m … All)"><input type="checkbox" id="dash-auto"> Auto-refresh</label>
     <div class="seg" id="dash-presets" role="group" aria-label="Time range">
@@ -63,7 +77,7 @@
       <figure class="chart" id="chart-requests"><figcaption><b>Requests</b> by status <span class="legend" data-for="requests"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-errors"><figcaption><b>Error rate</b> <span class="legend" data-for="errors"></span><span class="peak" id="dash-peak"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-latency"><figcaption><b id="lat-title">Target response time</b> <span class="legend" data-for="latency"></span></figcaption><div class="plot"></div></figure>
-      <div class="chart-hint">Drag across a chart to zoom in · click a bar to look closer · click a row below to filter, or a request to trace it</div>
+      <div class="chart-hint">Drag across a chart to zoom in · click a bar to look closer · Shift+click to mark an event · click a row below to filter, or a request to trace it</div>
     </div>
     <div class="dash-panels" id="dash-panels"></div>
   </div>

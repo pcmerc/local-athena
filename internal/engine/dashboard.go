@@ -57,6 +57,8 @@ type Dashboard struct {
 	Filter        DashboardFilter            `json:"filter"`
 	Panels        map[string]*DashboardPanel `json:"panels"`
 	Groups        []string                   `json:"groups"`
+	// Events marked in the range, in time order (the latest 200).
+	Events []Event `json:"events"`
 	// Traceable: the "requests" panel's rows open in the trace view, by
 	// TraceIDColumn when the logs have request IDs, else by time and client.
 	Traceable     bool    `json:"traceable"`
@@ -480,6 +482,7 @@ LIMIT 50`)
 		Filter:        req.Filter,
 		Panels:        make(map[string]*DashboardPanel, len(queries)),
 		Groups:        []string{},
+		Events:        e.Events(from, to, maxDashEvents),
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

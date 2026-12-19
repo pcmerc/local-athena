@@ -374,7 +374,43 @@ select {
 }
 .menu [role="menuitemradio"]:hover, .menu [role="menuitemradio"]:focus-visible,
 .menu [role="menuitem"]:hover, .menu [role="menuitem"]:focus-visible { background: var(--accent-soft); outline: none; }
-.report-wrap { position: relative; }
+.report-wrap, .events-wrap { position: relative; }
+
+/* Events: a popover with the range's events and a form to add one. */
+.pop {
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; width: calc(330px * var(--ts)); max-width: calc(100vw - 28px);
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.18); padding: 8px 10px 10px;
+}
+.pop-title { color: var(--muted); font-size: calc(11px * var(--ts)); font-weight: 600; margin-bottom: 4px; }
+.pop-note { color: var(--muted); font-size: calc(11.5px * var(--ts)); margin-top: 6px; }
+.pop-note:empty { display: none; }
+.pop-note.error { color: var(--danger); }
+.events-list { list-style: none; margin: 0 0 8px; padding: 0; max-height: calc(220px * var(--ts)); overflow: auto; }
+.events-list li { display: flex; align-items: baseline; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.events-list li.none { color: var(--muted); border: 0; }
+.events-list time { font: calc(11.5px * var(--ts)) var(--mono); color: var(--muted); white-space: nowrap; }
+.events-list .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.events-list .src { color: var(--muted); font-size: calc(11px * var(--ts)); white-space: nowrap; }
+.events-list button { border: 0; background: none; color: var(--muted); cursor: pointer; font: inherit; padding: 0 2px; }
+.events-list button:hover, .events-list button:focus-visible { color: var(--accent); }
+.events-list button.x:hover, .events-list button.x:focus-visible { color: var(--danger); }
+.events-form { display: grid; gap: 6px; }
+.events-form label { display: grid; gap: 2px; color: var(--muted); font-size: calc(11.5px * var(--ts)); }
+.events-form .muted { font-weight: 400; }
+.events-form input {
+  font: calc(12px * var(--ts)) var(--sans); padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text);
+}
+.events-form .btn { justify-self: start; }
+.chart-svg .mark { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.chart-svg .mark.link { stroke: var(--muted); }
+.chart-svg .mark-flag { fill: var(--accent); }
+.chart-svg .mark-flag.link { fill: var(--muted); }
+.chart-svg .mark-label { fill: var(--text); font: 600 calc(10.5px * var(--ts)) var(--sans); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }
+.tip .ev { display: flex; gap: 6px; line-height: 1.5; margin-top: 4px; max-width: calc(320px * var(--ts)); }
+.tip .ev::before { content: "◆"; color: var(--accent); }
+.tip .ev time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .report-wrap .menu { left: 0; right: auto; min-width: calc(210px * var(--ts)); }
 .menu [role="menuitemradio"]::before { content: ""; width: 1em; text-align: center; color: var(--accent); font-weight: 700; }
 .menu [role="menuitemradio"][aria-checked="true"]::before { content: "✓"; }

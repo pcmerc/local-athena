@@ -778,13 +778,31 @@
     const d = new Date(s);
     return isNaN(d) ? "" : d.toISOString().replace(/(:00)?\.000Z$/, "Z");
   };
-  function dashLink(s) {
+  // marks: events to show on the charts, [{time: Date, label}], as
+  // mark=<time>~<label> (at most LINK_MARKS of them).
+  function dashLink(s, marks = []) {
     const parts = ["dashboard"];
     if (s.table) parts.push("table=" + linkEnc(s.table));
     if (s.last) parts.push("last=" + s.last);
     else if (s.from && s.to) parts.push("from=" + linkTime(s.from), "to=" + linkTime(s.to));
     for (const k of LINK_FILTERS) if (s.filter[k]) parts.push(k + "=" + linkEnc(s.filter[k]));
+    for (const m of marks.slice(-LINK_MARKS)) parts.push("mark=" + linkEnc(linkTime(m.time) + "~" + m.label));
     return "#" + parts.join("&");
+  }
+  const LINK_MARKS = 20;
+  // An event's label as one line of plain text, as the server keeps them:
+  // no control or bidi characters, at most 200 characters.
+  const cleanLabel = (s) => String(s).replace(/[\p{Cc}\p{Zl}\p{Zp}\u200e\u200f\u202a-\u202e\u2066-\u2069\s]+/gu, " ").trim();
+  function readMarks(p) {
+    const out = [];
+    for (const v of p.getAll("mark").slice(0, LINK_MARKS)) {
+      const i = v.indexOf("~");
+      if (i < 0 || v.length > 400) continue;
+      const time = v.slice(0, i), label = cleanLabel(v.slice(i + 1));
+      if (!LINK_TIME.test(time) || !linkTime(time) || !label || [...label].length > 200) continue;
+      out.push({ time: new Date(time), label, link: true });
+    }
+    return out;
   }
   // readLink returns { view, dash } for a link's hash, or null if it is not one.
   function readLink(hash) {
@@ -807,7 +825,7 @@
       }
     }
     for (const k of LINK_FILTERS) { const v = get(k); if (v) s.filter[k] = v; }
-    return { view: "dashboard", dash: s };
+    return { view: "dashboard", dash: s, marks: readMarks(p) };
   }
 
   // A request to trace: { table, id, time, client }. Links and stored state
@@ -833,6 +851,9 @@
   if (!dash.filter || typeof dash.filter !== "object") dash.filter = {};
   if (dash.filter.elb) { dash.filter.group = dash.filter.elb; delete dash.filter.elb; } // saved by older versions
   if (startLink && startLink.dash) store.set("dash", dash);
+  // Events that came in a link and are not saved here: shown on the charts
+  // (greyed) and kept in the address bar until saved.
+  let linkMarks = startLink && startLink.marks ? startLink.marks : [];
   let noDashboard = false;
   let dashHistory = [];
   let dashData = null;
@@ -844,13 +865,17 @@
   // writeLink puts the current view in the address bar, without adding to
   // the browser's history (Back in the dashboard steps through that).
   function writeLink() {
-    const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : dashLink(dash);
+    const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : dashLink(dash, linkMarks);
     if (location.hash !== h) history.replaceState(history.state, "", h);
   }
   // A link pasted into the address bar of an open page.
   window.addEventListener("hashchange", () => {
     const link = readLink(location.hash);
     if (!link) return writeLink();
+    if (link.marks && JSON.stringify(link.marks) !== JSON.stringify(linkMarks)) {
+      linkMarks = link.marks;
+      if (dashData && view === "dashboard") { renderCharts(); renderEvents(); }
+    }
     if (link.dash && JSON.stringify(link.dash) !== JSON.stringify(dash) && !noDashboard) setDash(link.dash);
     if (link.view === "trace" && JSON.stringify(link.trace) !== JSON.stringify(traceReq)) {
       traceReq = link.trace;
@@ -864,7 +889,7 @@
   $("dash-link").addEventListener("click", async () => {
     const d = dashData && !dashCtrl ? dashData : null;
     const s = d ? { ...dash, table: d.table, last: 0, from: parseTs(d.from).toISOString(), to: parseTs(d.to).toISOString() } : dash;
-    const url = location.origin + location.pathname + dashLink(s);
+    const url = location.origin + location.pathname + dashLink(s, d ? currentMarks() : linkMarks);
     try {
       await navigator.clipboard.writeText(url);
       flash($("dash-link"), "Link copied");
@@ -872,6 +897,106 @@
       // No clipboard (a plain-HTTP address other than localhost): show the
       // link selected, to copy by hand.
       window.prompt("Copy this link:", url);
+    }
+  });
+
+  // -------------------------------------------------------------- events
+  // Moments marked on the charts: from --events files, added here (saved by
+  // the server, for this source), or brought by a link (greyed, until saved).
+  // currentMarks lists those in the range on show, in time order.
+  function currentMarks() {
+    if (!dashData) return [];
+    const from = parseTs(dashData.from), to = parseTs(dashData.to);
+    const saved = (dashData.events || []).map((e) => ({ time: parseTs(e.time), label: e.label, id: e.id, source: e.source }));
+    const key = (m) => m.time.getTime() + "~" + m.label;
+    const have = new Set(saved.map(key));
+    const fromLink = linkMarks.filter((m) => m.time >= from && m.time < to && !have.has(key(m)));
+    return [...saved, ...fromLink].sort((a, b) => a.time - b.time);
+  }
+  const evBtn = $("dash-events"), evPop = $("events-pop");
+  const evEditable = () => !!(info && info.events && info.events.editable);
+  function renderEvents() {
+    const marks = currentMarks();
+    evBtn.textContent = marks.length ? `Events (${marks.length})` : "Events";
+    const list = $("events-list");
+    list.replaceChildren();
+    if (!marks.length) list.append(el("li", { class: "none", text: "None yet." }));
+    for (const m of marks) {
+      const li = el("li", {}, el("time", { datetime: m.time.toISOString(), text: fmtWhen(m.time) }), el("span", { class: "what", text: m.label }));
+      if (m.link) {
+        li.append(el("span", { class: "src", text: "from the link" }));
+        if (evEditable()) li.append(el("button", { type: "button", text: "Save", title: "Keep this event here",
+          onclick: () => saveEvent(m.time, m.label, m).catch((e) => evNote(e.message)) }));
+      } else if (m.source) li.append(el("span", { class: "src", text: m.source, title: "From --events " + m.source }));
+      else if (m.id && evEditable()) li.append(el("button", { type: "button", class: "x", text: "×", "aria-label": "Delete event: " + m.label,
+        title: "Delete this event", onclick: () => deleteEvent(m) }));
+      list.append(li);
+    }
+    const ev = (info && info.events) || {};
+    $("events-form").classList.toggle("hidden", !ev.editable);
+    const note = $("events-note");
+    note.classList.toggle("error", !!ev.error);
+    note.textContent = ev.error ? ev.error : ev.files && ev.files.length ? `Also read from ${ev.files.join(", ")}.` : "";
+  }
+  function openEvents(at) {
+    if (!dashData) return;
+    renderEvents();
+    const when = at || parseTs(dashData.to);
+    $("ev-time").value = toLocalInput(new Date(Math.floor(when.getTime() / 60000) * 60000));
+    evPop.classList.remove("hidden");
+    evBtn.setAttribute("aria-expanded", "true");
+    (evEditable() ? $("ev-label") : evPop.querySelector("button") || evBtn).focus();
+  }
+  function closeEvents(focusButton) {
+    if (evPop.classList.contains("hidden")) return;
+    evPop.classList.add("hidden");
+    evBtn.setAttribute("aria-expanded", "false");
+    if (focusButton) evBtn.focus();
+  }
+  evBtn.addEventListener("click", () => (evPop.classList.contains("hidden") ? openEvents() : closeEvents(false)));
+  evPop.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeEvents(true); }
+  });
+  document.addEventListener("pointerdown", (e) => {
+    // A Shift+click on a chart opens it; any other click outside closes it.
+    if (!e.target.closest(".events-wrap") && !(e.shiftKey && e.target.closest(".chart-svg"))) closeEvents(false);
+  });
+  const evNote = (text, error = true) => { $("events-note").classList.toggle("error", error); $("events-note").textContent = text; };
+  async function saveEvent(time, label, fromLink) {
+    const ev = await api("/api/events", { action: "add", time: time.toISOString(), label });
+    if (fromLink) {
+      linkMarks = linkMarks.filter((m) => m !== fromLink);
+      writeLink();
+    }
+    if (dashData) {
+      const from = parseTs(dashData.from), to = parseTs(dashData.to), t = parseTs(ev.time);
+      if (t >= from && t < to) dashData.events = [...(dashData.events || []), ev];
+    }
+    renderCharts();
+    renderEvents();
+    return ev;
+  }
+  async function deleteEvent(m) {
+    try {
+      await api("/api/events", { action: "delete", id: m.id });
+    } catch (e) {
+      if (e.kind !== "not_found") return evNote(e.message);
+    }
+    dashData.events = (dashData.events || []).filter((e) => e.id !== m.id);
+    renderCharts();
+    renderEvents();
+    evBtn.focus();
+  }
+  $("events-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const t = $("ev-time").value, label = cleanLabel($("ev-label").value);
+    if (!t || !label) return;
+    try {
+      await saveEvent(new Date(t + (t.length === 16 ? ":00Z" : "Z")), label);
+      $("ev-label").value = "";
+      if (!currentMarks().some((m) => m.label === label)) evNote("Saved. It is outside the range on show.", false);
+    } catch (err) {
+      evNote(err.message);
     }
   });
 
@@ -953,7 +1078,7 @@
     const d = dashData;
     const from = parseTs(d.from), to = parseTs(d.to), span = (to - from) / 1000;
     const link = location.origin + location.pathname +
-      dashLink({ ...dash, table: d.table, last: 0, from: from.toISOString(), to: to.toISOString(), filter: { ...d.filter } });
+      dashLink({ ...dash, table: d.table, last: 0, from: from.toISOString(), to: to.toISOString(), filter: { ...d.filter } }, currentMarks());
     const kpis = [...$("dash-kpis").querySelectorAll(".kpi")].map((k) => ({
       label: k.querySelector(".label").textContent, value: k.querySelector(".value").textContent,
       sub: k.querySelector(".sub").textContent, delta: (k.querySelector(".delta") || {}).textContent || "",
@@ -980,6 +1105,7 @@
       bucket: fmtBucket(d.bucket_seconds),
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
       peak: $("dash-peak").textContent, link, kpis, panels, generated: new Date(),
+      events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.label, source: m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
   }
@@ -1019,6 +1145,12 @@
     row("Generated", isoMin(r.generated) + " UTC by local-athena");
     body.append(el("h1", { text: r.title }), dl);
 
+    if (r.events.length) {
+      const tb = el("tbody");
+      for (const ev of r.events) tb.append(el("tr", {}, el("td", { text: ev.when + " UTC" }), el("td", { class: "wrap", text: ev.label }), el("td", { text: ev.source })));
+      body.append(el("h2", { text: "Events" }), el("section", { class: "panel" }, el("div", { class: "mini-wrap" },
+        el("table", { class: "mini" }, el("thead", {}, el("tr", {}, el("th", { text: "time" }), el("th", { text: "what happened" }), el("th", { text: "source" }))), tb))));
+    }
     body.append(el("h2", { text: "Figures" }), $("dash-kpis").cloneNode(true));
     const charts = el("div", { class: "charts" });
     for (const f of $("dash-charts").querySelectorAll("figure.chart")) {
@@ -1108,6 +1240,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       `- **Filters:** ${r.filters.length ? r.filters.map(([k, v]) => `${mdEsc(k)}: \`${mdCode(v)}\``).join(", ") : "none"}`,
       `- **Dashboard:** <${r.link}> (while local\\-athena runs, with these logs)`,
       `- **Generated:** ${mdEsc(isoMin(r.generated) + " UTC by local-athena")}`, "");
+    if (r.events.length) out.push("## Events", "", mdTable(["Time (UTC)", "What happened", "Source"], r.events.map((e) => [e.when, e.label, e.source])), "");
     out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
     if (r.peak) out.push(`Error rate, ${mdEsc(r.peak)}`, "");
     out.push("The charts are in the HTML report.", "");
@@ -1248,6 +1381,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     renderKpis(tot, (to - from) / 1000);
     renderCharts();
     renderPanels();
+    renderEvents();
   }
 
   function renderKpis(t, seconds) {
@@ -1309,7 +1443,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // kind: "line", "bar" (grouped) or "stack". label(i): the x label of point i.
   // Callbacks get point indexes: onHover(i, event) (i = -1 on leave),
   // onSelect(a, b) after a drag, onClick(i).
-  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick }) {
+  // marks: events to draw, [{pos (in buckets from the left), label, link}];
+  // markLabels: write their labels (on one chart of a stack is enough).
+  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick, onMark, marks = [], markLabels = false }) {
     plot.replaceChildren();
     // Room for the axis labels grows with the text size.
     const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
@@ -1385,6 +1521,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         for (const [px, py] of lone) svg.append(svgEl("circle", { cx: px, cy: py, r: 2.2, class: "dot " + s.cls }));
       }
     }
+    marks.forEach((m, k) => {
+      const mx = L + m.pos * bw, cls = m.link ? " link" : "";
+      svg.append(svgEl("line", { x1: mx, x2: mx, y1: T, y2: T + ph, class: "mark" + cls }),
+        svgEl("path", { d: `M${(mx - 4).toFixed(1)} ${T}h8l-4 5z`, class: "mark-flag" + cls }));
+      if (!markLabels) return;
+      // As much of the label as fits before the next event's line.
+      const room = (k + 1 < marks.length ? L + marks[k + 1].pos * bw : W - R) - mx - 8;
+      const chars = Math.min(32, Math.floor(room / (6 * ts)));
+      if (chars < 4) return;
+      const t = svgEl("text", { x: mx + 4, y: T + 14 * ts, class: "mark-label" });
+      t.textContent = [...m.label].length > chars ? [...m.label].slice(0, chars - 1).join("") + "…" : m.label;
+      svg.append(t);
+    });
     const guide = svgEl("rect", { class: "guide hidden", y: T, height: ph });
     const sel = svgEl("rect", { class: "selection hidden", y: T, height: ph });
     const hit = svgEl("rect", { x: L, y: T, width: pw, height: ph, class: "hit" + (onSelect || onClick ? " zoomable" : "") });
@@ -1418,6 +1567,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (onSelect || onClick) {
       hit.addEventListener("mousedown", (ev) => {
         ev.preventDefault();
+        if (ev.shiftKey && onMark) return onMark(idx(ev));
         dragFrom = idx(ev);
         const up = (e2) => {
           document.removeEventListener("mouseup", up);
@@ -1453,9 +1603,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const pts = seriesPoints();
     charts.length = 0;
     const bucketMs = dashData.bucket_seconds * 1000;
-    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact }));
-    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v) }));
-    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec }));
+    // Events, placed by time: a bucket's start is a whole number.
+    const t0 = pts.length ? pts[0].t.getTime() : 0;
+    const marks = currentMarks().map((m) => ({ ...m, pos: (m.time.getTime() - t0) / bucketMs }))
+      .filter((m) => m.pos >= 0 && m.pos < pts.length);
+    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true }));
+    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks }));
+    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks }));
     for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES]]) {
       const lg = document.querySelector(`.legend[data-for="${id}"]`);
       lg.replaceChildren(...series.map((s) => el("span", { class: "lg" }, el("i", { class: s.cls }), s.label)));
@@ -1468,7 +1622,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     charts.bucketMs = bucketMs;
   }
 
-  function drawChart(fig, pts, series, { stacked = false, fmt }) {
+  function drawChart(fig, pts, series, { stacked = false, fmt, marks, markLabels }) {
     const n = pts.length;
     const multiDay = n && dayStr(pts[0].t) !== dayStr(pts[n - 1].t);
     const chart = plotChart(fig.querySelector(".plot"), {
@@ -1478,6 +1632,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       onHover: (i, ev) => setHover(i, ev),
       onSelect: (a, b) => zoomTo(pts[a].t, new Date(pts[b].t.getTime() + charts.bucketMs)),
       onClick: (i) => zoomAround(i),
+      onMark: (i) => openEvents(pts[i].t),
+      marks, markLabels,
     });
     chart.onDrag = (a, b) => { for (const c of charts) c.showSelection(a, b); };
     return chart;
@@ -1505,7 +1661,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...STATUS_SERIES.filter((s) => p[s.key]).map((s) => tipRow(s.cls, s.label, fmtInt(p[s.key]))),
       ...(p.own5 ? [tipRow("c-5xx", "5xx " + L().own_5xx, fmtInt(p.own5))] : []),
       tipRow("c-5xx", "5xx rate", fmtPct(p.r5)), tipRow("c-4xx", "4xx rate", fmtPct(p.r4)),
-      ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))));
+      ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))),
+      ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
+        .map((m) => el("div", { class: "ev" }, el("time", { text: hhmm(m.time) }), el("span", { text: m.label }))));
   }
 
   // ---- tables

@@ -87,6 +87,7 @@ type cli struct {
 
 	follow      bool
 	followEvery time.Duration
+	events      string
 
 	profile    string
 	region     string
@@ -123,6 +124,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself")
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
+
+	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
 	fs.StringVar(&c.region, "region", "", "bucket region for s3:// sources (default: detected)")
@@ -315,6 +318,20 @@ func run(args []string) error {
 		opts.DBPath = defaultDBPath(c.cacheDir, src)
 	}
 	progress := loadProgress(interactive)
+	// Events added in the dashboard are kept per source, next to the cache
+	// (even with --no-cache: they are notes, not parsed logs).
+	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourceKey(src)+".json")
+	for _, p := range strings.Split(c.events, ",") {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		evs, err := engine.ReadEventsFile(p)
+		if err != nil {
+			return fmt.Errorf("--events: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "%s from %s\n", plural(len(evs), "event"), p)
+		opts.EventFiles = append(opts.EventFiles, p)
+	}
 	opts.Progress = func(p engine.LoadProgress) {
 		if !following.Load() { // a --follow check prints one line when it is done
 			progress(p)
@@ -474,6 +491,12 @@ var safeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // defaultDBPath gives each source its own cache file.
 func defaultDBPath(cacheDir, src string) string {
+	return filepath.Join(cacheDir, "db", sourceKey(src)+".duckdb")
+}
+
+// sourceKey names a source's files under --cache-dir: a readable part of its
+// path and a hash of the whole.
+func sourceKey(src string) string {
 	key := src
 	if !s3sync.IsS3(src) {
 		if abs, err := filepath.Abs(src); err == nil {
@@ -489,7 +512,7 @@ func defaultDBPath(cacheDir, src string) string {
 	if len(base) > 40 {
 		base = base[:40]
 	}
-	return filepath.Join(cacheDir, "db", base+"-"+hex.EncodeToString(sum[:])[:10]+".duckdb")
+	return base + "-" + hex.EncodeToString(sum[:])[:10]
 }
 
 var relDays = regexp.MustCompile(`^(\d+)d$`)

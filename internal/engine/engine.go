@@ -77,6 +77,12 @@ type Options struct {
 	Refresh func(context.Context) error
 	// Progress, if set, is told how an import is going.
 	Progress func(LoadProgress)
+	// EventFiles are CSV files of events to mark on the charts (time,
+	// label), read again on every Load.
+	EventFiles []string
+	// EventsPath is the JSON file events added in the UI are saved in; ""
+	// means they can't be added.
+	EventsPath string
 }
 
 // LoadProgress reports import progress.
@@ -130,6 +136,13 @@ type Engine struct {
 
 	followMu sync.Mutex
 	follow   *FollowStatus
+
+	evMu          sync.RWMutex // guards the four below
+	fileEvents    []Event
+	uiEvents      []Event
+	fileEventsErr string
+	uiEventsErr   string
+	viewMu        sync.Mutex // one events view update at a time
 
 	runMu   sync.Mutex
 	running map[string]*runningQuery
@@ -220,6 +233,7 @@ func Open(opts Options) (*Engine, error) {
 		e.db.Close()
 		return nil, err
 	}
+	e.loadUIEvents()
 	return e, nil
 }
 
@@ -453,6 +467,10 @@ func (e *Engine) Schema(ctx context.Context) ([]TableInfo, error) {
 		docs[t.name] = t.format.Docs()
 		docs[t.errors] = map[string]string{"source_file": "Log file the line came from", "line": "The line as it is in the file"}
 	}
+	if docs[eventsViewName] == nil {
+		docs[eventsViewName] = map[string]string{"time": "When it happened (UTC)", "label": "What happened",
+			"source": "The --events file it came from; NULL if added in the dashboard"}
+	}
 	rows, err := e.db.QueryContext(ctx, `
 		SELECT t.table_name, t.table_type, c.column_name, c.data_type
 		FROM information_schema.tables t
@@ -498,6 +516,7 @@ type Info struct {
 	Stats         LoadStats     `json:"stats"`
 	GeoIP         *GeoInfo      `json:"geoip,omitempty"`  // nil without a database
 	Follow        *FollowStatus `json:"follow,omitempty"` // nil unless following
+	Events        EventsInfo    `json:"events"`
 }
 
 // GeoInfo describes the GeoIP databases in use.
@@ -524,6 +543,7 @@ func (e *Engine) Info() Info {
 		Functions:     e.macros,
 		Stats:         e.Stats(),
 		Follow:        e.followStatus(),
+		Events:        e.eventsInfo(),
 	}
 }
 

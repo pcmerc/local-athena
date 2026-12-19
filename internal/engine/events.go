@@ -1,0 +1,392 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/pcmerc/local-athena/internal/logformat"
+)
+
+// Event is a moment marked on the dashboard's charts: a deploy, a config
+// change, the time someone was paged.
+type Event struct {
+	// ID names an event added in the UI, for deleting it; events from a
+	// file have none and are read-only.
+	ID    string `json:"id,omitempty"`
+	Time  string `json:"time"` // RFC 3339, UTC
+	Label string `json:"label"`
+	// Source is the events file's name, or "" for one added in the UI.
+	Source string `json:"source,omitempty"`
+
+	t time.Time
+}
+
+// Limits on events, which come from people and files, not logs.
+const (
+	MaxEventLabel   = 200     // characters
+	MaxEvents       = 1000    // added in the UI
+	maxFileEvents   = 10000   // in all the --events files together
+	maxEventsFile   = 1 << 20 // bytes in one file
+	eventsViewName  = "events"
+	maxDashEvents   = 200 // in one dashboard response
+	eventsFileLabel = "local-athena events"
+)
+
+var (
+	ErrEventTime  = errors.New("give the event's time as 2026-12-15T14:05:00Z (UTC), between 1970 and 2200")
+	ErrEventLabel = fmt.Errorf("give the event a label of 1 to %d characters", MaxEventLabel)
+)
+
+// ParseEventTime reads a time in UTC: RFC 3339, or without a zone (taken as
+// UTC) to the minute or second, with a T or a space.
+func ParseEventTime(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02T15:04", "2006-01-02 15:04", "2006-01-02T15:04Z", "2006-01-02 15:04Z"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			t = t.UTC()
+			if t.Year() < 1970 || t.Year() >= 2200 {
+				break
+			}
+			return t, nil
+		}
+	}
+	return time.Time{}, ErrEventTime
+}
+
+// CleanEventLabel trims a label and turns control characters (newlines,
+// tabs, escapes) into spaces, so it is one line of plain text. Bidi controls
+// go too: they can make a label show something other than what it says.
+func CleanEventLabel(s string) (string, error) {
+	if !utf8.ValidString(s) {
+		return "", ErrEventLabel
+	}
+	s = strings.Join(strings.FieldsFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+	}), " ")
+	if s == "" || utf8.RuneCountInString(s) > MaxEventLabel {
+		return "", ErrEventLabel
+	}
+	return s, nil
+}
+
+func newEvent(t time.Time, label, id, source string) Event {
+	return Event{ID: id, Time: t.UTC().Format(time.RFC3339), Label: label, Source: source, t: t.UTC()}
+}
+
+// ReadEventsFile reads events from CSV: one per line, the time and then the
+// label ("2026-12-15T14:05Z,Deploy v1.4.2"). A first line that names the
+// columns, blank lines and lines starting with # are skipped; a label with
+// a comma can be quoted, or just left unquoted after the time.
+func ReadEventsFile(path string) ([]Event, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && st.Size() > maxEventsFile {
+		return nil, fmt.Errorf("%s: larger than %d KB; events files are meant to be short", path, maxEventsFile>>10)
+	}
+	r := csv.NewReader(io.LimitReader(f, maxEventsFile))
+	r.Comment = '#'
+	r.FieldsPerRecord = -1
+	r.LazyQuotes = true
+	r.TrimLeadingSpace = true
+	name := filepath.Base(path)
+	var out []Event
+	for n := 1; ; n++ {
+		rec, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		line, _ := r.FieldPos(0)
+		if len(rec) == 1 && strings.TrimSpace(rec[0]) == "" {
+			continue
+		}
+		t, err := ParseEventTime(rec[0])
+		if err != nil {
+			if n == 1 && strings.EqualFold(strings.TrimSpace(rec[0]), "time") {
+				continue // a header
+			}
+			return nil, fmt.Errorf("%s, line %d: %q is not a time: %w", path, line, rec[0], ErrEventTime)
+		}
+		label, err := CleanEventLabel(strings.Join(rec[1:], ", "))
+		if err != nil {
+			return nil, fmt.Errorf("%s, line %d: %w", path, line, err)
+		}
+		if len(out) == maxFileEvents {
+			return nil, fmt.Errorf("%s: more than %d events", path, maxFileEvents)
+		}
+		out = append(out, newEvent(t, label, "", name))
+	}
+	return out, nil
+}
+
+// eventStore is the JSON file events added in the UI are kept in.
+type eventStore struct {
+	Kind   string  `json:"kind"`
+	Events []Event `json:"events"`
+}
+
+// loadUIEvents reads the events added in the UI. A file that can't be read
+// is not overwritten: adding and deleting are refused until it is fixed.
+func (e *Engine) loadUIEvents() {
+	e.evMu.Lock()
+	defer e.evMu.Unlock()
+	e.uiEvents, e.uiEventsErr = nil, ""
+	if e.opts.EventsPath == "" {
+		return
+	}
+	b, err := os.ReadFile(e.opts.EventsPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	var st eventStore
+	if err == nil {
+		err = json.Unmarshal(b, &st)
+	}
+	if err != nil {
+		e.uiEventsErr = fmt.Sprintf("can't read the saved events in %s: %v", e.opts.EventsPath, err)
+		return
+	}
+	for _, ev := range st.Events {
+		t, err1 := ParseEventTime(ev.Time)
+		label, err2 := CleanEventLabel(ev.Label)
+		if err1 != nil || err2 != nil || ev.ID == "" || len(ev.ID) > 64 {
+			continue // edited by hand, badly: leave that one out
+		}
+		e.uiEvents = append(e.uiEvents, newEvent(t, label, ev.ID, ""))
+	}
+}
+
+// loadFileEvents reads the --events files again, so new lines show up on
+// the next load (and with --follow, the next check). A file with an error
+// keeps the events read from it before.
+func (e *Engine) loadFileEvents() {
+	var all []Event
+	var problems []string
+	e.evMu.RLock()
+	prev := e.fileEvents
+	e.evMu.RUnlock()
+	for _, p := range e.opts.EventFiles {
+		evs, err := ReadEventsFile(p)
+		if err != nil {
+			problems = append(problems, err.Error())
+			for _, ev := range prev {
+				if ev.Source == filepath.Base(p) {
+					all = append(all, ev)
+				}
+			}
+			continue
+		}
+		all = append(all, evs...)
+	}
+	if len(all) > maxFileEvents {
+		all, problems = all[:maxFileEvents], append(problems, fmt.Sprintf("more than %d events in the events files; the rest are left out", maxFileEvents))
+	}
+	e.evMu.Lock()
+	changed := !sameEvents(prev, all)
+	e.fileEvents, e.fileEventsErr = all, strings.Join(problems, "; ")
+	e.evMu.Unlock()
+	if changed {
+		e.eventsChanged()
+	}
+}
+
+func sameEvents(a, b []Event) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Time != b[i].Time || a[i].Label != b[i].Label || a[i].Source != b[i].Source {
+			return false
+		}
+	}
+	return true
+}
+
+// Events returns the events from from to to (both zero: all), in time
+// order, at most limit of them (0: no limit), the latest kept.
+func (e *Engine) Events(from, to time.Time, limit int) []Event {
+	e.evMu.RLock()
+	all := make([]Event, 0, len(e.fileEvents)+len(e.uiEvents))
+	for _, list := range [][]Event{e.fileEvents, e.uiEvents} {
+		for _, ev := range list {
+			if (from.IsZero() || !ev.t.Before(from)) && (to.IsZero() || ev.t.Before(to)) {
+				all = append(all, ev)
+			}
+		}
+	}
+	e.evMu.RUnlock()
+	sort.SliceStable(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
+	if limit > 0 && len(all) > limit {
+		all = all[len(all)-limit:]
+	}
+	return all
+}
+
+// EventsInfo says where events come from, for the UI.
+type EventsInfo struct {
+	Files []string `json:"files,omitempty"` // --events files, by name
+	// Editable: events can be added in the UI (there is somewhere to save them).
+	Editable bool   `json:"editable"`
+	Error    string `json:"error,omitempty"`
+}
+
+func (e *Engine) eventsInfo() EventsInfo {
+	e.evMu.RLock()
+	defer e.evMu.RUnlock()
+	var files []string
+	for _, p := range e.opts.EventFiles {
+		files = append(files, filepath.Base(p))
+	}
+	msg := e.fileEventsErr
+	if e.uiEventsErr != "" {
+		msg = strings.TrimPrefix(msg+"; "+e.uiEventsErr, "; ")
+	}
+	return EventsInfo{Files: files, Editable: e.opts.EventsPath != "" && e.uiEventsErr == "", Error: msg}
+}
+
+// AddEvent marks a moment, and saves it with the others added in the UI.
+func (e *Engine) AddEvent(t time.Time, label string) (Event, error) {
+	if t.Year() < 1970 || t.Year() >= 2200 {
+		return Event{}, ErrEventTime
+	}
+	label, err := CleanEventLabel(label)
+	if err != nil {
+		return Event{}, err
+	}
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	ev := newEvent(t.Truncate(time.Second), label, hex.EncodeToString(b), "")
+	err = e.editEvents(func(list []Event) ([]Event, error) {
+		if len(list) >= MaxEvents {
+			return nil, fmt.Errorf("there are %d events already; delete some first", MaxEvents)
+		}
+		return append(list, ev), nil
+	})
+	return ev, err
+}
+
+// DeleteEvent removes an event added in the UI.
+func (e *Engine) DeleteEvent(id string) error {
+	return e.editEvents(func(list []Event) ([]Event, error) {
+		for i, ev := range list {
+			if ev.ID == id {
+				return append(list[:i:i], list[i+1:]...), nil
+			}
+		}
+		return nil, ErrNotFound
+	})
+}
+
+func (e *Engine) editEvents(fn func([]Event) ([]Event, error)) error {
+	e.evMu.Lock()
+	if e.opts.EventsPath == "" {
+		e.evMu.Unlock()
+		return errors.New("there is nowhere to save events")
+	}
+	if e.uiEventsErr != "" {
+		e.evMu.Unlock()
+		return errors.New(e.uiEventsErr)
+	}
+	list, err := fn(append([]Event(nil), e.uiEvents...))
+	if err == nil {
+		err = saveEvents(e.opts.EventsPath, list)
+	}
+	if err == nil {
+		e.uiEvents = list
+	}
+	e.evMu.Unlock()
+	if err == nil {
+		e.eventsChanged()
+	}
+	return err
+}
+
+// saveEvents writes the file whole and then renames it into place, so a
+// crash never leaves half a file. It is readable by its owner only.
+func saveEvents(path string, list []Event) error {
+	if list == nil {
+		list = []Event{}
+	}
+	b, err := json.MarshalIndent(eventStore{Kind: eventsFileLabel, Events: list}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".events-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// eventsChanged counts a new data generation, so open pages catch up, and
+// brings the events view up to date.
+func (e *Engine) eventsChanged() {
+	e.statsMu.Lock()
+	if e.generation > 0 {
+		e.generation++
+		e.changedAt = time.Now()
+		e.stats.Generation = e.generation
+	}
+	e.statsMu.Unlock()
+	e.updateEventsView()
+}
+
+// updateEventsView keeps an events view for SQL (time, label, source),
+// there only while there are events, so they can be lined up with the logs.
+// It is left alone when a log table has the name.
+func (e *Engine) updateEventsView() {
+	e.viewMu.Lock()
+	defer e.viewMu.Unlock()
+	for _, t := range e.tablesNow() {
+		if t.name == eventsViewName || t.errors == eventsViewName {
+			return
+		}
+	}
+	evs := e.Events(time.Time{}, time.Time{}, 0)
+	if len(evs) == 0 {
+		_ = e.exec(context.Background(), "DROP VIEW IF EXISTS "+eventsViewName)
+		return
+	}
+	rows := make([]string, len(evs))
+	for i, ev := range evs {
+		src := "NULL"
+		if ev.Source != "" {
+			src = logformat.SQLString(ev.Source)
+		}
+		rows[i] = fmt.Sprintf("(TIMESTAMP '%s', %s, %s)", ev.t.Format("2006-01-02 15:04:05"), logformat.SQLString(ev.Label), src)
+	}
+	_ = e.exec(context.Background(), "CREATE OR REPLACE VIEW "+eventsViewName+" AS SELECT * FROM (VALUES "+strings.Join(rows, ", ")+") v(time, label, source)")
+}
