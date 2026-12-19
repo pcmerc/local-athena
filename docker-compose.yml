@@ -1,0 +1,45 @@
+# local-athena with Docker Compose: the web UI on http://localhost:8642
+# (or on PORT; the URL the container prints always says 8642).
+#
+#   docker compose up                          # logs from ./logs
+#   LOGS=~/alb-logs docker compose up          # logs from another folder
+#   docker compose up --build                  # build from this checkout instead of pulling
+#
+# Settings come from the environment or a .env file next to this one:
+#
+#   LOGS     folder of log files to read (default ./logs)
+#   SOURCE   read an s3:// prefix instead of LOGS, e.g. s3://bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/
+#   SINCE    only files from this UTC day on: 2026-12-01, or 7d for the last 7 days
+#   PORT     port on this machine (default 8642)
+#   IMAGE    image to run (default ghcr.io/pcmerc/local-athena:latest; pin one like :0.4)
+#
+# For S3, export your AWS credentials first; they are passed through only if set:
+#
+#   eval "$(aws configure export-credentials --format env)"
+#   SOURCE=s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ SINCE=7d docker compose up
+#
+# Parsed logs are cached in the "cache" volume, so restarts import only new
+# files. `docker compose down -v` deletes it.
+
+services:
+  local-athena:
+    image: ${IMAGE:-ghcr.io/pcmerc/local-athena:latest}
+    build: .
+    ports:
+      # 127.0.0.1 keeps the UI on this machine; drop it to share it on your network.
+      - "127.0.0.1:${PORT:-8642}:8642"
+    volumes:
+      - ${LOGS:-./logs}:/data:ro
+      - cache:/cache
+    environment:
+      LOCAL_ATHENA_SOURCE: ${SOURCE:-/data}
+      LOCAL_ATHENA_SINCE: ${SINCE:-}
+      # Passed through from your shell when set.
+      AWS_ACCESS_KEY_ID:
+      AWS_SECRET_ACCESS_KEY:
+      AWS_SESSION_TOKEN:
+      AWS_REGION:
+    # Any other flag: add LOCAL_ATHENA_<FLAG>, e.g. LOCAL_ATHENA_MEMORY_LIMIT: 4GB.
+
+volumes:
+  cache:

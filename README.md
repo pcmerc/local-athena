@@ -118,6 +118,21 @@ Good to know:
   `LOCAL_ATHENA_NO_BROWSER=true`, `LOCAL_ATHENA_CACHE_DIR=/cache`). Every
   flag works that way, e.g. `-e LOCAL_ATHENA_MEMORY_LIMIT=4GB`.
 
+### Docker Compose
+
+[`docker-compose.yml`](docker-compose.yml) sets all of that up: the port on
+`127.0.0.1`, your logs read-only on `/data`, and a named volume for the cache.
+
+```bash
+LOGS=./logs docker compose up        # then open http://localhost:8642
+```
+
+`LOGS`, `SOURCE` (an `s3://` prefix instead of a folder), `SINCE`, `PORT` and
+`IMAGE` come from your shell or a `.env` file, and AWS credentials pass
+through when set. `docker compose up --build` builds the image from your
+checkout instead of pulling it; `docker compose down -v` also deletes the
+cache.
+
 To build the image yourself: `docker build -t local-athena .`
 
 ## The browser UI
