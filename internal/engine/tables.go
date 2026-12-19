@@ -35,6 +35,7 @@ type TableStats struct {
 	UnparsedRows int64  `json:"unparsed_rows"`
 	MinTime      any    `json:"min_time"`
 	MaxTime      any    `json:"max_time"`
+	maxT         time.Time
 }
 
 // metaKey is where a format's layout hash is kept. ALB keeps the key it
@@ -299,7 +300,7 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 		}
 		if minT.Valid {
 			ts.MinTime = FormatTime(minT.Time, "TIMESTAMP")
-			ts.MaxTime = FormatTime(maxT.Time, "TIMESTAMP")
+			ts.MaxTime, ts.maxT = FormatTime(maxT.Time, "TIMESTAMP"), maxT.Time.UTC()
 			if stats.MinTime == nil || minT.Time.Before(stats.minT) {
 				stats.MinTime, stats.minT = ts.MinTime, minT.Time
 			}

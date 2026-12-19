@@ -44,6 +44,10 @@ type Server struct {
 	AllowedHosts []string
 	// Queries is the saved queries folder; nil turns saving off.
 	Queries *queries.Store
+	// MetricsToken, if set, serves /metrics to a scraper that sends it as
+	// a bearer token (see metrics); Version is reported there.
+	MetricsToken string
+	Version      string
 
 	bindHost string
 	http     *http.Server
@@ -148,6 +152,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/queries/{name}", s.api(s.getQuery))
 	mux.HandleFunc("PUT /api/queries/{name}", s.api(s.saveQuery))
 	mux.HandleFunc("DELETE /api/queries/{name}", s.api(s.deleteQuery))
+	mux.HandleFunc("GET /metrics", s.metrics)
 	return s.guard(mux)
 }
 

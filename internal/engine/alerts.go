@@ -152,6 +152,11 @@ type alertState struct {
 	clearSince time.Time
 	peak       float64
 	episode    *AlertEpisode
+	// num is the last measured value, if measured (hasNum); fired counts
+	// the times it started firing.
+	num    float64
+	hasNum bool
+	fired  int
 }
 
 func alertKey(rule, table string) string { return rule + "\x00" + table }
@@ -399,11 +404,11 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 			st.err, st.detail = "", detail
 			if !ok {
 				// Too little to go on: the rule stays as it was.
-				st.value = ""
+				st.value, st.hasNum = "", false
 				e.alertMu.Unlock()
 				continue
 			}
-			st.value = text
+			st.value, st.num, st.hasNum = text, v, true
 			firing := v > r.Threshold
 			if !r.Above {
 				firing = v < r.Threshold
@@ -437,6 +442,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				if firing {
 					ep := &AlertEpisode{Rule: r.Text, Table: t.name, Start: now.UTC().Format(time.RFC3339), Value: text, Peak: text, start: now}
 					st.episode, st.peak = ep, v
+					st.fired++
 					e.alertHistory = append(e.alertHistory, ep)
 					if len(e.alertHistory) > maxAlertHistory {
 						e.alertHistory = e.alertHistory[len(e.alertHistory)-maxAlertHistory:]

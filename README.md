@@ -264,6 +264,53 @@ the usual flags (`--since`, `--cache-dir`, `--profile`…), imports what is
 new into the cache, and leaves no events behind. `stale>20m` checks against
 the clock: no new logs for 20 minutes.
 
+#### Prometheus metrics
+
+With `--metrics`, the web UI also serves `/metrics` for Prometheus: what is
+loaded, how far behind the logs are, how `--follow` and each `--alert` rule
+stand, and the queries run. Scraping runs no query over the logs: these are
+figures local-athena already holds.
+
+`/metrics` has a bearer token of its own. That token reads these figures and
+nothing else (no logs, no SQL), and the page's token doesn't open
+`/metrics`. Give it from a variable or a file, so it stays out of `ps` and
+your shell history:
+
+```bash
+(umask 077; openssl rand -base64 32 > metrics-token)
+local-athena ./logs --follow --alert '5xx>2%' --metrics-token ./metrics-token
+local-athena ./logs --follow --metrics-token env:LA_METRICS   # set by your service manager or container
+```
+
+`--metrics` alone makes a new token for each run and prints it at start.
+A file that every user can change is refused, and one that every user can
+read gets a warning.
+
+```yaml
+scrape_configs:
+  - job_name: local-athena
+    authorization:
+      credentials_file: /etc/prometheus/local-athena-token   # the same token
+    static_configs:
+      - targets: ["127.0.0.1:8642"]
+```
+
+| Metric | |
+|---|---|
+| `local_athena_rows`, `local_athena_files`, `local_athena_unparsed_rows` | per `table` (and `format`) |
+| `local_athena_newest_log_time_seconds` | the newest entry per table: `time() - local_athena_newest_log_time_seconds` is how far behind the logs are |
+| `local_athena_files_unknown`, `local_athena_files_skipped` | files left out: no known format, or unreadable |
+| `local_athena_data_changes_total`, `local_athena_data_changed_time_seconds` | loads that changed the data, and when the last one did |
+| `local_athena_follow_last_check_time_seconds`, `local_athena_follow_failures`, `local_athena_follow_interval_seconds` | with `--follow`: the last check for new logs, and checks in a row that failed |
+| `local_athena_alert_firing`, `local_athena_alert_value`, `local_athena_alert_fired_total`, `local_athena_alert_check_failed` | with `--alert` (and `--slo` burn rates), per `rule`, `table` and `metric`: firing or not, the last value (percent for 5xx and 4xx, seconds for latency and `stale`, a count for `requests`), how often it fired |
+| `local_athena_queries_total`, `local_athena_query_failures_total`, `local_athena_query_seconds_total` | SQL run from the UI, pinned panels and the terminal |
+| `local_athena_info`, `local_athena_start_time_seconds` | versions (labels), and when it started |
+
+Beyond this machine (`--host 0.0.0.0`), the scrape is plain HTTP like the
+UI, so anyone who can watch the traffic can take that token. It still opens
+only `/metrics`. A Prometheus that reaches local-athena by a DNS name needs
+that name in `--allow-host`.
+
 ### Converting to Parquet
 
 `local-athena export` writes each table as Parquet: a folder per table and
@@ -925,6 +972,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--port`, `--host` | `8642`, `127.0.0.1` | web UI address (the next free port is used if taken) |
 | `--allow-host` | | extra names the UI may be reached by, comma-separated (`*` for any) |
 | `--no-browser` | | just print the URL |
+| `--metrics`, `--metrics-token` | off | serve [Prometheus metrics](#prometheus-metrics) at `/metrics`, behind a bearer token from `env:NAME` or a file (else a new one, printed); the token opens nothing else |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |

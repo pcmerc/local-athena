@@ -151,6 +151,9 @@ type cli struct {
 	verbose     bool
 	showVersion bool
 	allowHosts  string
+
+	metrics      bool
+	metricsToken string
 }
 
 func (c *cli) flags(fs *flag.FlagSet) {
@@ -194,6 +197,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.IntVar(&c.threads, "threads", 0, "DuckDB threads (default: all cores)")
 	fs.StringVar(&c.memoryLimit, "memory-limit", "", "DuckDB memory limit, e.g. 8GB (default: 80% of RAM)")
+	fs.BoolVar(&c.metrics, "metrics", false, "serve Prometheus metrics at /metrics (web UI only), behind a bearer token of their own that reads nothing else")
+	fs.StringVar(&c.metricsToken, "metrics-token", "", "where /metrics' bearer `token` comes from: env:NAME or a file holding it (default: a new one each run, printed at start); turns on --metrics")
 	fs.BoolVar(&c.verbose, "v", false, "log each HTTP request")
 	fs.BoolVar(&c.showVersion, "version", false, "print the version and exit")
 }
@@ -410,6 +415,10 @@ func runMain(args []string, mode string) error {
 	maxAge, err := parseCacheAge(c.cacheAge)
 	if err != nil {
 		return fmt.Errorf("--cache-max-age: %w", err)
+	}
+	metricsToken, metricsFrom, metricsMade, err := c.metricsTokenFor(os.Getenv)
+	if err != nil {
+		return err
 	}
 	// -e @NAME: found now, so that a wrong name fails before the logs load.
 	var runSaved *queries.Query
@@ -667,6 +676,7 @@ func runMain(args []string, mode string) error {
 	srv := server.New(e)
 	srv.Verbose = c.verbose
 	srv.Queries = saved
+	srv.MetricsToken, srv.Version = metricsToken, version
 	for _, h := range strings.Split(c.allowHosts, ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			srv.AllowedHosts = append(srv.AllowedHosts, h)
@@ -689,6 +699,15 @@ func runMain(args []string, mode string) error {
 		eprintln("(In a container: the URL assumes the port is published as is, e.g. -p 127.0.0.1:8642:8642.)")
 	case !isLoopbackHost(c.host):
 		eprintln("warning: listening beyond this machine over plain HTTP; anyone who can see the traffic can take the token from it and query your logs")
+	}
+	switch {
+	case metricsMade:
+		eprintf("Prometheus metrics at %s/metrics, with this bearer token (a new one each run; keep one with --metrics-token):\n  %s\n", strings.TrimSuffix(srv.URL(), "/"), metricsToken)
+	case metricsToken != "":
+		eprintf("Prometheus metrics at %s/metrics, with the bearer token from %s.\n", strings.TrimSuffix(srv.URL(), "/"), metricsFrom)
+		if tokenFileReadable(strings.TrimSpace(c.metricsToken)) {
+			eprintln("warning: other users on this machine can read the metrics token file; run chmod o-r on it")
+		}
 	}
 	if c.follow {
 		following.Store(true)

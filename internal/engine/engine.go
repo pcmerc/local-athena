@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	duckdb "github.com/duckdb/duckdb-go/v2"
@@ -194,6 +195,10 @@ type Engine struct {
 
 	runMu   sync.Mutex
 	running map[string]*runningQuery
+	// Queries run through run, those that failed (not cancelled) and the
+	// time they took, for Metrics.
+	queriesRun, queriesFailed, queryNanos atomic.Int64
+	started                               time.Time
 }
 
 type runningQuery struct {
@@ -232,6 +237,7 @@ func Open(opts Options) (*Engine, error) {
 		sources: sources,
 		byRoot:  append([]*source(nil), sources...),
 		running: map[string]*runningQuery{},
+		started: time.Now(),
 	}
 	sort.SliceStable(e.byRoot, func(i, j int) bool { return len(e.byRoot[i].root) > len(e.byRoot[j].root) })
 	if err := e.findMissingMacros(); err != nil {
@@ -663,6 +669,8 @@ func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn 
 		e.runMu.Unlock()
 	}()
 
+	e.queriesRun.Add(1)
+	defer func() { e.queryNanos.Add(int64(time.Since(rq.started))) }()
 	rows, err := conn.QueryContext(ctx, query)
 	if err == nil {
 		err = fn(rows)
@@ -672,6 +680,9 @@ func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn 
 	}
 	if err != nil && ctx.Err() != nil {
 		return ErrCancelled
+	}
+	if err != nil {
+		e.queriesFailed.Add(1)
 	}
 	return err
 }
