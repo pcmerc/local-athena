@@ -171,6 +171,12 @@
   </aside>
 
   <main class="main">
+    <form class="ask-form hidden" id="ask-form" autocomplete="off">
+      <input id="ask-q" maxlength="1000" spellcheck="true" aria-label="Question for Claude, in plain English"
+        placeholder="Ask in plain English, e.g. which paths got the most 5xx in the last hour?">
+      <button class="btn small" type="submit" id="ask-go">Ask Claude</button>
+      <span class="ask-note" id="ask-note" role="status"></span>
+    </form>
     <div class="tabs" id="tabs">
       <button class="tab-add" id="tab-add" title="New query tab">+</button>
     </div>

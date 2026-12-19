@@ -457,3 +457,21 @@ func TestSourcesKey(t *testing.T) {
 		t.Error("an empty source was taken")
 	}
 }
+
+func TestCheckAsk(t *testing.T) {
+	for _, c := range []cli{{ask: true}, {ask: true, follow: true}, {check: true}, {repl: true}} {
+		if err := checkAsk(c); err != nil {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+	for name, c := range map[string]cli{
+		"check":  {ask: true, check: true},
+		"export": {ask: true, export: true},
+		"-e":     {ask: true, execute: "SELECT 1"},
+		"repl":   {ask: true, repl: true},
+	} {
+		if checkAsk(c) == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}

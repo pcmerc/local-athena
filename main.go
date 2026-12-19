@@ -14,6 +14,7 @@ import (
 	"html"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -31,6 +32,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/pcmerc/local-athena/internal/ask"
 	"github.com/pcmerc/local-athena/internal/cache"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
@@ -160,6 +162,7 @@ type cli struct {
 
 	metrics      bool
 	metricsToken string
+	ask          bool
 }
 
 func (c *cli) flags(fs *flag.FlagSet) {
@@ -208,6 +211,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.memoryLimit, "memory-limit", "", "DuckDB memory limit, e.g. 8GB (default: 80% of RAM)")
 	fs.BoolVar(&c.metrics, "metrics", false, "serve Prometheus metrics at /metrics (web UI only), behind a bearer token of their own that reads nothing else")
 	fs.StringVar(&c.metricsToken, "metrics-token", "", "where /metrics' bearer `token` comes from: env:NAME or a file holding it (default: a new one each run, printed at start); turns on --metrics")
+	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or what `ant auth login` saved")
 	fs.BoolVar(&c.verbose, "v", false, "log each HTTP request")
 	fs.BoolVar(&c.showVersion, "version", false, "print the version and exit")
 }
@@ -416,6 +420,9 @@ func runMain(args []string, mode string) error {
 	}
 	targets, err := notifyTargets(c, os.Getenv)
 	if err != nil {
+		return err
+	}
+	if err := checkAsk(c); err != nil {
 		return err
 	}
 	var digest *digestAt
@@ -702,6 +709,13 @@ func runMain(args []string, mode string) error {
 	srv.Verbose = c.verbose
 	srv.Queries = saved
 	srv.MetricsToken, srv.Version = metricsToken, version
+	if c.ask {
+		a, err := ask.New(ask.Options{})
+		if err != nil {
+			return err
+		}
+		srv.Asker = a
+	}
 	for _, h := range strings.Split(c.allowHosts, ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			srv.AllowedHosts = append(srv.AllowedHosts, h)
@@ -732,6 +746,24 @@ func runMain(args []string, mode string) error {
 		eprintf("Prometheus metrics at %s/metrics, with the bearer token from %s.\n", strings.TrimSuffix(srv.URL(), "/"), metricsFrom)
 		if tokenFileReadable(strings.TrimSpace(c.metricsToken)) {
 			eprintln("warning: other users on this machine can read the metrics token file; run chmod o-r on it")
+		}
+	}
+	if c.ask {
+		eprintf("Ask box on: each question goes to Claude (%s) with the tables' column names, types and descriptions; no log data is sent, and the SQL that comes back runs only when you run it.\n", srv.Asker.Model())
+		if !ask.HasCredentials(os.Getenv) {
+			eprintln("warning: --ask found no Claude API credentials: run `ant auth login`, or set ANTHROPIC_API_KEY, then start local-athena again")
+		}
+		if base := os.Getenv("ANTHROPIC_BASE_URL"); base != "" {
+			// The SDK sends questions and credentials wherever this points.
+			u, err := parseURL(base)
+			if err != nil || u.Host == "" {
+				eprintln("warning: ANTHROPIC_BASE_URL isn't a URL; questions will fail")
+			} else {
+				eprintf("Questions go to %s://%s (ANTHROPIC_BASE_URL), not api.anthropic.com.\n", u.Scheme, u.Host)
+				if u.Scheme != "https" && !isLoopbackHost(u.Hostname()) {
+					eprintln("warning: ANTHROPIC_BASE_URL is plain HTTP: your Claude API credentials cross the network unencrypted")
+				}
+			}
 		}
 	}
 	if c.follow {
@@ -1314,6 +1346,17 @@ func shortDuration(d time.Duration) string {
 	}
 	return s
 }
+
+// checkAsk refuses --ask where there is no web UI to ask from.
+func checkAsk(c cli) error {
+	if c.ask && (c.check || c.export || c.execute != "" || c.repl) {
+		return errors.New("--ask is for the web UI's Ask box: leave it out with check, export, -e and --repl")
+	}
+	return nil
+}
+
+// parseURL is url.Parse, for where a variable named url hides the package.
+func parseURL(s string) (*url.URL, error) { return url.Parse(s) }
 
 func isLoopbackHost(h string) bool {
 	return h == "127.0.0.1" || h == "localhost" || h == "::1"

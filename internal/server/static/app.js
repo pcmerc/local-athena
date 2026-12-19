@@ -70,6 +70,7 @@
     const s = info.stats;
     showFollow({ follow: info.follow, max_time: s.max_time, alerts: info.alerts, alert_history: lastStatus && lastStatus.alert_history });
     showNotifyButton();
+    showAsk();
     const stats = $("stats");
     stats.replaceChildren();
     const add = (label, value, cls, title) => stats.append(el("span", { class: cls || "", title: title || "" }, el("b", { text: value }), " " + label));
@@ -225,6 +226,63 @@
     if (run) runQuery();
     else ed.focus();
   }
+
+  // ----------------------------------------------------------------- ask
+  // With --ask, a question in plain English goes to Claude with the tables'
+  // column names, types and descriptions (the server builds that, never a
+  // row), and the query that comes back goes in the editor. It never runs
+  // by itself: the person reads it, then presses Run.
+  let askCtrl = null;
+  function showAsk() {
+    $("ask-form").classList.toggle("hidden", !info.ask);
+    if (info.ask) $("ask-q").title = `Sends your question and the tables' column names, types and descriptions to Claude (${info.ask.model}). ` +
+      "No log data is sent. The query comes back into the editor, and nothing runs until you press Run.";
+  }
+  function askNote(text, cls) {
+    const n = $("ask-note");
+    n.className = "ask-note" + (cls ? " " + cls : "");
+    n.setAttribute("role", cls === "err" ? "alert" : "status");
+    n.textContent = visible(text);
+  }
+  // Text as "-- " comment lines: whitespace (newlines too) becomes one
+  // space and hidden characters escapes, so no comment ends early.
+  function commentLines(text, width = 96) {
+    const lines = [];
+    let line = "--";
+    for (const w of visible(String(text || "")).split(/\s+/).filter(Boolean)) {
+      if (line.length > 2 && line.length + 1 + w.length > width) { lines.push(line); line = "--"; }
+      line += " " + w;
+    }
+    if (line !== "--") lines.push(line);
+    return lines;
+  }
+  $("ask-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (askCtrl) { askCtrl.abort(); return; } // the button is Cancel while asking
+    const q = $("ask-q").value.trim();
+    if (!q) { askNote("Type a question first."); $("ask-q").focus(); return; }
+    const ctrl = askCtrl = new AbortController();
+    const go = $("ask-go");
+    go.textContent = "Cancel";
+    askNote("Asking Claude… this can take a minute.", "busy");
+    try {
+      const a = await api("/api/ask", { question: q, table: dash.table || "" }, ctrl.signal);
+      const cost = `${a.model}, ${fmtInt(a.input_tokens)} tokens in, ${fmtInt(a.output_tokens)} out`;
+      if (!a.sql) {
+        askNote(`No query for that: ${a.explanation || "these tables don't hold it."} (${cost})`, "warn");
+        return;
+      }
+      openSql([...commentLines("Asked Claude: " + q), ...commentLines(a.explanation), a.sql].join("\n") + "\n", "Asked Claude", false);
+      if (a.warning) askNote(`Not run. ${a.warning} (${cost})`, "warn");
+      else askNote(`Not run yet: read the query, then press Run. (${cost})`);
+    } catch (e) {
+      if (e.name === "AbortError") askNote("Stopped asking.");
+      else askNote(e.message, "err");
+    } finally {
+      if (askCtrl === ctrl) askCtrl = null;
+      go.textContent = "Ask Claude";
+    }
+  });
 
   // -------------------------------------------------------------- editor
   const ed = $("sql");

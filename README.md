@@ -1053,6 +1053,9 @@ The **SQL** view:
 - Progress bar and **Cancel** for long queries, plus a history of what you ran.
 - **Save** (`Ctrl/⌘+S`) keeps a query by name; the **Saved** tab lists them
   to open again. See [Saved queries](#saved-queries).
+- **Ask Claude** (with `--ask`): a question in plain English becomes a query
+  in the editor, for you to read and run. See
+  [Asking Claude for a query](#asking-claude-for-a-query).
 
 ### Saved queries
 
@@ -1154,6 +1157,45 @@ change how the text around them is shown rather than showing themselves:
 bidi overrides (which can make `exe.jpg` read `gpj.exe`), line separators
 and other controls appear as `\u202e`-style escapes in the grid, the panels,
 the trace view and the reports.
+
+### Asking Claude for a query
+
+With `--ask`, the SQL view has a box above the tabs. Type a question in plain
+English, such as "which paths got the most 5xx in the last hour?", and Claude
+writes a DuckDB query for it. The query goes in the editor, under the
+question and Claude's explanation as `--` comments. **Nothing runs until you
+press Run**, so read it first. A query that isn't a plain read (`DROP`,
+`COPY … TO`) or that holds more than one statement comes with a warning,
+and the web UI's fence still applies when it runs.
+
+```bash
+ant auth login        # or set ANTHROPIC_API_KEY
+local-athena ./logs --ask
+```
+
+**What is sent** to the Anthropic API: your question, the name of the table
+on the dashboard, and every table's name, column names, types and
+descriptions, plus the names of the extra SQL functions. **Never** a row of
+the logs, the logs' path or the page's token. The question goes as you typed
+it, so leave secrets out of it.
+
+- **Credentials:** what `ant auth login` saved (a sign-in to the Claude
+  Console, with no key to make) or `ANTHROPIC_API_KEY`. local-athena warns at
+  start when it finds neither. `ANTHROPIC_BASE_URL` sends questions to
+  another endpoint, such as your gateway; the start-up message names it, and
+  warns when it is plain HTTP on another machine.
+- **Which model:** the start-up message and the note under the box name it.
+  The request turns on the API's server-side fallback: if the model declines
+  a question, another model answers, and the note names that one.
+- **Limits:** one question at a time, 60 an hour per run, and up to two
+  minutes each (**Cancel** stops one). An answer that isn't in the form
+  asked for, a query over 20,000 characters, or a query holding hidden
+  characters (bidi marks, controls) is refused.
+- **Cost:** questions are billed to your Anthropic account. The note under
+  the box shows the tokens each one used. Most are the schema, which the API
+  caches between questions.
+
+`--ask` is for the web UI: `check`, `export`, `-e` and `--repl` refuse it.
 
 ## The terminal
 
@@ -1354,6 +1396,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--allow-host` | | extra names the UI may be reached by, comma-separated (`*` for any) |
 | `--no-browser` | | just print the URL |
 | `--metrics`, `--metrics-token` | off | serve [Prometheus metrics](#prometheus-metrics) at `/metrics`, behind a bearer token from `env:NAME` or a file (else a new one, printed); the token opens nothing else |
+| `--ask` | off | web UI: a box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions, never log data (see [Asking Claude for a query](#asking-claude-for-a-query)) |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
