@@ -17,7 +17,23 @@ are new.
 
 ## Install
 
-Download a binary from the [releases page](../../releases): Linux and macOS
+With [Homebrew](https://brew.sh), on macOS or Linux:
+
+```bash
+brew install pcmerc/tap/local-athena
+```
+
+With [Scoop](https://scoop.sh), on Windows:
+
+```powershell
+scoop install https://github.com/pcmerc/local-athena/releases/latest/download/local-athena.json
+```
+
+`brew upgrade local-athena` and `scoop update local-athena` get new
+releases. Both install the same binaries as the releases page, checked
+against their SHA-256.
+
+Or download a binary from the [releases page](../../releases): Linux and macOS
 (amd64 and arm64) and Windows (amd64, a single `.exe` in a zip). The Linux
 builds run on any distro with glibc 2.28 or newer, such as Ubuntu 20.04+,
 Debian 10+, RHEL 8+ and Amazon Linux 2. There is also a [Docker
@@ -1193,6 +1209,16 @@ release is `v0.1.0`. Put `[skip release]` in a commit message to leave that
 commit out. To force a bump, run the **Release** workflow by hand; that
 works on an already released commit too, to re-cut it as a minor or major
 version.
+
+Each release also carries a Scoop manifest, `local-athena.json`, and writes
+the Homebrew formula to `Formula/local-athena.rb` in the
+`<owner>/homebrew-tap` repository, both made by `scripts/packages.sh` from
+`checksums.txt`. The formula needs a token, as the workflow's own can't
+write to another repository: make a fine-grained personal access token for
+the tap repository alone with **Contents: Read and write**, and save it in
+this repository's Actions secrets as `HOMEBREW_TAP_TOKEN`. Only the job
+that updates the tap sees it. Without it, releases go out as before and the
+job summary says the tap was left alone.
 
 Each archive also gets a signed build provenance attestation, which says
 the release workflow built it from that commit. To check a download:
