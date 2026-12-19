@@ -53,6 +53,10 @@ type Trace struct {
 	Client string // SQL: the client's IP address
 	// Summary is the select list for a short row: time first.
 	Summary string
+	// Method, URL and UserAgent are SQL for the request as curl would send
+	// it again: the URL whole (scheme, host, path and query) where the log
+	// has it; "" where a format doesn't log one.
+	Method, URL, UserAgent string
 }
 
 // DashLabels are the words the dashboard uses for a format.

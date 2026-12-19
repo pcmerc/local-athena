@@ -1044,10 +1044,17 @@
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
-  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source" };
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source", latency: "Response time" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
+  // A filter's value for people: a response-time range reads as times.
+  const filterValue = (k, v) => {
+    if (k !== "latency") return v;
+    const [a, b] = String(v).split("-"), lo = parseFloat(a), hi = parseFloat(b);
+    if (a && b) return `${fmtEdge(lo)} – ${fmtEdge(hi)}`;
+    return a ? `${fmtEdge(lo)} and slower` : b ? `under ${fmtEdge(hi)}` : v;
+  };
   const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "" };
   // compare: "" (the period just before), "day", "week", or an ISO time.
   const COMPARE_NAMED = ["day", "week"];
@@ -1058,7 +1065,7 @@
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
-  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "tls", "source"];
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "tls", "source", "latency"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -1451,7 +1458,7 @@
       table: d.table, source: info ? info.source : "", from, to, span,
       prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
       bucket: fmtBucket(d.bucket_seconds),
-      filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
+      filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), filterValue(k, d.filter[k])]),
       peak: $("dash-peak").textContent, link, kpis, slos, panels, generated: new Date(),
       events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
@@ -1736,8 +1743,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     for (const [k, v] of Object.entries(dash.filter)) {
       if (k === "group" && d && d.groups.length > 1) continue; // shown by the picker
       if (k === "source" && sourceNames().length > 1) continue; // and so is this
-      chips.append(el("span", { class: "chip", title: `${filterLabel(k)}: ${v}` },
-        el("span", { class: "k", text: filterLabel(k) + ":" }), " ", el("span", { class: "v", text: v }),
+      chips.append(el("span", { class: "chip", title: `${filterLabel(k)}: ${filterValue(k, v)}` },
+        el("span", { class: "k", text: filterLabel(k) + ":" }), " ", el("span", { class: "v", text: filterValue(k, v) }),
         el("button", { class: "x", text: "×", title: "Remove this filter", onclick: () => {
           const filter = { ...dash.filter };
           delete filter[k];
@@ -1948,6 +1955,96 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
     plot.append(svg);
     $("heat-note").textContent = worst ? `worst: ${visible(worst.tg)} at ${fmtWhen(new Date(worst.t), true)}, ${fmtPct(worst.rate)} 5xx` : "no 5xx";
+  }
+  // The latency heatmap's bands, from the edges the server gives: band 0
+  // is under the first edge, the last is the last edge and slower.
+  const fmtEdge = (v) => v < 1 ? `${+(v * 1000).toPrecision(3)} ms` : `${+v.toPrecision(3)} s`;
+  function bandLabel(edges, i) {
+    if (i === 0) return `<${fmtEdge(edges[0])}`;
+    if (i >= edges.length) return `≥${fmtEdge(edges[edges.length - 1])}`;
+    const lo = fmtEdge(edges[i - 1]), hi = fmtEdge(edges[i]);
+    return lo.split(" ")[1] === hi.split(" ")[1] ? `${lo.split(" ")[0]}–${hi}` : `${lo}–${hi}`;
+  }
+  // The response-time filter for a band: lo-hi in seconds, an end left out.
+  const bandFilter = (edges, i) => (i === 0 ? "" : String(edges[i - 1])) + "-" + (i >= edges.length ? "" : String(edges[i]));
+  // How long requests took, over time: each column is a slice of the range,
+  // each row a band of response times, shaded by the share of that slice's
+  // requests in it, so two speeds of request or a pile-up at a timeout show
+  // up where a p95 line smooths them over.
+  function renderLatHeat(marks) {
+    const fig = $("chart-latheat"), plot = fig.querySelector(".plot");
+    const p = dashData.panels.latency_heat, edges = dashData.latency_edges || [];
+    const rows = p ? rowsOf(p.result) : [];
+    fig.classList.toggle("hidden", rows.length === 0 || !edges.length);
+    plot.replaceChildren();
+    $("latheat-note").textContent = "";
+    if (!rows.length || !edges.length) return;
+    const from = parseTs(dashData.from).getTime(), to = parseTs(dashData.to).getTime();
+    const step = dashData.heat_seconds * 1000, n = Math.max(1, Math.ceil((to - from) / step));
+    const cells = new Map(), colTotal = new Map(), bandTotal = new Map();
+    let lo = Infinity, hi = -1, all = 0;
+    for (const r of rows) {
+      const t = parseTs(r.bucket).getTime(), b = num(r.band), c = { n: num(r.requests), e: num(r["5xx"]) };
+      cells.set(t + ":" + b, c);
+      colTotal.set(t, (colTotal.get(t) || 0) + c.n);
+      bandTotal.set(b, (bandTotal.get(b) || 0) + c.n);
+      lo = Math.min(lo, b); hi = Math.max(hi, b); all += c.n;
+    }
+    const bands = [];
+    for (let b = hi; b >= lo; b--) bands.push(b); // slowest at the top
+    const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
+    const rowH = Math.round(14 * ts), T = 4, B = Math.round(20 * ts), R = 10;
+    const Lw = Math.round(14 + 7.2 * ts * Math.max(...bands.map((b) => bandLabel(edges, b).length)));
+    const W = Math.max(320, plot.clientWidth), H = T + rowH * bands.length + B;
+    const cw = (W - Lw - R) / n;
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "chart-svg heat-svg" });
+    bands.forEach((b, ri) => {
+      const y = T + ri * rowH;
+      if (ri % (bands.length > 10 ? 2 : 1) === 0 || ri === bands.length - 1) {
+        const label = svgEl("text", { x: Lw - 6, y: y + rowH * 0.75, "text-anchor": "end", class: "heat-label band" });
+        label.textContent = bandLabel(edges, b);
+        svg.append(label);
+      }
+      for (let i = 0; i < n; i++) {
+        const t = from + i * step, c = cells.get(t + ":" + b);
+        if (!c || !c.n) continue;
+        const share = c.n / (colTotal.get(t) || 1);
+        const bad = c.e * 2 >= c.n;
+        const rect = svgEl("rect", { x: (Lw + i * cw + 0.5).toFixed(1), y: y + 0.5, width: Math.max(1, cw - 1).toFixed(1), height: rowH - 1, rx: 1.5,
+          class: "latheat-cell" + (bad ? " bad" : ""), "fill-opacity": (0.12 + 0.88 * Math.sqrt(share)).toFixed(2) });
+        const end = new Date(Math.min(t + step, to));
+        rect.addEventListener("mousemove", (ev) => showTip(ev, el("div", { class: "th", text: `${bandLabel(edges, b)} · ${fmtWhen(new Date(t))} – ${hhmm(end)} UTC` }),
+          tipRow("", "Requests", fmtInt(c.n)), tipRow("", "Share of the requests then", fmtPct(100 * share)),
+          tipRow("c-5xx", "5xx", fmtInt(c.e)),
+          el("div", { class: "muted", text: "Click to see only these requests" })));
+        rect.addEventListener("mouseleave", hideTip);
+        rect.addEventListener("click", () => {
+          hideTip();
+          setDash({ ...dash, last: 0, from: new Date(t).toISOString(), to: end.toISOString(), filter: { ...dash.filter, latency: bandFilter(edges, b) } });
+        });
+        svg.append(rect);
+      }
+    });
+    for (const m of marks) {
+      const x = Lw + ((m.time.getTime() - from) / step) * cw;
+      if (x >= Lw && x <= W - R) svg.append(svgEl("line", { x1: x, x2: x, y1: T, y2: T + rowH * bands.length, class: "mark" + markClass(m) }));
+    }
+    const every = Math.max(1, Math.ceil(n / Math.floor((W - Lw) / (90 * ts))));
+    const multiDay = dayStr(new Date(from)) !== dayStr(new Date(to - 1));
+    for (let i = 0; i < n; i += every) {
+      const t = new Date(from + i * step);
+      const tx = svgEl("text", { x: Lw + i * cw, y: H - 6, class: "axis" });
+      tx.textContent = dashData.heat_seconds >= 86400 ? dayStr(t) : multiDay ? fmtWhen(t, true) : hhmm(t);
+      svg.append(tx);
+    }
+    plot.append(svg);
+    // The busiest band, and how many took a second or more.
+    let top = lo;
+    for (const [b, c] of bandTotal) if (c > bandTotal.get(top)) top = b;
+    const sec = edges.indexOf(1);
+    let slow = 0;
+    for (const [b, c] of bandTotal) if (sec >= 0 && b > sec) slow += c;
+    $("latheat-note").textContent = `most at ${bandLabel(edges, top)}` + (slow ? ` · ${fmtPct((100 * slow) / all)} took 1 s or more` : "");
   }
   // Where the time goes: the parts of a request's time, as the format names them.
   const phaseSeries = () => (dashData.phases || []).slice(0, 3).map((name, i) => ({ key: "ph" + i, label: name, cls: "c-ph" + i }));
@@ -2243,6 +2340,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (phases.length) charts.push(drawChart($("chart-phases"), pts, phases, { stacked: true, fmt: fmtSec, marks }));
     $("phase-share").textContent = phases.length ? phaseShare(pts) : "";
     renderHeat(marks);
+    renderLatHeat(marks);
     const bandName = { requests: "normal range", errors: "normal 5xx %", latency: "normal p95" };
     for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES], ["phases", phases]]) {
       const lg = document.querySelector(`.legend[data-for="${id}"]`);
@@ -2345,7 +2443,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "tls_clients", title: "Clients on TLS 1.0 and 1.1", key: "client_ip", wide: true, wrap: "user_agent",
       hint: "The clients a TLS 1.2 minimum would cut off, busiest first. Click a row to see only that client.",
       empty: () => "No client used TLS 1.0 or 1.1 in this range." },
-    { id: "requests", title: "Latest requests", trace: true,
+    { id: "requests", title: "Latest requests", trace: true, curl: true,
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
 
@@ -2393,7 +2491,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const shown = res.columns.map((_, i) => i !== keyIdx && i !== subIdx);
       const tips = p.tips ? p.tips() : null;
       const table = el("table", { class: "mini" });
-      table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c })] : []))));
+      table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c })] : []),
+        ...(p.curl ? [el("th", { class: "act" })] : []))));
       const body = el("tbody");
       for (const r of res.rows) {
         const value = r[keyCol];
@@ -2414,6 +2513,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           if (i === keyCol && subIdx >= 0 && r[subIdx] != null && r[subIdx] !== "") td.append(el("div", { class: "sub", text: String(r[subIdx]) }));
           tr.append(td);
         });
+        if (p.curl) {
+          const b = el("button", { class: "btn ghost tiny", text: "curl", title: "Copy a curl command that sends this request again" });
+          b.addEventListener("click", (e) => { e.stopPropagation(); copyCurl(b, requestOf(res, r)); });
+          tr.append(el("td", { class: "act" }, b));
+        }
         body.append(tr);
       }
       table.append(body);
@@ -2719,6 +2823,27 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   };
 
   // tracePanel is a card like the dashboard's, with Open in SQL.
+  // copyText puts text on the clipboard, or shows it to copy by hand where
+  // there is no clipboard (plain HTTP away from localhost).
+  async function copyText(btn, text, ask) {
+    try {
+      await navigator.clipboard.writeText(text);
+      flash(btn, "Copied");
+    } catch {
+      window.prompt(ask, text);
+    }
+  }
+  // The curl command for a request in a panel, from the server, which quotes
+  // what came from the logs.
+  async function copyCurl(btn, t) {
+    try {
+      const c = await api("/api/curl", t);
+      await copyText(btn, c.command, "Copy this command:");
+    } catch (err) {
+      flash(btn, err.message && err.message.length < 60 ? err.message : "No curl for this one");
+    }
+  }
+
   function tracePanel(title, sub, sql) {
     const head = el("div", { class: "panel-head" }, el("h3", {}, title, el("span", { class: "trace-sub", text: sub })));
     if (sql) head.append(el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this query in the SQL editor",
@@ -2769,6 +2894,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const geo = geoText(d.client_geo);
     const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${geo ? " · " + geo : ""}`, d.request.sql);
     req.append(dl);
+    if (d.curl) {
+      const copy = el("button", { class: "btn ghost small curl-btn", text: "Copy as curl", title: "Copy a curl command that sends this request again (bash, zsh and other POSIX shells)",
+        onclick: () => copyText(copy, d.curl.command, "Copy this command:") });
+      req.querySelector(".panel-head").insertBefore(copy, req.querySelector(".panel-head button"));
+      req.append(el("div", { class: "curl" }, el("pre", { text: d.curl.command }),
+        ...(d.curl.notes || []).map((n) => el("div", { class: "panel-hint", text: n }))));
+    }
     box.append(req);
 
     // The same ID in every log.

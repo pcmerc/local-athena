@@ -28,6 +28,64 @@ type DashboardFilter struct {
 	ASN       string `json:"asn,omitempty"`     // the client's network, by GeoIP: AS16509, or -
 	TLS       string `json:"tls,omitempty"`     // a TLS version, such as TLSv1.2, or none for plain HTTP
 	Source    string `json:"source,omitempty"`  // a source's short name, with several sources
+	// Latency: a band of response times, in seconds, as lo-hi (either end
+	// may be left out): 0.5-1, or 10- for 10 s and slower.
+	Latency string `json:"latency,omitempty"`
+}
+
+// LatencyEdges split response times, in seconds, into the latency
+// heatmap's bands: band 0 is below the first edge, band i is from edge i-1
+// to edge i, and the last band is the last edge and slower.
+var LatencyEdges = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}
+
+// latencyBand is SQL for the band a time in seconds, lat, falls in.
+func latencyBand(lat string) string {
+	var b strings.Builder
+	b.WriteString("CASE")
+	for i, e := range LatencyEdges {
+		fmt.Fprintf(&b, " WHEN %s < %s THEN %d", lat, strconv.FormatFloat(e, 'f', -1, 64), i)
+	}
+	fmt.Fprintf(&b, " ELSE %d END", len(LatencyEdges))
+	return b.String()
+}
+
+// maxLatency is the most seconds a latency filter takes: a week.
+const maxLatency = 7 * 24 * 3600
+
+// latencyRange reads a latency filter: lo-hi in seconds, either end
+// optional, lo below hi.
+func latencyRange(s string) (lo, hi float64, hasLo, hasHi bool, err error) {
+	bad := fmt.Errorf("response-time filter %q: give a range in seconds, such as 0.5-1, or 10- for 10 s and slower", s)
+	a, b, ok := strings.Cut(strings.TrimSpace(s), "-")
+	if !ok || len(s) > 40 {
+		return 0, 0, false, false, bad
+	}
+	read := func(v string) (float64, bool, error) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return 0, false, nil
+		}
+		for _, r := range v {
+			if !(r >= '0' && r <= '9' || r == '.') {
+				return 0, false, bad
+			}
+		}
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f < 0 || f > maxLatency {
+			return 0, false, bad
+		}
+		return f, true, nil
+	}
+	if lo, hasLo, err = read(a); err != nil {
+		return
+	}
+	if hi, hasHi, err = read(b); err != nil {
+		return
+	}
+	if !hasLo && !hasHi || hasLo && hasHi && hi <= lo {
+		return 0, 0, false, false, bad
+	}
+	return lo, hi, hasLo, hasHi, nil
 }
 
 // tlsVersions are the TLS filter's values, as the SQL each one stands for:
@@ -117,11 +175,13 @@ type Dashboard struct {
 	CompareTo     string `json:"compare_to"`
 	CompareNote   string `json:"compare_note,omitempty"`
 	BucketSeconds int    `json:"bucket_seconds"`
-	// HeatSeconds is the target heatmap's bucket, coarser than the charts'.
-	HeatSeconds int                        `json:"heat_seconds"`
-	Filter      DashboardFilter            `json:"filter"`
-	Panels      map[string]*DashboardPanel `json:"panels"`
-	Groups      []string                   `json:"groups"`
+	// HeatSeconds is the heatmaps' bucket, coarser than the charts'.
+	HeatSeconds int `json:"heat_seconds"`
+	// LatencyEdges: the latency heatmap's bands, as LatencyEdges.
+	LatencyEdges []float64                  `json:"latency_edges"`
+	Filter       DashboardFilter            `json:"filter"`
+	Panels       map[string]*DashboardPanel `json:"panels"`
+	Groups       []string                   `json:"groups"`
 	// Phases name the parts a request's time splits into, as the series'
 	// ph0, ph1… columns (average seconds) and the time_paths panel show.
 	Phases []string `json:"phases"`
@@ -326,7 +386,7 @@ func (f DashboardFilter) check() error {
 	for _, v := range []struct{ what, s string }{
 		{"load balancer", f.Group}, {"path", f.Path}, {"target", f.Target}, {"client", f.ClientIP},
 		{"user agent", f.UserAgent}, {"kind-of-client", f.UAKind}, {"status", f.Status}, {"country", f.Country}, {"network", f.ASN}, {"TLS version", f.TLS},
-		{"source", f.Source},
+		{"source", f.Source}, {"response-time", f.Latency},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err
@@ -390,6 +450,21 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool) ([]str
 			return nil, fmt.Errorf("TLS filter %q: use SSLv3, TLSv1, TLSv1.1, TLSv1.2, TLSv1.3 or none", f.TLS)
 		}
 		w = append(w, tlsExpr(d.TLSProtocol)+" "+cond)
+	}
+	if f.Latency != "" {
+		lo, hi, hasLo, hasHi, err := latencyRange(f.Latency)
+		if err != nil {
+			return nil, err
+		}
+		lat := "(" + d.Latency + ")"
+		if hasLo {
+			w = append(w, lat+" >= "+strconv.FormatFloat(lo, 'f', -1, 64))
+		} else {
+			w = append(w, lat+" >= 0")
+		}
+		if hasHi {
+			w = append(w, lat+" < "+strconv.FormatFloat(hi, 'f', -1, 64))
+		}
 	}
 	switch s := strings.ToLower(strings.TrimSpace(f.Status)); {
 	case s == "":
@@ -817,6 +892,19 @@ WHERE {where}
   AND {target} IN (SELECT target FROM top)
 GROUP BY 1, 2
 ORDER BY 2, 1`)
+	// How long requests took over time, in bands: what a p95 line hides,
+	// such as two speeds of request, or many piling up at a timeout.
+	queries["latency_heat"] = q(`SELECT time_bucket({heat_interval}, time, {from}) AS bucket, ` + latencyBand("lat") + ` AS band,
+       count(*) AS requests,
+       count(*) FILTER (WHERE s >= 500) AS "5xx"
+FROM (
+  SELECT time, ({lat}) AS lat, {status} AS s
+  FROM {t}
+  WHERE {where}
+    AND {ok}
+)
+GROUP BY 1, 2
+ORDER BY 1, 2`)
 	// The paths that take the most time, all told: where a slowdown costs
 	// most, split into the parts of a request's time.
 	if len(spec.Phases) > 0 {
@@ -896,6 +984,7 @@ LIMIT 50`)
 		CompareNote:   cmpNote,
 		BucketSeconds: bucket,
 		HeatSeconds:   heatBucket,
+		LatencyEdges:  LatencyEdges,
 		Filter:        req.Filter,
 		Panels:        make(map[string]*DashboardPanel, len(queries)),
 		Groups:        []string{},

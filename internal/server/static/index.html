@@ -102,6 +102,8 @@
       <figure class="chart" id="chart-requests"><figcaption><b>Requests</b> by status <span class="legend" data-for="requests"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-errors"><figcaption><b>Error rate</b> <span class="legend" data-for="errors"></span><span class="peak" id="dash-peak"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-latency"><figcaption><b id="lat-title">Target response time</b> <span class="legend" data-for="latency"></span></figcaption><div class="plot"></div></figure>
+      <figure class="chart hidden" id="chart-latheat"><figcaption><b>How long requests took</b> over time
+        <span class="legend heat-legend"><span class="lg"><i class="latheat-scale"></i>share of the requests then</span><span class="lg"><i class="latheat-bad"></i>mostly 5xx</span></span><span class="peak" id="latheat-note"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart hidden" id="chart-heat"><figcaption><b id="heat-title">5xx by target</b> over time
         <span class="legend heat-legend"><span class="lg"><i class="heat-none"></i>no requests</span><span class="lg"><i class="heat-ok"></i>no 5xx</span><span class="lg"><i class="heat-scale"></i>5xx rate, to 25%+</span></span><span class="peak" id="heat-note"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart hidden" id="chart-phases"><figcaption><b>Where the time goes</b> average per request <span class="legend" data-for="phases"></span><span class="peak" id="phase-share"></span></figcaption><div class="plot"></div></figure>

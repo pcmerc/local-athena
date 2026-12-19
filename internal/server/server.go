@@ -147,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/panels", s.api(s.panels))
 	mux.HandleFunc("POST /api/blocklist", s.api(s.blocklist))
 	mux.HandleFunc("POST /api/trace", s.api(s.trace))
+	mux.HandleFunc("POST /api/curl", s.api(s.curl))
 	mux.HandleFunc("POST /api/events", s.api(s.events))
 	mux.HandleFunc("POST /api/export", s.export)
 	mux.HandleFunc("GET /api/queries", s.api(s.listQueries))
@@ -441,6 +442,22 @@ func (s *Server) trace(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs.", "not_found"}
 	}
 	return t, err
+}
+
+// curl builds a curl command that sends a logged request again.
+func (s *Server) curl(r *http.Request) (any, error) {
+	var req engine.TraceRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c, err := s.Engine.Curl(r.Context(), req)
+	switch {
+	case errors.Is(err, engine.ErrNotFound):
+		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs.", "not_found"}
+	case errors.Is(err, engine.ErrNoCurl):
+		return nil, &apiError{http.StatusUnprocessableEntity, "These logs don't record enough of the request to send it again.", "no_curl"}
+	}
+	return c, err
 }
 
 // events adds ({"action":"add","time":…,"label":…}) or deletes

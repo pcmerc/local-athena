@@ -523,6 +523,16 @@ It opens on the **Dashboard**, built for "what just happened?":
   filter by it. Drag across a chart to zoom in, or click a
   bar to look at the few minutes around it at finer resolution. **Back**
   (or `Esc`) undoes it.
+- **How long requests took** is a heatmap of response times: a column per
+  slice of the range, a row per band of times (1–2.5 ms up to 60 s and
+  slower), darker the more of that slice's requests took that long. It
+  shows what a p95 line smooths over: two speeds of request (a cache hit and
+  a miss), a slow minority, or requests piling up at a timeout. A cell where
+  most requests were 5xx is red. Click a cell to see only those requests,
+  in that slice of time: every panel then answers *which paths, targets and
+  clients were slow*. The **Response time** filter (`latency=0.5-1` in a
+  link, in seconds; `10-` for 10 s and slower) stays until you remove it.
+  With the target filter on, it is that target's heatmap.
 - **What changed**: the range against the period it is compared with. It
   lists what moved most: a target whose 5xx rate jumped, a path that got
   slow, a status code that appeared, a client, user agent or
@@ -666,11 +676,26 @@ blocking rules and blocked clients, TLS handshake times).
 (one target failing, the rest slowing down) to try this on.
 
 **Latest requests**, the last panel, lists requests one by one, newest first,
-with the range and filters above. Click one to **trace** it.
+with the range and filters above. Click one to **trace** it, or **curl** to
+copy a command that sends it again, to reproduce a 5xx:
+
+```bash
+curl -sS -i -g -A 'Mozilla/5.0 (…)' 'https://shop.example.com:443/api/search?q=shoes&page=2'
+```
+
+It repeats the method, URL and user agent, which is all a log has: no
+cookies, other headers or body, so a POST goes without its body (and the
+command says to check what it does before you run it). URLs and user agents
+come from strangers, so the command is built to be safe to paste into a
+POSIX shell (bash, zsh, sh): every value is single-quoted, control and
+non-ASCII characters in the URL are percent-encoded, and `-g` stops curl
+reading `[]` and `{}` as patterns. It is for POSIX shells, not PowerShell
+or `cmd`. Logs that keep only the path (web servers) get `HOST` to replace,
+and S3's requests are signed, so without credentials they get a 403.
 
 The **Trace** view follows one request through the logs:
 
-- **The request**: every field of its log entry.
+- **The request**: every field of its log entry, and **Copy as curl**.
 - **The same request in every log**: ALB logs carry the request's X-Ray trace
   ID (`trace_id`, `Root=1-…`). Each load balancer the request passed logs the
   same root, an internal one behind another adding its own `Self=` ID, and

@@ -433,6 +433,13 @@ select {
 .heat-cell:hover { stroke: var(--text); stroke-width: 1.5; }
 .heat-label { fill: var(--text); font: calc(11px * var(--ts)) var(--mono); cursor: pointer; }
 .heat-label:hover { fill: var(--accent); text-decoration: underline; }
+.latheat-cell { fill: var(--c-p95); }
+.latheat-cell.bad { fill: var(--c-5xx); }
+.latheat-cell:hover { stroke: var(--text); stroke-width: 1.5; }
+.heat-label.band { cursor: default; }
+.heat-label.band:hover { fill: var(--text); text-decoration: none; }
+.heat-legend i.latheat-scale { background: linear-gradient(90deg, color-mix(in srgb, var(--c-p95) 15%, transparent), var(--c-p95)); width: 28px; }
+.heat-legend i.latheat-bad { background: var(--c-5xx); }
 .heat-legend i.heat-none { background: transparent; border: 1px solid var(--border); }
 .heat-legend i.heat-ok { background: var(--c-2xx); opacity: .35; }
 .heat-legend i.heat-scale { background: linear-gradient(90deg, color-mix(in srgb, var(--c-5xx) 30%, transparent), var(--c-5xx)); width: 28px; }
@@ -660,3 +667,12 @@ select {
 .slo.bad .slo-bar { background: var(--danger-soft); }
 .mini tbody tr.static { cursor: default; }
 .mini tbody tr.static:hover td { background: none; }
+
+/* Copy as curl: the command under a traced request, and the row button. */
+.curl { margin-top: 10px; }
+.curl pre { margin: 0 0 6px; padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px;
+  font: calc(12px * var(--ts)) var(--mono); white-space: pre-wrap; word-break: break-all; }
+.panel-head .curl-btn + .btn.small { margin-left: 6px; }
+.btn.tiny { padding: 0 6px; font-size: calc(11px * var(--ts)); line-height: 1.6; }
+.mini td.act, .mini th.act { width: 1%; text-align: right; padding-left: 4px; }
+.mini tr:not(:hover) td.act .btn { opacity: .5; }

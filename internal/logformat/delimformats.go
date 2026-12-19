@@ -81,6 +81,11 @@ LIMIT 100;`},
 		Trace: &Trace{
 			ID: "request_id", IDName: "request_id", Client: "request_ip",
 			Summary: "time, host, location, status, method, uri, time_taken, x_edge_detailed_result_type AS result, request_id",
+			Method:  "method",
+			// ws and wss are HTTP until the upgrade.
+			URL: "CASE lower(request_protocol) WHEN 'http' THEN 'http' WHEN 'ws' THEN 'http' ELSE 'https' END || '://' || " +
+				"coalesce(host_header, host) || coalesce(uri, '/') || coalesce('?' || query_string, '')",
+			UserAgent: "user_agent",
 		},
 		Dash: &Dash{
 			Status:      "status",

@@ -61,6 +61,7 @@ ORDER BY requests DESC;`},
 		Trace: &Trace{
 			Client:  "request_ip",
 			Summary: "time, elb_name, elb_response_code AS status, request_verb AS method, url, backend_processing_time AS backend_s, backend_ip AS backend",
+			Method:  "request_verb", URL: "url", UserAgent: "user_agent",
 		},
 		Dash: &Dash{
 			Status:      "elb_response_code",
@@ -265,6 +266,10 @@ ORDER BY requests DESC;`},
 		Trace: &Trace{
 			ID: "requestid", IDName: "requestid", Client: "remoteip",
 			Summary: "time, bucket_name, operation, key, httpstatus, errorcode, totaltime, requestid",
+			Method:  "NULLIF(split_part(request_uri, ' ', 1), '')",
+			URL: "'https://' || coalesce(endpoint, bucket_name || '.s3.amazonaws.com') || " +
+				"NULLIF(split_part(request_uri, ' ', 2), '')",
+			UserAgent: "useragent",
 		},
 		Dash: &Dash{
 			Status:      "httpstatus",

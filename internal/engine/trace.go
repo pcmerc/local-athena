@@ -50,7 +50,9 @@ type Trace struct {
 	// Nearby is the same client's requests just before and after it.
 	Nearby        *TracePart `json:"nearby"`
 	WindowSeconds int        `json:"window_seconds"`
-	ElapsedMS     float64    `json:"elapsed_ms"`
+	// Curl repeats the request with curl, where its log says how (nil if not).
+	Curl      *Curl   `json:"curl,omitempty"`
+	ElapsedMS float64 `json:"elapsed_ms"`
 }
 
 // ErrNotFound means no request matched a trace request.
@@ -125,9 +127,16 @@ func idMatch(t *tableSet, id string, xray []string, val func(string) string) str
 	return "(" + strings.Join(or, " OR ") + ")"
 }
 
-// Trace finds one request and the rows about it in every table.
-func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
-	started := time.Now()
+// found is the row a trace request picks: its table, ID, client and time.
+type found struct {
+	t       *tableSet
+	id      sql.NullString
+	client  sql.NullString
+	at      time.Time
+}
+
+// findRequest finds the row req names: the first in time that matches.
+func (e *Engine) findRequest(ctx context.Context, req TraceRequest) (*found, error) {
 	req.ID = strings.TrimSpace(req.ID)
 	req.Client = strings.TrimSpace(req.Client)
 	if len(req.ID) > traceMaxID || len(req.Client) > 256 || len(req.Table) > 256 {
@@ -176,11 +185,7 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 		return nil, errors.New("these logs have no requests to trace (ALB, Classic ELB, CloudFront, S3 access or WAF logs)")
 	}
 
-	// The request itself: the first in time that matches.
 	reqXRay := xrayIDs(req.ID)
-	var anchor *tableSet
-	var aID, aClient sql.NullString
-	var aTime time.Time
 	for _, t := range tables {
 		tr := t.format.Trace
 		// What the user sent goes in as query parameters, never as SQL.
@@ -209,7 +214,8 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 		// X-Ray root (the first load balancer it passed).
 		q := fmt.Sprintf("SELECT %s, CAST(%s AS VARCHAR), time FROM %s WHERE %s AND time IS NOT NULL ORDER BY %s LIMIT 1",
 			id, tr.Client, t.name, strings.Join(conds, " AND "), order)
-		err := e.db.QueryRowContext(ctx, q, args...).Scan(&aID, &aClient, &aTime)
+		f := &found{t: t}
+		err := e.db.QueryRowContext(ctx, q, args...).Scan(&f.id, &f.client, &f.at)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -219,12 +225,32 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 			}
 			return nil, err
 		}
-		anchor = t
-		break
+		return f, nil
 	}
-	if anchor == nil {
-		return nil, ErrNotFound
+	return nil, ErrNotFound
+}
+
+// pin is the conditions that pick out the row f found.
+func (f *found) pin() []string {
+	tr := f.t.format.Trace
+	pin := []string{"time = " + tsLiteral(f.at)}
+	if f.client.Valid {
+		pin = append(pin, "CAST("+tr.Client+" AS VARCHAR) = "+alb.SQLString(f.client.String))
 	}
+	if tr.ID != "" && f.id.Valid {
+		pin = append(pin, "CAST("+tr.ID+" AS VARCHAR) = "+alb.SQLString(f.id.String))
+	}
+	return pin
+}
+
+// Trace finds one request and the rows about it in every table.
+func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
+	started := time.Now()
+	f, err := e.findRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	anchor, aID, aClient, aTime := f.t, f.id, f.client, f.at
 	tr := anchor.format.Trace
 	out := &Trace{
 		Table: anchor.name, Title: anchor.format.Title, ID: aID.String, IDName: tr.IDName,
@@ -252,18 +278,14 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 	}
 
 	// The row itself, pinned by time, client and ID.
-	pin := []string{"time = " + tsLiteral(aTime)}
-	if aClient.Valid {
-		pin = append(pin, "CAST("+tr.Client+" AS VARCHAR) = "+alb.SQLString(aClient.String))
-	}
-	if tr.ID != "" && aID.Valid {
-		pin = append(pin, "CAST("+tr.ID+" AS VARCHAR) = "+alb.SQLString(aID.String))
-	}
-	p, err := run(anchor, fmt.Sprintf("SELECT *\nFROM %s\nWHERE %s\nLIMIT 1", anchor.name, strings.Join(pin, "\n  AND ")), 1)
+	p, err := run(anchor, fmt.Sprintf("SELECT *\nFROM %s\nWHERE %s\nLIMIT 1", anchor.name, strings.Join(f.pin(), "\n  AND ")), 1)
 	if err != nil {
 		return nil, err
 	}
 	out.Request = p
+	if out.Curl, err = e.curlFor(ctx, f); err != nil {
+		return nil, err
+	}
 
 	// The same ID everywhere it was logged.
 	for _, t := range e.tablesNow() {
