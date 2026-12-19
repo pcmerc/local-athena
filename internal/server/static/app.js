@@ -19,13 +19,14 @@
     set(k, v) { try { localStorage.setItem("local-athena." + k, JSON.stringify(v)); } catch {} },
   };
 
-  async function api(path, body, signal) {
+  async function api(path, body, signal, method) {
     const opts = { headers: { "X-Local-Athena-Token": TOKEN }, signal };
     if (body !== undefined) {
       opts.method = "POST";
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
+    if (method) opts.method = method;
     const res = await fetch(path, opts);
     let data;
     try { data = await res.json(); } catch { data = { error: res.statusText } }
@@ -178,7 +179,7 @@
     } else {
       newTab(sql, title);
     }
-    Object.assign(tabs[active], { fromSample: true, sampleSql: sql.trim(), sql });
+    Object.assign(tabs[active], { fromSample: true, sampleSql: sql.trim(), sql, saved: undefined });
     renderTabs();
     saveTabs();
     if (run) runQuery();
@@ -629,10 +630,145 @@
   }
   $("clear-history").addEventListener("click", () => { store.set("history", []); renderHistory(); });
 
+  // --------------------------------------------------------------- saved
+  // Saved queries are .sql files in a folder on this machine (--queries);
+  // the server checks every name, so this only shows what it says.
+  let saved = { enabled: false, queries: [] };
+  let savedErr = "";
+  const sentence = (m) => m.charAt(0).toUpperCase() + m.slice(1);
+  const savedPath = (name) => "/api/queries/" + encodeURIComponent(name);
+  async function loadSaved() {
+    try {
+      saved = await api("/api/queries");
+    } catch (e) {
+      saved = { enabled: saved.enabled, dir: saved.dir, queries: [] };
+      savedErr = sentence(e.message);
+    }
+    renderSaved();
+  }
+  function renderSaved() {
+    $("saved-tab").classList.toggle("hidden", !saved.enabled);
+    $("save").classList.toggle("hidden", !saved.enabled || !$("save-form").classList.contains("hidden"));
+    const box = $("saved");
+    box.replaceChildren();
+    if (savedErr) box.append(el("div", { class: "saved-error", role: "alert", text: savedErr }));
+    const f = $("saved-filter").value.trim().toLowerCase();
+    const qs = saved.queries.filter((q) => !f || q.name.toLowerCase().includes(f) || (q.description || "").toLowerCase().includes(f));
+    for (const q of qs) {
+      const when = new Date(q.modified).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      box.append(el("div", { class: "saved-item" },
+        el("button", { class: "item", title: `Open ${q.name}\nSaved ${when}`, onclick: () => openSaved(q.name) },
+          el("div", { class: "name", text: q.name }),
+          el("div", { class: "meta", text: q.description || "Saved " + when })),
+        el("button", { class: "saved-del", text: "×", title: `Delete ${q.name}`, "aria-label": `Delete ${q.name}`,
+          onclick: () => deleteSaved(q.name) })));
+    }
+    const note = $("saved-note");
+    note.replaceChildren();
+    if (!saved.queries.length) {
+      note.append("Nothing saved yet. Write a query and press Save (Ctrl/⌘+S). A ", el("code", { text: "--" }),
+        " comment on its first line shows here as what it is for.");
+    } else if (!qs.length) {
+      note.append("No saved query matches.");
+    }
+    if (saved.dir) note.append(el("div", { class: "saved-dir", text: "Kept as .sql files in " + saved.dir }));
+  }
+  $("saved-filter").addEventListener("input", renderSaved);
+  async function openSaved(name) {
+    try {
+      const q = await api(savedPath(name));
+      savedErr = "";
+      openSql(q.sql, q.name);
+      tabs[active].saved = q.name;
+      saveTabs();
+      renderSaved();
+    } catch (e) {
+      savedErr = sentence(e.message);
+      loadSaved();
+    }
+  }
+  async function deleteSaved(name) {
+    if (!window.confirm(`Delete the saved query "${name}"?\n\nThis removes ${name}.sql from ${saved.dir}.`)) return;
+    try {
+      await api(savedPath(name), undefined, undefined, "DELETE");
+      savedErr = "";
+      tabs.forEach((t) => { if (t.saved === name) delete t.saved; });
+      saveTabs();
+    } catch (e) {
+      savedErr = sentence(e.message);
+    }
+    loadSaved();
+  }
+
+  // A name to offer: the one the tab was saved as, else the tab's title if it
+  // is more than "Query 3", cut down to what a name may hold.
+  function suggestName(t) {
+    if (t.saved) return t.saved;
+    if (/^Query \d+$/.test(t.title) || t.title === "History") return "";
+    return t.title.replace(/[^A-Za-z0-9 _.-]+/g, " ").replace(/\s+/g, " ").replace(/^[^A-Za-z0-9]+/, "")
+      .slice(0, 64).replace(/[ .]+$/, "");
+  }
+  function openSaveForm() {
+    if (!saved.enabled || view !== "sql") return;
+    if (!ed.value.trim()) { flash($("save"), "Nothing to save"); return; }
+    $("save").classList.add("hidden");
+    $("save-form").classList.remove("hidden");
+    $("save-err").textContent = "";
+    const n = $("save-name");
+    n.value = suggestName(tabs[active]);
+    n.focus();
+    n.select();
+  }
+  function closeSaveForm() {
+    $("save-form").classList.add("hidden");
+    $("save").classList.remove("hidden");
+    ed.focus();
+  }
+  $("save").addEventListener("click", openSaveForm);
+  $("save-cancel").addEventListener("click", closeSaveForm);
+  $("save-name").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSaveForm(); } });
+  $("save-name").addEventListener("input", () => { $("save-err").textContent = ""; });
+  $("save-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = $("save-name").value.trim();
+    if (!name) { $("save-err").textContent = "Give it a name."; return; }
+    const t = tabs[active];
+    const sql = ed.value;
+    const put = (replace) => api(savedPath(name), { sql, replace }, undefined, "PUT");
+    try {
+      let q;
+      try {
+        // Saving the tab's own query again replaces it without asking.
+        q = await put(name === t.saved);
+      } catch (err) {
+        if (err.kind !== "exists") throw err;
+        if (!window.confirm(`A saved query named "${name}" already exists. Replace it?`)) { $("save-name").focus(); return; }
+        q = await put(true);
+      }
+      Object.assign(t, { sql, saved: q.name, title: q.name, fromSample: false });
+      savedErr = "";
+      renderTabs();
+      saveTabs();
+      closeSaveForm();
+      flash($("save"), "Saved");
+      loadSaved();
+    } catch (err) {
+      $("save-err").textContent = sentence(err.message);
+      $("save-name").focus();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s" && view === "sql") {
+      e.preventDefault();
+      openSaveForm();
+    }
+  });
+
   // ------------------------------------------------------------- sidebar
   document.querySelectorAll(".side-tab").forEach((b) => b.addEventListener("click", () => {
     document.querySelectorAll(".side-tab").forEach((x) => x.classList.toggle("active", x === b));
     document.querySelectorAll(".side-pane").forEach((p) => p.classList.toggle("hidden", p.id !== "pane-" + b.dataset.pane));
+    if (b.dataset.pane === "saved") loadSaved();
   }));
 
   $("reload").addEventListener("click", async () => {
@@ -848,7 +984,7 @@
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
-  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network" };
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network", tls: "TLS" };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
   const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "" };
   // compare: "" (the period just before), "day", "week", or an ISO time.
@@ -860,7 +996,7 @@
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
-  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status", "country", "asn"];
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status", "country", "asn", "tls"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -1196,6 +1332,11 @@
       label: k.querySelector(".label").textContent, value: k.querySelector(".value").textContent,
       sub: k.querySelector(".sub").textContent, delta: (k.querySelector(".delta") || {}).textContent || "",
     }));
+    const slos = [...$("dash-slos").querySelectorAll(".slo")].map((k) => ({
+      label: k.querySelector(".label span").textContent, value: k.querySelector(".value").textContent,
+      sub: k.querySelector(".sub").textContent, state: (k.querySelector(".slo-state") || {}).textContent || "ok",
+      burn: [...k.querySelectorAll(".burn")].map((b) => b.textContent).join(", "),
+    }));
     const panels = [];
     for (const p of PANELS) {
       const panel = d.panels[p.id];
@@ -1217,7 +1358,7 @@
       prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
       bucket: fmtBucket(d.bucket_seconds),
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
-      peak: $("dash-peak").textContent, link, kpis, panels, generated: new Date(),
+      peak: $("dash-peak").textContent, link, kpis, slos, panels, generated: new Date(),
       events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
@@ -1265,6 +1406,7 @@
         el("table", { class: "mini" }, el("thead", {}, el("tr", {}, el("th", { text: "time" }), el("th", { text: "what happened" }), el("th", { text: "source" }))), tb))));
     }
     body.append(el("h2", { text: "Figures" }), $("dash-kpis").cloneNode(true));
+    if (r.slos.length) body.append(el("h2", { text: "Objectives" }), $("dash-slos").cloneNode(true));
     const charts = el("div", { class: "charts" });
     for (const f of $("dash-charts").querySelectorAll("figure.chart")) {
       if (f.classList.contains("hidden")) continue;
@@ -1357,6 +1499,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
     if (r.peak) out.push(`Error rate, ${mdEsc(r.peak)}`, "");
     out.push("The charts are in the HTML report.", "");
+    if (r.slos.length) out.push("## Objectives", "", mdTable(["Objective", "Error budget", "Requests", "State", "Burn rate"], r.slos.map((k) => [k.label, k.value, k.sub, k.state, k.burn])), "");
     for (const p of r.panels) {
       out.push(`## ${mdEsc(p.title)}`, "");
       if (p.hint) out.push(mdEsc(p.hint), "");
@@ -1523,6 +1666,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}` +
       (d.compare_note ? " · " + d.compare_note : "");
     renderKpis(tot, (to - from) / 1000);
+    renderSlos();
     renderCharts();
     renderPanels();
     renderEvents();
@@ -1554,6 +1698,51 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     tile("p95 response", fmtSec(num(t.p95)), `p50 ${fmtSec(num(t.p50))} · ${L().latency}`, delta(num(t.p95), num(t.prev_p95), "rel", 1));
     tile("p99 response", fmtSec(num(t.p99)), "slowest 1% of requests", delta(num(t.p99), num(t.prev_p99), "rel", 1));
     tile("Clients", fmtCompact(num(t.clients)), `${fmtBytes(t.sent_bytes)} sent`, delta(num(t.clients), num(t.prev_clients), "rel", 0));
+  }
+
+  // Objectives (--slo): the error budget left over each one's own period, up
+  // to the newest log entry, whatever range and filters are on show.
+  const fmtRate = (r) => r >= 10 ? String(Math.round(r)) : String(+r.toFixed(1));
+  const fmtGood = (v) => v >= 99.99 && v < 100 ? (Math.floor(v * 1000) / 1000).toFixed(3) + "%" : v >= 99 ? (Math.floor(v * 100) / 100).toFixed(2) + "%" : v.toFixed(1) + "%";
+  const SLO_HELP = {
+    ok: "Within budget, and not burning it fast.",
+    "slow burn": "Spending the budget 6× faster than lasts the period, over the newest 6 hours and 30 minutes: 5% of a 30-day budget in 6 hours.",
+    "fast burn": "Spending the budget 14.4× faster than lasts the period, over the newest hour and 5 minutes: 2% of a 30-day budget in an hour.",
+    exhausted: "More bad requests in the period than the objective allows.",
+    unknown: "Too few requests in the period to judge.",
+  };
+  function renderSlos() {
+    const box = $("dash-slos"), list = dashData.slos || [];
+    box.classList.toggle("hidden", !list.length);
+    box.replaceChildren();
+    for (const s of list) {
+      const left = s.budget_left, state = s.state;
+      const cls = state === "fast burn" || state === "exhausted" ? "bad" : state === "slow burn" || (left != null && left < 25) ? "warn" : state === "unknown" ? "muted" : "good";
+      const period = s.period_days === 1 ? "1 day" : `${s.period_days} days`;
+      const what = s.kind === "latency" ? `requests faster than ${fmtSec(s.threshold_seconds)}` : "requests without a 5xx";
+      const label = el("div", { class: "label" }, el("span", { text: `${s.name[0].toUpperCase()}${s.name.slice(1)} · ${period}` }));
+      if (state !== "ok") label.append(el("span", { class: "slo-state " + cls, text: state }));
+      const fill = el("div", { class: "slo-fill " + cls });
+      fill.style.setProperty("--w", Math.max(0, Math.min(100, left || 0)).toFixed(1) + "%");
+      const covered = s.covered_seconds || 0;
+      const sub = s.good == null ? "No requests in the period" :
+        `${fmtGood(s.good)} good of ${fmtCompact(s.requests)} requests` + (covered < s.period_days * 86400 * 0.99 ? ` · ${fmtSpan(covered)} of logs` : "");
+      const burns = el("div", { class: "slo-burn" }, el("span", { class: "muted", text: "Burn" }));
+      for (const b of s.burn) {
+        burns.append(el("span", {
+          class: "burn" + (b.rate == null ? " muted" : b.rate >= 6 ? " hot" : b.rate > 1 ? " warm" : ""),
+          title: b.rate == null ? `${fmtInt(b.requests)} requests in the newest ${b.window}: too few to judge` :
+            `${fmtInt(b.bad)} of ${fmtInt(b.requests)} requests bad in the newest ${b.window} of logs; 1× spends the budget exactly over ${period}`,
+          text: `${b.window} ${b.rate == null ? "–" : fmtRate(b.rate) + "×"}`,
+        }));
+      }
+      box.append(el("div", {
+        class: "slo " + cls,
+        title: `${s.target}% of ${what}, over the ${period} up to the newest log entry, for all of ${s.table} (filters don't apply). ` +
+          (left == null ? "" : `${fmtInt(s.bad)} bad of ${fmtInt(Math.floor(s.allowed))} allowed. `) + SLO_HELP[state],
+      }, label, el("div", { class: "value", text: left == null ? "–" : left >= 1 ? `${Math.floor(left)}% of budget left` : left > 0 ? "Under 1% of budget left" : "Budget spent" }),
+      el("div", { class: "slo-bar" }, fill), el("div", { class: "sub", text: sub }), burns));
+    }
   }
 
   // ---- charts
@@ -1648,12 +1837,68 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return "share of the time: " + ser.map((s, i) => `${s.label} ${pct(tot[i])}`).join(" · ");
   }
   function seriesPoints() {
+    const base = new Map();
+    const bp = dashData.panels.baseline;
+    for (const r of bp ? rowsOf(bp.result) : []) {
+      base.set(parseTs(r.bucket).getTime(), { days: num(r.days), reqLo: num(r.req_lo), reqMid: num(r.req_mid), reqHi: num(r.req_hi),
+        r5Lo: num(r.r5_lo), r5Hi: num(r.r5_hi), p95Lo: num(r.p95_lo), p95Hi: num(r.p95_hi) });
+    }
     return rowsOf(dashData.panels.series.result).map((r) => {
-      const req = num(r.requests);
-      return { t: parseTs(r.bucket), requests: req, s2xx: num(r.s2xx), s3xx: num(r.s3xx), s4xx: num(r.s4xx), s5xx: num(r.s5xx),
+      const req = num(r.requests), t = parseTs(r.bucket);
+      const p = { t, requests: req, s2xx: num(r.s2xx), s3xx: num(r.s3xx), s4xx: num(r.s4xx), s5xx: num(r.s5xx),
         own5: num(r.own_5xx), r5: req ? (100 * num(r.s5xx)) / req : null, r4: req ? (100 * num(r.s4xx)) / req : null,
-        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99), ph0: num(r.ph0), ph1: num(r.ph1), ph2: num(r.ph2) };
+        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99), ph0: num(r.ph0), ph1: num(r.ph1), ph2: num(r.ph2), base: base.get(t.getTime()) || null };
+      p.out = outsideNormal(p);
+      return p;
     });
+  }
+
+  // Where a bucket is outside its normal range: past it by more than chance
+  // would put it. With a range from a few days, one more day lands past the
+  // highest one time in eight, so a bucket must clear a margin for the noise
+  // in its own count: two standard errors for a rate, twice the square root
+  // for a count, a quarter for a percentile. The last bucket may be partial,
+  // so fewer requests there is not a drop.
+  function outsideNormal(p) {
+    const b = p.base, out = {};
+    if (!b) return out;
+    const n = p.requests;
+    if (n > Math.max(b.reqHi * 1.1, b.reqHi + 2 * Math.sqrt(b.reqHi)) && n - b.reqHi >= 5) out.requests = "above";
+    else if (n < Math.min(b.reqLo / 1.1, b.reqLo - 2 * Math.sqrt(b.reqLo)) && b.reqLo - n >= 5 &&
+      p.t.getTime() + dashData.bucket_seconds * 1000 <= parseTs(dashData.data_to).getTime() - 1000) out.requests = "below";
+    if (p.r5 != null && b.r5Hi != null && n >= 20 && p.s5xx >= 3) {
+      const h = Math.max(b.r5Hi, 0.5) / 100;
+      if (p.r5 > 100 * (h + 2 * Math.sqrt((h * (1 - h)) / n))) out.r5 = "above";
+    }
+    if (p.p95 != null && b.p95Hi != null && n >= 20 && p.p95 > b.p95Hi * 1.25) out.p95 = "above";
+    return out;
+  }
+
+  // The normal range of one figure, for a chart: lo/hi per bucket, and the
+  // buckets outside it with the value to mark.
+  function normalBand(pts, lo, hi, key, at) {
+    if (!pts.some((p) => p.base)) return null;
+    return { lo: pts.map((p) => p.base ? p.base[lo] : null), hi: pts.map((p) => p.base ? p.base[hi] : null),
+      out: pts.map((p) => p.out[key] ? { v: p[at], dir: p.out[key] } : null) };
+  }
+
+  // A sentence on what was outside the normal range, for "What changed".
+  function normalSummary() {
+    const bp = dashData.panels.baseline;
+    if (!bp) return "";
+    const pts = charts.pts || seriesPoints();
+    if (!pts.some((p) => p.base)) return " No normal range for the time of day yet: it needs logs from 3 earlier days at these times.";
+    const unit = fmtBucketShort(dashData.bucket_seconds), n = pts.filter((p) => p.base).length;
+    const count = (k, dir) => pts.filter((p) => p.out[k] === dir).length;
+    const parts = [];
+    const up = count("requests", "above"), down = count("requests", "below");
+    if (up) parts.push(`more requests than usual in ${up}`);
+    if (down) parts.push(`fewer requests than usual in ${down}`);
+    if (count("r5", "above")) parts.push(`a higher 5xx rate in ${count("r5", "above")}`);
+    if (count("p95", "above")) parts.push(`a slower p95 in ${count("p95", "above")}`);
+    const days = Math.max(...pts.map((p) => p.base ? p.base.days : 0));
+    const vs = `the same time on the previous ${days} days`;
+    return parts.length ? ` Against ${vs}: ${parts.join(", ")} of ${n} ${unit} buckets.` : ` Every ${unit} bucket is within ${vs}.`;
   }
 
   // Round axis bounds and step covering lo..hi (and 0).
@@ -1672,7 +1917,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // onSelect(a, b) after a drag, onClick(i).
   // marks: events to draw, [{pos (in buckets from the left), label, link}];
   // markLabels: write their labels (on one chart of a stack is enough).
-  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick, onMark, marks = [], markLabels = false }) {
+  // band: a normal range drawn behind, { lo: [], hi: [], out: [{ v, dir } | null] }.
+  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick, onMark, marks = [], markLabels = false, band = null }) {
     plot.replaceChildren();
     // Room for the axis labels grows with the text size.
     const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
@@ -1684,6 +1930,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     for (let i = 0; i < n; i++) {
       if (kind === "stack") hi = Math.max(hi, series.reduce((a, s) => a + (s.values[i] || 0), 0));
       else for (const s of series) { const v = s.values[i]; if (v != null) { hi = Math.max(hi, v); lo = Math.min(lo, v); } }
+      if (band && band.hi[i] != null) hi = Math.max(hi, band.hi[i]);
     }
     const sc = niceScale(lo, hi);
     const y = (v) => T + ph - ((v - sc.min) / (sc.max - sc.min)) * ph;
@@ -1709,6 +1956,22 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       svg.append(t);
     }
     const base = y(Math.max(sc.min, 0));
+    if (band) {
+      // One shape per run of buckets that have a range, stepped like the bars.
+      let top = [], bottom = [];
+      const flush = () => {
+        if (top.length) svg.append(svgEl("path", { d: "M" + top.concat(bottom.reverse()).map(([px, py]) => px.toFixed(1) + " " + py.toFixed(1)).join("L") + "Z", class: "band" }));
+        top = []; bottom = [];
+      };
+      for (let i = 0; i < n; i++) {
+        if (band.lo[i] == null || band.hi[i] == null) { flush(); continue; }
+        const a = kind === "line" ? x(i) + bw / 2 : x(i), b = kind === "line" ? a : x(i) + bw;
+        const yh = y(band.hi[i]), yl = y(band.lo[i]);
+        top.push([a, yh]); bottom.push([a, yl]);
+        if (b !== a) { top.push([b, yh]); bottom.push([b, yl]); }
+      }
+      flush();
+    }
     if (kind === "stack") {
       const gap = bw > 4 ? Math.min(2, bw * 0.15) : 0;
       for (let i = 0; i < n; i++) {
@@ -1746,6 +2009,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         }
         if (d) svg.append(svgEl("path", { d, class: "line " + s.cls }));
         for (const [px, py] of lone) svg.append(svgEl("circle", { cx: px, cy: py, r: 2.2, class: "dot " + s.cls }));
+      }
+    }
+    if (band) {
+      for (let i = 0; i < n; i++) {
+        const o = band.out[i];
+        if (!o || o.v == null) continue;
+        const r = Math.max(2.5, Math.min(4, bw / 3));
+        svg.append(svgEl("circle", { cx: x(i) + bw / 2, cy: Math.max(T + r, y(o.v) - (kind === "stack" && o.dir === "above" ? r + 1 : 0)), r, class: "out-dot " + o.dir }));
       }
     }
     marks.forEach((m, k) => {
@@ -1834,17 +2105,28 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const t0 = pts.length ? pts[0].t.getTime() : 0;
     const marks = currentMarks().map((m) => ({ ...m, pos: (m.time.getTime() - t0) / bucketMs }))
       .filter((m) => m.pos >= 0 && m.pos < pts.length);
-    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true }));
-    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks }));
-    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks }));
+    const bands = {
+      requests: normalBand(pts, "reqLo", "reqHi", "requests", "requests"),
+      errors: normalBand(pts, "r5Lo", "r5Hi", "r5", "r5"),
+      latency: normalBand(pts, "p95Lo", "p95Hi", "p95", "p95"),
+    };
+    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true, band: bands.requests }));
+    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks, band: bands.errors }));
+    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks, band: bands.latency }));
     const phases = phaseSeries();
     $("chart-phases").classList.toggle("hidden", !phases.length);
     if (phases.length) charts.push(drawChart($("chart-phases"), pts, phases, { stacked: true, fmt: fmtSec, marks }));
     $("phase-share").textContent = phases.length ? phaseShare(pts) : "";
     renderHeat(marks);
+    const bandName = { requests: "normal range", errors: "normal 5xx %", latency: "normal p95" };
     for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES], ["phases", phases]]) {
       const lg = document.querySelector(`.legend[data-for="${id}"]`);
       lg.replaceChildren(...series.map((s) => el("span", { class: "lg" }, el("i", { class: s.cls }), s.label)));
+      if (bands[id]) {
+        const days = Math.max(...pts.map((p) => p.base ? p.base.days : 0));
+        lg.append(el("span", { class: "lg", title: `The lowest to highest at the same time of day over the previous ${days} days of logs. A dot marks a ${fmtBucketShort(dashData.bucket_seconds)} well outside it.` },
+          el("i", { class: "c-band" }), bandName[id]));
+      }
     }
     let peak = -1;
     pts.forEach((p, i) => { if (p.s5xx > 0 && (peak < 0 || p.r5 > pts[peak].r5)) peak = i; });
@@ -1854,7 +2136,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     charts.bucketMs = bucketMs;
   }
 
-  function drawChart(fig, pts, series, { stacked = false, fmt, marks, markLabels }) {
+  function drawChart(fig, pts, series, { stacked = false, fmt, marks, markLabels, band }) {
     const n = pts.length;
     const multiDay = n && dayStr(pts[0].t) !== dayStr(pts[n - 1].t);
     const chart = plotChart(fig.querySelector(".plot"), {
@@ -1865,7 +2147,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       onSelect: (a, b) => zoomTo(pts[a].t, new Date(pts[b].t.getTime() + charts.bucketMs)),
       onClick: (i) => zoomAround(i),
       onMark: (i) => openEvents(pts[i].t),
-      marks, markLabels,
+      marks, markLabels, band,
     });
     chart.onDrag = (a, b) => { for (const c of charts) c.showSelection(a, b); };
     return chart;
@@ -1894,6 +2176,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...(p.own5 ? [tipRow("c-5xx", "5xx " + L().own_5xx, fmtInt(p.own5))] : []),
       tipRow("c-5xx", "5xx rate", fmtPct(p.r5)), tipRow("c-4xx", "4xx rate", fmtPct(p.r4)),
       ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))),
+      ...(p.base ? [el("div", { class: "tip-sub", text: `Normal at this time (previous ${p.base.days} days)` }),
+        tipRow("c-band" + (p.out.requests ? " out" : ""), "Requests", `${fmtInt(p.base.reqLo)} – ${fmtInt(p.base.reqHi)}`),
+        ...(p.base.r5Hi != null ? [tipRow("c-band" + (p.out.r5 ? " out" : ""), "5xx rate", `${fmtPct(p.base.r5Lo)} – ${fmtPct(p.base.r5Hi)}`)] : []),
+        ...(p.base.p95Hi != null ? [tipRow("c-band" + (p.out.p95 ? " out" : ""), "p95", `${fmtSec(p.base.p95Lo)} – ${fmtSec(p.base.p95Hi)}`)] : [])] : []),
       ...phaseSeries().filter((s) => p[s.key] != null).map((s) => tipRow(s.cls, s.label + " (avg)", fmtSec(p[s.key]))),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
         .map((m) => el("div", { class: "ev" + (m.detected ? " detected" : "") }, el("time", { text: hhmm(m.time) }),
@@ -1904,7 +2190,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const PANELS = [
     // Each row says which filter it is (the hidden filter_key column).
     { id: "changes", title: "What changed", rowKey: "filter_key", wide: true,
-      hint: () => `Compared with ${compareName(dashData, true)} (pick another next to the time range): error and slow rates that rose above both their own before and everything else's now, and request counts far off the usual. Click a row to filter by it.`,
+      hint: () => `Compared with ${compareName(dashData, true)} (pick another next to the time range): error and slow rates that rose above both their own before and everything else's now, and request counts far off the usual. Click a row to filter by it.` + normalSummary(),
       empty: () => num(rowsOf(dashData.panels.totals.result)[0].prev_requests) ?
         `Nothing stands out against ${compareName(dashData, true)}.` + (dashData.compare === "previous" ? " To look at a spike, drag across a chart to zoom in on it; it is then compared with the minutes just before it." : "") :
         `There are no logs in ${compareName(dashData, true)} to compare this range with.` },
@@ -1923,6 +2209,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       hint: "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF. Click one to filter by it.",
       empty: () => "No client did anything suspicious in this range." },
+    { id: "tls", title: "TLS versions and ciphers", key: "tls", wide: true,
+      hint: "What clients connected with. TLS 1.0 and 1.1 are old protocols; on TLS 1.2, a cipher without ECDHE has no forward secrecy and one without GCM or ChaCha20 is CBC, which strict policies drop. Click a row to see only that TLS version." },
+    { id: "tls_policy", title: "What a stricter TLS policy would turn away", static: true, wide: true,
+      hint: "Requests over TLS in this range that each kind of load balancer security policy would refuse, and from how many clients. Before you tighten the policy, look at who they are: below, or filter by a TLS version." },
+    { id: "tls_clients", title: "Clients on TLS 1.0 and 1.1", key: "client_ip", wide: true, wrap: "user_agent",
+      hint: "The clients a TLS 1.2 minimum would cut off, busiest first. Click a row to see only that client.",
+      empty: () => "No client used TLS 1.0 or 1.1 in this range." },
     { id: "requests", title: "Latest requests", trace: true,
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
@@ -1971,6 +2264,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const known = !p.rowKey || LINK_FILTERS.includes(key);
         const active = !p.trace && dash.filter[key] === String(value);
         const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
+          p.static ? el("tr", { class: "static" }) :
           el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`,
             onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
         r.forEach((v, i) => {
@@ -2315,5 +2609,6 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     renderHistory();
     saveTabs();
     setView(view);
+    loadSaved();
   })();
 })();

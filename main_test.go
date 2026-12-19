@@ -197,7 +197,7 @@ func TestReportCheck(t *testing.T) {
 		{Rule: "p99>2s", Table: "alb_logs", Detail: "3 timed requests in the newest 5 min of logs"},
 	}
 	var b strings.Builder
-	err := reportCheck(&b, alerts, false)
+	err := reportCheck(&b, alerts, nil, false)
 	var ce codeError
 	if !errors.As(err, &ce) || ce.code != 1 || ce.err != nil {
 		t.Fatalf("firing: %v", err)
@@ -209,7 +209,7 @@ func TestReportCheck(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
 	}
 	b.Reset()
-	if err := reportCheck(&b, alerts[1:], true); err != nil {
+	if err := reportCheck(&b, alerts[1:], nil, true); err != nil {
 		t.Fatalf("all clear: %v", err)
 	}
 	var js struct {
@@ -219,7 +219,179 @@ func TestReportCheck(t *testing.T) {
 	if err := json.Unmarshal([]byte(b.String()), &js); err != nil || js.Firing != 0 || len(js.Results) != 2 || js.Results[1].Status != "unknown" {
 		t.Errorf("json %v %s", err, b.String())
 	}
-	if err := reportCheck(&b, nil, false); !errors.As(err, &ce) || ce.code != 2 {
+	if err := reportCheck(&b, nil, nil, false); !errors.As(err, &ce) || ce.code != 2 {
 		t.Errorf("nothing to check: %v", err)
+	}
+}
+
+func TestNotifyTargets(t *testing.T) {
+	env := map[string]string{"HOOK": "https://hooks.slack.com/services/T/B/secret"}
+	getenv := func(k string) string { return env[k] }
+	rules := alertFlags{}
+	if err := rules.Set("5xx>2%"); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := notifyTargets(cli{follow: true, alerts: rules, notify: listFlag{"env:HOOK", "https://example.com/h"}}, getenv)
+	if err != nil || len(ts) != 2 || ts[0].Label != "Slack (hooks.slack.com)" || ts[1].Label != "JSON (example.com)" {
+		t.Errorf("%+v %v", ts, err)
+	}
+	if ts, err := notifyTargets(cli{follow: true, alerts: rules}, getenv); ts != nil || err != nil {
+		t.Errorf("none: %v %v", ts, err)
+	}
+	for _, c := range []cli{
+		{follow: true, notify: listFlag{"https://example.com/h"}},               // no rules
+		{check: true, alerts: rules, notify: listFlag{"https://example.com/h"}}, // check
+		{follow: true, alerts: rules, notify: listFlag{"http://example.com/h"}}, // not https
+	} {
+		if _, err := notifyTargets(c, getenv); err == nil {
+			t.Errorf("%+v: accepted", c)
+		}
+	}
+	var l listFlag
+	if l.Set("  ") == nil {
+		t.Error("empty --notify accepted")
+	}
+}
+
+func TestAlertMessage(t *testing.T) {
+	start := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	a := engine.AlertChange{Alert: engine.Alert{Rule: "5xx>2%", Table: "alb_logs", Value: "5xx 0.2%", Peak: "5xx 7.0%"},
+		Message: "Resolved 5xx>2% after 12 min: …", Started: start, Lasted: 12 * time.Minute}
+	m := alertMessage(a, "s3://b/p", start.Add(12*time.Minute))
+	if m.State != "resolved" || m.Peak != "5xx 7.0%" || m.Lasted != 12*time.Minute || m.Source != "s3://b/p" || !m.Since.Equal(start) {
+		t.Errorf("%+v", m)
+	}
+	a.Firing = true
+	if m := alertMessage(a, "", start); m.State != "firing" {
+		t.Errorf("%+v", m)
+	}
+}
+
+func TestSLOFlags(t *testing.T) {
+	var s sloFlags
+	if err := s.Set("availability=99.9%, latency=p95<500ms/7d"); err != nil || len(s) != 2 || s.String() != "availability=99.9%/30d,latency=p95<500ms/7d" {
+		t.Errorf("%v %q", err, s.String())
+	}
+	if s.Set("availability=100%") == nil {
+		t.Error("100% accepted")
+	}
+	// check takes objectives alone.
+	if err := checkCheck(cli{check: true, slos: s}); err != nil {
+		t.Error(err)
+	}
+	if _, err := notifyTargets(cli{follow: true, slos: s, notify: listFlag{"https://example.com/h"}}, os.Getenv); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestBudgetText(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	for _, c := range []struct {
+		st   engine.SLOStatus
+		want string
+	}{
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Requests: 5790, Good: f(99.48), BudgetLeft: f(-418), CoveredSeconds: 2 * 86400, State: "fast burn"},
+			"99.48% good of 5790 requests; error budget spent (518% of it used), from 2.0 days of logs; fast burn"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 7}, Requests: 100000, Good: f(99.9549), BudgetLeft: f(54.9), CoveredSeconds: 7 * 86400, State: "ok"},
+			"99.95% good of 100000 requests; 54% of the error budget left"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Requests: 100000, Good: f(99.9951), BudgetLeft: f(51), CoveredSeconds: 30 * 86400, State: "ok"},
+			"99.995% good of 100000 requests; 51% of the error budget left"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Requests: 10, Good: f(99.9), BudgetLeft: f(0.4), CoveredSeconds: 30 * 86400, State: "ok"},
+			"99.90% good of 10 requests; under 1% of the error budget left"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}}, "no requests to judge"},
+	} {
+		if got := budgetText(c.st); got != c.want {
+			t.Errorf("got  %s\nwant %s", got, c.want)
+		}
+	}
+}
+
+func TestSavedQueriesFlag(t *testing.T) {
+	for _, v := range []string{"", " ", "off", "OFF"} {
+		if st, err := (&cli{queries: v}).savedQueries(); st != nil || err != nil {
+			t.Errorf("--queries %q = %v, %v; want off", v, st, err)
+		}
+	}
+	st, err := (&cli{queries: "team/queries"}).savedQueries()
+	if err != nil || !filepath.IsAbs(st.Dir()) || !strings.HasSuffix(st.Dir(), filepath.Join("team", "queries")) {
+		t.Fatalf("--queries team/queries = %v, %v", st, err)
+	}
+}
+
+func TestCheckExport(t *testing.T) {
+	ok := cli{export: true, exportTo: "out", compression: "snappy"}
+	if err := checkExport(ok); err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string]func(*cli){
+		"no --to":     func(c *cli) { c.exportTo = " " },
+		"s3 --to":     func(c *cli) { c.exportTo = "s3://bucket/x" },
+		"compression": func(c *cli) { c.compression = "lz4" },
+		"follow":      func(c *cli) { c.follow = true },
+		"-e":          func(c *cli) { c.execute = "select 1" },
+		"alert":       func(c *cli) { c.alerts.Set("5xx>1%") },
+		"notify":      func(c *cli) { c.notify = listFlag{"https://example.com/x"} },
+	}
+	for name, f := range bad {
+		c := ok
+		f(&c)
+		if err := checkExport(c); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	for n, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -1234: "-1,234"} {
+		if got := humanInt(n); got != want {
+			t.Errorf("humanInt(%d) = %q, want %q", n, got, want)
+		}
+	}
+	// --overwrite never comes from the environment.
+	fs := flag.NewFlagSet("x", flag.ContinueOnError)
+	var c cli
+	c.exportFlags(fs)
+	if err := flagsFromEnv(fs, func(k string) string {
+		return map[string]string{"LOCAL_ATHENA_OVERWRITE": "true", "LOCAL_ATHENA_TO": "d"}[k]
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if c.overwrite || c.exportTo != "d" {
+		t.Fatalf("from the environment: overwrite %v, to %q", c.overwrite, c.exportTo)
+	}
+}
+
+func TestCacheAge(t *testing.T) {
+	for in, want := range map[string]time.Duration{"off": 0, "0": 0, "": 0, "OFF": 0, "30d": 30 * 24 * time.Hour, "36h": 36 * time.Hour, "1h": time.Hour, "1h30m": 90 * time.Minute} {
+		if got, err := parseCacheAge(in); err != nil || got != want {
+			t.Errorf("parseCacheAge(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"5m", "-1d", "x", "30days", "1.5d", "99999d"} {
+		if got, err := parseCacheAge(in); err == nil {
+			t.Errorf("parseCacheAge(%q) = %v, want an error", in, got)
+		}
+	}
+	for d, want := range map[time.Duration]string{24 * time.Hour: "1 day", 30 * 24 * time.Hour: "30 days", 36 * time.Hour: "36 hours", 90 * time.Minute: "1h30m0s"} {
+		if got := humanDuration(d); got != want {
+			t.Errorf("humanDuration(%v) = %q, want %q", d, got, want)
+		}
+	}
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	for ago, want := range map[time.Duration]string{time.Minute: "in the last hour", 5 * time.Hour: "5 hours ago", 30 * time.Hour: "yesterday", 40 * 24 * time.Hour: "40 days ago"} {
+		if got := usedAgo(now.Add(-ago), now); got != want {
+			t.Errorf("usedAgo(%v) = %q, want %q", ago, got, want)
+		}
+	}
+}
+
+func TestListCache(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "db", "logs-abc.duckdb")
+	os.MkdirAll(filepath.Dir(db), 0o700)
+	os.WriteFile(db, make([]byte, 2048), 0o600)
+	var b strings.Builder
+	if err := listCache(&b, dir, 30*24*time.Hour, time.Now().Add(31*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if out := b.String(); !strings.Contains(out, "logs-abc.duckdb  (goes at the next start)") || !strings.Contains(out, "1 entry. What no run uses for 30 days") {
+		t.Fatalf("list:\n%s", out)
 	}
 }

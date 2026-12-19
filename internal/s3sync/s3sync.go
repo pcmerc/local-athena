@@ -200,7 +200,7 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 		LocalDir: LocalDir(o.CacheDir, o.URI),
 		Label:    "s3://" + o.URI.Bucket + "/" + o.URI.DirPrefix(),
 	}
-	if err := os.MkdirAll(res.LocalDir, 0o755); err != nil {
+	if err := os.MkdirAll(res.LocalDir, 0o700); err != nil {
 		return nil, err
 	}
 	prog := Progress{Listing: true}
@@ -304,7 +304,7 @@ func localPath(cacheDir, bucket, key string) string {
 
 func download(ctx context.Context, client *s3.Client, o Options, obj object) error {
 	local := localPath(o.CacheDir, o.URI.Bucket, obj.key)
-	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
 		return err
 	}
 	out, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(o.URI.Bucket), Key: aws.String(obj.key)})

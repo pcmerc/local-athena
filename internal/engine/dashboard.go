@@ -23,6 +23,19 @@ type DashboardFilter struct {
 	Status    string `json:"status,omitempty"`  // 502, 4xx or 5xx
 	Country   string `json:"country,omitempty"` // the client's, by GeoIP: US, or - for unknown
 	ASN       string `json:"asn,omitempty"`     // the client's network, by GeoIP: AS16509, or -
+	TLS       string `json:"tls,omitempty"`     // a TLS version, such as TLSv1.2, or none for plain HTTP
+}
+
+// tlsVersions are the TLS filter's values, as the SQL each one stands for:
+// a filter picks one, so nothing from the request reaches the SQL.
+var tlsVersions = map[string]string{
+	"SSLv3": "= 'SSLv3'", "TLSv1": "= 'TLSv1'", "TLSv1.1": "= 'TLSv1.1'",
+	"TLSv1.2": "= 'TLSv1.2'", "TLSv1.3": "= 'TLSv1.3'", "none": "IS NULL",
+}
+
+// tlsExpr is a format's TLS column as text, NULL when not over TLS.
+func tlsExpr(col string) string {
+	return "NULLIF(NULLIF(CAST(" + col + " AS VARCHAR), ''), '-')"
 }
 
 // DashboardRequest picks the table, the time range [From, To) and filters.
@@ -113,6 +126,9 @@ type Dashboard struct {
 	// Deploys: target changes read from the logs, in time order; null when
 	// the format's targets aren't servers (CloudFront, S3).
 	Deploys []Deploy `json:"deploys"`
+	// SLOs: how each --slo objective stands on this table, over its own
+	// period up to the newest log entry (null when none are set).
+	SLOs []SLOStatus `json:"slos"`
 	// Traceable: the "requests" panel's rows open in the trace view, by
 	// TraceIDColumn when the logs have request IDs, else by time and client.
 	Traceable     bool    `json:"traceable"`
@@ -120,6 +136,115 @@ type Dashboard struct {
 	TraceIDColumn string  `json:"trace_id_column"`
 	ElapsedMS     float64 `json:"elapsed_ms"`
 }
+
+// The TLS panels. oldTLS: versions browsers and AWS's current policies no
+// longer accept. A strict policy also wants forward secrecy (ECDHE) and an
+// AEAD cipher (GCM or ChaCha20) on TLS 1.2; TLS 1.3 ciphers all are.
+const (
+	oldTLS    = `IN ('SSLv2', 'SSLv3', 'TLSv1', 'TLSv1.1')`
+	strictTLS = `(proto = 'TLSv1.3' OR proto = 'TLSv1.2' AND cipher LIKE 'ECDHE-%' AND (cipher LIKE '%GCM%' OR cipher LIKE '%CHACHA20%'))`
+)
+
+var tlsSQL = `WITH r AS (
+  SELECT {tls_proto} AS proto, {tls_cipher} AS cipher, {client} AS client
+  FROM {t}
+  WHERE {where}
+)
+SELECT coalesce(proto, 'none') AS tls_version, coalesce(cipher, '-') AS cipher,
+       count(*) AS requests,
+       round(100.0 * count(*) / sum(count(*)) OVER (), 2) AS "share %",
+       count(DISTINCT client) AS clients,
+       CASE WHEN proto IS NULL THEN 'not encrypted (plain HTTP)'
+            WHEN proto ` + oldTLS + ` THEN 'old protocol'
+            WHEN regexp_matches(coalesce(cipher, ''), 'RC4|3DES|DES-CBC|NULL|EXPORT|MD5') THEN 'weak cipher'
+            WHEN proto = 'TLSv1.2' AND NOT (cipher LIKE 'ECDHE-%' OR cipher LIKE 'DHE-%') THEN 'no forward secrecy'
+            WHEN proto = 'TLSv1.2' AND NOT (cipher LIKE '%GCM%' OR cipher LIKE '%CHACHA20%') THEN 'CBC cipher'
+            ELSE 'ok' END AS note
+FROM r
+GROUP BY ALL
+ORDER BY requests DESC, tls_version, cipher
+LIMIT 20`
+
+var tlsPolicySQL = `WITH r AS (
+  SELECT {tls_proto} AS proto, {tls_cipher} AS cipher, {client} AS client
+  FROM {t}
+  WHERE {where}
+    AND {tls_proto} IS NOT NULL
+), p AS (
+  SELECT 1 AS ord, 'TLS 1.2 or newer' AS policy, proto ` + oldTLS + ` AS fails, client FROM r
+  UNION ALL
+  SELECT 2, 'TLS 1.2+ with forward secrecy and GCM/ChaCha20 only', NOT coalesce(` + strictTLS + `, false), client FROM r
+  UNION ALL
+  SELECT 3, 'TLS 1.3 only', proto IS DISTINCT FROM 'TLSv1.3', client FROM r
+)
+SELECT policy, count(*) FILTER (WHERE fails) AS would_fail,
+       round(100.0 * count(*) FILTER (WHERE fails) / count(*), 2) AS "share %",
+       count(DISTINCT client) FILTER (WHERE fails) AS clients
+FROM p
+GROUP BY ord, policy
+ORDER BY ord`
+
+var tlsClientsSQL = `SELECT CAST({client} AS VARCHAR) AS client_ip, count(*) AS requests,
+       string_agg(DISTINCT {tls_proto}, ', ' ORDER BY {tls_proto}) AS tls_version,
+       mode({tls_cipher}) AS cipher,
+       mode({ua}) AS user_agent,
+       strftime(max(time), '%b %d %H:%M') AS last_seen
+FROM {t}
+WHERE {where}
+  AND {tls_proto} ` + oldTLS + `
+GROUP BY 1
+ORDER BY requests DESC, client_ip
+LIMIT 20`
+
+// condsSQL joins filter conditions, or is true when there are none.
+func condsSQL(conds []string) string {
+	if len(conds) == 0 {
+		return "true"
+	}
+	return strings.Join(conds, "\n    AND ")
+}
+
+const (
+	// baselineDays: how many earlier days the normal range is drawn from;
+	// a bucket needs minBaselineDays of them with logs at that time.
+	baselineDays    = 7
+	minBaselineDays = 3
+	maxBaselineSpan = 48 * time.Hour
+)
+
+// baselineSQL is the normal range for each bucket of the series: the
+// lowest and highest requests, 5xx rate and p95 at the same time of day on
+// each of the previous baselineDays days that has logs then. Each earlier
+// day is moved forward onto the range (a whole number of days keeps the
+// buckets aligned), and a day without a request in a bucket counts as 0.
+var baselineSQL = fmt.Sprintf(`WITH hist AS (
+  SELECT time_bucket({interval}, time + to_days(CAST(d.k AS INTEGER))) AS bucket, d.k,
+         count(*) AS requests,
+         count(*) FILTER (WHERE {status} >= 500) AS s5xx,
+         quantile_cont({lat}, 0.95) FILTER (WHERE {ok}) AS p95
+  FROM {t} JOIN range(1, %[1]d) d(k)
+    ON time >= {from} - to_days(CAST(d.k AS INTEGER)) AND time < {to} - to_days(CAST(d.k AS INTEGER))
+  WHERE time >= {from} - INTERVAL %[2]d DAY AND time < {to} - INTERVAL 1 DAY
+    AND {conds}
+  GROUP BY 1, 2
+), grid AS (
+  SELECT b.generate_series AS bucket, d.k
+  FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval}) b, range(1, %[1]d) d(k)
+  WHERE b.generate_series - to_days(CAST(d.k AS INTEGER)) >= {data_from}
+    AND b.generate_series + {interval} - to_days(CAST(d.k AS INTEGER)) <= {data_to}
+), g AS (
+  SELECT grid.bucket, coalesce(h.requests, 0) AS requests,
+         CASE WHEN h.requests > 0 THEN 100.0 * h.s5xx / h.requests END AS r5, h.p95
+  FROM grid LEFT JOIN hist h ON h.bucket = grid.bucket AND h.k = grid.k
+)
+SELECT bucket, count(*) AS days,
+       min(requests) AS req_lo, median(requests) AS req_mid, max(requests) AS req_hi,
+       min(r5) AS r5_lo, max(r5) AS r5_hi,
+       min(p95) AS p95_lo, max(p95) AS p95_hi
+FROM g
+GROUP BY bucket
+HAVING count(*) >= %[3]d
+ORDER BY bucket`, baselineDays+1, baselineDays, minBaselineDays)
 
 // ErrNoDashboard means no table has HTTP logs to chart.
 var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access): use SQL for these")
@@ -204,6 +329,16 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool) ([]str
 	}
 	if f.UserAgent != "" {
 		w = append(w, "coalesce("+d.UserAgent+", '') = "+alb.SQLString(f.UserAgent))
+	}
+	if f.TLS != "" {
+		cond, ok := tlsVersions[f.TLS]
+		switch {
+		case d.TLSProtocol == "":
+			return nil, errors.New("these logs don't record TLS versions, so they can't be filtered by one")
+		case !ok:
+			return nil, fmt.Errorf("TLS filter %q: use SSLv3, TLSv1, TLSv1.1, TLSv1.2, TLSv1.3 or none", f.TLS)
+		}
+		w = append(w, tlsExpr(d.TLSProtocol)+" "+cond)
 	}
 	switch s := strings.ToLower(strings.TrimSpace(f.Status)); {
 	case s == "":
@@ -351,6 +486,8 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 		"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
 		"{heat_interval}", fmt.Sprintf("INTERVAL '%d seconds'", heatBucket),
 		"{from}", tsLiteral(from), "{to}", tsLiteral(to),
+		"{conds}", condsSQL(conds),
+		"{data_from}", tsLiteral(dataFrom), "{data_to}", tsLiteral(dataTo),
 	)
 	fields := strings.NewReplacer(
 		"{status}", spec.Status, "{upstream}", spec.Upstream, "{own}", own,
@@ -576,6 +713,17 @@ GROUP BY 1
 ORDER BY seconds DESC
 LIMIT 10`)
 	}
+	// The normal range: what the previous days looked like at the same time
+	// of day, for ranges where a time of day means something.
+	if bucket < 86400 && span <= maxBaselineSpan {
+		queries["baseline"] = q(baselineSQL)
+	}
+	if spec.TLSProtocol != "" {
+		tq := strings.NewReplacer("{tls_proto}", tlsExpr(spec.TLSProtocol), "{tls_cipher}", tlsExpr(spec.TLSCipher))
+		queries["tls"] = q(tq.Replace(tlsSQL))
+		queries["tls_policy"] = q(tq.Replace(tlsPolicySQL))
+		queries["tls_clients"] = q(tq.Replace(tlsClientsSQL))
+	}
 	if c := changesSQL(spec, req.Filter, geo); c != "" {
 		queries["changes"] = q(c)
 	}
@@ -648,6 +796,31 @@ LIMIT 50`)
 		}
 		d.Deploys = ds
 	}()
+	if len(e.opts.SLOs) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var out []SLOStatus
+			var err error
+			for _, s := range e.opts.SLOs {
+				var st SLOStatus
+				if st, err = e.sloStatus(ctx, tbl, s); err != nil {
+					break
+				}
+				out = append(out, st)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("slos: %w", err)
+					cancel()
+				}
+				return
+			}
+			d.SLOs = out
+		}()
+	}
 	for name, q := range queries {
 		wg.Add(1)
 		go func() {

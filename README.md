@@ -130,7 +130,85 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
     Browsers allow these on `localhost` only (or HTTPS), not over plain HTTP
     on another address.
 - The checks run in the local-athena process: the browser doesn't need to be
-  open. Nothing is sent anywhere else. In Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
+  open. Nothing is sent anywhere else unless you add `--notify` (below). In
+  Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
+
+#### Objectives and error budgets
+
+`--slo` sets service level objectives. The dashboard shows how much of each
+one's error budget is left, and with `--follow` (or `check`) a budget
+burning fast is an alert:
+
+```bash
+local-athena ./logs --slo 'availability=99.9%,latency=p95<500ms/7d'
+```
+
+| Objective | Means |
+|---|---|
+| `availability=99.9%` | 99.9% of requests don't get a 5xx, over 30 days |
+| `latency=p95<500ms` | 95% of timed requests take under 500 ms (`latency=95%<500ms` says the same) |
+| `…/7d` | over 7 days instead (1d to 90d) |
+
+- The error budget is the bad requests the objective allows: 0.1% of them
+  for 99.9%. The period ends at the newest log entry and covers what logs
+  there are in it; the tile says when that is less than the whole period.
+  An objective is for the whole table: the dashboard's filters don't apply.
+- The **burn rate** is how fast the budget goes: 1× spends it exactly over
+  the period, 14.4× spends 2% of a 30-day budget in an hour. The tile shows
+  it over the newest 5 minutes, 30 minutes, 1 hour and 6 hours.
+- Two alerts come with each objective, the usual [multiwindow burn-rate
+  alerts](https://sre.google/workbook/alerting-on-slos/): a **fast burn**
+  (over 14.4× for the newest hour and the newest 5 minutes) and a **slow
+  burn** (over 6× for 6 hours and 30 minutes). Needing the short window too
+  ends the alert soon after the burning stops. They behave like any other
+  `--alert` rule: the terminal, the charts, the Live badge and `--notify`.
+- `check` prints each objective's budget after the rules (`BUDGET
+  availability 99.9% over 30 days on alb_logs: 99.95% good of 1.2M requests;
+  48% of the error budget left`) and exits 1 if one burns fast or slow.
+- Each burn rate needs 20 requests in both of its windows to judge; with
+  fewer, the alert stays as it was.
+
+#### Sending alerts to Slack or a webhook
+
+`--notify` also posts each alert, and its end, to a webhook:
+
+```bash
+export SLACK_HOOK='https://hooks.slack.com/services/…'   # or keep it in a secrets manager
+local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,stale>20m' --notify env:SLACK_HOOK
+local-athena notify-test env:SLACK_HOOK                   # check it works first
+```
+
+- A Slack [incoming webhook](https://api.slack.com/messaging/webhooks) gets
+  a readable message: the rule, the table, the value against the threshold,
+  and for the end how long it lasted and the worst it got. Any other URL
+  gets JSON:
+
+  ```json
+  {"type": "alert", "state": "resolved", "rule": "5xx>2%", "table": "alb_logs",
+   "value": "5xx 0.4%", "detail": "85 of 20400 requests in the newest 5 min of logs",
+   "peak": "5xx 21.2%", "since": "2026-12-19T09:20:20Z", "lasted_seconds": 20,
+   "at": "2026-12-19T09:20:40Z", "source": "s3://my-bucket/AWSLogs/…",
+   "message": "Resolved 5xx>2% after 20 s: …"}
+  ```
+
+  `state` is `firing`, `resolved`, or `test` from `notify-test`. Put
+  `slack:` or `json:` in front of the URL to pick the format yourself (for a
+  Slack-compatible service, or JSON to a Slack workflow).
+- A webhook URL is a password: anyone who has it can post. `env:NAME` reads
+  it from an environment variable, so it stays out of your shell history and
+  the process list (`LOCAL_ATHENA_NOTIFY` works too). local-athena never
+  prints it: the terminal says `Slack (hooks.slack.com)`, and errors name
+  only the host.
+- Only `https://` URLs are accepted, and redirects aren't followed (a
+  redirect would send the alert somewhere you didn't name). The proxy
+  settings in `HTTPS_PROXY` apply.
+- Sending happens in the background, so a slow webhook doesn't hold up the
+  checks. A failed send is tried again 3 times over about 40 seconds (longer
+  if the server asks with `Retry-After`), then the terminal says it wasn't
+  sent. At most 10 messages a minute go to each webhook; past that, the
+  terminal says so and they resume once the minute allows.
+- Repeat `--notify` for more than one webhook. It needs `--follow` and
+  `--alert`; `check` doesn't send anything, its exit code is for your script.
 
 #### Checking from a script
 
@@ -152,6 +230,52 @@ the check. `--format json` prints the results as JSON instead. It takes
 the usual flags (`--since`, `--cache-dir`, `--profile`…), imports what is
 new into the cache, and leaves no events behind. `stale>20m` checks against
 the clock: no new logs for 20 minutes.
+
+### Converting to Parquet
+
+`local-athena export` writes each table as Parquet: a folder per table and
+a folder per day inside it, Hive style, which Athena, Spark, pandas and
+DuckDB read as they are. The files are a fraction of the size of the
+gzipped logs, and much faster to query.
+
+```bash
+local-athena export ./logs --to ./parquet
+local-athena export s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --to ./parquet --tables alb_logs
+```
+
+```text
+alb_logs  20,560 rows  3 days  3 files  1.6 MB  /home/me/parquet/alb_logs
+waf_logs  39,984 rows  3 days  3 files  2.9 MB  /home/me/parquet/waf_logs
+```
+
+```text
+parquet/
+  alb_logs/
+    day=2026-12-13/data_0.parquet
+    day=2026-12-14/data_0.parquet
+  alb_logs.athena.sql
+```
+
+Next to each table folder goes `<table>.athena.sql`: a `CREATE EXTERNAL
+TABLE` for Athena with partition projection, so new `day=` folders show up
+without `MSCK REPAIR TABLE`. Upload the folder (`aws s3 sync parquet
+s3://your-bucket/prefix/`), put that location in the file where it says
+`s3://YOUR-BUCKET/YOUR-PREFIX`, and run it in Athena.
+
+- It reads the logs as every other mode does, through the same cache, so
+  `--since`, `--until`, `--log-format` and the S3 flags work here too.
+  `--tables` picks tables (comma-separated), `--compression` picks `snappy`
+  (the default, which every reader takes), `zstd`, `gzip` or `none`.
+- `source_file` is written relative to the source folder (or as the
+  `s3://` URI), so the files don't carry your machine's folder names.
+- A table that is already in `--to` stops the export before anything is
+  written. `--overwrite` replaces it, but only if it looks like an earlier
+  export (nothing but `day=…` folders of `.parquet` files); anything else is
+  left alone. A table is written to a hidden folder first, checked to hold
+  every row, and only then swapped in, so a failed or cancelled export
+  leaves the previous one as it was. A new `--to` folder is made `0700`.
+- `--to` can't be inside the logs folder, where the next run would read the
+  export as more logs.
 
 ### Try it without AWS
 
@@ -182,7 +306,7 @@ docker run --rm -p 127.0.0.1:8642:8642 \
 ```
 
 Then open <http://localhost:8642>. The container reads logs from `/data` and
-keeps the parsed-log cache, S3 downloads and REPL history in `/cache`; with a
+keeps the parsed-log cache, S3 downloads, saved queries and REPL history in `/cache`; with a
 named volume there, later runs import only new files. Pin a version with a
 tag such as `ghcr.io/pcmerc/local-athena:0.3`.
 
@@ -229,7 +353,8 @@ Good to know:
   `--user "$(id -u):$(id -g)"`.
 - The image sets its defaults through environment variables
   (`LOCAL_ATHENA_SOURCE=/data`, `LOCAL_ATHENA_HOST=0.0.0.0`,
-  `LOCAL_ATHENA_NO_BROWSER=true`, `LOCAL_ATHENA_CACHE_DIR=/cache`). Every
+  `LOCAL_ATHENA_NO_BROWSER=true`, `LOCAL_ATHENA_CACHE_DIR=/cache`,
+  `LOCAL_ATHENA_QUERIES=/cache/queries`). Every
   flag works that way, e.g. `-e LOCAL_ATHENA_MEMORY_LIMIT=4GB`.
 
 ### Docker Compose
@@ -258,6 +383,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   the load balancer's own and the targets'), p95 and p99 target response
   time, and distinct clients, each compared with the same length of time just
   before.
+- With `--slo`, a tile per [objective](#objectives-and-error-budgets): the
+  error budget left, the share of good requests, and the burn rate over the
+  newest 5 minutes to 6 hours. Hover it for the numbers behind it.
 - **vs** next to the time range picks what those figures and **What changed**
   compare against: the period just before (the default), the same hours **a
   day earlier** or **a week earlier**, which tells a normal Monday-morning
@@ -275,6 +403,15 @@ It opens on the **Dashboard**, built for "what just happened?":
   on the response time chart, not on this one. A panel lists the paths that
   took the most time all told (requests × time), each split the same way:
   where a slowdown costs most.
+- The **normal range**, a grey band behind the request, error rate and p95
+  charts: the lowest to highest at the same time of day over the previous
+  7 days of logs, with the same filters. It tells a Monday-morning peak or a
+  nightly batch's errors from something new. A red dot marks a bucket well
+  outside it: past it by more than chance would put it (two standard errors
+  for the 5xx rate, a quarter for p95, and only with 20 requests or more in
+  the bucket), so the dots stay on what is unusual. **What changed** sums
+  them up, and hovering a bucket shows its normal range. It needs logs from
+  3 earlier days at those times, and shows for ranges up to 2 days.
 - **5xx by target** is a heatmap: a row per target (edge location for
   CloudFront, operation for S3), a column per slice of the range, darker
   the higher that slice's 5xx rate (full at 25%). One bad instance stands
@@ -305,6 +442,19 @@ It opens on the **Dashboard**, built for "what just happened?":
   blocked, when WAF logs are loaded alongside. Each row says why it was
   flagged. These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client.
+- **TLS**, for the question before tightening a load balancer's security
+  policy: who would it cut off? **TLS versions and ciphers** lists what
+  clients connected with (`none` is plain HTTP), noting old protocols (TLS
+  1.0 and 1.1), TLS 1.2 ciphers without forward secrecy (no ECDHE) and CBC
+  ciphers. **What a stricter TLS policy would turn away** counts the
+  requests and clients that a TLS 1.2 minimum, a strict TLS 1.2 policy
+  (forward secrecy and GCM or ChaCha20 only, like AWS's `…-Res-…` policies)
+  and TLS 1.3 only would each refuse. **Clients on TLS 1.0 and 1.1** names
+  them, with their user agent: often one old integration rather than many
+  browsers. Click a version to filter by it (`tls=TLSv1` in a link, or
+  `none`). For ALB, Classic ELB, CloudFront and S3 access logs; NLB TLS
+  logs have SQL samples for the same. Check the cipher list of the AWS
+  policy you have in mind before you switch.
 - Ranges from the last 15 minutes to the last 7 days *of the logs* (not of the
   clock, since logs are often a few days old), all of them, or exact UTC
   times. With several load balancers in the logs, a picker narrows to one.
@@ -458,6 +608,35 @@ The **SQL** view:
   value otherwise. Pick the X column and which number columns to plot; each
   tab remembers its choice.
 - Progress bar and **Cancel** for long queries, plus a history of what you ran.
+- **Save** (`Ctrl/⌘+S`) keeps a query by name; the **Saved** tab lists them
+  to open again. See [Saved queries](#saved-queries).
+
+### Saved queries
+
+Saved queries are plain `.sql` files, one per query, in a folder: by default
+`local-athena/queries` in your config folder (`~/.config` on Linux,
+`~/Library/Application Support` on macOS, `%AppData%` on Windows). Point
+`--queries` at a folder in your project to keep them in git with the rest of
+the team's work, or give `--queries off` to turn saving off.
+
+```bash
+local-athena ./logs --queries ./queries     # the UI's Saved tab reads and writes ./queries
+local-athena ./logs -e @"slow targets" --format csv   # run one from a script
+```
+
+A `--` comment on a query's first line shows in the Saved tab as what it is
+for. Saving under a name that's taken asks before replacing it; saving the
+query a tab was opened from replaces it without asking. In the terminal,
+`.saved` lists them, `.run NAME` runs one and `.save NAME` saves the last
+query you ran (`.save! NAME` replaces one).
+
+Names are letters, digits, spaces and `_ - .`, up to 64, starting with a
+letter or digit, so a name is always one file in that folder and never a
+path. Files are written as `0600` in a `0700` folder, by writing a new file
+and renaming it over the old one, so a save is never half done. Links and
+anything else that isn't a plain file are left alone, and a folder that
+every user on the machine can write to is refused, as `ssh` does with its
+keys: a query someone else put there would run as you.
 
 **Aa** in the top bar sets the text size for the whole UI (90% to 150%;
 `Ctrl/⌘+Alt+=` and `Ctrl/⌘+Alt+−` step it, `Ctrl/⌘+Alt+0` resets it). The
@@ -485,6 +664,7 @@ table, column and function names. Dot commands:
 |---|---|
 | `.tables`, `.schema [table]` | list tables / columns with descriptions |
 | `.samples`, `.sample N` | list / run the sample queries |
+| `.saved`, `.run NAME`, `.save NAME` | list / run [saved queries](#saved-queries), save the last query (`.save!` replaces) |
 | `.mode table\|csv\|tsv\|json\|jsonl\|line` | output format |
 | `.limit N` | most rows shown (0 = all) |
 | `.output FILE` | write results to a file (`.output` alone to go back) |
@@ -597,7 +777,8 @@ You can also create your own tables and views, and they persist in the cache.
 | `--port`, `--host` | `8642`, `127.0.0.1` | web UI address (the next free port is used if taken) |
 | `--allow-host` | | extra names the UI may be reached by, comma-separated (`*` for any) |
 | `--no-browser` | | just print the URL |
-| `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above) |
+| `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
+| `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
@@ -605,9 +786,12 @@ You can also create your own tables and views, and they persist in the cache.
 | `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc` or `waf` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
+| `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
 | `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow` and `check` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
+| `--notify` | | with `--alert`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access |
@@ -623,6 +807,41 @@ disappeared (or now fall outside `--since`/`--until`) are removed from the
 table, so the table always matches what is on disk. The cache is a regular
 DuckDB database, so you can open it with the `duckdb` CLI as well. Only one
 process can have it open for writing at a time.
+
+### Cleaning up the cache
+
+Each source gets its own cache database, and S3 sources their own downloads,
+so a cache folder used for many sources keeps growing. local-athena cleans
+it up as it goes: every run marks the cache of the source it reads as used
+(again every 20 minutes while it runs), and at start it removes the cache
+database and S3 downloads of any source no run has used for 30 days. Opening
+such a source again imports (and downloads) it again.
+
+```bash
+local-athena cache                          # what is cached, how big, and when it was last used
+local-athena cache prune --older-than 7d    # remove what no run used for a week, now
+local-athena cache prune --dry-run          # just list what would go
+local-athena ./logs --cache-max-age 90d     # keep things longer (off: never remove anything)
+```
+
+```text
+in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
+35 days ago        11.0 MB  database  old-logs-8ff2756447.duckdb  (goes at the next start)
+40 days ago       812.4 MB  s3        s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/  (goes at the next start)
+```
+
+- Only cache databases (`db/`) and S3 downloads (`s3/`) are removed. GeoIP
+  databases, dashboard events, saved queries and the REPL history stay.
+- S3 downloads are judged file by file: a file goes only when no source
+  that covers it (an `s3://` prefix it is under) has been used within the
+  age, so a longer prefix you still use keeps its files.
+- Nothing is removed that was used in the last hour: a running local-athena
+  marks its cache every 20 minutes, so another one never pulls it away.
+- When a version with cleanup first runs, whatever is cached already counts
+  as used that day, so nothing goes for 30 days after an upgrade.
+- Links in the cache are never followed. Folders local-athena makes in it
+  are private to you (`0700`), and so is a new REPL history (`0600`), since
+  they hold your logs and the queries you typed.
 
 ## Development
 

@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,16 +20,22 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
+	"github.com/pcmerc/local-athena/internal/cache"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/logformat"
+	"github.com/pcmerc/local-athena/internal/notify"
+	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/repl"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -44,8 +51,11 @@ NLB, Classic), CloudFront, S3 server access, VPC Flow Logs and WAF.
 Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix>
   local-athena sample <folder> [--log-format F|all]   write demo logs
-  local-athena check <source> --alert RULE [flags]    check alert rules once; exit 1 if any fires
+  local-athena check <source> --alert RULE [flags]    check alert rules (or --slo burn rates) once; exit 1 if any fires
+  local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
+  local-athena notify-test <webhook | env:NAME>...    send a test message to --notify webhooks
   local-athena geoip download                         fetch free GeoIP databases
+  local-athena cache [prune]                          list what is cached, or remove what has not been used
   local-athena version
 
 Opens a SQL editor in your browser. The first run parses every log file
@@ -68,6 +78,25 @@ from LOCAL_ATHENA_SOURCE. Flags on the command line win.
 Flags:
 `
 
+const exportUsage = `Usage: local-athena export <folder | file | s3://bucket/prefix/> --to DIR [flags]
+
+Writes each log table as Parquet, a folder per table and a folder per day
+inside it (DIR/alb_logs/day=2026-12-15/data_0.parquet), which Athena, Spark,
+pandas and DuckDB read as they are. Next to each folder goes
+<table>.athena.sql, a CREATE TABLE for Athena over the files once uploaded.
+
+It reads the logs as local-athena always does, through the same cache, so
+--since, --until and --log-format work here too. A table already in DIR is
+left alone unless --overwrite is given, and then only if it is an earlier
+export.
+
+Examples:
+  local-athena export ./logs --to ./parquet
+  local-athena export s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --to ./parquet --tables alb_logs
+
+Flags:
+`
+
 type cli struct {
 	port      int
 	host      string
@@ -86,14 +115,23 @@ type cli struct {
 	since     string
 	until     string
 	cacheDir  string
+	cacheAge  string
 	geoip     string
+	queries   string
 
 	follow      bool
 	check       bool // the check command: the --alert rules once, then exit
+	export      bool // the export command: write the tables as Parquet, then exit
+	exportTo    string
+	overwrite   bool
+	compression string
+	tablesOnly  string
 	followEvery time.Duration
 	events      string
 	alerts      alertFlags
 	alertQuiet  time.Duration
+	notify      listFlag
+	slos        sloFlags
 
 	profile    string
 	region     string
@@ -112,7 +150,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.allowHosts, "allow-host", "", "extra host names the web UI may be reached by, comma-separated (e.g. behind a proxy; * allows any)")
 	fs.BoolVar(&c.noBrowser, "no-browser", false, "do not open a browser; just print the URL")
 	fs.BoolVar(&c.repl, "repl", false, "query in the terminal instead of the browser (reads a script if stdin is not a terminal)")
-	fs.StringVar(&c.execute, "e", "", "run these SQL statements, print the results and exit")
+	fs.StringVar(&c.execute, "e", "", "run these SQL statements, print the results and exit; @NAME runs the saved query NAME")
 	fs.StringVar(&c.execute, "execute", "", "same as -e")
 	fs.StringVar(&c.format, "format", "table", "terminal output: "+strings.Join(repl.Modes, ", "))
 	fs.IntVar(&c.limit, "limit", -1, "most rows printed in the terminal (0 = all; default 1000 for table, all otherwise)")
@@ -126,6 +164,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
+	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this `long` (e.g. 30d or 12h; off keeps everything)")
+	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
 
 	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself")
@@ -133,6 +173,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
 	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m or stale>20m (no new logs for 20 minutes); repeat it or separate rules with commas")
+	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
+	fs.Var(&c.notify, "notify", "with --alert: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
@@ -158,11 +200,12 @@ const envPrefix = "LOCAL_ATHENA_"
 // (upper case, dashes as underscores), before the command line is parsed so
 // that flags given there still win. The Docker image sets its defaults so.
 // Single-letter aliases and --version are left out: LOCAL_ATHENA_VERSION is
-// too likely to mean something else (say, which image tag to run).
+// too likely to mean something else (say, which image tag to run). So is
+// --overwrite: replacing files is asked for on the command line or not at all.
 func flagsFromEnv(fs *flag.FlagSet, getenv func(string) string) error {
 	var err error
 	fs.VisitAll(func(f *flag.Flag) {
-		if len(f.Name) == 1 || f.Name == "version" {
+		if len(f.Name) == 1 || f.Name == "version" || f.Name == "overwrite" {
 			return
 		}
 		name := envPrefix + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
@@ -226,7 +269,7 @@ func (c codeError) Unwrap() error { return c.err }
 // runCheck is the check command: exit 0 when no rule fires, 1 when one
 // does, 2 when the logs can't be checked.
 func runCheck(args []string) error {
-	err := runMain(args, true)
+	err := runMain(args, "check")
 	var ce codeError
 	if err == nil || errors.As(err, &ce) {
 		return err
@@ -241,6 +284,12 @@ func run(args []string) error {
 			return runSample(args[1:])
 		case "check":
 			return runCheck(args[1:])
+		case "export":
+			return runMain(args[1:], "export")
+		case "cache":
+			return runCache(args[1:])
+		case "notify-test":
+			return runNotifyTest(args[1:])
 		case "geoip":
 			return runGeoIP(args[1:])
 		case "version":
@@ -248,17 +297,27 @@ func run(args []string) error {
 			return nil
 		}
 	}
-	return runMain(args, false)
+	return runMain(args, "")
 }
 
-func runMain(args []string, check bool) error {
-	c := cli{check: check}
+// runMain runs local-athena in mode: "" (the UI or the terminal), "check" or
+// "export".
+func runMain(args []string, mode string) error {
+	c := cli{check: mode == "check", export: mode == "export"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
 		fs.PrintDefaults()
 	}
 	c.flags(fs)
+	if c.export {
+		fs.Init("local-athena export", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), exportUsage)
+			fs.PrintDefaults()
+		}
+		c.exportFlags(fs)
+	}
 	if err := flagsFromEnv(fs, os.Getenv); err != nil {
 		return err
 	}
@@ -288,7 +347,35 @@ func runMain(args []string, check bool) error {
 	if err != nil {
 		return err
 	}
+	targets, err := notifyTargets(c, os.Getenv)
+	if err != nil {
+		return err
+	}
+	saved, err := c.savedQueries()
+	if err != nil {
+		return err
+	}
+	maxAge, err := parseCacheAge(c.cacheAge)
+	if err != nil {
+		return fmt.Errorf("--cache-max-age: %w", err)
+	}
+	// -e @NAME: found now, so that a wrong name fails before the logs load.
+	var runSaved *queries.Query
+	if name, ok := strings.CutPrefix(strings.TrimSpace(c.execute), "@"); ok {
+		if saved == nil {
+			return errors.New("-e @NAME runs a saved query, but saved queries are off (--queries off)")
+		}
+		q, err := saved.Get(name)
+		if err != nil {
+			return fmt.Errorf("-e @%s: %w", name, err)
+		}
+		runSaved = &q
+	}
 	switch {
+	case c.export:
+		if err := checkExport(c); err != nil {
+			return err
+		}
 	case c.check:
 		if err := checkCheck(c); err != nil {
 			return err
@@ -298,9 +385,29 @@ func runMain(args []string, check bool) error {
 			return err
 		}
 	}
+	if c.follow || c.check {
+		// An objective's fast and slow burns are alerts like the others.
+		c.alerts = append(c.alerts, engine.BurnRules(c.slos)...)
+	}
 	// following is set once the first import is done and --follow takes
 	// over: from then on an S3 check is quiet unless it finds something.
 	var following atomic.Bool
+	var notifier *notify.Notifier
+	if len(targets) > 0 {
+		notifier = notify.New(targets, notify.Options{
+			UserAgent: "local-athena/" + version,
+			Logf: func(f string, a ...any) {
+				fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(f, a...))
+			},
+		})
+		defer func() {
+			// What is queued gets a few seconds to go out.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			notifier.Close(ctx)
+		}()
+	}
+	var notifySource string
 	opts := engine.Options{
 		Table:       c.table,
 		Format:      c.logFormat,
@@ -311,8 +418,10 @@ func runMain(args []string, check bool) error {
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
 		AlertQuiet:  c.alertQuiet,
+		SLOs:        c.slos,
 		OnAlert: func(a engine.AlertChange) {
 			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), a.Message)
+			notifier.Send(alertMessage(a, notifySource, time.Now()))
 		},
 	}
 	src := pos[0]
@@ -332,7 +441,7 @@ func runMain(args []string, check bool) error {
 		opts.Source = s3sync.LocalDir(so.CacheDir, u)
 		opts.SourceLabel = "s3://" + u.Bucket + "/" + u.DirPrefix()
 		opts.NamePrefix = strings.TrimPrefix(u.Prefix, u.DirPrefix())
-		if err := os.MkdirAll(opts.Source, 0o755); err != nil {
+		if err := os.MkdirAll(opts.Source, 0o700); err != nil {
 			return err
 		}
 		opts.Refresh = func(ctx context.Context) error {
@@ -364,6 +473,10 @@ func runMain(args []string, check bool) error {
 		}
 		opts.Source = abs
 	}
+	notifySource = opts.SourceLabel
+	if notifySource == "" {
+		notifySource = opts.Source
+	}
 
 	switch {
 	case c.lazy, c.noCache:
@@ -376,8 +489,8 @@ func runMain(args []string, check bool) error {
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
 	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourceKey(src)+".json")
-	if c.check {
-		// A check reports on stdout and leaves no events behind.
+	if c.check || c.export {
+		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
 	}
 	for _, p := range strings.Split(c.events, ",") {
@@ -406,6 +519,20 @@ func runMain(args []string, check bool) error {
 		opts.GeoIP = geo
 	}
 
+	// This run's cache is marked as used before anything unused is removed,
+	// and again while it runs, so another local-athena never removes it.
+	var s3Dir string
+	if s3sync.IsS3(src) {
+		s3Dir = opts.Source
+	}
+	if err := cache.Use(c.cacheDir, opts.DBPath, s3Dir, time.Now()); err != nil {
+		fmt.Fprintf(os.Stderr, "Could not mark the cache as used: %v\n", err)
+	}
+	if maxAge > 0 {
+		pruneCache(c.cacheDir, maxAge, opts.DBPath, s3Dir)
+	}
+	go cache.KeepUsing(context.Background(), c.cacheDir, opts.DBPath, s3Dir)
+
 	e, err := engine.Open(opts)
 	if err != nil {
 		return err
@@ -428,8 +555,15 @@ func runMain(args []string, check bool) error {
 		}
 	}
 	printStats(st, opts)
+	if c.export {
+		return runExport(ctx, os.Stdout, e, c)
+	}
 	if c.check {
-		return reportCheck(os.Stdout, e.Alerts(), c.format == "json")
+		slos, err := e.SLOs(ctx, "")
+		if err != nil {
+			return err
+		}
+		return reportCheck(os.Stdout, e.Alerts(), slos, c.format == "json")
 	}
 
 	limit := c.limit
@@ -439,10 +573,12 @@ func runMain(args []string, check bool) error {
 			limit = 1000
 		}
 	}
-	r := &repl.REPL{Engine: e, Mode: c.format, Limit: limit,
+	r := &repl.REPL{Engine: e, Mode: c.format, Limit: limit, Queries: saved,
 		HistoryPath: filepath.Join(c.cacheDir, "history")}
 
 	switch {
+	case runSaved != nil:
+		return r.RunSaved(ctx, *runSaved)
 	case c.execute != "":
 		return r.RunScript(ctx, strings.NewReader(c.execute))
 	case c.repl && !term.IsTerminal(int(os.Stdin.Fd())):
@@ -456,6 +592,7 @@ func runMain(args []string, check bool) error {
 
 	srv := server.New(e)
 	srv.Verbose = c.verbose
+	srv.Queries = saved
 	for _, h := range strings.Split(c.allowHosts, ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			srv.AllowedHosts = append(srv.AllowedHosts, h)
@@ -484,12 +621,462 @@ func runMain(args []string, check bool) error {
 			}
 			fmt.Fprintf(os.Stderr, "Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
 		}
+		if len(targets) > 0 {
+			var names []string
+			for _, t := range targets {
+				names = append(names, t.Label)
+			}
+			fmt.Fprintf(os.Stderr, "Sending alerts to %s.\n", strings.Join(names, ", "))
+		}
 		go e.Follow(ctx, c.followEvery, followReport(e.Stats()))
 	}
 	if !c.noBrowser {
 		openBrowser(url)
 	}
 	return srv.Serve(ctx)
+}
+
+// listFlag collects a flag given more than once.
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+
+func (l *listFlag) Set(v string) error {
+	if strings.TrimSpace(v) == "" {
+		return errors.New("give a value")
+	}
+	*l = append(*l, v)
+	return nil
+}
+
+// exportFlags are the export command's own flags.
+func (c *cli) exportFlags(fs *flag.FlagSet) {
+	fs.StringVar(&c.exportTo, "to", "", "`folder` to write to: a folder per table goes in it (made if missing)")
+	fs.BoolVar(&c.overwrite, "overwrite", false, "replace tables exported to --to before (only folders of day=… Parquet files are replaced)")
+	fs.StringVar(&c.compression, "compression", "snappy", "Parquet compression: "+strings.Join(engine.ExportCodecs, ", ")+" (snappy is what every reader takes)")
+	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every log table)")
+}
+
+func checkExport(c cli) error {
+	switch {
+	case strings.TrimSpace(c.exportTo) == "":
+		return errors.New("say where the Parquet files go: --to DIR")
+	case strings.Contains(c.exportTo, "://"):
+		return errors.New("--to is a folder on this machine; upload it afterwards (say, with aws s3 sync)")
+	case !slices.Contains(engine.ExportCodecs, strings.ToLower(strings.TrimSpace(c.compression))):
+		return fmt.Errorf("--compression must be one of %s", strings.Join(engine.ExportCodecs, ", "))
+	case c.follow || c.execute != "" || c.repl:
+		return errors.New("export writes the files once and exits: leave out --follow, -e and --repl")
+	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0:
+		return errors.New("export doesn't watch anything: leave out --alert, --slo and --notify")
+	}
+	return nil
+}
+
+// runExport writes the tables and lists what it wrote.
+func runExport(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
+	var tables []string
+	for _, t := range strings.Split(c.tablesOnly, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			tables = append(tables, t)
+		}
+	}
+	started := time.Now()
+	got, err := e.ExportParquet(ctx, engine.ExportOptions{
+		Dir: c.exportTo, Tables: tables, Compression: c.compression, Overwrite: c.overwrite,
+		Progress: func(table string, rows int64) {
+			fmt.Fprintf(os.Stderr, "Writing %s (%s rows)…\n", table, humanInt(rows))
+		},
+	})
+	if err != nil {
+		return err
+	}
+	// Names on the left, figures lined up on the right, then the folder.
+	cells := make([][]string, len(got))
+	width := make([]int, 5)
+	var notes []string
+	for i, x := range got {
+		cells[i] = []string{x.Table, humanInt(x.Rows) + " rows", plural(x.Days, "day"), plural(x.Files, "file"), s3sync.HumanBytes(x.Bytes)}
+		for j, v := range cells[i] {
+			width[j] = max(width[j], utf8.RuneCountInString(v))
+		}
+		if x.DDLNote != "" {
+			notes = append(notes, fmt.Sprintf("No Athena CREATE TABLE for %s: %s.", x.Table, x.DDLNote))
+		}
+	}
+	for i, x := range got {
+		fmt.Fprintf(w, "%-*s", width[0], cells[i][0])
+		for j := 1; j < len(cells[i]); j++ {
+			fmt.Fprintf(w, "  %*s", width[j], cells[i][j])
+		}
+		fmt.Fprintf(w, "  %s\n", x.Dir)
+	}
+	for _, n := range notes {
+		fmt.Fprintln(os.Stderr, n)
+	}
+	dir, _ := filepath.Abs(c.exportTo)
+	fmt.Fprintf(os.Stderr, "Done in %s. For Athena, upload the folder (aws s3 sync %s s3://YOUR-BUCKET/YOUR-PREFIX/)\nand run the <table>.athena.sql next to each table folder, with that location filled in.\n",
+		time.Since(started).Round(100*time.Millisecond), dir)
+	return nil
+}
+
+// humanInt writes n with thousands separators.
+func humanInt(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0 && s[i-1] != '-'; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+const cacheUsage = `Usage:
+  local-athena cache                        list each source's cache database and S3 downloads
+  local-athena cache prune [--older-than 30d] [--dry-run]
+                                            remove what no run has used for that long
+
+Every run marks the cache of the source it reads as used, and at start
+removes what no run has used for --cache-max-age (30 days unless set).
+GeoIP databases, dashboard events, saved queries and the REPL history are
+never removed.
+
+Flags:
+`
+
+// runCache is the cache command.
+func runCache(args []string) error {
+	prune := len(args) > 0 && args[0] == "prune"
+	if prune {
+		args = args[1:]
+	}
+	fs := flag.NewFlagSet("local-athena cache", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), cacheUsage)
+		fs.PrintDefaults()
+	}
+	cacheDir := fs.String("cache-dir", defaultCacheDir(), "the cache folder local-athena runs with")
+	maxAge := fs.String("cache-max-age", "30d", "what local-athena removes at start, as the main command takes it")
+	olderThan := fs.String("older-than", "", "with prune: remove what no run has used for this long (default: --cache-max-age, or 30d if that is off)")
+	dryRun := fs.Bool("dry-run", false, "with prune: list what would go, and remove nothing")
+	if err := flagsFromEnv(fs, os.Getenv); err != nil {
+		return err
+	}
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		fs.Usage()
+		return fmt.Errorf("unexpected %q", pos[0])
+	}
+	auto, err := parseCacheAge(*maxAge)
+	if err != nil {
+		return fmt.Errorf("--cache-max-age: %w", err)
+	}
+	if !prune {
+		if *olderThan != "" || *dryRun {
+			return errors.New("--older-than and --dry-run go with local-athena cache prune")
+		}
+		return listCache(os.Stdout, *cacheDir, auto, time.Now())
+	}
+	age := auto
+	if *olderThan != "" {
+		if age, err = parseAge(strings.ToLower(strings.TrimSpace(*olderThan))); err != nil {
+			return fmt.Errorf("--older-than: %w", err)
+		}
+		if age < cache.MinAge {
+			return fmt.Errorf("--older-than: at least %s; a running local-athena marks its cache as used every %d minutes", humanDuration(cache.MinAge), int(cache.KeepEvery/time.Minute))
+		}
+	} else if age == 0 {
+		age = 30 * 24 * time.Hour
+	}
+	gone, err := cache.Prune(*cacheDir, cache.PruneOptions{OlderThan: age, DryRun: *dryRun})
+	if err != nil && len(gone) == 0 {
+		return err
+	}
+	var bytes int64
+	for _, g := range gone {
+		fmt.Printf("%-8s  %9s  %s\n", g.Kind, s3sync.HumanBytes(g.Bytes), g.Name)
+		bytes += g.Bytes
+	}
+	verb := "Removed"
+	if *dryRun {
+		verb = "Would remove"
+	}
+	if len(gone) == 0 {
+		fmt.Fprintf(os.Stderr, "Nothing in the cache has gone unused for %s.\n", humanDuration(age))
+	} else {
+		fmt.Fprintf(os.Stderr, "%s %s (%s) that no run used in %s.\n", verb, entries(len(gone)), s3sync.HumanBytes(bytes), humanDuration(age))
+	}
+	return err
+}
+
+// listCache prints what is cached, most recently used first.
+func listCache(w io.Writer, cacheDir string, auto time.Duration, now time.Time) error {
+	list, err := cache.List(cacheDir)
+	if err != nil {
+		return err
+	}
+	abs, _ := filepath.Abs(cacheDir)
+	fmt.Fprintf(w, "Cache folder: %s\n\n", abs)
+	if len(list) == 0 {
+		fmt.Fprintln(w, "Nothing cached yet.")
+		return nil
+	}
+	var total int64
+	for _, en := range list {
+		note := ""
+		if auto > 0 && now.Sub(en.LastUsed) >= auto {
+			note = "  (goes at the next start)"
+		}
+		fmt.Fprintf(w, "%-16s  %9s  %-8s  %s%s\n", usedAgo(en.LastUsed, now), s3sync.HumanBytes(en.Bytes), en.Kind, en.Name, note)
+		total += en.Bytes
+	}
+	fmt.Fprintf(w, "\n%s in %s.", s3sync.HumanBytes(total), entries(len(list)))
+	if auto > 0 {
+		fmt.Fprintf(w, " What no run uses for %s is removed when local-athena starts (--cache-max-age).\n", humanDuration(auto))
+	} else {
+		fmt.Fprintln(w, " Nothing is removed by itself (--cache-max-age off); local-athena cache prune does it.")
+	}
+	return nil
+}
+
+func entries(n int) string {
+	if n == 1 {
+		return "1 entry"
+	}
+	return strconv.Itoa(n) + " entries"
+}
+
+// usedAgo says when something was last used, roughly.
+func usedAgo(t, now time.Time) string {
+	d := now.Sub(t)
+	switch {
+	case d < time.Hour:
+		return "in the last hour"
+	case d < 24*time.Hour:
+		return plural(int(d/time.Hour), "hour") + " ago"
+	case d < 48*time.Hour:
+		return "yesterday"
+	}
+	return plural(int(d/(24*time.Hour)), "day") + " ago"
+}
+
+// parseCacheAge reads --cache-max-age: 0 for off.
+func parseCacheAge(s string) (time.Duration, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "off" || s == "0" || s == "" {
+		return 0, nil
+	}
+	d, err := parseAge(s)
+	if err != nil {
+		return 0, err
+	}
+	if d < cache.MinAge {
+		return 0, fmt.Errorf("at least %s, or off", humanDuration(cache.MinAge))
+	}
+	return d, nil
+}
+
+// parseAge reads an age such as 30d, 36h or 1h30m.
+func parseAge(s string) (time.Duration, error) {
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		days, err := strconv.Atoi(n)
+		if err != nil || days < 0 || days > 3650 {
+			return 0, fmt.Errorf("%q is not an age such as 30d or 12h", s)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("%q is not an age such as 30d or 12h", s)
+	}
+	return d, nil
+}
+
+// humanDuration writes d in days when it is whole days, else as Go does.
+func humanDuration(d time.Duration) string {
+	if d >= 24*time.Hour && d%(24*time.Hour) == 0 {
+		return plural(int(d/(24*time.Hour)), "day")
+	}
+	if d%time.Hour == 0 {
+		return plural(int(d/time.Hour), "hour")
+	}
+	return d.String()
+}
+
+// pruneCache removes what has not been used for maxAge, keeping this run's
+// own cache, and says what went. It never stops the run.
+func pruneCache(cacheDir string, maxAge time.Duration, db, s3Dir string) {
+	gone, err := cache.Prune(cacheDir, cache.PruneOptions{OlderThan: maxAge, Keep: []string{db, s3Dir}})
+	if len(gone) > 0 {
+		var names []string
+		var bytes int64
+		for _, g := range gone {
+			names = append(names, g.Name)
+			bytes += g.Bytes
+		}
+		fmt.Fprintf(os.Stderr, "Cache: removed what no run used in %s (%s): %s. --cache-max-age changes this.\n",
+			humanDuration(maxAge), s3sync.HumanBytes(bytes), strings.Join(names, ", "))
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Cache cleanup: %v\n", err)
+	}
+}
+
+// savedQueries is the --queries folder, or nil when saving is off.
+func (c *cli) savedQueries() (*queries.Store, error) {
+	dir := strings.TrimSpace(c.queries)
+	if dir == "" || strings.EqualFold(dir, "off") {
+		return nil, nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("--queries %s: %w", dir, err)
+	}
+	return queries.New(abs), nil
+}
+
+// notifyTargets reads the --notify webhooks, and refuses them where no alert
+// would ever be sent.
+func notifyTargets(c cli, getenv func(string) string) ([]notify.Target, error) {
+	if len(c.notify) == 0 {
+		return nil, nil
+	}
+	switch {
+	case c.check:
+		return nil, errors.New("--notify is for --follow: check reports on stdout and in its exit code, so a script decides what to send")
+	case len(c.alerts) == 0 && len(c.slos) == 0:
+		return nil, errors.New("--notify sends alerts: give the rules with --alert or --slo (and --follow)")
+	}
+	var out []notify.Target
+	for _, spec := range c.notify {
+		t, err := notify.Parse(spec, getenv)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// alertMessage is an alert change as a notification.
+func alertMessage(a engine.AlertChange, source string, now time.Time) notify.Message {
+	m := notify.Message{State: "resolved", Rule: a.Rule, Table: a.Table, Value: a.Value, Detail: a.Detail,
+		Text: a.Message, Since: a.Started, Lasted: a.Lasted, Peak: a.Peak, At: now, Source: source}
+	if a.Firing {
+		m.State = "firing"
+	}
+	return m
+}
+
+// runNotifyTest sends a test message to each webhook given, or to the ones
+// LOCAL_ATHENA_NOTIFY names, and says which got there.
+func runNotifyTest(args []string) error {
+	fs := flag.NewFlagSet("local-athena notify-test", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), "Usage: local-athena notify-test <webhook | env:NAME>...\n\nSends a test message to each webhook, as --notify would send an alert.\nWith none given, uses LOCAL_ATHENA_NOTIFY.\n")
+	}
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		if v := os.Getenv(envPrefix + "NOTIFY"); v != "" {
+			pos = []string{v}
+		}
+	}
+	if len(pos) == 0 {
+		fs.Usage()
+		return errors.New("give a webhook URL, or env:NAME for one in an environment variable")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	failed := 0
+	for _, spec := range pos {
+		t, err := notify.Parse(spec, os.Getenv)
+		if err != nil {
+			return err
+		}
+		m := notify.Message{Rule: "test", Text: "local-athena can post here: a test of --notify", At: time.Now()}
+		if err := notify.Test(ctx, t, m, notify.Options{UserAgent: "local-athena/" + version}); err != nil {
+			failed++
+			fmt.Fprintf(os.Stderr, "%s: %v\n", t.Label, err)
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "%s: sent\n", t.Label)
+	}
+	if failed > 0 {
+		return codeError{1, nil}
+	}
+	return nil
+}
+
+// sloFlags collects --slo objectives, from repeated flags or a comma list.
+type sloFlags []engine.SLO
+
+func (s *sloFlags) String() string {
+	var out []string
+	for _, o := range *s {
+		out = append(out, o.Text)
+	}
+	return strings.Join(out, ",")
+}
+
+func (s *sloFlags) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		o, err := engine.ParseSLO(part)
+		if err != nil {
+			return err
+		}
+		*s = append(*s, o)
+	}
+	return nil
+}
+
+func days(d float64) string {
+	if d == 1 {
+		return "1 day"
+	}
+	return strconv.FormatFloat(d, 'f', -1, 64) + " days"
+}
+
+// budgetText says how an objective stands: "99.95% good of 5790 requests;
+// 48% of the error budget left (3.2 days of logs)".
+func budgetText(st engine.SLOStatus) string {
+	if st.Good == nil || st.BudgetLeft == nil {
+		return "no requests to judge"
+	}
+	s := fmt.Sprintf("%s good of %d requests; ", pct(*st.Good), st.Requests)
+	switch left := *st.BudgetLeft; {
+	case left >= 1:
+		s += fmt.Sprintf("%.0f%% of the error budget left", math.Floor(left))
+	case left > 0:
+		s += "under 1% of the error budget left"
+	default:
+		s += fmt.Sprintf("error budget spent (%.0f%% of it used)", 100-left)
+	}
+	if covered := st.CoveredSeconds / 86400; covered < st.PeriodDays*0.99 {
+		s += fmt.Sprintf(", from %.1f days of logs", covered)
+	}
+	if st.State != "ok" && st.State != "exhausted" {
+		s += "; " + st.State
+	}
+	return s
+}
+
+// pct writes a share of good requests with enough digits to tell 99.9 from
+// 99.95.
+func pct(v float64) string {
+	switch {
+	case v >= 99.99 && v < 100:
+		return strconv.FormatFloat(math.Floor(v*1000)/1000, 'f', 3, 64) + "%"
+	case v >= 99:
+		return strconv.FormatFloat(math.Floor(v*100)/100, 'f', 2, 64) + "%"
+	}
+	return strconv.FormatFloat(v, 'f', 1, 64) + "%"
 }
 
 // alertFlags collects --alert rules, from repeated flags or a comma list.
@@ -882,17 +1469,17 @@ func plural(n int, what string) string {
 // checkCheck vets the flags of the check command.
 func checkCheck(c cli) error {
 	switch {
-	case len(c.alerts) == 0:
-		return errors.New("check needs a rule: --alert '5xx>1%', say (repeat it or separate rules with commas)")
+	case len(c.alerts) == 0 && len(c.slos) == 0:
+		return errors.New("check needs a rule: --alert '5xx>1%', say, or an objective: --slo 'availability=99.9%' (repeat them or separate with commas)")
 	case c.follow || c.execute != "" || c.repl:
 		return errors.New("check runs once and exits: leave out --follow, -e and --repl")
 	}
 	return nil
 }
 
-// reportCheck prints how each rule stands, a line each (or JSON), and ends
-// with exit code 1 if any fires.
-func reportCheck(w io.Writer, alerts []engine.Alert, asJSON bool) error {
+// reportCheck prints how each rule stands, a line each (or JSON), then each
+// objective's error budget, and ends with exit code 1 if any rule fires.
+func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, asJSON bool) error {
 	if len(alerts) == 0 {
 		return codeError{2, errors.New("nothing to check: the rules apply to HTTP logs (ALB, Classic ELB, CloudFront, S3 access) and there are none")}
 	}
@@ -918,7 +1505,11 @@ func reportCheck(w io.Writer, alerts []engine.Alert, asJSON bool) error {
 	if asJSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(map[string]any{"firing": firing, "results": out}); err != nil {
+		v := map[string]any{"firing": firing, "results": out}
+		if slos != nil {
+			v["slos"] = slos
+		}
+		if err := enc.Encode(v); err != nil {
 			return err
 		}
 	} else {
@@ -934,6 +1525,9 @@ func reportCheck(w io.Writer, alerts []engine.Alert, asJSON bool) error {
 				what += " (" + r.Detail + ")"
 			}
 			fmt.Fprintf(w, "%-7s %s on %s: %s\n", strings.ToUpper(r.Status), r.Rule, r.Table, what)
+		}
+		for _, st := range slos {
+			fmt.Fprintf(w, "%-7s %s over %s on %s: %s\n", "BUDGET", st.Name, days(st.PeriodDays), st.Table, budgetText(st))
 		}
 	}
 	if firing > 0 {

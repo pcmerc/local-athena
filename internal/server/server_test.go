@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/sample"
 )
 
@@ -299,5 +300,60 @@ func TestEventsAPI(t *testing.T) {
 	}
 	if code, info := do(t, ts, "GET", "/api/info", s.Token, ""); code != 200 || info["events"].(map[string]any)["editable"] != true {
 		t.Fatalf("info: %v", info["events"])
+	}
+}
+
+func TestSavedQueriesAPI(t *testing.T) {
+	s, ts := setup(t)
+	// Off: the list says so, the rest are 404.
+	code, out := do(t, ts, "GET", "/api/queries", s.Token, "")
+	if code != 200 || out["enabled"] != false {
+		t.Fatalf("off list: %d %v", code, out)
+	}
+	if code, _ := do(t, ts, "PUT", "/api/queries/x", s.Token, `{"sql":"select 1"}`); code != 404 {
+		t.Fatalf("off save: %d", code)
+	}
+
+	dir := filepath.Join(t.TempDir(), "queries")
+	s.Queries = queries.New(dir)
+	for _, m := range []string{"GET", "PUT", "DELETE"} {
+		if code, _ := do(t, ts, m, "/api/queries/x", "", `{"sql":"select 1"}`); code != 403 {
+			t.Fatalf("%s without the token: %d", m, code)
+		}
+	}
+	if code, out := do(t, ts, "PUT", "/api/queries/Slow%20paths", s.Token, `{"sql":"-- Slowest paths\nselect 1"}`); code != 200 ||
+		out["name"] != "Slow paths" || out["description"] != "Slowest paths" {
+		t.Fatalf("save: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "PUT", "/api/queries/Slow%20paths", s.Token, `{"sql":"select 2"}`); code != 409 || out["kind"] != "exists" {
+		t.Fatalf("save over: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "PUT", "/api/queries/Slow%20paths", s.Token, `{"sql":"select 2","replace":true}`); code != 200 || out["sql"] != "select 2\n" {
+		t.Fatalf("replace: %d %v", code, out)
+	}
+	code, out = do(t, ts, "GET", "/api/queries", s.Token, "")
+	if qs, _ := out["queries"].([]any); code != 200 || out["enabled"] != true || out["dir"] != dir || len(qs) != 1 {
+		t.Fatalf("list: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "GET", "/api/queries/Slow%20paths", s.Token, ""); code != 200 || out["sql"] != "select 2\n" {
+		t.Fatalf("get: %d %v", code, out)
+	}
+	// Names that are paths never reach the file system.
+	for _, p := range []string{"..%2Fevil", "%2E%2E", ".hidden", "a%5Cb", "CON", "a%00b"} {
+		if code, out := do(t, ts, "PUT", "/api/queries/"+p, s.Token, `{"sql":"select 1"}`); code != 400 && code != 404 {
+			t.Errorf("save %s: %d %v", p, code, out)
+		}
+	}
+	if code, _ := do(t, ts, "PUT", "/api/queries/empty", s.Token, `{"sql":"  "}`); code != 400 {
+		t.Errorf("save empty: %d", code)
+	}
+	if ents, _ := os.ReadDir(filepath.Dir(dir)); len(ents) != 1 {
+		t.Errorf("files next to the folder: %v", ents)
+	}
+	if code, _ := do(t, ts, "DELETE", "/api/queries/Slow%20paths", s.Token, ""); code != 200 {
+		t.Fatalf("delete: %d", code)
+	}
+	if code, out := do(t, ts, "GET", "/api/queries/Slow%20paths", s.Token, ""); code != 404 || out["kind"] != "not_found" {
+		t.Fatalf("get after delete: %d %v", code, out)
 	}
 }

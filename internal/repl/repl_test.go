@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/sample"
 )
 
@@ -101,5 +102,44 @@ func TestDotCommands(t *testing.T) {
 	b, _ := os.ReadFile(file)
 	if !strings.HasPrefix(string(b), "elb_status_code,target_status_code,requests\n") {
 		t.Fatalf("file: %q", b)
+	}
+}
+
+func TestSavedQueries(t *testing.T) {
+	e := newEngine(t)
+	var out, errb bytes.Buffer
+	r := &REPL{Engine: e, Out: &out, Err: &errb, Mode: "csv"}
+	ctx := context.Background()
+	if err := r.Exec(ctx, ".saved"); err == nil || !strings.Contains(err.Error(), "off") {
+		t.Fatalf(".saved while off: %v", err)
+	}
+	st := queries.New(filepath.Join(t.TempDir(), "q"))
+	r.Queries = st
+	if err := r.Exec(ctx, ".save first"); err == nil || !strings.Contains(err.Error(), "run a query first") {
+		t.Fatalf(".save before a query: %v", err)
+	}
+	script := "SELECT 41 + 1 AS answer;\n.save the answer\n.save the answer\n"
+	if err := r.RunScript(ctx, strings.NewReader(script)); err == nil || !strings.Contains(err.Error(), ".save! the answer") {
+		t.Fatalf("second .save: %v", err)
+	}
+	if q, err := st.Get("the answer"); err != nil || q.SQL != "SELECT 41 + 1 AS answer;\n" {
+		t.Fatalf("saved %+v, %v", q, err)
+	}
+	out.Reset()
+	if err := r.RunScript(ctx, strings.NewReader("SELECT 7 AS n;\n.save! the answer\n.run the answer\n.saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "n\n7\nn\n7\nthe answer\n" {
+		t.Fatalf("out: %q", out.String())
+	}
+	if _, err := st.Save("dotty", "SELECT 1;\n.output /tmp/x\nSELECT 2;", false); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := r.Exec(ctx, ".run dotty"); err == nil || !strings.Contains(err.Error(), "SQL only") || out.Len() != 0 {
+		t.Fatalf(".run with a dot-command: %v, out %q", err, out.String())
+	}
+	if err := r.Exec(ctx, ".run ../etc/passwd"); err == nil {
+		t.Fatal(".run with a path ran")
 	}
 }

@@ -3,6 +3,7 @@ package sample
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math"
 	"math/rand"
 	"path/filepath"
@@ -90,6 +91,36 @@ type albHit struct {
 }
 
 // albLine is line, and the request it logs.
+// legacyClient is an old integration that calls now and then on TLS 1.0,
+// the kind a stricter TLS policy would cut off.
+const (
+	legacyClient = "198.51.100.23"
+	legacyAgent  = "Java/1.7.0_80"
+)
+
+// tlsFor picks a client's TLS version and cipher from its address, not the
+// random source, so the rest of the logs stay as they were drawn: most on
+// TLS 1.3 or 1.2, and a few old clients on TLS 1.0 and 1.1 or CBC ciphers,
+// for the TLS panels to find.
+func tlsFor(client string) (cipher, proto string) {
+	if client == legacyClient {
+		return "AES128-SHA", "TLSv1"
+	}
+	h := fnv.New32a()
+	h.Write([]byte(client))
+	switch x := h.Sum32() % 1000; {
+	case x < 5:
+		return "AES128-SHA", "TLSv1"
+	case x < 20:
+		return "ECDHE-RSA-AES128-SHA", "TLSv1.1"
+	case x < 40:
+		return "ECDHE-RSA-AES128-SHA256", "TLSv1.2"
+	case x < 450:
+		return "ECDHE-RSA-AES128-GCM-SHA256", "TLSv1.2"
+	}
+	return "TLS_AES_128_GCM_SHA256", "TLSv1.3"
+}
+
 func albLine(r *rand.Rand, ts time.Time, incident bool) (string, albHit) {
 	p := pick(r, paths)
 	scheme := pick(r, []string{"https", "https", "https", "http"})
@@ -100,6 +131,9 @@ func albLine(r *rand.Rand, ts time.Time, incident bool) (string, albHit) {
 	client := fmt.Sprintf("%d.%d.%d.%d", 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254))
 	if r.Float64() < 0.02 {
 		client = fmt.Sprintf("2001:db8::%x", 1+r.Intn(9999))
+	}
+	if ts.Unix()%97 == 0 { // by the clock, not a draw: the rest stays the same
+		client = legacyClient
 	}
 	targets := targetsAt(ts)
 	target := pick(r, targets)
@@ -141,7 +175,7 @@ func albLine(r *rand.Rand, ts time.Time, incident bool) (string, albHit) {
 	var secs float64
 	fmt.Sscan(targetS, &secs)
 	created := ts.Add(-time.Duration(math.Max(0, secs) * float64(time.Second)))
-	cipher, proto := "ECDHE-RSA-AES128-GCM-SHA256", "TLSv1.2"
+	cipher, proto := tlsFor(client)
 	domain, certF := `"shop.example.com"`, `"`+cert+`"`
 	if scheme == "http" {
 		cipher, proto, domain, certF = "-", "-", `"-"`, `"-"`
@@ -152,7 +186,13 @@ func albLine(r *rand.Rand, ts time.Time, incident bool) (string, albHit) {
 	}
 	// Drawn in the order the fields need them, so the logs stay as they were.
 	var agent, root string
-	pickAgent := func() string { agent = pick(r, agents); return agent }
+	pickAgent := func() string {
+		agent = pick(r, agents)
+		if client == legacyClient {
+			agent = legacyAgent
+		}
+		return agent
+	}
 	newRoot := func() string { root = fmt.Sprintf("1-%08x-%024x", ts.Unix(), r.Uint64()); return root }
 	fields := []string{
 		typ, ts.UTC().Format(tsLayout), lb,

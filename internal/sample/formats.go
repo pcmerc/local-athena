@@ -122,9 +122,10 @@ var layouts = map[string]layout{
 			if q.backend != 0 {
 				code, lat = fmt.Sprint(q.backend), fmt.Sprintf("%.6f", q.latency)
 			}
-			return fmt.Sprintf(`%s demo-clb %s:%d %s 0.000041 %s 0.000035 %d %s %d %d "%s https://shop.example.com:443%s HTTP/1.1" "%s" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2`,
+			cipher, proto := tlsFor(q.client)
+			return fmt.Sprintf(`%s demo-clb %s:%d %s 0.000041 %s 0.000035 %d %s %d %d "%s https://shop.example.com:443%s HTTP/1.1" "%s" %s %s`,
 				q.ts.UTC().Format(tsLayout), q.client, 1024+r.Intn(64512), backend, lat, q.status, code,
-				100+r.Intn(900), q.bytes, q.verb, q.path, q.agent)
+				100+r.Intn(900), q.bytes, q.verb, q.path, q.agent, cipher, proto)
 		},
 	},
 	"nlb": {gzip: true,
@@ -163,11 +164,12 @@ var layouts = map[string]layout{
 				taken = q.latency + 0.005
 			}
 			uri, query, _ := strings.Cut(q.path, "?")
+			cipher, proto := tlsFor(q.client)
 			return strings.Join([]string{
 				q.ts.UTC().Format("2006-01-02"), q.ts.UTC().Format("15:04:05"), pick(r, edges), fmt.Sprint(q.bytes), q.client, q.verb,
 				"d111111abcdef8.cloudfront.net", uri, fmt.Sprint(q.status), "-", url.PathEscape(q.agent), dash(query), "-",
 				result, fmt.Sprintf("%016x%016x==", r.Uint64(), r.Uint64()), "shop.example.com", "https", fmt.Sprint(100 + r.Intn(900)),
-				fmt.Sprintf("%.3f", taken), "-", "TLSv1.3", "TLS_AES_128_GCM_SHA256", result, "HTTP/2.0", "-", "-",
+				fmt.Sprintf("%.3f", taken), "-", proto, cipher, result, "HTTP/2.0", "-", "-",
 				fmt.Sprint(1024 + r.Intn(64512)), fmt.Sprintf("%.3f", taken*0.9), detail, "application/json", fmt.Sprint(q.bytes - 150), "-", "-",
 			}, "\t")
 		},
@@ -196,9 +198,10 @@ var layouts = map[string]layout{
 				status = 200
 			}
 			total := int(math.Max(1, q.latency*1000))
-			return fmt.Sprintf(`79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be %s [%s] %s arn:aws:iam::%s:role/web %016X %s %s "%s /%s/%s HTTP/1.1" %d %s %d %d %d %d "-" "%s" - %x= SigV4 ECDHE-RSA-AES128-GCM-SHA256 AuthHeader %s.s3.%s.amazonaws.com TLSv1.2 - -`,
+			cipher, proto := tlsFor(q.client)
+			return fmt.Sprintf(`79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be %s [%s] %s arn:aws:iam::%s:role/web %016X %s %s "%s /%s/%s HTTP/1.1" %d %s %d %d %d %d "-" "%s" - %x= SigV4 %s AuthHeader %s.s3.%s.amazonaws.com %s - -`,
 				bucket, q.ts.UTC().Format("02/Jan/2006:15:04:05 +0000"), q.client, account, r.Uint64(), op, key,
-				q.verb, bucket, key, status, errCode, q.bytes, q.bytes, total, max(1, total-2), q.agent, r.Uint64(), bucket, region)
+				q.verb, bucket, key, status, errCode, q.bytes, q.bytes, total, max(1, total-2), q.agent, r.Uint64(), cipher, bucket, region, proto)
 		},
 	},
 	"vpc": {gzip: true, header: []string{vpcHeader},

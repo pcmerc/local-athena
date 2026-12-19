@@ -90,6 +90,9 @@ type Options struct {
 	// AlertQuiet is how long an alert must stay clear to be resolved: one
 	// that comes back sooner carries on, reported once.
 	AlertQuiet time.Duration
+	// SLOs are objectives the dashboard shows the error budget of; for
+	// alerts on them, add BurnRules(SLOs) to Alerts.
+	SLOs []SLO
 }
 
 // LoadProgress reports import progress.
@@ -214,7 +217,7 @@ func Open(opts Options) (*Engine, error) {
 
 	dsn := ""
 	if opts.DBPath != "" {
-		if err := os.MkdirAll(filepath.Dir(opts.DBPath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(opts.DBPath), 0o700); err != nil {
 			return nil, err
 		}
 		dsn = opts.DBPath

@@ -29,7 +29,11 @@ type Dash struct {
 	Bytes     string // bytes sent to the client
 	Group     string // what the picker in the bar chooses between (a load balancer, a bucket)
 	Detail    string // extra error detail for the errors panel ("" for none)
-	Labels    DashLabels
+	// TLSProtocol and TLSCipher: the TLS version and cipher of a request,
+	// "-" or empty when it wasn't over TLS; "" if the format doesn't log them.
+	TLSProtocol string
+	TLSCipher   string
+	Labels      DashLabels
 }
 
 // A Phase is one part of a request's time: its name, a short column name

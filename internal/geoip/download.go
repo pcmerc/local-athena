@@ -39,7 +39,7 @@ func DBIPFile(kind string) string { return "dbip-" + kind + "-lite.mmdb" }
 // in a month) from base into dir, checks each one, and replaces the old one
 // only once the new one has passed. It returns the files written.
 func Download(ctx context.Context, client *http.Client, base, dir string, now time.Time, logf func(string, ...any)) ([]string, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	var out []string
