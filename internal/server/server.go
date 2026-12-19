@@ -140,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/cancel", s.api(s.cancel))
 	mux.HandleFunc("POST /api/reload", s.api(s.reload))
 	mux.HandleFunc("POST /api/dashboard", s.api(s.dashboard))
+	mux.HandleFunc("POST /api/panels", s.api(s.panels))
 	mux.HandleFunc("POST /api/trace", s.api(s.trace))
 	mux.HandleFunc("POST /api/events", s.api(s.events))
 	mux.HandleFunc("POST /api/export", s.export)
@@ -359,6 +360,54 @@ func (s *Server) dashboard(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return d, err
+}
+
+// panels runs the saved queries pinned to the dashboard over its table,
+// range and filters.
+func (s *Server) panels(r *http.Request) (any, error) {
+	var req engine.DashboardRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if s.Queries == nil {
+		return &engine.CustomPanels{Panels: []engine.CustomPanel{}, Max: engine.MaxPanels}, nil
+	}
+	list, err := s.Queries.List()
+	if err != nil {
+		return nil, err
+	}
+	var pinned []engine.PinnedQuery
+	more := 0
+	for _, q := range list {
+		if q.Panel == "" {
+			continue
+		}
+		if len(pinned) == engine.MaxPanels {
+			more++
+			continue
+		}
+		full, err := s.Queries.Get(q.Name)
+		p := engine.PinnedQuery{Name: q.Name, Description: q.Description, Show: q.Panel, SQL: full.SQL}
+		switch {
+		case errors.Is(err, queries.ErrNotFound):
+			continue // deleted since it was listed
+		case err != nil:
+			p.Err = err.Error()
+		default:
+			if p.Show = queries.PanelOf(full.SQL); p.Show == "" {
+				continue // unpinned since it was listed
+			}
+		}
+		pinned = append(pinned, p)
+	}
+	out, err := s.Engine.Panels(r.Context(), req, pinned)
+	if errors.Is(err, engine.ErrNoDashboard) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	if out != nil {
+		out.More += more
+	}
+	return out, err
 }
 
 func (s *Server) trace(r *http.Request) (any, error) {

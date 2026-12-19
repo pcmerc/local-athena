@@ -204,3 +204,31 @@ func TestSharedQueriesRefused(t *testing.T) {
 		t.Fatal("a folder anyone can change")
 	}
 }
+
+func TestPanelOf(t *testing.T) {
+	for sql, want := range map[string]string{
+		"-- Errors\n-- panel: bar\nSELECT 1":    "bar",
+		"-- panel: LINE\nSELECT 1":              "line",
+		"\ufeff\n-- x\n\n--panel:\nSELECT 1":    "table",
+		"-- panel: pie\nSELECT 1":               "pie",
+		"SELECT 1\n-- panel: bar":               "",
+		"-- panel: bar chart\nSELECT 1":         "",
+		"-- a panel: bar, said someone\nSELECT": "",
+		"":                                      "",
+	} {
+		if got := PanelOf(sql); got != want {
+			t.Errorf("%q: %q, want %q", sql, got, want)
+		}
+	}
+	if d := describe([]byte("-- panel: bar\nSELECT 1")); d != "" {
+		t.Errorf("the panel line became the description: %q", d)
+	}
+	s := New(t.TempDir())
+	if _, err := s.Save("pinned", "-- Slow paths\n-- panel: bar\nSELECT 1", false); err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.List()
+	if err != nil || len(l) != 1 || l[0].Panel != "bar" || l[0].Description != "Slow paths" {
+		t.Fatalf("%v %+v", err, l)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -51,11 +52,15 @@ var (
 
 // Query is one saved query. SQL is left out of lists.
 type Query struct {
-	Name        string    `json:"name"`
-	Description string    `json:"description,omitempty"`
-	SQL         string    `json:"sql,omitempty"`
-	Modified    time.Time `json:"modified"`
-	Size        int64     `json:"size"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Panel, if set, pins the query to the dashboard: how it shows there
+	// (table, bar or line), from a "-- panel: bar" line in its first
+	// comments.
+	Panel    string    `json:"panel,omitempty"`
+	SQL      string    `json:"sql,omitempty"`
+	Modified time.Time `json:"modified"`
+	Size     int64     `json:"size"`
 }
 
 // Store is a folder of saved queries. The folder is made on the first save.
@@ -234,7 +239,7 @@ func read(root *os.Root, name string, full bool) (Query, error) {
 	if err != nil {
 		return Query{}, err
 	}
-	q := Query{Name: name, Modified: fi.ModTime().UTC(), Size: fi.Size(), Description: describe(b)}
+	q := Query{Name: name, Modified: fi.ModTime().UTC(), Size: fi.Size(), Description: describe(b), Panel: PanelOf(string(b))}
 	if full {
 		if len(b) > MaxSize {
 			return Query{}, fmt.Errorf("%s is larger than %d KB, the most a saved query can be", file, MaxSize>>10)
@@ -247,12 +252,36 @@ func read(root *os.Root, name string, full bool) (Query, error) {
 	return q, nil
 }
 
+// panelLine is a "-- panel: bar" line.
+var panelLine = regexp.MustCompile(`(?i)^--\s*panel\s*:\s*([a-z]*)\s*$`)
+
+// PanelOf is how a query asks to show on the dashboard, in lower case, from
+// a "-- panel: <how>" line among the comments it starts with; "" if none.
+func PanelOf(sql string) string {
+	for _, line := range strings.Split(strings.TrimPrefix(sql, "\ufeff"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "--") {
+			break
+		}
+		if m := panelLine.FindStringSubmatch(line); m != nil {
+			if m[1] == "" {
+				return "table"
+			}
+			return strings.ToLower(m[1])
+		}
+	}
+	return ""
+}
+
 // describe is the text of a "--" comment on the query's first line.
 func describe(b []byte) string {
 	line, _, _ := strings.Cut(string(b), "\n")
 	line = strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
 	text, ok := strings.CutPrefix(line, "--")
-	if !ok {
+	if !ok || panelLine.MatchString(line) {
 		return ""
 	}
 	text = strings.ToValidUTF8(strings.TrimSpace(strings.TrimLeft(text, "-")), "")

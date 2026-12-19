@@ -1,0 +1,131 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Limits on the panels saved queries add to the dashboard.
+const (
+	MaxPanels    = 12               // pinned queries run, by name
+	PanelRows    = 500              // rows each shows
+	panelTimeout = 30 * time.Second // each query's time
+	panelWorkers = 3
+)
+
+// PanelShows are the ways a panel shows its rows.
+var PanelShows = []string{"table", "bar", "line"}
+
+// PinnedQuery is a saved query pinned to the dashboard.
+type PinnedQuery struct {
+	Name        string
+	Description string
+	Show        string // table, bar or line
+	SQL         string
+	Err         string // why it could not be read, if it could not
+}
+
+// CustomPanel is a pinned query's panel: its rows, or why there are none.
+type CustomPanel struct {
+	Name        string  `json:"name"`
+	Description string  `json:"description,omitempty"`
+	Show        string  `json:"show"`
+	SQL         string  `json:"sql"` // as run, the placeholders filled in
+	Result      *Result `json:"result,omitempty"`
+	Error       string  `json:"error,omitempty"`
+}
+
+// CustomPanels is what /api/panels returns.
+type CustomPanels struct {
+	Panels []CustomPanel `json:"panels"`
+	// More counts pinned queries past MaxPanels, left out.
+	More int `json:"more,omitempty"`
+	Max  int `json:"max"` // MaxPanels
+}
+
+// PanelVars are the placeholders a pinned query may use, as SQL.
+func (sc *dashScope) panelVars() *strings.Replacer {
+	filter := "true"
+	if len(sc.conds) > 0 {
+		filter = "(" + strings.Join(sc.conds, " AND ") + ")"
+	}
+	return strings.NewReplacer(
+		"{from}", tsLiteral(sc.from),
+		"{to}", tsLiteral(sc.to),
+		"{filter}", filter,
+		"{table}", sc.tbl.name,
+		"{bucket}", fmt.Sprintf("INTERVAL %d SECOND", bucketFor(sc.to.Sub(sc.from))),
+	)
+}
+
+// Panels runs pinned queries over the dashboard request's table, range and
+// filters: {from} and {to} are the range's ends (TIMESTAMPs), {filter} the
+// filters as a condition on the table's columns (true for none), {table}
+// the table on show and {bucket} the charts' bucket (an INTERVAL).
+func (e *Engine) Panels(ctx context.Context, req DashboardRequest, qs []PinnedQuery) (*CustomPanels, error) {
+	out := &CustomPanels{Panels: []CustomPanel{}, Max: MaxPanels}
+	if len(qs) == 0 {
+		return out, nil
+	}
+	sc, err := e.scope(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if len(qs) > MaxPanels {
+		out.More = len(qs) - MaxPanels
+		qs = qs[:MaxPanels]
+	}
+	vars := sc.panelVars()
+	out.Panels = make([]CustomPanel, len(qs))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < panelWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				out.Panels[i] = e.runPanel(ctx, qs[i], vars)
+			}
+		}()
+	}
+	for i := range qs {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	return out, ctx.Err()
+}
+
+func (e *Engine) runPanel(ctx context.Context, q PinnedQuery, vars *strings.Replacer) CustomPanel {
+	p := CustomPanel{Name: q.Name, Description: q.Description, Show: q.Show, SQL: vars.Replace(CleanSQL(q.SQL))}
+	if q.Err != "" {
+		p.Error = q.Err
+		return p
+	}
+	known := false
+	for _, s := range PanelShows {
+		known = known || s == q.Show
+	}
+	if !known {
+		p.Error = fmt.Sprintf("-- panel: %s: write table, bar or line", q.Show)
+		return p
+	}
+	ctx, cancel := context.WithTimeout(ctx, panelTimeout)
+	defer cancel()
+	// The dashboard runs panels by itself, often from query files someone
+	// else wrote (the folder is shared through git): they only read.
+	res, err := e.query(ctx, p.SQL, PanelRows, "", true)
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		p.Error = fmt.Sprintf("the query took longer than %s; make it lighter (filter on time, say: WHERE time >= {from} AND time < {to})", panelTimeout)
+	case err != nil:
+		p.Error = err.Error()
+	default:
+		p.Result = res
+	}
+	return p
+}

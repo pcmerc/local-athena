@@ -494,6 +494,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   `none`). For ALB, Classic ELB, CloudFront and S3 access logs; NLB TLS
   logs have SQL samples for the same. Check the cipher list of the AWS
   policy you have in mind before you switch.
+- **Your own panels**: pin a [saved query](#saved-queries) and it runs on the
+  dashboard over the range and filters on show, as a table, bars or a line.
 - Ranges from the last 15 minutes to the last 7 days *of the logs* (not of the
   clock, since logs are often a few days old), all of them, or exact UTC
   times. With several load balancers in the logs, a picker narrows to one.
@@ -698,6 +700,45 @@ for. Saving under a name that's taken asks before replacing it; saving the
 query a tab was opened from replaces it without asking. In the terminal,
 `.saved` lists them, `.run NAME` runs one and `.save NAME` saves the last
 query you ran (`.save! NAME` replaces one).
+
+**Your own dashboard panels.** A saved query can sit on the dashboard, above
+the built-in panels, and run over whatever range and filters are on show. Pin
+it with ☆ in the Saved tab, or put a `-- panel:` line among the comments it
+starts with:
+
+```sql
+-- Slowest paths
+-- panel: bar
+SELECT request_url AS path, count(*) AS requests,
+       round(quantile_cont(target_processing_time, 0.95), 3) AS p95
+FROM {table}
+WHERE time >= {from} AND time < {to} AND {filter}
+GROUP BY 1 ORDER BY p95 DESC NULLS LAST LIMIT 10
+```
+
+`table` shows the rows, `bar` adds a bar behind the first number column that
+measures something (not a status code or an id), and `line` draws up to four
+number columns along the first time column (without one, along the text
+column that tells rows apart best). The panel's menu switches
+between the three and its × unpins it; both rewrite that one line of the file.
+The placeholders are filled in before the query runs:
+
+| Placeholder | Becomes |
+|---|---|
+| `{from}`, `{to}` | the range's ends, as `TIMESTAMP '…'` |
+| `{filter}` | the dashboard's filters (status, target, client, source…) as a condition on the table's columns; `true` when there are none |
+| `{table}` | the table on show (`alb_logs`, `cloudfront_logs`, …) |
+| `{bucket}` | the charts' bucket, as `INTERVAL n SECOND`: `time_bucket({bucket}, time)` lines up with them |
+
+The dashboard runs the first 12 pinned queries by name, three at a time.
+Each one shows up to 500 rows and has 30 seconds to finish. **Edit** opens the
+saved query; **Open in SQL** opens it as it ran, with the placeholders
+filled in. Pinned panels are in the incident report too. Because the
+dashboard runs them on its own, often from files someone else wrote, a
+pinned query must be a single `SELECT` (`WITH`, `FROM …` and `VALUES` are
+fine). Anything else (`DROP`, `COPY … TO`, a second statement) shows as an
+error and doesn't run. With the queries folder kept in git, the team shares
+its panels the same way it shares its queries.
 
 Names are letters, digits, spaces and `_ - .`, up to 64, starting with a
 letter or digit, so a name is always one file in that folder and never a

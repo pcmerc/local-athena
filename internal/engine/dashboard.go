@@ -403,9 +403,19 @@ func snake(s string) string {
 	return strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(s))
 }
 
-// Dashboard runs the incident view's queries for one table and time range.
-func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboard, error) {
-	started := time.Now()
+// dashScope is what a dashboard request picks: the table, the range and
+// the filters as SQL conditions on the table.
+type dashScope struct {
+	tbl              *tableSet
+	spec             *logformat.Dash
+	dataFrom, dataTo time.Time // the table's first and last time (exclusive)
+	from, to         time.Time
+	conds            []string
+	charted          []string // every table the dashboard can chart
+}
+
+// scope works out req's table, range and filters.
+func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, error) {
 	var tbl *tableSet
 	var charted []string
 	for _, t := range e.tablesNow() {
@@ -465,15 +475,10 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	if !to.After(from) {
 		return nil, errors.New("the end of the time range must come after its start")
 	}
-	span := to.Sub(from)
-	bucket := bucketFor(span)
-	heatBucket := heatBucketFor(span)
-
-	geo := e.opts.GeoIP != nil
 	if err := req.Filter.check(); err != nil {
 		return nil, err
 	}
-	conds, err := req.Filter.where(spec, t, geo)
+	conds, err := req.Filter.where(spec, t, e.opts.GeoIP != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -484,6 +489,23 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 		}
 		conds = append(conds, c)
 	}
+	return &dashScope{tbl: tbl, spec: spec, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, charted: charted}, nil
+}
+
+// Dashboard runs the incident view's queries for one table and time range.
+func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboard, error) {
+	started := time.Now()
+	sc, err := e.scope(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	tbl, spec, t := sc.tbl, sc.spec, sc.tbl.name
+	dataFrom, dataTo, from, to, conds := sc.dataFrom, sc.dataTo, sc.from, sc.to, sc.conds
+	span := to.Sub(from)
+	bucket := bucketFor(span)
+	heatBucket := heatBucketFor(span)
+	geo := e.opts.GeoIP != nil
+
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
 	where := strings.Join(append([]string{inRange}, conds...), "\n  AND ")
 	// The range and the period it is compared with, as long, for the "vs
@@ -813,7 +835,7 @@ LIMIT 50`)
 		GeoIP:         geo,
 		TraceIDColumn: traceID,
 		Table:         t,
-		Tables:        charted,
+		Tables:        sc.charted,
 		Format:        tbl.format.Name,
 		Labels:        spec.Labels,
 		From:          from.Format(time.RFC3339),

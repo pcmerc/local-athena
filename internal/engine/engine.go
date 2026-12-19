@@ -618,8 +618,13 @@ func CleanSQL(s string) string {
 	return s
 }
 
-// run executes sql on its own connection and hands the rows to fn.
-func (e *Engine) run(ctx context.Context, query, id string, fn func(*sql.Rows) error) error {
+// ErrNotSelect is why a query that must only read was not run.
+var ErrNotSelect = errors.New("a pinned query runs only if it is one SELECT statement (WITH … SELECT, FROM … and VALUES are fine), so pinning a query can't change the data or write files")
+
+// run executes sql on its own connection and hands the rows to fn. With
+// selectOnly it first checks that sql is one SELECT statement, and runs
+// nothing otherwise.
+func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn func(*sql.Rows) error) error {
 	query = CleanSQL(query)
 	if query == "" {
 		return errors.New("query is empty")
@@ -634,6 +639,11 @@ func (e *Engine) run(ctx context.Context, query, id string, fn func(*sql.Rows) e
 		return err
 	}
 	defer conn.Close()
+	if selectOnly {
+		if err := onlySelect(conn, query); err != nil {
+			return err
+		}
+	}
 
 	rq := &runningQuery{sql: query, started: time.Now(), cancel: cancel}
 	// Borrow the native handle so Progress can ask DuckDB how far along the
@@ -666,8 +676,43 @@ func (e *Engine) run(ctx context.Context, query, id string, fn func(*sql.Rows) e
 	return err
 }
 
+// onlySelect returns ErrNotSelect unless query is a single SELECT. It asks
+// DuckDB, which parses and binds the statement without running it.
+func onlySelect(conn *sql.Conn, query string) error {
+	return conn.Raw(func(dc any) error {
+		return duckdb.WithNativeConnection(dc.(driver.Conn), func(c mapping.Connection) error {
+			var stmts mapping.ExtractedStatements
+			n := mapping.ExtractStatements(c, query, &stmts)
+			defer mapping.DestroyExtracted(&stmts)
+			if n == 0 {
+				if msg := mapping.ExtractStatementsError(stmts); msg != "" {
+					return errors.New(msg)
+				}
+				return errors.New("query is empty")
+			}
+			if n != 1 {
+				return ErrNotSelect
+			}
+			var st mapping.PreparedStatement
+			state := mapping.PrepareExtractedStatement(c, stmts, 0, &st)
+			defer mapping.DestroyPrepare(&st)
+			if state == mapping.StateError {
+				return errors.New(mapping.PrepareError(st))
+			}
+			if mapping.PreparedStatementType(st) != mapping.StatementTypeSelect {
+				return ErrNotSelect
+			}
+			return nil
+		})
+	})
+}
+
 // Query runs sql and returns up to limit rows.
 func (e *Engine) Query(ctx context.Context, query string, limit int, id string) (*Result, error) {
+	return e.query(ctx, query, limit, id, false)
+}
+
+func (e *Engine) query(ctx context.Context, query string, limit int, id string, selectOnly bool) (*Result, error) {
 	if id == "" {
 		id = NewQueryID()
 	}
@@ -676,7 +721,7 @@ func (e *Engine) Query(ctx context.Context, query string, limit int, id string) 
 	}
 	res := &Result{QueryID: id, Limit: limit, Rows: [][]any{}}
 	started := time.Now()
-	err := e.run(ctx, query, id, func(rows *sql.Rows) error {
+	err := e.run(ctx, query, id, selectOnly, func(rows *sql.Rows) error {
 		cols, err := rows.ColumnTypes()
 		if err != nil {
 			return err
@@ -728,7 +773,7 @@ var ErrStop = errors.New("stop")
 
 // Stream runs sql and passes every row to fn.
 func (e *Engine) Stream(ctx context.Context, query, id string, fn RowFunc) error {
-	return e.run(ctx, query, id, func(rows *sql.Rows) error {
+	return e.run(ctx, query, id, false, func(rows *sql.Rows) error {
 		cols, err := rows.ColumnTypes()
 		if err != nil {
 			return err

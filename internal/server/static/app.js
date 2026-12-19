@@ -532,11 +532,14 @@
   // The chart settings for d: the tab's own if its columns still exist,
   // else a guess (time or first text column on X, number columns on Y).
   function chartConfig(d) {
-    const tab = tabs[active];
+    const ys = d.columns.filter((_, i) => NUMERIC.test(d.types[i]));
+    const c = tabs[active].chart;
+    if (c && (c.x === "" || d.columns.includes(c.x)) && c.y.length && c.y.every((y) => ys.includes(y) && y !== c.x)) return c;
+    return guessChart(d);
+  }
+  function guessChart(d) {
     const numeric = d.types.map((t) => NUMERIC.test(t));
     const ys = d.columns.filter((_, i) => numeric[i]);
-    const c = tab.chart;
-    if (c && (c.x === "" || d.columns.includes(c.x)) && c.y.length && c.y.every((y) => ys.includes(y) && y !== c.x)) return c;
     // Numbers that label rather than measure: status codes, ids, ports, hours.
     const LABELISH = /(code|^id$|_id$|port|year|month|^day|hour|minute|priority|rank)/i;
     const xi = d.types.findIndex((t) => TIME_TYPE.test(t));
@@ -591,8 +594,6 @@
     if (!shown || $("result-chart").classList.contains("hidden")) return;
     const d = shown.res.data;
     const c = chartConfig(d);
-    const xi = d.columns.indexOf(c.x);
-    const xTime = xi >= 0 && TIME_TYPE.test(d.types[xi]);
 
     document.querySelectorAll("#rc-kind button").forEach((b) => b.classList.toggle("active", b.dataset.kind === c.kind));
     const xs = $("rc-x");
@@ -609,14 +610,26 @@
       } }, el("i", { class: k >= 0 ? "pal-" + (k % PALETTE) : "" }), col));
     });
 
-    // Rows in table order, or by time when X is a time.
-    let order = shown.order.slice();
-    if (xTime) order = order.filter((k) => d.rows[k][xi] != null).sort((a, b) => resultTime(d.rows[a][xi]) - resultTime(d.rows[b][xi]));
+    let order = chartOrder(d, c, shown.order.slice());
     let note = "";
     if (c.kind === "bar" && order.length > MAX_BARS) { note = `First ${fmtInt(MAX_BARS)} of ${fmtInt(order.length)} rows`; order = order.slice(0, MAX_BARS); }
     if (d.truncated) note = (note ? note + " · " : "") + `only the first ${fmtInt(d.limit)} rows were fetched`;
     $("rc-note").textContent = note;
-
+    const plot = $("rc-plot");
+    const height = Math.max(180, $("result-chart").clientHeight - plot.offsetTop + $("result-chart").offsetTop - 12);
+    drawResult(plot, d, c, order, height);
+  }
+  // Rows in the order given, or by time when X is a time.
+  function chartOrder(d, c, order) {
+    const xi = d.columns.indexOf(c.x);
+    if (xi < 0 || !TIME_TYPE.test(d.types[xi])) return order;
+    return order.filter((k) => d.rows[k][xi] != null).sort((a, b) => resultTime(d.rows[a][xi]) - resultTime(d.rows[b][xi]));
+  }
+  // Draws rows order of the result d into plot as c says: X a column (or
+  // the row number), Y one series per number column.
+  function drawResult(plot, d, c, order, height) {
+    const xi = d.columns.indexOf(c.x);
+    const xTime = xi >= 0 && TIME_TYPE.test(d.types[xi]);
     const times = xTime ? order.map((k) => resultTime(d.rows[k][xi])) : null;
     const dateOnly = xTime && /^DATE$/i.test(d.types[xi]);
     const oneDay = times && times.length && dayStr(times[0]) === dayStr(times[times.length - 1]);
@@ -631,8 +644,6 @@
       const ci = d.columns.indexOf(col);
       return { label: col, cls: "pal-" + (k % PALETTE), values: order.map((r) => { const v = d.rows[r][ci]; return v == null ? null : Number(v); }) };
     });
-    const plot = $("rc-plot");
-    const height = Math.max(180, $("result-chart").clientHeight - plot.offsetTop + $("result-chart").offsetTop - 12);
     let chart;
     chart = plotChart(plot, {
       n: order.length, series, kind: c.kind, label, height, fmtY: fmtAxis,
@@ -643,6 +654,7 @@
           ...series.map((s) => tipRow(s.cls, s.label, fmtNum(s.values[i]))));
       },
     });
+    return series;
   }
   new ResizeObserver(() => { if (view === "sql") renderResultChart(); }).observe($("results"));
 
@@ -698,6 +710,9 @@
         el("button", { class: "item", title: `Open ${q.name}\nSaved ${when}`, onclick: () => openSaved(q.name) },
           el("div", { class: "name", text: q.name }),
           el("div", { class: "meta", text: q.description || "Saved " + when })),
+        el("button", { class: "saved-pin" + (q.panel ? " on" : ""), text: q.panel ? "★" : "☆", "aria-pressed": q.panel ? "true" : "false",
+          title: q.panel ? `Pinned to the dashboard (as a ${q.panel}). Click to unpin.` : "Pin to the dashboard: it runs there over the range and filters on show",
+          "aria-label": `Pin ${q.name} to the dashboard`, onclick: () => pinSaved(q.name, q.panel ? "" : "table") }),
         el("button", { class: "saved-del", text: "×", title: `Delete ${q.name}`, "aria-label": `Delete ${q.name}`,
           onclick: () => deleteSaved(q.name) })));
     }
@@ -705,7 +720,7 @@
     note.replaceChildren();
     if (!saved.queries.length) {
       note.append("Nothing saved yet. Write a query and press Save (Ctrl/⌘+S). A ", el("code", { text: "--" }),
-        " comment on its first line shows here as what it is for.");
+        " comment on its first line shows here as what it is for. ☆ pins one to the dashboard.");
     } else if (!qs.length) {
       note.append("No saved query matches.");
     }
@@ -1408,6 +1423,23 @@
         bars: res.columns.indexOf("requests"), raw: res.rows, sql: panel.sql,
       });
     }
+    // Pinned queries, if they ran for this dashboard: as tables, a line's
+    // chart above its rows.
+    const custom = customData && customData.key === customKey({ table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter }) ? customData.panels : [];
+    const figures = [...$("dash-custom").querySelectorAll(".panel.custom")];
+    custom.forEach((p, k) => {
+      const res = p.result || { columns: [], types: [], rows: [] };
+      const shape = customShape(p);
+      const cols = res.columns.map((c, i) => ({ name: c, i, numeric: NUMERIC.test(res.types[i]) }));
+      const fig = shape.show === "line" && figures[k] && figures[k].querySelector("figure.chart");
+      panels.push({
+        id: "pinned", wide: false, title: p.name, hint: [p.description, "Pinned saved query"].filter(Boolean).join(" · "),
+        empty: p.error ? "Failed: " + p.error : "Nothing in this range.",
+        cols, rows: res.rows.map((r) => cols.map((c) => panelCell(r[c.i]))),
+        bars: shape.show === "bar" && shape.chart ? res.columns.indexOf(shape.chart.y[0]) : -1,
+        raw: res.rows, sql: p.sql, figure: fig ? fig.cloneNode(true) : null,
+      });
+    });
     return {
       table: d.table, source: info ? info.source : "", from, to, span,
       prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
@@ -1476,16 +1508,20 @@
     for (const p of r.panels) {
       const card = el("section", { class: p.wide ? "panel wide" : "panel" }, el("div", { class: "panel-head" }, el("h3", { text: p.title })));
       if (p.hint) card.append(el("div", { class: "panel-hint", text: p.hint }));
+      if (p.figure) {
+        p.figure.querySelectorAll(".guide, .selection, .hit").forEach((n) => n.remove());
+        card.append(p.figure);
+      }
       if (!p.rows.length) card.append(el("div", { class: "panel-empty", text: p.empty }));
       else {
-        const max = p.bars < 0 ? 0 : Math.max(...p.raw.map((x) => Number(x[p.bars]) || 0));
+        const max = p.bars < 0 ? 0 : Math.max(...p.raw.map((x) => Math.abs(Number(x[p.bars]) || 0)));
         const table = el("table", { class: "mini" },
           el("thead", {}, el("tr", {}, ...p.cols.map((c) => el("th", { class: c.numeric ? "n" : "", text: c.name })))));
         const tb = el("tbody");
         p.rows.forEach((cells, ri) => tb.append(el("tr", {}, ...cells.map((t, ci) => {
           const c = p.cols[ci];
           const td = el("td", { class: (c.numeric ? "n" : "") + (p.raw[ri][c.i] == null ? " null" : ""), text: t });
-          if (c.i === p.bars && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(p.raw[ri][c.i])) / max).toFixed(1) + "%"); }
+          if (c.i === p.bars && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Math.abs(Number(p.raw[ri][c.i]) || 0)) / max).toFixed(1) + "%"); }
           return td;
         }))));
         table.append(tb);
@@ -1653,6 +1689,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       dashData = d;
       $("dash-error").classList.add("hidden");
       renderDashboard();
+      // The range as the dashboard settled it, so new logs in between leave
+      // the panels on the same minutes as the charts.
+      loadCustomPanels({ table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter });
     } catch (e) {
       if (ctrl !== dashCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
       if (dash.table && /cannot chart/.test(e.message)) { // a table from another source
@@ -2362,10 +2401,162 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
   }
 
+
+  // ------------------------------------------------- pinned saved queries
+  // A saved query with a "-- panel: table", "bar" or "line" line among the
+  // comments it starts with shows above the panels, run by the server over
+  // the dashboard's table, range and filters.
+  let customData = null, customCtrl = null, customReq = null, customDraws = [];
+  const PANEL_SHOWS = ["table", "bar", "line"];
+  const PANEL_LINE = /^--\s*panel\s*:\s*([a-z]*)\s*$/i;
+  // Which dashboard the panels were run for.
+  const customKey = (r) => JSON.stringify([r.table, r.from, r.to, r.filter]);
+
+  async function loadCustomPanels(req = customReq) {
+    if (!req) return;
+    customReq = req;
+    if (customCtrl) customCtrl.abort();
+    const ctrl = (customCtrl = new AbortController());
+    $("dash-custom").classList.add("loading");
+    let c;
+    try {
+      c = await api("/api/panels", req, ctrl.signal);
+    } catch (e) {
+      if (ctrl !== customCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      c = { panels: [], error: sentence(e.message) };
+    } finally {
+      if (ctrl === customCtrl) customCtrl = null;
+    }
+    customData = { ...c, key: customKey(req) };
+    renderCustomPanels();
+  }
+
+  function renderCustomPanels() {
+    const box = $("dash-custom");
+    box.classList.remove("loading");
+    box.replaceChildren();
+    customDraws = [];
+    const c = customData;
+    const empty = !c || (!c.panels.length && !c.error && !c.more);
+    box.classList.toggle("hidden", empty);
+    if (empty) return;
+    if (c.error) box.append(el("section", { class: "panel wide" }, el("div", { class: "panel-error", role: "alert", text: "Your pinned panels: " + c.error })));
+    for (const p of c.panels) box.append(customPanel(p));
+    if (c.more) box.append(el("div", { class: "custom-more", text: `${fmtInt(c.more)} more pinned ${c.more === 1 ? "query is" : "queries are"} left out: the dashboard runs the first ${c.max} by name. Unpin some to make room.` }));
+    customDraws.forEach((f) => f());
+  }
+
+  // How p's rows show: a line needs a number column, a bar the same.
+  function customShape(p) {
+    const res = p.result;
+    if (!res || !res.rows.length) return { show: p.show };
+    const g = guessChart(res);
+    if (!g.y.length) return { show: "table", note: p.show === "table" ? "" : "No number column to draw, so a table." };
+    return { show: p.show, chart: { ...g, kind: "line" } };
+  }
+
+  function customPanel(p) {
+    const res = p.result;
+    const shape = customShape(p);
+    const card = el("section", { class: "panel custom" + (shape.show === "line" && shape.chart ? " wide" : "") });
+    const sel = el("select", { class: "panel-show", "aria-label": `How ${p.name} shows`, title: "How this panel shows its rows (the -- panel: line in the query)",
+      onchange: (e) => pinSaved(p.name, e.target.value) }, ...PANEL_SHOWS.map((x) => el("option", { value: x, text: x })));
+    if (!PANEL_SHOWS.includes(p.show)) sel.prepend(el("option", { value: p.show, text: p.show, disabled: "" }));
+    sel.value = p.show;
+    card.append(el("div", { class: "panel-head" }, el("h3", { text: p.name, title: `The saved query ${p.name}, pinned to the dashboard` }),
+      el("span", { class: "panel-tools" }, sel,
+        el("button", { class: "btn ghost small", text: "Edit", title: "Open the saved query, placeholders and all, to change it", onclick: () => { setView("sql"); openSaved(p.name); } }),
+        el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open the query as it ran here, the placeholders filled in", onclick: () => { setView("sql"); openSql(p.sql, p.name, true); } }),
+        el("button", { class: "panel-unpin", text: "×", title: `Unpin ${p.name} from the dashboard (the saved query stays)`, "aria-label": `Unpin ${p.name}`, onclick: () => pinSaved(p.name, "") }))));
+    const hint = [p.description, shape.note, res && res.truncated ? `First ${fmtInt(res.limit)} rows` : ""].filter(Boolean).join(" · ");
+    if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
+    if (p.error) {
+      card.append(el("div", { class: "panel-error", role: "alert", text: p.error }));
+      return card;
+    }
+    if (!res.rows.length) {
+      card.append(el("div", { class: "panel-empty", text: "Nothing in this range." }));
+      return card;
+    }
+    if (shape.show === "line") {
+      const plot = el("div", { class: "plot" }), legend = el("span", { class: "legend" });
+      card.append(el("figure", { class: "chart custom-chart" }, el("figcaption", {}, legend), plot));
+      const order = chartOrder(res, shape.chart, res.rows.map((_, k) => k));
+      customDraws.push(() => {
+        const series = drawResult(plot, res, shape.chart, order, 200);
+        legend.replaceChildren(...series.map((x) => el("span", { class: "lg" }, el("i", { class: x.cls }), x.label)));
+      });
+      return card;
+    }
+    const numeric = res.types.map((t) => NUMERIC.test(t));
+    const barCol = shape.show === "bar" && shape.chart ? res.columns.indexOf(shape.chart.y[0]) : -1;
+    const max = barCol < 0 ? 0 : Math.max(...res.rows.map((r) => Math.abs(Number(r[barCol]) || 0)));
+    const table = el("table", { class: "mini" }, el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", text: c })))));
+    const body = el("tbody");
+    for (const r of res.rows) {
+      const tr = el("tr", { class: "static" });
+      r.forEach((v, i) => {
+        const t = panelCell(v);
+        const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : ""), text: t });
+        if (i === barCol && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Math.abs(Number(v) || 0)) / max).toFixed(1) + "%"); }
+        if (t.length > 60) td.title = visible(t);
+        tr.append(td);
+      });
+      body.append(tr);
+    }
+    table.append(body);
+    card.append(el("div", { class: "mini-wrap" }, table));
+    return card;
+  }
+  const panelCell = (v) => v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) :
+    typeof v === "object" ? JSON.stringify(v) : String(v) === "" ? "(empty)" : String(v);
+
+  // sql with its "-- panel:" line set to show, or taken out for "". The
+  // line goes after a first-line comment (what the query is for), else
+  // first, as the server reads it: among the comments the query starts with.
+  function withPanel(sql, show) {
+    const bom = sql.startsWith("\ufeff") ? "\ufeff" : "";
+    const cr = sql.includes("\r\n") ? "\r" : "";
+    const lines = sql.slice(bom.length).split("\n");
+    const out = [];
+    let lead = true;
+    for (const l of lines) {
+      const t = l.trim();
+      if (lead && t !== "" && !t.startsWith("--")) lead = false;
+      if (lead && PANEL_LINE.test(t)) continue;
+      out.push(l);
+    }
+    if (show) out.splice(out.length && out[0].trim().startsWith("--") ? 1 : 0, 0, "-- panel: " + show + cr);
+    return bom + out.join("\n");
+  }
+
+  // Pins the saved query name to the dashboard (show: table, bar or line)
+  // or unpins it (""), by rewriting its file's "-- panel:" line.
+  async function pinSaved(name, show) {
+    try {
+      const q = await api(savedPath(name));
+      const sql = withPanel(q.sql, show);
+      if (sql !== q.sql) await api(savedPath(name), { sql, replace: true }, undefined, "PUT");
+      // A tab with the query as it was saved gets the new line too.
+      tabs.forEach((t, i) => {
+        if (t.saved !== name || t.sql.trim() !== q.sql.trim()) return;
+        t.sql = sql;
+        if (i === active) setEditor(sql);
+      });
+      saveTabs();
+      savedErr = "";
+    } catch (e) {
+      savedErr = sentence(e.message);
+      if (view === "dashboard") alert(savedErr);
+    }
+    loadSaved();
+    loadCustomPanels();
+  }
+
   let resizeTimer;
   new ResizeObserver(() => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (dashData && view === "dashboard") renderCharts(); }, 120);
+    resizeTimer = setTimeout(() => { if (dashData && view === "dashboard") { renderCharts(); customDraws.forEach((f) => f()); } }, 120);
   }).observe($("dash-charts"));
 
   // --------------------------------------------------------------- trace
