@@ -782,17 +782,6 @@ GROUP BY 1
 ORDER BY {target_order}, requests DESC
 LIMIT 10`),
 
-		"clients": q(`SELECT {client} AS client_ip,
-       count(*) AS requests,
-       round(100.0 * count(*) / sum(count(*)) OVER (), 2) AS "share %",
-       count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS "4xx",
-       count(*) FILTER (WHERE {status} >= 500) AS "5xx"
-FROM {t}
-WHERE {where}
-GROUP BY 1
-ORDER BY requests DESC
-LIMIT 10`),
-
 		// Each user agent read once (ua-parser's rules, bundled).
 		"user_agents": q(`SELECT user_agent, ua_kind(user_agent) AS kind, ` + uaSoftware("user_agent") + ` AS software,
        requests, clients, "4xx", "5xx"
@@ -853,10 +842,18 @@ ORDER BY requests DESC
 LIMIT 50`),
 	}
 
-	// Where the clients are, by GeoIP: each client looked up once.
+	// The busiest clients, with where they are (GeoIP) and whose cloud
+	// they are in (the cloud lists): each looked up once.
+	clientCols := ""
 	if geo {
-		queries["clients"] = q(`SELECT client_ip, requests, "share %", "4xx", "5xx",
-       geo_country(client_ip) AS country, geo_org(client_ip) AS network
+		clientCols += `,
+       geo_country(client_ip) AS country, geo_org(client_ip) AS network`
+	}
+	if e.clouds() {
+		clientCols += `,
+       ip_cloud(client_ip) AS cloud`
+	}
+	queries["clients"] = q(`SELECT client_ip, requests, "share %", "4xx", "5xx"` + clientCols + `
 FROM (
   SELECT CAST({client} AS VARCHAR) AS client_ip,
          count(*) AS requests,
@@ -870,6 +867,8 @@ FROM (
   LIMIT 10
 )
 ORDER BY requests DESC`)
+	// Where the clients are, by GeoIP: each client looked up once.
+	if geo {
 		byClient := `WITH c AS (
   SELECT CAST({client} AS VARCHAR) AS ip,
          count(*) AS n,
@@ -902,7 +901,7 @@ ORDER BY requests DESC
 LIMIT 10`)
 	}
 
-	queries["suspects"] = q(suspectsSQL(geo, e.wafTable(), false, 15))
+	queries["suspects"] = q(suspectsSQL(e.suspectOpts(false, 15)))
 	// Errors by target over time: the busiest targets and the ones with the
 	// most 5xx (12 at most), in buckets of about a 60th of the range.
 	queries["target_heat"] = q(`WITH per AS (

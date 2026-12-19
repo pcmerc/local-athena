@@ -114,6 +114,12 @@
       u.append(` (ua-parser's rules, ${ua.rules}, Apache License 2.0).`);
       fns.append(u);
     }
+    if (info.ip_ranges) {
+      const g = el("div", { class: "geo-note" }, "Crawler and cloud addresses, looked up on this machine: ");
+      info.ip_ranges.functions.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name === "fake_bot" ? "fake_bot(ua, ip)" : f.name + "(ip)", title: f.doc })); });
+      g.append(` (${info.ip_ranges.lists.map((l) => l.name).join(", ")}).`);
+      fns.append(g);
+    }
     if (info.geoip) {
       const g = el("div", { class: "geo-note" }, "Client locations, looked up on this machine: ");
       info.geoip.functions.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + "(ip)", title: f.doc })); });
@@ -3192,7 +3198,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       dl.append(el("div", { class: "kv" }, el("dt", { text: c, title: docOf(d.table, c) }), el("dd", { class: t == null ? "null" : "", text: t == null ? "NULL" : t })));
     });
     const geo = geoText(d.client_geo);
-    const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${geo ? " · " + geo : ""}`, d.request.sql);
+    const who = [geo, d.client_cloud, d.client_crawler && `a ${d.client_crawler} crawler address`].filter(Boolean).join(" · ");
+    const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${who ? " · " + who : ""}`, d.request.sql);
+    // A crawler by its user agent only: its company doesn't list the address.
+    if (d.fake_bot) req.append(el("p", { class: "trace-warn", role: "note",
+      text: `Says it is ${d.fake_bot}, but its address isn't one its company publishes for its crawlers: someone else using the name.` }));
     req.append(dl);
     if (d.curl) {
       const copy = el("button", { class: "btn ghost small curl-btn", text: "Copy as curl", title: "Copy a curl command that sends this request again (bash, zsh and other POSIX shells)",

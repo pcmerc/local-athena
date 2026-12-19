@@ -41,7 +41,14 @@ type Trace struct {
 	Client  string   `json:"client"`
 	// ClientGeo is what the GeoIP database knows of the client, if there is one.
 	ClientGeo *geoip.Info `json:"client_geo,omitempty"`
-	Time      string      `json:"time"` // as the result rows show it
+	// ClientCloud and ClientCrawler: whose cloud the client is in, and the
+	// company whose crawlers use its address, by the downloaded lists.
+	// FakeBot: the crawler the request says it is, when the address isn't
+	// that company's.
+	ClientCloud   string `json:"client_cloud,omitempty"`
+	ClientCrawler string `json:"client_crawler,omitempty"`
+	FakeBot       string `json:"fake_bot,omitempty"`
+	Time          string `json:"time"` // as the result rows show it
 	// Request is the request itself, every column.
 	Request *TracePart `json:"request"`
 	// Related are the rows with the same ID, per table: the request in each
@@ -260,6 +267,16 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 	if e.opts.GeoIP != nil && out.Client != "" {
 		g := e.opts.GeoIP.Lookup(out.Client)
 		out.ClientGeo = &g
+	}
+	if r := e.opts.IPRanges; r != nil && out.Client != "" {
+		out.ClientCloud, out.ClientCrawler = r.Cloud(out.Client), r.Crawler(out.Client)
+		if tr.UserAgent != "" && r.HasCrawlers() {
+			var ua sql.NullString
+			q := fmt.Sprintf("SELECT CAST(%s AS VARCHAR) FROM %s WHERE %s LIMIT 1", tr.UserAgent, anchor.name, strings.Join(f.pin(), " AND "))
+			if err := e.db.QueryRowContext(ctx, q).Scan(&ua); err == nil {
+				out.FakeBot = r.Fake(ua.String, out.Client)
+			}
+		}
 	}
 	out.XRayIDs = xrayIDs(out.ID)
 	if out.XRayIDs == nil {

@@ -648,6 +648,7 @@ select {
 .trace-intro p { margin: 0 0 8px; }
 .trace-body { display: flex; flex-direction: column; gap: 14px; }
 .trace-sub { color: var(--muted); font-weight: 400; margin-left: 6px; font-size: calc(12px * var(--ts)); }
+.trace-warn { margin: 8px 12px 0; padding: 6px 10px; border-radius: 6px; color: var(--danger); background: var(--danger-soft); font-size: calc(12.5px * var(--ts)); }
 .record { columns: calc(440px * var(--ts)); column-gap: 0; font: calc(12px * var(--ts))/1.45 var(--mono); margin: 0; padding: 6px 0 8px; }
 .record .kv { display: grid; grid-template-columns: calc(170px * var(--ts)) minmax(0, 1fr); break-inside: avoid; border-bottom: 1px solid var(--border); }
 .record dt, .record dd { margin: 0; padding: 3px 12px; }

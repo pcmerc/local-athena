@@ -425,11 +425,15 @@ docker run --rm -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache ghcr.io/pcm
   -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv > status.csv
 ```
 
-GeoIP databases live in the cache volume too, so download them once and
-every later run uses them:
+GeoIP databases and crawler and cloud IP ranges live in the cache volume
+too, so download them once and every later run uses them:
 
 ```bash
 docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena geoip download
+```
+
+```bash
+docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena ipranges download
 ```
 
 For S3, hand the container your credentials as environment variables. This
@@ -478,7 +482,8 @@ LOGS=./logs docker compose up        # then open the link it prints
 through when set. `docker compose up --build` builds the image from your
 checkout instead of pulling it; `docker compose down -v` also deletes the
 cache. `docker compose run --rm local-athena geoip download` puts the GeoIP
-databases in the cache volume.
+databases in the cache volume, and `ipranges download` the crawler and
+cloud lists.
 
 To build the image yourself: `docker build -t local-athena .`
 
@@ -560,8 +565,11 @@ It opens on the **Dashboard**, built for "what just happened?":
   `/wp-login.php`, `/phpmyadmin`, backups, path traversal and the like), a
   scanning tool's user agent (sqlmap, Nikto, Nuclei, zgrab, …), mostly 4xx
   answers (20+ requests, at least half 4xx), a burst (60+ requests in a
-  minute and 10× the usual client's busiest minute), or requests the WAF
-  blocked, when WAF logs are loaded alongside. Each row says why it was
+  minute and 10× the usual client's busiest minute), requests the WAF
+  blocked, when WAF logs are loaded alongside, or, with the crawler lists,
+  saying it is Googlebot (or bingbot, Applebot, GPTBot, …) from an address
+  that crawler's company doesn't publish (see
+  [Fake crawlers and cloud addresses](#fake-crawlers-and-cloud-addresses)). Each row says why it was
   flagged. These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client. **Block…** turns
   them into files for an AWS WAF IP set; see
@@ -834,6 +842,54 @@ To use other `.mmdb` files instead, such as MaxMind GeoLite2 (free with an
 account) or IPinfo Lite, pass them, or the folder they're in, with
 `--geoip`. Several files work as one: a country database and an ASN
 database together give both. `--geoip off` turns GeoIP off.
+
+### Fake crawlers and cloud addresses
+
+Anyone can call their scraper Googlebot. Google, Bing, Apple and OpenAI
+publish the addresses their crawlers use, and AWS and Google Cloud publish
+theirs by service and region. To get those lists:
+
+```bash
+local-athena ipranges download
+```
+
+That saves them under `--cache-dir/ipranges`, where local-athena finds them
+by itself from then on. Only the lists are downloaded; addresses are looked
+up on your machine. The lists change often (cloud ones every few days), so
+run it again now and then: local-athena says when they are over a month
+old. `--ipranges FOLDER` reads them from elsewhere, `--ipranges off` turns
+them off.
+
+With them:
+
+- **Suspicious clients** flags a client that says it is a crawler from an
+  address its company doesn't list: *says it is Googlebot but isn't (from
+  AWS EC2 us-east-1)*. The real crawler, from its company's addresses, isn't
+  flagged, and a crawler whose company's lists didn't download isn't
+  judged either way.
+- **Top clients** and Suspicious clients show each client's cloud, service
+  and region, and a trace says whose cloud its client is in, or that its
+  address is a Google (Bing, …) crawler's, and warns when the request only
+  says it is a crawler.
+- SQL gets three functions, and the sidebar two sample queries (*Fake
+  crawlers*, *Requests from clouds*):
+
+| Function | Returns |
+|---|---|
+| `ip_crawler(ip)` | the company whose crawlers use the address: `Google`, `Bing`, `Apple` or `OpenAI` |
+| `ip_cloud(ip)` | the cloud, service and region, such as `AWS EC2 us-east-1` or `Google Cloud europe-west1`; the most specific range wins |
+| `fake_bot(user_agent, ip)` | the crawler the user agent names (`Googlebot`, `bingbot`, `GPTBot`, …) when its company's lists don't have the address; NULL for the real one, for a user agent naming none, and when that company's lists aren't there |
+
+```sql
+SELECT fake_bot(user_agent, client_ip) AS says_it_is, client_ip, ip_cloud(client_ip) AS cloud, count(*)
+FROM alb_logs
+WHERE user_agent ILIKE '%bot%'
+GROUP BY ALL HAVING says_it_is IS NOT NULL ORDER BY 4 DESC;
+```
+
+Each function looks up one address at a time, so for big tables group by
+client first, as the sample queries do. The sample logs have a real
+Googlebot (66.249.66.1) and a fake one in AWS (3.88.14.201).
 
 ### Blocking suspicious clients
 
@@ -1264,6 +1320,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--notify` | | with `--alert`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
+| `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses; `off` to disable |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access; the endpoint is `https://`, or `http://` on this machine |
 | `--s3-allow-http` | off | allow a plain `http://` `--s3-endpoint` on another host |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |

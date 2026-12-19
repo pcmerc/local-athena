@@ -329,6 +329,12 @@ const (
 	guesserAt  = 8 * time.Hour
 	burstAt    = 9*time.Hour + 40*time.Minute
 	burstCount = 400
+	// A crawler that says it is Googlebot from an address in AWS, and the
+	// real one, from one of Google's: told apart with the crawler lists
+	// (local-athena ipranges download).
+	fakeBotIP = "3.88.14.201"
+	realBotIP = "66.249.66.1"
+	botUA     = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
 )
 
 var probes = []string{"/.env", "/.git/config", "/wp-login.php", "/wp-admin/install.php", "/xmlrpc.php", "/phpmyadmin/",
@@ -359,6 +365,12 @@ func writeScanners(dir string, r *rand.Rand, day time.Time, files int) (string, 
 	for i := 0; i < burstCount; i++ { // 400 searches in two minutes
 		reqs = append(reqs, req{day.Add(burstAt + time.Duration(i)*300*time.Millisecond),
 			burstIP, "GET", fmt.Sprintf("/api/search?q=item%d", i), "python-requests/2.32.3", "200"})
+	}
+	for i := 0; i < 96; i++ { // two crawlers, through the day
+		for _, ip := range []string{realBotIP, fakeBotIP} {
+			reqs = append(reqs, req{day.Add(time.Duration(i)*15*time.Minute + time.Duration(r.Intn(600))*time.Second),
+				ip, "GET", pick(r, []string{"/", "/products", "/products/42", "/about", "/blog/launch", "/sitemap.xml"}), botUA, "200"})
+		}
 	}
 	slices.SortFunc(reqs, func(a, b req) int { return a.at.Compare(b.at) })
 	stamps := make([]time.Time, len(reqs))

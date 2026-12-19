@@ -34,6 +34,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/cache"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/notify"
 	"github.com/pcmerc/local-athena/internal/private"
@@ -59,6 +60,7 @@ Usage:
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena notify-test <webhook | env:NAME>...    send a test message to --notify webhooks
   local-athena geoip download                         fetch free GeoIP databases
+  local-athena ipranges download                      fetch crawler and cloud IP ranges, to spot fake crawlers
   local-athena cache [prune]                          list what is cached, or remove what has not been used
   local-athena version
 
@@ -126,6 +128,7 @@ type cli struct {
 	cacheDir  string
 	cacheAge  string
 	geoip     string
+	ipranges  string
 	queries   string
 
 	follow      bool
@@ -181,6 +184,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this `long` (e.g. 30d or 12h; off keeps everything)")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
+	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
 
 	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself")
@@ -236,7 +240,7 @@ func useCacheDir(dir string, create bool) error {
 	if err := cache.Check(dir); err != nil {
 		return fail(err)
 	}
-	for _, sub := range []string{"geoip", "events"} {
+	for _, sub := range []string{"geoip", "ipranges", "events"} {
 		if err := private.CheckDir(filepath.Join(dir, sub)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fail(fmt.Errorf("the cache folder is not safe to use: %w", err))
 		}
@@ -345,6 +349,8 @@ func run(args []string) error {
 			return runNotifyTest(args[1:])
 		case "geoip":
 			return runGeoIP(args[1:])
+		case "ipranges":
+			return runIPRanges(args[1:])
 		case "version":
 			fmt.Println("local-athena", version)
 			return nil
@@ -610,6 +616,9 @@ func runMain(args []string, mode string) error {
 	if geo != nil {
 		defer geo.Close()
 		opts.GeoIP = geo
+	}
+	if opts.IPRanges, err = openIPRanges(c.ipranges, c.cacheDir); err != nil {
+		return err
 	}
 
 	// This run's cache is marked as used before anything unused is removed,
@@ -1692,6 +1701,114 @@ func runGeoIP(args []string) error {
 		return err
 	}
 	eprintf("Done. %s\nlocal-athena now looks client addresses up in them: try geo_country(client_ip) in SQL.\n", geoip.Attribution)
+	return nil
+}
+
+// openIPRanges loads the crawler and cloud lists from --ipranges, or the
+// downloaded ones under the cache folder when there are any. It returns
+// nil, nil when there are none to use.
+func openIPRanges(flagValue, cacheDir string) (*ipranges.Set, error) {
+	dir := strings.TrimSpace(flagValue)
+	switch strings.ToLower(dir) {
+	case "off", "none", "false":
+		return nil, nil
+	case "":
+		dir = filepath.Join(cacheDir, "ipranges")
+		if _, err := os.Stat(dir); err != nil {
+			return nil, nil
+		}
+	}
+	set, err := ipranges.Load(dir)
+	if err != nil {
+		return nil, fmt.Errorf("--ipranges: %w", err)
+	}
+	if set == nil {
+		if flagValue != "" {
+			return nil, fmt.Errorf("--ipranges: no lists in %s: run local-athena ipranges download", dir)
+		}
+		return nil, nil
+	}
+	var names []string
+	oldest := time.Time{}
+	for _, l := range set.Lists() {
+		names = append(names, l.Name)
+		if !l.Built.IsZero() && (oldest.IsZero() || l.Built.Before(oldest)) {
+			oldest = l.Built
+		}
+	}
+	eprintf("IP ranges: %s\n", strings.Join(names, ", "))
+	if !oldest.IsZero() && time.Since(oldest) > 30*24*time.Hour {
+		eprintf("       some are over a month old: run local-athena ipranges download to refresh them\n")
+	}
+	return set, nil
+}
+
+const iprangesUsage = `Usage: local-athena ipranges download [--cache-dir DIR]
+
+Downloads the IP ranges that Google, Bing, Apple and OpenAI publish for
+their crawlers, and AWS's and Google Cloud's, into --cache-dir/ipranges,
+where local-athena finds them by itself. With them:
+
+  - a client that says it is Googlebot (or bingbot, Applebot, GPTBot, …)
+    from an address its company doesn't list is a suspicious client;
+  - clients show which cloud and region they are in (AWS EC2 us-east-1);
+  - SQL has ip_crawler(ip), ip_cloud(ip) and fake_bot(user_agent, ip).
+
+Only the lists are downloaded; your logs and their IP addresses never
+leave this machine. The lists change often: run it again now and then.
+
+Flags:
+`
+
+func runIPRanges(args []string) error {
+	fs := flag.NewFlagSet("local-athena ipranges", flag.ContinueOnError)
+	cacheDir := fs.String("cache-dir", defaultCacheDir(), "the cache folder local-athena runs with")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), iprangesUsage)
+		fs.PrintDefaults()
+	}
+	if err := flagsFromEnv(fs, os.Getenv); err != nil {
+		return err
+	}
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || pos[0] != "download" {
+		fs.Usage()
+		return errors.New("the ipranges command takes one action: download")
+	}
+	if err := useCacheDir(*cacheDir, true); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	dir := filepath.Join(*cacheDir, "ipranges")
+	eprintf("Downloading crawler and cloud IP ranges into %s\n", dir)
+	logf := func(f string, a ...any) { eprintf(f, a...) }
+	files, err := ipranges.Download(ctx, ipranges.NewClient(), ipranges.Sources, dir, logf)
+	if err != nil {
+		if len(files) == 0 {
+			return err
+		}
+		eprintf("%v; the others are saved.\n", err)
+	}
+	kinds := map[string]bool{}
+	for _, f := range files {
+		for _, src := range ipranges.Sources {
+			if filepath.Base(f) == src.Name+".json" {
+				kinds[src.Kind] = true
+			}
+		}
+	}
+	switch {
+	case kinds["crawler"] && kinds["cloud"]:
+		eprintf("Done. local-athena now spots fake crawlers and labels cloud addresses: try fake_bot(user_agent, client_ip) in SQL.\n")
+	case kinds["crawler"]:
+		eprintf("Done. local-athena now spots fake crawlers: try fake_bot(user_agent, client_ip) in SQL.\n")
+	default:
+		eprintf("Done. local-athena now labels cloud addresses: try ip_cloud(client_ip) in SQL.\n")
+	}
 	return nil
 }
 

@@ -105,6 +105,7 @@ func (e *Engine) Samples() []Sample {
 			}
 			out = append(out, Sample{s.Name, s.SQL})
 		}
+		out = append(out, e.rangeSamples(t, len(tables) > 1)...)
 		if len(e.origins()) > 1 {
 			name := "Rows per source"
 			if len(tables) > 1 {

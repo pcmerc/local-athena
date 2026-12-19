@@ -26,6 +26,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
@@ -77,6 +78,9 @@ type Options struct {
 	// GeoIP, if set, answers the geo_ SQL functions and adds countries and
 	// networks to the dashboard. The engine does not close it.
 	GeoIP *geoip.DB
+	// IPRanges, if set, tells real crawlers from ones that only say so and
+	// labels cloud addresses (ip_crawler, ip_cloud, fake_bot).
+	IPRanges *ipranges.Set
 	// Refresh, if set, runs at the start of every Load (an S3 sync, say).
 	Refresh func(context.Context) error
 	// Progress, if set, is told how an import is going.
@@ -281,6 +285,10 @@ func Open(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	if err := e.registerGeo(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
+	if err := e.registerRanges(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
 	}
@@ -560,7 +568,8 @@ type Info struct {
 	Samples       []Sample      `json:"samples"`
 	Functions     []string      `json:"functions"`
 	Stats         LoadStats     `json:"stats"`
-	GeoIP         *GeoInfo      `json:"geoip,omitempty"` // nil without a database
+	GeoIP         *GeoInfo      `json:"geoip,omitempty"`     // nil without a database
+	IPRanges      *RangesInfo   `json:"ip_ranges,omitempty"` // nil without the lists
 	UserAgents    UAInfo        `json:"user_agents"`
 	Follow        *FollowStatus `json:"follow,omitempty"` // nil unless following
 	Events        EventsInfo    `json:"events"`
@@ -583,6 +592,7 @@ func (e *Engine) Info() Info {
 	}
 	return Info{
 		GeoIP:             geo,
+		IPRanges:          e.rangesInfo(),
 		UserAgents:        uaInfo(),
 		Source:            e.sourcesText(),
 		Sources:           e.SourceList(),
