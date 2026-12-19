@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	duckdb "github.com/duckdb/duckdb-go/v2"
-	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/useragent"
 )
 
@@ -86,7 +85,7 @@ func uaInfo() UAInfo {
 // uaKindWhere is the condition for the dashboard's kind-of-client filter:
 // each user agent read once, not once per row. The kind is one of
 // useragent.Kinds, so nothing from the request reaches the SQL as typed.
-func uaKindWhere(table, ua, value string) (string, error) {
+func uaKindWhere(table, ua, value string, lit func(string) string) (string, error) {
 	v := strings.ToLower(strings.TrimSpace(value))
 	ok := false
 	for _, k := range useragent.Kinds {
@@ -97,7 +96,7 @@ func uaKindWhere(table, ua, value string) (string, error) {
 	}
 	h := "coalesce(" + ua + ", '')"
 	return fmt.Sprintf("%s IN (SELECT ua FROM (SELECT DISTINCT %s AS ua FROM %s) WHERE ua_kind(ua) = %s)",
-		h, h, table, alb.SQLString(v)), nil
+		h, h, table, lit(v)), nil
 }
 
 // uaName is SQL for what header h calls its software: ua-parser's family,

@@ -137,7 +137,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo bool) ([]string, 
 		w = append(w, "coalesce("+b.ua+", '') = "+alb.SQLString(f.UserAgent))
 	}
 	if f.UAKind != "" {
-		c, err := uaKindWhere(table, b.ua, f.UAKind)
+		c, err := uaKindWhere(table, b.ua, f.UAKind, quote)
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +153,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo bool) ([]string, 
 		if !geo {
 			return nil, ErrNoGeoIP
 		}
-		c, err := geoWhere(table, b.client, g.fn, g.v)
+		c, err := geoWhere(table, b.client, g.fn, g.v, quote)
 		if err != nil {
 			return nil, err
 		}

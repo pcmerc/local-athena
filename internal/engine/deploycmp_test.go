@@ -119,6 +119,21 @@ func TestDeployCompare(t *testing.T) {
 	if err != nil || f.NNew != 2 || side(f, "before").Requests != 60 || side(f, "after").S5xx != 30 {
 		t.Errorf("path filter: %v %+v", err, f)
 	}
+	// The sides are counted with the filters' values bound as parameters,
+	// the tables with them quoted, so their SQL runs from the SQL view.
+	kind, err := e.Query(ctx, "SELECT ua_kind('app/1') AS k", 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err = e.DeployCompare(ctx, DeployCompareRequest{At: "2026-12-10T10:00:00Z", Filter: DashboardFilter{
+		Group: "app/lb-a/1", Path: "/b", ClientIP: "198.51.100.1", UserAgent: "app/1", UAKind: col(t, kind, 0, "k")}})
+	if err != nil || f.NNew != 2 || side(f, "before").Requests != 60 || side(f, "after").S5xx != 30 {
+		t.Errorf("bound filters: %v %+v", err, f)
+	} else if sq := f.Paths.SQL + f.Targets.SQL; strings.Contains(sq, "?") || !strings.Contains(sq, "'app/lb-a/1'") || !strings.Contains(sq, "'198.51.100.1'") {
+		t.Errorf("shown SQL:\n%s", sq)
+	} else if _, err := e.Query(ctx, strings.TrimSuffix(f.Paths.SQL, ";"), 100, ""); err != nil {
+		t.Errorf("shown SQL doesn't run: %v", err)
+	}
 	// After the old targets are gone, the deploy is still 10:00's: a
 	// moment with no new targets compares every request.
 	f, err = e.DeployCompare(ctx, DeployCompareRequest{At: "2026-12-10T09:00:00Z", Window: 60})

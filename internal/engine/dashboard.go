@@ -433,7 +433,23 @@ func pathPattern(path string) string {
 		`'/[0-9]+(/|$)', '/{n}\1', 'g'), '/[0-9]+(/|$)', '/{n}\1', 'g')`
 }
 
-func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool) ([]string, error) {
+// quote writes a filter's value into SQL as a literal, for SQL that is
+// shown and can be run again from the SQL view.
+func quote(v string) string { return alb.SQLString(v) }
+
+// sqlArgs collects filter values bound as parameters, for SQL that only
+// runs here: bind keeps the value and writes its placeholder, so the
+// values line up with the placeholders in the order the SQL names them.
+type sqlArgs []any
+
+func (a *sqlArgs) bind(v string) string {
+	*a = append(*a, v)
+	return "?"
+}
+
+// where turns f into conditions on table, each value written by lit:
+// quote, or a sqlArgs' bind.
+func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool, lit func(string) string) ([]string, error) {
 	if err := f.boardOnly(); err != nil {
 		return nil, err
 	}
@@ -445,29 +461,29 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool) ([]str
 		if !geo {
 			return nil, ErrNoGeoIP
 		}
-		c, err := geoWhere(table, d.Client, g.fn, g.v)
+		c, err := geoWhere(table, d.Client, g.fn, g.v, lit)
 		if err != nil {
 			return nil, err
 		}
 		w = append(w, c)
 	}
 	if f.Group != "" {
-		w = append(w, d.Group+" = "+alb.SQLString(f.Group))
+		w = append(w, d.Group+" = "+lit(f.Group))
 	}
 	if f.Path != "" {
-		w = append(w, pathPattern(d.Path)+" = "+alb.SQLString(f.Path))
+		w = append(w, pathPattern(d.Path)+" = "+lit(f.Path))
 	}
 	if f.Target != "" {
-		w = append(w, d.Target+" = "+alb.SQLString(f.Target))
+		w = append(w, d.Target+" = "+lit(f.Target))
 	}
 	if f.ClientIP != "" {
-		w = append(w, d.Client+" = "+alb.SQLString(f.ClientIP))
+		w = append(w, d.Client+" = "+lit(f.ClientIP))
 	}
 	if f.UserAgent != "" {
-		w = append(w, "coalesce("+d.UserAgent+", '') = "+alb.SQLString(f.UserAgent))
+		w = append(w, "coalesce("+d.UserAgent+", '') = "+lit(f.UserAgent))
 	}
 	if f.UAKind != "" {
-		c, err := uaKindWhere(table, d.UserAgent, f.UAKind)
+		c, err := uaKindWhere(table, d.UserAgent, f.UAKind, lit)
 		if err != nil {
 			return nil, err
 		}
@@ -598,23 +614,35 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	if err := req.Filter.check(); err != nil {
 		return nil, err
 	}
+	conds, err := e.filterConds(board, spec, t, req.Filter, quote)
+	if err != nil {
+		return nil, err
+	}
+	return &dashScope{tbl: tbl, spec: spec, board: board, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, charted: charted}, nil
+}
+
+// filterConds is f as conditions on table t, a board's or HTTP logs',
+// each value written by lit. The scope's are quoted; SQL that runs here
+// alone can bind them instead.
+func (e *Engine) filterConds(board *boardSpec, spec *logformat.Dash, t string, f DashboardFilter, lit func(string) string) ([]string, error) {
 	var conds []string
+	var err error
 	if board != nil {
-		conds, err = board.where(req.Filter, t, e.opts.GeoIP != nil)
+		conds, err = board.where(f, t, e.opts.GeoIP != nil)
 	} else {
-		conds, err = req.Filter.where(spec, t, e.opts.GeoIP != nil)
+		conds, err = f.where(spec, t, e.opts.GeoIP != nil, lit)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if req.Filter.Source != "" {
-		c, err := e.sourceWhere(req.Filter.Source)
+	if f.Source != "" {
+		c, err := e.sourceWhere(f.Source, lit)
 		if err != nil {
 			return nil, err
 		}
 		conds = append(conds, c)
 	}
-	return &dashScope{tbl: tbl, spec: spec, board: board, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, charted: charted}, nil
+	return conds, nil
 }
 
 // Dashboard runs the incident view's queries for one table and time range.

@@ -124,28 +124,48 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 	}
 	out := &DeployComparison{Table: t, At: at.Format(time.RFC3339), Window: win, NewTargets: []string{}, Findings: []string{}}
 	span := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
+	// The paths and targets tables show their SQL, so it quotes the
+	// filters' values, as the dashboard's panels do; the queries that only
+	// run here bind them as parameters (whereArgs, ntArgs).
 	where := strings.Join(append([]string{span}, sc.conds...), "\n  AND ")
+	var whereArgs, ntArgs sqlArgs
+	bound, err := e.filterConds(nil, spec, t, f, whereArgs.bind)
+	if err != nil {
+		return nil, err
+	}
+	whereBound := strings.Join(append([]string{span}, bound...), "\n  AND ")
 
 	// New targets: servers whose first request in the window is at the
 	// moment or after. Only the load balancer and source filters apply, as
 	// for deploy marks: a path filter would make targets seem new.
-	cte, side := "", fmt.Sprintf("CASE WHEN time < %s THEN 'before' ELSE 'after' END", tsLiteral(at))
+	cte, cteBound, side := "", "", fmt.Sprintf("CASE WHEN time < %s THEN 'before' ELSE 'after' END", tsLiteral(at))
+	var cteArgs sqlArgs
 	if spec.Backend != "" {
-		tconds, err := DashboardFilter{Group: req.Filter.Group}.where(spec, t, false)
+		ntSQL := func(lit func(string) string) (string, error) {
+			tconds, err := DashboardFilter{Group: req.Filter.Group}.where(spec, t, false, lit)
+			if err != nil {
+				return "", err
+			}
+			if req.Filter.Source != "" {
+				c, err := e.sourceWhere(req.Filter.Source, lit)
+				if err != nil {
+					return "", err
+				}
+				tconds = append(tconds, c)
+			}
+			ntWhere := strings.Join(append([]string{span, "(" + spec.Backend + ") IS NOT NULL"}, tconds...), "\n    AND ")
+			return fmt.Sprintf("nt AS (\n  SELECT CAST(%s AS VARCHAR) AS b FROM %s\n  WHERE %s\n  GROUP BY 1\n  HAVING min(time) >= %s\n)",
+				spec.Backend, t, ntWhere, tsLiteral(at)), nil
+		}
+		nt, err := ntSQL(quote)
 		if err != nil {
 			return nil, err
 		}
-		if req.Filter.Source != "" {
-			c, err := e.sourceWhere(req.Filter.Source)
-			if err != nil {
-				return nil, err
-			}
-			tconds = append(tconds, c)
+		ntBound, err := ntSQL(ntArgs.bind)
+		if err != nil {
+			return nil, err
 		}
-		ntWhere := strings.Join(append([]string{span, "(" + spec.Backend + ") IS NOT NULL"}, tconds...), "\n    AND ")
-		nt := fmt.Sprintf("nt AS (\n  SELECT CAST(%s AS VARCHAR) AS b FROM %s\n  WHERE %s\n  GROUP BY 1\n  HAVING min(time) >= %s\n)",
-			spec.Backend, t, ntWhere, tsLiteral(at))
-		rows, err := e.db.QueryContext(ctx, "WITH "+nt+"\nSELECT b FROM nt ORDER BY b")
+		rows, err := e.db.QueryContext(ctx, "WITH "+ntBound+"\nSELECT b FROM nt ORDER BY b", ntArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -166,14 +186,14 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 		}
 		if out.NNew > 0 {
 			out.ByTarget = true
-			cte = "WITH " + nt + ",\n"
+			cte, cteBound, cteArgs = "WITH "+nt+",\n", "WITH "+ntBound+",\n", ntArgs
 			side = fmt.Sprintf("CASE WHEN time < %s THEN 'before' WHEN CAST(%s AS VARCHAR) IN (SELECT b FROM nt) THEN 'after' ELSE 'others' END",
 				tsLiteral(at), spec.Backend)
 		}
 	}
 	isNew := "false"
 	if cte == "" {
-		cte = "WITH "
+		cte, cteBound = "WITH ", "WITH "
 	} else {
 		isNew = "b IN (SELECT b FROM nt)"
 	}
@@ -184,8 +204,11 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 	)
 	fill := strings.NewReplacer("{t}", t, "{where}", where, "{side}", side, "{at}", tsLiteral(at), "{cte}", cte, "{is_new}", isNew)
 	q := func(s string) string { return fill.Replace(fields.Replace(s)) }
+	fillBound := strings.NewReplacer("{t}", t, "{where}", whereBound, "{side}", side, "{at}", tsLiteral(at), "{cte}", cteBound, "{is_new}", isNew)
+	// The sides' query names nt's placeholders, then the filters'.
+	sidesArgs := append(append([]any{}, cteArgs...), whereArgs...)
 
-	sidesQ := q(`{cte}r AS (
+	sidesQ := fillBound.Replace(fields.Replace(`{cte}r AS (
   SELECT {side} AS side, {status} AS status, CASE WHEN {ok} THEN {lat} END AS lat
   FROM {t}
   WHERE {where}
@@ -194,7 +217,7 @@ SELECT side, count(*), count(*) FILTER (WHERE status BETWEEN 400 AND 499),
        count(*) FILTER (WHERE status >= 500), count(lat),
        quantile_cont(lat, 0.50), quantile_cont(lat, 0.95), quantile_cont(lat, 0.99)
 FROM r
-GROUP BY side`)
+GROUP BY side`))
 	pathsQ := q(`{cte}r AS (
   SELECT {path} AS path, {side} AS side, {status} AS status, CASE WHEN {ok} THEN {lat} END AS lat
   FROM {t}
@@ -272,7 +295,7 @@ LIMIT 25`)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		rows, err := e.db.QueryContext(ctx, sidesQ)
+		rows, err := e.db.QueryContext(ctx, sidesQ, sidesArgs...)
 		if err != nil {
 			fail(fmt.Errorf("sides: %w", err))
 			return
