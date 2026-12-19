@@ -40,7 +40,8 @@
     $("source").textContent = info.source;
     $("source").title = info.source + (info.db_path ? "\ncache: " + info.db_path : "\nno cache (in memory)") + "\nDuckDB " + info.duckdb_version;
     const s = info.stats;
-    showFollow({ follow: info.follow, max_time: s.max_time });
+    showFollow({ follow: info.follow, max_time: s.max_time, alerts: info.alerts });
+    showNotifyButton();
     const stats = $("stats");
     stats.replaceChildren();
     const add = (label, value, cls, title) => stats.append(el("span", { class: cls || "", title: title || "" }, el("b", { text: value }), " " + label));
@@ -673,16 +674,52 @@
     $("live").classList.toggle("hidden", !f);
     $("dash-auto-wrap").classList.toggle("hidden", !f);
     if (!f) return;
+    const alerts = st.alerts || [], firing = alerts.filter((a) => a.firing);
     const at = (s) => (s ? hms(parseTs(s)) + " UTC" : "–");
     const lines = [`Following ${info ? info.source : "the logs"}: checking for new logs every ${fmtEvery(f.every_seconds)}.`];
     if (f.checked_at) lines.push(f.error ? `The last check, at ${at(f.checked_at)}, failed: ${f.error}` : `Last checked at ${at(f.checked_at)}.`);
     if (f.next_at) lines.push(`Next check at ${at(f.next_at)}.`);
     if (st.changed_at) lines.push(`New logs last came in at ${at(st.changed_at)}.`);
     if (st.max_time) lines.push(`Newest log entry: ${String(st.max_time).slice(0, 19)} UTC.`);
+    if (alerts.length) {
+      lines.push("", firing.length ? "Alerts:" : "Alerts (none firing):");
+      for (const a of [...firing, ...alerts.filter((x) => !x.firing)]) {
+        const how = a.error ? `can't check: ${a.error}` : a.firing ? `FIRING since ${at(a.since)}: ${a.value || "too few requests to judge now"}` : a.value ? `ok: ${a.value}` : "not enough to judge";
+        lines.push(`• ${a.rule} on ${a.table}: ${how}${a.detail ? ` (${a.detail})` : ""}`);
+      }
+    }
     $("live").title = lines.join("\n");
     $("live").classList.toggle("failing", !!f.error);
-    $("live-text").textContent = f.error ? "Live · check failed" : "Live";
+    $("live").classList.toggle("alerting", firing.length > 0);
+    $("live-text").textContent = firing.length ? `${firing.length} alert${firing.length > 1 ? "s" : ""}: ${firing[0].rule}` :
+      f.error ? "Live · check failed" : "Live";
+    document.title = (firing.length ? `⚠ ${firing.length} · ` : "") + BASE_TITLE;
+    notifyAlerts(firing);
   }
+  // Desktop notifications, once the person asks for them (browsers allow
+  // them on localhost and HTTPS only). Alerts already firing when the page
+  // opened are on the badge; only new ones notify.
+  const BASE_TITLE = document.title;
+  let seenAlerts = null;
+  function notifyAlerts(firing) {
+    const keys = firing.map((a) => a.rule + "|" + a.table + "|" + a.since);
+    const fresh = seenAlerts ? firing.filter((_, i) => !seenAlerts.has(keys[i])) : [];
+    seenAlerts = new Set(keys);
+    if (!fresh.length || !("Notification" in window) || Notification.permission !== "granted") return;
+    for (const a of fresh) {
+      try {
+        new Notification(`local-athena: ${a.rule} on ${a.table}`, { body: [a.value, a.detail].filter(Boolean).join(" · "), tag: a.rule + "|" + a.table });
+      } catch {}
+    }
+  }
+  function showNotifyButton() {
+    const can = info && info.follow && (info.alerts || []).length && "Notification" in window && window.isSecureContext && Notification.permission === "default";
+    $("notify-btn").classList.toggle("hidden", !can);
+  }
+  $("notify-btn").addEventListener("click", async () => {
+    try { await Notification.requestPermission(); } catch {}
+    showNotifyButton();
+  });
   function schedulePoll() {
     clearTimeout(pollTimer);
     pollTimer = null;

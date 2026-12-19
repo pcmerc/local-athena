@@ -110,7 +110,9 @@ body {
 .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 0 transparent; transition: box-shadow .4s; }
 .live.fresh i { box-shadow: 0 0 0 4px var(--accent-soft); }
 .live.fresh { color: var(--text); }
-.live.failing i { background: var(--danger); }
+.live.failing i, .live.alerting i { background: var(--danger); }
+.live.alerting { color: #fff; background: var(--danger); border-color: var(--danger); font-weight: 600; }
+.live.alerting i { background: #fff; }
 .live.failing { color: var(--danger); border-color: var(--danger); }
 .dash-auto { color: var(--muted); display: flex; align-items: center; gap: 5px; font-size: calc(12px * var(--ts)); white-space: nowrap; }
 .dash-auto input { margin: 0; accent-color: var(--accent); }

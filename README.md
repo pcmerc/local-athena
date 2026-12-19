@@ -90,6 +90,42 @@ every 5 minutes, CloudFront several times an hour, and S3 server access
 logging on a best-effort basis that can run hours late. In Docker, set
 `LOCAL_ATHENA_FOLLOW=true` (and `LOCAL_ATHENA_FOLLOW_EVERY`) like any flag.
 
+#### Alerts
+
+With `--follow`, `--alert` watches the newest logs and tells you when
+something goes wrong:
+
+```bash
+local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>800ms,stale>20m'
+```
+
+| Rule | Fires when |
+|---|---|
+| `5xx>2%` | over 2% of requests in the newest 5 minutes of logs got a 5xx (`4xx>…` likewise) |
+| `p95>800ms` | the 95th percentile response time is over 800 ms (also `p50`, `p99`; `ms` or `s`) |
+| `requests<100/10m` | fewer than 100 requests came in during the newest 10 minutes (or `requests>…` for a surge) |
+| `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
+
+- A window other than 5 minutes goes after a slash: `5xx>1%/15m` (1m to 24h).
+  It ends at the newest log entry, not at the clock, since logs arrive late.
+- Rates and percentiles need 20 requests in the window to judge; with fewer,
+  an alert stays as it was, so a quiet hour doesn't flap.
+- Each rule is checked after every import, for each table with a dashboard
+  (ALB, CloudFront, Classic ELB, S3 access logs). Repeat `--alert`, or
+  separate rules with commas.
+- When an alert starts, and when it is resolved:
+  - the terminal prints a line (`Alert 5xx>2%: 5xx 6.1%, over 2% (31 of 509 requests in the newest 5m of logs) in alb_logs`);
+  - an [event marker](#the-browser-ui) is added at that time, so the chart
+    and the report show when it happened;
+  - the **Live** badge turns red with the alert in it (its tooltip lists every
+    rule and where it stands), and the tab title starts with ⚠;
+  - after you click **Notify me** in the top bar and allow it, the browser
+    shows a desktop notification, also while the tab is in the background.
+    Browsers allow these on `localhost` only (or HTTPS), not over plain HTTP
+    on another address.
+- The checks run in the local-athena process: the browser doesn't need to be
+  open. Nothing is sent anywhere else. In Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
+
 ### Try it without AWS
 
 ```bash
@@ -510,6 +546,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
+| `--alert` | | with `--follow`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access |

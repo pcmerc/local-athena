@@ -1,0 +1,374 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// AlertRule is a condition on the newest logs, checked after every load:
+// "5xx>2%" (the 5xx rate over the newest 5 minutes of logs), "p95>800ms/10m",
+// "requests<100/10m", or "stale>20m" (no new log entry for 20 minutes).
+type AlertRule struct {
+	Text      string        `json:"rule"`
+	Metric    string        `json:"metric"` // 5xx, 4xx, p50, p95, p99, requests or stale
+	Above     bool          `json:"above"`  // > rather than <
+	Threshold float64       `json:"threshold"`
+	Window    time.Duration `json:"-"`
+}
+
+const (
+	defaultAlertWindow = 5 * time.Minute
+	// minAlertRequests: fewer requests in the window than this, and a rate or
+	// a percentile says too little to alert on (1 failure in 2 is 50%).
+	minAlertRequests = 20
+)
+
+var alertRe = regexp.MustCompile(`^\s*([A-Za-z0-9]+)\s*([<>])\s*([0-9]*\.?[0-9]+)\s*(%|ms|s|m|h)?\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+
+// ParseAlertRule reads a rule such as 5xx>2%, p95>800ms/10m,
+// requests<100/10m or stale>20m.
+func ParseAlertRule(s string) (AlertRule, error) {
+	m := alertRe.FindStringSubmatch(s)
+	if m == nil {
+		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m or stale>20m", s)
+	}
+	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
+	v, err := strconv.ParseFloat(m[3], 64)
+	if err != nil || math.IsInf(v, 0) {
+		return AlertRule{}, fmt.Errorf("alert %q: %q is not a number", s, m[3])
+	}
+	unit := m[4]
+	bad := func(why string) (AlertRule, error) { return AlertRule{}, fmt.Errorf("alert %q: %s", s, why) }
+	switch r.Metric {
+	case "5xx", "4xx":
+		if unit != "" && unit != "%" {
+			return bad("give the rate in percent, e.g. 2%")
+		}
+		if v > 100 {
+			return bad("a rate is at most 100%")
+		}
+	case "p50", "p95", "p99":
+		switch unit {
+		case "ms":
+			v /= 1000
+		case "", "s":
+		default:
+			return bad("give the time in ms or s, e.g. 800ms")
+		}
+	case "requests":
+		if unit != "" {
+			return bad("give a number of requests in the window, e.g. requests<100/10m")
+		}
+	case "stale":
+		d := map[string]time.Duration{"m": time.Minute, "h": time.Hour}[unit]
+		if d == 0 || !r.Above || m[5] != "" {
+			return bad("write it as stale>20m: no new log entry for 20 minutes")
+		}
+		r.Threshold, r.Window = v*float64(d), 0
+		if time.Duration(r.Threshold) < time.Minute {
+			return bad("give a minute or more")
+		}
+		r.Text = "stale>" + m[3] + unit
+		return r, nil
+	default:
+		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests and stale")
+	}
+	r.Threshold = v
+	if m[5] != "" {
+		n, _ := strconv.Atoi(m[5])
+		r.Window = time.Duration(n) * map[string]time.Duration{"m": time.Minute, "h": time.Hour}[m[6]]
+		if r.Window < time.Minute || r.Window > 24*time.Hour {
+			return bad("the window is from 1m to 24h")
+		}
+	}
+	r.Text = r.Metric + m[2] + m[3] + unit
+	if r.Window != defaultAlertWindow {
+		r.Text += "/" + m[5] + m[6]
+	}
+	return r, nil
+}
+
+// Alert is how one rule stands on one table.
+type Alert struct {
+	Rule   string `json:"rule"`
+	Table  string `json:"table"`
+	Firing bool   `json:"firing"`
+	// Since: when it started firing (RFC 3339, wall clock); "" if not firing.
+	Since string `json:"since,omitempty"`
+	// Value is the measured value, as text ("3.4%", "1.20 s", "812"); Detail
+	// says over what ("812 requests in the newest 5 min of logs").
+	Value  string `json:"value,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// AlertChange is a rule starting or stopping firing on a table.
+type AlertChange struct {
+	Alert
+	Message string // one line, for the terminal and the event marker
+}
+
+type alertState struct {
+	firing bool
+	since  time.Time
+	value  string
+	detail string
+	err    string
+}
+
+func alertKey(rule, table string) string { return rule + "\x00" + table }
+
+// Alerts returns how every rule stands on every table, in rule order.
+func (e *Engine) Alerts() []Alert {
+	if len(e.opts.Alerts) == 0 {
+		return nil
+	}
+	e.alertMu.Lock()
+	defer e.alertMu.Unlock()
+	var out []Alert
+	for _, r := range e.opts.Alerts {
+		for _, t := range e.alertTables {
+			st := e.alertState[alertKey(r.Text, t)]
+			if st == nil {
+				continue
+			}
+			a := Alert{Rule: r.Text, Table: t, Firing: st.firing, Value: st.value, Detail: st.detail, Error: st.err}
+			if st.firing {
+				a.Since = st.since.UTC().Format(time.RFC3339)
+			}
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// windowStats are the figures for the newest window of one table's logs.
+type windowStats struct {
+	requests, s5xx, s4xx, ok int64
+	p50, p95, p99            *float64
+	newest                   time.Time
+}
+
+func (e *Engine) windowStats(ctx context.Context, t *tableSet, window time.Duration) (windowStats, error) {
+	spec := t.format.Dash
+	q := strings.NewReplacer("{t}", t.name, "{status}", spec.Status, "{lat}", spec.Latency, "{ok}", "("+spec.Latency+") >= 0",
+		"{secs}", strconv.Itoa(int(window/time.Second))).Replace(`WITH newest AS (SELECT max(time) AS hi FROM {t})
+SELECT count(*),
+       count(*) FILTER (WHERE {status} >= 500),
+       count(*) FILTER (WHERE {status} BETWEEN 400 AND 499),
+       count(*) FILTER (WHERE {ok}),
+       quantile_cont({lat}, 0.50) FILTER (WHERE {ok}),
+       quantile_cont({lat}, 0.95) FILTER (WHERE {ok}),
+       quantile_cont({lat}, 0.99) FILTER (WHERE {ok}),
+       any_value(hi)
+FROM {t}, newest
+WHERE time > hi - INTERVAL '{secs} seconds' AND time <= hi`)
+	var w windowStats
+	var newest *time.Time
+	err := e.db.QueryRowContext(ctx, q).Scan(&w.requests, &w.s5xx, &w.s4xx, &w.ok, &w.p50, &w.p95, &w.p99, &newest)
+	if newest != nil {
+		w.newest = newest.UTC()
+	}
+	return w, err
+}
+
+func fmtWindow(d time.Duration) string {
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%d h", d/time.Hour)
+	}
+	return fmt.Sprintf("%d min", d/time.Minute)
+}
+
+// measure works out a rule's value on a table. ok is false when there is
+// too little in the window to say.
+func (r AlertRule) measure(w windowStats, now time.Time) (v float64, text, detail string, ok bool) {
+	win := fmtWindow(r.Window)
+	switch r.Metric {
+	case "stale":
+		if w.newest.IsZero() {
+			return 0, "", "no logs", false
+		}
+		age := now.Sub(w.newest)
+		return float64(age), "no new logs for " + fmtAge(age), "newest log entry at " + w.newest.Format("2006-01-02 15:04:05") + " UTC", true
+	case "requests":
+		return float64(w.requests), strconv.FormatInt(w.requests, 10) + " requests", "in the newest " + win + " of logs", true
+	case "5xx", "4xx":
+		n := w.s5xx
+		if r.Metric == "4xx" {
+			n = w.s4xx
+		}
+		detail = fmt.Sprintf("%d of %d requests in the newest %s of logs", n, w.requests, win)
+		if w.requests < minAlertRequests {
+			return 0, "", detail, false
+		}
+		v = 100 * float64(n) / float64(w.requests)
+		return v, fmt.Sprintf("%s %.1f%%", r.Metric, v), detail, true
+	default: // p50, p95, p99
+		p := map[string]*float64{"p50": w.p50, "p95": w.p95, "p99": w.p99}[r.Metric]
+		detail = fmt.Sprintf("%d timed requests in the newest %s of logs", w.ok, win)
+		if w.ok < minAlertRequests || p == nil {
+			return 0, "", detail, false
+		}
+		return *p, fmt.Sprintf("%s %s", r.Metric, fmtSeconds(*p)), detail, true
+	}
+}
+
+func fmtSeconds(s float64) string {
+	if s < 1 {
+		return fmt.Sprintf("%.0f ms", s*1000)
+	}
+	return fmt.Sprintf("%.2f s", s)
+}
+
+func fmtAge(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "under a minute"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min", int(d/time.Minute))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%.1f h", d.Hours())
+	}
+	return fmt.Sprintf("%.0f days", d.Hours()/24)
+}
+
+func (r AlertRule) threshold() string {
+	switch r.Metric {
+	case "5xx", "4xx":
+		return strconv.FormatFloat(r.Threshold, 'f', -1, 64) + "%"
+	case "requests":
+		return strconv.FormatFloat(r.Threshold, 'f', -1, 64)
+	case "stale":
+		return fmtAge(time.Duration(r.Threshold))
+	}
+	return fmtSeconds(r.Threshold)
+}
+
+// checkAlerts measures every rule on every table that has a dashboard, and
+// reports the rules that started or stopped firing: on the terminal (via
+// Options.OnAlert) and as events on the charts, at the time of the newest
+// log entry they were measured on.
+func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
+	if len(e.opts.Alerts) == 0 {
+		return nil
+	}
+	var tables []*tableSet
+	var names []string
+	for _, t := range e.tablesNow() {
+		if t.format.Dash != nil {
+			tables = append(tables, t)
+			names = append(names, t.name)
+		}
+	}
+	type key struct {
+		t *tableSet
+		w time.Duration
+	}
+	cache := map[key]windowStats{}
+	errs := map[key]error{}
+	var changes []AlertChange
+	e.alertMu.Lock()
+	e.alertTables = names
+	if e.alertState == nil {
+		e.alertState = map[string]*alertState{}
+	}
+	e.alertMu.Unlock()
+	for _, r := range e.opts.Alerts {
+		for _, t := range tables {
+			k := key{t, r.Window}
+			if r.Metric == "stale" {
+				k.w = time.Minute // any window: only the newest time is used
+			}
+			w, seen := cache[k]
+			if !seen && errs[k] == nil {
+				var err error
+				if w, err = e.windowStats(ctx, t, k.w); err != nil {
+					errs[k] = err
+				}
+				cache[k] = w
+			}
+			e.alertMu.Lock()
+			st := e.alertState[alertKey(r.Text, t.name)]
+			if st == nil {
+				st = &alertState{}
+				e.alertState[alertKey(r.Text, t.name)] = st
+			}
+			if err := errs[k]; err != nil {
+				st.err = err.Error()
+				e.alertMu.Unlock()
+				continue
+			}
+			v, text, detail, ok := r.measure(w, now)
+			st.err, st.detail = "", detail
+			if !ok {
+				// Too little to go on: the rule stays as it was.
+				st.value = ""
+				e.alertMu.Unlock()
+				continue
+			}
+			st.value = text
+			firing := v > r.Threshold
+			if !r.Above {
+				firing = v < r.Threshold
+			}
+			if firing != st.firing {
+				st.firing = firing
+				at := w.newest
+				if r.Metric == "stale" || at.IsZero() {
+					at = now
+				}
+				if firing {
+					st.since = now
+				}
+				a := Alert{Rule: r.Text, Table: t.name, Firing: firing, Value: text, Detail: detail}
+				if firing {
+					a.Since = now.UTC().Format(time.RFC3339)
+				}
+				msg := fmt.Sprintf("Alert %s: %s, over %s (%s) in %s", r.Text, text, r.threshold(), detail, t.name)
+				if !r.Above {
+					msg = fmt.Sprintf("Alert %s: %s, under %s (%s) in %s", r.Text, text, r.threshold(), detail, t.name)
+				}
+				if !firing {
+					msg = fmt.Sprintf("Resolved %s: %s (%s) in %s", r.Text, text, detail, t.name)
+				}
+				changes = append(changes, AlertChange{Alert: a, Message: msg})
+				e.alertMu.Unlock()
+				e.markAlert(at, msg)
+				continue
+			}
+			e.alertMu.Unlock()
+		}
+	}
+	for _, c := range changes {
+		if e.opts.OnAlert != nil {
+			e.opts.OnAlert(c)
+		}
+	}
+	return changes
+}
+
+// markAlert adds an alert's start or end to the charts' events, unless the
+// same one is there already (as after a restart in the middle of it).
+func (e *Engine) markAlert(at time.Time, msg string) {
+	if e.opts.EventsPath == "" {
+		return
+	}
+	label := msg
+	if r := []rune(label); len(r) > MaxEventLabel {
+		label = string(r[:MaxEventLabel-1]) + "…"
+	}
+	at = at.Truncate(time.Second)
+	for _, ev := range e.Events(at, at.Add(time.Second), 0) {
+		if ev.Label == label {
+			return
+		}
+	}
+	// If it can't be saved (no room, a read-only disk), the alert still
+	// shows on the terminal and in the page.
+	_, _ = e.AddEvent(at, label)
+}

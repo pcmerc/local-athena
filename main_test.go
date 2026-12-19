@@ -128,10 +128,11 @@ func TestFollowChecks(t *testing.T) {
 		c     cli
 		dates engine.DateRange
 	}{
-		"-e":        {cli{follow: true, followEvery: time.Minute, execute: "SELECT 1"}, engine.DateRange{}},
-		"--repl":    {cli{follow: true, followEvery: time.Minute, repl: true}, engine.DateRange{}},
-		"too often": {cli{follow: true, followEvery: 5 * time.Second}, engine.DateRange{}},
-		"past":      {ok, engine.DateRange{Until: day("2026-12-18")}},
+		"-e":               {cli{follow: true, followEvery: time.Minute, execute: "SELECT 1"}, engine.DateRange{}},
+		"--repl":           {cli{follow: true, followEvery: time.Minute, repl: true}, engine.DateRange{}},
+		"too often":        {cli{follow: true, followEvery: 5 * time.Second}, engine.DateRange{}},
+		"past":             {ok, engine.DateRange{Until: day("2026-12-18")}},
+		"alert, no follow": {cli{followEvery: time.Minute, alerts: alertFlags{{Text: "5xx>2%"}}}, engine.DateRange{}},
 	} {
 		if err := checkFollow(c.c, c.dates, now); err == nil {
 			t.Errorf("%s: no error", name)
@@ -150,5 +151,20 @@ func TestFollowChecks(t *testing.T) {
 		if got := shortDuration(d); got != want {
 			t.Errorf("shortDuration(%s) = %s, want %s", d, got, want)
 		}
+	}
+}
+
+func TestAlertFlags(t *testing.T) {
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	var c cli
+	c.flags(fs)
+	if err := fs.Parse([]string{"--alert", "5xx>2%, p95>800ms/10m", "--alert", "stale>20m"}); err != nil {
+		t.Fatal(err)
+	}
+	if c.alerts.String() != "5xx>2%,p95>800ms/10m,stale>20m" {
+		t.Fatalf("rules: %s", c.alerts.String())
+	}
+	if err := fs.Parse([]string{"--alert", "cpu>2%"}); err == nil {
+		t.Fatal("a bad rule was taken")
 	}
 }

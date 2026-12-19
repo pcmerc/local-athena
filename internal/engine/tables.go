@@ -315,6 +315,7 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	e.statsMu.Unlock()
 	e.loadFileEvents()
 	e.updateEventsView()
+	e.checkAlerts(ctx, time.Now())
 	if stats.FilesTotal == 0 {
 		return stats, e.noLogs(stats)
 	}

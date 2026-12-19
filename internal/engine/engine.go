@@ -83,6 +83,10 @@ type Options struct {
 	// EventsPath is the JSON file events added in the UI are saved in; ""
 	// means they can't be added.
 	EventsPath string
+	// Alerts are checked at the end of every Load; OnAlert, if set, is told
+	// when one starts or stops firing.
+	Alerts  []AlertRule
+	OnAlert func(AlertChange)
 }
 
 // LoadProgress reports import progress.
@@ -143,6 +147,10 @@ type Engine struct {
 	fileEventsErr string
 	uiEventsErr   string
 	viewMu        sync.Mutex // one events view update at a time
+
+	alertMu     sync.Mutex // guards the two below
+	alertState  map[string]*alertState
+	alertTables []string
 
 	runMu   sync.Mutex
 	running map[string]*runningQuery
@@ -517,6 +525,7 @@ type Info struct {
 	GeoIP         *GeoInfo      `json:"geoip,omitempty"`  // nil without a database
 	Follow        *FollowStatus `json:"follow,omitempty"` // nil unless following
 	Events        EventsInfo    `json:"events"`
+	Alerts        []Alert       `json:"alerts,omitempty"`
 }
 
 // GeoInfo describes the GeoIP databases in use.
@@ -544,6 +553,7 @@ func (e *Engine) Info() Info {
 		Stats:         e.Stats(),
 		Follow:        e.followStatus(),
 		Events:        e.eventsInfo(),
+		Alerts:        e.Alerts(),
 	}
 }
 
