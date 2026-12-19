@@ -145,6 +145,7 @@ type cli struct {
 	alertQuiet  time.Duration
 	notify      listFlag
 	slos        sloFlags
+	digest      string
 
 	profile     string
 	region      string
@@ -191,9 +192,10 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m or stale>20m (no new logs for 20 minutes); repeat it or separate rules with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes) or suspects (each new scanner, prober or fake crawler in the newest 15 minutes); repeat it or separate rules with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
-	fs.Var(&c.notify, "notify", "with --alert: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
+	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
+	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
 	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
@@ -416,6 +418,14 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return err
 	}
+	var digest *digestAt
+	if c.digest != "" {
+		d, err := parseDigest(c.digest)
+		if err != nil {
+			return err
+		}
+		digest = &d
+	}
 	saved, err := c.savedQueries()
 	if err != nil {
 		return err
@@ -453,7 +463,7 @@ func runMain(args []string, mode string) error {
 		if err := checkCheck(c); err != nil {
 			return err
 		}
-	case c.follow || len(c.alerts) > 0:
+	case c.follow || len(c.alerts) > 0 || c.digest != "":
 		if err := checkFollow(c, dates, time.Now()); err != nil {
 			return err
 		}
@@ -739,7 +749,20 @@ func runMain(args []string, mode string) error {
 			for _, t := range targets {
 				names = append(names, t.Label)
 			}
-			eprintf("Sending alerts to %s.\n", strings.Join(names, ", "))
+			what := "alerts"
+			switch {
+			case digest != nil && len(c.alerts) == 0:
+				what = "the daily digest"
+			case digest != nil:
+				what = "alerts and the daily digest"
+			}
+			eprintf("Sending %s to %s.\n", what, strings.Join(names, ", "))
+		}
+		if digest != nil {
+			eprintf("Daily digest at %s, next on %s.\n", digest, digest.next(time.Now()).Format("Mon 2 Jan 15:04 MST"))
+			go runDigests(ctx, *digest, time.Minute, time.Now, func(from, to time.Time) {
+				sendDigest(ctx, e, notifier, from, to, notifySource)
+			})
 		}
 		go e.Follow(ctx, c.followEvery, followReport(e.Stats()))
 	}
@@ -780,8 +803,8 @@ func checkExport(c cli) error {
 		return fmt.Errorf("--compression must be one of %s", strings.Join(engine.ExportCodecs, ", "))
 	case c.follow || c.execute != "" || c.repl:
 		return errors.New("export writes the files once and exits: leave out --follow, -e and --repl")
-	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0:
-		return errors.New("export doesn't watch anything: leave out --alert, --slo and --notify")
+	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0 || c.digest != "":
+		return errors.New("export doesn't watch anything: leave out --alert, --slo, --notify and --digest")
 	}
 	return nil
 }
@@ -1061,8 +1084,8 @@ func notifyTargets(c cli, getenv func(string) string) ([]notify.Target, error) {
 	switch {
 	case c.check:
 		return nil, errors.New("--notify is for --follow: check reports on stdout and in its exit code, so a script decides what to send")
-	case len(c.alerts) == 0 && len(c.slos) == 0:
-		return nil, errors.New("--notify sends alerts: give the rules with --alert or --slo (and --follow)")
+	case len(c.alerts) == 0 && len(c.slos) == 0 && c.digest == "":
+		return nil, errors.New("--notify sends alerts: give the rules with --alert or --slo (and --follow), or ask for a daily summary with --digest")
 	}
 	var out []notify.Target
 	for _, spec := range c.notify {
@@ -1227,6 +1250,10 @@ func checkFollow(c cli, dates engine.DateRange, now time.Time) error {
 		return errors.New("--follow is for the web UI; leave it out with -e and --repl")
 	case len(c.alerts) > 0 && !c.follow:
 		return errors.New("--alert needs --follow: alerts are checked each time new logs are looked for")
+	case c.digest != "" && !c.follow:
+		return errors.New("--digest needs --follow: the digest sums up the logs as they come in")
+	case c.digest != "" && len(c.notify) == 0:
+		return errors.New("--digest sends the summary to webhooks: give one with --notify")
 	case c.followEvery < 10*time.Second:
 		return fmt.Errorf("--follow-every %s is too often: give 10s or more", c.followEvery)
 	case c.alertQuiet < 0 || c.alertQuiet > 24*time.Hour:
@@ -1824,8 +1851,8 @@ func checkCheck(c cli) error {
 	switch {
 	case len(c.alerts) == 0 && len(c.slos) == 0:
 		return errors.New("check needs a rule: --alert '5xx>1%', say, or an objective: --slo 'availability=99.9%' (repeat them or separate with commas)")
-	case c.follow || c.execute != "" || c.repl:
-		return errors.New("check runs once and exits: leave out --follow, -e and --repl")
+	case c.follow || c.execute != "" || c.repl || c.digest != "":
+		return errors.New("check runs once and exits: leave out --follow, --digest, -e and --repl")
 	}
 	return nil
 }

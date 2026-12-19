@@ -155,6 +155,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `p95>800ms` | the 95th percentile response time is over 800 ms (also `p50`, `p99`; `ms` or `s`) |
 | `requests<100/10m` | fewer than 100 requests came in during the newest 10 minutes (or `requests>…` for a surge) |
 | `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
+| `suspects` | a new scanner, prober or fake crawler turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
 
 - A window other than 5 minutes goes after a slash: `5xx>1%/15m` (1m to 24h).
   It ends at the newest log entry, not at the clock, since logs arrive late.
@@ -165,8 +166,19 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   comes back sooner carries on as the same alert: one start, one end, and
   no pile of events from a rule on the edge.
 - Each rule is checked after every import, for each table with a dashboard
-  (ALB, CloudFront, Classic ELB, S3 access logs). Repeat `--alert`, or
-  separate rules with commas.
+  (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache and API Gateway
+  logs). Repeat `--alert`, or separate rules with commas.
+- `suspects` flags clients as the dashboard's **Suspicious clients**
+  [panel](#the-browser-ui) does, but only the sure signs: a scanning tool's
+  user agent, three or more probe paths (`/.env`, `/wp-login.php`…), or a crawler's name from
+  an address its company doesn't list ([fake crawlers](#fake-crawlers-and-cloud-addresses)).
+  It tells of each client once, naming the first three of a check
+  (`Alert suspects: 2 new suspicious clients: 203.0.113.13 (nuclei user
+  agent, 48 probes), 3.88.14.201 (fake Googlebot from AWS EC2 us-east-1), in
+  the newest 15 min of logs in alb_logs`), and again whenever a later check
+  finds more while it fires. A client counts as new again after a day
+  unflagged. Paths the scanner asked for aren't in the message: they're
+  its own words, and the panel shows them.
 - When an alert starts, and when it is resolved:
   - the terminal prints a line (`Alert 5xx>2%: 5xx 6.1%, over 2% (31 of 509 requests in the newest 5m of logs) in alb_logs`);
   - an [event marker](#the-browser-ui) is added at that time, so the chart
@@ -241,7 +253,8 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
    "message": "Resolved 5xx>2% after 20 s: …"}
   ```
 
-  `state` is `firing`, `resolved`, or `test` from `notify-test`. Put
+  `state` is `firing`, `resolved`, or `test` from `notify-test` (and
+  `digest` for the [daily digest](#daily-digest)). Put
   `slack:` or `json:` in front of the URL to pick the format yourself (for a
   Slack-compatible service, or JSON to a Slack workflow).
 - A webhook URL is a password: anyone who has it can post. `env:NAME` reads
@@ -257,8 +270,48 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
   if the server asks with `Retry-After`), then the terminal says it wasn't
   sent. At most 10 messages a minute go to each webhook; past that, the
   terminal says so and they resume once the minute allows.
-- Repeat `--notify` for more than one webhook. It needs `--follow` and
-  `--alert`; `check` doesn't send anything, its exit code is for your script.
+- Repeat `--notify` for more than one webhook. It needs `--follow`, and
+  `--alert`, `--slo` or `--digest`; `check` doesn't send anything, its exit
+  code is for your script.
+
+#### Daily digest
+
+`--digest` sends the webhooks a summary of the last day, each day at a time
+you pick:
+
+```bash
+local-athena s3://my-bucket/AWSLogs/... --since 2d --follow --digest '09:00 Europe/Berlin' --notify env:SLACK_HOOK
+```
+
+```text
+Daily digest, Thu 18 Dec 09:00 to Fri 19 Dec 09:00 CET
+alb_logs: 2,760 requests (+38% on the day before) · 5xx 3.6% (was 4.5%) · p95 392 ms (was 469 ms)
+  Most 5xx: `/api/items` 18, `/static/app.js` 15, `/api/items/{n}` 13
+  4 suspicious clients, such as 203.0.113.13 (nuclei user agent, 48 probes, 100% answered 4xx, 1 blocked by the WAF); 3.88.14.201 (fake Googlebot from AWS EC2 us-east-1); 198.51.100.150 (200 requests in a minute)
+  1 target change (deploys, scaling or failing health checks)
+1 alert: 5xx>2% on alb_logs (12 min)
+Objective availability 99.9% on alb_logs: 72% of the error budget left
+```
+
+- For each HTTP table: requests, the 5xx rate and p95 against the day
+  before, the three paths with the most 5xx (ids folded to `{n}` and
+  `{uuid}`), the suspicious clients (as the [dashboard](#the-browser-ui)
+  has them) and the target changes. Then the alerts that fired during the day and how each
+  [objective](#objectives-and-error-budgets) stands. A table with no logs in
+  the day says when its newest entry is from, which is how a stopped log
+  delivery shows.
+- The time is `HH:MM` on this machine's clock, or with a time zone after it
+  (`'18:30 UTC'`, `'09:00 America/New_York'`). The day runs from that time
+  yesterday to that time today, 23 or 25 hours when the clocks change. A
+  machine that slept through it sends one digest when it wakes, for the
+  latest day.
+- It needs `--follow` and `--notify`, and goes to the same webhooks as the
+  alerts (it may be the only thing sent there). The terminal prints it too.
+  Slack gets it as a message; JSON webhooks get `"type": "digest"`, the text
+  in `message`, and the figures in `digest`.
+- Like alerts, it carries no request from the logs: counts, names, and
+  addresses only, with paths in backticks (where Slack makes no links or
+  mentions of them). In Docker, `LOCAL_ATHENA_DIGEST='09:00 Europe/Berlin'`.
 
 #### Checking from a script
 
@@ -1315,9 +1368,10 @@ You can also create your own tables and views, and they persist in the cache.
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
-| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow` and `check` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
-| `--notify` | | with `--alert`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
+| `--notify` | | with `--alert` or `--digest`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses; `off` to disable |

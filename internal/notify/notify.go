@@ -102,9 +102,9 @@ func envName(s string) bool {
 	return true
 }
 
-// A Message is an alert starting or ending.
+// A Message is an alert starting or ending, or the daily digest.
 type Message struct {
-	// State is "firing", "resolved" or "test".
+	// State is "firing", "resolved", "test" or "digest".
 	State  string
 	Rule   string
 	Table  string
@@ -118,6 +118,11 @@ type Message struct {
 	Peak   string // the worst value, for a resolved one
 	At     time.Time
 	Source string // the logs, as local-athena was given them
+	// For a digest: its text, a line each (the first a heading), in which
+	// what came from the logs is in backticks and holds none; and the same
+	// as data, for the JSON payload's digest field.
+	Lines []string
+	Data  any
 }
 
 // payload is the plain JSON body.
@@ -134,6 +139,7 @@ type payload struct {
 	At            string  `json:"at"`
 	Source        string  `json:"source,omitempty"`
 	Message       string  `json:"message"`
+	Digest        any     `json:"digest,omitempty"`
 }
 
 func (m Message) body(k Kind) ([]byte, error) {
@@ -146,6 +152,9 @@ func (m Message) body(k Kind) ([]byte, error) {
 	}
 	p := payload{Type: "alert", State: m.State, Rule: m.Rule, Table: m.Table, Value: m.Value,
 		Detail: m.Detail, Peak: m.Peak, At: m.At.UTC().Format(time.RFC3339), Source: m.Source, Message: m.Text}
+	if m.State == "digest" {
+		p.Type, p.Message, p.Digest = "digest", strings.Join(m.Lines, "\n"), m.Data
+	}
 	if !m.Since.IsZero() {
 		p.Since = m.Since.UTC().Format(time.RFC3339)
 	}
@@ -165,6 +174,17 @@ func slackText(m Message) string {
 	e := slackEscape
 	var b strings.Builder
 	switch m.State {
+	case "digest":
+		for i, l := range m.Lines {
+			if i == 0 {
+				fmt.Fprintf(&b, ":bar_chart: *%s*", e(l))
+				continue
+			}
+			if rest, ok := strings.CutPrefix(l, "  "); ok {
+				l = "• " + rest // a table's details
+			}
+			b.WriteString("\n" + e(l))
+		}
 	case "test":
 		b.WriteString(":white_check_mark: local-athena can post here. Alerts will look like this one.")
 	case "resolved":
@@ -327,7 +347,11 @@ func (n *Notifier) run(w *worker) {
 	defer n.wg.Done()
 	for m := range w.q {
 		if err := n.deliver(n.ctx, w.t, m); err != nil {
-			n.opts.Logf("alert not sent to %s: %v", w.t.Label, err)
+			what := "alert"
+			if m.State == "digest" {
+				what = "daily digest"
+			}
+			n.opts.Logf("%s not sent to %s: %v", what, w.t.Label, err)
 		}
 	}
 }

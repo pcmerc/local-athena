@@ -39,11 +39,14 @@ const (
 // suspectOpts say what the suspicious clients query can use: GeoIP, the
 // WAF table to count blocks in ("" for none), the crawler and cloud lists.
 // The panel lists 15; a blocklist (export) up to limit, with when each was
-// first and last seen.
+// first and last seen. parts adds what each was flagged for as columns of
+// their own (tool, probes, fake_of, failing, burst), for text made without
+// the paths a scanner picked; scan also keeps only scanners, probers and
+// fake crawlers, what the suspects alert rule tells of.
 type suspectOpts struct {
 	geo, crawlers, clouds bool
 	waf                   string
-	export                bool
+	export, parts, scan   bool
 	limit                 int
 }
 
@@ -93,6 +96,13 @@ blocked AS (
 	}
 	if export {
 		geoCols += ",\n       first_seen, last_seen"
+	}
+	flaggedIf := "tool IS NOT NULL OR probing OR failing OR burst OR waf > 0 OR fake IS NOT NULL"
+	if o.scan {
+		flaggedIf = "tool IS NOT NULL OR probing OR fake IS NOT NULL"
+	}
+	if o.parts || o.scan {
+		geoCols += ",\n       tool, probes, fake AS fake_of, failing, burst"
 	}
 	return fmt.Sprintf(`WITH c AS (
   SELECT CAST({client} AS VARCHAR) AS client_ip,
@@ -147,13 +157,13 @@ SELECT client_ip,
        peak AS "peak/min",
        round(100.0 * n4 / requests, 1) AS "4xx %%"%[11]s%[12]s
 FROM flagged
-WHERE tool IS NOT NULL OR probing OR failing OR burst OR waf > 0 OR fake IS NOT NULL
+WHERE %[18]s
 ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * (fake IS NOT NULL)::INT + 3 * probing::INT + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
          requests DESC, client_ip
 LIMIT %[14]d`,
 		alb.SQLString(probePaths), alb.SQLString(scannerAgents), wafCTE,
 		minProbes, minErrorReqs, minErrorShare, minBurst, burstFactor, blocks, wafJoin,
-		wafCol, geoCols, wafWhy, limit, alb.SQLString(ipranges.ClaimPattern), fake, fakeWhy)
+		wafCol, geoCols, wafWhy, limit, alb.SQLString(ipranges.ClaimPattern), fake, fakeWhy, flaggedIf)
 }
 
 // wafTable is the WAF table loaded alongside, if there is one.

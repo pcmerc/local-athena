@@ -4,8 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -128,6 +130,25 @@ func TestIPRanges(t *testing.T) {
 	b, err := e.Blocklist(ctx, DashboardRequest{Last: -1})
 	if err != nil || !strings.Contains(strings.Join(b.IPv4, " "), "3.88.14.201/32") {
 		t.Errorf("blocklist: %v %v", err, b)
+	}
+	// And the suspects alert rule tells of it, by what it claims and where
+	// it is from.
+	tbl := e.tablesNow()[0]
+	for _, t2 := range e.tablesNow() {
+		if t2.name == "alb_logs" {
+			tbl = t2
+		}
+	}
+	list, err := e.suspectsIn(ctx, tbl, time.Unix(0, 0), time.Now(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, s := range list {
+		texts = append(texts, s.String())
+	}
+	if !slices.Contains(texts, "3.88.14.201 (fake Googlebot from AWS EC2 us-east-1)") {
+		t.Errorf("suspects rule: %q", texts)
 	}
 }
 
