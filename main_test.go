@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/maxmind/mmdbwriter/mmdbtype"
+	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/geoip/geoiptest"
 )
@@ -110,4 +112,43 @@ func TestOpenGeoIP(t *testing.T) {
 		t.Fatal(err)
 	}
 	db2.Close()
+}
+
+func TestFollowChecks(t *testing.T) {
+	now := time.Date(2026, 12, 19, 7, 0, 0, 0, time.UTC)
+	day := func(s string) time.Time { d, _ := time.Parse("2006-01-02", s); return d }
+	ok := cli{follow: true, followEvery: time.Minute}
+	if err := checkFollow(ok, engine.DateRange{Since: day("2026-12-01")}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFollow(ok, engine.DateRange{Until: day("2026-12-19")}, now); err != nil {
+		t.Fatalf("--until today: %v", err)
+	}
+	for name, c := range map[string]struct {
+		c     cli
+		dates engine.DateRange
+	}{
+		"-e":        {cli{follow: true, followEvery: time.Minute, execute: "SELECT 1"}, engine.DateRange{}},
+		"--repl":    {cli{follow: true, followEvery: time.Minute, repl: true}, engine.DateRange{}},
+		"too often": {cli{follow: true, followEvery: 5 * time.Second}, engine.DateRange{}},
+		"past":      {ok, engine.DateRange{Until: day("2026-12-18")}},
+	} {
+		if err := checkFollow(c.c, c.dates, now); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+
+	// An S3 check lists today and yesterday, or less if --since says so.
+	if got := recentDates(engine.DateRange{}, now); !got.Since.Equal(day("2026-12-18")) || !got.Until.IsZero() {
+		t.Errorf("no range: %+v", got)
+	}
+	if got := recentDates(engine.DateRange{Since: day("2026-12-19")}, now); !got.Since.Equal(day("2026-12-19")) {
+		t.Errorf("--since today: %+v", got)
+	}
+
+	for d, want := range map[time.Duration]string{time.Minute: "1m", 30 * time.Second: "30s", 90 * time.Second: "1m30s", time.Hour: "1h", 2*time.Hour + 30*time.Minute: "2h30m"} {
+		if got := shortDuration(d); got != want {
+			t.Errorf("shortDuration(%s) = %s, want %s", d, got, want)
+		}
+	}
 }

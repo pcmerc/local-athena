@@ -118,6 +118,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/info", s.api(s.info))
 	mux.HandleFunc("GET /api/schema", s.api(s.schema))
 	mux.HandleFunc("GET /api/progress", s.api(s.progress))
+	mux.HandleFunc("GET /api/status", s.api(s.status))
 	mux.HandleFunc("POST /api/query", s.api(s.query))
 	mux.HandleFunc("POST /api/cancel", s.api(s.cancel))
 	mux.HandleFunc("POST /api/reload", s.api(s.reload))
@@ -276,6 +277,9 @@ func decode(r *http.Request, v any) error {
 }
 
 func (s *Server) info(r *http.Request) (any, error) { return s.Engine.Info(), nil }
+
+// status is what the page polls to see whether new logs came in.
+func (s *Server) status(r *http.Request) (any, error) { return s.Engine.Status(), nil }
 
 func (s *Server) schema(r *http.Request) (any, error) { return s.Engine.Schema(r.Context()) }
 

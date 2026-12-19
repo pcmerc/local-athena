@@ -24,6 +24,7 @@
       aria-label="Text size" title="Text size (Ctrl+Alt+= larger, Ctrl+Alt+− smaller, Ctrl+Alt+0 default; ⌘ on a Mac)">Aa</button>
     <div class="menu hidden" id="text-size-menu" role="menu" aria-label="Text size"></div>
   </div>
+  <span class="live hidden" id="live"><i aria-hidden="true"></i><span id="live-text">Live</span></span>
   <button class="btn ghost" id="reload" title="Look for new log files and import them">Reload logs</button>
   </div>
 </header>
@@ -42,6 +43,8 @@
         <button type="button" role="menuitem" tabindex="-1" data-act="copy">Copy Markdown</button>
       </div>
     </div>
+    <label class="dash-auto hidden" id="dash-auto-wrap"
+      title="Reload the dashboard when new logs come in, for a range that ends at the newest log (Last 15m … All)"><input type="checkbox" id="dash-auto"> Auto-refresh</label>
     <div class="seg" id="dash-presets" role="group" aria-label="Time range">
       <button data-last="900">15m</button><button data-last="3600">1h</button><button data-last="21600">6h</button><button data-last="86400">24h</button><button data-last="604800">7d</button><button data-last="-1">All</button>
     </div>

@@ -80,6 +80,9 @@ func TestAPIAuth(t *testing.T) {
 	if code, _ := do(t, ts, "GET", "/api/info", "wrong", ""); code != 403 {
 		t.Fatalf("bad token: %d", code)
 	}
+	if code, _ := do(t, ts, "GET", "/api/status", "", ""); code != 403 {
+		t.Fatalf("status, no token: %d", code)
+	}
 	// DNS rebinding: a foreign Host header is refused even with the token.
 	s, ts2 := setup(t)
 	req, _ := http.NewRequest("GET", ts2.URL+"/api/info", nil)
@@ -151,8 +154,12 @@ func TestQueryFlow(t *testing.T) {
 		t.Fatalf("progress: %d %v", code, out)
 	}
 	code, out = do(t, ts, "POST", "/api/reload", s.Token, `{}`)
-	if code != 200 || out["files_loaded_now"].(float64) != 0 || out["rows"].(float64) != 200 { // nothing new
+	if code != 200 || out["files_loaded_now"].(float64) != 0 || out["rows"].(float64) != 200 || out["generation"].(float64) != 1 { // nothing new
 		t.Fatalf("reload: %d %v", code, out)
+	}
+	code, out = do(t, ts, "GET", "/api/status", s.Token, "")
+	if code != 200 || out["generation"].(float64) != 1 || out["rows"].(float64) != 200 || out["follow"] != nil {
+		t.Fatalf("status: %d %v", code, out)
 	}
 	req, _ := http.NewRequest("GET", ts.URL+"/api/schema", nil)
 	req.Header.Set(TokenHeader, s.Token)

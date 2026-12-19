@@ -40,6 +40,7 @@
     $("source").textContent = info.source;
     $("source").title = info.source + (info.db_path ? "\ncache: " + info.db_path : "\nno cache (in memory)") + "\nDuckDB " + info.duckdb_version;
     const s = info.stats;
+    showFollow({ follow: info.follow, max_time: s.max_time });
     const stats = $("stats");
     stats.replaceChildren();
     const add = (label, value, cls, title) => stats.append(el("span", { class: cls || "", title: title || "" }, el("b", { text: value }), " " + label));
@@ -639,6 +640,7 @@
     b.textContent = "Reloading…";
     try {
       const s = await api("/api/reload", {});
+      dataGen = s.generation;
       await Promise.all([loadInfo(), loadSchema()]);
       dashStale = true;
       if (view === "dashboard") loadDashboard();
@@ -650,6 +652,82 @@
       if (b.textContent === "Reloading…") b.textContent = "Reload logs";
     }
   });
+
+  // ------------------------------------------------------------- follow
+  // With --follow the server imports new logs by itself. The page polls
+  // /api/status (cheap: it runs no query) to see when, then catches up: the
+  // figures at the top, the table list if it changed, and a dashboard whose
+  // range ends at the newest log. A fixed range (from … to) is left alone.
+  let dataGen = 0, pollTimer = null, polling = false, freshTimer;
+  const autoRefresh = () => store.get("auto-refresh", true) !== false;
+  $("dash-auto").checked = autoRefresh();
+  $("dash-auto").addEventListener("change", (e) => {
+    store.set("auto-refresh", e.target.checked);
+    catchUpDashboard();
+  });
+  const hms = (d) => hhmm(d) + ":" + pad2(d.getUTCSeconds());
+  const fmtEvery = (s) => s < 60 ? `${s} s` : s < 3600 ? `${+(s / 60).toFixed(1)} min` : `${+(s / 3600).toFixed(1)} h`;
+  // showFollow updates the Live badge from a status (or info) response.
+  function showFollow(st) {
+    const f = st.follow;
+    $("live").classList.toggle("hidden", !f);
+    $("dash-auto-wrap").classList.toggle("hidden", !f);
+    if (!f) return;
+    const at = (s) => (s ? hms(parseTs(s)) + " UTC" : "–");
+    const lines = [`Following ${info ? info.source : "the logs"}: checking for new logs every ${fmtEvery(f.every_seconds)}.`];
+    if (f.checked_at) lines.push(f.error ? `The last check, at ${at(f.checked_at)}, failed: ${f.error}` : `Last checked at ${at(f.checked_at)}.`);
+    if (f.next_at) lines.push(`Next check at ${at(f.next_at)}.`);
+    if (st.changed_at) lines.push(`New logs last came in at ${at(st.changed_at)}.`);
+    if (st.max_time) lines.push(`Newest log entry: ${String(st.max_time).slice(0, 19)} UTC.`);
+    $("live").title = lines.join("\n");
+    $("live").classList.toggle("failing", !!f.error);
+    $("live-text").textContent = f.error ? "Live · check failed" : "Live";
+  }
+  function schedulePoll() {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+    if (!info || !info.follow || document.hidden) return;
+    pollTimer = setTimeout(pollStatus, Math.max(3, Math.min(10, info.follow.every_seconds / 2)) * 1000);
+  }
+  async function pollStatus() {
+    if (polling) return;
+    polling = true;
+    try {
+      const st = await api("/api/status");
+      if (st.generation !== dataGen) await dataChanged(st.generation);
+      showFollow(st); // after loadInfo, which shows less (no changed_at)
+      catchUpDashboard();
+    } catch {
+      // The server stopped or restarts: keep trying, quietly.
+    } finally {
+      polling = false;
+      schedulePoll();
+    }
+  }
+  // A hidden tab doesn't poll; it catches up when it is shown again.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) pollStatus(); });
+  async function dataChanged(gen) {
+    const tablesOf = () => (info && info.stats.tables || []).map((t) => t.table).join();
+    const before = tablesOf();
+    dataGen = gen;
+    await loadInfo();
+    if (tablesOf() !== before) await loadSchema();
+    dashStale = true;
+    traceStale = true;
+    $("live").classList.add("fresh");
+    clearTimeout(freshTimer);
+    freshTimer = setTimeout(() => $("live").classList.remove("fresh"), 2500);
+  }
+  // A range that moves with the newest log: Last 15m … All, or the default.
+  const followsNewest = () => dash.last !== 0 || !dash.from;
+  // Not while the pointer is reading a chart, a selection is being dragged
+  // or the Report menu is open: the next poll tries again.
+  const dashBusy = () => !$("dash-tip").classList.contains("hidden") || !$("report-menu").classList.contains("hidden") ||
+    !!document.querySelector("#dash-charts .selection:not(.hidden)");
+  function catchUpDashboard() {
+    if (!dashStale || view !== "dashboard" || !autoRefresh() || !followsNewest() || dashCtrl || dashBusy()) return;
+    loadDashboard(true);
+  }
 
   // ----------------------------------------------------------- dashboard
   const SVG = "http://www.w3.org/2000/svg";
@@ -1086,13 +1164,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (e.key === "Escape" && view === "dashboard" && dashHistory.length) $("dash-back").click();
   });
 
-  async function loadDashboard() {
+  // quiet: an auto-refresh, which leaves the status line as it is.
+  async function loadDashboard(quiet = false) {
     dashStale = false;
     if (dashCtrl) dashCtrl.abort();
     const ctrl = (dashCtrl = new AbortController());
     $("dash-progress").classList.remove("hidden");
     $("dash-progress").classList.add("indeterminate");
-    $("dash-status").textContent = "Loading…";
+    if (!quiet) $("dash-status").textContent = "Loading…";
     renderDashControls();
     try {
       const d = await api("/api/dashboard", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter }, ctrl.signal);
@@ -1824,6 +1903,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   (async () => {
     try {
       await Promise.all([loadInfo(), loadSchema()]);
+      dataGen = info.stats.generation;
+      schedulePoll();
     } catch (e) {
       $("error").textContent = "Could not reach local-athena: " + e.message;
       $("error").classList.remove("hidden");
