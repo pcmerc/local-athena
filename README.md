@@ -274,6 +274,8 @@ s3://your-bucket/prefix/`), put that location in the file where it says
   left alone. A table is written to a hidden folder first, checked to hold
   every row, and only then swapped in, so a failed or cancelled export
   leaves the previous one as it was. A new `--to` folder is made `0700`.
+- `--to` can't be inside the logs folder, where the next run would read the
+  export as more logs.
 
 ### Try it without AWS
 

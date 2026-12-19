@@ -49,6 +49,11 @@ func TestExportParquet(t *testing.T) {
 	if _, err := e.ExportParquet(ctx, ExportOptions{Dir: out, Compression: "lz4"}); err == nil {
 		t.Fatal("an unknown compression was taken")
 	}
+	for _, inside := range []string{src, filepath.Join(src, "parquet")} {
+		if _, err := e.ExportParquet(ctx, ExportOptions{Dir: inside}); err == nil || !strings.Contains(err.Error(), "inside the logs folder") {
+			t.Fatalf("an export into the logs folder: %v", err)
+		}
+	}
 	if _, err := e.ExportParquet(ctx, ExportOptions{Dir: "s3://bucket/x"}); err == nil {
 		t.Fatal("an s3:// destination was taken")
 	}

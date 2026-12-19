@@ -77,6 +77,10 @@ func (e *Engine) ExportParquet(ctx context.Context, o ExportOptions) ([]Exported
 	if err != nil {
 		return nil, err
 	}
+	// Inside the logs folder, the next run would read the export as logs.
+	if rel, err := filepath.Rel(filepath.FromSlash(e.sourceRoot), dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("%s is inside the logs folder, where the next run would read the export as more logs; pick a folder outside it", dir)
+	}
 	var tables []*tableSet
 	all := e.tablesNow()
 	for _, want := range o.Tables {
