@@ -113,6 +113,13 @@ body {
   display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: none;
   font-size: calc(12px * var(--ts)); color: var(--muted); padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px;
 }
+.live { background: transparent; font-family: inherit; line-height: inherit; cursor: default; }
+.live.has-alerts { cursor: pointer; }
+.live.has-alerts:hover { border-color: var(--accent); }
+.live-wrap { position: relative; flex: none; }
+.pop.right { left: auto; right: 0; width: calc(400px * var(--ts)); }
+.events-list li.firing .what { color: var(--danger); font-weight: 600; }
+.events-list .sub { display: block; color: var(--muted); font-size: calc(11.5px * var(--ts)); font-weight: 400; }
 .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 0 transparent; transition: box-shadow .4s; }
 .live.fresh i { box-shadow: 0 0 0 4px var(--accent-soft); }
 .live.fresh { color: var(--text); }

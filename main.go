@@ -89,6 +89,7 @@ type cli struct {
 	followEvery time.Duration
 	events      string
 	alerts      alertFlags
+	alertQuiet  time.Duration
 
 	profile    string
 	region     string
@@ -126,6 +127,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself")
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
+	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
 	fs.Var(&c.alerts, "alert", "with --follow: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m or stale>20m (no new logs for 20 minutes); repeat it or separate rules with commas")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
@@ -262,6 +264,7 @@ func run(args []string) error {
 		Threads:     c.threads,
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
+		AlertQuiet:  c.alertQuiet,
 		OnAlert: func(a engine.AlertChange) {
 			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), a.Message)
 		},
@@ -422,7 +425,11 @@ func run(args []string) error {
 		following.Store(true)
 		fmt.Fprintf(os.Stderr, "Following %s: checking for new logs every %s.\n", src, shortDuration(c.followEvery))
 		if len(c.alerts) > 0 {
-			fmt.Fprintf(os.Stderr, "Alerts: %s (a line here when one starts or ends).\n", strings.ReplaceAll(c.alerts.String(), ",", ", "))
+			quiet := "."
+			if c.alertQuiet > 0 {
+				quiet = fmt.Sprintf("; resolved after %s clear.", shortDuration(c.alertQuiet))
+			}
+			fmt.Fprintf(os.Stderr, "Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
 		}
 		go e.Follow(ctx, c.followEvery, followReport(e.Stats()))
 	}
@@ -466,6 +473,8 @@ func checkFollow(c cli, dates engine.DateRange, now time.Time) error {
 		return errors.New("--alert needs --follow: alerts are checked each time new logs are looked for")
 	case c.followEvery < 10*time.Second:
 		return fmt.Errorf("--follow-every %s is too often: give 10s or more", c.followEvery)
+	case c.alertQuiet < 0 || c.alertQuiet > 24*time.Hour:
+		return fmt.Errorf("--alert-quiet %s: give 0 to 24h", c.alertQuiet)
 	case !dates.Until.IsZero() && dates.Until.Before(now.UTC().Truncate(24*time.Hour)):
 		return errors.New("--follow looks for new logs, but --until ends before today")
 	}

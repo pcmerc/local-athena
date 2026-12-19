@@ -110,6 +110,10 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   It ends at the newest log entry, not at the clock, since logs arrive late.
 - Rates and percentiles need 20 requests in the window to judge; with fewer,
   an alert stays as it was, so a quiet hour doesn't flap.
+- An alert is resolved only once it has stayed clear for 5 minutes
+  (`--alert-quiet 10m` to change that, `0` to resolve at once). One that
+  comes back sooner carries on as the same alert: one start, one end, and
+  no pile of events from a rule on the edge.
 - Each rule is checked after every import, for each table with a dashboard
   (ALB, CloudFront, Classic ELB, S3 access logs). Repeat `--alert`, or
   separate rules with commas.
@@ -117,8 +121,10 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   - the terminal prints a line (`Alert 5xx>2%: 5xx 6.1%, over 2% (31 of 509 requests in the newest 5m of logs) in alb_logs`);
   - an [event marker](#the-browser-ui) is added at that time, so the chart
     and the report show when it happened;
-  - the **Live** badge turns red with the alert in it (its tooltip lists every
-    rule and where it stands), and the tab title starts with ⚠;
+  - the **Live** badge turns red with the alert in it, and the tab title
+    starts with ⚠. Click the badge for every rule and where it stands, and
+    the alerts so far: when each started, how long it lasted, the worst it
+    got, and how often it cleared and came back;
   - after you click **Notify me** in the top bar and allow it, the browser
     shows a desktop notification, also while the tab is in the background.
     Browsers allow these on `localhost` only (or HTTPS), not over plain HTTP
@@ -579,6 +585,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
+| `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
 | `--alert` | | with `--follow`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |

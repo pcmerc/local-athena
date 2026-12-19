@@ -100,9 +100,9 @@ func TestAlerts(t *testing.T) {
 		t.Fatalf("4xx alert: %+v", a)
 	}
 
-	// No new logs for half an hour: stale fires, marked at that time.
-	later := newest.Add(30 * time.Minute)
-	if c := e.checkAlerts(ctx, later); len(c) != 1 || c[0].Rule != "stale>20m" || c[0].Message != "Alert stale>20m: no new logs for 30 min, over 20 min (newest log entry at 2026-12-10 10:59:30 UTC) in alb_logs" {
+	// No new logs for 21 minutes: stale fires, marked at that time.
+	later := newest.Add(21 * time.Minute)
+	if c := e.checkAlerts(ctx, later); len(c) != 1 || c[0].Rule != "stale>20m" || c[0].Message != "Alert stale>20m: no new logs for 21 min, over 20 min (newest log entry at 2026-12-10 10:59:30 UTC) in alb_logs" {
 		t.Fatalf("stale: %+v", c)
 	}
 
@@ -118,15 +118,15 @@ func TestAlerts(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.opts.Alerts = alerts
-	c := e.checkAlerts(ctx, base.Add(time.Hour+4*time.Minute))
+	c := e.checkAlerts(ctx, later.Add(time.Minute))
 	got = got[:0]
 	for _, x := range c {
 		got = append(got, x.Message)
 	}
 	want = []string{
-		"Resolved 5xx>10%: 5xx 1.9% (4 of 207 requests in the newest 5 min of logs) in alb_logs",
-		"Resolved requests<100/10m: 233 requests (in the newest 10 min of logs) in alb_logs",
-		"Resolved stale>20m: no new logs for under a minute (newest log entry at 2026-12-10 11:03:19 UTC) in alb_logs",
+		"Resolved 5xx>10% after 20 min: 5xx 1.9% (4 of 207 requests in the newest 5 min of logs) in alb_logs",
+		"Resolved requests<100/10m after 20 min: 233 requests (in the newest 10 min of logs) in alb_logs",
+		"Resolved stale>20m after 1 min: no new logs for 18 min (newest log entry at 2026-12-10 11:03:19 UTC) in alb_logs",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("recovery:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -149,5 +149,58 @@ func TestAlertsQuiet(t *testing.T) {
 	a := e.Alerts()
 	if len(a) != 1 || a[0].Firing || a[0].Value != "" || !strings.Contains(a[0].Detail, "2 of 2 requests") {
 		t.Fatalf("alerts: %+v", a)
+	}
+}
+
+// An alert resolves only after the quiet time clear; back sooner, it is the
+// same alert. The history keeps each one.
+func TestAlertQuietTime(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	r, _ := ParseAlertRule("stale>20m")
+	var told []string
+	e := open(t, Options{Source: dir, Alerts: []AlertRule{r}, AlertQuiet: 5 * time.Minute,
+		OnAlert: func(c AlertChange) { told = append(told, c.Message) }})
+	logAt := func(name string, when time.Time) {
+		alerts := e.opts.Alerts
+		e.opts.Alerts = nil // Load checks them against the wall clock
+		writeGz(t, filepath.Join(dir, name), albLine(when, 200, "10.0.0.1:80", "/", 0.01))
+		if _, err := e.Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.opts.Alerts = alerts
+	}
+	check := func(now time.Time, want int, firing, clearing bool) {
+		t.Helper()
+		if c := e.checkAlerts(ctx, now); len(c) != want {
+			t.Fatalf("at %s: %d changes, want %d: %+v", now.Format("15:04"), len(c), want, c)
+		}
+		a := e.Alerts()
+		if len(a) != 1 || a[0].Firing != firing || a[0].Clearing != clearing {
+			t.Fatalf("at %s: %+v", now.Format("15:04"), a)
+		}
+	}
+	m := func(min int) time.Time { return at.Add(time.Duration(min) * time.Minute) }
+	logAt("a.log.gz", at)
+	check(m(21), 1, true, false)  // 10:21 fires
+	logAt("b.log.gz", m(30))      // logs again
+	check(m(31), 0, true, true)   // clear, but not for 5 minutes yet
+	check(m(35), 0, true, true)   //
+	check(m(37), 1, false, false) // clear for 6 minutes: resolved
+	check(m(51), 1, true, false)  // 10:51, 21 minutes without logs: a second alert
+	logAt("c.log.gz", m(55))      //
+	check(m(56), 0, true, true)   // clearing
+	check(m(76), 0, true, false)  // stale again before a check saw it clear for 5 min: the same alert
+	if len(told) != 3 || !strings.HasPrefix(told[1], "Resolved stale>20m after 16 min:") {
+		t.Errorf("told %q", told)
+	}
+	h := e.AlertHistory()
+	if len(h) != 2 || h[0].End != "" || h[0].Flaps != 1 || h[0].Start != "2026-12-10T10:51:00Z" ||
+		h[1].End != "2026-12-10T10:37:00Z" || h[1].Seconds != 16*60 || h[1].Peak != "no new logs for 21 min" {
+		t.Errorf("history %+v", h)
+	}
+	if st := e.Status(); len(st.AlertHistory) != 2 {
+		t.Errorf("status history %+v", st.AlertHistory)
 	}
 }

@@ -133,6 +133,8 @@ func TestFollowChecks(t *testing.T) {
 		"too often":        {cli{follow: true, followEvery: 5 * time.Second}, engine.DateRange{}},
 		"past":             {ok, engine.DateRange{Until: day("2026-12-18")}},
 		"alert, no follow": {cli{followEvery: time.Minute, alerts: alertFlags{{Text: "5xx>2%"}}}, engine.DateRange{}},
+		"quiet too long":   {cli{follow: true, followEvery: time.Minute, alertQuiet: 25 * time.Hour}, engine.DateRange{}},
+		"quiet negative":   {cli{follow: true, followEvery: time.Minute, alertQuiet: -time.Second}, engine.DateRange{}},
 	} {
 		if err := checkFollow(c.c, c.dates, now); err == nil {
 			t.Errorf("%s: no error", name)

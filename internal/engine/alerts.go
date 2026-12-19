@@ -105,7 +105,29 @@ type Alert struct {
 	Value  string `json:"value,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Clearing: firing, but clear now, for less than the quiet time.
+	Clearing bool `json:"clearing,omitempty"`
+	// Peak is the worst value since it started firing.
+	Peak string `json:"peak,omitempty"`
 }
+
+// An AlertEpisode is one alert, from when it started firing to when it was
+// resolved ("" while it fires).
+type AlertEpisode struct {
+	Rule  string `json:"rule"`
+	Table string `json:"table"`
+	Start string `json:"start"`
+	End   string `json:"end,omitempty"`
+	// Seconds it lasted, or has lasted so far.
+	Seconds float64 `json:"seconds"`
+	Value   string  `json:"value"` // when it started
+	Peak    string  `json:"peak"`  // the worst it got
+	// Flaps counts the times it cleared and came back within the quiet time.
+	Flaps int `json:"flaps,omitempty"`
+	start time.Time
+}
+
+const maxAlertHistory = 50
 
 // AlertChange is a rule starting or stopping firing on a table.
 type AlertChange struct {
@@ -119,6 +141,10 @@ type alertState struct {
 	value  string
 	detail string
 	err    string
+	// clearSince: when a firing alert last measured clear, zero if it isn't.
+	clearSince time.Time
+	peak       float64
+	episode    *AlertEpisode
 }
 
 func alertKey(rule, table string) string { return rule + "\x00" + table }
@@ -140,9 +166,28 @@ func (e *Engine) Alerts() []Alert {
 			a := Alert{Rule: r.Text, Table: t, Firing: st.firing, Value: st.value, Detail: st.detail, Error: st.err}
 			if st.firing {
 				a.Since = st.since.UTC().Format(time.RFC3339)
+				a.Clearing = !st.clearSince.IsZero()
+				if st.episode != nil {
+					a.Peak = st.episode.Peak
+				}
 			}
 			out = append(out, a)
 		}
+	}
+	return out
+}
+
+// AlertHistory returns the alerts so far, newest first.
+func (e *Engine) AlertHistory() []AlertEpisode {
+	e.alertMu.Lock()
+	defer e.alertMu.Unlock()
+	out := make([]AlertEpisode, 0, len(e.alertHistory))
+	for i := len(e.alertHistory) - 1; i >= 0; i-- {
+		ep := *e.alertHistory[i]
+		if ep.End == "" {
+			ep.Seconds = time.Since(ep.start).Seconds()
+		}
+		out = append(out, ep)
 	}
 	return out
 }
@@ -223,6 +268,14 @@ func fmtSeconds(s float64) string {
 		return fmt.Sprintf("%.0f ms", s*1000)
 	}
 	return fmt.Sprintf("%.2f s", s)
+}
+
+// fmtLasted is how long an alert lasted: "40 s", "12 min", "1.5 h".
+func fmtLasted(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%d s", int(d.Seconds()))
+	}
+	return fmtAge(d)
 }
 
 func fmtAge(d time.Duration) string {
@@ -316,8 +369,43 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 			if !r.Above {
 				firing = v < r.Threshold
 			}
+			worse := v > st.peak
+			if !r.Above {
+				worse = v < st.peak
+			}
+			switch {
+			case firing && st.firing:
+				if !st.clearSince.IsZero() && st.episode != nil {
+					st.episode.Flaps++ // back within the quiet time: the same alert
+				}
+				st.clearSince = time.Time{}
+				if worse && st.episode != nil {
+					st.peak, st.episode.Peak = v, text
+				}
+			case !firing && st.firing && e.opts.AlertQuiet > 0:
+				// Resolved only once clear for the quiet time.
+				if st.clearSince.IsZero() {
+					st.clearSince = now
+				}
+				if now.Sub(st.clearSince) < e.opts.AlertQuiet {
+					firing = true
+				}
+			}
 			if firing != st.firing {
 				st.firing = firing
+				st.clearSince = time.Time{}
+				if firing {
+					ep := &AlertEpisode{Rule: r.Text, Table: t.name, Start: now.UTC().Format(time.RFC3339), Value: text, Peak: text, start: now}
+					st.episode, st.peak = ep, v
+					e.alertHistory = append(e.alertHistory, ep)
+					if len(e.alertHistory) > maxAlertHistory {
+						e.alertHistory = e.alertHistory[len(e.alertHistory)-maxAlertHistory:]
+					}
+				} else if ep := st.episode; ep != nil {
+					ep.End = now.UTC().Format(time.RFC3339)
+					ep.Seconds = now.Sub(ep.start).Seconds()
+					st.episode = nil
+				}
 				at := w.newest
 				if r.Metric == "stale" || at.IsZero() {
 					at = now
@@ -334,7 +422,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 					msg = fmt.Sprintf("Alert %s: %s, under %s (%s) in %s", r.Text, text, r.threshold(), detail, t.name)
 				}
 				if !firing {
-					msg = fmt.Sprintf("Resolved %s: %s (%s) in %s", r.Text, text, detail, t.name)
+					msg = fmt.Sprintf("Resolved %s after %s: %s (%s) in %s", r.Text, fmtLasted(now.Sub(st.since)), text, detail, t.name)
 				}
 				changes = append(changes, AlertChange{Alert: a, Message: msg})
 				e.alertMu.Unlock()

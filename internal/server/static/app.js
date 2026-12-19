@@ -40,7 +40,7 @@
     $("source").textContent = info.source;
     $("source").title = info.source + (info.db_path ? "\ncache: " + info.db_path : "\nno cache (in memory)") + "\nDuckDB " + info.duckdb_version;
     const s = info.stats;
-    showFollow({ follow: info.follow, max_time: s.max_time, alerts: info.alerts });
+    showFollow({ follow: info.follow, max_time: s.max_time, alerts: info.alerts, alert_history: lastStatus && lastStatus.alert_history });
     showNotifyButton();
     const stats = $("stats");
     stats.replaceChildren();
@@ -695,7 +695,57 @@
       f.error ? "Live · check failed" : "Live";
     document.title = (firing.length ? `⚠ ${firing.length} · ` : "") + BASE_TITLE;
     notifyAlerts(firing);
+    lastStatus = st;
+    $("live").classList.toggle("has-alerts", alerts.length > 0);
+    if (!$("alerts-pop").classList.contains("hidden")) renderAlertsPop();
   }
+  // The Alerts popover: every rule now, and the alerts so far.
+  let lastStatus = null;
+  function renderAlertsPop() {
+    const st = lastStatus || {};
+    const alerts = st.alerts || [], hist = st.alert_history || [];
+    const when = (s) => s ? fmtWhen(parseTs(s)) : "";
+    const lasted = (s) => s < 60 ? `${Math.round(s)} s` : fmtSpan(Math.round(s / 60) * 60);
+    const now = $("alerts-now");
+    now.replaceChildren(...[...alerts].sort((a, b) => b.firing - a.firing).map((a) => {
+      const how = a.error ? `can't check: ${a.error}` : a.firing ? (a.clearing ? `clearing, ${a.value || "too few requests"}` : `since ${when(a.since)}: ${a.value || "too few requests to judge now"}`) +
+        (a.peak && a.peak !== a.value ? ` · worst ${a.peak}` : "") : a.value ? `ok: ${a.value}` : "not enough requests to judge";
+      return el("li", { class: a.firing ? "firing" : "" }, el("span", { class: "what" }, `${a.rule} on ${a.table}`,
+        el("span", { class: "sub", text: how + (a.detail ? ` (${a.detail})` : "") })));
+    }));
+    if (!alerts.length) now.append(el("li", { class: "none", text: "No rules: start with --alert." }));
+    const list = $("alerts-history");
+    list.replaceChildren(...hist.map((h) => el("li", { class: h.end ? "" : "firing" },
+      el("time", { datetime: h.start, text: when(h.start) }),
+      el("span", { class: "what" }, `${h.rule} on ${h.table}`, el("span", { class: "sub", text:
+        `${h.end ? "lasted " + lasted(h.seconds) + ", to " + hhmm(parseTs(h.end)) : "firing for " + lasted(h.seconds)} · started at ${h.value}` +
+        (h.peak !== h.value ? `, worst ${h.peak}` : "") + (h.flaps ? ` · cleared and came back ${h.flaps}×` : "") })))));
+    if (!hist.length) list.append(el("li", { class: "none", text: "None since local-athena started." }));
+    const q = info && info.alert_quiet_seconds;
+    $("alerts-note").textContent = (q ? `An alert is resolved once clear for ${fmtEvery(q)}; back sooner, it is the same alert. ` : "") +
+      "Each start and end is also an event on the charts.";
+  }
+  $("live").addEventListener("click", () => {
+    const pop = $("alerts-pop");
+    if (!$("live").classList.contains("has-alerts")) return;
+    const open = pop.classList.toggle("hidden") === false;
+    $("live").setAttribute("aria-expanded", String(open));
+    if (open) renderAlertsPop();
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".live-wrap") && !$("alerts-pop").classList.contains("hidden")) {
+      $("alerts-pop").classList.add("hidden");
+      $("live").setAttribute("aria-expanded", "false");
+    }
+  });
+  // Escape closes it, before the dashboard's Escape (Back) sees the key.
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || $("alerts-pop").classList.contains("hidden")) return;
+    e.stopPropagation();
+    $("alerts-pop").classList.add("hidden");
+    $("live").setAttribute("aria-expanded", "false");
+    $("live").focus();
+  }, true);
   // Desktop notifications, once the person asks for them (browsers allow
   // them on localhost and HTTPS only). Alerts already firing when the page
   // opened are on the badge; only new ones notify.

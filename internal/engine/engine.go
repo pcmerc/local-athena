@@ -87,6 +87,9 @@ type Options struct {
 	// when one starts or stops firing.
 	Alerts  []AlertRule
 	OnAlert func(AlertChange)
+	// AlertQuiet is how long an alert must stay clear to be resolved: one
+	// that comes back sooner carries on, reported once.
+	AlertQuiet time.Duration
 }
 
 // LoadProgress reports import progress.
@@ -148,9 +151,10 @@ type Engine struct {
 	uiEventsErr   string
 	viewMu        sync.Mutex // one events view update at a time
 
-	alertMu     sync.Mutex // guards the two below
-	alertState  map[string]*alertState
-	alertTables []string
+	alertMu      sync.Mutex // guards the three below
+	alertState   map[string]*alertState
+	alertTables  []string
+	alertHistory []*AlertEpisode // oldest first, at most maxAlertHistory
 
 	runMu   sync.Mutex
 	running map[string]*runningQuery
@@ -526,6 +530,8 @@ type Info struct {
 	Follow        *FollowStatus `json:"follow,omitempty"` // nil unless following
 	Events        EventsInfo    `json:"events"`
 	Alerts        []Alert       `json:"alerts,omitempty"`
+	// AlertQuietSeconds: how long an alert must stay clear to be resolved.
+	AlertQuietSeconds float64 `json:"alert_quiet_seconds,omitempty"`
 }
 
 // GeoInfo describes the GeoIP databases in use.
@@ -541,19 +547,20 @@ func (e *Engine) Info() Info {
 		geo = &GeoInfo{Files: db.Files(), Attribution: db.Attribution(), Functions: GeoFunctions}
 	}
 	return Info{
-		GeoIP:         geo,
-		Source:        e.opts.SourceLabel,
-		Table:         e.Table(),
-		ErrorsTable:   e.ErrorsTable(),
-		DBPath:        e.opts.DBPath,
-		Lazy:          e.opts.Lazy,
-		DuckDBVersion: e.version,
-		Samples:       e.Samples(),
-		Functions:     e.macros,
-		Stats:         e.Stats(),
-		Follow:        e.followStatus(),
-		Events:        e.eventsInfo(),
-		Alerts:        e.Alerts(),
+		GeoIP:             geo,
+		Source:            e.opts.SourceLabel,
+		Table:             e.Table(),
+		ErrorsTable:       e.ErrorsTable(),
+		DBPath:            e.opts.DBPath,
+		Lazy:              e.opts.Lazy,
+		DuckDBVersion:     e.version,
+		Samples:           e.Samples(),
+		Functions:         e.macros,
+		Stats:             e.Stats(),
+		Follow:            e.followStatus(),
+		Events:            e.eventsInfo(),
+		Alerts:            e.Alerts(),
+		AlertQuietSeconds: e.opts.AlertQuiet.Seconds(),
 	}
 }
 

@@ -24,7 +24,16 @@
       aria-label="Text size" title="Text size (Ctrl+Alt+= larger, Ctrl+Alt+− smaller, Ctrl+Alt+0 default; ⌘ on a Mac)">Aa</button>
     <div class="menu hidden" id="text-size-menu" role="menu" aria-label="Text size"></div>
   </div>
-  <span class="live hidden" id="live"><i aria-hidden="true"></i><span id="live-text">Live</span></span>
+  <div class="live-wrap">
+    <button type="button" class="live hidden" id="live" aria-expanded="false" aria-controls="alerts-pop"><i aria-hidden="true"></i><span id="live-text">Live</span></button>
+    <div class="pop right hidden" id="alerts-pop" role="dialog" aria-label="Alerts">
+      <div class="pop-title">Alerts now</div>
+      <ul class="events-list" id="alerts-now"></ul>
+      <div class="pop-title">Alerts so far <span class="muted" id="alerts-since"></span></div>
+      <ul class="events-list" id="alerts-history"></ul>
+      <div class="pop-note" id="alerts-note"></div>
+    </div>
+  </div>
   <button class="btn ghost small hidden" id="notify-btn" title="Show a desktop notification when an alert starts">Notify me</button>
   <button class="btn ghost" id="reload" title="Look for new log files and import them">Reload logs</button>
   </div>
