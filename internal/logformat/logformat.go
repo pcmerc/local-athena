@@ -10,7 +10,6 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/plainfile"
 )
 
 // Column documents one column of a format's table.
@@ -211,7 +211,7 @@ const maxZstdWindow = 128 << 20
 
 // headLines reads the first few lines of a file, gunzipping if need be.
 func headLines(path string) ([]string, error) {
-	fh, err := os.Open(path)
+	fh, err := plainfile.Open(path)
 	if err != nil {
 		return nil, err
 	}

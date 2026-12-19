@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/plainfile"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/termsafe"
 )
@@ -409,7 +410,7 @@ func (r *REPL) Interactive(ctx context.Context, banner string) error {
 	ln.SetTabCompletionStyle(liner.TabPrints)
 	ln.SetWordCompleter(r.completer(ctx))
 	if r.HistoryPath != "" {
-		if f, err := os.Open(r.HistoryPath); err == nil {
+		if f, err := plainfile.Open(r.HistoryPath); err == nil {
 			ln.ReadHistory(f)
 			f.Close()
 		}

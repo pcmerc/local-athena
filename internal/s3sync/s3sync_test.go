@@ -204,7 +204,10 @@ func TestSyncHostileKeys(t *testing.T) {
 		day + "denied.log":                       "no",
 		"incoming/../" + day + "injected.log.gz": "fake",
 		"incoming/ok.log":                        "in",
+		day + "huge.log":                         strings.Repeat("x", 2000),
 	}, denied: map[string]bool{day + "denied.log": true}}
+	defer func(n int64) { MaxObjectSize = n }(MaxObjectSize)
+	MaxObjectSize = 1000
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
 
@@ -217,8 +220,8 @@ func TestSyncHostileKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("one bad object stopped the sync: %v", err)
 	}
-	// good, "a b+c", one of the clash pair; refused: evil, escape, long.
-	if res.Downloaded != 3 || res.Refused != 3 || res.Failed != 2 {
+	// good, "a b+c", one of the clash pair; refused: evil, escape, long, huge.
+	if res.Downloaded != 3 || res.Refused != 4 || res.Failed != 2 {
 		t.Fatalf("%+v\n%s", res, strings.Join(logged, "\n"))
 	}
 	got, err := os.ReadFile(filepath.Join(res.LocalDir, "2026", "12", "01", "a b+c.log"))

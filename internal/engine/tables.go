@@ -231,11 +231,11 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 			return LoadStats{}, err
 		}
 	}
-	files, err := FindLogFiles(e.opts.Source, e.opts.Dates)
+	var stats LoadStats
+	files, err := findLogFiles(e.opts.Source, e.opts.Dates, stats.skip)
 	if err != nil {
 		return LoadStats{}, err
 	}
-	var stats LoadStats
 	kept := files[:0]
 	for _, f := range files {
 		if alb.GlobSafe(f) {

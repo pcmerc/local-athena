@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pcmerc/local-athena/internal/logformat"
+	"github.com/pcmerc/local-athena/internal/plainfile"
 )
 
 // Event is a moment marked on the dashboard's charts: a deploy, a config
@@ -91,7 +92,7 @@ func newEvent(t time.Time, label, id, source string) Event {
 // columns, blank lines and lines starting with # are skipped; a label with
 // a comma can be quoted, or just left unquoted after the time.
 func ReadEventsFile(path string) ([]Event, error) {
-	f, err := os.Open(path)
+	f, err := plainfile.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +153,7 @@ func (e *Engine) loadUIEvents() {
 	if e.opts.EventsPath == "" {
 		return
 	}
-	b, err := os.ReadFile(e.opts.EventsPath)
+	b, err := plainfile.ReadFile(e.opts.EventsPath, maxEventsFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}

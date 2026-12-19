@@ -137,7 +137,8 @@ type Result struct {
 	Listed     int
 	Downloaded int
 	Bytes      int64
-	// Refused counts keys that cannot be a file name here (see keyPath);
+	// Refused counts keys that cannot be a file name here (see keyPath), or
+	// objects larger than MaxObjectSize;
 	// Failed counts files whose download failed. Neither stops the rest.
 	Refused int
 	Failed  int
@@ -344,8 +345,12 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 					refuse(key, err)
 					continue
 				}
-				prog.Listed++
 				size := aws.ToInt64(obj.Size)
+				if size > MaxObjectSize {
+					refuse(key, fmt.Errorf("is %s, more than the %s a log file is allowed", HumanBytes(size), HumanBytes(MaxObjectSize)))
+					continue
+				}
+				prog.Listed++
 				if st, err := root.Stat(rel); err == nil && st.Mode().IsRegular() && st.Size() == size {
 					continue // log files never change once written
 				}
@@ -360,7 +365,7 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 	res.Listed = prog.Listed
 	report()
 	if res.Refused > maxReported {
-		o.logf("Skipped %d keys in all that cannot be file names here", res.Refused)
+		o.logf("Skipped %d objects in all: names that can't be files here, or larger than %s", res.Refused, HumanBytes(MaxObjectSize))
 	}
 	if len(todo) == 0 {
 		return res, nil
@@ -429,6 +434,11 @@ feed:
 	return res, nil
 }
 
+// MaxObjectSize is the largest object a sync downloads; a larger one is
+// refused. AWS writes log files of megabytes; an object of hundreds of GB
+// under the prefix would fill the disk. A variable for the tests.
+var MaxObjectSize int64 = 4 << 30
+
 // maxReported is how many refused keys or failed downloads are listed one
 // by one before only a count is given.
 const maxReported = 5
@@ -453,7 +463,12 @@ func download(ctx context.Context, client *s3.Client, root *os.Root, o Options, 
 	if err != nil {
 		return fail(err)
 	}
-	_, err = io.Copy(f, out.Body)
+	// The object can have been replaced since it was listed: never more
+	// than MaxObjectSize, whatever it says now.
+	n, err := io.Copy(f, io.LimitReader(out.Body, MaxObjectSize+1))
+	if err == nil && n > MaxObjectSize {
+		err = fmt.Errorf("larger than %s", HumanBytes(MaxObjectSize))
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

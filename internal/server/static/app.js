@@ -20,15 +20,21 @@
     try { return localStorage.getItem(KEY) || ""; } catch { return ""; }
   })();
   const $ = (id) => document.getElementById(id);
+  // Text from the logs can hold characters that change how the text around
+  // them is shown rather than show themselves: bidi overrides that run it
+  // backwards ("gpj.exe" for "exe.jpg"), line separators, controls. They
+  // are shown as \u escapes instead, so a value reads as what it holds.
+  const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+  const visible = (s) => (typeof s === "string" ? s.replace(HIDDEN, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")) : s);
   const el = (tag, attrs = {}, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
       if (k === "class") n.className = v;
-      else if (k === "text") n.textContent = v;
+      else if (k === "text") n.textContent = visible(v);
       else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
-      else n.setAttribute(k, v);
+      else n.setAttribute(k, k === "title" ? visible(v) : v);
     }
-    for (const k of kids) n.append(k);
+    for (const k of kids) n.append(typeof k === "string" ? visible(k) : k);
     return n;
   };
   const fmtInt = (n) => (typeof n === "number" ? n.toLocaleString() : String(n));
@@ -375,7 +381,7 @@
     if (!res) { $("status").textContent = "Pick a sample on the left or write a query, then press Run."; return; }
     if (!res.ok) {
       $("status").textContent = res.cancelled ? "" : "Query failed.";
-      $("error").textContent = res.error;
+      $("error").textContent = visible(res.error);
       $("error").classList.remove("hidden");
       return;
     }
@@ -426,7 +432,7 @@
         const td = document.createElement("td");
         const t = cellText(v);
         if (t === null) { td.textContent = "NULL"; td.className = "null"; }
-        else { td.textContent = t; if (shown.numeric[i]) td.className = "n"; if (t.length > 40) td.title = t.length > 2000 ? t.slice(0, 2000) + "…" : t; }
+        else { td.textContent = visible(t); if (shown.numeric[i]) td.className = "n"; if (t.length > 40) td.title = visible(t.length > 2000 ? t.slice(0, 2000) + "…" : t); }
         tr.append(td);
       });
       frag.append(tr);
@@ -1507,7 +1513,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // Markdown escapes, so a value from the logs stays text: the marks that
   // make emphasis, code, links, HTML, entities, math or a table cell's end
   // anywhere in a line. (Line-start marks such as # never come first here.)
-  const mdEsc = (s) => String(s).replace(/[\r\n\t]+/g, " ").replace(/[\\`*_[\]<>|~&$]/g, "\\$&");
+  const mdEsc = (s) => visible(String(s)).replace(/[\r\n\t]+/g, " ").replace(/[\\`*_[\]<>|~&$]/g, "\\$&");
   function mdFence(text) {
     const run = Math.max(0, ...(String(text).match(/`+/g) || []).map((m) => m.length));
     const f = "`".repeat(Math.max(3, run + 1));
@@ -1545,7 +1551,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
   // A value in a code span: backticks cannot be escaped there, so they and
   // line breaks become plain quotes and spaces.
-  const mdCode = (s) => String(s).replace(/[\r\n\t]+/g, " ").replace(/`/g, "'");
+  const mdCode = (s) => visible(String(s)).replace(/[\r\n\t]+/g, " ").replace(/`/g, "'");
   // A table cell's code span. A | still ends the cell there unless escaped,
   // and some renderers (marked) read \ and the character after it as a pair
   // first, so a | stays in the cell only with an odd number of backslashes
@@ -1634,7 +1640,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         dashCtrl = null;
         return loadDashboard();
       }
-      $("dash-error").textContent = e.message;
+      $("dash-error").textContent = visible(e.message);
       $("dash-error").classList.remove("hidden");
       $("dash-status").textContent = "";
     } finally {
@@ -1831,10 +1837,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     targets.forEach((tg, ri) => {
       const y = T + ri * rowH;
       const label = svgEl("text", { x: Lw - 6, y: y + rowH * 0.7, "text-anchor": "end", class: "heat-label" });
-      label.textContent = tg.length > 32 ? tg.slice(0, 31) + "…" : tg;
+      label.textContent = visible(tg.length > 32 ? tg.slice(0, 31) + "…" : tg);
       label.addEventListener("click", () => addFilter("target", tg));
       label.append(svgEl("title"));
-      label.lastChild.textContent = `${tg}: click to see only this ${L().target.toLowerCase()}`;
+      label.lastChild.textContent = visible(`${tg}: click to see only this ${L().target.toLowerCase()}`);
       svg.append(label);
       const cells = byTarget.get(tg);
       for (let i = 0; i < n; i++) {
@@ -1868,7 +1874,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       svg.append(tx);
     }
     plot.append(svg);
-    $("heat-note").textContent = worst ? `worst: ${worst.tg} at ${fmtWhen(new Date(worst.t), true)}, ${fmtPct(worst.rate)} 5xx` : "no 5xx";
+    $("heat-note").textContent = worst ? `worst: ${visible(worst.tg)} at ${fmtWhen(new Date(worst.t), true)}, ${fmtPct(worst.rate)} 5xx` : "no 5xx";
   }
   // Where the time goes: the parts of a request's time, as the format names them.
   const phaseSeries = () => (dashData.phases || []).slice(0, 3).map((name, i) => ({ key: "ph" + i, label: name, cls: "c-ph" + i }));
@@ -1998,7 +2004,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       s = String(s);
       if (s.length > maxChars) s = s.slice(0, maxChars - 1) + "…";
       const t = svgEl("text", { x: x(i) + bw / 2, y: H - 6 * ts, class: "axis", "text-anchor": "middle" });
-      t.textContent = s;
+      t.textContent = visible(s);
       svg.append(t);
     }
     const base = y(Math.max(sc.min, 0));
@@ -2075,7 +2081,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const chars = Math.min(32, Math.floor(room / (6 * ts)));
       if (chars < 4) return;
       const t = svgEl("text", { x: mx + 4, y: T + 14 * ts, class: "mark-label" });
-      t.textContent = [...m.label].length > chars ? [...m.label].slice(0, chars - 1).join("") + "…" : m.label;
+      t.textContent = visible([...m.label].length > chars ? [...m.label].slice(0, chars - 1).join("") + "…" : m.label);
       svg.append(t);
     });
     const guide = svgEl("rect", { class: "guide hidden", y: T, height: ph });
@@ -2318,7 +2324,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
           const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
           if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
-          if (t.length > 60) td.title = t;
+          if (t.length > 60) td.title = visible(t);
           tr.append(td);
         });
         body.append(tr);
@@ -2388,7 +2394,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       traceData = null;
       $("trace-body").replaceChildren();
       $("trace-intro").classList.remove("hidden");
-      $("trace-error").textContent = e.message;
+      $("trace-error").textContent = visible(e.message);
       $("trace-error").classList.remove("hidden");
       $("trace-status").textContent = "";
     } finally {
@@ -2435,7 +2441,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       r.forEach((v, i) => {
         const t = cellText(v);
         const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : ""), text: t == null ? "NULL" : t });
-        if (t && t.length > 40) td.title = t;
+        if (t && t.length > 40) td.title = visible(t);
         tr.append(td);
       });
       body.append(tr);

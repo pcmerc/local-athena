@@ -51,7 +51,9 @@ This uses your normal AWS credentials (environment variables,
 `~/.aws/config`, SSO, `--profile`). It needs `s3:ListBucket` and
 `s3:GetObject`, and it detects the bucket's region. New files are downloaded
 to `--cache-dir` (default `~/.cache/local-athena/s3/…`) and then imported;
-files you already have are never downloaded again. With `--since` and a
+files you already have are never downloaded again. An object larger than
+4 GB is skipped with a warning (AWS writes log files of megabytes; one that
+size would fill the disk). With `--since` and a
 prefix that ends at the region folder, it lists only the day folders it
 needs, not the bucket's whole history. Press **Reload logs** in the UI to
 pull new files.
@@ -675,7 +677,15 @@ SQL from the web UI runs fenced in: it can read only the logs being served,
 cannot read or write other files, install or load DuckDB extensions, or
 change settings. It can still write inside the logs folder (with `COPY …
 TO`). SQL typed in [the terminal](#the-terminal) runs without the fence,
-except that DuckDB's community extensions are off everywhere.
+except that DuckDB's community extensions are off everywhere. The fence goes
+by path: a link inside the logs folder that leads out of it can still be
+read through SQL, which is one more reason the import leaves such links out.
+
+Values from the logs are shown as they are, except for characters that
+change how the text around them is shown rather than showing themselves:
+bidi overrides (which can make `exe.jpg` read `gpj.exe`), line separators
+and other controls appear as `\u202e`-style escapes in the grid, the panels,
+the trace view and the reports.
 
 ## The terminal
 
@@ -769,7 +779,11 @@ bytes); the rest of the import goes on, and skipped files are tried again on
 the next start. In the web UI they show up as "unreadable files" next to the row count.
 A name with `*`, `?` or `[` in it is read as that one file, not as a pattern;
 outside Windows, a name that also holds a backslash can't be passed to DuckDB
-that way and is skipped with a warning (rename the file).
+that way and is skipped with a warning (rename the file). Only plain files are
+read: a named pipe or device in the folder is skipped (it would block the
+read), and so is a link to a file outside the source folder, so a link
+planted in a folder others can write to can't pull in a file of yours. A
+link to a file inside the folder is read.
 
 ALB access logs can also be Parquet files (CloudWatch's log delivery to S3
 can write them that way), whatever their name (`.log.gz` or `.parquet`).
