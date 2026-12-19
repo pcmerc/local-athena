@@ -1,0 +1,231 @@
+// Package logformat describes the AWS log formats local-athena reads: how
+// to recognise each one, the SQL that parses its lines into a table with
+// the column names Athena's documented tables use, sample queries, and how
+// the incident dashboard maps onto it.
+package logformat
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/pcmerc/local-athena/internal/alb"
+)
+
+// Column documents one column of a format's table.
+type Column struct {
+	Name string
+	Doc  string
+}
+
+// Sample is a ready-made query. {table} and {errors} stand for the table
+// names.
+type Sample struct {
+	Name string
+	SQL  string
+}
+
+// Format is one kind of AWS log.
+type Format struct {
+	Name    string // short name, as --format takes it
+	Title   string // for people
+	Table   string // default table name
+	Columns []Column
+	Samples []Sample
+	Dash    *Dash // nil: no incident dashboard
+
+	parse    func(rel, src string) string
+	unparsed func(rel, src string) string
+	layout   string
+	byName   func(base string) bool
+	byLines  func(lines []string) bool
+}
+
+// ParseSQL returns a SELECT of the format's columns plus source_file, from
+// rel, a relation of (line, filename); src is the source_file expression.
+func (f *Format) ParseSQL(rel, src string) string { return f.parse(rel, src) }
+
+// UnparsedSQL returns a SELECT of (source_file, line) for the lines of rel
+// that are neither entries nor headers.
+func (f *Format) UnparsedSQL(rel, src string) string { return f.unparsed(rel, src) }
+
+// Layout changes whenever the format's table would come out differently,
+// so a cache built by another version gets rebuilt.
+func (f *Format) Layout() string { return f.layout }
+
+// Docs maps column names to their descriptions.
+func (f *Format) Docs() map[string]string {
+	m := make(map[string]string, len(f.Columns)+1)
+	for _, c := range f.Columns {
+		m[c.Name] = c.Doc
+	}
+	m["source_file"] = "Log file the line came from"
+	return m
+}
+
+// All lists the formats, in the order their tables are listed.
+var All = []*Format{ALB, NLB, ELB, CloudFront, S3, VPC, WAF}
+
+// ByName finds a format by its short name or an alias.
+func ByName(name string) *Format {
+	name = strings.ToLower(strings.TrimSpace(name))
+	switch name {
+	case "classic", "classic-elb", "clb":
+		name = "elb"
+	case "s3-access", "s3access":
+		name = "s3"
+	case "vpc-flow", "vpcflow", "flow":
+		name = "vpc"
+	}
+	for _, f := range All {
+		if f.Name == name {
+			return f
+		}
+	}
+	return nil
+}
+
+// Names lists the formats' short names.
+func Names() []string {
+	out := make([]string, len(All))
+	for i, f := range All {
+		out[i] = f.Name
+	}
+	return out
+}
+
+// FromName returns the format a file's name says it is, or nil when the
+// name alone does not tell.
+func FromName(name string) *Format {
+	base := filepath.Base(filepath.ToSlash(name))
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	for _, f := range All {
+		if f.byName != nil && f.byName(base) {
+			return f
+		}
+	}
+	return nil
+}
+
+// logSuffixes are the endings of files worth looking inside when their
+// name does not give their format away.
+var logSuffixes = []string{".log.gz", ".log", ".gz", ".json", ".json.gz"}
+
+// IsCandidate reports whether a file may hold logs: a name only one
+// format uses, or a log-like extension. Hidden files never are.
+func IsCandidate(name string) bool {
+	base := filepath.Base(filepath.ToSlash(name))
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	if base == "" || strings.HasPrefix(base, ".") {
+		return false
+	}
+	if FromName(base) != nil {
+		return true
+	}
+	lower := strings.ToLower(base)
+	for _, s := range logSuffixes {
+		if strings.HasSuffix(lower, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// ErrUnknown means a file's contents match no format.
+var ErrUnknown = errors.New("not a known AWS log format")
+
+// Detect works out a file's format: from its name when that is decisive,
+// otherwise from its first lines.
+func Detect(path string) (*Format, error) {
+	if f := FromName(path); f != nil {
+		return f, nil
+	}
+	lines, err := headLines(path)
+	if err != nil {
+		return nil, err
+	}
+	if f := FromLines(lines); f != nil {
+		return f, nil
+	}
+	return nil, ErrUnknown
+}
+
+// FromLines returns the format whose lines these are, or nil.
+func FromLines(lines []string) *Format {
+	for _, f := range All {
+		if f.byLines != nil && f.byLines(lines) {
+			return f
+		}
+	}
+	return nil
+}
+
+// headLines reads the first few lines of a file, gunzipping if need be.
+func headLines(path string) ([]string, error) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer fh.Close()
+	br := bufio.NewReader(fh)
+	var r io.Reader = br
+	if magic, _ := br.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
+		zr, err := gzip.NewReader(br)
+		if err != nil {
+			return nil, err
+		}
+		defer zr.Close()
+		r = zr
+	}
+	buf := make([]byte, 16<<10)
+	n, err := io.ReadFull(r, buf)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		if n == 0 {
+			return nil, err
+		}
+	}
+	var lines []string
+	for _, l := range strings.Split(string(buf[:n]), "\n") {
+		if l = strings.TrimRight(l, "\r"); strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+		}
+		if len(lines) == 5 {
+			break
+		}
+	}
+	return lines, nil
+}
+
+// anyLine reports whether re matches one of the first lines.
+func anyLine(re *regexp.Regexp) func([]string) bool {
+	return func(lines []string) bool {
+		for _, l := range lines {
+			if re.MatchString(l) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// SQLString quotes s as a SQL string literal.
+func SQLString(s string) string { return alb.SQLString(s) }
+
+// sub fills a sample's {table} and {errors}.
+func (s Sample) For(table, errors string) Sample {
+	return Sample{s.Name, strings.NewReplacer("{table}", table, "{errors}", errors).Replace(s.SQL)}
+}
+
+func unparsedSample() Sample {
+	return Sample{"Lines that did not parse", "SELECT source_file, line\nFROM {errors}\nLIMIT 100;"}
+}

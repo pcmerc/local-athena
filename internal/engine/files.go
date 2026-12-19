@@ -3,19 +3,19 @@ package engine
 import (
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
-// LogSuffixes are the file names treated as ALB logs.
-var LogSuffixes = []string{".log.gz", ".log"}
-
-// DateRange limits which files are read, by the YYYY/MM/DD folders that S3
-// puts ALB logs in. A zero bound is open. Files whose path has no such
-// date are always kept.
+// DateRange limits which files are read, by the YYYY/MM/DD folders that AWS
+// puts most logs in, or the date in a CloudFront or S3 access log's name. A
+// zero bound is open. Files whose path has no date are always kept.
 type DateRange struct {
 	Since time.Time
 	Until time.Time
@@ -34,11 +34,21 @@ func (r DateRange) Contains(day time.Time) bool {
 	return true
 }
 
-var pathDate = regexp.MustCompile(`(?:^|/)(\d{4})/(\d{2})/(\d{2})/`)
+var (
+	pathDate = regexp.MustCompile(`(?:^|/)(\d{4})/(\d{2})/(\d{2})/`)
+	// E2EXAMPLE.2026-12-01-21.a1b2c3d4.gz (CloudFront) and
+	// 2026-12-01-21-32-16-E568B2907131C0C0 (S3 server access logs).
+	nameDate = regexp.MustCompile(`(?:^[A-Z0-9]+\.|^)(\d{4})-(\d{2})-(\d{2})-\d{2}(?:\.|-\d{2}-\d{2}-[0-9A-F]{16}$)`)
+)
 
-// PathDate returns the date in an S3-style .../YYYY/MM/DD/... path.
+// PathDate returns the date in an S3-style .../YYYY/MM/DD/... path, or in
+// a CloudFront or S3 access log's file name.
 func PathDate(p string) (time.Time, bool) {
-	m := pathDate.FindAllStringSubmatch(filepath.ToSlash(p), -1)
+	p = filepath.ToSlash(p)
+	m := pathDate.FindAllStringSubmatch(p, -1)
+	if len(m) == 0 {
+		m = nameDate.FindAllStringSubmatch(path.Base(p), -1)
+	}
 	if len(m) == 0 {
 		return time.Time{}, false
 	}
@@ -59,22 +69,12 @@ func (r DateRange) KeepPath(p string) bool {
 	return !ok || r.Contains(d)
 }
 
-// IsLogFile reports whether name looks like an ALB log file.
-func IsLogFile(name string) bool {
-	base := filepath.Base(name)
-	if strings.HasPrefix(base, ".") {
-		return false
-	}
-	for _, s := range LogSuffixes {
-		if strings.HasSuffix(base, s) {
-			return true
-		}
-	}
-	return false
-}
+// IsLogFile reports whether a file may hold AWS logs, by its name.
+func IsLogFile(name string) bool { return logformat.IsCandidate(name) }
 
-// FindLogFiles returns every ALB log file under root, sorted, as absolute
-// paths. Hidden files and directories are skipped. root may be a file.
+// FindLogFiles returns every file under root that may hold AWS logs, sorted,
+// as absolute paths. Hidden files and directories are skipped. root may be
+// a file, which is always returned.
 func FindLogFiles(root string, dates DateRange) ([]string, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {

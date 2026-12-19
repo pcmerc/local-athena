@@ -74,7 +74,7 @@ func TestDashboard(t *testing.T) {
 	}
 	tot := d.Panels["totals"].Result
 	for name, want := range map[string]string{
-		"requests": "68", "s5xx": "8", "elb_5xx": "5", "s4xx": "0", "prev_requests": "30", "prev_s5xx": "0",
+		"requests": "68", "s5xx": "8", "own_5xx": "5", "s4xx": "0", "prev_requests": "30", "prev_s5xx": "0",
 	} {
 		if got := col(t, tot, 0, name); got != want {
 			t.Errorf("totals.%s = %s, want %s", name, got, want)
@@ -89,18 +89,18 @@ func TestDashboard(t *testing.T) {
 		col(t, p, 1, "path") != "/orders/{n}" || col(t, p, 1, "requests") != "60" {
 		t.Errorf("paths: %v", p.Rows)
 	}
-	if tg := d.Panels["targets"].Result; col(t, tg, 0, "target") != "(no target)" || col(t, tg, 0, "elb_5xx") != "5" ||
+	if tg := d.Panels["targets"].Result; col(t, tg, 0, "target") != "(no target)" || col(t, tg, 0, "lb_5xx") != "5" ||
 		col(t, tg, 1, "target") != "10.0.0.2:80" || col(t, tg, 1, "target_5xx") != "3" {
 		t.Errorf("targets: %v", tg.Rows)
 	}
 	if er := d.Panels["errors"].Result; col(t, er, 0, "status") != "502" || col(t, er, 0, "requests") != "5" {
 		t.Errorf("errors: %v", er.Rows)
 	}
-	if len(d.ELBs) != 1 || d.ELBs[0] != "app/lb-a/1" {
-		t.Errorf("elbs: %v", d.ELBs)
+	if len(d.Groups) != 1 || d.Groups[0] != "app/lb-a/1" {
+		t.Errorf("groups: %v", d.Groups)
 	}
-	if d.Panels["slow_paths"].SQL == "" || d.Panels["elbs"] != nil {
-		t.Error("panel SQL missing, or the elbs helper query leaked into the panels")
+	if d.Panels["slow_paths"].SQL == "" || d.Panels["groups"] != nil {
+		t.Error("panel SQL missing, or the groups helper query leaked into the panels")
 	}
 
 	// Filters narrow every panel.
@@ -110,7 +110,7 @@ func TestDashboard(t *testing.T) {
 		{Status: "502"}:         "5",
 		{Target: "(no target)"}: "5",
 		{Target: "10.0.0.2:80"}: "3",
-		{ELB: "app/lb-b/2"}:     "0",
+		{Group: "app/lb-b/2"}:   "0",
 		{UserAgent: "agent/5"}:  "8",
 		{ClientIP: "10.1.1.0"}:  "25", // minutes 0, 3, ..., 57 and the five 502s at 10:30
 	} {

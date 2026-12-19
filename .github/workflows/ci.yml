@@ -36,7 +36,15 @@ jobs:
             docker run --rm -v "$PWD/dist/local-athena:/la:ro" -v "$RUNNER_TEMP/demo:/demo:ro" "$img" \
               /la /demo --no-cache -e "SELECT count(*) FROM alb_logs" --format csv
           done
-      - name: Release Docker image from this binary
+      - name: Every log format
+        run: |
+          dist/local-athena sample "$RUNNER_TEMP/all" --log-format all --rows 500
+          dist/local-athena "$RUNNER_TEMP/all" --no-cache --format csv -e "
+            SELECT (SELECT count(*) FROM alb_logs) AS alb, (SELECT count(*) FROM nlb_logs) AS nlb,
+                   (SELECT count(*) FROM elb_logs) AS elb, (SELECT count(*) FROM cloudfront_logs) AS cloudfront,
+                   (SELECT count(*) FROM s3_access_logs) AS s3, (SELECT count(*) FROM vpc_flow_logs) AS vpc,
+                   (SELECT count(*) FROM waf_logs) AS waf" | tee out.txt
+          tail -n1 out.txt | awk -F, 'NF != 7 { exit 1 } { for (i = 1; i <= NF; i++) if ($i < 400) exit 1 }'
         run: |
           mkdir -p "$RUNNER_TEMP/bin/amd64"
           cp dist/local-athena "$RUNNER_TEMP/bin/amd64/"

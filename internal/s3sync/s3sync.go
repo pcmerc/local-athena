@@ -1,4 +1,4 @@
-// Package s3sync mirrors ALB log files from S3 into a local cache directory,
+// Package s3sync mirrors AWS log files from S3 into a local cache directory,
 // downloading only the files it does not already have.
 package s3sync
 
@@ -150,11 +150,13 @@ func bucketRegion(ctx context.Context, c *s3.Client, bucket string) string {
 	return ""
 }
 
-var regionDir = regexp.MustCompile(`(^|/)elasticloadbalancing/[a-z0-9-]+/$`)
+// Folders under which AWS writes YYYY/MM/DD/ folders: load balancer and
+// VPC Flow Logs by region, WAF by region and web ACL.
+var regionDir = regexp.MustCompile(`(^|/)((elasticloadbalancing|vpcflowlogs)/[a-z0-9-]+|WAFLogs/[a-z0-9-]+/[^/]+)/$`)
 
 // listPrefixes picks the prefixes to list. With a start date and a prefix
-// that stops at .../elasticloadbalancing/<region>/, it lists one prefix per
-// day instead of the whole history.
+// that stops at such a folder (.../elasticloadbalancing/<region>/, say), it
+// lists one prefix per day instead of the whole history.
 func listPrefixes(u URI, dates engine.DateRange, now time.Time) []string {
 	if dates.Since.IsZero() || !regionDir.MatchString(u.Prefix) {
 		return []string{u.Prefix}
@@ -180,7 +182,7 @@ func (o Options) logf(format string, args ...any) {
 	}
 }
 
-// Sync downloads every ALB log under the URI that is not already cached.
+// Sync downloads every log file under the URI that is not already cached.
 func Sync(ctx context.Context, o Options) (*Result, error) {
 	client, err := Client(ctx, o)
 	if err != nil {

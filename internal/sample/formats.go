@@ -1,0 +1,291 @@
+package sample
+
+import (
+	"compress/gzip"
+	"fmt"
+	"io"
+	"math"
+	"math/rand"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Formats lists the kinds of log Write can produce.
+var Formats = []string{"alb", "nlb", "elb", "cloudfront", "s3", "vpc", "waf"}
+
+// request is one HTTP request, for the formats that log them.
+type request struct {
+	ts       time.Time
+	client   string
+	verb     string
+	path     string
+	status   int     // what the client got
+	backend  int     // what the back end said; 0 if none answered
+	latency  float64 // back-end seconds, -1 if none answered
+	target   string
+	agent    string
+	bytes    int
+	incident bool
+}
+
+// newRequest draws a request the way line does for ALB: on the last day's
+// incident one back end fails and the rest slow down.
+func newRequest(r *rand.Rand, ts time.Time, incident bool) request {
+	p := pick(r, paths)
+	q := request{ts: ts, verb: p.verb, path: p.path, target: pick(r, targets), agent: pick(r, agents),
+		client: fmt.Sprintf("%d.%d.%d.%d", 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254)),
+		bytes:  200 + r.Intn(49800), incident: incident, latency: -1}
+	slow := 1.0
+	if incident {
+		slow = 4
+	}
+	switch x := r.Float64(); {
+	case incident && q.target == targets[2] && x < 0.75:
+		q.status = 502
+		if x < 0.25 {
+			q.status = 504
+		}
+	case x < 0.02:
+		q.status = 503
+	default:
+		w := r.Intn(100)
+		switch {
+		case w < 80:
+			q.status = 200
+		case w < 85:
+			q.status = 201
+		case w < 93:
+			q.status = 304
+		case w < 98:
+			q.status = 404
+		default:
+			q.status = 500
+		}
+		q.backend = q.status
+		q.latency = math.Max(0.001, math.Exp(r.NormFloat64()*0.6)*p.base*slow)
+	}
+	return q
+}
+
+// layout says where a format's files go and how each line looks.
+type layout struct {
+	gzip   bool
+	header []string
+	path   func(r *rand.Rand, day, start time.Time, i int) string
+	line   func(r *rand.Rand, ts time.Time, incident bool) string
+}
+
+func dayDirs(prefix string, day time.Time) string {
+	return filepath.Join(prefix, day.Format("2006"), day.Format("01"), day.Format("02"))
+}
+
+const (
+	cfFields  = "date time x-edge-location sc-bytes c-ip cs-method cs(Host) cs-uri-stem sc-status cs(Referer) cs(User-Agent) cs-uri-query cs(Cookie) x-edge-result-type x-edge-request-id x-host-header cs-protocol cs-bytes time-taken x-forwarded-for ssl-protocol ssl-cipher x-edge-response-result-type cs-protocol-version fle-status fle-encrypted-fields c-port time-to-first-byte x-edge-detailed-result-type sc-content-type sc-content-len sc-range-start sc-range-end"
+	vpcHeader = "version account-id interface-id srcaddr dstaddr srcport dstport protocol packets bytes start end action log-status"
+	bucket    = "demo-shop-assets"
+	webACL    = "demo-acl"
+)
+
+var edges = []string{"IAD89-C1", "FRA56-P2", "NRT57-P3", "SFO53-C1", "LHR61-C2"}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+var layouts = map[string]layout{
+	"alb": {gzip: true,
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			return filepath.Join(dayDirs(filepath.Join("AWSLogs", account, "elasticloadbalancing", region), day),
+				fmt.Sprintf("%s_elasticloadbalancing_%s_%s_%s_10.0.0.%d_%08x.log.gz",
+					account, region, strings.ReplaceAll(lb, "/", "."), start.Format("20060102T1504Z"), i+10, r.Uint32()))
+		},
+		line: line,
+	},
+	"elb": {
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			return filepath.Join(dayDirs(filepath.Join("AWSLogs", account, "elasticloadbalancing", region), day),
+				fmt.Sprintf("%s_elasticloadbalancing_%s_demo-clb_%s_10.0.0.%d_%08x.log", account, region, start.Format("20060102T1504Z"), i+10, r.Uint32()))
+		},
+		line: func(r *rand.Rand, ts time.Time, incident bool) string {
+			q := newRequest(r, ts, incident)
+			backend, code, lat := "-", "-", "-1"
+			if q.backend != 0 || q.status == 502 {
+				backend = q.target + ":8080"
+			}
+			if q.backend != 0 {
+				code, lat = fmt.Sprint(q.backend), fmt.Sprintf("%.6f", q.latency)
+			}
+			return fmt.Sprintf(`%s demo-clb %s:%d %s 0.000041 %s 0.000035 %d %s %d %d "%s https://shop.example.com:443%s HTTP/1.1" "%s" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2`,
+				q.ts.UTC().Format(tsLayout), q.client, 1024+r.Intn(64512), backend, lat, q.status, code,
+				100+r.Intn(900), q.bytes, q.verb, q.path, q.agent)
+		},
+	},
+	"nlb": {gzip: true,
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			return filepath.Join(dayDirs(filepath.Join("AWSLogs", account, "elasticloadbalancing", region), day),
+				fmt.Sprintf("%s_elasticloadbalancing_%s_net.demo-nlb.c6e77e28c25b2234_%s_%08x.log.gz", account, region, start.Format("20060102T1504Z"), r.Uint32()))
+		},
+		line: func(r *rand.Rand, ts time.Time, incident bool) string {
+			hs := 2 + r.Intn(20)
+			if incident {
+				hs *= 10
+			}
+			proto := pick(r, []string{"tlsv12", "tlsv13", "tlsv13"})
+			return fmt.Sprintf(`tls 2.0 %s net/demo-nlb/c6e77e28c25b2234 g3d4b5e8bb8464cd %d.%d.%d.%d:%d %s:443 %d %d %d %d - %s - ECDHE-RSA-AES128-GCM-SHA256 %s x25519 mqtt.example.com - - - %s`,
+				ts.UTC().Format("2006-01-02T15:04:05"), 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254), 1024+r.Intn(64512),
+				pick(r, targets), 1000+r.Intn(600000), hs, 100+r.Intn(5000), 100+r.Intn(50000), cert, proto,
+				ts.Add(-time.Duration(r.Intn(600))*time.Second).UTC().Format("2006-01-02T15:04:05"))
+		},
+	},
+	"cloudfront": {gzip: true, header: []string{"#Version: 1.0", "#Fields: " + cfFields},
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			return filepath.Join("cloudfront", fmt.Sprintf("E2DEMO1234ABCD.%s.%08x.gz", start.Format("2006-01-02-15"), r.Uint32()))
+		},
+		line: func(r *rand.Rand, ts time.Time, incident bool) string {
+			q := newRequest(r, ts, incident)
+			result, detail, taken := "Miss", "Miss", 0.0
+			switch {
+			case q.backend == 0:
+				result, detail, taken = "Error", "OriginCommError", 1+r.Float64()
+				if q.status == 504 {
+					detail, taken = "OriginReadTimeout", 30
+				}
+			case strings.HasPrefix(q.path, "/static") || r.Float64() < 0.4:
+				result, detail, taken = "Hit", "Hit", 0.001+r.Float64()*0.004
+			default:
+				taken = q.latency + 0.005
+			}
+			uri, query, _ := strings.Cut(q.path, "?")
+			return strings.Join([]string{
+				q.ts.UTC().Format("2006-01-02"), q.ts.UTC().Format("15:04:05"), pick(r, edges), fmt.Sprint(q.bytes), q.client, q.verb,
+				"d111111abcdef8.cloudfront.net", uri, fmt.Sprint(q.status), "-", url.PathEscape(q.agent), dash(query), "-",
+				result, fmt.Sprintf("%016x%016x==", r.Uint64(), r.Uint64()), "shop.example.com", "https", fmt.Sprint(100 + r.Intn(900)),
+				fmt.Sprintf("%.3f", taken), "-", "TLSv1.3", "TLS_AES_128_GCM_SHA256", result, "HTTP/2.0", "-", "-",
+				fmt.Sprint(1024 + r.Intn(64512)), fmt.Sprintf("%.3f", taken*0.9), detail, "application/json", fmt.Sprint(q.bytes - 150), "-", "-",
+			}, "\t")
+		},
+	},
+	"s3": {
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			return filepath.Join("s3-access-logs", fmt.Sprintf("%s-%02d-%016X", start.Format("2006-01-02-15-04"), r.Intn(60), r.Uint64()))
+		},
+		line: func(r *rand.Rand, ts time.Time, incident bool) string {
+			q := newRequest(r, ts, incident)
+			op, key := "REST.GET.OBJECT", strings.TrimPrefix(strings.ReplaceAll(strings.SplitN(q.path, "?", 2)[0], "/", "_"), "_")
+			if key == "" {
+				key = "index.html"
+			}
+			key = "assets/" + key
+			if q.verb != "GET" {
+				op = "REST.PUT.OBJECT"
+			}
+			status, errCode := q.status, "-"
+			switch {
+			case status == 404:
+				errCode = "NoSuchKey"
+			case status >= 500:
+				status, errCode = 503, "SlowDown"
+			case status == 201 || status == 304:
+				status = 200
+			}
+			total := int(math.Max(1, q.latency*1000))
+			return fmt.Sprintf(`79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be %s [%s] %s arn:aws:iam::%s:role/web %016X %s %s "%s /%s/%s HTTP/1.1" %d %s %d %d %d %d "-" "%s" - %x= SigV4 ECDHE-RSA-AES128-GCM-SHA256 AuthHeader %s.s3.%s.amazonaws.com TLSv1.2 - -`,
+				bucket, q.ts.UTC().Format("02/Jan/2006:15:04:05 +0000"), q.client, account, r.Uint64(), op, key,
+				q.verb, bucket, key, status, errCode, q.bytes, q.bytes, total, max(1, total-2), q.agent, r.Uint64(), bucket, region)
+		},
+	},
+	"vpc": {gzip: true, header: []string{vpcHeader},
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			return filepath.Join(dayDirs(filepath.Join("AWSLogs", account, "vpcflowlogs", region), day),
+				fmt.Sprintf("%s_vpcflowlogs_%s_fl-0123456789abcdef0_%s_%08x.log.gz", account, region, start.Format("20060102T1504Z"), r.Uint32()))
+		},
+		line: func(r *rand.Rand, ts time.Time, incident bool) string {
+			src := fmt.Sprintf("%d.%d.%d.%d", 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254))
+			dst, port, action, proto := pick(r, targets), pick(r, []int{443, 443, 443, 8080, 5432}), "ACCEPT", 6
+			switch x := r.Float64(); {
+			case incident && x < 0.5: // a scan from one address
+				src, port, action = "198.51.100.66", 1+r.Intn(1024), "REJECT"
+			case x < 0.05:
+				port, action = pick(r, []int{22, 3389, 23}), "REJECT"
+			case x < 0.1:
+				proto, port = 17, 53
+			}
+			pkts := 1 + r.Intn(200)
+			start := ts.Unix() / 60 * 60
+			return fmt.Sprintf("2 %s eni-0a1b2c3d4e5f6a7b8 %s %s %d %d %d %d %d %d %d %s OK",
+				account, src, dst, 1024+r.Intn(64512), port, proto, pkts, pkts*(60+r.Intn(1400)), start, start+60, action)
+		},
+	},
+	"waf": {gzip: true,
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			return filepath.Join(dayDirs(filepath.Join("AWSLogs", account, "WAFLogs", region, webACL), day), start.Format("15"), start.Format("04"),
+				fmt.Sprintf("%s_waflogs_%s_%s_%s_%08x.log.gz", account, region, webACL, start.Format("20060102T1504Z"), r.Uint32()))
+		},
+		line: func(r *rand.Rand, ts time.Time, incident bool) string {
+			q := newRequest(r, ts, incident)
+			action, rule, ruleType, labels := "ALLOW", "Default_Action", "REGULAR", ""
+			country := pick(r, []string{"US", "DE", "JP", "GB", "BR"})
+			switch x := r.Float64(); {
+			case incident && x < 0.6: // a botnet hammering the login page
+				q.client = fmt.Sprintf("203.0.113.%d", 1+r.Intn(20))
+				q.verb, q.path, q.agent, country = "POST", "/login", "python-requests/2.32.3", "ZZ"
+				action, rule, ruleType = "BLOCK", "RateLimitLogin", "RATE_BASED"
+			case x < 0.03:
+				action, rule, ruleType = "BLOCK", "AWS-AWSManagedRulesSQLiRuleSet", "MANAGED_RULE_GROUP"
+				labels = `,"labels":[{"name":"awswaf:managed:aws:sql-database:SQLi_QueryArguments"}]`
+			case x < 0.05:
+				labels = `,"labels":[{"name":"awswaf:managed:aws:bot-control:bot:category:http_library"}]`
+			}
+			uri, args, _ := strings.Cut(q.path, "?")
+			return fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d","terminatingRuleId":"%s","terminatingRuleType":"%s","action":"%s","terminatingRuleMatchDetails":[],"httpSourceName":"ALB","httpSourceId":"%s-%s","ruleGroupList":[],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[],"requestHeadersInserted":null,"responseCodeSent":null,"httpRequest":{"clientIp":"%s","country":"%s","headers":[{"name":"Host","value":"shop.example.com"},{"name":"User-Agent","value":"%s"}],"uri":"%s","args":"%s","httpVersion":"HTTP/1.1","httpMethod":"%s","requestId":"1-%08x-%024x"}%s,"ja3Fingerprint":"%032x"}`,
+				ts.UnixMilli(), region, account, webACL, rule, ruleType, action, account, lb, q.client, country, q.agent, uri, args, q.verb,
+				ts.Unix(), r.Uint64(), labels, r.Uint64())
+		},
+	},
+}
+
+// writeFile writes a format's header and a line per stamp; those inside
+// inc are part of the incident.
+func writeFile(path string, lay layout, r *rand.Rand, stamps []time.Time, inc [2]time.Time) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	var w io.Writer = f
+	var zw *gzip.Writer
+	if lay.gzip {
+		zw = gzip.NewWriter(f)
+		w = zw
+	}
+	for _, h := range lay.header {
+		fmt.Fprintln(w, h)
+	}
+	for _, ts := range stamps {
+		in := !ts.Before(inc[0]) && ts.Before(inc[1])
+		if _, err := fmt.Fprintln(w, lay.line(r, ts, in)); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if zw != nil {
+		if err := zw.Close(); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	return f.Close()
+}
+
+func sortTimes(ts []time.Time) {
+	sort.Slice(ts, func(a, b int) bool { return ts[a].Before(ts[b]) })
+}

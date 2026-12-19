@@ -1,0 +1,397 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pcmerc/local-athena/internal/logformat"
+	"github.com/pcmerc/local-athena/internal/sample"
+)
+
+// Example lines from the AWS documentation for each format, plus the odd
+// corners real files have.
+var (
+	elbLines = []string{
+		`2015-05-13T23:39:43.945958Z my-loadbalancer 192.168.131.39:2817 10.0.0.1:80 0.000073 0.001048 0.000057 200 200 0 29 "GET http://www.example.com:80/ HTTP/1.1" "curl/7.38.0" - -`,
+		`2015-05-13T23:39:43.945958Z my-loadbalancer 192.168.131.39:2817 10.0.0.1:80 0.001069 0.000028 0.000041 - - 82 305 "- - - " "-" - -`,
+		`2015-05-13T23:39:43.945958Z my-loadbalancer 192.168.131.39:2817 - -1 -1 -1 503 - 0 0 "GET https://www.example.com:443/x?y=1 HTTP/1.1" "Mozilla \"q\"" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2`,
+		`2014-02-15T23:39:43.945958Z old-lb 10.1.1.1:1 10.0.0.1:80 0.1 0.2 0.3 404 404 1 2 "GET http://x/ HTTP/1.1"`,
+	}
+	nlbLines = []string{
+		`tls 2.0 2018-12-20T02:59:40 net/my-network-loadbalancer/c6e77e28c25b2234 g3d4b5e8bb8464cd 72.21.218.154:51341 172.100.100.185:443 5 2 98 246 - arn:aws:acm:us-east-2:671290407336:certificate/2a108f19-aded-46b0-8493-c63eb1ef4a99 - ECDHE-RSA-AES128-SHA tlsv12 - my-network-loadbalancer-c6e77e28c25b2234.elb.us-east-2.amazonaws.com h2 h2 "h2","http/1.1" 2020-04-01T08:51:42`,
+		`tls 1.0 2018-12-20T02:59:40 net/my-network-loadbalancer/c6e77e28c25b2234 g3d4b5e8bb8464cd 72.21.218.154:51341 172.100.100.185:443 5 2 98 246 - arn:aws:acm:us-east-2:671290407336:certificate/2a108f19-aded-46b0-8493-c63eb1ef4a99 - ECDHE-RSA-AES128-SHA tlsv12 - my-network-loadbalancer-c6e77e28c25b2234.elb.us-east-2.amazonaws.com`,
+	}
+	s3Lines = []string{
+		`79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be awsexamplebucket1 [06/Feb/2019:00:00:38 +0000] 192.0.2.3 79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be 3E57427F3EXAMPLE REST.GET.VERSIONING - "GET /awsexamplebucket1?versioning HTTP/1.1" 200 - 113 - 7 - "-" "S3Console/0.4" - s9lzHYrFp76ZVxRcpX9+5cjAnEH2ROuNkd2BHfIa6UkFVdtjf5mKR3/eTPFvsiP/XV/VLi31234= SigV4 ECDHE-RSA-AES128-GCM-SHA256 AuthHeader awsexamplebucket1.s3.us-west-1.amazonaws.com TLSV1.2 arn:aws:s3:us-west-1:123456789012:accesspoint/example-AP Yes`,
+		`79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be awsexamplebucket1 [06/Feb/2019:00:01:57 +0000] 192.0.2.3 arn:aws:iam::123456789012:user/alice DD6CC733AEXAMPLE REST.GET.OBJECT photos/2019/a%20b.jpg "GET /awsexamplebucket1/photos/2019/a%20b.jpg HTTP/1.1" 404 NoSuchKey 342 - 21 - "https://example.com/" "aws-cli/1.16.0 Python/3.7" -`,
+		`79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be awsexamplebucket1 [06/Feb/2019:00:02:00 +0000] 192.0.2.3 - A1206F460EXAMPLE REST.GET.OBJECT big.bin "GET /awsexamplebucket1/big.bin HTTP/1.1" 200 - 1048576 1048576 1234 30 "-" "curl/8" - id SigV4 TLS_AES_128_GCM_SHA256 QueryString s3.amazonaws.com TLSv1.3 - - us-west-2`,
+	}
+	cloudFrontLines = []string{
+		`#Version: 1.0`,
+		`#Fields: date time x-edge-location sc-bytes c-ip cs-method cs(Host) cs-uri-stem sc-status cs(Referer) cs(User-Agent) cs-uri-query cs(Cookie) x-edge-result-type x-edge-request-id x-host-header cs-protocol cs-bytes time-taken x-forwarded-for ssl-protocol ssl-cipher x-edge-response-result-type cs-protocol-version fle-status fle-encrypted-fields c-port time-to-first-byte x-edge-detailed-result-type sc-content-type sc-content-len sc-range-start sc-range-end`,
+		"2019-12-04\t21:02:31\tLAX1\t392\t192.0.2.100\tGET\td111111abcdef8.cloudfront.net\t/index.html\t200\t-\tMozilla/5.0%20(Windows%20NT%2010.0;%20Win64;%20x64)%20Chrome/78.0\t-\t-\tHit\tSOX4xwn4XV6Q4rgb7XiVGOHms_BGlTAC4KyHmureZmBNrjGdRLiNIQ==\td111111abcdef8.cloudfront.net\thttps\t23\t0.001\t-\tTLSv1.2\tECDHE-RSA-AES128-GCM-SHA256\tHit\tHTTP/2.0\t-\t-\t11040\t0.001\tHit\ttext/html\t78\t-\t-",
+		"2019-12-04\t21:02:31\tLAX1\t392\t192.0.2.222\tGET\td111111abcdef8.cloudfront.net\t/api/1\t502\t-\tcurl/7\ta=1\t-\tError\tid2\twww.example.com\thttps\t23\t1.234\t-\tTLSv1.3\tTLS_AES_128_GCM_SHA256\tError\tHTTP/1.1\t-\t-\t11041\t1.200\tOriginCommError\t-\t-\t-\t-",
+		"not\ta\tcloudfront\tline",
+	}
+	// A standard logging v2 file with its own field selection and order.
+	cloudFrontV2Lines = []string{
+		`#Version: 1.0`,
+		`#Fields: timestamp c-ip sc-status cs-uri-stem time-taken c-country`,
+		"1733000000\t198.51.100.1\t304\t/logo.png\t0.002\tDE",
+	}
+	vpcLines = []string{
+		`version account-id interface-id srcaddr dstaddr srcport dstport protocol packets bytes start end action log-status`,
+		`2 123456789010 eni-1235b8ca123456789 172.31.16.139 172.31.16.21 20641 22 6 20 4249 1418530010 1418530070 ACCEPT OK`,
+		`2 123456789010 eni-1235b8ca123456789 172.31.9.69 172.31.9.12 49761 3389 6 20 4249 1418530010 1418530070 REJECT OK`,
+		`2 123456789010 eni-1235b8ca123456789 - - - - - - - 1431280876 1431280934 - NODATA`,
+		`2 123456789010 short line`,
+	}
+	// A custom field selection, in its own order.
+	vpcCustomLines = []string{
+		`version vpc-id subnet-id instance-id interface-id account-id type srcaddr dstaddr srcport dstport pkt-srcaddr pkt-dstaddr protocol bytes packets start end action tcp-flags log-status`,
+		`3 vpc-abcdefab012345678 subnet-aaaaaaaa012345678 i-01234567890123456 eni-1235b8ca123456789 123456789012 IPv4 52.213.180.42 10.0.0.62 43416 5001 52.213.180.42 10.0.0.62 6 568 8 1566848875 1566848933 ACCEPT 2 OK`,
+	}
+	wafLines = []string{
+		`{"timestamp":1576280412771,"formatVersion":1,"webaclId":"arn:aws:wafv2:ap-southeast-2:111122223333:regional/webacl/STMTest/1EXAMPLE","terminatingRuleId":"STMTest_SQLi_XSS","terminatingRuleType":"REGULAR","action":"BLOCK","terminatingRuleMatchDetails":[{"conditionType":"SQL_INJECTION","location":"HEADER","matchedData":["10","AND","1"]}],"httpSourceName":"-","httpSourceId":"-","ruleGroupList":[],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[{"ruleId":"count-rule","action":"COUNT"}],"httpRequest":{"clientIp":"1.1.1.1","country":"AU","headers":[{"name":"Host","value":"localhost:1989"},{"name":"User-Agent","value":"curl/7.61.1"},{"name":"Accept","value":"*/*"}],"uri":"/myUri","args":"a=1","httpVersion":"HTTP/1.1","httpMethod":"GET","requestId":"rid"},"labels":[{"name":"awswaf:managed:aws:sql-database:SQLi_Header"}]}`,
+		`{"timestamp":1576280412999,"formatVersion":1,"webaclId":"arn:aws:wafv2:ap-southeast-2:111122223333:regional/webacl/STMTest/1EXAMPLE","terminatingRuleId":"Default_Action","terminatingRuleType":"REGULAR","action":"ALLOW","httpRequest":{"clientIp":"2.2.2.2","country":"US","headers":[],"uri":"/","args":"","httpVersion":"HTTP/2.0","httpMethod":"POST","requestId":"r2"}}`,
+		`{"not": "a waf entry"}`,
+		`{broken json`,
+	}
+)
+
+func writePlain(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// rowString runs q, which must return one row, and joins its values.
+func rowString(t *testing.T, e *Engine, q string) string {
+	t.Helper()
+	row := one(t, e, q)
+	s := make([]string, len(row))
+	for i, v := range row {
+		if v == nil {
+			s[i] = "NULL"
+		} else {
+			s[i] = fmt.Sprint(v)
+		}
+	}
+	return strings.Join(s, "|")
+}
+
+// writeEveryFormat fills dir with one folder per format, laid out as AWS
+// writes them, plus files whose names say nothing, found by their contents.
+func writeEveryFormat(t *testing.T, dir string) {
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_a.log.gz"), lineFull, lineOld)
+	writePlain(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_my-loadbalancer_20261201T0000Z_10.0.0.1_b.log"), elbLines...)
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_net.my-nlb.c6e7_20261201T0000Z_c.log.gz"), nlbLines...)
+	writePlain(t, filepath.Join(dir, "s3-logs/2026-12-01-00-00-38-E568B2907131C0C0"), s3Lines...)
+	writeGz(t, filepath.Join(dir, "cf/E2EXAMPLE123.2026-12-01-21.a1b2c3d4.gz"), cloudFrontLines...)
+	writeGz(t, filepath.Join(dir, "cf/E2EXAMPLE123.2026-12-01-22.b1b2c3d4.gz"), cloudFrontV2Lines...)
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/vpcflowlogs/us-east-1/2026/12/01/1_vpcflowlogs_us-east-1_fl-1_20261201T0000Z_h.log.gz"), vpcLines...)
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/vpcflowlogs/us-east-1/2026/12/01/1_vpcflowlogs_us-east-1_fl-2_20261201T0000Z_i.log.gz"), vpcCustomLines...)
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/WAFLogs/us-east-1/acl/2026/12/01/00/00/1_waflogs_us-east-1_acl_20261201T0000Z_j.log.gz"), wafLines...)
+	// Names that say nothing: found by what is inside.
+	writeGz(t, filepath.Join(dir, "exports/cloudfront.gz"), cloudFrontLines...)
+	writePlain(t, filepath.Join(dir, "exports/flows.log"), vpcLines...)
+	writePlain(t, filepath.Join(dir, "exports/notes.log"), "just some notes")
+	writePlain(t, filepath.Join(dir, "README.md"), "not a log")
+}
+
+func TestEveryFormat(t *testing.T) {
+	for _, lazy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lazy=%v", lazy), func(t *testing.T) {
+			dir := t.TempDir()
+			writeEveryFormat(t, dir)
+			o := Options{Source: dir, Lazy: lazy}
+			if !lazy {
+				o.DBPath = filepath.Join(t.TempDir(), "c.duckdb")
+			}
+			e := open(t, o)
+			st, err := e.Load(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts := map[string]string{}
+			for _, ts := range st.Tables {
+				counts[ts.Table] = fmt.Sprintf("%d/%d", ts.Rows, ts.UnparsedRows)
+			}
+			want := map[string]string{
+				"alb_logs": "2/0", "nlb_logs": "2/0", "elb_logs": "4/0", "cloudfront_logs": "5/2",
+				"s3_access_logs": "3/0", "vpc_flow_logs": "7/2", "waf_logs": "2/2",
+			}
+			if fmt.Sprint(counts) != fmt.Sprint(want) {
+				t.Errorf("rows/unparsed per table:\n got %v\nwant %v", counts, want)
+			}
+			if st.FilesUnknown != 1 || !strings.HasSuffix(st.Unknown[0], "notes.log") {
+				t.Errorf("unknown files: %d %v", st.FilesUnknown, st.Unknown)
+			}
+			if e.Table() != "alb_logs" || len(e.Samples()) < 40 || !strings.HasPrefix(e.Samples()[0].Name, "Application Load Balancer: ") {
+				t.Errorf("table %s, %d samples", e.Table(), len(e.Samples()))
+			}
+
+			checks := []struct{ q, want string }{
+				// Classic ELB: HTTP, TCP, no back end with an escaped quote, 2014 without user agent.
+				{`SELECT time, elb_name, request_ip, request_port, backend_ip, elb_response_code, request_verb, url, protocol, user_agent, ssl_cipher, day
+				  FROM elb_logs WHERE elb_response_code = 200`,
+					"2015-05-13 23:39:43.945958|my-loadbalancer|192.168.131.39|2817|10.0.0.1|200|GET|http://www.example.com:80/|HTTP/1.1|curl/7.38.0|NULL|2015-05-13"},
+				{`SELECT elb_response_code, backend_response_code, request_verb, url, user_agent, received_bytes FROM elb_logs WHERE received_bytes = 82`,
+					"NULL|NULL|NULL|NULL|NULL|82"},
+				{`SELECT backend_ip, backend_port, backend_processing_time, user_agent, ssl_protocol FROM elb_logs WHERE elb_response_code = 503`,
+					`NULL|NULL|-1|Mozilla "q"|TLSv1.2`},
+				{`SELECT elb_name, user_agent FROM elb_logs WHERE elb_response_code = 404`, "old-lb|NULL"},
+				// NLB, current and older lines.
+				{`SELECT time, client_ip, client_port, target_ip, target_port, tcp_connection_time_ms, tls_protocol_version, domain_name, alpn_client_preference_list, tls_connection_creation_time FROM nlb_logs WHERE version = '2.0'`,
+					`2018-12-20 02:59:40|72.21.218.154|51341|172.100.100.185|443|5|tlsv12|my-network-loadbalancer-c6e77e28c25b2234.elb.us-east-2.amazonaws.com|"h2","http/1.1"|2020-04-01 08:51:42`},
+				{`SELECT alpn_fe_protocol, certificate_serial, incoming_tls_alert FROM nlb_logs WHERE version = '1.0'`, "NULL|NULL|NULL"},
+				// S3 server access logs: every field, an older line, a newer one.
+				{`SELECT time, bucket_name, operation, key, request_uri, httpstatus, errorcode, bytessent, objectsize, totaltime, referrer, useragent, sigv, tlsversion, accesspointarn, aclrequired, extra FROM s3_access_logs WHERE operation = 'REST.GET.VERSIONING'`,
+					"2019-02-06 00:00:38|awsexamplebucket1|REST.GET.VERSIONING|NULL|GET /awsexamplebucket1?versioning HTTP/1.1|200|NULL|113|NULL|7|NULL|S3Console/0.4|SigV4|TLSV1.2|arn:aws:s3:us-west-1:123456789012:accesspoint/example-AP|Yes|NULL"},
+				{`SELECT requester, url_decode(key), httpstatus, errorcode, referrer, versionid, hostid FROM s3_access_logs WHERE httpstatus = 404`,
+					"arn:aws:iam::123456789012:user/alice|photos/2019/a b.jpg|404|NoSuchKey|https://example.com/|NULL|NULL"},
+				{`SELECT requester, objectsize, turnaroundtime, authtype, extra FROM s3_access_logs WHERE key = 'big.bin'`,
+					"NULL|1048576|30|QueryString|us-west-2"},
+				// CloudFront: legacy fields, an origin error, and a v2 file with its own fields.
+				{`SELECT date, time, location, bytes, request_ip, host, uri, status, user_agent, result_type, time_taken, c_port, sc_content_len, sc_range_start FROM cloudfront_logs WHERE uri = '/index.html' LIMIT 1`,
+					"2019-12-04|2019-12-04 21:02:31|LAX1|392|192.0.2.100|d111111abcdef8.cloudfront.net|/index.html|200|Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/78.0|Hit|0.001|11040|78|NULL"},
+				{`SELECT status, query_string, x_edge_detailed_result_type, host_header FROM cloudfront_logs WHERE status = 502 LIMIT 1`,
+					"502|a=1|OriginCommError|www.example.com"},
+				{`SELECT time, request_ip, status, uri, time_taken, c_country, location FROM cloudfront_logs WHERE status = 304`,
+					"2024-11-30 20:53:20|198.51.100.1|304|/logo.png|0.002|DE|NULL"},
+				// VPC: default fields, NODATA, and a custom selection.
+				{`SELECT time, end_time, srcaddr, dstport, protocol, protocol_name, bytes, action, log_status, "end" FROM vpc_flow_logs WHERE dstport = 22 LIMIT 1`,
+					"2014-12-14 04:06:50|2014-12-14 04:07:50|172.31.16.139|22|6|TCP|4249|ACCEPT|OK|1418530070"},
+				{`SELECT srcaddr, action, log_status, packets FROM vpc_flow_logs WHERE log_status = 'NODATA' LIMIT 1`, "NULL|NULL|NODATA|NULL"},
+				{`SELECT version, vpc_id, instance_id, type, pkt_srcaddr, tcp_flags, bytes, packets, interface_id FROM vpc_flow_logs WHERE version = 3`,
+					"3|vpc-abcdefab012345678|i-01234567890123456|IPv4|52.213.180.42|2|568|8|eni-1235b8ca123456789"},
+				// WAF: Athena-style struct access, shortcuts and JSON columns.
+				{`SELECT time, action, terminatingruleid, httprequest.clientip, httprequest.country, client_ip, host, uri, args, httpmethod, user_agent, labels[1].name, nonterminatingmatchingrules->0->>'ruleId' FROM waf_logs WHERE action = 'BLOCK'`,
+					"2019-12-13 23:40:12.771|BLOCK|STMTest_SQLi_XSS|1.1.1.1|AU|1.1.1.1|localhost:1989|/myUri|a=1|GET|curl/7.61.1|awswaf:managed:aws:sql-database:SQLi_Header|count-rule"},
+				{`SELECT client_ip, args, user_agent, labels FROM waf_logs WHERE action = 'ALLOW'`, "2.2.2.2|NULL|NULL|NULL"},
+			}
+			for _, c := range checks {
+				if got := rowString(t, e, c.q); got != c.want {
+					t.Errorf("%s\n got %s\nwant %s", strings.Join(strings.Fields(c.q), " "), got, c.want)
+				}
+			}
+			// The sample queries run against every table.
+			for _, s := range e.Samples() {
+				if _, err := e.Query(context.Background(), s.SQL, 5, ""); err != nil {
+					t.Errorf("sample %q: %v", s.Name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestFormatOverrideAndTable(t *testing.T) {
+	dir := t.TempDir()
+	writePlain(t, filepath.Join(dir, "a.txt.log"), elbLines...)
+	writePlain(t, filepath.Join(dir, "1_elasticloadbalancing_us-east-1_app.web.1_20261201T0000Z_x.log"), lineOld)
+	e := open(t, Options{Source: dir, Format: "classic", Table: "my_elb"})
+	st, err := e.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The ALB file is plainly not Classic ELB, so --format leaves it out.
+	if len(st.Tables) != 1 || st.Tables[0].Table != "my_elb" || st.Rows != 4 || st.FilesUnknown != 1 {
+		t.Fatalf("%+v", st)
+	}
+	if e.Table() != "my_elb" || e.ErrorsTable() != "my_elb_unparsed" {
+		t.Errorf("tables %s %s", e.Table(), e.ErrorsTable())
+	}
+
+	// Two formats and --table: ambiguous.
+	e2 := open(t, Options{Source: dir, Table: "x"})
+	if _, err := e2.Load(context.Background()); err == nil || !strings.Contains(err.Error(), "--log-format") {
+		t.Errorf("want an error asking for --format, got %v", err)
+	}
+	if _, err := Open(Options{Source: dir, Format: "nope"}); err == nil {
+		t.Error("unknown format accepted")
+	}
+}
+
+// Caches built before formats existed hold ALB files with no format: they
+// must keep working without a rebuild.
+func TestCacheUpgradeKeepsALB(t *testing.T) {
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "a.log.gz"), lineFull)
+	db := filepath.Join(t.TempDir(), "c.duckdb")
+	e := open(t, Options{Source: dir, DBPath: db})
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Make it look like an old cache: no format column.
+	if _, err := e.DB().Exec("ALTER TABLE " + filesTable + " DROP COLUMN format"); err != nil {
+		t.Fatal(err)
+	}
+	e.Close()
+
+	writeGz(t, filepath.Join(dir, "cf/E2EXAMPLE123.2026-12-01-21.a1b2c3d4.gz"), cloudFrontLines...)
+	e2 := open(t, Options{Source: dir, DBPath: db})
+	st, err := e2.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Rebuilt != "" || st.FilesLoadedNow != 1 || len(st.Tables) != 2 || st.Tables[0].Rows != 1 || st.Tables[1].Rows != 2 {
+		t.Errorf("rebuilt %q, new %d, tables %+v", st.Rebuilt, st.FilesLoadedNow, st.Tables)
+	}
+	// A file that goes away leaves its own format's table.
+	os.RemoveAll(filepath.Join(dir, "cf"))
+	e2.Close()
+	e3 := open(t, Options{Source: dir, DBPath: db})
+	st, err = e3.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.FilesRemoved != 1 || st.Rows != 1 {
+		t.Errorf("after removing the CloudFront file: %+v", st)
+	}
+}
+
+func TestDetect(t *testing.T) {
+	for name, want := range map[string]string{
+		"123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq62m3.log.gz": "alb",
+		"123_elasticloadbalancing_us-east-1_net.my-nlb.c6e77e28c25b2234_20261201T2045Z_1a2b.log.gz":              "nlb",
+		"123_elasticloadbalancing_us-west-2_my-loadbalancer_20140215T2340Z_172.160.001.192_20sg8hgm.log":         "elb",
+		"E2EXAMPLE123.2019-11-14-20.f0d49c9b.gz":                                                                 "cloudfront",
+		"2019-02-06-00-00-38-E568B2907131C0C0":                                                                   "s3",
+		"123_vpcflowlogs_us-east-1_fl-1234abcd_20180620T1620Z_fe123456.log.gz":                                   "vpc",
+		"123_waflogs_us-east-1_my-acl_20200624T1950Z_1a2b3c4d.log.gz":                                            "waf",
+		"random.log.gz": "",
+	} {
+		got := ""
+		if f := logformat.FromName("some/dir/" + name); f != nil {
+			got = f.Name
+		}
+		if got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+	}
+	for _, c := range []struct {
+		lines []string
+		want  string
+	}{
+		{[]string{lineFull}, "alb"}, {elbLines, "elb"}, {nlbLines, "nlb"}, {s3Lines, "s3"},
+		{cloudFrontLines, "cloudfront"}, {vpcLines, "vpc"}, {vpcCustomLines, "vpc"}, {wafLines, "waf"},
+		{[]string{"hello world"}, ""},
+	} {
+		got := ""
+		if f := logformat.FromLines(c.lines); f != nil {
+			got = f.Name
+		}
+		if got != c.want {
+			t.Errorf("%.40s: got %q, want %q", c.lines[0], got, c.want)
+		}
+	}
+	for _, p := range []string{"2026/12/01/x.log.gz", "E2EXAMPLE.2026-12-01-21.f0d49c9b.gz", "logs/2026-12-01-00-00-38-E568B2907131C0C0"} {
+		if d, ok := PathDate(p); !ok || d.Format("2006-01-02") != "2026-12-01" {
+			t.Errorf("PathDate(%s) = %v %v", p, d, ok)
+		}
+	}
+}
+
+func TestDashboardEveryHTTPFormat(t *testing.T) {
+	dir := t.TempDir()
+	writeEveryFormat(t, dir)
+	e := open(t, Options{Source: dir})
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, c := range []struct {
+		table, totals, groups, target string
+		filter                        DashboardFilter
+		filtered                      string
+	}{
+		// requests|s5xx|s4xx|own_5xx
+		{"cloudfront_logs", "5|2|0|0", "d111111abcdef8.cloudfront.net", "edge_location",
+			DashboardFilter{Path: "/api/{n}"}, "2|2|0|0"},
+		{"elb_logs", "4|1|1|1", "my-loadbalancer old-lb", "back_end",
+			DashboardFilter{Group: "old-lb"}, "1|0|1|0"},
+		{"s3_access_logs", "3|0|1|0", "awsexamplebucket1", "operation",
+			DashboardFilter{Target: "REST.GET.OBJECT", Status: "4xx"}, "1|0|1|0"},
+		{"", "2|0|0|0", "app/my-loadbalancer/50dc6c495c0c9188", "target", DashboardFilter{}, "2|0|0|0"},
+	} {
+		for i, f := range []DashboardFilter{{}, c.filter} {
+			d, err := e.Dashboard(ctx, DashboardRequest{Table: c.table, Last: -1, Filter: f})
+			if err != nil {
+				t.Fatalf("%s: %v", c.table, err)
+			}
+			tot := d.Panels["totals"].Result
+			got := fmt.Sprintf("%v|%v|%v|%v", col(t, tot, 0, "requests"), col(t, tot, 0, "s5xx"), col(t, tot, 0, "s4xx"), col(t, tot, 0, "own_5xx"))
+			want := c.totals
+			if i == 1 {
+				want = c.filtered
+			}
+			if got != want {
+				t.Errorf("%s filter %+v: totals %s, want %s", d.Table, f, got, want)
+			}
+			if i == 0 && strings.Join(d.Groups, " ") != c.groups {
+				t.Errorf("%s: groups %v", d.Table, d.Groups)
+			}
+			if tg := d.Panels["targets"].Result; tg.Columns[0] != c.target {
+				t.Errorf("%s: targets panel columns %v", d.Table, tg.Columns)
+			}
+			if len(d.Tables) != 4 || d.Labels.Group == "" {
+				t.Errorf("%s: tables %v labels %+v", d.Table, d.Tables, d.Labels)
+			}
+		}
+	}
+	if _, err := e.Dashboard(ctx, DashboardRequest{Table: "vpc_flow_logs"}); err == nil || !strings.Contains(err.Error(), "cloudfront_logs") {
+		t.Errorf("dashboard of a VPC table: %v", err)
+	}
+
+	vpcOnly := t.TempDir()
+	writePlain(t, filepath.Join(vpcOnly, "flows.log"), vpcLines...)
+	e2 := open(t, Options{Source: vpcOnly})
+	if _, err := e2.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e2.Dashboard(ctx, DashboardRequest{}); !errors.Is(err, ErrNoDashboard) {
+		t.Errorf("VPC-only dashboard: %v", err)
+	}
+}
+
+// The demo data of every format parses whole, and the HTTP formats'
+// dashboards find the incident staged on the last day.
+func TestSampleEveryFormat(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Format: "all", Days: 2, Rows: 4000, Seed: 3}); err != nil {
+		t.Fatal(err)
+	}
+	e := open(t, Options{Source: dir})
+	st, err := e.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Tables) != len(sample.Formats) || st.UnparsedRows != 0 || st.FilesUnknown != 0 {
+		t.Fatalf("tables %d, unparsed %d, unknown %d", len(st.Tables), st.UnparsedRows, st.FilesUnknown)
+	}
+	for _, ts := range st.Tables {
+		if ts.Rows < 3900 {
+			t.Errorf("%s: %d rows", ts.Table, ts.Rows)
+		}
+		if !ts.Dashboard {
+			continue
+		}
+		d, err := e.Dashboard(context.Background(), DashboardRequest{Table: ts.Table, From: "2026-12-15T14:05:00Z", To: "2026-12-15T14:35:00Z"})
+		if err != nil {
+			t.Fatalf("%s: %v", ts.Table, err)
+		}
+		tot := d.Panels["totals"].Result
+		if s5, req := col(t, tot, 0, "s5xx"), col(t, tot, 0, "requests"); s5 == "0" || req == "0" {
+			t.Errorf("%s: no incident in the dashboard: %s 5xx of %s", ts.Table, s5, req)
+		}
+	}
+}
