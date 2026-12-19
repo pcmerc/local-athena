@@ -409,6 +409,11 @@ select {
 .chart-svg .mark.link { stroke: var(--muted); }
 .chart-svg .mark-flag { fill: var(--accent); }
 .chart-svg .mark-flag.link { fill: var(--muted); }
+.chart-svg .mark.detected { stroke: var(--good); stroke-dasharray: 2 3; }
+.chart-svg .mark-flag.detected { fill: var(--good); }
+.tip .ev.detected::before { color: var(--good); }
+.events-list li.detected time { color: var(--good); }
+.ev-deploys { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: calc(12px * var(--ts)); color: var(--muted); }
 .chart-svg .mark-label { fill: var(--text); font: 600 calc(10.5px * var(--ts)) var(--sans); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }
 .tip .ev { display: flex; gap: 6px; line-height: 1.5; margin-top: 4px; max-width: calc(320px * var(--ts)); }
 .tip .ev::before { content: "◆"; color: var(--accent); }

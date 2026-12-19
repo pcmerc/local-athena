@@ -140,7 +140,8 @@ WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow.
 When there are ALB logs, their last day also has a few suspicious clients
 to find: a scanning tool probing for secrets, a client guessing
-passwords, and a burst.
+passwords, and a burst. A deploy replaces the targets every day at 13:55
+UTC; on the last day, one of the new ones fails from 14:05.
 
 ## Docker
 
@@ -296,6 +297,16 @@ It opens on the **Dashboard**, built for "what just happened?":
     them and show them on the charts.
   - In SQL they are the `events` view (`time`, `label`, `source`), to line
     them up with the logs.
+  - **Deploys are found by themselves** in ALB and Classic ELB logs: new
+    targets starting to take requests and old ones stopping, close
+    together, show as green dotted lines ("Deploy? 3 targets in, 3 out",
+    or "Targets added" / "Targets gone" for scaling). The tooltip and the
+    report list which targets. A target counts as coming or going after 30
+    minutes without a request from it (more for one that is seldom asked),
+    so check a busy one's health too: a target failing its health checks
+    also goes quiet. They are worked out from the logs each time, so links
+    don't carry them; untick **Mark target changes** in **Events** to hide
+    them.
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its

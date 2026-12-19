@@ -39,6 +39,7 @@ var ALB = func() *Format {
 			Latency:   "target_processing_time",
 			Path:      "url_extract_path(request_url)",
 			Target:    `CASE WHEN target_ip IS NULL THEN '(no target)' ELSE target_ip || ':' || coalesce(CAST(target_port AS VARCHAR), '') END`,
+			Backend:   `target_ip || ':' || coalesce(CAST(target_port AS VARCHAR), '')`,
 			Client:    "client_ip",
 			UserAgent: "user_agent",
 			Bytes:     "sent_bytes",

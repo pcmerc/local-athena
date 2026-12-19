@@ -932,7 +932,7 @@
   $("dash-link").addEventListener("click", async () => {
     const d = dashData && !dashCtrl ? dashData : null;
     const s = d ? { ...dash, table: d.table, last: 0, from: parseTs(d.from).toISOString(), to: parseTs(d.to).toISOString() } : dash;
-    const url = location.origin + location.pathname + dashLink(s, d ? currentMarks() : linkMarks);
+    const url = location.origin + location.pathname + dashLink(s, d ? currentMarks().filter((m) => !m.detected) : linkMarks);
     try {
       await navigator.clipboard.writeText(url);
       flash($("dash-link"), "Link copied");
@@ -954,8 +954,23 @@
     const key = (m) => m.time.getTime() + "~" + m.label;
     const have = new Set(saved.map(key));
     const fromLink = linkMarks.filter((m) => m.time >= from && m.time < to && !have.has(key(m)));
-    return [...saved, ...fromLink].sort((a, b) => a.time - b.time);
+    // Target changes read from the logs: worked out again wherever the
+    // dashboard opens, so links and saved events leave them out.
+    const detected = showDeploys ? (dashData.deploys || []).map((d) => ({ time: parseTs(d.time), label: d.label, detected: true, detail: deployDetail(d) })) : [];
+    return [...saved, ...fromLink, ...detected].sort((a, b) => a.time - b.time);
   }
+  let showDeploys = store.get("deploys", true) !== false;
+  function deployDetail(d) {
+    const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
+    return [d.n_added ? `${L().target}s in: ${list(d.added, d.n_added)}` : "", d.n_removed ? `out: ${list(d.removed, d.n_removed)}` : ""]
+      .filter(Boolean).join("; ");
+  }
+  $("ev-deploys").addEventListener("change", (e) => {
+    showDeploys = e.target.checked;
+    store.set("deploys", showDeploys);
+    renderEvents();
+    renderCharts();
+  });
   const evBtn = $("dash-events"), evPop = $("events-pop");
   const evEditable = () => !!(info && info.events && info.events.editable);
   function renderEvents() {
@@ -966,7 +981,10 @@
     if (!marks.length) list.append(el("li", { class: "none", text: "None yet." }));
     for (const m of marks) {
       const li = el("li", {}, el("time", { datetime: m.time.toISOString(), text: fmtWhen(m.time) }), el("span", { class: "what", text: m.label }));
-      if (m.link) {
+      if (m.detected) {
+        li.classList.add("detected");
+        li.append(el("span", { class: "src", text: "from the logs", title: m.detail }));
+      } else if (m.link) {
         li.append(el("span", { class: "src", text: "from the link" }));
         if (evEditable()) li.append(el("button", { type: "button", text: "Save", title: "Keep this event here",
           onclick: () => saveEvent(m.time, m.label, m).catch((e) => evNote(e.message)) }));
@@ -975,6 +993,8 @@
         title: "Delete this event", onclick: () => deleteEvent(m) }));
       list.append(li);
     }
+    $("ev-deploys-wrap").classList.toggle("hidden", !dashData || dashData.deploys == null);
+    $("ev-deploys").checked = showDeploys;
     const ev = (info && info.events) || {};
     $("events-form").classList.toggle("hidden", !ev.editable);
     const note = $("events-note");
@@ -1121,7 +1141,7 @@
     const d = dashData;
     const from = parseTs(d.from), to = parseTs(d.to), span = (to - from) / 1000;
     const link = location.origin + location.pathname +
-      dashLink({ ...dash, table: d.table, last: 0, from: from.toISOString(), to: to.toISOString(), filter: { ...d.filter } }, currentMarks());
+      dashLink({ ...dash, table: d.table, last: 0, from: from.toISOString(), to: to.toISOString(), filter: { ...d.filter } }, currentMarks().filter((m) => !m.detected));
     const kpis = [...$("dash-kpis").querySelectorAll(".kpi")].map((k) => ({
       label: k.querySelector(".label").textContent, value: k.querySelector(".value").textContent,
       sub: k.querySelector(".sub").textContent, delta: (k.querySelector(".delta") || {}).textContent || "",
@@ -1148,7 +1168,7 @@
       bucket: fmtBucket(d.bucket_seconds),
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
       peak: $("dash-peak").textContent, link, kpis, panels, generated: new Date(),
-      events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.label, source: m.link ? "from a link" : m.source || "" })),
+      events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
   }
@@ -1596,7 +1616,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
     }
     marks.forEach((m, k) => {
-      const mx = L + m.pos * bw, cls = m.link ? " link" : "";
+      const mx = L + m.pos * bw, cls = m.detected ? " detected" : m.link ? " link" : "";
       svg.append(svgEl("line", { x1: mx, x2: mx, y1: T, y2: T + ph, class: "mark" + cls }),
         svgEl("path", { d: `M${(mx - 4).toFixed(1)} ${T}h8l-4 5z`, class: "mark-flag" + cls }));
       if (!markLabels) return;
@@ -1737,7 +1757,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       tipRow("c-5xx", "5xx rate", fmtPct(p.r5)), tipRow("c-4xx", "4xx rate", fmtPct(p.r4)),
       ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
-        .map((m) => el("div", { class: "ev" }, el("time", { text: hhmm(m.time) }), el("span", { text: m.label }))));
+        .map((m) => el("div", { class: "ev" + (m.detected ? " detected" : "") }, el("time", { text: hhmm(m.time) }),
+          el("span", { text: m.label + (m.detail ? ` (${m.detail.length > 160 ? m.detail.slice(0, 160) + "…" : m.detail})` : "") }))));
   }
 
   // ---- tables

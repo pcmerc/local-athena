@@ -50,6 +50,8 @@
       <div class="pop hidden" id="events-pop" role="dialog" aria-label="Events on the charts">
         <div class="pop-title">Events in this range</div>
         <ul class="events-list" id="events-list"></ul>
+        <label class="ev-deploys hidden" id="ev-deploys-wrap" title="New targets taking requests and old ones stopping, close together: usually a deploy or scaling">
+          <input type="checkbox" id="ev-deploys"> Mark target changes found in the logs</label>
         <form class="events-form" id="events-form">
           <label><span>Time <span class="muted">(UTC)</span></span><input type="datetime-local" id="ev-time" step="60" required></label>
           <label>What happened<input type="text" id="ev-label" maxlength="200" required autocomplete="off" placeholder="Deploy v1.4.2"></label>

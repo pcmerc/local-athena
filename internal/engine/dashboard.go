@@ -105,6 +105,9 @@ type Dashboard struct {
 	Groups        []string                   `json:"groups"`
 	// Events marked in the range, in time order (the latest 200).
 	Events []Event `json:"events"`
+	// Deploys: target changes read from the logs, in time order; null when
+	// the format's targets aren't servers (CloudFront, S3).
+	Deploys []Deploy `json:"deploys"`
 	// Traceable: the "requests" panel's rows open in the trace view, by
 	// TraceIDColumn when the logs have request IDs, else by time and client.
 	Traceable     bool    `json:"traceable"`
@@ -550,6 +553,21 @@ LIMIT 50`)
 		mu       sync.Mutex
 		firstErr error
 	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ds, err := e.deploys(ctx, t, spec, req.Filter.Group, from, to, dataFrom, dataTo)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("deploys: %w", err)
+				cancel()
+			}
+			return
+		}
+		d.Deploys = ds
+	}()
 	for name, q := range queries {
 		wg.Add(1)
 		go func() {
