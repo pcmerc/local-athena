@@ -234,7 +234,7 @@ var layouts = map[string]layout{
 		},
 		line: func(r *rand.Rand, ts time.Time, incident bool) string {
 			q := newRequest(r, ts, incident)
-			action, rule, ruleType, labels := "ALLOW", "Default_Action", "REGULAR", ""
+			action, rule, ruleType, labels, groups := "ALLOW", "Default_Action", "REGULAR", "", ""
 			country := pick(r, countries)
 			switch x := r.Float64(); {
 			case incident && x < 0.6: // a botnet hammering the login page
@@ -244,10 +244,14 @@ var layouts = map[string]layout{
 			case x < 0.03:
 				action, rule, ruleType = "BLOCK", "AWS-AWSManagedRulesSQLiRuleSet", "MANAGED_RULE_GROUP"
 				labels = `,"labels":[{"name":"awswaf:managed:aws:sql-database:SQLi_QueryArguments"}]`
+				groups = `{"ruleGroupId":"AWS#AWSManagedRulesSQLiRuleSet","terminatingRule":{"ruleId":"SQLi_QUERYARGUMENTS","action":"BLOCK"},"nonTerminatingMatchingRules":[],"excludedRules":null}`
 			case x < 0.05:
+				// Bot Control in COUNT: it labels HTTP libraries, and would
+				// block them.
 				labels = `,"labels":[{"name":"awswaf:managed:aws:bot-control:bot:category:http_library"}]`
+				groups = `{"ruleGroupId":"AWS#AWSManagedRulesBotControlRuleSet","terminatingRule":null,"nonTerminatingMatchingRules":[{"ruleId":"CategoryHttpLibrary","action":"COUNT"}],"excludedRules":null}`
 			}
-			return wafJSON(r, ts, q, country, action, rule, ruleType, labels, fmt.Sprintf("1-%08x-%024x", ts.Unix(), r.Uint64()))
+			return wafJSON(r, ts, q, country, action, rule, ruleType, labels, groups, fmt.Sprintf("1-%08x-%024x", ts.Unix(), r.Uint64()))
 		},
 	},
 }
@@ -369,10 +373,11 @@ func sortTimes(ts []time.Time) {
 
 var countries = []string{"US", "DE", "JP", "GB", "BR"}
 
-// wafJSON is one WAF log entry for q, which WAF knows as requestID.
-func wafJSON(r *rand.Rand, ts time.Time, q request, country, action, rule, ruleType, labels, requestID string) string {
+// wafJSON is one WAF log entry for q, which WAF knows as requestID; groups
+// is what ruleGroupList holds.
+func wafJSON(r *rand.Rand, ts time.Time, q request, country, action, rule, ruleType, labels, groups, requestID string) string {
 	uri, args, _ := strings.Cut(q.path, "?")
-	return fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d","terminatingRuleId":"%s","terminatingRuleType":"%s","action":"%s","terminatingRuleMatchDetails":[],"httpSourceName":"ALB","httpSourceId":"%s-%s","ruleGroupList":[],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[],"requestHeadersInserted":null,"responseCodeSent":null,"httpRequest":{"clientIp":"%s","country":"%s","headers":[{"name":"Host","value":"shop.example.com"},{"name":"User-Agent","value":"%s"}],"uri":"%s","args":"%s","httpVersion":"HTTP/1.1","httpMethod":"%s","requestId":"%s"}%s,"ja3Fingerprint":"%032x"}`,
-		ts.UnixMilli(), region, account, webACL, rule, ruleType, action, account, lb, q.client, country, q.agent, uri, args, q.verb,
+	return fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d","terminatingRuleId":"%s","terminatingRuleType":"%s","action":"%s","terminatingRuleMatchDetails":[],"httpSourceName":"ALB","httpSourceId":"%s-%s","ruleGroupList":[%s],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[],"requestHeadersInserted":null,"responseCodeSent":null,"httpRequest":{"clientIp":"%s","country":"%s","headers":[{"name":"Host","value":"shop.example.com"},{"name":"User-Agent","value":"%s"}],"uri":"%s","args":"%s","httpVersion":"HTTP/1.1","httpMethod":"%s","requestId":"%s"}%s,"ja3Fingerprint":"%032x"}`,
+		ts.UnixMilli(), region, account, webACL, rule, ruleType, action, account, lb, groups, q.client, country, q.agent, uri, args, q.verb,
 		requestID, labels, r.Uint64())
 }

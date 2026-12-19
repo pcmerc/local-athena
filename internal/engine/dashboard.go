@@ -31,6 +31,16 @@ type DashboardFilter struct {
 	// Latency: a band of response times, in seconds, as lo-hi (either end
 	// may be left out): 0.5-1, or 10- for 10 s and slower.
 	Latency string `json:"latency,omitempty"`
+
+	// The boards' own: AWS WAF and VPC Flow Logs.
+	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT
+	Rule      string `json:"rule,omitempty"`      // WAF: the rule that decided, or a COUNT rule that matched
+	Label     string `json:"label,omitempty"`     // WAF: a label a rule added
+	Host      string `json:"host,omitempty"`      // WAF: the Host header
+	Dest      string `json:"dest,omitempty"`      // VPC: the destination address
+	Port      string `json:"port,omitempty"`      // VPC: the destination port
+	Protocol  string `json:"protocol,omitempty"`  // VPC: TCP, UDP, ICMP, …
+	Interface string `json:"interface,omitempty"` // VPC: the network interface
 }
 
 // LatencyEdges split response times, in seconds, into the latency
@@ -160,6 +170,9 @@ type DashboardPanel struct {
 
 // Dashboard is everything the incident view draws.
 type Dashboard struct {
+	// Kind: http for HTTP logs; waf or vpc for the boards of AWS WAF and
+	// VPC Flow Logs, whose panels are their own.
+	Kind     string               `json:"kind"`
 	Table    string               `json:"table"`
 	Tables   []string             `json:"tables"` // every table the dashboard can chart
 	Format   string               `json:"format"`
@@ -314,7 +327,7 @@ HAVING count(*) >= %[3]d
 ORDER BY bucket`, baselineDays+1, baselineDays, minBaselineDays)
 
 // ErrNoDashboard means no table has HTTP logs to chart.
-var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway): use SQL for these")
+var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway), AWS WAF and VPC Flow Logs: use SQL for these")
 
 // bucketSizes are the chart resolutions, smallest first.
 var bucketSizes = []int{60, 300, 600, 900, 1800, 3600, 10800, 21600, 43200, 86400}
@@ -387,6 +400,8 @@ func (f DashboardFilter) check() error {
 		{"load balancer", f.Group}, {"path", f.Path}, {"target", f.Target}, {"client", f.ClientIP},
 		{"user agent", f.UserAgent}, {"kind-of-client", f.UAKind}, {"status", f.Status}, {"country", f.Country}, {"network", f.ASN}, {"TLS version", f.TLS},
 		{"source", f.Source}, {"response-time", f.Latency},
+		{"action", f.Action}, {"rule", f.Rule}, {"label", f.Label}, {"host", f.Host}, {"destination", f.Dest},
+		{"port", f.Port}, {"protocol", f.Protocol}, {"network interface", f.Interface},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err
@@ -405,6 +420,9 @@ func pathPattern(path string) string {
 }
 
 func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool) ([]string, error) {
+	if err := f.boardOnly(); err != nil {
+		return nil, err
+	}
 	var w []string
 	for _, g := range []struct{ fn, v string }{{"geo_country", f.Country}, {"geo_asn", f.ASN}} {
 		if g.v == "" {
@@ -490,8 +508,9 @@ func snake(s string) string {
 // the filters as SQL conditions on the table.
 type dashScope struct {
 	tbl              *tableSet
-	spec             *logformat.Dash
-	dataFrom, dataTo time.Time // the table's first and last time (exclusive)
+	spec             *logformat.Dash // nil for a board
+	board            *boardSpec      // nil for HTTP logs
+	dataFrom, dataTo time.Time       // the table's first and last time (exclusive)
 	from, to         time.Time
 	conds            []string
 	charted          []string // every table the dashboard can chart
@@ -502,7 +521,7 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	var tbl *tableSet
 	var charted []string
 	for _, t := range e.tablesNow() {
-		if t.format.Dash == nil {
+		if t.format.Dash == nil && boards[t.format.Name] == nil {
 			continue
 		}
 		charted = append(charted, t.name)
@@ -517,6 +536,10 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 		return nil, ErrNoDashboard
 	}
 	spec := tbl.format.Dash
+	var board *boardSpec
+	if spec == nil {
+		board = boards[tbl.format.Name]
+	}
 	t := tbl.name
 
 	var minT, maxT *time.Time
@@ -561,7 +584,12 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	if err := req.Filter.check(); err != nil {
 		return nil, err
 	}
-	conds, err := req.Filter.where(spec, t, e.opts.GeoIP != nil)
+	var conds []string
+	if board != nil {
+		conds, err = board.where(req.Filter, t, e.opts.GeoIP != nil)
+	} else {
+		conds, err = req.Filter.where(spec, t, e.opts.GeoIP != nil)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +600,7 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 		}
 		conds = append(conds, c)
 	}
-	return &dashScope{tbl: tbl, spec: spec, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, charted: charted}, nil
+	return &dashScope{tbl: tbl, spec: spec, board: board, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, charted: charted}, nil
 }
 
 // Dashboard runs the incident view's queries for one table and time range.
@@ -581,6 +609,9 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	sc, err := e.scope(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if sc.board != nil {
+		return e.board(ctx, sc, req, started)
 	}
 	tbl, spec, t := sc.tbl, sc.spec, sc.tbl.name
 	dataFrom, dataTo, from, to, conds := sc.dataFrom, sc.dataTo, sc.from, sc.to, sc.conds
@@ -967,6 +998,7 @@ LIMIT 50`)
 	}
 
 	d := &Dashboard{
+		Kind:          "http",
 		Traceable:     tbl.format.Trace != nil,
 		GeoIP:         geo,
 		TraceIDColumn: traceID,

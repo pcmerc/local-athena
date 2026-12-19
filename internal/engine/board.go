@@ -1,0 +1,590 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/logformat"
+)
+
+// Boards are the dashboard of logs that aren't HTTP responses: what AWS WAF
+// decided about each request, and which network flows a VPC accepted or
+// rejected. They share the HTTP dashboard's time range, comparison,
+// filters, links, events and pinned panels; their figures and panels are
+// their own.
+
+// boardSpec is what a board knows of its table.
+type boardSpec struct {
+	kind   string // the format's name: waf, vpc
+	client string // the client's address
+	group  string // what the group picker lists
+	labels logformat.DashLabels
+	// base is a condition every row counted meets: VPC's NODATA and
+	// SKIPDATA records, which are no flow, are left out.
+	base string
+	// filters are the board's own filters, by key, as the SQL a value is
+	// compared with; the shared ones (group, client_ip, country, …) are
+	// read in where.
+	filters map[string]string
+	path    string // the request path (WAF), for the path filter
+	ua      string // the user agent (WAF)
+	country string // a country column the logs have (WAF), else GeoIP's
+}
+
+// wafCounted: the request matched a COUNT rule, in the web ACL or a rule
+// group. The rules let it through; set to block, they wouldn't have.
+const wafCounted = `(coalesce(list_contains(json_extract_string(nonterminatingmatchingrules, '$[*].action'), 'COUNT'), false)
+    OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].nonTerminatingMatchingRules[*].action'), 'COUNT'), false))`
+
+var boards = map[string]*boardSpec{
+	"waf": {
+		kind:   "waf",
+		client: "client_ip",
+		group:  "NULLIF(regexp_extract(webaclid, '/webacl/([^/]+)/', 1), '')",
+		labels: logformat.DashLabels{Group: "Web ACL", GroupAll: "All web ACLs"},
+		filters: map[string]string{
+			"action": "action",
+			"host":   "host",
+			// The rule that decided, or one in COUNT that matched.
+			"rule":  "",
+			"label": "",
+		},
+		path:    "uri",
+		ua:      "user_agent",
+		country: "country",
+	},
+	"vpc": {
+		kind:   "vpc",
+		client: "srcaddr",
+		// The flow log, from the file's name: AWS names each after its ID.
+		group:  "NULLIF(regexp_extract(source_file, '_vpcflowlogs_[^_/]+_(fl-[0-9A-Za-z]+)_', 1), '')",
+		labels: logformat.DashLabels{Group: "Flow log", GroupAll: "All flow logs"},
+		base:   "action IS NOT NULL",
+		filters: map[string]string{
+			"action":    "action",
+			"dest":      "dstaddr",
+			"port":      "",
+			"protocol":  "coalesce(protocol_name, CAST(protocol AS VARCHAR))",
+			"interface": "interface_id",
+		},
+	},
+}
+
+// boardFilters are the filters only boards take, by key, with what they are
+// for people.
+var boardFilters = []struct{ key, what string }{
+	{"action", "action"}, {"rule", "rule"}, {"label", "label"}, {"host", "host"},
+	{"dest", "destination"}, {"port", "port"}, {"protocol", "protocol"}, {"interface", "network interface"},
+}
+
+func (f DashboardFilter) boardValue(key string) string {
+	switch key {
+	case "action":
+		return f.Action
+	case "rule":
+		return f.Rule
+	case "label":
+		return f.Label
+	case "host":
+		return f.Host
+	case "dest":
+		return f.Dest
+	case "port":
+		return f.Port
+	case "protocol":
+		return f.Protocol
+	case "interface":
+		return f.Interface
+	}
+	return ""
+}
+
+// where is the board's filters as conditions on table. Every value goes
+// into the SQL as a quoted string or a number read here.
+func (b *boardSpec) where(f DashboardFilter, table string, geo bool) ([]string, error) {
+	var w []string
+	if b.base != "" {
+		w = append(w, b.base)
+	}
+	for _, hf := range []struct{ what, v string }{
+		{"target", f.Target}, {"status", f.Status}, {"TLS", f.TLS}, {"response-time", f.Latency},
+	} {
+		if hf.v != "" {
+			return nil, fmt.Errorf("the %s filter is for HTTP logs, not %s", hf.what, table)
+		}
+	}
+	if f.Group != "" {
+		w = append(w, b.group+" = "+alb.SQLString(f.Group))
+	}
+	if f.ClientIP != "" {
+		w = append(w, "CAST("+b.client+" AS VARCHAR) = "+alb.SQLString(f.ClientIP))
+	}
+	for _, x := range []struct{ what, v, col string }{{"path", f.Path, b.path}, {"user agent", f.UserAgent, b.ua}, {"kind-of-client", f.UAKind, b.ua}} {
+		if x.v != "" && x.col == "" {
+			return nil, fmt.Errorf("these logs have no %s to filter by", x.what)
+		}
+	}
+	if f.Path != "" {
+		w = append(w, pathPattern(b.path)+" = "+alb.SQLString(f.Path))
+	}
+	if f.UserAgent != "" {
+		w = append(w, "coalesce("+b.ua+", '') = "+alb.SQLString(f.UserAgent))
+	}
+	if f.UAKind != "" {
+		c, err := uaKindWhere(table, b.ua, f.UAKind)
+		if err != nil {
+			return nil, err
+		}
+		w = append(w, c)
+	}
+	if f.Country != "" && b.country != "" {
+		w = append(w, "coalesce("+b.country+", '-') = "+alb.SQLString(f.Country))
+	}
+	for _, g := range []struct{ fn, v string }{{"geo_country", f.Country}, {"geo_asn", f.ASN}} {
+		if g.v == "" || g.fn == "geo_country" && b.country != "" {
+			continue
+		}
+		if !geo {
+			return nil, ErrNoGeoIP
+		}
+		c, err := geoWhere(table, b.client, g.fn, g.v)
+		if err != nil {
+			return nil, err
+		}
+		w = append(w, c)
+	}
+	for _, bf := range boardFilters {
+		v := f.boardValue(bf.key)
+		if v == "" {
+			continue
+		}
+		col, ok := b.filters[bf.key]
+		if !ok {
+			return nil, fmt.Errorf("the %s filter is not for %s", bf.what, table)
+		}
+		switch bf.key {
+		case "action", "protocol":
+			w = append(w, "upper("+col+") = "+alb.SQLString(strings.ToUpper(strings.TrimSpace(v))))
+		case "port":
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil || n < 0 || n > 65535 {
+				return nil, fmt.Errorf("port filter %q: give a port number, 0 to 65535", v)
+			}
+			w = append(w, "dstport = "+strconv.Itoa(n))
+		case "rule":
+			s := alb.SQLString(v)
+			w = append(w, fmt.Sprintf(`(terminatingruleid = %[1]s
+    OR coalesce(list_contains(json_extract_string(nonterminatingmatchingrules, '$[*].ruleId'), %[1]s), false)
+    OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].nonTerminatingMatchingRules[*].ruleId'), %[1]s), false)
+    OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].terminatingRule.ruleId'), %[1]s), false))`, s))
+		case "label":
+			w = append(w, "coalesce(list_contains(list_transform(labels, lambda l: l.name), "+alb.SQLString(v)+"), false)")
+		default:
+			w = append(w, col+" = "+alb.SQLString(v))
+		}
+	}
+	return w, nil
+}
+
+// boardOnly refuses a board's filters on an HTTP dashboard.
+func (f DashboardFilter) boardOnly() error {
+	for _, bf := range boardFilters {
+		if f.boardValue(bf.key) != "" {
+			return fmt.Errorf("the %s filter is for AWS WAF and VPC Flow Logs", bf.what)
+		}
+	}
+	return nil
+}
+
+// The WAF board's queries. {counted}: the request matched a COUNT rule.
+var wafQueries = map[string]string{
+	"totals": `SELECT
+  count(*) FILTER (WHERE {cur}) AS requests,
+  count(*) FILTER (WHERE {cur} AND action = 'BLOCK') AS blocked,
+  count(*) FILTER (WHERE {cur} AND action IN ('CAPTCHA', 'CHALLENGE')) AS challenged,
+  count(*) FILTER (WHERE {cur} AND action <> 'BLOCK' AND {counted}) AS counted,
+  count(DISTINCT client_ip) FILTER (WHERE {cur}) AS clients,
+  count(DISTINCT client_ip) FILTER (WHERE {cur} AND action = 'BLOCK') AS blocked_clients,
+  count(DISTINCT terminatingruleid) FILTER (WHERE {cur} AND action = 'BLOCK') AS blocking_rules,
+  count(*) FILTER (WHERE NOT ({cur})) AS prev_requests,
+  count(*) FILTER (WHERE NOT ({cur}) AND action = 'BLOCK') AS prev_blocked,
+  count(*) FILTER (WHERE NOT ({cur}) AND action IN ('CAPTCHA', 'CHALLENGE')) AS prev_challenged,
+  count(*) FILTER (WHERE NOT ({cur}) AND action <> 'BLOCK' AND {counted}) AS prev_counted,
+  count(DISTINCT client_ip) FILTER (WHERE NOT ({cur})) AS prev_clients,
+  count(DISTINCT client_ip) FILTER (WHERE NOT ({cur}) AND action = 'BLOCK') AS prev_blocked_clients
+FROM {t}
+WHERE {prev_where}`,
+
+	"series": `WITH buckets AS (
+  SELECT generate_series AS bucket
+  FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval})
+), agg AS (
+  SELECT time_bucket({interval}, time) AS bucket,
+         count(*) AS requests,
+         count(*) FILTER (WHERE action = 'ALLOW' AND NOT {counted}) AS allowed,
+         count(*) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE') AND {counted}) AS counted,
+         count(*) FILTER (WHERE action IN ('CAPTCHA', 'CHALLENGE')) AS challenged,
+         count(*) FILTER (WHERE action = 'BLOCK') AS blocked,
+         count(DISTINCT client_ip) FILTER (WHERE action = 'BLOCK') AS blocked_clients
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1
+)
+SELECT bucket, coalesce(requests, 0) AS requests, coalesce(allowed, 0) AS allowed, coalesce(counted, 0) AS counted,
+       coalesce(challenged, 0) AS challenged, coalesce(blocked, 0) AS blocked, coalesce(blocked_clients, 0) AS blocked_clients
+FROM buckets LEFT JOIN agg USING (bucket)
+ORDER BY bucket`,
+
+	"rules": `SELECT terminatingruleid AS rule, action, any_value(terminatingruletype) AS type,
+       count(*) AS requests,
+       round(100.0 * count(*) / sum(count(*)) OVER (), 1) AS "share %",
+       count(DISTINCT client_ip) AS clients,
+       mode({path}) AS top_path,
+       strftime(max(time), '%b %d %H:%M') AS last_seen
+FROM {t}
+WHERE {where}
+  AND action <> 'ALLOW'
+GROUP BY terminatingruleid, action
+ORDER BY requests DESC, rule
+LIMIT 15`,
+
+	"count_rules": `WITH m AS (
+  SELECT client_ip, action, {path} AS path, '' AS rule_group,
+         unnest(json_extract_string(nonterminatingmatchingrules, '$[*].ruleId')) AS rule,
+         unnest(json_extract_string(nonterminatingmatchingrules, '$[*].action')) AS rule_action
+  FROM {t}
+  WHERE {where} AND json_array_length(nonterminatingmatchingrules) > 0
+  UNION ALL
+  SELECT client_ip, action, path, coalesce(g->>'ruleGroupId', ''),
+         unnest(json_extract_string(g, '$.nonTerminatingMatchingRules[*].ruleId')),
+         unnest(json_extract_string(g, '$.nonTerminatingMatchingRules[*].action'))
+  FROM (
+    SELECT client_ip, action, {path} AS path, unnest(CAST(rulegrouplist AS JSON[])) AS g
+    FROM {t}
+    WHERE {where} AND json_array_length(rulegrouplist) > 0
+  )
+)
+SELECT rule, coalesce(string_agg(DISTINCT NULLIF(rule_group, ''), ', '), '') AS rule_group,
+       count(*) AS requests,
+       count(*) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS let_through,
+       count(DISTINCT client_ip) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS clients,
+       mode(path) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS top_path
+FROM m
+WHERE rule_action = 'COUNT'
+GROUP BY rule
+ORDER BY let_through DESC, requests DESC, rule
+LIMIT 15`,
+
+	"paths": `SELECT {path} AS path, count(*) AS requests,
+       count(*) FILTER (WHERE action = 'BLOCK') AS blocked,
+       round(100.0 * count(*) FILTER (WHERE action = 'BLOCK') / count(*), 1) AS "blocked %",
+       mode(terminatingruleid) FILTER (WHERE action <> 'ALLOW') AS top_rule
+FROM {t}
+WHERE {where}
+GROUP BY 1
+ORDER BY blocked DESC, requests DESC, path
+LIMIT 15`,
+
+	"clients": `SELECT client_ip, any_value(country) AS country, count(*) AS requests,
+       count(*) FILTER (WHERE action = 'BLOCK') AS blocked,
+       mode(terminatingruleid) FILTER (WHERE action <> 'ALLOW') AS top_rule,
+       mode({path}) AS top_path,
+       mode(user_agent) AS user_agent
+FROM {t}
+WHERE {where}
+GROUP BY 1
+ORDER BY blocked DESC, requests DESC, client_ip
+LIMIT 15`,
+
+	"countries": `SELECT coalesce(country, '-') AS country, count(*) AS requests,
+       count(*) FILTER (WHERE action = 'BLOCK') AS blocked,
+       round(100.0 * count(*) FILTER (WHERE action = 'BLOCK') / count(*), 1) AS "blocked %",
+       count(DISTINCT client_ip) AS clients
+FROM {t}
+WHERE {where}
+GROUP BY 1
+ORDER BY requests DESC, country
+LIMIT 15`,
+
+	"labels": `SELECT label, count(*) AS requests,
+       count(*) FILTER (WHERE action = 'BLOCK') AS blocked,
+       count(DISTINCT client_ip) AS clients
+FROM (
+  SELECT action, client_ip, unnest(list_transform(labels, lambda l: l.name)) AS label
+  FROM {t}
+  WHERE {where} AND len(labels) > 0
+)
+GROUP BY 1
+ORDER BY requests DESC, label
+LIMIT 15`,
+
+	"requests": `SELECT time, action, terminatingruleid AS rule, client_ip, country,
+       httpmethod AS method, uri AS path, user_agent, httprequest.requestid AS requestid
+FROM {t}
+WHERE {where}{latest}
+ORDER BY time DESC
+LIMIT 50`,
+}
+
+// The VPC board's queries. Flows are as the logs count them: one record per
+// interface, direction and aggregation interval.
+var vpcQueries = map[string]string{
+	"totals": `SELECT
+  count(*) FILTER (WHERE {cur}) AS flows,
+  count(*) FILTER (WHERE {cur} AND action = 'REJECT') AS rejected,
+  sum(bytes) FILTER (WHERE {cur}) AS bytes,
+  sum(bytes) FILTER (WHERE {cur} AND action = 'REJECT') AS rejected_bytes,
+  count(DISTINCT srcaddr) FILTER (WHERE {cur}) AS sources,
+  count(DISTINCT srcaddr) FILTER (WHERE {cur} AND action = 'REJECT') AS rejected_sources,
+  count(DISTINCT dstport) FILTER (WHERE {cur} AND action = 'REJECT') AS rejected_ports,
+  count(*) FILTER (WHERE NOT ({cur})) AS prev_flows,
+  count(*) FILTER (WHERE NOT ({cur}) AND action = 'REJECT') AS prev_rejected,
+  sum(bytes) FILTER (WHERE NOT ({cur})) AS prev_bytes,
+  count(DISTINCT srcaddr) FILTER (WHERE NOT ({cur})) AS prev_sources,
+  count(DISTINCT srcaddr) FILTER (WHERE NOT ({cur}) AND action = 'REJECT') AS prev_rejected_sources
+FROM {t}
+WHERE {prev_where}`,
+
+	"series": `WITH buckets AS (
+  SELECT generate_series AS bucket
+  FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval})
+), agg AS (
+  SELECT time_bucket({interval}, time) AS bucket,
+         count(*) AS flows,
+         count(*) FILTER (WHERE action = 'ACCEPT') AS accepted,
+         count(*) FILTER (WHERE action = 'REJECT') AS rejected,
+         sum(bytes) FILTER (WHERE action = 'ACCEPT') AS bytes,
+         count(DISTINCT srcaddr) FILTER (WHERE action = 'REJECT') AS rejected_sources
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1
+)
+SELECT bucket, coalesce(flows, 0) AS flows, coalesce(accepted, 0) AS accepted, coalesce(rejected, 0) AS rejected,
+       coalesce(bytes, 0) AS bytes, coalesce(rejected_sources, 0) AS rejected_sources
+FROM buckets LEFT JOIN agg USING (bucket)
+ORDER BY bucket`,
+
+	// The sources turned away most, and what they tried: many ports on a
+	// few hosts is a port scan, one port on many hosts a sweep.
+	"rejected": `WITH r AS (
+  SELECT CAST(srcaddr AS VARCHAR) AS src, dstaddr, dstport, time
+  FROM {t}
+  WHERE {where} AND action = 'REJECT'
+), top AS (
+  SELECT src FROM r GROUP BY 1 ORDER BY count(*) DESC, src LIMIT 15
+), p AS (
+  SELECT src, dstport, count(*) AS n FROM r SEMI JOIN top USING (src) GROUP BY ALL
+), tp AS (
+  SELECT src, string_agg(CAST(dstport AS VARCHAR), ', ' ORDER BY n DESC, dstport) FILTER (WHERE rk <= 5) AS top_ports
+  FROM (SELECT *, row_number() OVER (PARTITION BY src ORDER BY n DESC, dstport) AS rk FROM p)
+  GROUP BY 1
+)
+SELECT r.src AS client_ip, count(*) AS flows,
+       count(DISTINCT dstport) AS ports, any_value(tp.top_ports) AS top_ports,
+       count(DISTINCT dstaddr) AS hosts,
+       CASE WHEN count(DISTINCT dstport) >= 20 THEN 'port scan'
+            WHEN count(DISTINCT dstaddr) >= 20 THEN 'address sweep'
+            ELSE '' END AS looks_like,
+       strftime(min(time), '%b %d %H:%M') AS first_seen,
+       strftime(max(time), '%b %d %H:%M') AS last_seen
+FROM r JOIN tp USING (src)
+GROUP BY r.src
+ORDER BY flows DESC, client_ip`,
+
+	"ports": `SELECT dstport AS port, coalesce(protocol_name, CAST(protocol AS VARCHAR)) AS protocol,
+       count(*) AS flows,
+       count(*) FILTER (WHERE action = 'REJECT') AS rejected,
+       round(sum(bytes) / 1e6, 1) AS mb,
+       count(DISTINCT srcaddr) AS sources
+FROM {t}
+WHERE {where}
+GROUP BY ALL
+ORDER BY flows DESC, port
+LIMIT 15`,
+
+	"talkers": `SELECT CAST(srcaddr AS VARCHAR) AS client_ip, dstaddr AS dest,
+       round(sum(bytes) / 1e6, 1) AS mb, sum(packets) AS packets, count(*) AS flows,
+       string_agg(DISTINCT CAST(dstport AS VARCHAR), ', ' ORDER BY CAST(dstport AS VARCHAR)) AS ports
+FROM {t}
+WHERE {where} AND action = 'ACCEPT'
+GROUP BY 1, 2
+ORDER BY sum(bytes) DESC, client_ip, dest
+LIMIT 15`,
+
+	"interfaces": `SELECT interface_id AS interface, count(*) AS flows,
+       count(*) FILTER (WHERE action = 'REJECT') AS rejected,
+       round(sum(bytes) / 1e6, 1) AS mb,
+       count(DISTINCT srcaddr) AS sources
+FROM {t}
+WHERE {where}
+GROUP BY 1
+ORDER BY flows DESC, interface
+LIMIT 15`,
+
+	"requests": `SELECT time, action, CAST(srcaddr AS VARCHAR) AS client_ip, srcport, dstaddr AS dest, dstport AS port,
+       coalesce(protocol_name, CAST(protocol AS VARCHAR)) AS protocol, packets, bytes, interface_id AS interface
+FROM {t}
+WHERE {where}{latest}
+ORDER BY time DESC
+LIMIT 50`,
+}
+
+// boardGeoQueries are the panels that need GeoIP, by kind.
+var boardGeoQueries = map[string]map[string]string{
+	"vpc": {
+		"countries": `SELECT coalesce(geo_country(src), '-') AS country, sum(n) AS flows, sum(rej) AS rejected,
+       count(*) AS sources
+FROM (
+  SELECT CAST(srcaddr AS VARCHAR) AS src, count(*) AS n, count(*) FILTER (WHERE action = 'REJECT') AS rej
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1
+)
+GROUP BY 1
+ORDER BY flows DESC, country
+LIMIT 15`,
+	},
+}
+
+// board runs a board's queries for the scope's table and range.
+func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest, started time.Time) (*Dashboard, error) {
+	b, t := sc.board, sc.tbl.name
+	from, to := sc.from, sc.to
+	span := to.Sub(from)
+	bucket := bucketFor(span)
+	geo := e.opts.GeoIP != nil
+
+	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
+	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
+	cmpMode, cmpFrom, cmpNote, err := comparison(req.Compare, from, to)
+	if err != nil {
+		return nil, err
+	}
+	cmpTo := cmpFrom.Add(span)
+	both := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(cmpFrom), tsLiteral(to))
+	if cmpTo != from {
+		both = fmt.Sprintf("(%s OR (time >= %s AND time < %s))", inRange, tsLiteral(cmpFrom), tsLiteral(cmpTo))
+	}
+	prevWhere := strings.Join(append([]string{both}, sc.conds...), "\n  AND ")
+	// The latest panel shows what was turned away, unless an action is
+	// picked.
+	latest := ""
+	if req.Filter.Action == "" {
+		latest = map[string]string{"waf": "\n  AND action <> 'ALLOW'", "vpc": "\n  AND action = 'REJECT'"}[b.kind]
+	}
+	// Two passes, so a filter value (filled last) is never read as a
+	// placeholder.
+	fields := strings.NewReplacer("{counted}", wafCounted, "{latest}", latest, "{path}", pathPattern(b.path))
+	fill := strings.NewReplacer(
+		"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
+		"{cur}", "("+inRange+")",
+		"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
+		"{from}", tsLiteral(from), "{to}", tsLiteral(to),
+	)
+	q := func(s string) string { return fill.Replace(fields.Replace(s)) }
+	src := map[string]map[string]string{"waf": wafQueries, "vpc": vpcQueries}[b.kind]
+	queries := make(map[string]string, len(src)+2)
+	for k, s := range src {
+		queries[k] = q(s)
+	}
+	if geo {
+		for k, s := range boardGeoQueries[b.kind] {
+			queries[k] = q(s)
+		}
+	}
+	queries["groups"] = q(strings.ReplaceAll(`SELECT {group} AS grp, count(*) AS requests
+FROM {t}
+WHERE {in_range} AND {group} IS NOT NULL
+GROUP BY 1
+ORDER BY requests DESC
+LIMIT 50`, "{group}", b.group))
+
+	d := &Dashboard{
+		Kind:          b.kind,
+		Traceable:     sc.tbl.format.Trace != nil,
+		GeoIP:         geo,
+		Table:         t,
+		Tables:        sc.charted,
+		Format:        sc.tbl.format.Name,
+		Labels:        b.labels,
+		From:          from.Format(time.RFC3339),
+		To:            to.Format(time.RFC3339),
+		DataFrom:      sc.dataFrom.Format(time.RFC3339),
+		DataTo:        sc.dataTo.Format(time.RFC3339),
+		Compare:       cmpMode,
+		CompareFrom:   cmpFrom.Format(time.RFC3339),
+		CompareTo:     cmpTo.Format(time.RFC3339),
+		CompareNote:   cmpNote,
+		BucketSeconds: bucket,
+		HeatSeconds:   heatBucketFor(span),
+		LatencyEdges:  LatencyEdges,
+		Filter:        req.Filter,
+		Panels:        make(map[string]*DashboardPanel, len(queries)),
+		Groups:        []string{},
+		Phases:        []string{},
+		Events:        e.Events(from, to, maxDashEvents),
+	}
+	if d.Traceable && sc.tbl.format.Trace.IDName != "" {
+		d.TraceIDColumn = sc.tbl.format.Trace.IDName
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	fail := func(err error) {
+		if firstErr == nil {
+			firstErr = err
+			cancel()
+		}
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		cs, err := e.infraChanges(ctx, from, to)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			fail(fmt.Errorf("CloudTrail changes: %w", err))
+			return
+		}
+		d.Changes = cs
+	}()
+	for name, q := range queries {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := e.Query(ctx, q, 10000, "")
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				fail(fmt.Errorf("%s: %w", name, err))
+				return
+			}
+			d.Panels[name] = &DashboardPanel{SQL: q + ";", Result: res}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		if errors.Is(firstErr, ErrCancelled) {
+			return nil, ErrCancelled
+		}
+		return nil, firstErr
+	}
+	for _, r := range d.Panels["groups"].Result.Rows {
+		if s, ok := r[0].(string); ok {
+			d.Groups = append(d.Groups, s)
+		}
+	}
+	delete(d.Panels, "groups")
+	d.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
+	return d, nil
+}

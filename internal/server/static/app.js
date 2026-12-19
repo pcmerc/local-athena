@@ -78,7 +78,7 @@
     noDashboard = tables.length > 0 && !tables.some((t) => t.dashboard);
     const db = document.querySelector('.view-btn[data-view="dashboard"]');
     db.disabled = noDashboard;
-    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway). These logs are for SQL." : "";
+    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway), AWS WAF and VPC Flow Logs. These logs are for SQL." : "";
     noTrace = tables.length > 0 && !tables.some((t) => t.traceable);
     const tb = document.querySelector('.view-btn[data-view="trace"]');
     tb.disabled = noTrace;
@@ -1044,7 +1044,8 @@
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
-  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source", latency: "Response time" };
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source", latency: "Response time",
+    action: "Action", rule: "Rule", label: "Label", host: "Host", dest: "Destination", port: "Port", protocol: "Protocol", interface: "Interface" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
@@ -1065,7 +1066,8 @@
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
-  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "tls", "source", "latency"];
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "tls", "source", "latency",
+    "action", "rule", "label", "host", "dest", "port", "protocol", "interface"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -1791,6 +1793,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function renderDashboard() {
     const d = dashData;
     if (!d) return;
+    const board = d.kind && d.kind !== "http";
+    $("dash-charts").classList.toggle("hidden", board);
+    $("board-charts").classList.toggle("hidden", !board);
+    repBtn.disabled = board;
+    repBtn.title = board ? "Reports cover HTTP logs: pick an HTTP table" : "Save what is on show as a report";
+    if (board) return renderBoard();
     renderDashControls();
     $("lat-title").textContent = L().latency_chart;
     const from = parseTs(d.from), to = parseTs(d.to);
@@ -1804,16 +1812,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     renderEvents();
   }
 
-  function renderKpis(t, seconds) {
-    const box = $("dash-kpis");
+  const rate = (n, of) => (of ? (100 * n) / of : null);
+  // kpiKit draws figures into box, each with its change against the period
+  // compared with, which had prevTotal rows.
+  function kpiKit(box, prevTotal) {
     box.replaceChildren();
-    const req = num(t.requests), prevReq = num(t.prev_requests);
-    const rate = (n, of) => (of ? (100 * n) / of : null);
-    const r5 = rate(num(t.s5xx), req), r4 = rate(num(t.s4xx), req);
-    const p5 = rate(num(t.prev_s5xx), prevReq), p4 = rate(num(t.prev_s4xx), prevReq);
     // A change: relative for counts and times, in points for rates. bad: which way is worse.
     const delta = (cur, prev, kind, bad) => {
-      if (!prevReq || cur == null || prev == null) return el("span", { class: "delta muted", text: dashData.compare === "previous" ? "nothing before to compare" : "no logs then to compare" });
+      if (!prevTotal || cur == null || prev == null) return el("span", { class: "delta muted", text: dashData.compare === "previous" ? "nothing before to compare" : "no logs then to compare" });
       let diff, text;
       if (kind === "pts") { diff = cur - prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff).toFixed(2)} pts`; }
       else { if (!prev) return el("span", { class: "delta muted", text: "new" }); diff = (cur - prev) / prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff * 100).toFixed(0)}%`; }
@@ -1824,6 +1830,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const tile = (label, value, sub, d, cls = "") => box.append(el("div", { class: "kpi " + cls },
       el("div", { class: "label", text: label }), el("div", { class: "value", text: value }),
       el("div", { class: "sub", text: sub }), d));
+    return { delta, tile };
+  }
+
+  function renderKpis(t, seconds) {
+    const req = num(t.requests), prevReq = num(t.prev_requests);
+    const { delta, tile } = kpiKit($("dash-kpis"), prevReq);
+    const r5 = rate(num(t.s5xx), req), r4 = rate(num(t.s4xx), req);
+    const p5 = rate(num(t.prev_s5xx), prevReq), p4 = rate(num(t.prev_s4xx), prevReq);
     tile("Requests", fmtCompact(req), `${(req / seconds).toFixed(req / seconds < 10 ? 2 : 0)} per second`, delta(req, prevReq, "rel", 0));
     tile("5xx errors", fmtPct(r5), `${fmtInt(num(t.s5xx))}` + (L().own_5xx ? ` · ${fmtInt(num(t.own_5xx))} ${L().own_5xx}` : " requests"), delta(r5, p5, "pts", 1), r5 >= 1 ? "alert" : "");
     tile("4xx errors", fmtPct(r4), `${fmtInt(num(t.s4xx))} requests`, delta(r4, p4, "pts", 1));
@@ -2320,6 +2334,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   const charts = [];
   function renderCharts() {
+    if (dashData.kind && dashData.kind !== "http") return renderBoardCharts();
     const pts = seriesPoints();
     charts.length = 0;
     const bucketMs = dashData.bucket_seconds * 1000;
@@ -2392,6 +2407,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (i < 0) { hideTip(); return; }
     const p = charts.pts[i];
     const end = new Date(p.t.getTime() + charts.bucketMs);
+    if (dashData.kind && dashData.kind !== "http") return boardTip(ev, p, end);
     showTip(ev,
       el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
       tipRow("", "Requests", fmtInt(p.requests)),
@@ -2458,10 +2474,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // "30 min", "day", "3 days": the range's length, after "the previous".
   const spanOf = () => fmtSpan((parseTs(dashData.to) - parseTs(dashData.from)) / 1000).replace(/^1 day$/, "day");
 
-  function renderPanels() {
+  function renderPanels(list = PANELS) {
     const box = $("dash-panels");
     box.replaceChildren();
-    for (const p of PANELS) {
+    for (const p of list) {
       const panel = dashData.panels[p.id];
       if (!panel) continue;
       const res = panel.result;
@@ -2472,7 +2488,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           ...(p.action && res.rows.length ? [el("button", { class: "btn ghost small", text: p.action.text, title: p.action.title, onclick: p.action.onclick })] : []),
           el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
             onclick: () => { setView("sql"); openSql(panel.sql, title, true); } })));
-      const card = el("section", { class: p.trace || p.wide ? "panel wide" : "panel" }, head);
+      const card = el("section", { class: p.trace || p.wide || p.latest ? "panel wide" : "panel" }, head);
       if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
       if (!res.rows.length) {
         card.append(el("div", { class: "panel-empty", text: p.empty ? p.empty() : "Nothing in this range." }));
@@ -2480,7 +2496,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         continue;
       }
       const numeric = res.types.map((t) => NUMERIC.test(t));
-      const reqCol = res.columns.indexOf("requests");
+      const reqCol = res.columns.indexOf(p.bar || "requests");
       const maxReq = Math.max(...res.rows.map((r) => Number(r[reqCol]) || 0));
       // Every panel lists what it filters by first, except one whose rows
       // name their own filter: its value is in "value".
@@ -2506,7 +2522,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
             onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
         r.forEach((v, i) => {
           if (!shown[i]) return;
-          const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
+          // Port numbers are names, not amounts: no thousands separators.
+          const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !/port$/.test(res.columns[i]) ? fmtInt(v) : String(v)) : String(v);
           const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
           if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
           if (t.length > 60) td.title = visible(t);
@@ -2526,6 +2543,139 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
   }
 
+
+  // ------------------------------------------------------------ boards
+  // AWS WAF and VPC Flow Logs: their own figures, charts and panels, on the
+  // dashboard's range, filters and events.
+  const BOARD_SERIES = {
+    waf: {
+      stack: [{ key: "allowed", label: "allowed", cls: "c-2xx" }, { key: "counted", label: "matched a COUNT rule", cls: "c-4xx" },
+        { key: "challenged", label: "CAPTCHA or challenge", cls: "c-p95" }, { key: "blocked", label: "blocked", cls: "c-5xx" }],
+      stackTitle: "Requests", stackSub: "by what the WAF did",
+      line: [{ key: "rBlocked", label: "blocked %", cls: "c-5xx" }, { key: "rCounted", label: "COUNT-rule matches %", cls: "c-4xx" }],
+      lineTitle: "Block rate", lineFmt: (v) => fmtPct(v),
+    },
+    vpc: {
+      stack: [{ key: "accepted", label: "accepted", cls: "c-2xx" }, { key: "rejected", label: "rejected", cls: "c-5xx" }],
+      stackTitle: "Flows", stackSub: "accepted and rejected",
+      line: [{ key: "bytes", label: "bytes accepted", cls: "c-p95" }],
+      lineTitle: "Traffic", lineFmt: (v) => fmtBytes(v),
+    },
+  };
+  const latestTitle = (what, all) => () => dash.filter.action ? `Latest ${all}` : `Latest ${what}`;
+  const BOARD_PANELS = {
+    waf: [
+      { id: "rules", title: "Rules that blocked or challenged", key: "rule", wide: true,
+        hint: "The rule that decided each request the WAF didn't allow, with the path it saw most. Click a rule to see only what it matched." },
+      { id: "count_rules", title: "What COUNT rules would block", key: "rule", wide: true,
+        hint: "Rules in COUNT mode (in the web ACL or a rule group) and the requests they matched. let_through: requests nothing else stopped, which the rule would block if you set it to Block. Click one to see those requests.",
+        empty: () => "No request matched a rule in COUNT mode in this range." },
+      { id: "paths", title: "Paths", key: "path", hint: "The paths blocked most; numbers and UUIDs are grouped as {n} and {uuid}" },
+      { id: "countries", title: "Countries", key: "country", hint: "Where the requests came from, as the WAF saw it" },
+      { id: "clients", title: "Top clients", key: "client_ip", wide: true, wrap: "user_agent",
+        hint: "The clients blocked most, then the busiest. Click one to see only its requests." },
+      { id: "labels", title: "Labels", key: "label",
+        hint: "Labels rules added to requests, such as a managed rule group's findings. Click one to see only those requests.",
+        empty: () => "No rule added a label in this range." },
+      { id: "requests", title: latestTitle("blocked and challenged requests", "requests"), trace: true, curl: true, wrap: "user_agent",
+        hint: "Newest first, with the range and filters above (pick an action to see others). Click one to trace it through the other logs." },
+    ],
+    vpc: [
+      { id: "rejected", title: "Sources turned away most", key: "client_ip", wide: true, bar: "flows",
+        hint: "The addresses with the most rejected flows, and what they tried: many ports is a port scan, many hosts a sweep. Click one to see only its traffic.",
+        empty: () => "No flow was rejected in this range." },
+      { id: "ports", title: "Destination ports", key: "port", bar: "flows", hint: "Ports traffic went to, and how much of it was rejected. Click one to see only that port." },
+      { id: "interfaces", title: "Network interfaces", key: "interface", bar: "flows" },
+      { id: "talkers", title: "Top talkers", key: "client_ip", bar: "mb", wide: true, hint: "Accepted traffic by source and destination, most bytes first" },
+      { id: "countries", title: "Countries", key: "country", bar: "flows", hint: () => geoHint("Where the sources are, by GeoIP; - is private or unknown") },
+      { id: "requests", title: latestTitle("rejected flows", "flows"), key: "client_ip", latest: true,
+        hint: "Newest first, with the range and filters above (pick an action to see others). Click a row to see only that source." },
+    ],
+  };
+
+  function boardPoints() {
+    return rowsOf(dashData.panels.series.result).map((r) => {
+      const p = { t: parseTs(r.bucket) };
+      for (const [k, v] of Object.entries(r)) if (k !== "bucket") p[k] = num(v);
+      if (dashData.kind === "waf") {
+        p.rBlocked = rate(p.blocked, p.requests);
+        p.rCounted = rate(p.counted, p.requests);
+      }
+      return p;
+    });
+  }
+
+  function renderBoard() {
+    const d = dashData;
+    renderDashControls();
+    const from = parseTs(d.from), to = parseTs(d.to);
+    $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}` +
+      (d.compare_note ? " · " + d.compare_note : "");
+    $("dash-slos").classList.add("hidden");
+    renderBoardKpis(rowsOf(d.panels.totals.result)[0], (to - from) / 1000);
+    renderBoardCharts();
+    renderPanels(BOARD_PANELS[d.kind]);
+    renderEvents();
+  }
+
+  function renderBoardCharts() {
+    const d = dashData, spec = BOARD_SERIES[d.kind];
+    const pts = boardPoints();
+    charts.length = 0;
+    const bucketMs = d.bucket_seconds * 1000;
+    const t0 = pts.length ? pts[0].t.getTime() : 0;
+    const marks = currentMarks().map((m) => ({ ...m, pos: (m.time.getTime() - t0) / bucketMs })).filter((m) => m.pos >= 0 && m.pos < pts.length);
+    $("board-a-title").textContent = spec.stackTitle;
+    $("board-a-sub").textContent = spec.stackSub;
+    $("board-b-title").textContent = spec.lineTitle;
+    charts.push(drawChart($("chart-board-a"), pts, spec.stack, { stacked: true, fmt: fmtCompact, marks, markLabels: true }));
+    charts.push(drawChart($("chart-board-b"), pts, spec.line, { fmt: spec.lineFmt, marks }));
+    for (const [id, series] of [["board-a", spec.stack], ["board-b", spec.line]]) {
+      document.querySelector(`.legend[data-for="${id}"]`).replaceChildren(...series.map((x) => el("span", { class: "lg" }, el("i", { class: x.cls }), x.label)));
+    }
+    const worst = d.kind === "waf" ? "blocked" : "rejected";
+    let peak = -1;
+    pts.forEach((p, i) => { if (p[worst] > 0 && (peak < 0 || p[worst] > pts[peak][worst])) peak = i; });
+    $("board-peak").textContent = peak < 0 ? `nothing ${worst}` : `most ${worst}: ${fmtInt(pts[peak][worst])} at ${fmtWhen(pts[peak].t, true)}`;
+    charts.pts = pts;
+    charts.bucketMs = bucketMs;
+  }
+
+  function renderBoardKpis(t, seconds) {
+    const share = (n, of) => fmtPct(rate(n, of));
+    if (dashData.kind === "waf") {
+      const req = num(t.requests), prev = num(t.prev_requests);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const rb = rate(num(t.blocked), req), pb = rate(num(t.prev_blocked), prev);
+      tile("Requests", fmtCompact(req), `${(req / seconds).toFixed(req / seconds < 10 ? 2 : 0)} per second`, delta(req, prev, "rel", 0));
+      tile("Blocked", fmtPct(rb), `${fmtInt(num(t.blocked))} requests · ${fmtInt(num(t.blocking_rules))} rules`, delta(rb, pb, "pts", 0));
+      tile("Blocked clients", fmtCompact(num(t.blocked_clients)), `of ${fmtInt(num(t.clients))} clients`, delta(num(t.blocked_clients), num(t.prev_blocked_clients), "rel", 0));
+      tile("CAPTCHA or challenge", fmtCompact(num(t.challenged)), `${share(num(t.challenged), req)} of requests`, delta(num(t.challenged), num(t.prev_challenged), "rel", 0));
+      tile("COUNT-rule matches", fmtCompact(num(t.counted)), "let through: a rule in COUNT would block them", delta(num(t.counted), num(t.prev_counted), "rel", 0));
+      return;
+    }
+    const flows = num(t.flows), prev = num(t.prev_flows);
+    const { delta, tile } = kpiKit($("dash-kpis"), prev);
+    const rr = rate(num(t.rejected), flows), pr = rate(num(t.prev_rejected), prev);
+    tile("Flows", fmtCompact(flows), `${fmtInt(num(t.sources))} sources`, delta(flows, prev, "rel", 0));
+    tile("Rejected", fmtPct(rr), `${fmtInt(num(t.rejected))} flows`, delta(rr, pr, "pts", 0), rr >= 10 ? "alert" : "");
+    tile("Rejected sources", fmtCompact(num(t.rejected_sources)), `tried ${fmtInt(num(t.rejected_ports))} ports`, delta(num(t.rejected_sources), num(t.prev_rejected_sources), "rel", 0));
+    tile("Traffic", fmtBytes(t.bytes), `${fmtBytes(t.rejected_bytes)} rejected`, delta(num(t.bytes), num(t.prev_bytes), "rel", 0));
+  }
+
+  function boardTip(ev, p, end) {
+    const spec = BOARD_SERIES[dashData.kind];
+    const total = dashData.kind === "waf" ? ["Requests", fmtInt(p.requests)] : ["Flows", fmtInt(p.flows)];
+    showTip(ev,
+      el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
+      tipRow("", ...total),
+      ...spec.stack.filter((x) => p[x.key]).map((x) => tipRow(x.cls, x.label, fmtInt(p[x.key]))),
+      ...spec.line.map((x) => tipRow(x.cls, x.label, spec.lineFmt(p[x.key]))),
+      ...(p.blocked_clients ? [tipRow("", "clients blocked", fmtInt(p.blocked_clients))] : []),
+      ...(p.rejected_sources ? [tipRow("", "sources rejected", fmtInt(p.rejected_sources))] : []),
+      ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
+        .map((m) => el("div", { class: "ev" + markClass(m) }, el("time", { text: hhmm(m.time) }), el("span", { text: m.label }))));
+  }
 
   // ------------------------------------------------------------ blocklist
   // The suspicious clients of the range and filters on show, as files to

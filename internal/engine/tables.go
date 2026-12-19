@@ -292,7 +292,7 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 
 	for _, t := range tables {
 		ts := TableStats{Table: t.name, ErrorsTable: t.errors, Format: t.format.Name, Title: t.format.Title,
-			Dashboard: t.format.Dash != nil, Traceable: t.format.Trace != nil, Files: len(groups[t.format])}
+			Dashboard: t.format.Dash != nil || boards[t.format.Name] != nil, Traceable: t.format.Trace != nil, Files: len(groups[t.format])}
 		var minT, maxT sql.NullTime
 		if err := e.db.QueryRowContext(ctx, fmt.Sprintf("SELECT count(*), min(time), max(time) FROM %s", t.name)).
 			Scan(&ts.Rows, &minT, &maxT); err != nil {

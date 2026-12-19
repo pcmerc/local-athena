@@ -388,6 +388,10 @@ WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow,
 and the CloudTrail logs hold a daily deploy and a security group change just
 before the incident, marked on the charts.
+During the incident the WAF logs also show a botnet on the login page and
+the VPC Flow Logs a port scan from 198.51.100.66, and every day a Bot
+Control rule in COUNT mode flags HTTP libraries, for the WAF board's *What
+COUNT rules would block*.
 When there are ALB logs, their last day also has a few suspicious clients
 to find: a scanning tool probing for secrets, a client guessing
 passwords, and a burst. A deploy replaces the targets every day at 13:55
@@ -664,14 +668,61 @@ It opens on the **Dashboard**, built for "what just happened?":
   what the dashboard shows, which can include client IPs and user agents:
   check it before posting it anywhere public.
 
-The dashboard works for ALB, Classic Load Balancer, CloudFront and S3 access
-logs, with each one's own columns and words: CloudFront shows edge locations
-and *time taken* per distribution, S3 shows operations and *total time* per
-bucket, Classic shows back-end instances. When the logs hold more than one of
-these, a picker at the top left switches between them. NLB, VPC Flow and WAF
-logs aren't requests with a status and a response time, so they are SQL only;
-each comes with its own sample queries (rejected traffic and top talkers,
-blocking rules and blocked clients, TLS handshake times).
+The dashboard works for ALB, Classic Load Balancer, CloudFront, S3 access,
+Nginx/Apache and API Gateway logs, with each one's own columns and words:
+CloudFront shows edge locations and *time taken* per distribution, S3 shows
+operations and *total time* per bucket, Classic shows back-end instances, API
+Gateway shows routes and splits API Gateway's time from the integration's.
+When the logs hold more than one of these, a picker at the top left switches
+between them. AWS WAF and VPC Flow Logs get boards of their own in the same
+picker (below). NLB and CloudTrail logs are SQL only, with their own sample
+queries.
+
+### WAF and VPC Flow Logs boards
+
+Pick `waf_logs` or `vpc_flow_logs` at the top left for a board of what the
+WAF decided or what the network let through. The time range, **vs**,
+filters, links, events, CloudTrail changes and your pinned panels work as on
+the HTTP dashboard. Click a row in any panel to filter by it.
+
+The **WAF** board:
+
+- Figures: requests, the share blocked and by how many rules, the clients
+  blocked, CAPTCHAs and challenges, and requests that matched a rule in
+  COUNT mode, each against the period compared with.
+- Requests over time by what the WAF did (allowed, matched a COUNT rule,
+  CAPTCHA or challenge, blocked), and the block rate.
+- **Rules that blocked or challenged**, with the path each saw most.
+- **What COUNT rules would block**: rules in COUNT mode, in the web ACL or
+  a rule group (a managed group you are trying out, or one rule overridden
+  to Count), with the requests they matched and how many of those nothing
+  else stopped. That is what the rule would start blocking if you set it to
+  Block: check those requests before you do. The **Rule** filter matches the
+  rule that decided a request or any COUNT rule it matched, so clicking one
+  shows exactly those requests.
+- Paths, countries (as the WAF saw them), top clients and the labels rules
+  added, each with how much was blocked.
+- **Latest blocked and challenged requests**, which open in the trace view
+  (with the load balancer's entry for the same request) or copy as curl.
+  Pick an action (`action=ALLOW` in a link) to list those instead.
+
+The **VPC Flow Logs** board:
+
+- Figures: flows, the share rejected, the sources turned away and how many
+  ports they tried, and the traffic.
+- Flows over time, accepted and rejected, and the bytes accepted.
+- **Sources turned away most**, with the ports and hosts they tried: many
+  ports is marked as a port scan, many hosts as an address sweep.
+- **Destination ports**, **network interfaces** and **top talkers** (accepted
+  traffic by source and destination, most bytes first), and, with GeoIP,
+  where the sources are.
+- **Latest rejected flows**, or of the action you pick.
+
+Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
+`CHALLENGE`; `ACCEPT`, `REJECT`), **rule**, **label** and **host** (WAF);
+**dest**, **port**, **protocol** (`TCP`, `UDP`, …) and **interface** (VPC).
+Records with no flow in them (`NODATA`, `SKIPDATA`) aren't counted. The
+group picker lists web ACLs, or flow logs by the ID in their file names.
 
 `local-athena sample` stages a 30-minute outage at 14:05 UTC on its last day
 (one target failing, the rest slowing down) to try this on.

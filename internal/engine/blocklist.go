@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -86,6 +87,9 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	sc, err := e.scope(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if sc.spec == nil {
+		return nil, errors.New("the blocklist is made from HTTP logs' suspicious clients: pick an HTTP table")
 	}
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
 	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")

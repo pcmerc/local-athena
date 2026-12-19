@@ -400,7 +400,7 @@ func writeWAFAllows(dir string, r *rand.Rand, day, start time.Time, i int, hits 
 		h := hits[k]
 		k++
 		q := request{client: h.client, verb: h.verb, path: h.path, agent: h.agent}
-		return wafJSON(r, ts, q, pick(r, countries), "ALLOW", "Default_Action", "REGULAR", "", h.root)
+		return wafJSON(r, ts, q, pick(r, countries), "ALLOW", "Default_Action", "REGULAR", "", "", h.root)
 	}}
 	return path, writeFile(path, lay, r, stamps, [2]time.Time{})
 }

@@ -424,13 +424,13 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 			if tg := d.Panels["targets"].Result; tg.Columns[0] != c.target {
 				t.Errorf("%s: targets panel columns %v", d.Table, tg.Columns)
 			}
-			if len(d.Tables) != 6 || d.Labels.Group == "" {
+			if len(d.Tables) != 8 || d.Labels.Group == "" || d.Kind != "http" {
 				t.Errorf("%s: tables %v labels %+v", d.Table, d.Tables, d.Labels)
 			}
 		}
 	}
-	if _, err := e.Dashboard(ctx, DashboardRequest{Table: "vpc_flow_logs"}); err == nil || !strings.Contains(err.Error(), "cloudfront_logs") {
-		t.Errorf("dashboard of a VPC table: %v", err)
+	if _, err := e.Dashboard(ctx, DashboardRequest{Table: "cloudtrail_logs"}); err == nil || !strings.Contains(err.Error(), "cloudfront_logs") {
+		t.Errorf("dashboard of a CloudTrail table: %v", err)
 	}
 
 	vpcOnly := t.TempDir()
@@ -439,8 +439,18 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 	if _, err := e2.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e2.Dashboard(ctx, DashboardRequest{}); !errors.Is(err, ErrNoDashboard) {
+	// VPC Flow Logs alone: their board.
+	if d, err := e2.Dashboard(ctx, DashboardRequest{}); err != nil || d.Kind != "vpc" {
 		t.Errorf("VPC-only dashboard: %v", err)
+	}
+	trailOnly := t.TempDir()
+	writePlain(t, filepath.Join(trailOnly, "trail.json"), cloudTrailOther...)
+	e3 := open(t, Options{Source: trailOnly})
+	if _, err := e3.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e3.Dashboard(ctx, DashboardRequest{}); !errors.Is(err, ErrNoDashboard) {
+		t.Errorf("CloudTrail-only dashboard: %v", err)
 	}
 }
 
@@ -471,9 +481,27 @@ func TestSampleEveryFormat(t *testing.T) {
 			t.Fatalf("%s: %v", ts.Table, err)
 		}
 		tot := d.Panels["totals"].Result
-		if s5, req := col(t, tot, 0, "s5xx"), col(t, tot, 0, "requests"); s5 == "0" || req == "0" {
-			t.Errorf("%s: no incident in the dashboard: %s 5xx of %s", ts.Table, s5, req)
+		// The boards' incidents: a botnet the WAF blocks, a port scan.
+		bad, all := "s5xx", "requests"
+		switch d.Kind {
+		case "waf":
+			bad = "blocked"
+		case "vpc":
+			bad, all = "rejected", "flows"
 		}
+		if n, of := col(t, tot, 0, bad), col(t, tot, 0, all); n == "0" || of == "0" {
+			t.Errorf("%s: no incident in the dashboard: %s %s of %s", ts.Table, n, bad, of)
+		}
+
+	}
+	// Bot Control is in COUNT in the sample's web ACL.
+	wd, err := e.Dashboard(context.Background(), DashboardRequest{Table: "waf_logs", From: "2026-12-15T00:00:00Z", To: "2026-12-16T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cr := wd.Panels["count_rules"].Result; len(cr.Rows) != 1 || col(t, cr, 0, "rule") != "CategoryHttpLibrary" ||
+		col(t, cr, 0, "rule_group") != "AWS#AWSManagedRulesBotControlRuleSet" || col(t, cr, 0, "let_through") == "0" {
+		t.Errorf("sample COUNT rules: %v", cr.Rows)
 	}
 	// The sample's suspicious clients, each for what it did; the scanner is
 	// also among the clients the WAF blocked.
