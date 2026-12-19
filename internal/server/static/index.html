@@ -16,8 +16,15 @@
     <button role="tab" class="view-btn" data-view="sql">SQL</button>
   </nav>
   <div class="source" id="source" title="">loading…</div>
+  <div class="top-right">
   <div class="stats" id="stats"></div>
+  <div class="text-size">
+    <button class="btn ghost" id="text-size-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="text-size-menu"
+      aria-label="Text size" title="Text size (Ctrl+Alt+= larger, Ctrl+Alt+− smaller, Ctrl+Alt+0 default; ⌘ on a Mac)">Aa</button>
+    <div class="menu hidden" id="text-size-menu" role="menu" aria-label="Text size"></div>
+  </div>
   <button class="btn ghost" id="reload" title="Look for new log files and import them">Reload logs</button>
+  </div>
 </header>
 
 <div class="dash hidden" id="view-dashboard">

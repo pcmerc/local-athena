@@ -873,7 +873,10 @@
   // onSelect(a, b) after a drag, onClick(i).
   function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick }) {
     plot.replaceChildren();
-    const W = Math.max(320, plot.clientWidth), H = height, L = 60, R = 10, T = 8, B = 22;
+    // Room for the axis labels grows with the text size.
+    const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
+    const L = Math.round(60 * ts), R = 10, T = 8, B = Math.round(22 * ts);
+    const W = Math.max(320, plot.clientWidth), H = height;
     const pw = W - L - R, ph = H - T - B;
     const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "chart-svg" });
     let lo = 0, hi = 0;
@@ -887,20 +890,20 @@
     const x = (i) => L + i * bw;
     for (let v = sc.min; v <= sc.max + sc.step / 2; v += sc.step) {
       svg.append(svgEl("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "grid-line" + (Math.abs(v) < sc.step / 1e6 ? " zero" : "") }));
-      const t = svgEl("text", { x: L - 6, y: y(v) + 3.5, class: "axis", "text-anchor": "end" });
+      const t = svgEl("text", { x: L - 6, y: y(v) + 3.5 * ts, class: "axis", "text-anchor": "end" });
       t.textContent = fmtY(Math.abs(v) < sc.step / 1e6 ? 0 : v);
       svg.append(t);
     }
-    // X labels: about one per 110px, truncated to fit.
-    const every = Math.max(1, Math.ceil(110 / bw));
-    const maxChars = Math.max(4, Math.floor((every * bw - 8) / 6.2));
+    // X labels: about one per 110px (at default text size), truncated to fit.
+    const every = Math.max(1, Math.ceil((110 * ts) / bw));
+    const maxChars = Math.max(4, Math.floor((every * bw - 8) / (6.2 * ts)));
     for (let i = 0; i < n; i += every) {
-      if (x(i) + bw / 2 > W - R - 34 && i) break; // would run off the right edge
+      if (x(i) + bw / 2 > W - R - 34 * ts && i) break; // would run off the right edge
       let s = label(i);
       if (s == null) continue;
       s = String(s);
       if (s.length > maxChars) s = s.slice(0, maxChars - 1) + "…";
-      const t = svgEl("text", { x: x(i) + bw / 2, y: H - 6, class: "axis", "text-anchor": "middle" });
+      const t = svgEl("text", { x: x(i) + bw / 2, y: H - 6 * ts, class: "axis", "text-anchor": "middle" });
       t.textContent = s;
       svg.append(t);
     }
@@ -1130,6 +1133,91 @@
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => { if (dashData && view === "dashboard") renderCharts(); }, 120);
   }).observe($("dash-charts"));
+
+  // ----------------------------------------------------------- text size
+  // The ids match html[data-text-size] in style.css, which scales every font
+  // size (and the widths sized around text) by --ts; pct is for the menu.
+  const TEXT_SIZES = [
+    { id: "small", label: "Small", pct: 90 },
+    { id: "default", label: "Default", pct: 100 },
+    { id: "large", label: "Large", pct: 115 },
+    { id: "larger", label: "Larger", pct: 130 },
+    { id: "largest", label: "Largest", pct: 150 },
+  ];
+  const tsBtn = $("text-size-btn"), tsMenu = $("text-size-menu");
+  let textSize = "default";
+  tsMenu.append(el("div", { class: "menu-title", "aria-hidden": "true", text: "Text size" }));
+  for (const t of TEXT_SIZES) {
+    tsMenu.append(el("button", {
+      type: "button", role: "menuitemradio", "aria-checked": "false", tabindex: "-1", "data-size": t.id,
+      onclick: () => { setTextSize(t.id); closeTextMenu(true); },
+    }, el("span", { text: t.label }), el("span", { class: "pct", text: t.pct + "%" })));
+  }
+  const tsItems = () => [...tsMenu.querySelectorAll('[role="menuitemradio"]')];
+
+  // setTextSize applies a size by id. Only ids from TEXT_SIZES reach the
+  // page, whatever is stored; anything else means the default.
+  function setTextSize(id, save = true) {
+    const t = TEXT_SIZES.find((x) => x.id === id) || TEXT_SIZES[1];
+    textSize = t.id;
+    if (t.id === "default") delete document.documentElement.dataset.textSize;
+    else document.documentElement.dataset.textSize = t.id;
+    for (const b of tsItems()) b.setAttribute("aria-checked", String(b.dataset.size === t.id));
+    tsBtn.title = `Text size: ${t.label} (Ctrl+Alt+= larger, Ctrl+Alt+− smaller, Ctrl+Alt+0 default; ⌘ on a Mac)`;
+    if (!save) return;
+    store.set("textSize", t.id);
+    // Charts lay out their labels in script, so they are drawn again.
+    if (view === "dashboard" && dashData) renderCharts();
+    else if (view === "sql") renderResultChart();
+  }
+  function stepTextSize(d) {
+    const i = TEXT_SIZES.findIndex((x) => x.id === textSize) + d;
+    if (i >= 0 && i < TEXT_SIZES.length) setTextSize(TEXT_SIZES[i].id);
+  }
+  function openTextMenu() {
+    tsMenu.classList.remove("hidden");
+    tsBtn.setAttribute("aria-expanded", "true");
+    (tsItems().find((b) => b.getAttribute("aria-checked") === "true") || tsItems()[0]).focus();
+  }
+  function closeTextMenu(focusButton) {
+    if (tsMenu.classList.contains("hidden")) return;
+    tsMenu.classList.add("hidden");
+    tsBtn.setAttribute("aria-expanded", "false");
+    if (focusButton) tsBtn.focus();
+  }
+  tsBtn.addEventListener("click", () => (tsMenu.classList.contains("hidden") ? openTextMenu() : closeTextMenu(false)));
+  tsBtn.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openTextMenu(); }
+  });
+  tsMenu.addEventListener("keydown", (e) => {
+    const items = tsItems(), i = items.indexOf(document.activeElement);
+    let j = -1;
+    switch (e.key) {
+      case "ArrowDown": j = (i + 1) % items.length; break;
+      case "ArrowUp": j = (i - 1 + items.length) % items.length; break;
+      case "Home": j = 0; break;
+      case "End": j = items.length - 1; break;
+      case "Escape": e.preventDefault(); e.stopPropagation(); closeTextMenu(true); return;
+      case "Tab": closeTextMenu(false); return;
+      default: return;
+    }
+    e.preventDefault();
+    items[j].focus();
+  });
+  document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".text-size")) closeTextMenu(false); });
+  // Ctrl/⌘+Alt with =, − or 0. Keys are matched by position (e.code), and
+  // AltGr is left alone: on many layouts it types characters such as } or \.
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || !e.altKey || e.shiftKey || e.getModifierState("AltGraph")) return;
+    switch (e.code) {
+      case "Equal": case "NumpadAdd": stepTextSize(1); break;
+      case "Minus": case "NumpadSubtract": stepTextSize(-1); break;
+      case "Digit0": case "Numpad0": setTextSize("default"); break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+  setTextSize(store.get("textSize", "default"), false);
 
   // --------------------------------------------------------------- views
   let view = store.get("view", "dashboard");
