@@ -13,6 +13,7 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/termsafe"
 )
 
 // Modes lists the output formats.
@@ -37,6 +38,10 @@ type Printer struct {
 	Width int // terminal width for table mode; 0 = unlimited
 	// MaxCell caps a table cell's width (runes); 0 = 60.
 	MaxCell int
+	// Terminal says W is a terminal. Table and line output never pass a
+	// terminal's control characters through; with Terminal, CSV, TSV and
+	// JSON don't either (to a file or a pipe they stay as they are).
+	Terminal bool
 }
 
 // Outcome says what a Print call printed.
@@ -73,7 +78,7 @@ func (p *Printer) Print(ctx context.Context, e *engine.Engine, sql string, limit
 				if p.Mode == "tsv" {
 					cw.Comma = '\t'
 				}
-				return cw.Write(cols)
+				return cw.Write(p.safe(cols))
 			case "json":
 				_, err := bw.WriteString("[")
 				return err
@@ -94,7 +99,7 @@ func (p *Printer) Print(ctx context.Context, e *engine.Engine, sql string, limit
 						rec[i] = *s
 					}
 				}
-				return cw.Write(rec)
+				return cw.Write(p.safe(rec))
 			case "json", "jsonl":
 				obj := orderedObject{keys: cols, vals: make([]any, len(vals))}
 				for i, v := range vals {
@@ -103,6 +108,9 @@ func (p *Printer) Print(ctx context.Context, e *engine.Engine, sql string, limit
 				b, err := json.Marshal(obj)
 				if err != nil {
 					return err
+				}
+				if p.Terminal {
+					b = termsafe.JSON(b)
 				}
 				if p.Mode == "json" {
 					if out.Rows > 1 {
@@ -121,14 +129,14 @@ func (p *Printer) Print(ctx context.Context, e *engine.Engine, sql string, limit
 				}
 				w := 0
 				for _, c := range cols {
-					w = max(w, runewidth.StringWidth(c))
+					w = max(w, runewidth.StringWidth(clean(c)))
 				}
 				for i, v := range vals {
 					s := "NULL"
 					if t := text(v, types[i]); t != nil {
-						s = *t
+						s = clean(*t)
 					}
-					fmt.Fprintf(bw, "%s = %s\n", runewidth.FillLeft(cols[i], w), s)
+					fmt.Fprintf(bw, "%s = %s\n", runewidth.FillLeft(clean(cols[i]), w), s)
 				}
 				return nil
 			default:
@@ -189,8 +197,19 @@ func (o orderedObject) MarshalJSON() ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-func clean(s string) string {
-	return strings.NewReplacer("\n", "↵", "\r", "", "\t", " ").Replace(s)
+// clean is a cell as one line with nothing a terminal would act on.
+func clean(s string) string { return termsafe.Line(s) }
+
+// safe cleans CSV and TSV fields bound for a terminal.
+func (p *Printer) safe(rec []string) []string {
+	if !p.Terminal {
+		return rec
+	}
+	out := make([]string, len(rec))
+	for i, s := range rec {
+		out[i] = termsafe.Text(s)
+	}
+	return out
 }
 
 func (p *Printer) table(w *bufio.Writer, cols, types []string, rows [][]*string) {

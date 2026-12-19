@@ -179,3 +179,26 @@ func TestWriteHistory(t *testing.T) {
 		t.Errorf("history is %v", st.Mode())
 	}
 }
+
+// Log values are anyone's who can send a request; their escapes must not
+// reach a terminal.
+func TestPrinterControlCharacters(t *testing.T) {
+	e := newEngine(t)
+	q := `SELECT 'ua' || chr(27) || ']52;c;ZXZpbA==' || chr(7) || chr(155) || '31m' || chr(8238) AS "c` + "\x1b" + `ol"`
+	for _, mode := range Modes {
+		for _, terminal := range []bool{true, false} {
+			var b bytes.Buffer
+			p := &Printer{W: &b, Mode: mode, Terminal: terminal}
+			if _, err := p.Print(context.Background(), e, q, 0); err != nil {
+				t.Fatal(mode, err)
+			}
+			out := b.String()
+			raw := strings.ContainsAny(out, "\x1b\a\u009b\u202e")
+			// Table and line output are always clean; the rest only when
+			// they go to a terminal (a file keeps the data as it is).
+			if want := !terminal && mode != "table" && mode != "line"; raw != want {
+				t.Errorf("mode %s, terminal %v: raw controls %v in %q", mode, terminal, raw, out)
+			}
+		}
+	}
+}
