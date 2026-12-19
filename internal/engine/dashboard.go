@@ -614,35 +614,41 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	if err := req.Filter.check(); err != nil {
 		return nil, err
 	}
-	conds, err := e.filterConds(board, spec, t, req.Filter, quote)
+	var conds []string
+	if board != nil {
+		if conds, err = board.where(req.Filter, t, e.opts.GeoIP != nil); err == nil {
+			conds, err = e.sourceCond(conds, req.Filter.Source, quote)
+		}
+	} else {
+		conds, err = e.httpConds(spec, t, req.Filter, quote)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &dashScope{tbl: tbl, spec: spec, board: board, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, charted: charted}, nil
 }
 
-// filterConds is f as conditions on table t, a board's or HTTP logs',
-// each value written by lit. The scope's are quoted; SQL that runs here
-// alone can bind them instead.
-func (e *Engine) filterConds(board *boardSpec, spec *logformat.Dash, t string, f DashboardFilter, lit func(string) string) ([]string, error) {
-	var conds []string
-	var err error
-	if board != nil {
-		conds, err = board.where(f, t, e.opts.GeoIP != nil)
-	} else {
-		conds, err = f.where(spec, t, e.opts.GeoIP != nil, lit)
-	}
+// httpConds is f as conditions on HTTP logs' table t, each value written
+// by lit. The scope's are quoted; SQL that runs here alone can bind them
+// instead.
+func (e *Engine) httpConds(spec *logformat.Dash, t string, f DashboardFilter, lit func(string) string) ([]string, error) {
+	conds, err := f.where(spec, t, e.opts.GeoIP != nil, lit)
 	if err != nil {
 		return nil, err
 	}
-	if f.Source != "" {
-		c, err := e.sourceWhere(f.Source, lit)
-		if err != nil {
-			return nil, err
-		}
-		conds = append(conds, c)
+	return e.sourceCond(conds, f.Source, lit)
+}
+
+// sourceCond adds the source filter, if any, to conds.
+func (e *Engine) sourceCond(conds []string, source string, lit func(string) string) ([]string, error) {
+	if source == "" {
+		return conds, nil
 	}
-	return conds, nil
+	c, err := e.sourceWhere(source, lit)
+	if err != nil {
+		return nil, err
+	}
+	return append(conds, c), nil
 }
 
 // Dashboard runs the incident view's queries for one table and time range.

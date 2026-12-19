@@ -129,7 +129,7 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 	// run here bind them as parameters (whereArgs, ntArgs).
 	where := strings.Join(append([]string{span}, sc.conds...), "\n  AND ")
 	var whereArgs, ntArgs sqlArgs
-	bound, err := e.filterConds(nil, spec, t, f, whereArgs.bind)
+	bound, err := e.httpConds(spec, t, f, whereArgs.bind)
 	if err != nil {
 		return nil, err
 	}
@@ -146,12 +146,8 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 			if err != nil {
 				return "", err
 			}
-			if req.Filter.Source != "" {
-				c, err := e.sourceWhere(req.Filter.Source, lit)
-				if err != nil {
-					return "", err
-				}
-				tconds = append(tconds, c)
+			if tconds, err = e.sourceCond(tconds, req.Filter.Source, lit); err != nil {
+				return "", err
 			}
 			ntWhere := strings.Join(append([]string{span, "(" + spec.Backend + ") IS NOT NULL"}, tconds...), "\n    AND ")
 			return fmt.Sprintf("nt AS (\n  SELECT CAST(%s AS VARCHAR) AS b FROM %s\n  WHERE %s\n  GROUP BY 1\n  HAVING min(time) >= %s\n)",
