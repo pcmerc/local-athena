@@ -102,8 +102,11 @@ func TestSLOStatus(t *testing.T) {
 
 	// The dashboard carries them, for its table, whatever the filters.
 	dash, err := e.Dashboard(ctx, DashboardRequest{Last: -1, Filter: DashboardFilter{Status: "2xx"}})
-	if err != nil || len(dash.SLOs) != 3 || dash.SLOs[0].Bad != 30 {
-		t.Errorf("dashboard: %v %+v", err, dash.SLOs)
+	if err != nil {
+		t.Fatalf("dashboard: %v", err)
+	}
+	if len(dash.SLOs) != 3 || dash.SLOs[0].Bad != 30 {
+		t.Errorf("dashboard: %+v", dash.SLOs)
 	}
 }
 

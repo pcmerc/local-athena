@@ -133,6 +133,8 @@ func parseRules(src string) (*rules, error) {
 	}
 	for n, line := range strings.Split(src, "\n") {
 		n++
+		// A Windows checkout may have turned the file's line ends into CRLF.
+		line = strings.TrimSuffix(line, "\r")
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case trimmed == "" || strings.HasPrefix(trimmed, "#"):

@@ -27,6 +27,26 @@ func TestRules(t *testing.T) {
 	}
 }
 
+// The rules read the same with CRLF line ends, as a Windows checkout
+// without .gitattributes would leave them.
+func TestRulesCRLF(t *testing.T) {
+	lf, err := parseRules(rulesYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crlf, err := parseRules(strings.ReplaceAll(rulesYAML, "\n", "\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(crlf.ua) != len(lf.ua) || len(crlf.os) != len(lf.os) || len(crlf.device) != len(lf.device) {
+		t.Errorf("CRLF: %d/%d/%d rules, LF: %d/%d/%d", len(crlf.ua), len(crlf.os), len(crlf.device), len(lf.ua), len(lf.os), len(lf.device))
+	}
+	ua := "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1"
+	if a, b := parse(lf, ua), parse(crlf, ua); a != b {
+		t.Errorf("CRLF %+v, LF %+v", b, a)
+	}
+}
+
 func TestParseRulesStrict(t *testing.T) {
 	for _, src := range []string{
 		"user_agent_parsers:\n  - regex: \"(x)\"\n",
@@ -134,7 +154,10 @@ func TestUAPCoreCases(t *testing.T) {
 	if err := json.Unmarshal(b, &cases); err != nil {
 		t.Fatal(err)
 	}
-	rs, _ := load()
+	rs, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	lists := map[string][]rule{"ua": rs.ua, "os": rs.os, "device": rs.device}
 	for _, c := range cases {
 		var present []bool
