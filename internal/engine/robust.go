@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -114,8 +113,8 @@ func fileInError(err error, files []string) (string, bool) {
 // it splits it in halves until the files at fault are alone; those are
 // skipped and the rest are imported. A file that is not valid UTF-8 is read
 // as Latin-1 instead.
-func (e *Engine) importBatch(ctx context.Context, batch []fileInfo, comp string, stats *LoadStats) error {
-	err := e.importFiles(ctx, batch, "utf-8", comp)
+func (e *Engine) importBatch(ctx context.Context, t *tableSet, batch []fileInfo, comp string, stats *LoadStats) error {
+	err := e.importFiles(ctx, t, batch, "utf-8", comp)
 	if err == nil {
 		return nil
 	}
@@ -124,14 +123,14 @@ func (e *Engine) importBatch(ctx context.Context, batch []fileInfo, comp string,
 	}
 	if len(batch) > 1 {
 		mid := len(batch) / 2
-		if err := e.importBatch(ctx, batch[:mid], comp, stats); err != nil {
+		if err := e.importBatch(ctx, t, batch[:mid], comp, stats); err != nil {
 			return err
 		}
-		return e.importBatch(ctx, batch[mid:], comp, stats)
+		return e.importBatch(ctx, t, batch[mid:], comp, stats)
 	}
 	if isEncodingError(err) {
 		// Odd bytes in a user agent, say.
-		if err = e.importFiles(ctx, batch, "latin-1", comp); err == nil {
+		if err = e.importFiles(ctx, t, batch, "latin-1", comp); err == nil {
 			return nil
 		}
 		if fatalImportError(ctx, err) {
@@ -140,22 +139,4 @@ func (e *Engine) importBatch(ctx context.Context, batch []fileInfo, comp string,
 	}
 	stats.skip(batch[0].path, skipReason(batch[0].path, comp, err))
 	return nil
-}
-
-// recordEmpty marks empty files as imported: they hold no rows.
-func (e *Engine) recordEmpty(ctx context.Context, files []fileInfo) error {
-	if len(files) == 0 {
-		return nil
-	}
-	tx, err := e.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, f := range files {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO "+filesTable+" VALUES (?, ?, ?, now()::TIMESTAMP)", f.path, f.size, f.mtime); err != nil {
-			return fmt.Errorf("recording %s: %w", f.path, err)
-		}
-	}
-	return tx.Commit()
 }

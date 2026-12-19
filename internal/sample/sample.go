@@ -1,14 +1,11 @@
-// Package sample writes synthetic ALB access logs laid out the way S3 stores them.
+// Package sample writes synthetic AWS logs laid out the way S3 stores them.
 package sample
 
 import (
-	"compress/gzip"
 	"fmt"
 	"math"
 	"math/rand"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
@@ -130,13 +127,15 @@ func line(r *rand.Rand, ts time.Time, incident bool) string {
 // Options control Write.
 type Options struct {
 	Days        int
-	Rows        int
+	Rows        int // per format
 	Seed        int64
 	FilesPerDay int
 	End         time.Time // last day; default 2026-12-15
+	Format      string    // one of Formats, or "all"; default alb
 }
 
-// Write creates gzipped logs under dir/AWSLogs/... and returns their paths.
+// Write creates logs under dir, laid out as AWS writes them, and returns
+// their paths.
 func Write(dir string, o Options) ([]string, error) {
 	if o.Days <= 0 {
 		o.Days = 3
@@ -150,56 +149,42 @@ func Write(dir string, o Options) ([]string, error) {
 	if o.End.IsZero() {
 		o.End = time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	}
+	formats := []string{"alb"}
+	switch {
+	case o.Format == "all":
+		formats = Formats
+	case o.Format != "":
+		if _, ok := layouts[o.Format]; !ok {
+			return nil, fmt.Errorf("no sample for log format %q: use one of %s, or all", o.Format, strings.Join(Formats, ", "))
+		}
+		formats = []string{o.Format}
+	}
 	r := rand.New(rand.NewSource(o.Seed))
 	perFile := max(1, o.Rows/(o.Days*o.FilesPerDay))
 	var written []string
-	for d := 0; d < o.Days; d++ {
-		day := o.End.AddDate(0, 0, d-o.Days+1)
-		folder := filepath.Join(dir, "AWSLogs", account, "elasticloadbalancing", region, day.Format("2006"), day.Format("01"), day.Format("02"))
-		if err := os.MkdirAll(folder, 0o755); err != nil {
-			return written, err
-		}
-		span := 24 * time.Hour / time.Duration(o.FilesPerDay)
-		for i := 0; i < o.FilesPerDay; i++ {
-			start := day.Add(time.Duration(i) * span)
-			stamps := make([]time.Time, perFile)
-			for j := range stamps {
-				stamps[j] = start.Add(time.Duration(r.Int63n(int64(span))))
+	for _, format := range formats {
+		lay := layouts[format]
+		for d := 0; d < o.Days; d++ {
+			day := o.End.AddDate(0, 0, d-o.Days+1)
+			span := 24 * time.Hour / time.Duration(o.FilesPerDay)
+			for i := 0; i < o.FilesPerDay; i++ {
+				start := day.Add(time.Duration(i) * span)
+				stamps := make([]time.Time, perFile)
+				for j := range stamps {
+					stamps[j] = start.Add(time.Duration(r.Int63n(int64(span))))
+				}
+				sortTimes(stamps)
+				path := filepath.Join(dir, lay.path(r, day, start, i))
+				var inc [2]time.Time
+				if d == o.Days-1 {
+					inc = [2]time.Time{day.Add(incidentStart), day.Add(incidentStart + incidentLen)}
+				}
+				if err := writeFile(path, lay, r, stamps, inc); err != nil {
+					return written, err
+				}
+				written = append(written, path)
 			}
-			sort.Slice(stamps, func(a, b int) bool { return stamps[a].Before(stamps[b]) })
-			name := fmt.Sprintf("%s_elasticloadbalancing_%s_%s_%s_10.0.0.%d_%08x.log.gz",
-				account, region, strings.ReplaceAll(lb, "/", "."), start.Format("20060102T1504Z"), i+10, r.Uint32())
-			path := filepath.Join(folder, name)
-			var inc [2]time.Time
-			if d == o.Days-1 {
-				inc = [2]time.Time{day.Add(incidentStart), day.Add(incidentStart + incidentLen)}
-			}
-			if err := writeGzip(path, r, stamps, inc); err != nil {
-				return written, err
-			}
-			written = append(written, path)
 		}
 	}
 	return written, nil
-}
-
-// writeGzip writes a line per stamp; those inside inc are part of the incident.
-func writeGzip(path string, r *rand.Rand, stamps []time.Time, inc [2]time.Time) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	zw := gzip.NewWriter(f)
-	for _, ts := range stamps {
-		in := !ts.Before(inc[0]) && ts.Before(inc[1])
-		if _, err := fmt.Fprintln(zw, line(r, ts, in)); err != nil {
-			f.Close()
-			return err
-		}
-	}
-	if err := zw.Close(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
 }

@@ -146,3 +146,19 @@ func TestParseURI(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestListPrefixes(t *testing.T) {
+	since := engine.DateRange{Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Until: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}
+	for prefix, perDay := range map[string]bool{
+		"AWSLogs/1/elasticloadbalancing/us-east-1/": true,
+		"AWSLogs/1/vpcflowlogs/eu-west-1/":          true,
+		"AWSLogs/1/WAFLogs/us-east-1/my-acl/":       true,
+		"AWSLogs/1/":                                false,
+		"cloudfront/":                               false,
+	} {
+		got := listPrefixes(URI{Bucket: "b", Prefix: prefix}, since, time.Now())
+		if perDay && (len(got) != 2 || got[1] != prefix+"2026/12/02/") || !perDay && len(got) != 1 {
+			t.Errorf("%s: %v", prefix, got)
+		}
+	}
+}

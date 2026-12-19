@@ -319,7 +319,11 @@ func (s *Server) dashboard(r *http.Request) (any, error) {
 		return nil, err
 	}
 	// The request's context: a newer range from the UI aborts this one.
-	return s.Engine.Dashboard(r.Context(), req)
+	d, err := s.Engine.Dashboard(r.Context(), req)
+	if errors.Is(err, engine.ErrNoDashboard) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	return d, err
 }
 
 func (s *Server) reload(r *http.Request) (any, error) {

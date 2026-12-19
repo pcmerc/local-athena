@@ -23,6 +23,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/repl"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -32,21 +33,26 @@ import (
 // version is set at build time: -ldflags "-X main.version=v1.2.3".
 var version = "dev"
 
-const usage = `local-athena: query ALB access logs with SQL, locally.
+const usage = `local-athena: query AWS logs with SQL, locally: load balancer (ALB,
+NLB, Classic), CloudFront, S3 server access, VPC Flow Logs and WAF.
 
 Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix>
-  local-athena sample <folder> [--days N] [--rows N]   write demo logs
+  local-athena sample <folder> [--log-format F|all]   write demo logs
   local-athena version
 
 Opens a SQL editor in your browser. The first run parses every log file
-into a cache; later runs import only new files.
+into a cache; later runs import only new files. Each file's format is
+worked out from its name or first lines, and each format gets its own
+table: alb_logs, nlb_logs, elb_logs, cloudfront_logs, s3_access_logs,
+vpc_flow_logs and waf_logs.
 
 Examples:
   local-athena ./logs
   local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --since 2026-12-01
   local-athena ./logs --repl
   local-athena ./logs -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv
+  local-athena ./exports --log-format cloudfront
 
 Every flag can also come from the environment as LOCAL_ATHENA_<FLAG>
 (e.g. LOCAL_ATHENA_PORT=9000, LOCAL_ATHENA_NO_BROWSER=true), and the source
@@ -64,14 +70,15 @@ type cli struct {
 	format    string
 	limit     int
 
-	dbPath   string
-	noCache  bool
-	lazy     bool
-	rebuild  bool
-	table    string
-	since    string
-	until    string
-	cacheDir string
+	dbPath    string
+	noCache   bool
+	lazy      bool
+	rebuild   bool
+	table     string
+	logFormat string
+	since     string
+	until     string
+	cacheDir  string
 
 	profile    string
 	region     string
@@ -99,7 +106,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.noCache, "no-cache", false, "keep parsed logs in memory only; every start re-reads every file")
 	fs.BoolVar(&c.lazy, "lazy", false, "do not import: parse the files on every query (no cache, slower queries)")
 	fs.BoolVar(&c.rebuild, "rebuild", false, "throw away the cache and import every file again")
-	fs.StringVar(&c.table, "table", "alb_logs", "name of the table of parsed logs")
+	fs.StringVar(&c.logFormat, "log-format", "", "read every file as this kind of log instead of detecting it: "+strings.Join(logformat.Names(), ", "))
+	fs.StringVar(&c.table, "table", "", "name of the table of parsed logs, when there is one kind (default: alb_logs, cloudfront_logs, ...)")
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
@@ -220,6 +228,7 @@ func run(args []string) error {
 	}
 	opts := engine.Options{
 		Table:       c.table,
+		Format:      c.logFormat,
 		Lazy:        c.lazy,
 		Rebuild:     c.rebuild,
 		Dates:       dates,
@@ -316,8 +325,8 @@ func run(args []string) error {
 	case c.repl:
 		// The prompt handles Ctrl+C itself; stop treating it as "quit".
 		stop()
-		return r.Interactive(context.Background(), fmt.Sprintf(
-			"Table %s: %d rows. Type .help for commands, .samples for example queries.", e.Table(), st.Rows))
+		return r.Interactive(context.Background(), engine.TablesLine(st)+
+			". Type .help for commands, .samples for example queries.")
 	}
 
 	srv := server.New(e)
@@ -472,8 +481,19 @@ func printStats(st engine.LoadStats, o engine.Options) {
 		fmt.Fprintf(os.Stderr, ", %v to %v UTC", st.MinTime, st.MaxTime)
 	}
 	fmt.Fprintf(os.Stderr, " in %.1fs\n", st.Seconds)
-	if st.UnparsedRows > 0 {
-		fmt.Fprintf(os.Stderr, "note: %d lines did not look like ALB logs; see table %s_unparsed\n", st.UnparsedRows, o.Table)
+	if len(st.Tables) > 1 {
+		for _, t := range st.Tables {
+			fmt.Fprintf(os.Stderr, "  %-16s %10d rows from %s (%s)\n", t.Table, t.Rows, plural(t.Files, "file"), t.Title)
+		}
+	}
+	for _, t := range st.Tables {
+		if t.UnparsedRows > 0 {
+			fmt.Fprintf(os.Stderr, "note: %s did not parse as %s entries; see table %s\n", plural(int(t.UnparsedRows), "line"), t.Title, t.ErrorsTable)
+		}
+	}
+	if st.FilesUnknown > 0 {
+		fmt.Fprintf(os.Stderr, "note: left out %s in no AWS log format local-athena knows, such as %s (--log-format reads them as one)\n",
+			plural(st.FilesUnknown, "file"), st.Unknown[0])
 	}
 	if st.FilesSkipped > 0 {
 		fmt.Fprintf(os.Stderr, "warning: skipped %d unreadable files (they are retried on the next start):\n", st.FilesSkipped)
@@ -510,10 +530,11 @@ func openBrowser(url string) {
 func runSample(args []string) error {
 	fs := flag.NewFlagSet("local-athena sample", flag.ContinueOnError)
 	days := fs.Int("days", 3, "days of logs")
-	rows := fs.Int("rows", 10000, "total log lines")
+	rows := fs.Int("rows", 10000, "log lines (of each format)")
 	seed := fs.Int64("seed", 7, "random seed")
+	format := fs.String("log-format", "alb", "kind of log: "+strings.Join(sample.Formats, ", ")+", or all")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: local-athena sample <folder> [--days N] [--rows N]\n\nWrites synthetic ALB logs laid out the way S3 stores them.")
+		fmt.Fprintln(fs.Output(), "Usage: local-athena sample <folder> [--days N] [--rows N] [--log-format alb|...|all]\n\nWrites synthetic AWS logs laid out the way S3 stores them, with an incident on the last day.")
 		fs.PrintDefaults()
 	}
 	pos, err := parseArgs(fs, args)
@@ -524,10 +545,17 @@ func runSample(args []string) error {
 		fs.Usage()
 		return errors.New("give the folder to write to")
 	}
-	files, err := sample.Write(pos[0], sample.Options{Days: *days, Rows: *rows, Seed: *seed})
+	files, err := sample.Write(pos[0], sample.Options{Days: *days, Rows: *rows, Seed: *seed, Format: *format})
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Wrote %d files to %s\nTry: local-athena %s\n", len(files), pos[0], pos[0])
 	return nil
+}
+
+func plural(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
 }

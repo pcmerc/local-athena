@@ -27,13 +27,14 @@ func writeBadFiles(t *testing.T, dir string) []string {
 	zw.Write([]byte(strings.Repeat(lineFull+"\n", 200)))
 	zw.Close()
 
-	write("empty.log.gz", nil)                         // imported: no rows
-	write("plain-text.log.gz", []byte(lineFull+"\n"))  // imported as text
-	write("gzipped.log", gz.Bytes())                   // imported as gzip
-	write("truncated.log.gz", gz.Bytes()[:gz.Len()/2]) // skipped
-	write("magic-only.log.gz", []byte{0x1f, 0x8b})     // skipped
-	write("binary.log.gz", []byte{0x00, 0x01, 0x02})   // skipped
-	return []string{"binary.log.gz", "magic-only.log.gz", "truncated.log.gz"}
+	write("empty.log.gz", nil)                                                                // left out: empty
+	write("123_elasticloadbalancing_us-east-1_app.x.1_20261201T0000Z_10.0.0.1_a.log.gz", nil) // imported: no rows
+	write("plain-text.log.gz", []byte(lineFull+"\n"))                                         // imported as text
+	write("gzipped.log", gz.Bytes())                                                          // imported as gzip
+	write("truncated.log.gz", gz.Bytes()[:gz.Len()/2])                                        // skipped
+	write("magic-only.log.gz", []byte{0x1f, 0x8b})                                            // skipped
+	write("binary.log.gz", []byte{0x00, 0x01, 0x02})                                          // no known format: left out
+	return []string{"magic-only.log.gz", "truncated.log.gz"}
 }
 
 func skippedNames(st LoadStats) []string {
@@ -62,8 +63,8 @@ func TestSkipsUnreadableFiles(t *testing.T) {
 		if st.Rows != 204 {
 			t.Errorf("lazy=%v: rows = %d, want 204", lazy, st.Rows)
 		}
-		if got := skippedNames(st); strings.Join(got, ",") != strings.Join(wantSkipped, ",") || st.FilesSkipped != 3 {
-			t.Errorf("lazy=%v: skipped %d %v, want %v", lazy, st.FilesSkipped, got, wantSkipped)
+		if got := skippedNames(st); strings.Join(got, ",") != strings.Join(wantSkipped, ",") || st.FilesSkipped != 2 || st.FilesUnknown != 1 {
+			t.Errorf("lazy=%v: skipped %d %v (unknown %d), want %v", lazy, st.FilesSkipped, got, st.FilesUnknown, wantSkipped)
 		}
 		for _, f := range st.Skipped {
 			if f.Reason == "" || strings.Contains(f.Reason, f.Path) {
@@ -81,7 +82,7 @@ func TestSkipsUnreadableFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if st2.Rows != 204 || st2.FilesSkipped != 3 || st2.FilesLoadedNow != 0 {
+			if st2.Rows != 204 || st2.FilesSkipped != 2 || st2.FilesLoadedNow != 0 {
 				t.Errorf("second load: rows %d, skipped %d, new %d", st2.Rows, st2.FilesSkipped, st2.FilesLoadedNow)
 			}
 		}

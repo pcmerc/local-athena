@@ -1,8 +1,10 @@
 # local-athena
 
-Query AWS Application Load Balancer access logs with SQL on your own machine:
-point it at a folder (or an `s3://` prefix) and a SQL editor opens in your
-browser. It works like Athena, without the Glue table, partitions or per-query
+Query AWS logs with SQL on your own machine: point it at a folder (or an
+`s3://` prefix) and a SQL editor opens in your browser. It reads Application,
+Network and Classic Load Balancer access logs, CloudFront standard logs, S3
+server access logs, VPC Flow Logs and AWS WAF logs, and works out which is
+which by itself. It works like Athena, without the Glue table, partitions or per-query
 bill.
 
 ```bash
@@ -10,8 +12,7 @@ local-athena ./logs
 ```
 
 Under the hood it's a single Go binary with [DuckDB](https://duckdb.org)
-built in. The first run parses every `.log.gz` / `.log` file into a local
-cache, so queries take milliseconds. Later runs import only the files that
+built in. The first run parses every log file into a local cache, so queries take milliseconds. Later runs import only the files that
 are new.
 
 ## Install
@@ -36,7 +37,9 @@ aws s3 sync s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/2
 local-athena ./logs
 ```
 
-Any folder layout works. Hidden files and folders are skipped.
+Any folder layout works, and one folder can hold several kinds of log: each
+kind gets its own table (see [The tables](#the-tables)). Hidden files and
+folders are skipped.
 
 ### Straight from S3
 
@@ -62,6 +65,10 @@ similar services.
 local-athena sample ./demo-logs --days 3 --rows 50000
 local-athena ./demo-logs
 ```
+
+That writes ALB logs. `--log-format cloudfront` (or `nlb`, `elb`, `s3`,
+`vpc`, `waf`) writes another kind, and `--log-format all` writes every kind
+side by side, each in the folders and file names AWS uses.
 
 ## Docker
 
@@ -155,6 +162,15 @@ It opens on the **Dashboard**, built for "what just happened?":
   clock, since logs are often a few days old), all of them, or exact UTC
   times. With several load balancers in the logs, a picker narrows to one.
 
+The dashboard works for ALB, Classic Load Balancer, CloudFront and S3 access
+logs, with each one's own columns and words: CloudFront shows edge locations
+and *time taken* per distribution, S3 shows operations and *total time* per
+bucket, Classic shows back-end instances. When the logs hold more than one of
+these, a picker at the top left switches between them. NLB, VPC Flow and WAF
+logs aren't requests with a status and a response time, so they are SQL only;
+each comes with its own sample queries (rejected traffic and top talkers,
+blocking rules and blocked clients, TLS handshake times).
+
 `local-athena sample` stages a 30-minute outage at 14:05 UTC on its last day
 (one target failing, the rest slowing down) to try this on.
 
@@ -164,8 +180,8 @@ The **SQL** view:
   `Ctrl/⌘+Enter` to run (it runs the selection if there is one).
 - Tables sidebar: every column with its type and meaning. Click a column to
   insert it, or *preview* to see the first rows.
-- Sample queries: requests per day, status codes, top IPs, p50/p95/p99 by
-  path, 5xx errors, traffic per minute, and more.
+- Sample queries for each kind of log: requests per day, status codes, top
+  IPs, p50/p95/p99 by path, 5xx errors, rejected flows, WAF blocks, and more.
 - Results grid: click a header to sort, click a cell to expand it, **Copy**
   as tab-separated text, **Download CSV** for every row (not just the ones
   shown).
@@ -202,9 +218,43 @@ table, column and function names. Dot commands:
 | `.timer on` | show query times |
 | `.reload` | import new log files |
 
-## The table
+## The tables
 
-Everything lands in `alb_logs`, one row per request, with typed columns:
+Each kind of log gets its own table, one row per log line, named and laid out
+like the table in AWS's Athena guide for it, so queries written for Athena
+mostly run unchanged:
+
+| Logs | Table | Notes |
+|---|---|---|
+| Application Load Balancer | `alb_logs` | columns below |
+| Network Load Balancer (TLS listeners) | `nlb_logs` | `tls_handshake_time_ms`, `tls_protocol_version`, `alpn_*`, … |
+| Classic Load Balancer | `elb_logs` | `elb_name`, `request_ip`, `backend_ip`, `elb_response_code`, … |
+| CloudFront standard logs | `cloudfront_logs` | the `#Fields:` header decides the columns, so logs v1 and v2 (with fields picked and reordered) both read; `date`, `location`, `request_ip`, `status`, `uri`, `time_taken`, `x_edge_result_type`, … |
+| S3 server access logs | `s3_access_logs` | `bucket_name`, `operation`, `key`, `httpstatus`, `errorcode`, `totaltime` (ms), … |
+| VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, plus `protocol_name` and `end_time` |
+| AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
+
+Every table also has `time` (a UTC `TIMESTAMP`) and `day` (a `DATE`, so you
+can filter on it the way you would on an Athena partition), and
+`source_file`. The tables sidebar in the UI and `.schema` in the terminal
+describe every column.
+
+The kind of each file is worked out from its name where AWS's naming is clear
+(`…_elasticloadbalancing_…_app.…` for ALB, `E2ABCDEF.2026-12-01-10.abc123.gz`
+for CloudFront, and so on) and otherwise from its first lines. Files that
+look like none of them are left out with a note. `--log-format` reads every
+file as one kind instead, for logs you renamed or exported yourself:
+
+```bash
+local-athena ./exports --log-format cloudfront
+```
+
+(It's `--log-format` because `--format` is the terminal's output format.)
+With a single kind of log, `--table` renames its table.
+
+### ALB columns
+
+`alb_logs` has one row per request, with typed columns:
 `time` and `request_creation_time` (UTC `TIMESTAMP`), `day` (a `DATE`, so you
 can filter on it the way you would on an Athena partition), `client_ip`,
 `client_port`, `target_ip`, `target_port`, `elb_status_code`,
@@ -218,9 +268,11 @@ when the request failed), `received_bytes`, `sent_bytes`, `request_verb`,
 `transformed_uri`, `request_transform_status`, plus `source_file`.
 
 Logs from every era parse: fields AWS added later are `NULL` in older lines,
-and any field newer than this tool ends up in `extra`. Lines that don't look
-like ALB logs go to `alb_logs_unparsed` with their file name, so nothing is
-dropped silently. Files that aren't valid UTF-8 are read as Latin-1 instead of
+and any field newer than this tool ends up in `extra` (in the ALB, NLB,
+Classic and S3 tables too; CloudFront and VPC files name their fields in a
+header, so new ones are simply read). Lines that don't parse go to a `<table>_unparsed` table
+(`alb_logs_unparsed`, `waf_logs_unparsed`, …) with their file name, so nothing
+is dropped silently; header and comment lines are not counted. Files that aren't valid UTF-8 are read as Latin-1 instead of
 failing the import.
 
 Files are read by what their first bytes say, not by their name: a `.log.gz`
@@ -266,7 +318,8 @@ You can also create your own tables and views, and they persist in the cache.
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
 | `--rebuild` | | throw the cache away and import everything again |
-| `--table` | `alb_logs` | table name |
+| `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc` or `waf` |
+| `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, REPL history |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |

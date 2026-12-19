@@ -175,12 +175,12 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 		}
 		return fmt.Errorf("no table named %q (try .tables)", name)
 	case ".samples":
-		for i, s := range engine.Samples(e.Table(), e.ErrorsTable()) {
+		for i, s := range e.Samples() {
 			fmt.Fprintf(r.out, "%2d  %s\n", i+1, s.Name)
 		}
 		fmt.Fprintln(r.Err, "Run one with .sample N")
 	case ".sample":
-		samples := engine.Samples(e.Table(), e.ErrorsTable())
+		samples := e.Samples()
 		n, err := strconv.Atoi(arg(0))
 		if err != nil || n < 1 || n > len(samples) {
 			return fmt.Errorf("usage: .sample N, with N from 1 to %d (see .samples)", len(samples))
@@ -236,7 +236,7 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 		if err != nil && !errors.Is(err, engine.ErrNoLogs) {
 			return err
 		}
-		fmt.Fprintf(r.Err, "%d new files imported; %d rows in %s\n", st.FilesLoadedNow, st.Rows, e.Table())
+		fmt.Fprintf(r.Err, "%d new files imported. %s\n", st.FilesLoadedNow, engine.TablesLine(st))
 	default:
 		return fmt.Errorf("unknown command %s (try .help)", cmd)
 	}

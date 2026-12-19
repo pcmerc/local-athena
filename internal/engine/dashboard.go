@@ -10,22 +10,25 @@ import (
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
 // DashboardFilter narrows the dashboard. Empty fields match everything.
 type DashboardFilter struct {
-	ELB       string `json:"elb,omitempty"`
+	Group     string `json:"group,omitempty"`  // a load balancer, distribution or bucket
 	Path      string `json:"path,omitempty"`   // a path pattern, as the panels show it
-	Target    string `json:"target,omitempty"` // ip:port, or "(no target)"
+	Target    string `json:"target,omitempty"` // what the targets panel lists, such as ip:port
 	ClientIP  string `json:"client_ip,omitempty"`
 	UserAgent string `json:"user_agent,omitempty"`
 	Status    string `json:"status,omitempty"` // 502, 4xx or 5xx
 }
 
-// DashboardRequest picks the time range [From, To) and filters. Last, in
-// seconds, instead means the newest Last seconds of logs (-1: all of them).
-// With neither: the last 24 hours of logs, or all of them if they span less.
+// DashboardRequest picks the table, the time range [From, To) and filters.
+// Last, in seconds, instead means the newest Last seconds of logs (-1: all
+// of them). With neither: the last 24 hours of logs, or all of them if they
+// span less. Table "" is the first table the dashboard can chart.
 type DashboardRequest struct {
+	Table  string          `json:"table"`
 	From   string          `json:"from"`
 	To     string          `json:"to"`
 	Last   int             `json:"last"`
@@ -40,6 +43,10 @@ type DashboardPanel struct {
 
 // Dashboard is everything the incident view draws.
 type Dashboard struct {
+	Table         string                     `json:"table"`
+	Tables        []string                   `json:"tables"` // every table the dashboard can chart
+	Format        string                     `json:"format"`
+	Labels        logformat.DashLabels       `json:"labels"`
 	From          string                     `json:"from"`
 	To            string                     `json:"to"`
 	DataFrom      string                     `json:"data_from"`
@@ -47,9 +54,12 @@ type Dashboard struct {
 	BucketSeconds int                        `json:"bucket_seconds"`
 	Filter        DashboardFilter            `json:"filter"`
 	Panels        map[string]*DashboardPanel `json:"panels"`
-	ELBs          []string                   `json:"elbs"`
+	Groups        []string                   `json:"groups"`
 	ElapsedMS     float64                    `json:"elapsed_ms"`
 }
+
+// ErrNoDashboard means no table has HTTP logs to chart.
+var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access): use SQL for these")
 
 // bucketSizes are the chart resolutions, smallest first.
 var bucketSizes = []int{60, 300, 600, 900, 1800, 3600, 10800, 21600, 43200, 86400}
@@ -84,49 +94,72 @@ func parseDashTime(s string) (time.Time, error) {
 
 // pathPattern groups request paths, with numeric segments as {n} and UUIDs
 // as {uuid}, so /orders/123 and /orders/456 count as one path.
-const pathPattern = `regexp_replace(regexp_replace(regexp_replace(` +
-	`coalesce(url_extract_path(request_url), ''), ` +
-	`'/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(/|$)', '/{uuid}\1', 'g'), ` +
-	`'/[0-9]+(/|$)', '/{n}\1', 'g'), '/[0-9]+(/|$)', '/{n}\1', 'g')`
+func pathPattern(path string) string {
+	return `regexp_replace(regexp_replace(regexp_replace(` +
+		`coalesce(` + path + `, ''), ` +
+		`'/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(/|$)', '/{uuid}\1', 'g'), ` +
+		`'/[0-9]+(/|$)', '/{n}\1', 'g'), '/[0-9]+(/|$)', '/{n}\1', 'g')`
+}
 
-const targetExpr = `CASE WHEN target_ip IS NULL THEN '(no target)' ELSE target_ip || ':' || coalesce(CAST(target_port AS VARCHAR), '') END`
-
-func (f DashboardFilter) where() ([]string, error) {
+func (f DashboardFilter) where(d *logformat.Dash) ([]string, error) {
 	var w []string
-	if f.ELB != "" {
-		w = append(w, "elb = "+alb.SQLString(f.ELB))
+	if f.Group != "" {
+		w = append(w, d.Group+" = "+alb.SQLString(f.Group))
 	}
 	if f.Path != "" {
-		w = append(w, pathPattern+" = "+alb.SQLString(f.Path))
+		w = append(w, pathPattern(d.Path)+" = "+alb.SQLString(f.Path))
 	}
 	if f.Target != "" {
-		w = append(w, targetExpr+" = "+alb.SQLString(f.Target))
+		w = append(w, d.Target+" = "+alb.SQLString(f.Target))
 	}
 	if f.ClientIP != "" {
-		w = append(w, "client_ip = "+alb.SQLString(f.ClientIP))
+		w = append(w, d.Client+" = "+alb.SQLString(f.ClientIP))
 	}
 	if f.UserAgent != "" {
-		w = append(w, "user_agent = "+alb.SQLString(f.UserAgent))
+		w = append(w, "coalesce("+d.UserAgent+", '') = "+alb.SQLString(f.UserAgent))
 	}
 	switch s := strings.ToLower(strings.TrimSpace(f.Status)); {
 	case s == "":
 	case len(s) == 3 && s[1:] == "xx" && s[0] >= '1' && s[0] <= '5':
 		lo := int(s[0]-'0') * 100
-		w = append(w, fmt.Sprintf("elb_status_code BETWEEN %d AND %d", lo, lo+99))
+		w = append(w, fmt.Sprintf("%s BETWEEN %d AND %d", d.Status, lo, lo+99))
 	default:
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 100 || n > 999 {
 			return nil, fmt.Errorf("status filter %q: use a code such as 502, or 4xx / 5xx", f.Status)
 		}
-		w = append(w, fmt.Sprintf("elb_status_code = %d", n))
+		w = append(w, fmt.Sprintf("%s = %d", d.Status, n))
 	}
 	return w, nil
 }
 
-// Dashboard runs the incident view's queries for one time range.
+// snake turns a label into a column name: "Edge location" -> edge_location.
+func snake(s string) string {
+	return strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(s))
+}
+
+// Dashboard runs the incident view's queries for one table and time range.
 func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboard, error) {
 	started := time.Now()
-	t := e.opts.Table
+	var tbl *tableSet
+	var charted []string
+	for _, t := range e.tablesNow() {
+		if t.format.Dash == nil {
+			continue
+		}
+		charted = append(charted, t.name)
+		if tbl == nil && (req.Table == "" || strings.EqualFold(req.Table, t.name)) {
+			tbl = t
+		}
+	}
+	if tbl == nil {
+		if req.Table != "" && len(charted) > 0 {
+			return nil, fmt.Errorf("the dashboard cannot chart %q: pick one of %s", req.Table, strings.Join(charted, ", "))
+		}
+		return nil, ErrNoDashboard
+	}
+	spec := tbl.format.Dash
+	t := tbl.name
 
 	var minT, maxT *time.Time
 	if err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t).Scan(&minT, &maxT); err != nil {
@@ -165,7 +198,7 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	span := to.Sub(from)
 	bucket := bucketFor(span)
 
-	conds, err := req.Filter.where()
+	conds, err := req.Filter.where(spec)
 	if err != nil {
 		return nil, err
 	}
@@ -175,135 +208,170 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	prevWhere := strings.Join(append([]string{
 		fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from.Add(-span)), tsLiteral(to)),
 	}, conds...), "\n  AND ")
-	interval := fmt.Sprintf("INTERVAL '%d seconds'", bucket)
-	cur := fmt.Sprintf("time >= %s", tsLiteral(from))
-	const ok = "target_processing_time >= 0"
+
+	// Placeholders in the queries below, filled from the format's mapping.
+	own := "false" // the front end answered 5xx itself
+	if spec.Upstream != "" {
+		own = fmt.Sprintf("%s >= 500 AND %s IS NULL", spec.Status, spec.Upstream)
+	}
+	targetCol := snake(spec.Labels.Target)
+	targetCols := `count(*) FILTER (WHERE {status} >= 500) AS "5xx",
+       count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS "4xx"`
+	targetOrder := `"5xx" DESC`
+	errorCols := ""
+	if spec.Upstream != "" {
+		targetCols = fmt.Sprintf(`count(*) FILTER (WHERE {upstream} >= 500) AS %s_5xx,
+       count(*) FILTER (WHERE {own}) AS lb_5xx`, targetCol)
+		targetOrder = targetCol + "_5xx + lb_5xx DESC"
+		errorCols += "\n       coalesce(CAST({upstream} AS VARCHAR), '-') AS " + targetCol + "_status,"
+	}
+	if spec.Detail != "" {
+		errorCols += "\n       coalesce({detail}, '') AS " + snake(spec.Labels.Detail) + ","
+	}
+	// Three passes, so a filter value (filled last) is never read as a
+	// placeholder.
+	parts := strings.NewReplacer("{target_cols}", targetCols, "{target_order}", targetOrder, "{error_cols}", errorCols)
+	fill := strings.NewReplacer(
+		"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
+		"{cur}", fmt.Sprintf("time >= %s", tsLiteral(from)),
+		"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
+		"{from}", tsLiteral(from), "{to}", tsLiteral(to),
+	)
+	fields := strings.NewReplacer(
+		"{status}", spec.Status, "{upstream}", spec.Upstream, "{own}", own,
+		"{lat}", spec.Latency, "{ok}", "("+spec.Latency+") >= 0",
+		"{path}", pathPattern(spec.Path), "{target}", spec.Target, "{target_col}", targetCol,
+		"{client}", spec.Client, "{ua}", spec.UserAgent, "{bytes}", spec.Bytes,
+		"{group}", spec.Group, "{detail}", spec.Detail,
+	)
+	q := func(s string) string { return fill.Replace(fields.Replace(parts.Replace(s))) }
 
 	queries := map[string]string{
-		"totals": fmt.Sprintf(`SELECT
-  count(*) FILTER (WHERE %[3]s) AS requests,
-  count(*) FILTER (WHERE %[3]s AND elb_status_code BETWEEN 400 AND 499) AS s4xx,
-  count(*) FILTER (WHERE %[3]s AND elb_status_code >= 500) AS s5xx,
-  count(*) FILTER (WHERE %[3]s AND elb_status_code >= 500 AND target_status_code IS NULL) AS elb_5xx,
-  quantile_cont(target_processing_time, 0.50) FILTER (WHERE %[3]s AND %[4]s) AS p50,
-  quantile_cont(target_processing_time, 0.95) FILTER (WHERE %[3]s AND %[4]s) AS p95,
-  quantile_cont(target_processing_time, 0.99) FILTER (WHERE %[3]s AND %[4]s) AS p99,
-  sum(sent_bytes) FILTER (WHERE %[3]s) AS sent_bytes,
-  count(DISTINCT client_ip) FILTER (WHERE %[3]s) AS clients,
-  count(*) FILTER (WHERE NOT (%[3]s)) AS prev_requests,
-  count(*) FILTER (WHERE NOT (%[3]s) AND elb_status_code BETWEEN 400 AND 499) AS prev_s4xx,
-  count(*) FILTER (WHERE NOT (%[3]s) AND elb_status_code >= 500) AS prev_s5xx,
-  quantile_cont(target_processing_time, 0.95) FILTER (WHERE NOT (%[3]s) AND %[4]s) AS prev_p95,
-  quantile_cont(target_processing_time, 0.99) FILTER (WHERE NOT (%[3]s) AND %[4]s) AS prev_p99,
-  count(DISTINCT client_ip) FILTER (WHERE NOT (%[3]s)) AS prev_clients
-FROM %[1]s
-WHERE %[2]s`, t, prevWhere, cur, ok),
+		"totals": q(`SELECT
+  count(*) FILTER (WHERE {cur}) AS requests,
+  count(*) FILTER (WHERE {cur} AND {status} BETWEEN 400 AND 499) AS s4xx,
+  count(*) FILTER (WHERE {cur} AND {status} >= 500) AS s5xx,
+  count(*) FILTER (WHERE {cur} AND {own}) AS own_5xx,
+  quantile_cont({lat}, 0.50) FILTER (WHERE {cur} AND {ok}) AS p50,
+  quantile_cont({lat}, 0.95) FILTER (WHERE {cur} AND {ok}) AS p95,
+  quantile_cont({lat}, 0.99) FILTER (WHERE {cur} AND {ok}) AS p99,
+  sum({bytes}) FILTER (WHERE {cur}) AS sent_bytes,
+  count(DISTINCT {client}) FILTER (WHERE {cur}) AS clients,
+  count(*) FILTER (WHERE NOT ({cur})) AS prev_requests,
+  count(*) FILTER (WHERE NOT ({cur}) AND {status} BETWEEN 400 AND 499) AS prev_s4xx,
+  count(*) FILTER (WHERE NOT ({cur}) AND {status} >= 500) AS prev_s5xx,
+  quantile_cont({lat}, 0.95) FILTER (WHERE NOT ({cur}) AND {ok}) AS prev_p95,
+  quantile_cont({lat}, 0.99) FILTER (WHERE NOT ({cur}) AND {ok}) AS prev_p99,
+  count(DISTINCT {client}) FILTER (WHERE NOT ({cur})) AS prev_clients
+FROM {t}
+WHERE {prev_where}`),
 
-		"series": fmt.Sprintf(`WITH buckets AS (
+		"series": q(`WITH buckets AS (
   SELECT generate_series AS bucket
-  FROM generate_series(time_bucket(%[3]s, %[4]s), %[5]s - INTERVAL '1 microsecond', %[3]s)
+  FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval})
 ), agg AS (
-  SELECT time_bucket(%[3]s, time) AS bucket,
+  SELECT time_bucket({interval}, time) AS bucket,
          count(*) AS requests,
-         count(*) FILTER (WHERE elb_status_code < 300) AS s2xx,
-         count(*) FILTER (WHERE elb_status_code BETWEEN 300 AND 399) AS s3xx,
-         count(*) FILTER (WHERE elb_status_code BETWEEN 400 AND 499) AS s4xx,
-         count(*) FILTER (WHERE elb_status_code >= 500) AS s5xx,
-         count(*) FILTER (WHERE elb_status_code >= 500 AND target_status_code IS NULL) AS elb_5xx,
-         quantile_cont(target_processing_time, 0.50) FILTER (WHERE %[6]s) AS p50,
-         quantile_cont(target_processing_time, 0.95) FILTER (WHERE %[6]s) AS p95,
-         quantile_cont(target_processing_time, 0.99) FILTER (WHERE %[6]s) AS p99
-  FROM %[1]s
-  WHERE %[2]s
+         count(*) FILTER (WHERE {status} < 300) AS s2xx,
+         count(*) FILTER (WHERE {status} BETWEEN 300 AND 399) AS s3xx,
+         count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS s4xx,
+         count(*) FILTER (WHERE {status} >= 500) AS s5xx,
+         count(*) FILTER (WHERE {own}) AS own_5xx,
+         quantile_cont({lat}, 0.50) FILTER (WHERE {ok}) AS p50,
+         quantile_cont({lat}, 0.95) FILTER (WHERE {ok}) AS p95,
+         quantile_cont({lat}, 0.99) FILTER (WHERE {ok}) AS p99
+  FROM {t}
+  WHERE {where}
   GROUP BY 1
 )
 SELECT bucket, coalesce(requests, 0) AS requests, coalesce(s2xx, 0) AS s2xx,
        coalesce(s3xx, 0) AS s3xx, coalesce(s4xx, 0) AS s4xx, coalesce(s5xx, 0) AS s5xx,
-       coalesce(elb_5xx, 0) AS elb_5xx, p50, p95, p99
+       coalesce(own_5xx, 0) AS own_5xx, p50, p95, p99
 FROM buckets LEFT JOIN agg USING (bucket)
-ORDER BY bucket`, t, where, interval, tsLiteral(from), tsLiteral(to), ok),
+ORDER BY bucket`),
 
-		"errors": fmt.Sprintf(`SELECT elb_status_code AS status,
-       coalesce(CAST(target_status_code AS VARCHAR), '-') AS target_status,
-       coalesce(error_reason, '') AS error_reason,
+		"errors": q(`SELECT {status} AS status,{error_cols}
        count(*) AS requests,
-       strftime(min(time), '%%b %%d %%H:%%M:%%S') AS first_seen,
-       strftime(max(time), '%%b %%d %%H:%%M:%%S') AS last_seen
-FROM %[1]s
-WHERE %[2]s
-  AND elb_status_code >= 400
+       strftime(min(time), '%b %d %H:%M:%S') AS first_seen,
+       strftime(max(time), '%b %d %H:%M:%S') AS last_seen
+FROM {t}
+WHERE {where}
+  AND {status} >= 400
 GROUP BY ALL
 ORDER BY requests DESC
-LIMIT 10`, t, where),
+LIMIT 10`),
 
-		"paths": fmt.Sprintf(`SELECT %[3]s AS path,
+		"paths": q(`SELECT {path} AS path,
        count(*) AS requests,
-       count(*) FILTER (WHERE elb_status_code >= 500) AS "5xx",
-       count(*) FILTER (WHERE elb_status_code BETWEEN 400 AND 499) AS "4xx",
-       round(100.0 * count(*) FILTER (WHERE elb_status_code >= 500) / count(*), 2) AS "5xx %%",
-       round(quantile_cont(target_processing_time, 0.95) FILTER (WHERE %[4]s), 3) AS p95_s
-FROM %[1]s
-WHERE %[2]s
+       count(*) FILTER (WHERE {status} >= 500) AS "5xx",
+       count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS "4xx",
+       round(100.0 * count(*) FILTER (WHERE {status} >= 500) / count(*), 2) AS "5xx %",
+       round(quantile_cont({lat}, 0.95) FILTER (WHERE {ok}), 3) AS p95_s
+FROM {t}
+WHERE {where}
 GROUP BY 1
 ORDER BY "5xx" DESC, "4xx" DESC, requests DESC
-LIMIT 10`, t, where, pathPattern, ok),
+LIMIT 10`),
 
-		"slow_paths": fmt.Sprintf(`SELECT %[3]s AS path,
+		"slow_paths": q(`SELECT {path} AS path,
        count(*) AS requests,
-       round(quantile_cont(target_processing_time, 0.50), 3) AS p50_s,
-       round(quantile_cont(target_processing_time, 0.95), 3) AS p95_s,
-       round(quantile_cont(target_processing_time, 0.99), 3) AS p99_s
-FROM %[1]s
-WHERE %[2]s
-  AND %[4]s
+       round(quantile_cont({lat}, 0.50), 3) AS p50_s,
+       round(quantile_cont({lat}, 0.95), 3) AS p95_s,
+       round(quantile_cont({lat}, 0.99), 3) AS p99_s
+FROM {t}
+WHERE {where}
+  AND {ok}
 GROUP BY 1
 HAVING count(*) >= 5
 ORDER BY p95_s DESC
-LIMIT 10`, t, where, pathPattern, ok),
+LIMIT 10`),
 
-		"targets": fmt.Sprintf(`SELECT %[3]s AS target,
+		"targets": q(`SELECT {target} AS {target_col},
        count(*) AS requests,
-       count(*) FILTER (WHERE target_status_code >= 500) AS target_5xx,
-       count(*) FILTER (WHERE elb_status_code >= 500 AND target_status_code IS NULL) AS elb_5xx,
-       round(quantile_cont(target_processing_time, 0.95) FILTER (WHERE %[4]s), 3) AS p95_s
-FROM %[1]s
-WHERE %[2]s
+       {target_cols},
+       round(quantile_cont({lat}, 0.95) FILTER (WHERE {ok}), 3) AS p95_s
+FROM {t}
+WHERE {where}
 GROUP BY 1
-ORDER BY target_5xx + elb_5xx DESC, requests DESC
-LIMIT 10`, t, where, targetExpr, ok),
+ORDER BY {target_order}, requests DESC
+LIMIT 10`),
 
-		"clients": fmt.Sprintf(`SELECT client_ip,
+		"clients": q(`SELECT {client} AS client_ip,
        count(*) AS requests,
-       round(100.0 * count(*) / sum(count(*)) OVER (), 2) AS "share %%",
-       count(*) FILTER (WHERE elb_status_code BETWEEN 400 AND 499) AS "4xx",
-       count(*) FILTER (WHERE elb_status_code >= 500) AS "5xx"
-FROM %[1]s
-WHERE %[2]s
+       round(100.0 * count(*) / sum(count(*)) OVER (), 2) AS "share %",
+       count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS "4xx",
+       count(*) FILTER (WHERE {status} >= 500) AS "5xx"
+FROM {t}
+WHERE {where}
 GROUP BY 1
 ORDER BY requests DESC
-LIMIT 10`, t, where),
+LIMIT 10`),
 
-		"user_agents": fmt.Sprintf(`SELECT coalesce(user_agent, '') AS user_agent,
+		"user_agents": q(`SELECT coalesce({ua}, '') AS user_agent,
        count(*) AS requests,
-       count(DISTINCT client_ip) AS clients,
-       count(*) FILTER (WHERE elb_status_code BETWEEN 400 AND 499) AS "4xx",
-       count(*) FILTER (WHERE elb_status_code >= 500) AS "5xx"
-FROM %[1]s
-WHERE %[2]s
+       count(DISTINCT {client}) AS clients,
+       count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS "4xx",
+       count(*) FILTER (WHERE {status} >= 500) AS "5xx"
+FROM {t}
+WHERE {where}
 GROUP BY 1
 ORDER BY requests DESC
-LIMIT 10`, t, where),
+LIMIT 10`),
 
-		// Every load balancer in range, unfiltered, for the picker.
-		"elbs": fmt.Sprintf(`SELECT elb, count(*) AS requests
-FROM %[1]s
-WHERE %[2]s AND elb IS NOT NULL
+		// Every load balancer (bucket, distribution) in range, unfiltered, for the picker.
+		"groups": q(`SELECT {group} AS grp, count(*) AS requests
+FROM {t}
+WHERE {in_range} AND {group} IS NOT NULL
 GROUP BY 1
 ORDER BY requests DESC
-LIMIT 50`, t, inRange),
+LIMIT 50`),
 	}
 
 	d := &Dashboard{
+		Table:         t,
+		Tables:        charted,
+		Format:        tbl.format.Name,
+		Labels:        spec.Labels,
 		From:          from.Format(time.RFC3339),
 		To:            to.Format(time.RFC3339),
 		DataFrom:      dataFrom.Format(time.RFC3339),
@@ -311,7 +379,7 @@ LIMIT 50`, t, inRange),
 		BucketSeconds: bucket,
 		Filter:        req.Filter,
 		Panels:        make(map[string]*DashboardPanel, len(queries)),
-		ELBs:          []string{},
+		Groups:        []string{},
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -344,12 +412,12 @@ LIMIT 50`, t, inRange),
 		}
 		return nil, firstErr
 	}
-	for _, r := range d.Panels["elbs"].Result.Rows {
+	for _, r := range d.Panels["groups"].Result.Rows {
 		if s, ok := r[0].(string); ok {
-			d.ELBs = append(d.ELBs, s)
+			d.Groups = append(d.Groups, s)
 		}
 	}
-	delete(d.Panels, "elbs")
+	delete(d.Panels, "groups")
 	d.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	return d, nil
 }

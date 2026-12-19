@@ -43,10 +43,20 @@
     const stats = $("stats");
     stats.replaceChildren();
     const add = (label, value, cls, title) => stats.append(el("span", { class: cls || "", title: title || "" }, el("b", { text: value }), " " + label));
-    add("rows", fmtInt(s.rows));
+    const tables = s.tables || [];
+    // The dashboard charts HTTP logs; VPC, NLB and WAF tables are SQL only.
+    noDashboard = tables.length > 0 && !tables.some((t) => t.dashboard);
+    const db = document.querySelector('.view-btn[data-view="dashboard"]');
+    db.disabled = noDashboard;
+    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access). These logs are for SQL." : "";
+    if (noDashboard && view === "dashboard") setView("sql");
+    add(tables.length > 1 ? `rows in ${tables.length} tables` : "rows", fmtInt(s.rows), "",
+      tables.map((t) => `${t.table}: ${fmtInt(t.rows)} rows from ${fmtInt(t.files)} files (${t.title})`).join("\n"));
     add("files", fmtInt(s.files));
     if (s.min_time) add("", s.min_time.slice(0, 16) + " → " + s.max_time.slice(0, 16));
     if (s.unparsed_rows) add("unparsed lines", fmtInt(s.unparsed_rows), "warn");
+    if (s.files_unknown) add("files of no known format", fmtInt(s.files_unknown), "warn",
+      "Left out: " + (s.unknown || []).join("\n") + (s.files_unknown > (s.unknown || []).length ? "\n…" : "") + "\nStart with --log-format to read them as one kind of log.");
     if (s.files_skipped) add("unreadable files", fmtInt(s.files_skipped), "warn",
       (s.skipped || []).map(f => `${f.path}: ${f.reason}`).join("\n"));
 
@@ -658,8 +668,16 @@
   const rowsOf = (res) => res.rows.map((r) => Object.fromEntries(res.columns.map((c, i) => [c, r[i]])));
   const num = (v) => (v == null ? null : Number(v));
 
-  const FILTER_LABELS = { elb: "Load balancer", path: "Path", target: "Target", client_ip: "Client", user_agent: "User agent", status: "Status" };
-  let dash = Object.assign({ last: 0, from: "", to: "", filter: {} }, store.get("dash", {}));
+  // The dashboard's words for the table on show (a load balancer, a bucket, ...).
+  const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
+    targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
+  const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status" };
+  const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
+  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {} };
+  let dash = Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
+  if (dash.filter.elb) { dash.filter.group = dash.filter.elb; delete dash.filter.elb; } // saved by older versions
+  let noDashboard = false;
   let dashHistory = [];
   let dashData = null;
   let dashCtrl = null;
@@ -671,7 +689,7 @@
   function setDash(next) {
     dashHistory.push(JSON.parse(JSON.stringify(dash)));
     if (dashHistory.length > 50) dashHistory.shift();
-    dash = Object.assign({ last: 0, from: "", to: "", filter: {} }, next);
+    dash = Object.assign({}, DASH_DEFAULT, next);
     saveDash();
     loadDashboard();
   }
@@ -698,11 +716,13 @@
   };
   $("dash-from").addEventListener("change", onWhen);
   $("dash-to").addEventListener("change", onWhen);
-  $("dash-elb").addEventListener("change", (e) => {
+  $("dash-group").addEventListener("change", (e) => {
     const filter = { ...dash.filter };
-    if (e.target.value) filter.elb = e.target.value; else delete filter.elb;
+    if (e.target.value) filter.group = e.target.value; else delete filter.group;
     setDash({ ...dash, filter });
   });
+  // Another table: its columns mean other things, so its filters go.
+  $("dash-table").addEventListener("change", (e) => setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, table: e.target.value }));
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && view === "dashboard" && dashHistory.length) $("dash-back").click();
   });
@@ -716,13 +736,19 @@
     $("dash-status").textContent = "Loading…";
     renderDashControls();
     try {
-      const d = await api("/api/dashboard", { last: dash.last, from: dash.from, to: dash.to, filter: dash.filter }, ctrl.signal);
+      const d = await api("/api/dashboard", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter }, ctrl.signal);
       if (ctrl !== dashCtrl) return;
       dashData = d;
       $("dash-error").classList.add("hidden");
       renderDashboard();
     } catch (e) {
       if (ctrl !== dashCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      if (dash.table && /cannot chart/.test(e.message)) { // a table from another source
+        dash = { ...DASH_DEFAULT, last: dash.last };
+        saveDash();
+        dashCtrl = null;
+        return loadDashboard();
+      }
       $("dash-error").textContent = e.message;
       $("dash-error").classList.remove("hidden");
       $("dash-status").textContent = "";
@@ -750,27 +776,34 @@
     const chips = $("dash-filters");
     chips.replaceChildren();
     for (const [k, v] of Object.entries(dash.filter)) {
-      if (k === "elb" && d && d.elbs.length > 1) continue; // shown by the picker
-      chips.append(el("span", { class: "chip", title: `${FILTER_LABELS[k] || k}: ${v}` },
-        el("span", { class: "k", text: (FILTER_LABELS[k] || k) + ":" }), " ", el("span", { class: "v", text: v }),
+      if (k === "group" && d && d.groups.length > 1) continue; // shown by the picker
+      chips.append(el("span", { class: "chip", title: `${filterLabel(k)}: ${v}` },
+        el("span", { class: "k", text: filterLabel(k) + ":" }), " ", el("span", { class: "v", text: v }),
         el("button", { class: "x", text: "×", title: "Remove this filter", onclick: () => {
           const filter = { ...dash.filter };
           delete filter[k];
           setDash({ ...dash, filter });
         } })));
     }
-    const sel = $("dash-elb");
-    const elbs = d ? d.elbs.slice() : [];
-    if (dash.filter.elb && !elbs.includes(dash.filter.elb)) elbs.unshift(dash.filter.elb);
-    sel.classList.toggle("hidden", elbs.length < 2);
-    sel.replaceChildren(el("option", { value: "", text: "All load balancers" }), ...elbs.map((x) => el("option", { value: x, text: x })));
-    sel.value = dash.filter.elb || "";
+    const sel = $("dash-group");
+    const groups = d ? d.groups.slice() : [];
+    if (dash.filter.group && !groups.includes(dash.filter.group)) groups.unshift(dash.filter.group);
+    sel.classList.toggle("hidden", groups.length < 2);
+    sel.setAttribute("aria-label", L().group);
+    sel.replaceChildren(el("option", { value: "", text: L().group_all }), ...groups.map((x) => el("option", { value: x, text: x })));
+    sel.value = dash.filter.group || "";
+    const tsel = $("dash-table");
+    const tables = d ? d.tables : [];
+    tsel.classList.toggle("hidden", tables.length < 2);
+    tsel.replaceChildren(...tables.map((x) => el("option", { value: x, text: x })));
+    if (d) tsel.value = d.table;
   }
 
   function renderDashboard() {
     const d = dashData;
     if (!d) return;
     renderDashControls();
+    $("lat-title").textContent = L().latency_chart;
     const from = parseTs(d.from), to = parseTs(d.to);
     const tot = rowsOf(d.panels.totals.result)[0];
     $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}`;
@@ -800,9 +833,9 @@
       el("div", { class: "label", text: label }), el("div", { class: "value", text: value }),
       el("div", { class: "sub", text: sub }), d));
     tile("Requests", fmtCompact(req), `${(req / seconds).toFixed(req / seconds < 10 ? 2 : 0)} per second`, delta(req, prevReq, "rel", 0));
-    tile("5xx errors", fmtPct(r5), `${fmtInt(num(t.s5xx))} · ${fmtInt(num(t.elb_5xx))} from the load balancer`, delta(r5, p5, "pts", 1), r5 >= 1 ? "alert" : "");
+    tile("5xx errors", fmtPct(r5), `${fmtInt(num(t.s5xx))}` + (L().own_5xx ? ` · ${fmtInt(num(t.own_5xx))} ${L().own_5xx}` : " requests"), delta(r5, p5, "pts", 1), r5 >= 1 ? "alert" : "");
     tile("4xx errors", fmtPct(r4), `${fmtInt(num(t.s4xx))} requests`, delta(r4, p4, "pts", 1));
-    tile("p95 response", fmtSec(num(t.p95)), `p50 ${fmtSec(num(t.p50))} · target time`, delta(num(t.p95), num(t.prev_p95), "rel", 1));
+    tile("p95 response", fmtSec(num(t.p95)), `p50 ${fmtSec(num(t.p50))} · ${L().latency}`, delta(num(t.p95), num(t.prev_p95), "rel", 1));
     tile("p99 response", fmtSec(num(t.p99)), "slowest 1% of requests", delta(num(t.p99), num(t.prev_p99), "rel", 1));
     tile("Clients", fmtCompact(num(t.clients)), `${fmtBytes(t.sent_bytes)} sent`, delta(num(t.clients), num(t.prev_clients), "rel", 0));
   }
@@ -819,7 +852,7 @@
     return rowsOf(dashData.panels.series.result).map((r) => {
       const req = num(r.requests);
       return { t: parseTs(r.bucket), requests: req, s2xx: num(r.s2xx), s3xx: num(r.s3xx), s4xx: num(r.s4xx), s5xx: num(r.s5xx),
-        elb5: num(r.elb_5xx), r5: req ? (100 * num(r.s5xx)) / req : null, r4: req ? (100 * num(r.s4xx)) / req : null,
+        own5: num(r.own_5xx), r5: req ? (100 * num(r.s5xx)) / req : null, r4: req ? (100 * num(r.s4xx)) / req : null,
         p50: num(r.p50), p95: num(r.p95), p99: num(r.p99) };
     });
   }
@@ -1029,22 +1062,21 @@
       el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
       tipRow("", "Requests", fmtInt(p.requests)),
       ...STATUS_SERIES.filter((s) => p[s.key]).map((s) => tipRow(s.cls, s.label, fmtInt(p[s.key]))),
-      ...(p.elb5 ? [tipRow("c-5xx", "5xx from the load balancer", fmtInt(p.elb5))] : []),
+      ...(p.own5 ? [tipRow("c-5xx", "5xx " + L().own_5xx, fmtInt(p.own5))] : []),
       tipRow("c-5xx", "5xx rate", fmtPct(p.r5)), tipRow("c-4xx", "4xx rate", fmtPct(p.r4)),
       ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))));
   }
 
   // ---- tables
   const PANELS = [
-    { id: "errors", title: "Errors by status and reason", key: "status", col: "status",
+    { id: "errors", title: "Errors by status and reason", key: "status",
       hint: "Click a row to see only that status code" },
-    { id: "paths", title: "Paths with the most errors", key: "path", col: "path",
+    { id: "paths", title: "Paths with the most errors", key: "path",
       hint: "Numbers and UUIDs in paths are grouped as {n} and {uuid}" },
-    { id: "targets", title: "Targets", key: "target", col: "target",
-      hint: "elb_5xx: the load balancer answered 5xx itself (target unreachable, timed out or none healthy)" },
-    { id: "slow_paths", title: "Slowest paths", key: "path", col: "path", hint: "Target response time, paths with 5+ requests" },
-    { id: "clients", title: "Top clients", key: "client_ip", col: "client_ip" },
-    { id: "user_agents", title: "Top user agents", key: "user_agent", col: "user_agent" },
+    { id: "targets", title: () => L().targets, key: "target", hint: () => L().targets_hint },
+    { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
+    { id: "clients", title: "Top clients", key: "client_ip" },
+    { id: "user_agents", title: "Top user agents", key: "user_agent" },
   ];
 
   function renderPanels() {
@@ -1054,11 +1086,13 @@
       const panel = dashData.panels[p.id];
       if (!panel) continue;
       const res = panel.result;
-      const head = el("div", { class: "panel-head" }, el("h3", { text: p.title }),
+      const title = typeof p.title === "function" ? p.title() : p.title;
+      const hint = typeof p.hint === "function" ? p.hint() : p.hint;
+      const head = el("div", { class: "panel-head" }, el("h3", { text: title }),
         el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
-          onclick: () => { setView("sql"); openSql(panel.sql, p.title, true); } }));
+          onclick: () => { setView("sql"); openSql(panel.sql, title, true); } }));
       const card = el("section", { class: "panel" }, head);
-      if (p.hint) card.append(el("div", { class: "panel-hint", text: p.hint }));
+      if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
       if (!res.rows.length) {
         card.append(el("div", { class: "panel-empty", text: "Nothing in this range." }));
         box.append(card);
@@ -1067,14 +1101,14 @@
       const numeric = res.types.map((t) => NUMERIC.test(t));
       const reqCol = res.columns.indexOf("requests");
       const maxReq = Math.max(...res.rows.map((r) => Number(r[reqCol]) || 0));
-      const keyCol = res.columns.indexOf(p.col);
+      const keyCol = 0; // every panel lists what it filters by first
       const table = el("table", { class: "mini" });
       table.append(el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", text: c })))));
       const body = el("tbody");
       for (const r of res.rows) {
         const value = r[keyCol];
         const active = dash.filter[p.key] === String(value);
-        const tr = el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${FILTER_LABELS[p.key].toLowerCase()} ${value === "" ? "(empty)" : value}`,
+        const tr = el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(p.key).toLowerCase()} ${value === "" ? "(empty)" : value}`,
           onclick: () => { if (!active) addFilter(p.key, value === "" ? "" : value); } });
         r.forEach((v, i) => {
           const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
@@ -1100,6 +1134,7 @@
   // --------------------------------------------------------------- views
   let view = store.get("view", "dashboard");
   function setView(v) {
+    if (v === "dashboard" && noDashboard) v = "sql";
     view = v;
     store.set("view", v);
     document.querySelectorAll(".view-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
@@ -1130,6 +1165,6 @@
     renderTabs();
     renderHistory();
     saveTabs();
-    setView(view === "sql" ? "sql" : "dashboard");
+    setView(view === "sql" || noDashboard ? "sql" : "dashboard");
   })();
 })();
