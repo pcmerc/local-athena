@@ -88,6 +88,7 @@ type cli struct {
 	follow      bool
 	followEvery time.Duration
 	events      string
+	alerts      alertFlags
 
 	profile    string
 	region     string
@@ -125,6 +126,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself")
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
+	fs.Var(&c.alerts, "alert", "with --follow: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m or stale>20m (no new logs for 20 minutes); repeat it or separate rules with commas")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
@@ -243,7 +245,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	if c.follow {
+	if c.follow || len(c.alerts) > 0 {
 		if err := checkFollow(c, dates, time.Now()); err != nil {
 			return err
 		}
@@ -259,6 +261,10 @@ func run(args []string) error {
 		Dates:       dates,
 		Threads:     c.threads,
 		MemoryLimit: c.memoryLimit,
+		Alerts:      c.alerts,
+		OnAlert: func(a engine.AlertChange) {
+			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), a.Message)
+		},
 	}
 	src := pos[0]
 	interactive := term.IsTerminal(int(os.Stderr.Fd()))
@@ -415,7 +421,10 @@ func run(args []string) error {
 	if c.follow {
 		following.Store(true)
 		fmt.Fprintf(os.Stderr, "Following %s: checking for new logs every %s.\n", src, shortDuration(c.followEvery))
-		go e.Follow(ctx, c.followEvery, followReport(e.Stats().Generation))
+		if len(c.alerts) > 0 {
+			fmt.Fprintf(os.Stderr, "Alerts: %s (a line here when one starts or ends).\n", strings.ReplaceAll(c.alerts.String(), ",", ", "))
+		}
+		go e.Follow(ctx, c.followEvery, followReport(e.Stats()))
 	}
 	if !c.noBrowser {
 		openBrowser(url)
@@ -423,11 +432,38 @@ func run(args []string) error {
 	return srv.Serve(ctx)
 }
 
+// alertFlags collects --alert rules, from repeated flags or a comma list.
+type alertFlags []engine.AlertRule
+
+func (a *alertFlags) String() string {
+	var s []string
+	for _, r := range *a {
+		s = append(s, r.Text)
+	}
+	return strings.Join(s, ",")
+}
+
+func (a *alertFlags) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		r, err := engine.ParseAlertRule(part)
+		if err != nil {
+			return err
+		}
+		*a = append(*a, r)
+	}
+	return nil
+}
+
 // checkFollow refuses --follow where it could not do anything.
 func checkFollow(c cli, dates engine.DateRange, now time.Time) error {
 	switch {
 	case c.execute != "" || c.repl:
 		return errors.New("--follow is for the web UI; leave it out with -e and --repl")
+	case len(c.alerts) > 0 && !c.follow:
+		return errors.New("--alert needs --follow: alerts are checked each time new logs are looked for")
 	case c.followEvery < 10*time.Second:
 		return fmt.Errorf("--follow-every %s is too often: give 10s or more", c.followEvery)
 	case !dates.Until.IsZero() && dates.Until.Before(now.UTC().Truncate(24*time.Hour)):
@@ -448,8 +484,12 @@ func recentDates(d engine.DateRange, now time.Time) engine.DateRange {
 
 // followReport prints what each --follow check found: new files, and a
 // failure once (not every minute while it lasts), then when it is over.
-func followReport(gen uint64) func(engine.LoadStats, error) {
+func followReport(last engine.LoadStats) func(engine.LoadStats, error) {
 	var failing string
+	// What the terminal calls new logs: more or fewer rows or files, or a
+	// newer entry. The generation also moves for event markers, which aren't.
+	logs := func(st engine.LoadStats) string { return fmt.Sprint(st.Rows, st.FilesTotal, st.MaxTime) }
+	seen := logs(last)
 	return func(st engine.LoadStats, err error) {
 		at := time.Now().Format("15:04:05")
 		if err != nil {
@@ -463,10 +503,10 @@ func followReport(gen uint64) func(engine.LoadStats, error) {
 			fmt.Fprintf(os.Stderr, "%s checking for new logs works again\n", at)
 			failing = ""
 		}
-		if st.Generation == gen {
-			return // nothing changed (--lazy maps every file on each check)
+		if logs(st) == seen {
+			return // nothing new (--lazy maps every file on each check)
 		}
-		gen = st.Generation
+		seen = logs(st)
 		fmt.Fprintf(os.Stderr, "%s new logs: %d rows from %s in all\n", at, st.Rows, plural(st.FilesTotal, "file"))
 	}
 }

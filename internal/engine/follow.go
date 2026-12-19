@@ -26,6 +26,7 @@ type Status struct {
 	Files      int           `json:"files"`
 	MaxTime    any           `json:"max_time"`
 	Follow     *FollowStatus `json:"follow,omitempty"`
+	Alerts     []Alert       `json:"alerts,omitempty"`
 }
 
 // Status returns the data's generation and how following is going. It is
@@ -38,6 +39,7 @@ func (e *Engine) Status() Status {
 	}
 	e.statsMu.RUnlock()
 	st.Follow = e.followStatus()
+	st.Alerts = e.Alerts()
 	return st
 }
 
