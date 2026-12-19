@@ -1546,10 +1546,16 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // A value in a code span: backticks cannot be escaped there, so they and
   // line breaks become plain quotes and spaces.
   const mdCode = (s) => String(s).replace(/[\r\n\t]+/g, " ").replace(/`/g, "'");
-  // A table cell's code span: a | still ends the cell there unless escaped.
+  // A table cell's code span. A | still ends the cell there unless escaped,
+  // and some renderers (marked) read \ and the character after it as a pair
+  // first, so a | stays in the cell only with an odd number of backslashes
+  // right before it: \| in a value would otherwise end the cell and leave
+  // the rest outside the code span, live. A run already odd gets two more
+  // (one more is shown); an even one, none included, gets one.
   const mdCell = (s) => {
     const t = mdCode(s).trim();
-    return t === "" ? "" : "`" + t.replace(/\|/g, "\\|") + "`";
+    if (t === "") return "";
+    return "`" + t.replace(/(\\*)\|/g, (_, run) => run + (run.length % 2 ? "\\\\|" : "\\|")) + "`";
   };
 
   function setDash(next) {
