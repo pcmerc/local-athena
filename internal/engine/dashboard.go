@@ -437,6 +437,7 @@ ORDER BY requests DESC
 LIMIT 10`)
 	}
 
+	queries["suspects"] = q(suspectsSQL(geo, e.wafTable()))
 	if c := changesSQL(spec, req.Filter, geo); c != "" {
 		queries["changes"] = q(c)
 	}
