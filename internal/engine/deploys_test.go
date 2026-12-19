@@ -94,4 +94,15 @@ func TestDeploys(t *testing.T) {
 	if err != nil || len(d.Deploys) != 0 {
 		t.Errorf("other load balancer: %v %+v", err, d.Deploys)
 	}
+	d, err = e.Dashboard(ctx, DashboardRequest{Last: -1, Filter: DashboardFilter{Group: "app/lb-a/1"}})
+	if err != nil || len(d.Deploys) != 3 {
+		t.Errorf("its load balancer: %v %+v", err, d.Deploys)
+	}
+	// A filter value is only ever a value.
+	for _, hostile := range []string{"x' OR '1'='1", `x\' OR 1=1 --`, "app/lb-a/1' --"} {
+		d, err = e.Dashboard(ctx, DashboardRequest{Last: -1, Filter: DashboardFilter{Group: hostile}})
+		if err != nil || len(d.Deploys) != 0 {
+			t.Errorf("group %q: %v %+v", hostile, err, d.Deploys)
+		}
+	}
 }

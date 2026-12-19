@@ -6,7 +6,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
@@ -61,8 +60,11 @@ func (e *Engine) deploys(ctx context.Context, t string, spec *logformat.Dash, gr
 		lookTo = dataTo
 	}
 	where := fmt.Sprintf("time >= %s AND time < %s AND (%s) IS NOT NULL", tsLiteral(lookFrom), tsLiteral(lookTo), spec.Backend)
+	var args []any
 	if group != "" {
-		where += fmt.Sprintf(" AND CAST(%s AS VARCHAR) = %s", spec.Group, alb.SQLString(group))
+		// The filter comes from the request: a bind parameter, never SQL text.
+		where += fmt.Sprintf(" AND CAST(%s AS VARCHAR) = ?", spec.Group)
+		args = append(args, group)
 	}
 	// Requests per target and minute, then each target's gaps: a start is a
 	// minute with nothing from that target for the quiet time before it (in
@@ -96,7 +98,7 @@ WHERE last >= %s AND last < %s
 		spec.Backend, spec.Group, t, where, int(deployQuiet.Seconds()), deployQuietRequests, deployMinRequests,
 		tsLiteral(from), tsLiteral(to), tsLiteral(lookFrom),
 		tsLiteral(from), tsLiteral(to), tsLiteral(lookTo))
-	rows, err := e.db.QueryContext(ctx, q)
+	rows, err := e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
