@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -79,7 +80,8 @@ func TestExportParquet(t *testing.T) {
 			t.Errorf("%s read back: %d rows over %d days, %v; want %d over 2", x.Table, n, days, err, x.Rows)
 		}
 	}
-	if fi, err := os.Stat(out); err != nil || fi.Mode().Perm() != 0o700 {
+	// Windows has no Unix permission bits to check.
+	if fi, err := os.Stat(out); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700) {
 		t.Errorf("the new folder: %v, %v", fi.Mode().Perm(), err)
 	}
 
