@@ -32,6 +32,7 @@ var (
 	agents = []string{
 		"Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
 		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
 		"curl/8.7.1", "ELB-HealthChecker/2.0", "python-requests/2.32.3",
 	}
 	// Two sets of targets, swapped by a deploy every day at deployAt.
@@ -243,7 +244,7 @@ func Write(dir string, o Options) ([]string, error) {
 	case o.Format == "all":
 		formats = Formats
 	case o.Format != "":
-		if _, ok := layouts[o.Format]; !ok {
+		if _, ok := layouts[o.Format]; !ok && o.Format != "cloudtrail" {
 			return nil, fmt.Errorf("no sample for log format %q: use one of %s, or all", o.Format, strings.Join(Formats, ", "))
 		}
 		formats = []string{o.Format}
@@ -257,6 +258,16 @@ func Write(dir string, o Options) ([]string, error) {
 	perFile := max(1, o.Rows/(o.Days*o.FilesPerDay))
 	var written []string
 	for _, format := range formats {
+		if format == "cloudtrail" {
+			// One JSON document a file. Its own random numbers keep the
+			// other logs as they were.
+			ps, err := writeCloudTrail(dir, rand.New(rand.NewSource(o.Seed+3)), o, perFile)
+			written = append(written, ps...)
+			if err != nil {
+				return written, err
+			}
+			continue
+		}
 		lay := layouts[format]
 		var hits []albHit
 		if format == "alb" && link {

@@ -78,8 +78,10 @@ func (e *Engine) ExportParquet(ctx context.Context, o ExportOptions) ([]Exported
 		return nil, err
 	}
 	// Inside the logs folder, the next run would read the export as logs.
-	if rel, err := filepath.Rel(filepath.FromSlash(e.sourceRoot), dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("%s is inside the logs folder, where the next run would read the export as more logs; pick a folder outside it", dir)
+	for _, s := range e.sources {
+		if within(filepath.FromSlash(s.root), dir) {
+			return nil, fmt.Errorf("%s is inside the logs folder %s, where the next run would read the export as more logs; pick a folder outside it", dir, s.label)
+		}
 	}
 	var tables []*tableSet
 	all := e.tablesNow()
@@ -289,14 +291,27 @@ func (e *Engine) exportTable(ctx context.Context, t *tableSet, dir, codec string
 }
 
 // exportSourceExpr is source_file without this machine's folders: relative
-// to the source folder, while files from S3 keep their s3:// URI.
+// to the source folder (with several, to the source's short name), while
+// files from S3 keep their s3:// URI.
 func (e *Engine) exportSourceExpr() string {
-	if e.opts.SourceLabel != e.sourceRoot {
+	var whens []string
+	several := len(e.origins()) > 1
+	for _, s := range e.byRoot {
+		if s.label != s.root {
+			continue
+		}
+		prefix := s.label + "/"
+		to := "''"
+		if several {
+			to = alb.SQLString(s.name + "/")
+		}
+		whens = append(whens, fmt.Sprintf("WHEN starts_with(source_file, %s) THEN concat(%s, substr(source_file, %d))",
+			alb.SQLString(prefix), to, utf8.RuneCountInString(prefix)+1))
+	}
+	if len(whens) == 0 {
 		return "source_file"
 	}
-	prefix := e.sourceRoot + "/"
-	return fmt.Sprintf("CASE WHEN starts_with(source_file, %s) THEN substr(source_file, %d) ELSE source_file END",
-		alb.SQLString(prefix), utf8.RuneCountInString(prefix)+1)
+	return "CASE " + strings.Join(whens, " ") + " ELSE source_file END"
 }
 
 type columnType struct {

@@ -37,7 +37,7 @@ func TestPrune(t *testing.T) {
 	// Before tracking: everything is old, and gets a fresh start.
 	write(t, j("db", "old-1.duckdb"), 100, days(90))
 	write(t, j("s3", "bucket", "AWSLogs", "a.log.gz"), 10, days(90))
-	if err := Use(dir, "", "", days(40)); err != nil {
+	if err := Use(dir, "", nil, days(40)); err != nil {
 		t.Fatal(err)
 	}
 	if fi, _ := os.Stat(j("db", "old-1.duckdb")); !fi.ModTime().Equal(days(40)) {
@@ -48,7 +48,7 @@ func TestPrune(t *testing.T) {
 	}
 	// The fresh start happens once.
 	write(t, j("db", "old-2.duckdb"), 100, days(90))
-	Use(dir, "", "", days(39))
+	Use(dir, "", nil, days(39))
 	if fi, _ := os.Stat(j("db", "old-2.duckdb")); !fi.ModTime().Equal(days(90)) {
 		t.Fatal("a second fresh start")
 	}
@@ -57,15 +57,15 @@ func TestPrune(t *testing.T) {
 	write(t, j("db", "old-1.duckdb.tmp", "spill"), 7, days(40))
 	write(t, j("db", "recent.duckdb"), 100, days(50))
 	write(t, j("db", "current.duckdb"), 100, days(60))
-	if err := Use(dir, j("db", "recent.duckdb"), "", days(2)); err != nil {
+	if err := Use(dir, j("db", "recent.duckdb"), nil, days(2)); err != nil {
 		t.Fatal(err)
 	}
 	// An old source, and a newer one inside it (a longer prefix).
 	outer, inner := j("s3", "bucket", "AWSLogs"), j("s3", "bucket", "AWSLogs", "123", "elb")
 	write(t, filepath.Join(outer, "b.log.gz"), 10, days(45))
 	write(t, filepath.Join(inner, "2026", "c.log.gz"), 20, days(45))
-	Use(dir, "", outer, days(35))
-	Use(dir, "", inner, days(1))
+	Use(dir, "", []string{outer}, days(35))
+	Use(dir, "", []string{inner}, days(1))
 	// Downloaded just now, in an old source: stays.
 	write(t, filepath.Join(outer, "new.log.gz"), 10, now)
 	// Things that are not ours to remove.
@@ -180,7 +180,7 @@ func TestPruneRefusesSharedCache(t *testing.T) {
 	if _, err := List(cache); err == nil {
 		t.Fatal("List took a cache anyone can change")
 	}
-	if err := Use(cache, "", "", time.Now()); err == nil {
+	if err := Use(cache, "", nil, time.Now()); err == nil {
 		t.Fatal("Use took a cache anyone can change")
 	}
 	if _, err := os.Stat(doc); err != nil {

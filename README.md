@@ -3,8 +3,8 @@
 Query AWS logs with SQL on your own machine: point it at a folder (or an
 `s3://` prefix) and a SQL editor opens in your browser. It reads Application,
 Network and Classic Load Balancer access logs, CloudFront standard logs, S3
-server access logs, VPC Flow Logs and AWS WAF logs, and works out which is
-which by itself. It works like Athena, without the Glue table, partitions or per-query
+server access logs, VPC Flow Logs, AWS WAF logs and CloudTrail logs, and
+works out which is which by itself. It works like Athena, without the Glue table, partitions or per-query
 bill.
 
 ```bash
@@ -17,7 +17,23 @@ are new.
 
 ## Install
 
-Download a binary from the [releases page](../../releases): Linux and macOS
+With [Homebrew](https://brew.sh), on macOS or Linux:
+
+```bash
+brew install pcmerc/tap/local-athena
+```
+
+With [Scoop](https://scoop.sh), on Windows:
+
+```powershell
+scoop install https://github.com/pcmerc/local-athena/releases/latest/download/local-athena.json
+```
+
+`brew upgrade local-athena` and `scoop update local-athena` get new
+releases. Both install the same binaries as the releases page, checked
+against their SHA-256.
+
+Or download a binary from the [releases page](../../releases): Linux and macOS
 (amd64 and arm64) and Windows (amd64, a single `.exe` in a zip). The Linux
 builds run on any distro with glibc 2.28 or newer, such as Ubuntu 20.04+,
 Debian 10+, RHEL 8+ and Amazon Linux 2. There is also a [Docker
@@ -51,7 +67,9 @@ This uses your normal AWS credentials (environment variables,
 `~/.aws/config`, SSO, `--profile`). It needs `s3:ListBucket` and
 `s3:GetObject`, and it detects the bucket's region. New files are downloaded
 to `--cache-dir` (default `~/.cache/local-athena/s3/…`) and then imported;
-files you already have are never downloaded again. With `--since` and a
+files you already have are never downloaded again. An object larger than
+4 GB is skipped with a warning (AWS writes log files of megabytes; one that
+size would fill the disk). With `--since` and a
 prefix that ends at the region folder, it lists only the day folders it
 needs, not the bucket's whole history. Press **Reload logs** in the UI to
 pull new files.
@@ -61,6 +79,34 @@ similar services. An endpoint must be `https://`, or plain `http://` on this
 machine (`localhost`, `127.0.0.1`, `::1`): over plain HTTP anyone on the
 network reads the logs and could change them. For a server on a network you
 trust, `--s3-allow-http` lets an `http://` endpoint on another host through.
+
+### Several sources at once
+
+```bash
+local-athena s3://prod-logs/AWSLogs/111111111111/elasticloadbalancing/us-east-1/ \
+             s3://prod-logs/AWSLogs/222222222222/elasticloadbalancing/us-east-1/ \
+             ./downloaded-logs --since 1d
+```
+
+Give any number of folders, files and `s3://` locations, and they are read
+together, as if they were one folder: the logs of each kind go into one
+table (`alb_logs` holds every account's load balancers), so the dashboard,
+traces, alerts and queries cover all of them. `source_file` says which file
+a row came from, and `log_source(source_file)` gives its source's short
+name: the `s3://` location, or the folder's name (with the folders above it
+when two have the same name). Above the dashboard a **Source** picker charts
+one of them, "What changed" can point at one, and the samples gain
+**Rows per source**:
+
+```sql
+SELECT log_source(source_file) AS source, count(*) FROM alb_logs GROUP BY 1;
+```
+
+Each `s3://` location is synced on its own. A source inside another (a
+folder and one of its subfolders, or `s3://b/AWSLogs/` and
+`s3://b/AWSLogs/111111111111/`) is refused, since its files would be read
+twice; the same one given twice is read once. A set of sources has its own
+cache, whatever order they come in.
 
 ### Following new logs
 
@@ -234,6 +280,53 @@ the usual flags (`--since`, `--cache-dir`, `--profile`…), imports what is
 new into the cache, and leaves no events behind. `stale>20m` checks against
 the clock: no new logs for 20 minutes.
 
+#### Prometheus metrics
+
+With `--metrics`, the web UI also serves `/metrics` for Prometheus: what is
+loaded, how far behind the logs are, how `--follow` and each `--alert` rule
+stand, and the queries run. Scraping runs no query over the logs: these are
+figures local-athena already holds.
+
+`/metrics` has a bearer token of its own. That token reads these figures and
+nothing else (no logs, no SQL), and the page's token doesn't open
+`/metrics`. Give it from a variable or a file, so it stays out of `ps` and
+your shell history:
+
+```bash
+(umask 077; openssl rand -base64 32 > metrics-token)
+local-athena ./logs --follow --alert '5xx>2%' --metrics-token ./metrics-token
+local-athena ./logs --follow --metrics-token env:LA_METRICS   # set by your service manager or container
+```
+
+`--metrics` alone makes a new token for each run and prints it at start.
+A file that every user can change is refused, and one that every user can
+read gets a warning.
+
+```yaml
+scrape_configs:
+  - job_name: local-athena
+    authorization:
+      credentials_file: /etc/prometheus/local-athena-token   # the same token
+    static_configs:
+      - targets: ["127.0.0.1:8642"]
+```
+
+| Metric | |
+|---|---|
+| `local_athena_rows`, `local_athena_files`, `local_athena_unparsed_rows` | per `table` (and `format`) |
+| `local_athena_newest_log_time_seconds` | the newest entry per table: `time() - local_athena_newest_log_time_seconds` is how far behind the logs are |
+| `local_athena_files_unknown`, `local_athena_files_skipped` | files left out: no known format, or unreadable |
+| `local_athena_data_changes_total`, `local_athena_data_changed_time_seconds` | loads that changed the data, and when the last one did |
+| `local_athena_follow_last_check_time_seconds`, `local_athena_follow_failures`, `local_athena_follow_interval_seconds` | with `--follow`: the last check for new logs, and checks in a row that failed |
+| `local_athena_alert_firing`, `local_athena_alert_value`, `local_athena_alert_fired_total`, `local_athena_alert_check_failed` | with `--alert` (and `--slo` burn rates), per `rule`, `table` and `metric`: firing or not, the last value (percent for 5xx and 4xx, seconds for latency and `stale`, a count for `requests`), how often it fired |
+| `local_athena_queries_total`, `local_athena_query_failures_total`, `local_athena_query_seconds_total` | SQL run from the UI, pinned panels and the terminal |
+| `local_athena_info`, `local_athena_start_time_seconds` | versions (labels), and when it started |
+
+Beyond this machine (`--host 0.0.0.0`), the scrape is plain HTTP like the
+UI, so anyone who can watch the traffic can take that token. It still opens
+only `/metrics`. A Prometheus that reaches local-athena by a DNS name needs
+that name in `--allow-host`.
+
 ### Converting to Parquet
 
 `local-athena export` writes each table as Parquet: a folder per table and
@@ -288,10 +381,12 @@ local-athena ./demo-logs
 ```
 
 That writes ALB logs. `--log-format cloudfront` (or `nlb`, `elb`, `s3`,
-`vpc`, `waf`) writes another kind, and `--log-format all` writes every kind
+`vpc`, `waf`, `cloudtrail`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
-request's trace ID, as AWS does, so the trace view has something to follow.
+request's trace ID, as AWS does, so the trace view has something to follow,
+and the CloudTrail logs hold a daily deploy and a security group change just
+before the incident, marked on the charts.
 When there are ALB logs, their last day also has a few suspicious clients
 to find: a scanning tool probing for secrets, a client guessing
 passwords, and a burst. A deploy replaces the targets every day at 13:55
@@ -430,16 +525,21 @@ It opens on the **Dashboard**, built for "what just happened?":
   (or `Esc`) undoes it.
 - **What changed**: the range against the period it is compared with. It
   lists what moved most: a target whose 5xx rate jumped, a path that got
-  slow, a status code that appeared, a client or user agent that turned up
-  with a flood of requests or went quiet. A rate counts only when it rose
+  slow, a status code that appeared, a client, user agent or
+  [kind of client](#kinds-of-client) that turned up with a flood of
+  requests or went quiet. A rate counts only when it rose
   above both its own rate before and everyone else's now. So when one
   target fails and every path fails with it, the target is listed, not each
   path. Click a row to filter by it. Over a long range a short spike can be
   lost; drag across it on a chart to compare it with the minutes before.
 - Tables of errors by status and reason, paths with the most errors and the
   slowest paths (numbers and UUIDs grouped, so `/orders/{n}`), targets,
-  clients and user agents. Click a row to filter the whole dashboard by it;
+  clients and user agents (each with its kind, software and operating
+  system). Click a row to filter the whole dashboard by it;
   **Open in SQL** takes the panel's query to the editor.
+- **Kinds of client**: requests by browsers, phones and tablets, bots and
+  scripts, with each kind's busiest software. Click one to see only that
+  kind. See [Kinds of client](#kinds-of-client).
 - **Suspicious clients**: clients flagged for what they did, not how much.
   The signals are probing for secrets and admin pages (`/.env`, `/.git/`,
   `/wp-login.php`, `/phpmyadmin`, backups, path traversal and the like), a
@@ -448,7 +548,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   minute and 10× the usual client's busiest minute), or requests the WAF
   blocked, when WAF logs are loaded alongside. Each row says why it was
   flagged. These are leads to look at, not verdicts: an uptime checker
-  polling a missing page looks like a failing client.
+  polling a missing page looks like a failing client. **Block…** turns
+  them into files for an AWS WAF IP set; see
+  [Blocking suspicious clients](#blocking-suspicious-clients).
 - **TLS**, for the question before tightening a load balancer's security
   policy: who would it cut off? **TLS versions and ciphers** lists what
   clients connected with (`none` is plain HTTP), noting old protocols (TLS
@@ -462,6 +564,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   `none`). For ALB, Classic ELB, CloudFront and S3 access logs; NLB TLS
   logs have SQL samples for the same. Check the cipher list of the AWS
   policy you have in mind before you switch.
+- **Your own panels**: pin a [saved query](#saved-queries) and it runs on the
+  dashboard over the range and filters on show, as a table, bars or a line.
 - Ranges from the last 15 minutes to the last 7 days *of the logs* (not of the
   clock, since logs are often a few days old), all of them, or exact UTC
   times. With several load balancers in the logs, a picker narrows to one.
@@ -507,6 +611,31 @@ It opens on the **Dashboard**, built for "what just happened?":
     also goes quiet. They are worked out from the logs each time, so links
     don't carry them; untick **Mark target changes** in **Events** to hide
     them.
+  - **Infrastructure changes from CloudTrail**: with CloudTrail logs among
+    the sources (`AWSLogs/<account>/CloudTrail/…`), the calls that changed
+    something show as purple dotted lines, such as
+    "RevokeSecurityGroupIngress (ec2)", with who made the call, what it
+    changed (the security group, target group, service, role, …), the
+    region and the account in the tooltip and the report. Only calls that
+    worked and wrote something are marked, never reads or calls that were
+    denied, and the latest 200 in the range at most; the dashboard's filters
+    don't apply to them. Which calls count is up to `--cloudtrail-marks`.
+    By default it is changes to networking (security groups, routes, network
+    ACLs, gateways, endpoints, WAF, CloudFront distributions), load
+    balancers and auto scaling, compute and containers (instances, launch
+    templates, ECS services and task definitions, EKS, Lambda functions),
+    IAM, Route 53, certificates and deployments (CodeDeploy,
+    CloudFormation, Elastic Beanstalk, API Gateway). Rules are
+    `service:Call`, with `*` matching anything; given as they are they
+    replace the defaults, with `+` before each they add to them, and `off`
+    marks none:
+
+    ```bash
+    local-athena ./logs --cloudtrail-marks +rds:Modify*,+s3:PutBucketPolicy   # the defaults and these
+    local-athena ./logs --cloudtrail-marks ecs:UpdateService,codedeploy:*     # only deploys
+    ```
+
+    Untick **Mark infrastructure changes** in **Events** to hide them.
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its
@@ -602,6 +731,95 @@ account) or IPinfo Lite, pass them, or the folder they're in, with
 `--geoip`. Several files work as one: a country database and an ASN
 database together give both. `--geoip off` turns GeoIP off.
 
+### Blocking suspicious clients
+
+**Block…** on the Suspicious clients panel makes three files from the
+suspicious clients in the range and filters on show (all of them, up to
+10,000, not just the 15 the panel lists):
+
+| File | What it is |
+|---|---|
+| `local-athena-suspects.csv` | The evidence: every suspicious client, why it was flagged, its requests, busiest minute, 4xx share, WAF blocks, when it was first and last seen, and whether it is on the blocklist |
+| `local-athena-blocklist-ipv4.json` (and `-ipv6`) | A new WAF IP set of the addresses, as `aws wafv2 create-ip-set` takes it |
+| `local-athena-blocklist.sh` | A script that adds the addresses to an IP set you have |
+
+local-athena never calls AWS: you look at the evidence, then run the
+commands yourself. To make a new IP set:
+
+```bash
+aws wafv2 create-ip-set --cli-input-json file://local-athena-blocklist-ipv4.json
+```
+
+then add a rule to your web ACL that blocks requests from it (an IP set
+reference statement). The JSON is for load balancers (`REGIONAL`); for
+CloudFront, change `Scope` to `CLOUDFRONT` and add `--region us-east-1`.
+
+To add the addresses to an IP set you already have:
+
+```bash
+sh local-athena-blocklist.sh IP_SET_NAME IP_SET_ID REGIONAL
+```
+
+`update-ip-set` replaces a set's whole list, so the script reads the set
+first and sends the old addresses and the new together. It takes the IPv4
+or IPv6 addresses to match the set, shows what it would add, and asks
+before it changes anything (`--yes` skips the question). It needs the AWS
+CLI and `wafv2:GetIPSet` and `wafv2:UpdateIPSet`. If the set changes while
+it runs, AWS refuses the update rather than losing the change.
+
+Only addresses go on the list, each checked and written back as a `/32` or
+`/128`, so nothing else from a log reaches the files. Private, loopback and
+other non-public addresses are left out (the CSV says so): a WAF in front
+of an internet-facing load balancer sees public ones, and blocking your own
+network is rarely the fix. Blocking a shared address, such as a company
+proxy, a NAT or a mobile carrier's, blocks everyone behind it.
+
+### Kinds of client
+
+The **Kinds of client** panel sorts requests by what each client's
+User-Agent header says it is:
+
+| Kind | What counts |
+|---|---|
+| `browser` | a browser (or an app that names itself) on a desktop or laptop |
+| `mobile` | a browser or app on a phone or tablet |
+| `bot` | a crawler, monitor or other bot that says it is one: Googlebot, bingbot, ELB-HealthChecker, kube-probe, uptime checkers, Censys |
+| `script` | an HTTP library, command-line tool or scanner: curl, wget, python-requests, Go, Java, okhttp, the AWS CLI and SDKs, sqlmap, Nuclei, … |
+| `other` | a user agent the rules don't know |
+| `none` | no user agent at all (empty or `-`) |
+
+Click a row to filter the dashboard by that kind (`#dashboard&ua_kind=bot`
+in a link); the filter takes those six words and nothing else. A user agent
+is only what the client says it is: a scanner can call itself Chrome, so a
+kind is a lead, not proof. The **Suspicious clients** panel goes by what
+clients did instead.
+
+SQL gets five functions over a User-Agent header. They take text and
+return NULL for NULL:
+
+```sql
+SELECT ua_kind(user_agent) AS kind, ua_family(user_agent) AS software, count(*)
+FROM alb_logs
+GROUP BY ALL ORDER BY 3 DESC;
+```
+
+| Function | Returns |
+|---|---|
+| `ua_kind(ua)` | `browser`, `mobile`, `bot`, `script`, `other`, or `none` for no header |
+| `ua_family(ua)` | the browser, bot or library, such as `Chrome`, `Googlebot` or `curl`; `Other` if not known |
+| `ua_version(ua)` | the family's version, such as `120.0.6099` |
+| `ua_os(ua)` | the operating system, such as `Windows`, `Mac OS X`, `iOS` or `Android`; `Other` if not known |
+| `ua_device(ua)` | the device, such as `iPhone`, `Mac` or `Spider` (a bot); `Other` if not known |
+
+Headers are read on your machine with [ua-parser](https://github.com/ua-parser/uap-core)'s
+rules (uap-core v0.18.0, Apache License 2.0). The rules are bundled in
+`internal/useragent`, and their license, `LICENSE-uap-core`, ships in every
+release archive and in the image. The kinds are local-athena's own on
+top of them: ua-parser names the software, and local-athena sorts it.
+Only the first 2,048 bytes of a header are read. Each header is read once
+and remembered (up to 100,000 of them), and the panels and the filter read
+each distinct header once, not each request.
+
 The **SQL** view:
 
 - SQL editor with highlighting, tabs that survive a page reload, and
@@ -642,6 +860,45 @@ query a tab was opened from replaces it without asking. In the terminal,
 `.saved` lists them, `.run NAME` runs one and `.save NAME` saves the last
 query you ran (`.save! NAME` replaces one).
 
+**Your own dashboard panels.** A saved query can sit on the dashboard, above
+the built-in panels, and run over whatever range and filters are on show. Pin
+it with ☆ in the Saved tab, or put a `-- panel:` line among the comments it
+starts with:
+
+```sql
+-- Slowest paths
+-- panel: bar
+SELECT request_url AS path, count(*) AS requests,
+       round(quantile_cont(target_processing_time, 0.95), 3) AS p95
+FROM {table}
+WHERE time >= {from} AND time < {to} AND {filter}
+GROUP BY 1 ORDER BY p95 DESC NULLS LAST LIMIT 10
+```
+
+`table` shows the rows, `bar` adds a bar behind the first number column that
+measures something (not a status code or an id), and `line` draws up to four
+number columns along the first time column (without one, along the text
+column that tells rows apart best). The panel's menu switches
+between the three and its × unpins it; both rewrite that one line of the file.
+The placeholders are filled in before the query runs:
+
+| Placeholder | Becomes |
+|---|---|
+| `{from}`, `{to}` | the range's ends, as `TIMESTAMP '…'` |
+| `{filter}` | the dashboard's filters (status, target, client, source…) as a condition on the table's columns; `true` when there are none |
+| `{table}` | the table on show (`alb_logs`, `cloudfront_logs`, …) |
+| `{bucket}` | the charts' bucket, as `INTERVAL n SECOND`: `time_bucket({bucket}, time)` lines up with them |
+
+The dashboard runs the first 12 pinned queries by name, three at a time.
+Each one shows up to 500 rows and has 30 seconds to finish. **Edit** opens the
+saved query; **Open in SQL** opens it as it ran, with the placeholders
+filled in. Pinned panels are in the incident report too. Because the
+dashboard runs them on its own, often from files someone else wrote, a
+pinned query must be a single `SELECT` (`WITH`, `FROM …` and `VALUES` are
+fine). Anything else (`DROP`, `COPY … TO`, a second statement) shows as an
+error and doesn't run. With the queries folder kept in git, the team shares
+its panels the same way it shares its queries.
+
 Names are letters, digits, spaces and `_ - .`, up to 64, starting with a
 letter or digit, so a name is always one file in that folder and never a
 path. Files are written as `0600` in a `0700` folder, by writing a new file
@@ -675,7 +932,15 @@ SQL from the web UI runs fenced in: it can read only the logs being served,
 cannot read or write other files, install or load DuckDB extensions, or
 change settings. It can still write inside the logs folder (with `COPY …
 TO`). SQL typed in [the terminal](#the-terminal) runs without the fence,
-except that DuckDB's community extensions are off everywhere.
+except that DuckDB's community extensions are off everywhere. The fence goes
+by path: a link inside the logs folder that leads out of it can still be
+read through SQL, which is one more reason the import leaves such links out.
+
+Values from the logs are shown as they are, except for characters that
+change how the text around them is shown rather than showing themselves:
+bidi overrides (which can make `exe.jpg` read `gpj.exe`), line separators
+and other controls appear as `\u202e`-style escapes in the grid, the panels,
+the trace view and the reports.
 
 ## The terminal
 
@@ -715,11 +980,14 @@ mostly run unchanged:
 | S3 server access logs | `s3_access_logs` | `bucket_name`, `operation`, `key`, `httpstatus`, `errorcode`, `totaltime` (ms), … |
 | VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, plus `protocol_name` and `end_time` |
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
+| AWS CloudTrail | `cloudtrail_logs` | one row per event in each file's `Records`: `eventtime`, `eventsource`, `eventname`, `useridentity` as a struct (`useridentity.arn`), `requestparameters` and `responseelements` as JSON (`requestparameters->>'groupId'`), `errorcode`, `readonly`, `resources`, plus shortcuts `service` (`ec2`, `iam`, …) and `actor` (the user, role and session, or service); digest files are skipped |
 
 Every table also has `time` (a UTC `TIMESTAMP`) and `day` (a `DATE`, so you
 can filter on it the way you would on an Athena partition), and
-`source_file`. The tables sidebar in the UI and `.schema` in the terminal
-describe every column.
+`source_file` (and, through the `log_source(source_file)` function, the
+short name of [the source](#several-sources-at-once) it came from). The
+tables sidebar in the UI and `.schema` in the terminal describe every
+column.
 
 The kind of each file is worked out from its name where AWS's naming is clear
 (`…_elasticloadbalancing_…_app.…` for ALB, `E2ABCDEF.2026-12-01-10.abc123.gz`
@@ -769,7 +1037,11 @@ bytes); the rest of the import goes on, and skipped files are tried again on
 the next start. In the web UI they show up as "unreadable files" next to the row count.
 A name with `*`, `?` or `[` in it is read as that one file, not as a pattern;
 outside Windows, a name that also holds a backslash can't be passed to DuckDB
-that way and is skipped with a warning (rename the file).
+that way and is skipped with a warning (rename the file). Only plain files are
+read: a named pipe or device in the folder is skipped (it would block the
+read), and so is a link to a file outside the source folder, so a link
+planted in a folder others can write to can't pull in a file of yours. A
+link to a file inside the folder is read.
 
 ALB access logs can also be Parquet files (CloudWatch's log delivery to S3
 can write them that way), whatever their name (`.log.gz` or `.parquet`).
@@ -812,17 +1084,19 @@ You can also create your own tables and views, and they persist in the cache.
 | `--port`, `--host` | `8642`, `127.0.0.1` | web UI address (the next free port is used if taken) |
 | `--allow-host` | | extra names the UI may be reached by, comma-separated (`*` for any) |
 | `--no-browser` | | just print the URL |
+| `--metrics`, `--metrics-token` | off | serve [Prometheus metrics](#prometheus-metrics) at `/metrics`, behind a bearer token from `env:NAME` or a file (else a new one, printed); the token opens nothing else |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
 | `--rebuild` | | throw the cache away and import everything again |
-| `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc` or `waf` |
+| `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc`, `waf` or `cloudtrail` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
 | `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
+| `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
 | `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow` and `check` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
@@ -911,7 +1185,8 @@ DLLs.
 Layout: `internal/alb` (log format and parsing SQL), `internal/engine`
 (DuckDB, import, queries), `internal/s3sync`, `internal/server` (HTTP API and
 the embedded UI in `static/`), `internal/repl`, `internal/sample`,
-`internal/geoip` (`.mmdb` lookups and the DB-IP download).
+`internal/geoip` (`.mmdb` lookups and the DB-IP download), `internal/useragent`
+(User-Agent parsing with ua-parser's bundled rules).
 
 ### Releases
 
@@ -934,6 +1209,16 @@ release is `v0.1.0`. Put `[skip release]` in a commit message to leave that
 commit out. To force a bump, run the **Release** workflow by hand; that
 works on an already released commit too, to re-cut it as a minor or major
 version.
+
+Each release also carries a Scoop manifest, `local-athena.json`, and writes
+the Homebrew formula to `Formula/local-athena.rb` in the
+`<owner>/homebrew-tap` repository, both made by `scripts/packages.sh` from
+`checksums.txt`. The formula needs a token, as the workflow's own can't
+write to another repository: make a fine-grained personal access token for
+the tap repository alone with **Contents: Read and write**, and save it in
+this repository's Actions secrets as `HOMEBREW_TAP_TOKEN`. Only the job
+that updates the tap sees it. Without it, releases go out as before and the
+job summary says the tap was left alone.
 
 Each archive also gets a signed build provenance attestation, which says
 the release workflow built it from that commit. To check a download:

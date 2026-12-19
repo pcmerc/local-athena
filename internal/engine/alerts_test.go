@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -98,6 +99,20 @@ func TestAlerts(t *testing.T) {
 	}
 	if a := byRule["4xx>1%"]; a.Firing || a.Value != "4xx 0.0%" {
 		t.Fatalf("4xx alert: %+v", a)
+	}
+	// /metrics has the same, as numbers.
+	byMetric := map[string]AlertMetrics{}
+	for _, a := range e.Metrics().Alerts {
+		byMetric[a.Rule] = a
+	}
+	if a := byMetric["5xx>10%"]; !a.Firing || !a.HasValue || fmt.Sprintf("%.1f", a.Value) != "66.7" || a.Fired != 1 || a.Metric != "5xx" {
+		t.Errorf("5xx metrics: %+v", a)
+	}
+	if a := byMetric["p95>800ms"]; a.HasValue || a.Fired != 0 {
+		t.Errorf("p95 metrics: %+v", a)
+	}
+	if a := byMetric["stale>20m"]; !a.HasValue || a.Value != 180 { // seconds since 10:59:30, at the second check
+		t.Errorf("stale metrics: %+v", a)
 	}
 
 	// No new logs for 21 minutes: stale fires, marked at that time.

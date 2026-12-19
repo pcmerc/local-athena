@@ -10,7 +10,6 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/plainfile"
 )
 
 // Column documents one column of a format's table.
@@ -42,6 +42,13 @@ type Format struct {
 	Samples []Sample
 	Dash    *Dash  // nil: no incident dashboard
 	Trace   *Trace // nil: its rows are not requests to trace
+	// MaxLine is the longest line read, in bytes; 0 means 16 MB. With
+	// WholeFile, the largest document.
+	MaxLine int
+	// WholeFile: a file is JSON documents (one, or several, on any number of
+	// lines) rather than a line per entry, and each document is what parse
+	// gets as a line.
+	WholeFile bool
 
 	parse    func(rel, src string) string
 	unparsed func(rel, src string) string
@@ -105,7 +112,7 @@ func (f *Format) Docs() map[string]string {
 }
 
 // All lists the formats, in the order their tables are listed.
-var All = []*Format{ALB, NLB, ELB, CloudFront, S3, VPC, WAF}
+var All = []*Format{ALB, NLB, ELB, CloudFront, S3, VPC, WAF, CloudTrail}
 
 // ByName finds a format by its short name or an alias.
 func ByName(name string) *Format {
@@ -117,6 +124,8 @@ func ByName(name string) *Format {
 		name = "s3"
 	case "vpc-flow", "vpcflow", "flow":
 		name = "vpc"
+	case "trail", "ct":
+		name = "cloudtrail"
 	}
 	for _, f := range All {
 		if f.Name == name {
@@ -162,6 +171,11 @@ func IsCandidate(name string) bool {
 		base = base[i+1:]
 	}
 	if base == "" || strings.HasPrefix(base, ".") {
+		return false
+	}
+	// CloudTrail's digest files prove the logs are whole; they hold no
+	// events.
+	if strings.Contains(base, "_CloudTrail-Digest_") {
 		return false
 	}
 	if FromName(base) != nil {
@@ -211,7 +225,7 @@ const maxZstdWindow = 128 << 20
 
 // headLines reads the first few lines of a file, gunzipping if need be.
 func headLines(path string) ([]string, error) {
-	fh, err := os.Open(path)
+	fh, err := plainfile.Open(path)
 	if err != nil {
 		return nil, err
 	}

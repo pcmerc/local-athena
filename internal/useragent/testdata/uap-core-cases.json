@@ -1,0 +1,9030 @@
+[
+{
+"list": "ua",
+"ua": "Luminary/1.0",
+"want": [
+"Luminary",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Luminary/1.0.2 build 57/Android SDK 28",
+"want": [
+"Luminary",
+"1",
+"0",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "Luminary/1.0.2 build 57/Android SDK 26",
+"want": [
+"Luminary",
+"1",
+"0",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "atc/1.0 watchOS/5.2 model/Watch4,4 hwp/t8006 build/16T225 (6; dt:193)",
+"want": [
+"Apple Watch App",
+"4",
+"4",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; en-us; KFTT Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Silk/2.0 Safari/535.19 Silk-Accelerated=false",
+"want": [
+"Amazon Silk",
+"2",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.2; en-gb; HTC Desire Build/FRG83G) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Android",
+"2",
+"2",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; Android 3.0.1; en-us; GT-P7510 Build/HRI83) AppleWebKit/534.13 (KHTML, like Gecko) Version/4.0 Safari/534.13",
+"want": [
+"Android",
+"3",
+"0",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; en-us; PJ83100/2.20.502.7 Build/IMM76D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.0",
+"want": [
+"Android",
+"4",
+"0",
+"4"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2; WOW64; Trident/6.0; QQBrowser/7.6.21433.400)",
+"want": [
+"QQ Browser",
+"7",
+"6",
+"21433"
+]
+},
+{
+"list": "ua",
+"ua": "MQQBrowser/1.0/Mozilla/5.0 (compatible; MSIE 10.0; Windows Phone 8.0; Trident/6.0; IEMobile/10.0; NOKIA; RM-910apacprc200)",
+"want": [
+"QQ Browser Mobile",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (BlackBerry; U; BlackBerry 9800; en-GB) AppleWebKit/534.1+ (KHTML, like Gecko) Version/6.0.0.141 Mobile Safari/534.1+",
+"want": [
+"BlackBerry WebKit",
+"6",
+"0",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 6.0; Trident/4.0; chromeframe; SLCC1; .NET CLR 2.0.50727; .NET CLR 3.5.30729; .NET CLR 3.0.30729)",
+"want": [
+"IE",
+"8",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/57.0.2987.98 Safari/537.36 CreativeCloud/4.8.1.435",
+"want": [
+"Adobe CreativeCloud",
+"4",
+"8",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; Android 4.4.4; SHV31 Build/S2280) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/33.0.0.0 Mobile Safari/537.36",
+"want": [
+"Chrome Mobile WebView",
+"33",
+"0",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; U; Linux i686; en-US) AppleWebKit/534.16 (KHTML, like Gecko) Ubuntu/10.10 Chromium/10.0.648.133 Chrome/10.0.648.133 Safari/534.16",
+"want": [
+"Chromium",
+"10",
+"0",
+"648"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (SAMSUNG; SAMSUNG-GT-S8500/S8500XXJEE; U; Bada/1.0; nl-nl) AppleWebKit/533.1 (KHTML, like Gecko) Dolfin/2.0 Mobile WVGA SMM-MMS/1.2.0 OPN-B",
+"want": [
+"Dolfin",
+"2",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Firefox/11.0 (via ggpht.com GoogleImageProxy)",
+"want": [
+"GmailImageProxy",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; Linux i686 (x86_64); rv:2.0b4) Gecko/20100818 Firefox/4.0b4",
+"want": [
+"Firefox Beta",
+"4",
+"0",
+"b4"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Mobile; rv:15.0) Gecko/15.0 Firefox/15.0",
+"want": [
+"Firefox Mobile",
+"15",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "iBrowser/Mini2.8 (Nokia5130c-2/07.97)",
+"want": [
+"iBrowser Mini",
+"2",
+"8",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 7.0; Windows Phone OS 7.0; Trident/3.1; IEMobile/7.0; SAMSUNG; SGH-i917)",
+"want": [
+"IE Mobile",
+"7",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 5.1; Trident/4.0; GTB6; .NET CLR 2.0.50727; .NET CLR 1.1.4322)",
+"want": [
+"IE",
+"8",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 5.1; Trident/4.0; GTB6; chromeframe; .NET CLR 2.0.50727; .NET CLR 1.1.4322; .NET CLR 3.0.04506.648; .NET CLR 3.5.21022; .NET CLR 3.0.4506.2152; .NET CLR 3.5.30729)",
+"want": [
+"IE",
+"8",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Java/17.0.6",
+"want": [
+"Java",
+"17",
+"0",
+"6"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux x86_64) AppleWebKit/534.26+ WebKitGTK+/1.4.1 luakit/f3a2dbe",
+"want": [
+"LuaKit",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPod; U; CPU iPhone OS 4_3_2 like Mac OS X; en-us) AppleWebKit/533.17.9 (KHTML, like Gecko) Version/5.0.2 Mobile/8H7 Safari/6533.18.5",
+"want": [
+"Mobile Safari",
+"5",
+"0",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 12_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ManagedBrowser/20181024.1",
+"want": [
+"Mobile Safari UI/WKWebView",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "NCSA_Mosaic/2.0 (Windows 3.1)",
+"want": [
+"NCSA Mosaic",
+"2",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (PlayStation Vita 1.81) AppleWebKit/531.22.8 (KHTML, like Gecko) Silk/3.2",
+"want": [
+"NetFront NX",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "HUAWEI-M750/001.00 ACS-NetFront/3.2",
+"want": [
+"NetFront",
+"3",
+"2",
+""
+]
+},
+{
+"list": "ua",
+"ua": "PantechP6010/JNUS11072011 BMP/1.0.2 DeviceId/141020 NetFront/4.1 OMC/1.5.3 Profile/MIDP-2.1 Configuration/CLDC-1.1",
+"want": [
+"NetFront",
+"4",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Symbian/3; Series60/5.2 NokiaN8-00/012.002; Profile/MIDP-2.1 Configuration/CLDC-1.1 ) AppleWebKit/533.4 (KHTML, like Gecko) NokiaBrowser/7.3.0 Mobile Safari/533.4 3gpp-gba",
+"want": [
+"Nokia Browser",
+"7",
+"3",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Huawei/1.0/0HuaweiG2800/WAP2.0/Obigo-Browser/Q03C MMS/Obigo-MMS/1.2",
+"want": [
+"Obigo",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "SAMSUNG-C3053/1.0 Openwave/6.2.3 Profile/MIDP-2.0 Configuration/CLDC-1.1 UP.Browser/6.2.3.3.c.1.101 (GUI) MMP/2.0",
+"want": [
+"Openwave",
+"6",
+"2",
+"3"
+]
+},
+{
+"list": "ua",
+"ua": "Opera/9.80 (BlackBerry; Opera Mini/7.0.31437/28.3030; U; en) Presto/2.8.119 Version/11.10",
+"want": [
+"Opera Mini",
+"7",
+"0",
+"31437"
+]
+},
+{
+"list": "ua",
+"ua": "Opera/9.80 (Android; Opera Mini/7.6.35766/35.5706; U; en) Presto/2.8.119 Version/11.10",
+"want": [
+"Opera Mini",
+"7",
+"6",
+"35766"
+]
+},
+{
+"list": "ua",
+"ua": "Opera/9.50 (Nintendo DSi; Opera/507; U; en-US)",
+"want": [
+"Opera",
+"9",
+"50",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/40.0.2214.10 Safari/537.36 OPR/27.0.1689.22 (Edition developer)",
+"want": [
+"Opera",
+"27",
+"0",
+"1689"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Series40; NokiaC2-03/07.48; Profile/MIDP-2.1 Configuration/CLDC-1.1) Gecko/20100401 S40OviBrowser/2.2.0.0.33",
+"want": [
+"Ovi Browser",
+"2",
+"2",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; Linux x86_64; rv:3.0) Gecko/20100101 Goanna/20170207 PaleMoon/27.1.0",
+"want": [
+"Pale Moon",
+"27",
+"1",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Unknown; Linux x86_64) AppleWebKit/534.34 (KHTML, like Gecko) PingdomTMS/0.8.5 Safari/534.34",
+"want": [
+"PingdomBot",
+"0",
+"8",
+"5"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/3.0 (Planetweb/2.100 JS SSL US; Dreamcast US)",
+"want": [
+"Planetweb",
+"2",
+"100",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Rackspace Monitoring/1.1 (https://monitoring.api.rackspacecloud.com)",
+"want": [
+"RackspaceBot",
+"1",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Macintosh; U; PPC Mac OS X; en-us) AppleWebKit/418.8 (KHTML, like Gecko) Safari/419.3",
+"want": [
+"Safari",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows; U; Windows NT 6.1; en-US; rv:1.9.2.17) Gecko/20110414 Thunderbird/3.1.10 ThunderBrowse/3.3.5",
+"want": [
+"ThunderBrowse",
+"3",
+"3",
+"5"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 6.2; WOW64; rv:7.0.1) Gecko/20151105 Postbox/4.0.8",
+"want": [
+"Postbox",
+"4",
+"0",
+"8"
+]
+},
+{
+"list": "ua",
+"ua": "Barca/2.8.2",
+"want": [
+"Barca",
+"2",
+"8",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/534.34 (KHTML, like Gecko) kmail2/4.14.2 Safari/534.34",
+"want": [
+"kmail2",
+"4",
+"14",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_8_2) AppleWebKit/536.26.14 (KHTML, like Gecko)",
+"want": [
+"Apple Mail",
+"536",
+"26",
+"14"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU OS 10_2_1 like Mac OS X) AppleWebKit/600.1.4 (KHTML, like Gecko) 1Password/6.4.5 (like Version/10.2.1 Mobile/14D27 Safari/600.1.4)",
+"want": [
+"1Password",
+"6",
+"4",
+"5"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; Android 7.1.2; Nexus 6P Build/WHALE) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/65.0.3325.220 Whale/1.3.50.3 Mobile Safari/537.36 sidebar webpanel",
+"want": [
+"Whale",
+"1",
+"3",
+"50"
+]
+},
+{
+"list": "ua",
+"ua": "UCWEB/3.0 (iPhone; CPU OS_6; en-US)AppleWebKit/534.1 U3/3.0.0 Mobile",
+"want": [
+"UC Browser",
+"3",
+"0",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Nokia201/2.0 (11.21) Profile/MIDP-2.1 Configuration/CLDC-1.1 Mozilla/5.0 (Java; U; en-us; nokia201) UCBrowser8.3.0.154/70/355/UCWEB Mobile",
+"want": [
+"UC Browser",
+"8",
+"3",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/534+ (KHTML, like Gecko) Version/5.1.1 Safari/534.51.22",
+"want": [
+"WebKit Nightly",
+"534",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (webOS/1.2; U; en-US) AppleWebKit/525.27.1 (KHTML, like Gecko) Version/1.0 Safari/525.27.1 Desktop/1.0",
+"want": [
+"webOS Browser",
+"1",
+"2",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 YottaaMonitor;",
+"want": [
+"YottaaMonitor",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 6.3; Win64; x64; Trident/7.0; rv:11.0) like Gecko",
+"want": [
+"IE",
+"11",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 6.1; Win64; x64; Trident/7.0; rv:11.0) like Gecko/20100101 Firefox/12.0",
+"want": [
+"IE",
+"11",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows CE; IEMobile 6.12) Vodafone/1.0/HTC_Elf/1.11.164.2",
+"want": [
+"IE Mobile",
+"6",
+"12",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Vodafone/1.0/LG-KC910/V08h Browser/Teleca-Q7.1 MMS/LG-MMS-V1.0/1.2 MediaPlayer/LGPlayer/1.0 Java/ASVM/1.1 Profile/MIDP-2.1 Configuration/CLDC-1.1)",
+"want": [
+"Teleca Browser",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "(Opera) Vodafone/1.0/HPiPAQDataMessenger/1.00.00 Browser/Opera/9.5 Profile/MIDP-2.0 Configuration/CLDC-1.1 Opera/9.5 (Microsoft Windows; PPC; Opera Mobi/15142; U; en)",
+"want": [
+"Opera Mobile",
+"9",
+"5",
+""
+]
+},
+{
+"list": "ua",
+"ua": "iRAPP/1.16.0 NokiaN95_8GB/31.0.015; Series60/3.1 Profile/MIDP-2.0 Configuration/CLDC-1.",
+"want": [
+"iRAPP",
+"1",
+"16",
+""
+]
+},
+{
+"list": "ua",
+"ua": "SAMSUNG-SGH-A897/A897UCJC1; Mozilla/5.0 (Profile/MIDP-2.0 Configuration/CLDC-1.1; Opera Mini/att/4.2.15304; U; fr-US) Opera 9.50",
+"want": [
+"Opera Mini",
+"4",
+"2",
+"15304"
+]
+},
+{
+"list": "ua",
+"ua": "MQQBrowser/Mini2.8 (ZTE-X990/X990_V2_Z12_ESFR_D18F100)",
+"want": [
+"QQ Browser Mini",
+"2",
+"8",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Dolphin 7.4 (iPhone; iPhone OS 7.0.2; de_DE)",
+"want": [
+"Dolphin",
+"7",
+"4",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.1.1; en-us; Nexus 7 Build/JRO03D) AppleWebKit/534.30 (KHTML, like Gecko) Dolphin/INT-1.0.4 Mobile Safari/534.30",
+"want": [
+"Dolphin",
+"1",
+"0",
+"4"
+]
+},
+{
+"list": "ua",
+"ua": "CFNetwork, iPhone OS 5.1.1, iPhone4,1",
+"want": [
+"CFNetwork",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Safari/6533.18.5 CFNetwork/454.9.8 Darwin/10.4.0 (i386) (MacBookPro7,1)",
+"want": [
+"Safari",
+"6533",
+"18",
+"5"
+]
+},
+{
+"list": "ua",
+"ua": "DEPoker-iPad/1.0.2 CFNetwork/548.1.4 Darwin/11.0.0",
+"want": [
+"DEPoker",
+"1",
+"0",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "NightstandPaid-iPad/1.3.1 CFNetwork/548.1.4 Darwin/11.0.0",
+"want": [
+"NightstandPaid",
+"1",
+"3",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "Rummy LITE iPad/2.3.0 CFNetwork/609.1.4 Darwin/13.0.0",
+"want": [
+"Rummy LITE iPad",
+"2",
+"3",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "WeltMobile-iPad/4.2 CFNetwork/609.1.4 Darwin/13.0.0",
+"want": [
+"WeltMobile",
+"4",
+"2",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Parking Mania Free/1.9.5.0 CFNetwork/548.0.4 Darwin/11.0.0",
+"want": [
+"Parking Mania Free",
+"1",
+"9",
+"5"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; Android 3.2.1; es-es) AppleWebKit/534.35 (KHTML, like Gecko) Chrome/11.0.696.65 Safari/534.35 Puffin/2.0.6440M Mobile",
+"want": [
+"Puffin",
+"2",
+"0",
+"6440"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.2; en-us) AppleWebKit/534.35 (KHTML, like Gecko)  Chrome/11.0.696.65 Safari/534.35 Puffin/3.11558AP Mobile",
+"want": [
+"Puffin",
+"3",
+"11558",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; U; Linux x86_64; ar-ae) AppleWebKit/534.35 (KHTML, like Gecko)  Chrome/11.0.696.65 Safari/534.35 Puffin/2.10977AP",
+"want": [
+"Puffin",
+"2",
+"10977",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPod; U; CPU iPhone OS 4_3_5 like Mac OS X; en-US) AppleWebKit/534.12 (KHTML, like Gecko) Puffin/1.3.3102MS Mobile Safari/534.12",
+"want": [
+"Puffin",
+"1",
+"3",
+"3102"
+]
+},
+{
+"list": "ua",
+"ua": "Ant/Ant-Nutch-1.1 (Ant Nutch Crawler; http://www.ant.com; crawler@ant.com)",
+"want": [
+"Ant-Nutch",
+"1",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; Android 6.0.1; Moto G (4) Build/MPJ24.139-64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/65.0.3325.146 Mobile Safari/537.36 PTST/180521.140508",
+"want": [
+"WebPageTest.org bot",
+"180521",
+"140508",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Isara-Search/Isara-1.0 (A non-profit web crawler operated by a charity organization.; www.isara.org; webmaster@isara.org)",
+"want": [
+"Isara",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Spider/Nutch-2.3-SNAPSHOT (Webcrawler)",
+"want": [
+"Nutch",
+"2",
+"3",
+""
+]
+},
+{
+"list": "ua",
+"ua": "SAE/fetchurl-22wy0njxnm WordPress/3.2.1; http://1.webfront.sinaapp.com",
+"want": [
+"fetchurl",
+"22",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Altresium/4.6 (+http://www.altresium.com/bot.html)",
+"want": [
+"Altresium",
+"4",
+"6",
+""
+]
+},
+{
+"list": "ua",
+"ua": "BoardReader/1.0 (http://boardreader.com/info/robots.htm)-Machine1",
+"want": [
+"BoardReader",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; Goodzer/2.0; crawler@goodzer.com)",
+"want": [
+"Goodzer",
+"2",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; Infohelfer/1.2.0; +http://www.infohelfer.de/crawler.php)",
+"want": [
+"Infohelfer",
+"1",
+"2",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; Peew/1.0; http://www.peew.de/crawler/)",
+"want": [
+"Peew",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; Steeler/3.5; http://www.tkl.iis.u-tokyo.ac.jp/~crawler/)",
+"want": [
+"Steeler",
+"3",
+"5",
+""
+]
+},
+{
+"list": "ua",
+"ua": "WebZIP/7.0 (http://www.spidersoft.com)",
+"want": [
+"WebZIP",
+"7",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "envolk/1.7 ( http://www.envolk.com/envolkspider.html)",
+"want": [
+"envolk",
+"1",
+"7",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 9.0; Windows NT 6.1; Trident/4.0; FDM; MSIECrawler; Media Center PC 5.0)",
+"want": [
+"MSIECrawler",
+"9",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Google-YouTubeSample/1.0 Google-HTTP-Java-Client/1.7.0-beta (gzip) Google-HTTP-Java-Client/1.7.0-beta (gzip)",
+"want": [
+"Google-HTTP-Java-Client",
+"1",
+"7",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Python-urllib/1.15",
+"want": [
+"Python-urllib",
+"1",
+"15",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Asynchronous WinHTTP/1.0",
+"want": [
+"WinHTTP",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Aboundex/0.2 (http://www.aboundex.com/crawler/)",
+"want": [
+"Aboundex",
+"0",
+"2",
+""
+]
+},
+{
+"list": "ua",
+"ua": "AppEngine-Google; ( http://code.google.com/appengine)",
+"want": [
+"AppEngine-Google",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "'Mozilla/5.0 (compatible; Baiduspider/2.0; +ht'",
+"want": [
+"Baiduspider",
+"2",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/534  (KHTML, like Gecko) BingPreview/1.0b",
+"want": [
+"BingPreview",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla 4.0(compatible; BotSeer/1.0;  http://botseer.ist.psu.edu)",
+"want": [
+"BotSeer",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Comodo HTTP(S) Crawler - http://www.instantssl.com/crawler",
+"want": [
+"Comodo HTTP(S) Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "CrawlConvera0.1 (CrawlConvera@yahoo.com)",
+"want": [
+"CrawlConvera",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Flamingo_SearchEngine (+http://www.flamingosearch.com/bot)",
+"want": [
+"Flamingo_SearchEngine",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Googlebot v2.1 (+http://www.google.com/bot.html) (http://www.openwebspider.org/)",
+"want": [
+"Googlebot",
+"2",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Googlebot-Image/1.0",
+"want": [
+"Googlebot-Image",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Googlebot-Video/1.0",
+"want": [
+"Googlebot-Video",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_12_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112 Safari/537.36",
+"want": [
+"Chrome",
+"60",
+"0",
+"3112"
+]
+},
+{
+"list": "ua",
+"ua": "ICC-Crawler(Mozilla-compatible; http://kc.nict.go.jp/icc/crawl.html; icc-crawl(at)ml(dot)nict(dot)go(dot)jp)",
+"want": [
+"ICC-Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "IlTrovatore-Setaccio ( http://www.iltrovatore.it)",
+"want": [
+"IlTrovatore-Setaccio",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "KDDI-CA34 UP.Browser/6.2.0.10.2.2(GUI)MMP/2.0 (compatible; KDDI-Googlebot-Mobile/2.1; http://www.google.com/bot.html)",
+"want": [
+"KDDI-Googlebot-Mobile",
+"2",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "LEIA/3.01pr (LEIAcrawler; leia@gseek.com; http://www.gseek.com)",
+"want": [
+"LEIA",
+"3",
+"01",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Lite Bot0316B",
+"want": [
+"Lite Bot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mediapartners-Google",
+"want": [
+"Mediapartners-Google",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "NING/1.0",
+"want": [
+"NING",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "NewsGator FetchLinks extension/0.2.0 (http://graemef.com)",
+"want": [
+"NewsGator FetchLinks extension",
+"0",
+"2",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "NutchOSUOSL/0.05-dev (Nutch; http://www.nutch.org/docs/en/bot.html; nutch-agent@lists.sourceforge.net)",
+"want": [
+"NutchOSUOSL",
+"0",
+"05",
+""
+]
+},
+{
+"list": "ua",
+"ua": "PagePeeker.com",
+"want": [
+"PagePeeker",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "PlantyNet_WebRobot_V1.9 babo@plantynet.com",
+"want": [
+"PlantyNet_WebRobot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "RedCarpet/1.0 (http://www.redcarpet-inc.com/robots.html)",
+"want": [
+"RedCarpet",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Scrapy/0.22.2 (+http://scrapy.org)",
+"want": [
+"Scrapy",
+"0",
+"22",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; Yahoo!; U; Slurp/3.0; http://help.yahoo.com/help/us/ysearch/slurp) Mozilla/5.0 ()",
+"want": [
+"Slurp",
+"3",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; U; Linux x86_64; de-DE; rv:1.9.0.19) Gecko/2010091808 ThumbShotsBot (KFSW 3.0.6-3)",
+"want": [
+"ThumbShotsBot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible;  Vagabondo/2.2; webcrawler at wise-guys dot nl; http://webagent.wise-guys.nl/)",
+"want": [
+"Vagabondo",
+"2",
+"2",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Votay bot/4.0;  http://www.votay.com/arts/comics/)",
+"want": [
+"Votay bot",
+"4",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "WIRE/1.0 (Linux;i686;Bot,Robot,Spider,Crawler)",
+"want": [
+"WIRE",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "WhatWeb/0.4.8",
+"want": [
+"WhatWeb",
+"0",
+"4",
+"8"
+]
+},
+{
+"list": "ua",
+"ua": "Wotbox/0.7-alpha (bot@wotbox.com; http://www.wotbox.com)",
+"want": [
+"Wotbox",
+"0",
+"7",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Xerka WebBot v1.0.0 [AIDO_CREA_ab]",
+"want": [
+"Xerka WebBot",
+"1",
+"0",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; YandexBot/3.0; +http://yandex.com/bots),gzip(gfe) AppEngine-Google; (+http://code.google.com/appengine; appid: twitter-mirror),gzip(gfe),gzip(gfe),gzip(gfe)",
+"want": [
+"YandexBot",
+"3",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "YowedoBot/Yowedo 1.0 (Search Engine crawler for yowedo.com; http://yowedo.com/en/partners.html; crawler@yowedo.com)",
+"want": [
+"Yowedo",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE; ZyBorg; Win32)",
+"want": [
+"ZyBorg",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; archive.org_bot/heritrix-1.15.1-x  http://pandora.nla.gov.au/crawl.html)",
+"want": [
+"archive.org_bot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "bingbot",
+"want": [
+"bingbot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; clumboot; +http://localhost/clumpit/bot.php)",
+"want": [
+"clumboot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "grub-client-1.5.3; (grub-client-1.5.3; Crawl your own stuff with http://grub.org)",
+"want": [
+"grub-client",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "holmes/2.3",
+"want": [
+"holmes",
+"2",
+"3",
+""
+]
+},
+{
+"list": "ua",
+"ua": "ichiro/1.0 (ichiro@nttr.co.jp)",
+"want": [
+"ichiro",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; SV1; .NET CLR 1.1.4322; LYCOSA;+http://lycosa.se)",
+"want": [
+"lycos",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows; U; Windows NT 5.1; en-US; rv:1.9.2.13) Gecko/20101203 Firefox/3.6.13 (.NET CLR 1.1.4322; .NET CLR 2.0.50727; .NET CLR 3.0.4506.2152; .NET CLR 3.5.30729; msnbot/2.1) Jakarta Commons-HttpClient/3.0-rc3 PHPCrawl GStreamer souphttpsrc libsoup/2.27.4 PycURL/7.19.0 XML-RPC for PHP 2.2.1 GoogleFriendConnect/1.0 HTMLParser/1.6 gPodder/0.15.2 ( http://gpodder.org/) anw webtool LoadControl/1.3 WinHttp urlgrabber/3.1.0",
+"want": [
+"msnbot",
+"2",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.0; scooter; .NET CLR 1.0.3705)",
+"want": [
+"scooter",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "voyager/1.0",
+"want": [
+"voyager",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; 80bot/0.71; http://www.80legs.com/spider.html;) Gecko/2008032620",
+"want": [
+"80bot",
+"0",
+"71",
+""
+]
+},
+{
+"list": "ua",
+"ua": "AmorankSpider/0.1; +http://amorank.com/webcrawler.html",
+"want": [
+"AmorankSpider",
+"0",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; BLEXBot/1.0; +http://webmeup.com/crawler.html)",
+"want": [
+"BLEXBot",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; BlinkaCrawler/1.0;  http://www.blinka.jp/crawler/)",
+"want": [
+"BlinkaCrawler",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "CCBot/1.0 ( http://www.commoncrawl.org/bot.html)",
+"want": [
+"CCBot",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; CloudServerMarketSpider/1.0; +http://www.cloudservermarket.com/spider.html)",
+"want": [
+"CloudServerMarketSpider",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Crawl/0.1 langcrawl/0.1",
+"want": [
+"Crawl",
+"0",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Crawlzilla/1.0 (Crawlzilla; http://www.crawlzilla.com; crawler@crawlzilla.com)",
+"want": [
+"Crawlzilla",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Diffbot/0.1",
+"want": [
+"Diffbot",
+"0",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "DotSpotsBot/0.2 (crawler; support at dotspots.com)",
+"want": [
+"DotSpotsBot",
+"0",
+"2",
+""
+]
+},
+{
+"list": "ua",
+"ua": "ExactSeek Crawler/0.1",
+"want": [
+"ExactSeek Crawler",
+"0",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "FAST-WebCrawler/2.2.11 (crawler@fast.no; http://www.fast.no/faq/faqfastwebsearch/faqfastwebcrawler.html)",
+"want": [
+"FAST-WebCrawler",
+"2",
+"2",
+"11"
+]
+},
+{
+"list": "ua",
+"ua": "FyberSpider/1.3 (http://www.fybersearch.com/fyberspider.php)",
+"want": [
+"FyberSpider",
+"1",
+"3",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Gigabot/3.0 (http://www.gigablast.com/spider.html)",
+"want": [
+"Gigabot",
+"3",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "HPI FeedCrawler/0.1 (+http://www.hpi.uni-potsdam.de/meinel/bross/feedcrawler)",
+"want": [
+"HPI FeedCrawler",
+"0",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; HiveCrawler/1.2 http://www.businessinsider.com)",
+"want": [
+"HiveCrawler",
+"1",
+"2",
+""
+]
+},
+{
+"list": "ua",
+"ua": "IRLbot/1.0 ( http://irl.cs.tamu.edu/crawler)",
+"want": [
+"IRLbot",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Jomjaibot/1.0 Crawl (+http://www.jomjaibot.com/)",
+"want": [
+"Jomjaibot",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "LSSRocketCrawler/1.0 LightspeedSystems",
+"want": [
+"LSSRocketCrawler",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "MPICrawler/0.1 +http://kermit.news.cs.nyu.edu/crawler.html,gzip(gfe),gzip(gfe)",
+"want": [
+"MPICrawler",
+"0",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "MonkeyCrawl/0.05 (MonkeyCrawl; http://www.monkeymethods.org;  )",
+"want": [
+"MonkeyCrawl",
+"0",
+"05",
+""
+]
+},
+{
+"list": "ua",
+"ua": "NalezenCzBot/1.0 (http://www.nalezen.cz/about-crawler)",
+"want": [
+"NalezenCzBot",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "compatible; Netseer crawler/2.0; +http://www.netseer.com/crawler.html; crawler@netseer.com",
+"want": [
+"Netseer crawler",
+"2",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; .None-Crawler/0.1 +http://domains.ericbinek.None/)",
+"want": [
+"None-Crawler",
+"0",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Overture-WebCrawler/3.8/Fresh (atw-crawler at fast dot no; http://fast.no/support/crawler.asp)",
+"want": [
+"Overture-WebCrawler",
+"3",
+"8",
+""
+]
+},
+{
+"list": "ua",
+"ua": "PicSpider/1.1 (spider@217-20-118-26.internetserviceteam.com; http://www.bildkiste.de)",
+"want": [
+"PicSpider",
+"1",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; ProCogBot/1.0; +http://www.procog.com/spider.html)",
+"want": [
+"ProCogBot",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 5.1; Trident/4.0; Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; SV1) ;  Embedded Web Browser from: http://bsalsa.com/; RSScrawler/4.0 (compatible; MSIE 6.0; Windows NT 5.0); .NET CLR 2.0.50727",
+"want": [
+"RSScrawler",
+"4",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; SRCCN!Spider/1.1; +http://site.srccn.com/spider.html)",
+"want": [
+"SRCCN!Spider",
+"1",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; Sailfish 3.0; Mobile; rv:45.0) Gecko/45.0 Firefox/45.0 SailfishBrowser/1.2.3",
+"want": [
+"Sailfish Browser",
+"1",
+"2",
+"3"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; Android 5.0.2; SAMSUNG SM-T710 Build/LRX22G) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/3.5 Chrome/38.0.2125.102 Safari/537.36",
+"want": [
+"Samsung Internet",
+"3",
+"5",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Screaming Frog SEO Spider/2,01",
+"want": [
+"Screaming Frog SEO Spider",
+"2",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "SlugBug Spider/0.1 beta (SlugBug.com search engine; http://www.slugbug.com)",
+"want": [
+"SlugBug Spider",
+"0",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Sogou Pic Spider/3.0( http://www.sogou.com/docs/help/webmasters.htm#07)",
+"want": [
+"Sogou Pic Spider",
+"3",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Sogou web spider/3.0( http://www.sogou.com/docs/help/webmasters.htm#07)",
+"want": [
+"Sogou web spider",
+"3",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Spider/5.0",
+"want": [
+"Spider",
+"5",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 5.5; SuperSpider/139; Windows 98; Win 9x 4.90)",
+"want": [
+"SuperSpider",
+"139",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "TinEye-bot/0.02 (see http://www.tineye.com/crawler.html)",
+"want": [
+"TinEye-bot",
+"0",
+"02",
+""
+]
+},
+{
+"list": "ua",
+"ua": "TurnitinBot/1.5 (http://www.turnitin.com/robot/crawlerinfo.html)",
+"want": [
+"TurnitinBot",
+"1",
+"5",
+""
+]
+},
+{
+"list": "ua",
+"ua": "VinjaVideoSpider/1.1",
+"want": [
+"VinjaVideoSpider",
+"1",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; WangIDSpider/1.0; +http://www.wangid.com/spider.html)",
+"want": [
+"WangIDSpider",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "WebIndexer/1-dev (Web Indexer; mailto://webindexerv1@yahoo.com; webindexerv1@yahoo.com)",
+"want": [
+"WebIndexer",
+"1",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "WinkBot/0.06 (Wink.com search engine web crawler; http://www.wink.com/Wink:WinkBot; winkbot@wink.com)",
+"want": [
+"WinkBot",
+"0",
+"06",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Yahoo-VerticalCrawler-FormerWebCrawler/3.9 crawler at trd dot overture dot com; http://www.alltheweb.com/help/webmaster/crawler",
+"want": [
+"Yahoo-VerticalCrawler-FormerWebCrawler",
+"3",
+"9",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Zeusbot/0.8.1 (Ulysseek's web-crawling robot; http://www.zeusbot.com; agent@zeusbot.com)",
+"want": [
+"Zeusbot",
+"0",
+"8",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "awesomebar_scraper/1.0",
+"want": [
+"awesomebar_scraper",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; crawler/3.0.0 +http://www.notconfigured.com/)",
+"want": [
+"crawler",
+"3",
+"0",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "fastlwspider/1.0",
+"want": [
+"fastlwspider",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Liquida.it-Crawler/1.0 ( crawler@liquida.it +http://www.liquida.it )",
+"want": [
+"it-Crawler",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; loc-crawler/0.11.0 +http://loc.gov),gzip(gfe),gzip(gfe),gzip(gfe)",
+"want": [
+"loc-crawler",
+"0",
+"11",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "nyobot/1.1 (Noyb.com search engine crawler; http://www.noyb.com; bot@noyb.com),gzip(gfe),gzip(gfe)",
+"want": [
+"nyobot",
+"1",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "rogerbot/1.1 (http://moz.com/help/pro/what-is-rogerbot-, rogerbot-crawler+pr1-crawler-14@moz.com)",
+"want": [
+"rogerbot",
+"1",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "tivraSpider/1.0 (crawler@tivra.com)",
+"want": [
+"tivraSpider",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Apexoo Spider 1.1",
+"want": [
+"Apexoo Spider",
+"1",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Comodo Spider 1.1",
+"want": [
+"Comodo Spider",
+"1",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; FAST Crawler 6.3)",
+"want": [
+"FAST Crawler",
+"6",
+"3",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Feedjit Favicon Crawler 1.0",
+"want": [
+"Feedjit Favicon Crawler",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Liquida Spider 1.0 +http://liquida.com/",
+"want": [
+"Liquida Spider",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (NimbleCrawler 0.1) obeys NimbleCrawler directive contact jpump@looksmart.net",
+"want": [
+"NimbleCrawler",
+"0",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Toms Spider 0.3",
+"want": [
+"Toms Spider",
+"0",
+"3",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.0; WordSurfer Spider 2.2;))",
+"want": [
+"WordSurfer Spider",
+"2",
+"2",
+""
+]
+},
+{
+"list": "ua",
+"ua": "echocrawl 2.0",
+"want": [
+"echocrawl",
+"2",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "123metaspider-Bot (Version: 1.04, powered by www.123metaspider.com)",
+"want": [
+"123metaspider-Bot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "AISearchBot (Email: aisearchbot@gmail.com; If your web site doesn't want to be crawled, please send us a email.)",
+"want": [
+"AISearchBot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.0) AddSugarSpiderBot www.idealobserver.com",
+"want": [
+"AddSugarSpiderBot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "AppCodes crawler - looking for iOS app mentions. More info: support@appcodes.com. Robots.txt id: AppCodesCrawler",
+"want": [
+"AppCodes crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible: AstraSpider V.2.1 : astrafind.com)",
+"want": [
+"AstraSpider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; BOTW Spider;  http://botw.org)",
+"want": [
+"BOTW Spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "ZoomInfo::Beehive Crawler",
+"want": [
+"Beehive Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "BrightCrawler (http://www.brightcloud.com/brightcrawler.asp)",
+"want": [
+"BrightCrawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (CMS Crawler: http://www.cmscrawler.com)",
+"want": [
+"CMS Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Cityreview Robot (+http://www.cityreview.org/crawler/)",
+"want": [
+"Cityreview Robot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Http Connector Spider, contact Alcatel-Lucent IDOL Search",
+"want": [
+"Connector Spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "CrawlFire - you can disable this Robot: http://pastebin.de/25277",
+"want": [
+"CrawlFire",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "DRKSpider - Website link validator - http://www.drk.com.ar/spider/,gzip(gfe),gzip(gfe),gzip(gfe)",
+"want": [
+"DRKSpider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "EasouSpider",
+"want": [
+"EasouSpider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "EverbeeCrawler",
+"want": [
+"EverbeeCrawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; Finderbots finder bot; +http://wiki.github.com/bixo/bixo/bixocrawler; bixo-dev@yahoogroups.com)",
+"want": [
+"Finderbots",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Fujiko Spider (fujiko@inelegant.org)",
+"want": [
+"Fujiko Spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla 4.0 - GetMeLinked Spider www.GetMeLinked.com Web Directory",
+"want": [
+"GetMeLinked Spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "GrowerIdeas Crawler/GrowerIdeas-nutch-1.6 (Crawls URLs for indexing content for our new search startup which aims to provide simple and smart search across curated content. For more info please contact helloworld@growerideas.com. If you think",
+"want": [
+"GrowerIdeas Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "IXE Crawler",
+"want": [
+"IXE Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "IOI/2.0 (ISC Open Index crawler; http://index.isc.org/; bot@index.isc.org)",
+"want": [
+"Index crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (SKIZZLE! Distributed Internet Spider v1.0 - www.SKIZZLE.com)",
+"want": [
+"Internet Spider",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "JikeSpider; +http://shoulu.jike.com/spider.html",
+"want": [
+"JikeSpider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Kotoss Crawler http://hitokoto.kotoss.com,gzip(gfe),gzip(gfe)",
+"want": [
+"Kotoss Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "LargeSmall Crawler",
+"want": [
+"LargeSmall Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "LookUpCrawler - lookupcanada.ca [ZSEBOT]",
+"want": [
+"LookUpCrawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "MSIndianWebcrawl",
+"want": [
+"MSIndianWebcrawl",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible); MSIE 5.0; Medialab Spider",
+"want": [
+"Medialab Spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "MicrosoftPrototypeCrawler (How's my crawling? mailto:newbiecrawler@hotmail.com)",
+"want": [
+"MicrosoftPrototypeCrawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "MultiCrawler, http://sw.deri.org/2006/04/multicrawler/robots.html",
+"want": [
+"MultiCrawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Nusearch Spider (compatible; MSIE 6.0)",
+"want": [
+"Nusearch Spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Orgbybot/OrgbyBot v1.2 (Spidering the net for Orgby; http://www.orgby.com/  ; Orgby.com Search Engine)",
+"want": [
+"Orgbybot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Patwebbot (http://www.herz-power.de/technik.html)",
+"want": [
+"Patwebbot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "ProjectWF-java-test-crawler",
+"want": [
+"ProjectWF-java-test-crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "OpenLink Virtuoso RDF crawler",
+"want": [
+"RDF crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "ReadPath_Spider",
+"want": [
+"ReadPath_Spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 6.2; WOW64) Runet-Research-Crawler (itrack.ru/research/cmsrate; rating@itrack.ru)",
+"want": [
+"Runet-Research-Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; Linux i686) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/30.0.1599.101 Safari/537.36; SSL-Crawler: http://crawler.dcsec.uni-hannover.de",
+"want": [
+"SSL-Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/3.0 (compatible; ScollSpider; http://www.webwobot.com)",
+"want": [
+"ScollSpider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Shim-Crawler",
+"want": [
+"Shim-Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.5 (compatible; MSIE 5.5; Windows NT 5.1) Sitespider+ b432.1",
+"want": [
+"Sitespider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Sosospider+(+help.soso.com/webspider.htm)",
+"want": [
+"Sosospider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "SpiderMan 3.0.1-2-11-111 (CP/M;8-bit)",
+"want": [
+"SpiderMan",
+"3",
+"0",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "PKU Student Spider",
+"want": [
+"Student Spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "TTop-Crawler,gzip(gfe),gzip(gfe)",
+"want": [
+"TTop-Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Thesis_php_crawler",
+"want": [
+"Thesis_php_crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; TwitterCrawler)",
+"want": [
+"TwitterCrawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "USyd-NLP-Spider (http://www.it.usyd.edu.au/~vinci/bot.html)",
+"want": [
+"USyd-NLP-Spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "WSDL Crawler",
+"want": [
+"WSDL Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "WebVulnCrawl.blogspot.com/1.0 libwww-perl/5.803",
+"want": [
+"WebVulnCrawl",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "XYZ Spider",
+"want": [
+"XYZ Spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Android 3.0; YRSpider; +http://www.yunrang.com/yrspider.html)",
+"want": [
+"YRSpider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "NL-Crawler",
+"want": [
+"NL-Crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "ZoomSpider - wrensoft.com",
+"want": [
+"ZoomSpider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 6.1; Win64; x64) AppleWebKit/537.21 (KHTML, like Gecko) adspider Safari/537.21",
+"want": [
+"adspider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "snap.com beta crawler v0",
+"want": [
+"beta crawler",
+"0",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "cis455crawler",
+"want": [
+"cis455crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Enterprise_Search/1.0 110 (http://www.innerprise.net/es-spider.asp)",
+"want": [
+"es-spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "haupia-crawler",
+"want": [
+"haupia-crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "ip-web-crawler.com",
+"want": [
+"ip-web-crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "ldspider (BTC 2011 crawl, harth@kit.edu, http://code.google.com/p/ldspider/wiki/Robots)",
+"want": [
+"ldspider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "trunk.ly spider contact@trunk.ly",
+"want": [
+"ly spider",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Nokia6680/1.0 ((4.04.07) SymbianOS/8.0 Series60/2.6 Profile/MIDP-2.0 Configuration/CLDC-1.1 (for mobile crawler) )",
+"want": [
+"mobile crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "parallelContextFocusCrawler1.1parallelContextFocusCrawler1.1",
+"want": [
+"parallelContextFocusCrawler1",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; pub-crawler; +http://wiki.github.com/bixo/bixo/bixocrawler; bixo-dev@yahoogroups.com)",
+"want": [
+"pub-crawler",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; sgbot v0.01a, sgcrawlerbot@gmail.com)",
+"want": [
+"sgbot",
+"0",
+"01",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (compatible; uMBot-FC/1.0; mailto: crawling@ubermetrics-technologies.com)",
+"want": [
+"uMBot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "yp-crawl@attinteractive.com",
+"want": [
+"yp-crawl",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.1; en-gb; CUBOT ONE Build/JOP40D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Android",
+"4",
+"2",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPad; CPU iPhone OS 8_3 like Mac OS X) AppleWebKit/600.1.4 (KHTML, like Gecko) FxiOS/1.0 Mobile/12F69 Safari/600.1.4",
+"want": [
+"Firefox iOS",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 6.1) AppleWebKit/537.36 (KHTML, like Gecko) Spotify/1.0.3.101 Safari/537.36",
+"want": [
+"Spotify",
+"1",
+"0",
+"3"
+]
+},
+{
+"list": "ua",
+"ua": "[FBAN/FB4A;FBAV/2.3;FBBV/149649;FBDM/{density=1.5,width=480,height=800};FBLC/es_ES;FBCR/;FBPN/com.facebook.katana;FBDV/LG-P920;FBSV/2.2.2;]",
+"want": [
+"Facebook",
+"2",
+"3",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 6_1_3 like Mac OS X) AppleWebKit/536.26 (KHTML, like Gecko) Mobile/10B329 [FBAN/FBIOS;FBAV/6.2;FBBV/228172;FBDV/iPhone5,1;FBMD/iPhone;FBSN/iPhone OS;FBSV/6.1.3;FBSS/2; FBCR/o2-de;FBID/phone;FBLC/pt_BR;FBOP/1]",
+"want": [
+"Facebook",
+"6",
+"2",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 5_1_1 like Mac OS X) AppleWebKit/534.46 (KHTML, like Gecko) Mobile/9B206 [FBAN/FBIOS;FBAV/6.1;FBBV/201075;FBDV/iPhone3,1;FBMD/iPhone;FBSN/iPhone OS;FBSV/5.1.1;FBSS/2; FBCR/Vodafone.de;FBID/phone;FBLC/en_US;FBOP/1]",
+"want": [
+"Facebook",
+"6",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "[FBAN/FB4A;FBAV/3.6;FBBV/330148;FBDM/{density=0.75,width=240,height=320};FBLC/de_DE;FBCR/o2 - de;FBPN/com.facebook.katana;FBDV/GT-S5570;FBSV/2.2.1;FBCA/armeabi:unknown;]",
+"want": [
+"Facebook",
+"3",
+"6",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 11_4_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15G77 [FBAN/FBIOS;FBDV/iPhone10,4;FBMD/iPhone;FBSN/iOS;FBSV/11.4.1;FBSS/2;FBCR/A1;FBID/phone;FBLC/de_DE;FBOP/5;FBRV/122166081]",
+"want": [
+"Facebook",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 6_1_4 like Mac OS X) AppleWebKit/536.26 (KHTML, like Gecko) Mobile/10B350 [Pinterest/iOS]",
+"want": [
+"Pinterest",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Pinterest for Android Tablet/4.3.1 (A7600-H; 4.4.2)",
+"want": [
+"Pinterest",
+"4",
+"3",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "Pinterest/0.2 (+http://www.pinterest.com/)",
+"want": [
+"Pinterest",
+"0",
+"2",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Pinterest/3356 CFNetwork/711.0.6 Darwin/14.0.0",
+"want": [
+"Pinterest",
+"3356",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/41.0.2272.96 Mobile Safari/537.36 (compatible; Pinterestbot/1.0; +https://www.pinterest.com/bot.html)",
+"want": [
+"Pinterestbot",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPad; U; CPU OS 4_3_2 like Mac OS X; en-us) AppleWebKit/533.17.9 (KHTML, like Gecko) Version/5.0.2 Mobile/8H7 Safari",
+"want": [
+"Mobile Safari",
+"5",
+"0",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.21 (KHTML, like Gecko) QupZilla/1.6.1 Safari/537.21",
+"want": [
+"QupZilla",
+"1",
+"6",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/538.1 (KHTML, like Gecko) Otter/0.3.01-dev Safari/538.1",
+"want": [
+"Otter",
+"0",
+"3",
+"01"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 12_3_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.1.1 EdgiOS/44.5.0.10 Mobile/15E148 Safari/604.1",
+"want": [
+"Edge Mobile",
+"44",
+"5",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) brave/0.7.12 Chrome/47.0.2526.110 Brave/0.36.7 Safari/537.36 ",
+"want": [
+"Brave",
+"0",
+"7",
+"12"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Ubuntu Chromium/59.0.3071.109 HeadlessChrome/59.0.3071.109 Safari/537.36",
+"want": [
+"HeadlessChrome",
+"59",
+"0",
+"3071"
+]
+},
+{
+"list": "ua",
+"ua": "Microsoft Office/12.0 (Windows NT 6.1; Microsoft Office Outlook 12.0.6739; Pro)",
+"want": [
+"Outlook",
+"2007",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 10.0; WOW64; Trident/8.0; .NET4.0C; .NET4.0E; .NET CLR 2.0.50727; .NET CLR 3.0.30729; .NET CLR 3.5.30729; Microsoft Outlook 16.0.6366; ms-office; MSOffice 16)",
+"want": [
+"Outlook",
+"2016",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Outlook-Express/7.0 (MSIE 7.0; Windows NT 6.1; WOW64; Trident/4.0; SLCC2; Media Center PC 6.0; OfficeLiveConnector.1.4; OfficeLivePatch.1.3; InfoPath.3; FDM; TmstmpExt)",
+"want": [
+"Windows Live Mail",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Outlook-Express/7.0 (MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0; SLCC2; .NET CLR 2.0.50727; .NET CLR 3.5.30729; .NET CLR 3.0.30729; Media Center PC 6.0; HPDTDF; .NET4.0C; BRI/2; AskTbLOL/5.12.5.17640; TmstmpExt)",
+"want": [
+"Windows Live Mail",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; Android 6.0.1; Z831 Build/MMB29M) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/45.0.2454.94 Mobile Crosswalk/11.45.2454.20160425 Mobile Safari/537.36",
+"want": [
+"Crosswalk",
+"11",
+"45",
+"2454"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPad; U; CPU OS 5_1_1 like Mac OS X; en-us) AppleWebKit/534.46.0 (KHTML, like Gecko) Chrome/19.0.1084.60 Mobile/9B206 Safari/7534.48.3",
+"want": [
+"Chrome Mobile",
+"19",
+"0",
+"1084"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.41 (KHTML, like Gecko) Large Screen WebAppManager Safari/537.41",
+"want": [
+"Safari",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_6) AppleWebKit/537.36 (KHTML, like Gecko) Slack/2.6.0-beta18998559 Chrome/56.0.2924.87 AtomShell/1.6.3 Safari/537.36 Slack_SSB/2.6.0",
+"want": [
+"Slack Desktop Client",
+"2",
+"6",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Microsoft SkyDriveSync 17.3.6517.0809 ship; Windows NT 6.1 Service Pack 1 (7601)",
+"want": [
+"Microsoft SkyDriveSync",
+"17",
+"3",
+"6517"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0+(iPad;+CPU+OS+9_3_1+like+Mac+OS+X)+AppleWebKit/601.1.46+(KHTML,+like+Gecko)+Version/9.0+Mobile/13E238+Safari/601.1",
+"want": [
+"Mobile Safari",
+"9",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_10_0) AppleWebKit/537.11 (KHTML, like Gecko) Chrome/23.0.1300.0 Iron/23.0.1300.0 Safari/537.11",
+"want": [
+"Iron",
+"23",
+"0",
+"1300"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Macintosh; U; Intel Mac OS X; en-US) AppleWebKit/533.19.4 (KHTML, like Gecko) AdobeAIR/19.0",
+"want": [
+"AdobeAIR",
+"19",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 5.1) AppleWebKit/537.36 (KHTML, like Gecko) MxBrowser/4.5.2.2000 Chrome/30.0.1551.0 Safari/537.36",
+"want": [
+"Maxthon",
+"4",
+"5",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPad; U; CPU like Mac OS X; FIT_LANG_REPLACE) AppleWebKit/532+ (KHTML, like Gecko) Version/3.0 Mobile/1A538b Safari/419.3 Midori/0.4",
+"want": [
+"Midori",
+"0",
+"4",
+""
+]
+},
+{
+"list": "ua",
+"ua": "libcurl-agent/1.0",
+"want": [
+"libcurl-agent",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "SophosAgent/1.0 (type= spa )",
+"want": [
+"SophosAgent",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "urlgrabber/3.9.1 yum/3.2.29",
+"want": [
+"urlgrabber",
+"3",
+"9",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "Windows-Update-Agent/7.9.9600.18094 Client-Protocol/1.21",
+"want": [
+"Windows-Update-Agent",
+"7",
+"9",
+"9600"
+]
+},
+{
+"list": "ua",
+"ua": "Opera/9.80 (MAUI Runtime; Opera Mini/4.4.39008/37.9178; U; en) Presto/2.12.423 Version/12.16",
+"want": [
+"Opera Mini",
+"4",
+"4",
+"39008"
+]
+},
+{
+"list": "ua",
+"ua": "PANTECH-EUROPA-U4000-orange/1.0 Obigo/Q04C MMS/1.2.0 profile/MIDP-2.0 configuration/CLDC-1.1",
+"want": [
+"Obigo",
+"04",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_12_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/55.0.2883.87 Safari/537.36 SznProhlizec/3.8.4 NWjs/0.19.6",
+"want": [
+"Seznam prohlížeč",
+"3",
+"8",
+"4"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 5.1) AppleWebKit/537.36 (KHTML, like Gecko) coc_coc_browser/50.0.125 Chrome/44.0.2403.125 Safari/537.36",
+"want": [
+"Coc Coc",
+"50",
+"0",
+"125"
+]
+},
+{
+"list": "ua",
+"ua": "Feedbin feed-id:1033517 - 1000 subscribers",
+"want": [
+"Feedbin",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Box Sync/4.0.7848;Darwin/10.13;i386/64bit",
+"want": [
+"Box Sync",
+"4",
+"0",
+"7848"
+]
+},
+{
+"list": "ua",
+"ua": "Box Sync/4.0.7848;Windows/10;Intel64 Family 6 Model 158 Stepping 9, GenuineIntel/64bit",
+"want": [
+"Box Sync",
+"4",
+"0",
+"7848"
+]
+},
+{
+"list": "ua",
+"ua": "Evolution/3.26.2.1",
+"want": [
+"Evolution",
+"3",
+"26",
+"2.1"
+]
+},
+{
+"list": "ua",
+"ua": "DAVdroid/1.9-ose (2017/10/19; dav4android; okhttp3) Android/7.1.2",
+"want": [
+"DAVdroid",
+"1",
+"9",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 10_0_2 like Mac OS X) AppleWebKit/602.1.50 (KHTML, like Gecko) AppleNews/608.0.1 Version/2.0.1",
+"want": [
+"Mobile Safari UI/WKWebView",
+"2",
+"0",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "Tableau/1.0 (1025794)",
+"want": [
+"Tableau",
+"1",
+"0",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Outlook-iOS/665.29827.prod.iphone (2.63.0)",
+"want": [
+"Outlook-iOS",
+"2",
+"63",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; Android 7.0; SM-G610F Build/NRD90M; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/63.0.3239.111 Mobile Safari/537.36 Flipboard/4.1.9/4323,4.1.9.4323",
+"want": [
+"Flipboard",
+"4",
+"1",
+"9"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; Android 12; SM-G991B Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/102.0.5005.125 Mobile Safari/537.36 Phantom/android/22.06.08.47",
+"want": [
+"Phantom",
+"22",
+"06",
+"08"
+]
+},
+{
+"list": "ua",
+"ua": "ESPN Radio 4.5.1 (iPhone; iPhone OS 5.1.1; en_US)",
+"want": [
+"ESPN",
+"4",
+"5",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "Go-http-client/1.1",
+"want": [
+"Go-http-client",
+"1",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Python/3.6 aiohttp/3.5.4",
+"want": [
+"Python aiohttp",
+"3",
+"5",
+"4"
+]
+},
+{
+"list": "ua",
+"ua": "S3Gof3r",
+"want": [
+"S3Gof3r",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Boto/2.48.0 Python/2.7.14 Linux/4.2.0-41-generic",
+"want": [
+"Boto",
+"2",
+"48",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Hadoop 2.6.0-cdh5.14.0, aws-sdk-java/1.11.134 Linux/4.4.0-1052-aws OpenJDK_64-Bit_Server_VM/25.151-b12/1.8.0_151",
+"want": [
+"aws-sdk-java",
+"1",
+"11",
+"134"
+]
+},
+{
+"list": "ua",
+"ua": "aws-sdk-cpp/1.0.64 Linux/4.4.0-66-generic x86_64",
+"want": [
+"aws-sdk-cpp",
+"1",
+"0",
+"64"
+]
+},
+{
+"list": "ua",
+"ua": "s3fs/1.80 (commit hash 6be3236; OpenSSL)",
+"want": [
+"s3fs",
+"1",
+"80",
+""
+]
+},
+{
+"list": "ua",
+"ua": "rclone/v1.34",
+"want": [
+"rclone",
+"1",
+"34",
+""
+]
+},
+{
+"list": "ua",
+"ua": "aria2/1.19.0",
+"want": [
+"aria2",
+"1",
+"19",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 11_2_6 like Mac OS X) AppleWebKit/604.5.6 (KHTML, like Gecko) Snapchat/10.38.0.25 (iPhone8,1; iOS 11.2.6; gzip)",
+"want": [
+"Snapchat",
+"10",
+"38",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 7_1_2 like Mac OS X) AppleWebKit/537.51.2 (KHTML, like Gecko) GSA/4.2.2.38484 Mobile/11D257 Safari/9537.53",
+"want": [
+"Google",
+"4",
+"2",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "OC/15.0.5071.1000 (Skype for Business)",
+"want": [
+"Skype",
+"15",
+"0",
+"5071"
+]
+},
+{
+"list": "ua",
+"ua": "Microsoft Office Word 2014",
+"want": [
+"Word",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/75.0.3763.0 Safari/537.36 Edg/75.0.131.0",
+"want": [
+"Edge",
+"75",
+"0",
+"131"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 10_3_3 like Mac OS X) AppleWebKit/603.3.8 (KHTML, like Gecko) Mobile/14G60 TopBuzz com.topbuzz.videoen/8.2.2 (iPhone; iOS 10.3.3; en; WIFI; CTRadioAccessTechnologyLTE)",
+"want": [
+"TopBuzz",
+"8",
+"2",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; Android 9; zh-cn; vivo X21 Build/PKQ1.180819.001) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/66.0.3359.126 MQQBrowser/9.9 Mobile Safari/537.36",
+"want": [
+"QQ Browser Mobile",
+"9",
+"9",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; Android 7.0;) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 (compatible; AspiegelBot)",
+"want": [
+"AspiegelBot",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "FME/2018.7.34.18312  libcurl/7.57.0 WinSSL zlib/1.2.11 WinIDN libssh2/1.7.0",
+"want": [
+"FME",
+"2018.7",
+"34",
+"18312"
+]
+},
+{
+"list": "ua",
+"ua": "ArcGISRuntime-Android/10.3.0 (Android 4.4; armeabi-v7a; SAMSUNG-GT-I9195) arcgis-collector/18.0.3 (00000000-0000-0000-0000-000000000000)",
+"want": [
+"Collector for ArcGIS",
+"18",
+"0",
+"3"
+]
+},
+{
+"list": "ua",
+"ua": "Collector-Android-10.3.7/ArcGIS.Android-10.2.5/7.0/SAMSUNG-SM-T815",
+"want": [
+"Collector for ArcGIS",
+"10",
+"3",
+"7"
+]
+},
+{
+"list": "ua",
+"ua": "ArcGISRuntime-iOS/100.1 (iPhone OS 9.3.5; iPad2,2) arcgis-explorer/17.1.2 (00000000-0000-0000-0000-000000000000)",
+"want": [
+"Explorer for ArcGIS",
+"17",
+"1",
+"2"
+]
+},
+{
+"list": "ua",
+"ua": "ArcGISRuntime-Android/100.1.1 (Android 7.0; arm64-v8a; SAMSUNG-SM-G930F) arcgis-workforce/17.0.1 (00000000-0000-0000-0000-000000000000)",
+"want": [
+"Workforce for ArcGIS",
+"17",
+"0",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "ArcGISiOS-10.2.4/12.1/iPad5,2",
+"want": [
+"ArcGIS Runtime SDK for iOS",
+"10",
+"2",
+"4"
+]
+},
+{
+"list": "ua",
+"ua": "ArcGISRuntime-Android/100.4 (Android 10.0; arm64-v8a; ONEPLUS-HD1903)",
+"want": [
+"ArcGIS Runtime SDK for Android",
+"100",
+"4",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/87.0.4280.141 Mobile DuckDuckGo/5 Safari/537.36",
+"want": [
+"DuckDuckGo Mobile",
+"5",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "cf/6.51.0+2acd15650.2020-04-07 (go1.13.8; amd64 linux)",
+"want": [
+"CloudFoundry",
+"6",
+"51",
+"0+2acd15650.2020-04-07"
+]
+},
+{
+"list": "ua",
+"ua": "axios/0.18.1",
+"want": [
+"axios",
+"0",
+"18",
+"1"
+]
+},
+{
+"list": "ua",
+"ua": "Vert.x-WebClient/3.9.0",
+"want": [
+"Vert.x-WebClient",
+"3",
+"9",
+"0"
+]
+},
+{
+"list": "ua",
+"ua": "ping-service",
+"want": [
+"ping-service",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "sap xsuaa",
+"want": [
+"sap xsuaa",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Site24x7",
+"want": [
+"Site24x7",
+"",
+"",
+""
+]
+},
+{
+"list": "ua",
+"ua": "Mozilla/5.0 (Linux; U; Android 8.1.0; tr; SNE-LX1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/64.0.3282.137 Tenta/2.10.3 Mobile Safari/537.36 Mobile",
+"want": [
+"Tenta Browser",
+"2",
+"10",
+"3"
+]
+},
+{
+"list": "ua",
+"ua": "Pandora/1904.1 Android/8.0.0 heroqlteusc (ExoPlayerLib1.5.14.1)",
+"want": [
+"Pandora",
+"1904",
+"1",
+""
+]
+},
+{
+"list": "ua",
+"ua": "MinIO (darwin; amd64) minio-go/v6.0.45 mc/2019-12-17T23:26:28Z",
+"want": [
+"minio-go",
+"6",
+"0",
+"45"
+]
+},
+{
+"list": "ua",
+"ua": "GuzzleHttp/6.3.3 PHP/7.1.17-1+0~20180505045738.17+stretch~1.gbpde69c6",
+"want": [
+"GuzzleHttp",
+"6",
+"3",
+"3"
+]
+},
+{
+"list": "ua",
+"ua": "surveyon/2.7.6 Mobile (Android: 11; MODEL:CPH2127; PRODUCT:CPH2127T2; MANUFACTURER:OPPO;)",
+"want": [
+"Surveyon",
+"2",
+"7",
+"6"
+]
+},
+{
+"list": "os",
+"ua": "atc/1.0 watchOS/5.1.3 model/Watch3,4 hwp/t8004 build/16S535 (6; dt:156)",
+"want": [
+"WatchOS",
+"5",
+"1",
+"3",
+""
+]
+},
+{
+"list": "os",
+"ua": "(null)/(null) watchOS/5.1.1 model/Watch3,3 hwp/t8004 build/16R600 (6; dt:155)",
+"want": [
+"WatchOS",
+"5",
+"1",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; Linux x86_64; Quest 2) AppleWebKit/537.36 (KHTML, like Gecko) OculusBrowser/26.2.0.0.10 SamsungBrowser/4.0 Chrome/110.0.5481.192 VR Safari/537.36",
+"want": [
+"Android",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; U; en-us; KFTT Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Silk/2.0 Safari/535.19 Silk-Accelerated=false",
+"want": [
+"Android",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; U; en-us; KFOT Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Silk/2.1 Safari/535.19 Silk-Accelerated=true",
+"want": [
+"Android",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.3; en-fr; HTC/WildfireS/1.33.163.2 Build/GRI40) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Android",
+"2",
+"3",
+"3",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux;U;Android 2.3.5;en-us;TECNO T3 Build/master) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Android",
+"2",
+"3",
+"5",
+""
+]
+},
+{
+"list": "os",
+"ua": "Opera/9.80 (Android 3.2; Linux; Opera Tablet/ADR-1106291546; U; en) Presto/2.8.149 Version/11.10",
+"want": [
+"Android",
+"3",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.3; en-us; KFOT Build/IML74K) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"Android",
+"4",
+"0",
+"3",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; en-us; PJ83100/2.20.502.7 Build/IMM76D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.0",
+"want": [
+"Android",
+"4",
+"0",
+"4",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; Android 4.2; Galaxy Nexus Build/JOP40C) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"Android",
+"4",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; Android 9; motorola one power) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/72.0.3626.96 Mobile Safari/537.36",
+"want": [
+"Android",
+"9",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; Android 9; Pixel 2 XL Build/PPP5.180610.010; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/68.0.3440.85 Mobile Safari/537.36",
+"want": [
+"Android",
+"9",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (SAMSUNG; SAMSUNG-GT-S8500/S8500XXJEE; U; Bada/1.0; nl-nl) AppleWebKit/533.1 (KHTML, like Gecko) Dolfin/2.0 Mobile WVGA SMM-MMS/1.2.0 OPN-B",
+"want": [
+"Bada",
+"1",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (BlackBerry; U; BlackBerry 9800; en-GB) AppleWebKit/534.1+ (KHTML, like Gecko) Version/6.0.0.141 Mobile Safari/534.1+",
+"want": [
+"BlackBerry OS",
+"6",
+"0",
+"0",
+"141"
+]
+},
+{
+"list": "os",
+"ua": "Opera/9.80 (BlackBerry; Opera Mini/7.0.31437/28.3030; U; en) Presto/2.8.119 Version/11.10",
+"want": [
+"BlackBerry OS",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Opera/9.80 (BREW; Opera Mini/5.1.191/27.2202; U; en) Presto/2.8.119 240X400 LG VN271",
+"want": [
+"BREW",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "NetFront/3.5.1 (BREW 3.1.5; U; en-us; LG; NetFront/3.5.1/WAP) Sprint LN240 MMP/2.0 Profile/MIDP-2.1 Configuration/CLDC-1.1",
+"want": [
+"BREW",
+"3",
+"1",
+"5",
+""
+]
+},
+{
+"list": "os",
+"ua": "NetFront/4.2 (BMP 1.0.4; U; en-us; LG; NetFront/4.2/AMB) Boost LG272 MMP/2.0 Profile/MIDP-2.1 Configuration/CLDC-1.1",
+"want": [
+"Brew MP",
+"1",
+"0",
+"4",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; U; BSD Four; en-US) AppleWebKit/533.3 (KHTML, like Gecko) rekonq Safari/533.3",
+"want": [
+"BSD",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Mobile; rv:15.0) Gecko/15.0 Firefox/15.0",
+"want": [
+"Firefox OS",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Mobile; rv:37.0) Gecko/37.0 Firefox/37.0 KaiOS/1.0",
+"want": [
+"KaiOS",
+"1",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Mobile; rv:68.0) KAIOS/3.0",
+"want": [
+"KaiOS",
+"3",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (iPod; U; CPU iPhone OS 4_3_2 like Mac OS X; en-us) AppleWebKit/533.17.9 (KHTML, like Gecko) Version/5.0.2 Mobile/8H7 Safari/6533.18.5",
+"want": [
+"iOS",
+"4",
+"3",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "MQQBrowser/371 Mozilla/5.0 (iPhone 4S; CPU iPhone OS 6_0_1 like Mac OS X) AppleWebKit/536.26 (KHTML, like Gecko) Mobile/10A523 Safari/7534.48.3",
+"want": [
+"iOS",
+"6",
+"0",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; Linux 2.6.10) NetFront/3.3 Kindle/1.0 (screen 600x800)",
+"want": [
+"Kindle",
+"1",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; U; en-US) AppleWebKit/528.5+ (KHTML, like Gecko, Safari/528.5+) Version/4.0 Kindle/3.0 (screen 600x800; rotate)",
+"want": [
+"Kindle",
+"3",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; U; Linux; de-DE) AppleWebKit/527  (KHTML, like Gecko, Safari/419.3) konqueror/4.3.1",
+"want": [
+"Linux",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; Linux x86_64; rv:2.0) Gecko/20110408 conkeror/0.9.3",
+"want": [
+"Linux",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; Linux x86_64; rv:2.0) Gecko/20110417 IceCat/4.0",
+"want": [
+"Linux",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; Linux x86_64; rv:2.0b8pre) Gecko/20101031 Firefox-4.0/4.0b8pre",
+"want": [
+"Linux",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Macintosh; U; PPC Mac OS X; en-us) AppleWebKit/418.8 (KHTML, like Gecko) Safari/419.3",
+"want": [
+"Mac OS X",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Macintosh; U; Intel Mac OS X 10_6_5; en-us) AppleWebKit/533.18.1 (KHTML, like Gecko) Version/5.0.2 Safari/533.18.5",
+"want": [
+"Mac OS X",
+"10",
+"6",
+"5",
+""
+]
+},
+{
+"list": "os",
+"ua": "MacOutlook/16.12.0.180401 (Intelx64 Mac OS X Version 10.12.6 (build 16G29))",
+"want": [
+"Mac OS X",
+"10",
+"12",
+"6",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Series40; NokiaC2-03/07.48; Profile/MIDP-2.1 Configuration/CLDC-1.1) Gecko/20100401 S40OviBrowser/2.2.0.0.33",
+"want": [
+"Nokia Series 40",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "ALCATEL-OT510A/382 ObigoInternetBrowser/Q05A",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko; Google Web Preview) Chrome/27.0 .1453 Safari/537.36.",
+"want": [
+"Linux",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Opera/9.50 (Nintendo DSi; Opera/507; U; en-US)",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Opera/9.30 (Nintendo Wii; U; ; 3642; en)",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "NOKIA6120c/UC Browser7.4.0.65/28/352",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Nokia201/2.0 (11.21) Profile/MIDP-2.1 Configuration/CLDC-1.1 Mozilla/5.0 (Java; U; en-us; nokia201) UCBrowser8.3.0.154/70/355/UCWEB Mobile",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "J2ME/UCWEB7.0.3.45/139/7682",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (PLAYSTATION 3; 3.55)",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (PSP (PlayStation Portable); 2.00)",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/3.0 (Planetweb/2.100 JS SSL US; Dreamcast US)",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "OneBrowser/3.0 (SAMSUNG-GT-S5253/S5253DDKJ2)",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Huawei/1.0/0HuaweiG2800/WAP2.0/Obigo-Browser/Q03C MMS/Obigo-MMS/1.2",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "SAMSUNG-C3053/1.0 Openwave/6.2.3 Profile/MIDP-2.0 Configuration/CLDC-1.1 UP.Browser/6.2.3.3.c.1.101 (GUI) MMP/2.0",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 YottaaMonitor;",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; U; SunOS i86pc; en-US; rv:1.8.0.5) Gecko/20060728 Firefox/1.5.0.5",
+"want": [
+"Solaris",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Opera/9.80 (S60; SymbOS; Opera Mobi/275; U; es-ES) Presto/2.4.13 Version/10.00",
+"want": [
+"Symbian OS",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (SymbianOS/9.4; U; Series60/5.0 Nokia5800d-1/21.0.025; Profile/MIDP-2.1 Configuration/CLDC-1.1 ) AppleWebKit/413 (KHTML, like Gecko) Safari/413",
+"want": [
+"Symbian OS",
+"9",
+"4",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Symbian/3; Series60/5.2 NokiaN8-00/012.002; Profile/MIDP-2.1 Configuration/CLDC-1.1 ) AppleWebKit/533.4 (KHTML, like Gecko) NokiaBrowser/7.3.0 Mobile Safari/533.4 3gpp-gba",
+"want": [
+"Symbian^3 Anna",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; U; Linux x86_64; en-US; rv:1.9.2.12) Gecko/20101027 Ubuntu/10.04 (lucid) Firefox/3.6.12",
+"want": [
+"Ubuntu",
+"10",
+"04",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; U; Linux i686; en-US; rv:1.9.1.1pre) Gecko/20090717 Ubuntu/9.04 (jaunty) Shiretoko/3.5.1pre",
+"want": [
+"Ubuntu",
+"9",
+"04",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (webOS/1.2; U; en-US) AppleWebKit/525.27.1 (KHTML, like Gecko) Version/1.0 Safari/525.27.1 Desktop/1.0",
+"want": [
+"webOS",
+"1",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (hp-tablet; Linux; hpwOS/3.0.5; U; en-US) AppleWebKit/534.6 (KHTML, like Gecko) wOSBrowser/234.83 Safari/534.6 TouchPad/1.0",
+"want": [
+"webOS",
+"3",
+"0",
+"5",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; U; Linux i686; nl-NL) AppleWebKit/534.3 (KHTML, like Gecko) WeTab-Browser Safari/534.3",
+"want": [
+"WeTab",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "ICE Browser/5.05 (Java 1.4.0; Windows 2000 5.0 x86)",
+"want": [
+"Windows",
+"2000",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows NT 10.0; Trident/7.0; rv:11.0) like Gecko",
+"want": [
+"Windows",
+"10",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows NT 6.4; Trident/7.0; rv:11.0) like Gecko",
+"want": [
+"Windows",
+"10",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows NT 6.4; WOW64; rv:36.0) Gecko/20100101 Firefox/36.0",
+"want": [
+"Windows",
+"10",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "PAN GlobalProtect/5.0.0-87 (Microsoft Windows 10 Pro , 64-bit) Mozilla/5.0 (Windows NT 6.2; Win64; x64; Trident/7.0; rv:11.0) like Gecko",
+"want": [
+"Windows",
+"10",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows NT 6.3; ARM; WOW64; Trident/7.0; rv:11.0) like Gecko",
+"want": [
+"Windows",
+"RT 8",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows NT 6.1; rv:45.0) Gecko/20100101 Thunderbird/45.0",
+"want": [
+"Windows",
+"7",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/534+ (KHTML, like Gecko) FireWeb/1.0.0.0",
+"want": [
+"Windows",
+"7",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.1; Trident/4.0; SLCC2; .NET CLR 2.0.50727; .NET CLR 3.5.30729; .NET CLR 3.0.30729; Media Center PC 6.0; .NET4.0C; .NET4.0E; baidubrowser 1.x)",
+"want": [
+"Windows",
+"7",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; MSIE 7.0; Windows Phone OS 7.0; Trident/3.1; IEMobile/7.0; SAMSUNG; SGH-i917)",
+"want": [
+"Windows Phone",
+"7",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (compatible; MSIE 10.0; Windows Phone 8.0; Trident/6.0; IEMobile/10.0; ARM; Touch; NOKIA; Lumia 920)",
+"want": [
+"Windows Phone",
+"8",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2; ARM; Trident/6.0)",
+"want": [
+"Windows",
+"RT",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows; U; Windows NT 5.1; en-US; rv:1.9.2.17) Gecko/20110414 Lightning/1.0b3pre Thunderbird/3.1.10",
+"want": [
+"Windows",
+"XP",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows; U; Windows NT 5.1; en-US; BOLT/2.101) AppleWebKit/530  (KHTML, like Gecko) Version/4.0 Safari/530.17",
+"want": [
+"Windows",
+"XP",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 5.1; Trident/4.0; GTB6; chromeframe; .NET CLR 2.0.50727; .NET CLR 1.1.4322; .NET CLR 3.0.04506.648; .NET CLR 3.5.21022; .NET CLR 3.0.4506.2152; .NET CLR 3.5.30729)",
+"want": [
+"Windows",
+"XP",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows; U; Windows NT 5.1; en-US) AppleWebKit/534.3 (KHTML, like Gecko) RockMelt/0.8.34.841 Chrome/6.0.472.63 Safari/534.3",
+"want": [
+"Windows",
+"XP",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows NT 5.1; rv:2.0) Gecko/20110407 Firefox/4.0.3 PaleMoon/4.0.3",
+"want": [
+"Windows",
+"XP",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows; U; Win 9x 4.90; PL; rv:1.7.5) Gecko/20041217",
+"want": [
+"Windows",
+"ME",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (DirectFB; Linux armv7l) AppleWebKit/534.26+ (KHTML, like Gecko) Version/5.0 Safari/534.26+ HbbTV/1.1.1 ( ;LGE ;NetCast 3.0 ;1.0 ;1.0M ;)",
+"want": [
+"LG",
+"2012",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Opera/9.80 (Linux mips; U;  HbbTV/1.1.1 (; Sony; KDL40HX751; PKG1.902EUA; 2012;);; en) Presto/2.10.250 Version/11.60",
+"want": [
+"Sony",
+"2012",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; U; Sailfish 3.0; Mobile; rv:45.0) Gecko/45.0 Firefox/45.0 SailfishBrowser/1.0",
+"want": [
+"Sailfish",
+"3",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "HbbTV/1.1.1 (;Samsung;SmartTV2013;T-MST12DEUC-1102.1;;) WebKit",
+"want": [
+"Samsung",
+"2013",
+"UE32F4500",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "HbbTV/1.1.1 (;;;;;) Maple_2011",
+"want": [
+"Samsung",
+"2011",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Opera/9.80 (Linux mips; U; HbbTV/1.1.1 (; Philips; ; ; ; ) CE-HTML/1.0 NETTV/4.1.3 PHILIPSTV/1.1.1; en) Presto/2.10.250 Version/11.60",
+"want": [
+"Philips",
+"2013",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "HbbTV/1.1.1 (;Panasonic;VIERA 2012;1.261;0071-3103 2000-0000;)",
+"want": [
+"Panasonic",
+"2012",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "HbbTV/1.1.1 (;;;;;) firetv-firefox-plugin 1.1.20",
+"want": [
+"FireHbbTV",
+"1",
+"1",
+"20",
+""
+]
+},
+{
+"list": "os",
+"ua": "DAVdroid/1.9.2-gplay (2017/11/04; dav4android; okhttp3) Android/7.1.2",
+"want": [
+"Android",
+"7",
+"1",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "SendoS600/04 UP.Link/6.3.0.0.0",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Spice S6005/WAP2.0 IAC/M6226 Profile/MIDP-2.0 Configuration/CLDC-1.1",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "UCWEB/2.0(Symbian; U; S60 V5; en-US; Nokia808 PureView) U2/1.0.0 UCBrowser/8.8.0.245 U2/1.0.0 Mobile",
+"want": [
+"Symbian OS",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Nokia5228/40.1.003/sw_platform=S60;sw_platform_version=5.0;java_build_version=1.4.48",
+"want": [
+"Symbian OS",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (S60V3; U; ru; Nokia N96)/UC Browser8.5.0.183/28/444/UCWEB Mobile",
+"want": [
+"Symbian OS",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; MSIE 5.0; S60/3.0 NOKIAN73/1.0 Profile/MIDP-2.0 Configuration/CLDC-1.1)",
+"want": [
+"Symbian OS",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (iPhone; U; CPU iPhone 7_0 like Mac OS X; en-us) AppleWebKit/528.18 (KHTML, like Gecko) Mobile/7E18 Grindr/1.8.8 (iPhone3,1/7.0)",
+"want": [
+"iOS",
+"7",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Opera/9.80 (Bada; Opera Mini/6.5/32.855; U; en) Presto/2.8.119 Version/11.10",
+"want": [
+"Bada",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "iBrowser/2.7 Lenovo-A288t_TD/S100 Linux/2.6.35 Android/2.3.5 Release/02.29.2012 Browser/AppleWebkit533.1 Mobile Safari/533.1",
+"want": [
+"Android",
+"2",
+"3",
+"5",
+""
+]
+},
+{
+"list": "os",
+"ua": "Lenovo-A288t_TD/S100 Linux/2.6.35 Android/2.3.5 Release/02.29.2012 Browser/AppleWebkit533.1 Mobile Safari/533.1 FlyFlow/1.4",
+"want": [
+"Android",
+"2",
+"3",
+"5",
+""
+]
+},
+{
+"list": "os",
+"ua": "MQQBrowser/21 Mozilla/5.0 (HW-HUAWEI_C8500/C8500V100R001C92B234;U;Android/2.1;240*320;CTC/2.0) AppleWebKit/530.17 Mobile Safari/530.17",
+"want": [
+"Android",
+"2",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "MQQBrowser/3.1/Mozilla/5.0 (HW-C8600/C8600V100R001C92B225;U;Android/2.1;320*480;CTC/2.0) AppleWebKit/530.17 (KHTML, like Gecko) Version/4.0 Mobile Safari/530.17",
+"want": [
+"Android",
+"2",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "SAMSUNG-GT-I8250_TD/1.0 Android/2.3.6 Release/11.11.2011 Browser/AppleWebKit533.1",
+"want": [
+"Android",
+"2",
+"3",
+"6",
+""
+]
+},
+{
+"list": "os",
+"ua": "ZTE-TU802_TD/1.0 Linux/2.6.32 Android/2.2 Release/1.1.2011 Browser/AppleWebKit530.17 Profile/MIDP-2.0 Configuration/CLDC-1.1",
+"want": [
+"Android",
+"2",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "ELinks (0.10.6; Linux 2.6.16-hardened-r10 i686; 80x25)",
+"want": [
+"Linux",
+"2",
+"6",
+"16",
+""
+]
+},
+{
+"list": "os",
+"ua": "ELinks/0.11.4 (textmode; FreeBSD 7.0-RELEASE-p4 i386; 80x24-2)",
+"want": [
+"FreeBSD",
+"7",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Links (0.99pre4; Linux 2.4.18-26.7.x i686; 119x44)",
+"want": [
+"Linux",
+"2",
+"4",
+"18",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/3.0 (X11; U; Linux 2.4.2-2 i586; en-US; m18) Gecko/20010131 Netscape6/6.01",
+"want": [
+"Linux",
+"2",
+"4",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; MSIE 5.0; FreeBSD 5.3-RC2 i386) Opera 6.12  [en]",
+"want": [
+"FreeBSD",
+"5",
+"3",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; MSIE 8.0; Linux armv7l; Maemo; Opera Mobi/9; es-ES) Opera 11.00",
+"want": [
+"Maemo",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.61 [en] (X11; U; Linux 2.2.12-20 i686)",
+"want": [
+"Linux",
+"2",
+"2",
+"12",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (compatible; Konqueror/3.2.; Linux 2.4.20-gentoo-r2; X11; i",
+"want": [
+"Gentoo",
+"2",
+"4",
+"20",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (compatible; Konqueror/3.5; NetBSD 4.0_RC3; X11) KHTML/3.5.7 (like Gecko)",
+"want": [
+"NetBSD",
+"4",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (NetBSD 1.6.2; U) [en]",
+"want": [
+"NetBSD",
+"1",
+"6",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; U; Linux i686; en-US; rv:1.9.0.19) Gecko/2010031218 FreeBSD/i386 Firefox/3.0.19,gzip(gfe),gzip(gfe)",
+"want": [
+"FreeBSD",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "NCSA_Mosaic/2.8 (X11; FreeBSD 5.2.1 i686)",
+"want": [
+"FreeBSD",
+"5",
+"2",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "Opera/9.51 (X11; FreeBSD 6.1-RELEASE i386; U; en)",
+"want": [
+"FreeBSD",
+"6",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "python-requests/1.2.3 CPython/2.7.3 Linux/3.5.0-23-generic",
+"want": [
+"Linux",
+"3",
+"5",
+"0",
+""
+]
+},
+{
+"list": "os",
+"ua": "JUC (Linux; U; 4.0.3; zh-cn; NOVO7_Mars; 1024*552) UCWEB1.0.1.113/147/800",
+"want": [
+"Android",
+"4",
+"0",
+"3",
+""
+]
+},
+{
+"list": "os",
+"ua": "JUC(Linux;U;Android2.2.1;Zh_cn;GT-S5570;240*320;)UCWEB7.8.0.95/140/350",
+"want": [
+"Android",
+"2",
+"2",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "UCWEB/2.0 (Linux; U; Adr 2.3.6; en-US; HUAWEI_Y210-0251) U2/1.0.0 UCBrowser/8.6.0.318 U2/1.0.0 Mobile",
+"want": [
+"Android",
+"2",
+"3",
+"6",
+""
+]
+},
+{
+"list": "os",
+"ua": "UCWEB/2.0 (Windows; U; wds 7.10; en-US; DELL; Venue Pro) U2/1.0.0 UCBrowser/3.0.0.285 U2/1.0.0 Mobile",
+"want": [
+"Windows Phone",
+"7",
+"10",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "UCWEB/2.0 (iOS; U; iPad OS 6_1_3; en-US; iPad2,5) U2/1.0.0 UCBrowser/9.0.0.260 U2/1.0.0 Mobile",
+"want": [
+"iOS",
+"6",
+"1",
+"3",
+""
+]
+},
+{
+"list": "os",
+"ua": "UCWEB/2.0 (iOS; U; iPh OS 7_0_4; ru; iPh3,1) U2/1.0.0 UCBrowser/9.0.0.260 U2/1.0.0 Mobile",
+"want": [
+"iOS",
+"7",
+"0",
+"4",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; GoogleTV 3.2; LG Google TV G3 Build/MASTER) AppleWebKit/534.24 (KHTML, like Gecko) Chrome/11.0.696.77 Safari/534.24",
+"want": [
+"GoogleTV",
+"3",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; GoogleTV 4.0.4; LG Google TV Build/000000) AppleWebKit/534.24 (KHTML, like Gecko) Chrome/11.0.696.77 Safari/534.24",
+"want": [
+"GoogleTV",
+"4",
+"0",
+"4",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; U; Linux i686; en-US) AppleWebKit/533.4 (KHTML, like Gecko) Chrome/5.0.375.127 Large Screen Safari/533.4 GoogleTV/162853",
+"want": [
+"GoogleTV",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows CE; IEMobile 7.11) 320x240; VZW; Motorola-A4500; Windows Mobile 6.1 Standard",
+"want": [
+"Windows Mobile",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; HTC_Touch_Diamond2_T5353; Windows Phone 6.5)",
+"want": [
+"Windows Phone",
+"6",
+"5",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; T-Mobile_LEO; Windows Phone 6.5)",
+"want": [
+"Windows Phone",
+"6",
+"5",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Mobile; Windows Phone 8.1; Android 4.0; ARM; Trident/7.0; Touch; rv:11.0; IEMobile/11.0; NOKIA; Lumia 920; ANZ821)",
+"want": [
+"Windows Phone",
+"8",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows; N; WinNT; en-US; m14) Netscape6/6.0b1,gzip(gfe),gzip(gfe),gzip(gfe)",
+"want": [
+"Windows",
+"NT",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows; U; Win 9x 4.90; en-CA; rv:0.9.4.1) Gecko/20020314 Netscape6/6.2.2",
+"want": [
+"Windows",
+"ME",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows; U; Win3.1; en-US; rv:1.0.0) Gecko/20020530",
+"want": [
+"Windows",
+"3.1",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows; U; Win32; rv:1.6),gzip(gfe),gzip(gfe),gzip(gfe)",
+"want": [
+"Windows",
+"95",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows; U; Win95; en-GB; rv:1.8.0.8) Gecko/20061025 Firefox/1.5.0.8",
+"want": [
+"Windows",
+"95",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (WindowsCE 6.0; rv:2.0.1) Gecko Firefox/5.0.1",
+"want": [
+"Windows",
+"CE",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (WindowsCE 6.0; rv:2.1.1) Gecko/ Firefox/5.0.1",
+"want": [
+"Windows",
+"CE",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "SAMSUNG-GT-B7350/1.0 Opera/9.80 (Windows Mobile; Windows CE; Opera Mobi/ORS-75XXX; U) Presto/2, 4, 13 Version/10.00",
+"want": [
+"Windows Mobile",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Series30Plus; Nokia220/10.03.11; Profile/Series30Plus Configuration/Series30Plus) Gecko/20100401 S40OviBrowser/3.8.1.0.5",
+"want": [
+"Nokia Series 30 Plus",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Safari5531.21.10 CFNetwork/438.14 Darwin/9.8.0 (i386) (MacBook5%2C2)",
+"want": [
+"Mac OS X",
+"10",
+"5",
+"8",
+""
+]
+},
+{
+"list": "os",
+"ua": "Safari/7536.30.1 CFNetwork/520.5.1 Darwin/11.4.2 (i386) (MacBook3,1)",
+"want": [
+"Mac OS X",
+"10",
+"7",
+"4",
+""
+]
+},
+{
+"list": "os",
+"ua": "Safari/9537.71 CFNetwork/673.0.2 Darwin/13.0.1 (x86_64) (MacBookPro11,1)",
+"want": [
+"Mac OS X",
+"10",
+"9",
+"0",
+""
+]
+},
+{
+"list": "os",
+"ua": "Safari/10600.3.18 CFNetwork/720.2.4 Darwin/14.1.0 (x86_64)",
+"want": [
+"Mac OS X",
+"10",
+"10",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mac OS X/10.10.4 (14E11f)",
+"want": [
+"Mac OS X",
+"10",
+"10",
+"4",
+""
+]
+},
+{
+"list": "os",
+"ua": "DEPoker-iPad/1.0.2 CFNetwork/548.1.4 Darwin/11.0.0",
+"want": [
+"iOS",
+"5",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "AngryBirdsBlack-iPhone/1.1.0 CFNetwork/548.1.4 Darwin/11.0.0",
+"want": [
+"iOS",
+"5",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "NightstandPaid-iPad/1.3.1 CFNetwork/548.1.4 Darwin/11.0.0",
+"want": [
+"iOS",
+"5",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Island for iPhone/1.95 CFNetwork/672.0.2 Darwin/14.0.0",
+"want": [
+"iOS",
+"7",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Rummy LITE iPad/2.3.0 CFNetwork/609.1.4 Darwin/13.0.0",
+"want": [
+"iOS",
+"6",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "MobileRSSFree-iPad/3.1.4 CFNetwork/485.13.9 Darwin/11.0.0",
+"want": [
+"iOS",
+"4",
+"3",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "WeltMobile-iPad/4.2 CFNetwork/609.1.4 Darwin/13.0.0",
+"want": [
+"iOS",
+"6",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Cooliris/1.3 CFNetwork/342.1 Darwin/9.4.1",
+"want": [
+"iOS",
+"1",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Parking Mania Free/1.9.5.0 CFNetwork/548.0.4 Darwin/11.0.0",
+"want": [
+"iOS",
+"5",
+"0",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "PlayTube/1.7 CFNetwork/672.0.2 Darwin/14.0.0",
+"want": [
+"iOS",
+"7",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Parking Mania Free/1.9.5.0 CFNetwork/548.0.4 Darwin/11.0.0",
+"want": [
+"iOS",
+"5",
+"0",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "DailyBeast/1.1 CFNetwork/672.1.13 Darwin/14.0.0",
+"want": [
+"iOS",
+"7",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Yelp/8.0.0 CFNetwork/672.1.15 Darwin/14.0.0",
+"want": [
+"iOS",
+"7",
+"1",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "Yelp/8.2.1 CFNetwork/705.1 Darwin/14.0.0",
+"want": [
+"iOS",
+"8",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/894 Darwin/17.4.0",
+"want": [
+"iOS",
+"11",
+"2",
+"6",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/901.1 Darwin/17.6.0",
+"want": [
+"iOS",
+"11",
+"4",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/958.1 Darwin/18.0.0",
+"want": [
+"iOS",
+"12",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/978.0.7 Darwin/18.5.0",
+"want": [
+"iOS",
+"12",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/978.0.7 Darwin/18.7.0",
+"want": [
+"iOS",
+"12",
+"4",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/1098.7 Darwin/19.0.0",
+"want": [
+"iOS",
+"13",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/1121.2.2 Darwin/19.3.0",
+"want": [
+"iOS",
+"13",
+"3",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/1126 Darwin/19.5.0",
+"want": [
+"iOS",
+"13",
+"5",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/1197 Darwin/20.0.0",
+"want": [
+"iOS",
+"14",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/1200.1 Darwin/20.1.0",
+"want": [
+"iOS",
+"14",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/1220.1 Darwin/20.3.0",
+"want": [
+"iOS",
+"14",
+"4",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/1206 Darwin/20.1.0",
+"want": [
+"iOS",
+"14",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/1220.1 Darwin/20.3.0",
+"want": [
+"iOS",
+"14",
+"4",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/1233 Darwin/20.4.0",
+"want": [
+"iOS",
+"14",
+"5",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/0 CFNetwork/1240.0.4 Darwin/20.6.0",
+"want": [
+"iOS",
+"14",
+"8",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/0 CFNetwork/1325.0.1 Darwin/21.1.0",
+"want": [
+"iOS",
+"15",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/0 CFNetwork/1329 Darwin/21.3.0",
+"want": [
+"iOS",
+"15",
+"3",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/0 CFNetwork/1333.0.3 Darwin/21.5.0",
+"want": [
+"iOS",
+"15",
+"5",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/0 CFNetwork/1390 Darwin/22.0.0",
+"want": [
+"iOS",
+"16",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/0 CFNetwork/1402 Darwin/22.2.0",
+"want": [
+"iOS",
+"16",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/0 CFNetwork/1406.0.4 Darwin/22.4.0",
+"want": [
+"iOS",
+"16",
+"4",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Appcelerator Titanium/2.1.2.GA (iPhone/6.1.2; iPhone OS; de_DE;)",
+"want": [
+"iOS",
+"6",
+"1",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "4 Pics 1 Word/3.9 (iPhone; iOS 7.0.2; Scale/2.00)",
+"want": [
+"iOS",
+"7",
+"0",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "IUC(U;iOS 6.1.2;Zh-cn;320*480;)/UCWEB8.2.1.132/42/997",
+"want": [
+"iOS",
+"6",
+"1",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "Yahoo!/9184 (iPhone; iOS 7.0.4; Scale/2.00)",
+"want": [
+"iOS",
+"7",
+"0",
+"4",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (iPhone; U; CPU iPhone OS  7_0_2 like Mac OS X; de_DE)",
+"want": [
+"iOS",
+"7",
+"0",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "iTunes/12.0.1 (Macintosh; OS X 10.9.2) AppleWebKit/537.74.9",
+"want": [
+"Mac OS X",
+"10",
+"9",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Macintosh; U; Mac OS X Mach-O; en-US; rv:2.0a) Gecko/20040614 Firefox/3.0.0",
+"want": [
+"Mac OS X",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Mobile; rv:26.0) Gecko/18.1 Firefox/26.0",
+"want": [
+"Firefox OS",
+"1",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Mobile; rv:26.0) Gecko/28.0 Firefox/26.0",
+"want": [
+"Firefox OS",
+"1",
+"3",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Mobile; rv:26.0) Gecko/32.0 Firefox/26.0",
+"want": [
+"Firefox OS",
+"2",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Mobile; rv:26.0) Gecko/11.0 Firefox/26.0",
+"want": [
+"Firefox OS",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "TestApp/1.0 CFNetwork/758.3.15 Darwin/15.4.0",
+"want": [
+"iOS",
+"9",
+"3",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "TestApp/1.0 CFNetwork/758.5.3 Darwin/15.6.0",
+"want": [
+"iOS",
+"9",
+"3",
+"5",
+""
+]
+},
+{
+"list": "os",
+"ua": "TestApp/1.0 CFNetwork/808.1.4 Darwin/16.1.0",
+"want": [
+"iOS",
+"10",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "App/1.0.0 CFNetwork/808.3 Darwin/16.3.0",
+"want": [
+"iOS",
+"10",
+"2",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "Roku/DVP-6.2 (096.02E06005A)",
+"want": [
+"Roku",
+"6",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Roku/DVP-5.1 (025.01E01195A)",
+"want": [
+"Roku",
+"5",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0+(iPhone;+CPU+iPhone+OS+9_3_1+like+Mac+OS+X)+AppleWebKit/601.1.46+(KHTML,+like+Gecko)+Version/9.0+Mobile/13E238+Safari/601.1",
+"want": [
+"iOS",
+"9",
+"3",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (iPad; CPU iPad OS 14_4_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+"want": [
+"iOS",
+"14",
+"4",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "Deezer/4.8.2 (iOS; 7.1; Mobile; de)",
+"want": [
+"iOS",
+"7",
+"1",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "UCWEB/2.0 (iOS; U; iPd OS 7_0_4; zh-CN; iPd5,1) U2/1.0.0 UCBrowser/9.0.1.284 U2/1.0.0 Mobile",
+"want": [
+"iOS",
+"7",
+"0",
+"4",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (iPhone; CPU IPhone OS 9_2_1 Like Mac OS X) AppleWebKit/601.1.46 (KHTML, Like Gecko) Mobile/13D15 [FBAN/FBIOS;FBAV/52.0.0.46.157;FBBV/26424168;FBDV/iPhone6,2;FBMD/iPhone;FBSN/iPhone OS;FBSV/9.2.1;FBSS/2; FBCR/Globe;FBID/phone;FBLC/en_US;FBOP/5]",
+"want": [
+"iOS",
+"9",
+"2",
+"1",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 9_3_4 like Mac OS X) AppleWebKit/601.1 (KHTML, like Gecko) Outlook-iOS-Android/1.0 Mobile/13G35 Safari/601.1.46\")",
+"want": [
+"iOS",
+"9",
+"3",
+"4",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0+(Macintosh;+Intel+Mac+OS+X+10_11_6)+AppleWebKit/537.36+(KHTML,+like+Gecko)+Chrome/52.0.2743.116+Safari/537.36",
+"want": [
+"Mac OS X",
+"10",
+"11",
+"6",
+""
+]
+},
+{
+"list": "os",
+"ua": "Box Sync/4.0.7848;Darwin/10.13;i386/64bit",
+"want": [
+"Mac OS X",
+"10",
+"13",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_0) AppleWebKit/537.36 (KHTML, like Gecko) BoxNotes/1.3.0 Chrome/56.0.2924.87 Electron/1.6.8 Safari/537.36",
+"want": [
+"Mac OS X",
+"10",
+"13",
+"0",
+""
+]
+},
+{
+"list": "os",
+"ua": "Box Sync/4.0.7848;Windows/10;Intel64 Family 6 Model 158 Stepping 9, GenuineIntel/64bit",
+"want": [
+"Windows",
+"10",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) BoxNotes/1.3.0 Chrome/56.0.2924.87 Electron/1.6.8 Safari/537.36",
+"want": [
+"Windows",
+"10",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows) mirall/2.3.2 (build 1) (Nextcloud)",
+"want": [
+"Windows",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Android) ownCloud-android/2.0.0",
+"want": [
+"Android",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "MyApp/1.0 CFNetwork/811.5.4 Darwin/16.6.0",
+"want": [
+"iOS",
+"10",
+"3",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "MyApp/1.0 CFNetwork/887 Darwin/17.0.0",
+"want": [
+"iOS",
+"11",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "MyApp/1.0 CFNetwork/893.10 Darwin/17.3.0",
+"want": [
+"iOS",
+"11",
+"2",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Outlook-iOS/665.29827.prod.iphone (2.63.0)",
+"want": [
+"iOS",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 11_2_5 like Mac OS X) AppleWebKit/604.5.6 (KHTML, like Gecko) Mobile/15D60 Instagram 33.0.0.11.96 (iPhone9,3; iOS 11_2_5; en_AU; en-AU; scale=2.00; gamut=wide; 750x1334)",
+"want": [
+"iOS",
+"11",
+"2",
+"5",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; Android 7.0; SM-G610F Build/NRD90M; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/63.0.3239.111 Mobile Safari/537.36 Flipboard/4.1.9/4323,4.1.9.4323",
+"want": [
+"Android",
+"7",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; Android 7.0; SM-A520F Build/NRD90M; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/58.0.3029.83 Mobile Safari/537.36 Flipboard-Briefing/2.7.28",
+"want": [
+"Android",
+"7",
+"0",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Wget/1.18 (linux-gnu)",
+"want": [
+"Linux",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "curl/7.19.7 (x86_64-redhat-linux-gnu) libcurl/7.19.7 NSS/3.19.1 Basic ECC zlib/1.2.3 libidn/1.18 libssh2/1.4.2",
+"want": [
+"Red Hat",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "aws-sdk-dotnet-45/3.3.11.0 aws-sdk-dotnet-core/3.3.17.10 .NET_Runtime/4.0 .NET_Framework/4.0 OS/Microsoft_Windows_NT_6.2.9200.0 ClientSync",
+"want": [
+"Windows",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "SalesforceMobileSDK/5.3.0 android mobile/8.0.0 (SM-G955F) Salesforce1/15.2 Native uid_c4589f605fad8c7e ftr_ Cordova/6.2.3",
+"want": [
+"Android",
+"8",
+"0",
+"0",
+""
+]
+},
+{
+"list": "os",
+"ua": "SalesforceMobileSDK/5.3.0 android mobile/9 (SM-G955U) Salesforce1/15.2 Native uid_4ec4068eddf27447 ftr_ Cordova/6.2.3",
+"want": [
+"Android",
+"9",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (X11; Windows aarch64 10718.88.2) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/68.0.3440.118 Safari/537.36 CitrixChromeApp",
+"want": [
+"Chrome OS",
+"10718",
+"88",
+"2",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/68.0.3440.106 Safari/537.36 CitrixChromeApp",
+"want": [
+"Windows",
+"10",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Viafree-tvOS-DK/3.7.1 (com.MTGx.ViaFree.dk; build:7341; tvOS 12.1.0) Alamofire/4.7.0",
+"want": [
+"tvOS",
+"12",
+"1",
+"0",
+""
+]
+},
+{
+"list": "os",
+"ua": "iTunes/12.1.3 (Windows; Microsoft Windows XP Professional Service Pack 3 (Build 2600)) AppleWebKit/7600.1017.9000.3",
+"want": [
+"Windows",
+"XP",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/4.0 (compatible; MSIE 5.01; Windows 98; Linux 3.3.8-3.3) [Netgem; 7.7.01-51; i-Player; netbox; sezmi_totalgem]",
+"want": [
+"Windows",
+"98",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows NT 4.0; rv:52.0) Gecko/20100101 Firefox/52.0",
+"want": [
+"Windows",
+"NT",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Microsoft Internet Explorer/1.0 (Windows 95)",
+"want": [
+"Windows",
+"95",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Windows 2000; U) Opera 7.0 [en]",
+"want": [
+"Windows",
+"2000",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; Android 7.0;) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 (compatible; AspiegelBot)",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/87.0.4280.141 Mobile DuckDuckGo/5 Safari/537.36",
+"want": [
+"Android",
+"11",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "Pandora/1904.1 Android/8.0.0 heroqlteusc (ExoPlayerLib1.5.14.1)",
+"want": [
+"Android",
+"8",
+"0",
+"0",
+""
+]
+},
+{
+"list": "os",
+"ua": "PostmanRuntime/7.20.1",
+"want": [
+"Other",
+"",
+"",
+"",
+""
+]
+},
+{
+"list": "os",
+"ua": "surveyon/2.7.6 Mobile (Android: 11; MODEL:CPH2127; PRODUCT:CPH2127T2; MANUFACTURER:OPPO;)",
+"want": [
+"Android",
+"11",
+"",
+"",
+""
+]
+},
+{
+"list": "device",
+"ua": "atc/1.0 watchOS/5.1.3 model/Watch3,4 hwp/t8004 build/16S535 (6; dt:156)",
+"want": [
+"Apple Watch",
+"Apple",
+"Watch3,4"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (compatible; MSIE 10.0; Windows Phone 8.0; Trident/6.0; IEMobile/10.0; ARM; Touch; NOKIA; Lumia 920)",
+"want": [
+"Lumia 920",
+"Nokia",
+"Lumia 920"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.1; SCH-L710 Build/JRO03L) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"Samsung SCH-L710",
+"Samsung",
+"SCH-L710"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 3.2; en-us; SGH-T869 Build/HTJ85B) AppleWebKit/534.13 (KHTML, like Gecko) Version/4.0 Safari/534.13",
+"want": [
+"Samsung SGH-T869",
+"Samsung",
+"SGH-T869"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; RC9717B Build/IMM76D) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/34.0.1847.131 YaBrowser/14.5.1847.18432.00 Safari/537.36",
+"want": [
+"3Q RC9717B",
+"3Q",
+"RC9717B"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.1; fr-fr; Acer Iconia A500 Build/ICS_MR0) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"Acer Iconia A500",
+"Acer",
+"Iconia A500"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; Novo8 Discover Quadcore Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/33.0.1750.117 Safari/537.36 OPR/20.0.1396.72047",
+"want": [
+"Novo8 Discover Quadcore",
+"Ainol",
+"Novo8 Discover Quadcore"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.3; one touch T10 Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Safari/535.19",
+"want": [
+"Alcatel One Touch T10",
+"Alcatel",
+"One Touch T10"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.1; ALCATEL ONE TOUCH 6033M Build/JRO03C) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"Alcatel One Touch 6033M",
+"Alcatel",
+"One Touch 6033M"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.6; de-de; ALCATEL ONE TOUCH 918A Build/GRK39F) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Alcatel One Touch 918A",
+"Alcatel",
+"One Touch 918A"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.3; en-US; one_touch_T10 Build/IML74K) AppleWebKit/528.5+ (KHTML, like Gecko) Version/3.1.2 Mobile Safari/525.20.1 UCBrowser/8.2.0.242 Mobile",
+"want": [
+"Alcatel One Touch T10",
+"Alcatel",
+"One Touch T10"
+]
+},
+{
+"list": "device",
+"ua": "Alcatel-OT-305A",
+"want": [
+"Alcatel OT-305A",
+"Alcatel",
+"OT-305A"
+]
+},
+{
+"list": "device",
+"ua": "ALCATEL-OT-C552",
+"want": [
+"Alcatel OT-C552",
+"Alcatel",
+"OT-C552"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.3; AllviewSpeed3G Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"AllviewSpeed3G",
+"Allview",
+"Speed3G"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; KFJWA Build/IMM76D) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Safari/535.19",
+"want": [
+"Kindle Fire HD 8.9\" 4G",
+"Amazon",
+"Kindle Fire HD 8.9\" 4G"
+]
+},
+{
+"list": "device",
+"ua": "AMOI-E72/1.0/WAP2.0 Profile/MIDP-2.0 Configuration/CLDC-1.1 Mozilla/4.0 (compatible; MSIE 4.01; Windows CE; Smartphone)/UCWEB7.0.0.33/33/800",
+"want": [
+"Amoi E72",
+"Amoi",
+"E72"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.2; nl-nl; M785 Build/JDQ39) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"Aoson M785",
+"Aoson",
+"M785"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; ARCHOS GAMEPAD2 Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/28.0.1500.94 Safari/537.36",
+"want": [
+"Archos GAMEPAD2",
+"Archos",
+"GAMEPAD2"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; Archos 97 Neon Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/31.0.1650.59 Safari/537.36",
+"want": [
+"Archos 97 Neon",
+"Archos",
+"97 Neon"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.1-update1; de-de; A43 Build/ECLAIR)AppleWebKit/530.17 (KHTML, like Gecko) Version/4.0 Mobile Safari/530.17",
+"want": [
+"Archos A43",
+"Archos",
+"A43"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.1.1; ru-ru; AP-715 Build/JRO03H) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Assistant AP-715",
+"Assistant",
+"AP-715"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.3; ASUS_T00E Build/JSS15Q) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/28.0.1500.94 Mobile Safari/537.36",
+"want": [
+"Asus T00E",
+"Asus",
+"T00E"
+]
+},
+{
+"list": "device",
+"ua": "WhatsApp/2.11.102 Android/4.3 Device/asus-Nexus_7",
+"want": [
+"Asus Nexus_7",
+"Asus",
+"Nexus_7"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; PICOpad GGG Build/IMM76I) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Safari/535.19",
+"want": [
+"Axioo PICOpad GGG",
+"Axioo",
+"PICOpad GGG"
+]
+},
+{
+"list": "device",
+"ua": "BIRD V750/1.00 Nucleus RTOS/V1.11.19 MTK6227/06A Release/12.28.2006 Browser/Teleca Profile/MIDP-2.0 Configuration/CLDC-1.0",
+"want": [
+"Bird V750",
+"Bird",
+"V750"
+]
+},
+{
+"list": "device",
+"ua": "BlackBerry6720/3.6.0",
+"want": [
+"BlackBerry 6720",
+"BlackBerry",
+"6720"
+]
+},
+{
+"list": "device",
+"ua": "BlackBerry9500/4.7.0.108 Profile/MIDP-2.0 Configuration/CLDC-1.1 VendorID/120",
+"want": [
+"BlackBerry 9500",
+"BlackBerry",
+"9500"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; en-us; BLU Quattro 5.7HD Build/IMM76D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"BLU Quattro 5.7HD",
+"Blu",
+"Quattro 5.7HD"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.1.1; es-es; bq Maxwell 2 Build/1.0.1_20130809-15:52) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"bq Maxwell 2",
+"bq",
+"Maxwell 2"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.9; Cs-cz; Celkon A 85 Build/MocorDroid2.2.2) AppleWebKit/533.1 (KHTML, Like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"A 85",
+"Celkon",
+"A 85"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.1.1; en-us; CT1006 Build/JRO03H) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"CT1006",
+"Celkon",
+"CT1006"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.5; En-gb; Excite 352g Build/SKV06) AppleWebKit/533.1 (KHTML, Like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Cloudfone Excite 352g",
+"Cloudfone",
+"Cloudfone Excite 352g"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; MID1040C Build/IMM76D) AppleWebKit/535.19 (KHTML, Like Gecko) Chrome/18.0.1025.166 Safari/535.19",
+"want": [
+"CobyKyros MID1040C",
+"CobyKyros",
+"MID1040C"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.3; en-; MID7047(3G)-4G Build/IML74K) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"CobyKyros MID7047(3G)-4G",
+"CobyKyros",
+"MID7047(3G)-4G"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; zh-cn; Coolpad 7235 Build/IMM76D) UC AppleWebKit/534.31 (KHTML, like Gecko) Mobile Safari/534.31",
+"want": [
+"7235",
+"Coolpad",
+"7235"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; de-de; U23GT Build/IMM76D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"U23GT",
+"Cube",
+"U23GT"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.3; de-de; Cubot One Android 4.3 Build/JOP40D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"One Android 4.3",
+"Cubot",
+"One Android 4.3"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.2; de-de; TAC-70111 PO8195 Build/JDQ39) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"TAC-70111 PO8195",
+"Denver",
+"TAC-70111 PO8195"
+]
+},
+{
+"list": "device",
+"ua": "DoCoMo/2.0 F01A",
+"want": [
+"DoCoMo F01A",
+"DoCoMo",
+"F01A"
+]
+},
+{
+"list": "device",
+"ua": "DoCoMo/2.0 F906i(c100;TB;W24H17)",
+"want": [
+"DoCoMo F906i",
+"DoCoMo",
+"F906i"
+]
+},
+{
+"list": "device",
+"ua": "DoCoMo/2.0 N903i(c100;TB;W30H15)",
+"want": [
+"DoCoMo N903i",
+"DoCoMo",
+"N903i"
+]
+},
+{
+"list": "device",
+"ua": "DoCoMo/2.0 P905i(c100;TB;W20H13)",
+"want": [
+"DoCoMo P905i",
+"DoCoMo",
+"P905i"
+]
+},
+{
+"list": "device",
+"ua": "DoCoMo/2.0 SO903i(c100;TB;W24H18)",
+"want": [
+"DoCoMo SO903i",
+"DoCoMo",
+"SO903i"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.2; Ru-ru; Explay A320 Build/FRG83G) AppleWebKit/533.1 (KHTML, Like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"A320",
+"Explay",
+"A320"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.1; IQ9.1 Build/JOP40D) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/34.0.1847.114 Mobile Safari/537.36",
+"want": [
+"IQ9.1",
+"Fly",
+"IQ9.1"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.1; de-de; Fly IQ450 Quattro Build/JOP40D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Fly IQ450 Quattro",
+"Fly",
+"IQ450 Quattro"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla 5.0 (Linux; U; Android 2.3.1; zh-cn; Newpad-K97 Build GINGERBREAD) UC AppleWebKit 534.31 (KHTML, like Gecko) Mobile Safari 534.31",
+"want": [
+"Newpad-K97",
+"Generic_Android",
+"Newpad-K97"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; GSmart Alto A2 Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/28.0.1500.94 Mobile Safari/537.36",
+"want": [
+"GSmart Alto A2",
+"Gigabyte",
+"GSmart Alto A2"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.3; En-us; GIONEE S101 Build/IML74K) AppleWebKit/534.30 (KHTML, Like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"GIONEE S101",
+"Gionee",
+"S101"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.3; GOCLEVER TAB A971 Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Safari/535.19",
+"want": [
+"GoClever TAB A971",
+"GoClever",
+"TAB A971"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.3; H5500 Build/IML74K) AppleWebKit/535.19 (KHTML, Like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"H5500",
+"Hero",
+"H5500"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.2; zh-cn; HS-U929 Build/JDQ39) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30 baiduboxapp/042_8.3_diordna_008_084/esnesiH_71_2.2.4_929U-SH/7300017a/280C450A5D358090C5AB4700C3F082CB|0/1",
+"want": [
+"Hisense HS-U929",
+"Hisense",
+"HS-U929"
+]
+},
+{
+"list": "device",
+"ua": "ERO247 Android Application (13, ero247 v2.1) - HTC HTC Desire X htc_europe - 00000000-77D8-25AC-FFFF-FFFF88EF821C",
+"want": [
+"HTC Desire X",
+"HTC",
+"Desire X"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.1-update1; de-at; HTC Legend 1.31.177.3 Build/ERE27) AppleWebKit/530.17 (KHTML, like Gecko) Version/4.0 Mobile Safari/530.17",
+"want": [
+"HTC Legend",
+"HTC",
+"Legend"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/4.0 (compatible; MSIE 7.0; Windows Phone OS 7.0; Trident/3.1; IEMobile/7.0; HTC; 7 Pro T7576)",
+"want": [
+"HTC 7 Pro T7576",
+"HTC",
+"7 Pro T7576"
+]
+},
+{
+"list": "device",
+"ua": "YahooMobile/1.0 (im; 1.8.3.13903); (Linux; U; Android 2.3.5; htc_bliss Build/GINGERBREAD_MR1);",
+"want": [
+"HTC bliss",
+"HTC",
+"bliss"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.3; de-de; HTC_Desire_C-orange-LS Build/IML74K) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"HTC Desire C-orange-LS",
+"HTC",
+"Desire C-orange-LS"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.5; en-us; HTC Droid Incredible Build/GRJ90) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1 TwonkyBeamBrowser/2.0.3-53 (Android 2.3.5; HTC HTC Droid Incredible Build/htc_runnymede-user 2.3.5 GRJ90 eng..20111005.022151 release-keys)",
+"want": [
+"HTC Droid Incredible",
+"HTC",
+"Droid Incredible"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.4; en-ca; HTC_Flyer_P512_NA Build/GRJ22) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"HTC Flyer P512 NA",
+"HTC",
+"Flyer P512 NA"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 1.5; fr-fr; HTC Hero-Orange Build/CUPCAKE) AppleWebKit/528.5+ (KHTML, like Gecko) Version/3.1.2 Mobile Safari/525.20.1",
+"want": [
+"HTC Hero-Orange",
+"HTC",
+"Hero-Orange"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.4.2; HTC_M8x Build/KOT49H) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/31.0.1650.59 Mobile Safari/0DFCBB",
+"want": [
+"HTC M8x",
+"HTC",
+"M8x"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.2; HTC One dual sim Build/JZO54K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/28.0.1500.64 Mobile Safari/537.36",
+"want": [
+"HTC One dual sim",
+"HTC",
+"One dual sim"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.3; de-de; HTC Panache Build/GRI40) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"HTC Panache",
+"HTC",
+"Panache"
+]
+},
+{
+"list": "device",
+"ua": "YahooMobile/1.0 (mail; 3.0.5.1311380); (Linux; U; Android 4.0.3; htc_runnymede Build/ICE_CREAM_SANDWICH_MR1);",
+"want": [
+"HTC runnymede",
+"HTC",
+"runnymede"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.3; de-de; HTC_SensationXL_Beats-orange-LS Build/IML74K) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"HTC SensationXL Beats-orange-LS",
+"HTC",
+"SensationXL Beats-orange-LS"
+]
+},
+{
+"list": "device",
+"ua": "Opera/9.5 (Microsoft Windows; PPC; 240x320; HTC_Touch_3G_T3232; OpVer %ORANGE_OP_VERSION%; Opera Mobi/15445; U; fr)",
+"want": [
+"HTC Touch 3G T3232",
+"HTC",
+"Touch 3G T3232"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.4; zh-tw; HTC Wildfire S A515c Build/GRJ22) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"HTC Wildfire S A515c",
+"HTC",
+"Wildfire S A515c"
+]
+},
+{
+"list": "device",
+"ua": "HTC Streaming Player htc_europe / 1.0 / htc_pico / 2.3.5",
+"want": [
+"HTC pico",
+"HTC",
+"pico"
+]
+},
+{
+"list": "device",
+"ua": "HTC-A9188",
+"want": [
+"HTC A9188",
+"HTC",
+"A9188"
+]
+},
+{
+"list": "device",
+"ua": "HTC_HD_mini_T5555",
+"want": [
+"HTC HD_mini_T5555",
+"HTC",
+"HD_mini_T5555"
+]
+},
+{
+"list": "device",
+"ua": "HTC-P3451",
+"want": [
+"HTC P3451",
+"HTC",
+"P3451"
+]
+},
+{
+"list": "device",
+"ua": "HTC-Radar+C110e/UCWEB2.2.0.157/47/355",
+"want": [
+"HTC Radar+C110e",
+"HTC",
+"Radar+C110e"
+]
+},
+{
+"list": "device",
+"ua": "HTCT528t_TD/1.0 Android/4.0 release/2012 Browser/WAP2.0 Profile/MIDP-2.0 Configuration/CLDC-1.1",
+"want": [
+"HTC T528t_TD",
+"HTC",
+"T528t_TD"
+]
+},
+{
+"list": "device",
+"ua": "HTC_Touch_Viva_T2223",
+"want": [
+"HTC Touch_Viva_T2223",
+"HTC",
+"Touch_Viva_T2223"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla 5.0 (Linux; u: Android 2.3.4; en-us; ADR6400L Build/GRJ22) Applewebkit/533.1(KHTML, Like Gecko) Version/4.0 Mobile Safari533.1",
+"want": [
+"HTC ADR6400L",
+"HTC",
+"ADR6400L"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2; en-us; PG06100 Build/FRF91) AppleWebKit/525.10+ (KHTML, like Gecko) Version/3.0.4 Mobile Safari/523.12.2",
+"want": [
+"HTC PG06100",
+"HTC",
+"PG06100"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.4; en-us; Inspire 4g Build/GRI40) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1 androidAppVersion/2.0.3 AndroidWebkitWrapper",
+"want": [
+"HTC Inspire 4g",
+"HTC",
+"Inspire 4g"
+]
+},
+{
+"list": "device",
+"ua": "(Android)(15)(ademburcu49@gmail.com)(HTC Desire C)(filmizlehdninbilmenneyi)(com.eakalin.filmizle)",
+"want": [
+"HTC Desire C",
+"HTC",
+"Desire C"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows CE; IEMobile 8.12; MSIEMobile 6.0) HTC_HD2_T8585/480x800,gzip(gfe),gzip(gfe),gzip(gfe)",
+"want": [
+"HTC HD2_T8585",
+"HTC",
+"HD2_T8585"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.3; en-us; 17- Brianca | HTC One 4.3  Build/JLS36G) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/053E0E",
+"want": [
+"HTC One 4.3  Build",
+"HTC",
+"One 4.3  Build"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows CE; IEMobile 7.11) 1.0/HTC_Polaris",
+"want": [
+"HTC Polaris",
+"HTC",
+"Polaris"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows CE; IEMobile 8.12; MSIEMobile 6.0) Vodafone/1.0/HTC_Touch_Diamond2/1.29.164.1 (44865)",
+"want": [
+"HTC Touch_Diamond2",
+"HTC",
+"Touch_Diamond2"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.1; de-de; U8500 Build/HuaweiU8500) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"U8500",
+"Huawei",
+"U8500"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.4; en-us; Huawei-U9000 Build/HuaweiU9000) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Huawei-U9000",
+"Huawei",
+"U9000"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; HUAWEI C8812E Build/HuaweiC8812E) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"HUAWEI C8812E",
+"Huawei",
+"C8812E"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 2.3.6; M660 Build/HuaweiM660) AppleWebKit/537.31 (KHTML, like Gecko) Chrome/26.0.1410.58 Mobile Safari/537.31 OPR/14.0.1074.57768",
+"want": [
+"M660",
+"Huawei",
+"M660"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 2.3.6; T-Mobile myTouch Build/HuaweiU8680) AppleWebKit/537.31 (KHTML, like Gecko) Chrome/26.0.1410.58 Mobile Safari/537.31 OPR/14.0.1074.57453",
+"want": [
+"T-Mobile myTouch",
+"Huawei",
+"U8680"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.6-[ShunYea-v1.0-H]; en-us; HUAWEI C8650 Build/V100R001C92B861) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"HUAWEI C8650",
+"Huawei",
+"C8650"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla 5.0 (Linux; U; Android 2.2.2; zh-cn; HUAWEI T8300 Build FRF91) UC AppleWebKit 534.31 (KHTML, like Gecko) Mobile Safari 534.31",
+"want": [
+"HUAWEI T8300",
+"Huawei",
+"T8300"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; MediaPad 10 FHD Build/HuaweiMediaPad) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166  Safari/535.19",
+"want": [
+"MediaPad 10 FHD",
+"Huawei",
+"MediaPad 10 FHD"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.6; en-US; U8812D Build/Huawei. central mobile) AppleWebKit/528.5+ (KHTML, like Gecko) Version/3.1.2 Mobile Safari/525.20.1 UCBrowser/8.7.0.315 Mobile",
+"want": [
+"U8812D",
+"Huawei",
+"U8812D"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.1-update1; de-at; Pulse Mini Build/ERE27) AppleWebKit/530.17 (KHTML, like Gecko) Version/4.0 Mobile Safari/530.17",
+"want": [
+"Huawei Pulse Mini",
+"Huawei",
+"Pulse Mini"
+]
+},
+{
+"list": "device",
+"ua": "Huawei/1.0/0HuaweiU3315h/B100 Browser/Obigo-Browser/Q05A MMS/Obigo-MMS/Q05A SyncML/HW-SyncML/1.0 Java/HWJa/1.0 Profile/MIDP-2.0 Configuration/CLDC-1.1 Player/QTV-Player/5.3",
+"want": [
+"Huawei U3315h",
+"Huawei",
+"U3315h"
+]
+},
+{
+"list": "device",
+"ua": "HUAWEI-C6100/001.00 ACS-Netfront/3.2",
+"want": [
+"Huawei C6100",
+"Huawei",
+"C6100"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; HYUNDAI T10 Build/IMM76D) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/27.0.1453.90 Safari/537.36",
+"want": [
+"Hyundai T10",
+"Hyundai",
+"T10"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; iBall Slide 3G7271 Build/IMM76D) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"iBall Slide 3G7271",
+"iBall",
+"Slide 3G7271"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; IMO S68 Build/IMM76D) AppleWebKit/537.22 (KHTML, like Gecko) Chrome/25.0.1364.123 Mobile Safari/537.22 OPR/14.0.1025.53005",
+"want": [
+"IMO S68",
+"IMO",
+"S68"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.6; de-de; i-mobile i-STYLE 6 Build/GRK39F) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"i-mobile i-STYLE 6",
+"imobile",
+"i-STYLE 6"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; en-us; i-mobile iQ 2A Build/IMM76D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"i-mobile iQ 2A",
+"imobile",
+"iQ 2A"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; ImPAD 9702 Build/IMM76D) AppleWebKit/537.31 (KHTML, like Gecko) Chrome/26.0.1410.58 Safari/537.31 OPR/14.0.1074.58201",
+"want": [
+"ImPAD 9702",
+"Impression",
+"ImPAD 9702"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; IBuddy Connect 3G Build/IMM76D) AppleWebKit/537.36 (KHTML, Like Gecko) Chrome/30.0.1599.82 Safari/537.36",
+"want": [
+"IBuddy Connect 3G",
+"Intex",
+"iBuddy Connect 3G"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.2; hr-hr; TPC-7125 Build/JDQ39) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"TPC-7125",
+"Jaytech",
+"TPC-7125"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; en-US; Karbonn A2+ Build/IMM76D) AppleWebKit/534.31 (KHTML, like Gecko) UCBrowser/9.0.1.275 U3/0.8.0 Mobile Safari/534.31",
+"want": [
+"A2+",
+"Karbonn",
+"A2+"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0; zh-cn; K-Touch U6 Build/IMM76I) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"K-Touch U6",
+"Ktouch",
+"U6"
+]
+},
+{
+"list": "device",
+"ua": "KWC-Garnetto/1.0.13 UP.Browser/6.2.3.6 (GUI) MMP/2.0",
+"want": [
+"Kyocera Garnetto",
+"Kyocera",
+"Garnetto"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.2; en-us; iris405+ Build/iris405+) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Iris 405+",
+"Lava",
+"Iris 405+"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; IdeaTab_A1107 Build/MR1) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166  Safari/535.19",
+"want": [
+"Lenovo IdeaTab A1107",
+"Lenovo",
+"IdeaTab A1107"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.3; ru; Lenovo A376 Build/IML74K) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 UCBrowser/9.6.0.378 U3/0.8.0 Mobile Safari/533.1",
+"want": [
+"Lenovo A376",
+"Lenovo",
+"A376"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; de-de; Lenovo A798t Build/IMM76D) UC AppleWebKit/534.31 (KHTML, like Gecko) Mobile Safari/534.31",
+"want": [
+"Lenovo A798t",
+"Lenovo",
+"A798t"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; Lenovo S6000L-F Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/28.0.1500.94 Safari/537.36",
+"want": [
+"Lenovo S6000L-F",
+"Lenovo",
+"S6000L-F"
+]
+},
+{
+"list": "device",
+"ua": "Lenovo A390 Linux/3.0.13 Android/4.0.4 Release/03.18.2013 Browser/AppleWebKit534.30 Profile/MIDP-2.0 Configuration/CLDC-1.1 Mobile Safari/534.30 Android 4.0.1;",
+"want": [
+"Lenovo A390",
+"Lenovo",
+"A390"
+]
+},
+{
+"list": "device",
+"ua": "LENOVO-I660/(2004.10.15)Ver115/WAP1.2.1 Profile",
+"want": [
+"Lenovo I660",
+"Lenovo",
+"I660"
+]
+},
+{
+"list": "device",
+"ua": "LENOVO-V800",
+"want": [
+"Lenovo V800",
+"Lenovo",
+"V800"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; E380 Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/34.0.1847.114 Mobile Safari/537.36",
+"want": [
+"E380",
+"LG",
+"E380"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.1-update1; en-us; LG-C710; Build/Eclair) AppleWebKit/530.17 (KHTML, like Gecko) Version/4.0 Mobile Safari/530.17 MMS/LG-Android-MMS-V1.0/1.2,gzip(gfe),gzip(gfe)",
+"want": [
+"LG-C710",
+"LG",
+"C710"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; LG-D806 Build/JDQ39B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/34.0.1847.114 Mobile Safari/537.36",
+"want": [
+"LG-D806",
+"LG",
+"D806"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.2; LG-E460 Build/JZO54K) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"LG-E460",
+"LG",
+"E460"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; LG-F100S Build/IMM76D) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"LG-F100S",
+"LG",
+"F100S"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 1.6; en-us; LG-GT540f; Build/Donut) AppleWebKit/528.5+ (KHTML, like Gecko) Version/3.1.2 Mobile Safari/525.20.1 Java/Jbed/7.0 Profile/MIDP-2.1 Configuration/CLDC-1.1 MMS/LG-Android-MMS-V1.0/1.2 UNTRUSTED/1.0",
+"want": [
+"LG-GT540f",
+"LG",
+"GT540f"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.1; en-us; LG-LU3700 Build/FRG83) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"LG-LU3700",
+"LG",
+"LU3700"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.3; LG-P708g Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.133 Mobile Safari/535.19",
+"want": [
+"LG-P708g",
+"LG",
+"P708g"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 2.3.4; LG-P990 Build/GRJ23) AppleWebKit/537.31 (KHTML, like Gecko) Chrome/26.0.1410.58 Mobile Safari/537.31 OPR/14.0.1074.57768",
+"want": [
+"LG-P990",
+"LG",
+"P990"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.1; es-es; LGE610 Build/ITL41D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"LGE610",
+"LG",
+"E610"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (DirectFB; U; Linux 35230; en) AppleWebKit/531.2+ (KHTML, like Gecko) Safari/531.2+ LG Browser/4.1.4(+mouse+PORTAL_KEY+SCREEN+TUNER; LGE; 37LV5500-ZC; 09.00.00; 0x00000001;); LG NetCast.TV-2011 0",
+"want": [
+"NetCast.TV",
+"LG",
+"37LV5500-ZC"
+]
+},
+{
+"list": "device",
+"ua": "LG-LG225[TFXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX] UP.Browser/6.2.3 (GUI) MMP/1.0",
+"want": [
+"LG 225",
+"LG",
+"225"
+]
+},
+{
+"list": "device",
+"ua": "lg-a255/UC Browser7.9.0.102/69/352 UNTRUSTED/1.0",
+"want": [
+"LG a255",
+"LG",
+"a255"
+]
+},
+{
+"list": "device",
+"ua": "LG C1150",
+"want": [
+"LG C1150",
+"LG",
+"C1150"
+]
+},
+{
+"list": "device",
+"ua": "LG CF360",
+"want": [
+"LG CF360",
+"LG",
+"CF360"
+]
+},
+{
+"list": "device",
+"ua": "stagefright/1.2 (Linux;Android NexPlayer LG-E610GO20a-O2D-XX)",
+"want": [
+"LG E610GO20a",
+"LG",
+"E610GO20a"
+]
+},
+{
+"list": "device",
+"ua": "LG-G5400",
+"want": [
+"LG G5400",
+"LG",
+"G5400"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Java; U; Pt-br; lg-gd880) AppleWebKit/530.13 (KHTML, like Gecko) UCBrowser/8.5.0.185/82/352/UCWEB Mobile UNTRUSTED/1.0",
+"want": [
+"LG gd880",
+"LG",
+"gd880"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Java; U; Id; lg-gt365) UCBrowser8.4.0.159/70/352/UCWEB Mobile UNTRUSTED/1.0",
+"want": [
+"LG gt365",
+"LG",
+"gt365"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/4.0 (Vodafone/1.0/LG-KB770/v10a Browser/Teleca-Q7.1 MMS/LG-MMS-V1.0/1.2 Java/ASVM/1.1 Profile/MIDP-2.1 Configuration/CLDC-1.1)",
+"want": [
+"LG KB770",
+"LG",
+"KB770"
+]
+},
+{
+"list": "device",
+"ua": "lg-kf750-v10a browser/obigo-q05a/3.12 mms/lg-mms-v1.0/1.2 java/asvm/1.1 profile/midp-2.1 configuration/cldc-1.1; Opera/9.50 (J2ME/MIDP; Opera Mini/4.0.10269/546; de; U)",
+"want": [
+"LG kf750",
+"LG",
+"kf750"
+]
+},
+{
+"list": "device",
+"ua": "LG-KP220",
+"want": [
+"LG KP220",
+"LG",
+"KP220"
+]
+},
+{
+"list": "device",
+"ua": "LG-L3100 MIC/WAP2.0 MIDP-2.0/CLDC-1.0",
+"want": [
+"LG L3100",
+"LG",
+"L3100"
+]
+},
+{
+"list": "device",
+"ua": "LG-ME970c MIC/1.1.14 MIDP-2.0/CLDC-1.1",
+"want": [
+"LG ME970c",
+"LG",
+"ME970c"
+]
+},
+{
+"list": "device",
+"ua": "LGE-MT375/1.0 UP.Browser/6.2.3.8 (GUI) MMP/2.0",
+"want": [
+"LG MT375",
+"LG",
+"MT375"
+]
+},
+{
+"list": "device",
+"ua": "LG-P7200",
+"want": [
+"LG P7200",
+"LG",
+"P7200"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Java; U; Id; lg-t500) UCBrowser8.4.0.159/69/444/UCWEB Mobile UNTRUSTED/1.0",
+"want": [
+"LG t500",
+"LG",
+"t500"
+]
+},
+{
+"list": "device",
+"ua": "LG-U880",
+"want": [
+"LG U880",
+"LG",
+"U880"
+]
+},
+{
+"list": "device",
+"ua": "Opera/9.80 (BREW; Opera Mini/5.1.191/27.1591; U; en) Presto/2.8.119 240X400 LG VN271CDM8992",
+"want": [
+"LG VN271CDM8992",
+"LG",
+"VN271CDM8992"
+]
+},
+{
+"list": "device",
+"ua": "LGE-VX9800/1.0 UP.Browser/6.2.3.2 (GUI) MMP/2.0",
+"want": [
+"LG VX9800",
+"LG",
+"VX9800"
+]
+},
+{
+"list": "device",
+"ua": "LG-P350_2.2.2_weibo_4.1.1_android",
+"want": [
+"LG P350",
+"LG",
+"P350"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 3.2; pt-br; MALATA Eva Build/HTJ85B) AppleWebKit/534.13 (KHTML, like Gecko) Version/4.0 Safari/534.13",
+"want": [
+"Eva",
+"Malata",
+"Eva"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; M-MP706i Build/IMM76D) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Safari/535.19",
+"want": [
+"Mediacom M-MP706i",
+"Mediacom",
+"M-MP706i"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.1; MEDION E4002 Build/JRO03C) AppleWebKit/537.31 (KHTML, like Gecko) Chrome/26.0.1410.58 Mobile Safari/537.31",
+"want": [
+"Medion E4002",
+"Medion",
+"E4002"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.1.2; en-us; Micromax A59 Build/JZO57K) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Micromax A59",
+"Micromax",
+"A59"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; de-de; A18 Build/IMM76I) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Micromax A18",
+"Micromax",
+"A18"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; Micromax P360 Build/IMM76D) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"Micromax P360",
+"Micromax",
+"P360"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.6; en-us ; MITO T100 Build/GRK39F) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1/UCBrowser/8.6.1.262/145/355",
+"want": [
+"MITO T100",
+"Mito",
+"T100"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 2.3.4; ISW11M Build/4.5.1A-1_KDI-95_MR4-3) AppleWebKit/537.31 (KHTML, like Gecko) Chrome/26.0.1410.58 Mobile Safari/537.31 OPR/14.0.1074.57453",
+"want": [
+"ISW11M",
+"Motorola",
+"Photon"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; 2.3.4; en-us; DROID2 Build/4.5.1_57_DR4-52) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Safari/533.1 MyDealerApp",
+"want": [
+"Motorola DROID2",
+"Motorola",
+"DROID2"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 2.3.5; MB612 Build/4.5.1-110-KNS-46) AppleWebKit/537.31 (KHTML, like Gecko) Chrome/26.0.1410.58 Mobile Safari/537.31 OPR/14.0.1074.57453",
+"want": [
+"MB612",
+"Motorola",
+"MB612"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 2.3.6; XT305 Build/07.18.06R_D) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/29.0.1547.72 Mobile Safari/537.36 OPR/16.0.1212.64336",
+"want": [
+"XT305",
+"Motorola",
+"XT305"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; XT897 Build/7.7.1Q-6_SPR-125_ASA-10) AppleWebKit/537.22 (KHTML, like Gecko) Chrome/25.0.1364.169 Mobile Safari/537.22",
+"want": [
+"XT897",
+"Motorola",
+"XT897"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.7; de-; MOT-XT535 Build/V1.50A) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"MOT-XT535",
+"Motorola",
+"XT535"
+]
+},
+{
+"list": "device",
+"ua": "WhatsApp+/2.11.83 Android/2.3.7 Device/Motorola-XT615",
+"want": [
+"Motorola XT615",
+"Motorola",
+"XT615"
+]
+},
+{
+"list": "device",
+"ua": "MOT-A-8D/00.00 UP.Browser/7.0.2.2.c.1.108 (GUI) MMP/2.0 UP.Link/5.1.2.17",
+"want": [
+"Motorola A-8D",
+"Motorola",
+"A-8D"
+]
+},
+{
+"list": "device",
+"ua": "MOT-A845",
+"want": [
+"Motorola A845",
+"Motorola",
+"A845"
+]
+},
+{
+"list": "device",
+"ua": "MOT-C980M",
+"want": [
+"Motorola C980M",
+"Motorola",
+"C980M"
+]
+},
+{
+"list": "device",
+"ua": "MOT-EM325",
+"want": [
+"Motorola EM325",
+"Motorola",
+"EM325"
+]
+},
+{
+"list": "device",
+"ua": "MOT-L7_NOOB_VJ",
+"want": [
+"Motorola L7_NOOB_VJ",
+"Motorola",
+"L7_NOOB_VJ"
+]
+},
+{
+"list": "device",
+"ua": "MOT-MT887_TD/1.0 Android/4.0 (Linux; U; Android 4.0.3; zh-cn) Release/05.16.2012 Browser/WAP 2.0 Mozilla/5.0 AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Motorola MT887_TD",
+"Motorola",
+"MT887_TD"
+]
+},
+{
+"list": "device",
+"ua": "MOT-T720M/AS_G_05.06.20R MIB/2.0 Profile/MIDP-1.0 Configuration/CLDC-1.0",
+"want": [
+"Motorola T720M",
+"Motorola",
+"T720M"
+]
+},
+{
+"list": "device",
+"ua": "MOT-V365/08.C8.37R MIB/2.2.1 Profile/MIDP-2.0 Configuration/CLDC-1.1",
+"want": [
+"Motorola V365",
+"Motorola",
+"V365"
+]
+},
+{
+"list": "device",
+"ua": "MOT-V975/80.3F.64I MIB/2.2.1 Profile/MIDP-2.0 Configuration/CLDC-1.1",
+"want": [
+"Motorola V975",
+"Motorola",
+"V975"
+]
+},
+{
+"list": "device",
+"ua": "MOT-w800/0B.D1.09R MIB/2.2.1 Profile/MIDP-2.0 Configuration/CLDC-1.0",
+"want": [
+"Motorola w800",
+"Motorola",
+"w800"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.1; MP888 Build/JRO03H) AppleWebKit/537.22 (KHTML, like Gecko) Chrome/25.0.1364.169 Safari/537.22",
+"want": [
+"MP888",
+"Mpman",
+"MP888"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; A5_Duo Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/31.0.1650.57 Mobile Safari/537.36 OPR/18.0.1290.67495",
+"want": [
+"A5 Duo",
+"MyPhone",
+"A5 Duo"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.3; ar-eg; Next8P11 Build/IML74K) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"Next8P11",
+"Nextbook",
+"Next8P11"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/4.0 (compatible; MSIE 7.0; Windows Phone OS 7.0; Trident/3.1; IEMobile/7.0; NOKIA; Lumia 620)",
+"want": [
+"Lumia 620",
+"Nokia",
+"Lumia 620"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/4.0 (compatible; MSIE 7.0; Windows Phone OS 7.0; Trident/3.1; IEMobile/7.0; NOKIA; id313-1)",
+"want": [
+"Nokia id313-1",
+"Nokia",
+"id313-1"
+]
+},
+{
+"list": "device",
+"ua": "NokiaN90-2/3.0535.4.3 Series60/2.8 Profile/MIDP-2.0 Configuration/CLDC-1.1",
+"want": [
+"Nokia N90",
+"Nokia",
+"N90-2"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Series40; Nokia2010/11.81; Profile/MIDP-2.1 Configuration/CLDC-1.1) Gecko/20100401 S40OviBrowser/2.0.2.68.14",
+"want": [
+"Nokia 2010",
+"Nokia",
+"2010"
+]
+},
+{
+"list": "device",
+"ua": "NOKIA-2626",
+"want": [
+"Nokia 2626",
+"Nokia",
+"2626"
+]
+},
+{
+"list": "device",
+"ua": "NOKIA-3105",
+"want": [
+"Nokia 3105",
+"Nokia",
+"3105"
+]
+},
+{
+"list": "device",
+"ua": "Nokia-3590",
+"want": [
+"Nokia 3590",
+"Nokia",
+"3590"
+]
+},
+{
+"list": "device",
+"ua": "NOKIA-5210",
+"want": [
+"Nokia 5210",
+"Nokia",
+"5210"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Nokia5730S-1)UC AppleWebkit(like Gecko) Safari/530",
+"want": [
+"Nokia 5730S-1",
+"Nokia",
+"5730S-1"
+]
+},
+{
+"list": "device",
+"ua": "NOKIA-6111",
+"want": [
+"Nokia 6111",
+"Nokia",
+"6111"
+]
+},
+{
+"list": "device",
+"ua": "Nokia6220c-1131 Version/12.00/400",
+"want": [
+"Nokia 6220c-1131",
+"Nokia",
+"6220c-1131"
+]
+},
+{
+"list": "device",
+"ua": "NOKIA-6310I",
+"want": [
+"Nokia 6310I",
+"Nokia",
+"6310I"
+]
+},
+{
+"list": "device",
+"ua": "Nokia6680i",
+"want": [
+"Nokia 6680i",
+"Nokia",
+"6680i"
+]
+},
+{
+"list": "device",
+"ua": "Nokia 7210 Supernova",
+"want": [
+"Nokia 7210",
+"Nokia",
+"7210"
+]
+},
+{
+"list": "device",
+"ua": "NOKIA8800SI",
+"want": [
+"Nokia 8800SI",
+"Nokia",
+"8800SI"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (SymbianOS/9.4; Series60/5.0 NokiaC5-p3/11.0.024; Profile/MIDP-2.1 Configuration/CLDCm1.1 ) AppleWebKit/525 (KHTML, like Gecko) Version/3.0 BrowserNGo7.2.6.9 3gpp-gba",
+"want": [
+"Nokia C5-p3",
+"Nokia",
+"C5-p3"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (SymbianOS/9.2; U; Series60/3.1 NokiaE66-3/102.07.81; Profile/MIDP-2.0 Configuration/CLDC-1.1 ) AppleWebKit/413 (KHTML, like Gecko) Safari/413",
+"want": [
+"Nokia E66-3",
+"Nokia",
+"E66-3"
+]
+},
+{
+"list": "device",
+"ua": "Nokia-N8-00/Unknown_FVersion Encoding/UTF-8 Lang/ar Caps/223 Morange/6.1.1 CS60/6.11.58 S60/50 PI/bb8c926f183ad2d16ca6bf706c7c011f Domain/@voda_egypt",
+"want": [
+"Nokia N8-00",
+"Nokia",
+"N8-00"
+]
+},
+{
+"list": "device",
+"ua": "WhatsApp/2.11.59 WP7/8.0.10211.0 Device/NOKIA-RM-821_eu_euro2_268-H1.0.0.0",
+"want": [
+"Nokia RM-821",
+"Nokia",
+"RM-821"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Symbian/3; U; E7-00; de-DE) AppleWebKit/534.3 (KHTML, like Gecko) Qt/4.7.4 Mobile Safari/534.3",
+"want": [
+"Nokia E7-00",
+"Nokia",
+"E7-00"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; NOON_PRO Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/30.0.1599.92 Safari/537.36",
+"want": [
+"Odys NOON_PRO",
+"Odys",
+"NOON_PRO"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.1; en-us; T7033 Build/MASTER) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Oppo T7033",
+"Oppo",
+"T7033"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 5.1; A1601) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/80.0.3987.149 Mobile Safari/537.36",
+"want": [
+"Oppo F1s",
+"Oppo",
+"A1601"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 2.3.4; IM-A725L Build/GINGERBREAD) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/29.0.1547.72 Mobile Safari/537.36 OPR/16.0.1212.64336",
+"want": [
+"Pantech IM-A725L",
+"Pantech",
+"IM-A725L"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.3; IM-A990$ Build/IMM76D) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/30.0.1599.82 Mobile Safari/537.36",
+"want": [
+"Pantech IM-A990$",
+"Pantech",
+"IM-A990$"
+]
+},
+{
+"list": "device",
+"ua": "Opera/9.80 (BREW; Opera Mini/6.0.3/27.2338; U; en) Presto/2.8.119 240X400 Pantech CDM89990",
+"want": [
+"Pantech CDM89990",
+"Pantech",
+"CDM89990"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; PAPYRE pad 713 Build/IMM76D) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Safari/535.19",
+"want": [
+"PAPYRE pad 713",
+"Papyre",
+"pad 713"
+]
+},
+{
+"list": "device",
+"ua": "Opera/9.80 WebKit/1.6.3 () PhilipsWebKit/535.4",
+"want": [
+"Philips WebKit",
+"Philips",
+"WebKit"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; MOMO11 III Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/30.0.1599.92 Safari/537.36",
+"want": [
+"MOMO11 III",
+"Ployer",
+"MOMO11 III"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; MIDC901 Build/IMM76D) AppleWebKit/535.19 (KHTML, Like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"MIDC901",
+"Polaroid",
+"MIDC901"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; POV_TAB_NAVI7_3G_M Build/IMM76D) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/32.0.1700.72 Safari/537.36 OPR/19.0.1340.69721",
+"want": [
+"POV TAB_NAVI7_3G_M",
+"POV",
+"TAB_NAVI7_3G_M"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.3; TAB-PLAYTABPRO(4R) Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Safari/535.19",
+"want": [
+"POV TAB-PLAYTABPRO(4R)",
+"POV",
+"TAB-PLAYTABPRO(4R)"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.3; PMP3270B Build/IML74K) AppleWebKit/537.22 (KHTML, like Gecko) Chrome/25.0.1364.169 Safari/537.22",
+"want": [
+"Prestigio PMP3270B",
+"Prestigio",
+"PMP3270B"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; PLT7035-PL Build/Curtis International Ltd) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Safari/535.19",
+"want": [
+"PLT7035-PL",
+"Proscan",
+"PLT7035-PL"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.1; de-de; RK2818, Build/MASTER) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"RK2818",
+"Rockchip",
+"RK2818"
+]
+},
+{
+"list": "device",
+"ua": "ERO247 Android Application (13, ero247 v2.1) - samsung GT-S5363 samsung - 00000000-0C92-5A47-15F6-76ED35809DC7",
+"want": [
+"samsung GT-S5363",
+"samsung",
+"GT-S5363"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.1.1; En-us; SC-97JB Build/JRO03C) AppleWebKit/534.30 (KHTML, Like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"SC-97JB",
+"Samsung",
+"SC-97JB"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.1.2; ar-ae; SAMSUNG GT-I8190N/I8190NXXALL4 Build/JZO54K) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Samsung GT-I8190N",
+"Samsung",
+"GT-I8190N"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.2; de-de; SAMSUNG GT-S7580/S7580XXUAMK6 Build/JDQ39) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Samsung GT-S7580",
+"Samsung",
+"GT-S7580"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; ar-ae; SAMSUNG GT-I9295 Build/JDQ39) AppleWebKit/535.19 (KHTML, like Gecko) Version/1.0 Chrome/18.0.1025.308 Mobile Safari/535.19",
+"want": [
+"Samsung GT-I9295",
+"Samsung",
+"GT-I9295"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; de-de; SAMSUNG SCH-R970C Build/JDQ39) AppleWebKit/535.19 (KHTML, like Gecko) Version/1.0 Chrome/18.0.1025.308 Mobile Safari/535.19",
+"want": [
+"Samsung SCH-R970C",
+"Samsung",
+"SCH-R970C"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; de-de; SAMSUNG SHV-E300S Build/JDQ39) AppleWebKit/535.19 (KHTML, like Gecko) Version/1.0 Chrome/18.0.1025.308 Mobile Safari/535.19",
+"want": [
+"Samsung SHV-E300S",
+"Samsung",
+"SHV-E300S"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.4.2; ru-ru; SAMSUNG SM-P901 Build/KOT49H) AppleWebKit/537.36 (KHTML, like Gecko) Version/1.5 Chrome/28.0.1500.94 Safari/537.36",
+"want": [
+"Samsung SM-P901",
+"Samsung",
+"SM-P901"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.6; de-de; GT-S5690-ORANGE/S5690BVLD1 Build/GINGERBREAD) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Samsung GT-S5690-ORANGE/S5690BVLD1",
+"Samsung",
+"GT-S5690-ORANGE"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.2; ca-es; GT-I8000 Build/FRG83G) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Samsung GT-I8000",
+"Samsung",
+"GT-I8000"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.1-update1; en-ca; GT-I9000M Build/ECLAIR) AppleWebKit/530.17 (KHTML, like Gecko) Version/4.0 Mobile Safari/530.17",
+"want": [
+"Samsung GT-I9000M",
+"Samsung",
+"GT-I9000M"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; GT-I9210 Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"Samsung GT-I9210",
+"Samsung",
+"GT-I9210"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.2; GT-N5100 Build/JZO54K) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.133 Safari/535.19",
+"want": [
+"Samsung GT-N5100",
+"Samsung",
+"GT-N5100"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; GT-P7320 Build/IMM76D) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Safari/535.19",
+"want": [
+"Samsung GT-P7320",
+"Samsung",
+"GT-P7320"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.1; de-de; GT-S5570B Build/FROYO) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Samsung GT-S5570B",
+"Samsung",
+"GT-S5570B"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.2; GT-S6313T kanio Hacker Build/JZO54K) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"Samsung GT-S6313T kanio Hacker",
+"Samsung",
+"GT-S6313T kanio Hacker"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; zh-cn; GT-S7566 Build/IMM76I) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Samsung GT-S7566",
+"Samsung",
+"GT-S7566"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.3; zh-cn; SAMSUNG-SM-N9008V_TD Release/11.15.2013 Browser/AppleWebKit537.36 Build/JSS15J) AppleWebKit/537.36 (KHTML, like Gecko) Version/1.5 Mobile Safari/537.36",
+"want": [
+"Samsung SAMSUNG-SM-N9008V",
+"Samsung",
+"SM-N9008V"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.2; SCH-I869 Build/JZO54K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/32.0.1700.58 Mobile Safari/537.36",
+"want": [
+"Samsung SCH-I869",
+"Samsung",
+"SCH-I869"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; SCH-R970 Build/JDQ39) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"Samsung SCH-R970",
+"Samsung",
+"SCH-R970"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; SGH-I9000 Build/EXTRAordinary_ICS) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.133 Mobile Safari/535.19",
+"want": [
+"Samsung SGH-I9000",
+"Samsung",
+"SGH-I9000"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.1 - GBTHEME 9.3.1 AERODKNG SGS4G; en-us; SGH-T959V Build/FROYO) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Samsung SGH-T959V",
+"Samsung",
+"SGH-T959V"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; SHV-E370K Build/JDQ39) AppleWebKit/537.31 (KHTML, like Gecko) Chrome/26.0.1410.58 Mobile Safari/537.31",
+"want": [
+"Samsung SHV-E370K",
+"Samsung",
+"SHV-E370K"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; SM-G3815 Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/28.0.1500.94 Mobile Safari/537.36",
+"want": [
+"Samsung SM-G3815",
+"Samsung",
+"SM-G3815"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.3; SM-P601 Build/JSS15J) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/28.0.1500.94 Safari/537.36",
+"want": [
+"Samsung SM-P601",
+"Samsung",
+"SM-P601"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.2; en-; SPH-M580 Build/FROYO) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Samsung SPH-M580",
+"Samsung",
+"SPH-M580"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/4.0 (compatible; MSIE 7.0; Windows Phone OS 7.0; Trident/3.1; IEMobile/7.0; SAMSUNG; SGH-i677)",
+"want": [
+"Samsung SGH-i677",
+"Samsung",
+"SGH-i677"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (SAMSUNG; SAMSUNG-GT-S8500T/1.0; U; Bada/1.0; de-de) AppleWebKit/533.1 (KHTML, like Gecko) Dolfin/2.0 Mobile WVGA SMM-MMS/1.2.0 OPN-B",
+"want": [
+"Samsung GT-S8500T",
+"Samsung",
+"GT-S8500T"
+]
+},
+{
+"list": "device",
+"ua": "Samsung Acclaim Android_SDK",
+"want": [
+"Samsung Acclaim",
+"Samsung",
+"Acclaim"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-E1310E/E1310EXBIE1 UP.Browser/6.2.3.3.c.1.101 (GUI) MMP/2.0",
+"want": [
+"Samsung E1310E",
+"Samsung",
+"E1310E"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-GT-B2710",
+"want": [
+"Samsung GT-B2710",
+"Samsung",
+"GT-B2710"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-GT-B7620",
+"want": [
+"Samsung GT-B7620",
+"Samsung",
+"GT-B7620"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Java; U; Pt-br; samsung-gt-c3510t) AppleWebKit/530.13 (KHTML, like Gecko) UCBrowser/8.5.0.185/83/352/UCWEB Mobile UNTRUSTED/1.0",
+"want": [
+"Samsung gt-c3510t",
+"Samsung",
+"gt-c3510t"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-GT-E2121",
+"want": [
+"Samsung GT-E2121",
+"Samsung",
+"GT-E2121"
+]
+},
+{
+"list": "device",
+"ua": "Samsung GT-i6410",
+"want": [
+"Samsung GT-i6410",
+"Samsung",
+"GT-i6410"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-GT-I9108_TD/1.0 Android/2.3.3 Release/03.15.2011 Browser/AppleWebKit533.1 Profile/MIDP-2.1 Configuration/CLDC-1.1",
+"want": [
+"Samsung GT-I9108",
+"Samsung",
+"GT-I9108"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/4.0 (Compatible, Aggregation, Twonky, 7.1-beta-3533947-Android ) TwonkyMedia-NMC DLNADOC/1.50 mobileview TwonkyBeamBrowser/3.5.0-400 (Android 4.1.2; samsung GT-N7100 Build/JZO54K.N7100XXDME6)",
+"want": [
+"Samsung GT-N7100",
+"Samsung",
+"GT-N7100"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-GT-S3570-ORANGE/S3570BVLI4 NetFront/4.2 Profile/MIDP-2.0 Configuration/CLDC-1.1",
+"want": [
+"Samsung GT-S3570-ORANGE",
+"Samsung",
+"GT-S3570-ORANGE"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-GT-S5230N-ORANGE",
+"want": [
+"Samsung GT-S5230N-ORANGE",
+"Samsung",
+"GT-S5230N-ORANGE"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-GT-S5500H/1.0 SHP/VPP/R5 NetFront/3.5 SMM-MMS/1.2.0 profile/MIDP-2.0 configuration/CLDC-1.1/*MA==",
+"want": [
+"Samsung GT-S5500H",
+"Samsung",
+"GT-S5500H"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-GT-S5750E-Orange",
+"want": [
+"Samsung GT-S5750E-Orange",
+"Samsung",
+"GT-S5750E-Orange"
+]
+},
+{
+"list": "device",
+"ua": "WhatsApp+/2.11.186 Android/4.2.2 Device/samsung-GT-S7580",
+"want": [
+"Samsung GT-S7580",
+"Samsung",
+"GT-S7580"
+]
+},
+{
+"list": "device",
+"ua": "Groupon/2.10.3166 (Android 4.1.2; Samsung M3 / Samsung GT-I9305; )[preload=false;locale=de_DE;clientidbase=android-samsung]",
+"want": [
+"Samsung M3",
+"Samsung",
+"M3"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-S3110C",
+"want": [
+"Samsung S3110C",
+"Samsung",
+"S3110C"
+]
+},
+{
+"list": "device",
+"ua": "samsung SAMSUNG-SM-G900A SyncML_DM Client",
+"want": [
+"Samsung SAMSUNG-SM-G900A",
+"Samsung",
+"SAMSUNG-SM-G900A"
+]
+},
+{
+"list": "device",
+"ua": "Opera/9.80 (BREW; Opera Mini/5.0/27.2239; U; en) Presto/2.8.119 240X320 Samsung SCH-U66085",
+"want": [
+"Samsung SCH-U66085",
+"Samsung",
+"SCH-U66085"
+]
+},
+{
+"list": "device",
+"ua": "MQQBrowser/Mini2.8 (SAMSUNG-SGH-A657/A657UCIB5)",
+"want": [
+"Samsung SGH-A657",
+"Samsung",
+"SGH-A657"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Java; U; en-us; samsung-sgh-a897) UCBrowser8.3.0.154/69/444/UCWEB Mobile UNTRUSTED/1.0",
+"want": [
+"Samsung sgh-a897",
+"Samsung",
+"sgh-a897"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-C308/RAINBOW 3.0/WAP1.2 Profile/MIDP-2.0 Configuration/CLDC-1.0/*MzU0MjYxMDEzMzE4NzYx",
+"want": [
+"Samsung SGH-C308",
+"Samsung",
+"SGH-C308"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-D800",
+"want": [
+"Samsung SGH-D800",
+"Samsung",
+"SGH-D800"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-E330",
+"want": [
+"Samsung SGH-E330",
+"Samsung",
+"SGH-E330"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-E700A",
+"want": [
+"Samsung SGH-E700A",
+"Samsung",
+"SGH-E700A"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-F268",
+"want": [
+"Samsung SGH-F268",
+"Samsung",
+"SGH-F268"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-I400",
+"want": [
+"Samsung SGH-I400",
+"Samsung",
+"SGH-I400"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-I728",
+"want": [
+"Samsung SGH-I728",
+"Samsung",
+"SGH-I728"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-J618",
+"want": [
+"Samsung SGH-J618",
+"Samsung",
+"SGH-J618"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG SGH-M150 UCWEB/6.0,SAMSUNG-SGH-M150/1.0 Profile/MIDP-2.0 Configuration/CLDC-1.1 UP.Browser/6.2.3.3.c.1.102 (GUI) MMP/2.0 Untrusted/1.0",
+"want": [
+"Samsung SGH-M150",
+"Samsung",
+"SGH-M150"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-P858/1.0/WAP2.0 Profile/MIDP-2.0 Configuration/CLDC-1.1/*MDAwMDAwMDAwMDAwMDAw UP.Browser/6.2.3.3.c.1.101 (GUI) MMP/2.0",
+"want": [
+"Samsung SGH-P858",
+"Samsung",
+"SGH-P858"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-T329",
+"want": [
+"Samsung SGH-T329",
+"Samsung",
+"SGH-T329"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-T669",
+"want": [
+"Samsung SGH-T669",
+"Samsung",
+"SGH-T669"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-X108",
+"want": [
+"Samsung SGH-X108",
+"Samsung",
+"SGH-X108"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-X656",
+"want": [
+"Samsung SGH-X656",
+"Samsung",
+"SGH-X656"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SGH-Z720-Vodafone/1.0 SHP/VPP/R5 NetFront/3.3 SMM-MMS/1.2.0 profile/MIDP-2.0 configuration/CLDC-1.1",
+"want": [
+"Samsung SGH-Z720-Vodafone",
+"Samsung",
+"SGH-Z720-Vodafone"
+]
+},
+{
+"list": "device",
+"ua": "samsung SM-N7505 SyncML_DM Client",
+"want": [
+"Samsung SM-N7505",
+"Samsung",
+"SM-N7505"
+]
+},
+{
+"list": "device",
+"ua": "SAMSUNG-SPH-M7200/(null)ID4 (compatible; MSIE 6.0; Windows CE; PPC) Opera 9.5",
+"want": [
+"Samsung SPH-M7200",
+"Samsung",
+"SPH-M7200"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/SMB3(Z105)/Samsung UP.Link/1.1",
+"want": [
+"Samsung UP",
+"Samsung",
+"UP"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.5; En-US; SBM103SH Build/GRJ90) AppleWebKit/534.30 (KHTML, Like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"SBM103SH",
+"Sharp",
+"SBM103SH"
+]
+},
+{
+"list": "device",
+"ua": "SIE-AL21",
+"want": [
+"Siemens AL21",
+"Siemens",
+"AL21"
+]
+},
+{
+"list": "device",
+"ua": "SIE-M55",
+"want": [
+"Siemens M55",
+"Siemens",
+"M55"
+]
+},
+{
+"list": "device",
+"ua": "SIE-SL7C/44 UP.Browser/7.1.0.e.24(GUI) MMP/2.0 Profile/MIDP-2.0 Configuration/CLDC-1.1",
+"want": [
+"Siemens SL7C",
+"Siemens",
+"SL7C"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.2.1; en-gb; SmartQT10 Build/MID) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"SmartQ T10",
+"SmartQ",
+"T10"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.1.2; en-us; SonyC6606 Build/10.1.1.B.0.166) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Sony C6606",
+"Sony",
+"C6606"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.1.2; de-de; SonyST25i Build/6.2.A.1.100) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"Sony ST25i",
+"Sony",
+"ST25i"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.1; C6503 Build/10.1.A.0.281) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"C6503",
+"Sony",
+"C6503"
+]
+},
+{
+"list": "device",
+"ua": "Opera/9.80 (Linux armv7l;  HbbTV/1.1.1 (; Sony; KDL50W685A; PKG3.712EUA; 2013;); ) Presto/2.12.362 Version/12.11",
+"want": [
+"HbbTV",
+"Sony",
+"KDL50W685A"
+]
+},
+{
+"list": "device",
+"ua": "SonyLT26i Build/6.2.B.0.200 stagefright/1.2 (Linux;Android 4.1.2)",
+"want": [
+"Sony LT26i",
+"Sony",
+"LT26i"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.3; en-ca; SO-03C Build/4.0.D.2.61) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"SO-03C",
+"SonyEricsson",
+"SO-03C"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.7; de-ch; SonyEricssonLT26i-o Build/6.0.A.3.75) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"SonyEricssonLT26i-o",
+"SonyEricsson",
+"LT26i-o"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.3; en-au; SonyEricssonST18a Build/4.0.A.2.368) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"SonyEricssonST18a",
+"SonyEricsson",
+"ST18a"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.2; de-de; E19 Build/MocorDroid2.3.5_Trout) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"E19",
+"SonyEricsson",
+"E19"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.1; zh-cn; MK150 Build/JOP40D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30 V1_AND_SQ_4.2.1_3_YYB_D",
+"want": [
+"MK150",
+"SonyEricsson",
+"MK150"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 2.3.7; ST25i Build/6.0.B.3.184) AppleWebKit/537.31 (KHTML, like Gecko) Chrome/26.0.1410.58 Mobile Safari/537.31 OPR/14.0.1074.57453",
+"want": [
+"ST25i",
+"SonyEricsson",
+"ST25i"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; X714 Build/IMM76D) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"X714",
+"SonyEricsson",
+"X714"
+]
+},
+{
+"list": "device",
+"ua": "SonyEricssonC510/R1DA",
+"want": [
+"Ericsson C510",
+"SonyEricsson",
+"C510"
+]
+},
+{
+"list": "device",
+"ua": "SonyEricssonJ220c/R5H TelecaBrowser/4.08",
+"want": [
+"Ericsson J220c",
+"SonyEricsson",
+"J220c"
+]
+},
+{
+"list": "device",
+"ua": "MQQBrowser/Mini2.7 (SonyEricssonK660i/R1FA035)",
+"want": [
+"Ericsson K660i",
+"SonyEricsson",
+"K660i"
+]
+},
+{
+"list": "device",
+"ua": "SonyEricssonP900/",
+"want": [
+"Ericsson P900",
+"SonyEricsson",
+"P900"
+]
+},
+{
+"list": "device",
+"ua": "SonyEricssonT628/R301 Profile/MIDP-1.0 Configuration/CLDC-1.0",
+"want": [
+"Ericsson T628",
+"SonyEricsson",
+"T628"
+]
+},
+{
+"list": "device",
+"ua": "SonyEricssonW200av/R4JA Browser/NetFront/3.3 Profile/MIDP-2.0 Configuration/CLDC-1.1",
+"want": [
+"Ericsson W200av",
+"SonyEricsson",
+"W200av"
+]
+},
+{
+"list": "device",
+"ua": "OneBrowser/3.0 (SonyEricssonW705/R1GA026)",
+"want": [
+"Ericsson W705",
+"SonyEricsson",
+"W705"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/4.0 (compatible; MSIE 6.0; Windows CE; IEMobile 7.11) PPC; SonyEricssonX1i/1.0 Profile/MIDP-2.0 Configuration/CLDC-1.1",
+"want": [
+"Ericsson X1i",
+"SonyEricsson",
+"X1i"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.5; En-US; Spice Mi-351 Build/MocorDroid2.3.5) AppleWebKit/534.31 (KHTML, Like Gecko) UCBrowser/9.0.2.299 U3/0.8.0 Mobile Safari/534.31",
+"want": [
+"Spice Mi-351",
+"Spice",
+"Mi351"
+]
+},
+{
+"list": "device",
+"ua": "sprd-Galaxy-S4/1.0 Linux/2.6.35.7 Android/4.2.2 Release/07.23.2013 Browser/AppleWebKit533.1 (KHTML, like Gecko) Mozilla/5.0 Mobile",
+"want": [
+"sprd Galaxy-S4",
+"sprd",
+"Galaxy-S4"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.1-update1; de-de; Sprint APA9292KT Build/ERE27) AppleWebKit/530.17 (KHTML, like Gecko) Version/4.0 Mobile Safari/530.17",
+"want": [
+"Sprint APA9292KT",
+"Sprint",
+"APA9292KT"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.5; En-US; TCL_A966 Build/GRJ90) AppleWebKit/533.1 (KHTML, Like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"TCL A966",
+"TCL",
+"A966"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 2.3.5; TECNO N3 Build/master) AppleWebKit/537.22 (KHTML, like Gecko) Chrome/25.0.1364.123 Mobile Safari/537.22 OPR/14.0.1025.52315",
+"want": [
+"TECNO N3",
+"Tecno",
+"N3"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; ar-eg; ThL A2 Build/IMM76D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"ThL A2",
+"Thl",
+"A2"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.3; TOOKY A9PLUS Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"TOOKY A9PLUS",
+"Tooky",
+"A9PLUS"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.1.1; TM-MID730 Build/JRO03H) AppleWebKit/537.22 (KHTML, like Gecko) Chrome/25.0.1364.123 Safari/537.22 OPR/14.0.1025.52315",
+"want": [
+"TM-MID730",
+"Touchmate",
+"TM-MID730"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (X11; U; Linux i686; en-US; 1.9.2.10) AppleWebKit/533.1 (KHTML, like Gecko) HbbTV/1.1.1 (+DL+PVR;TRIDENT;HBBTV;1.0;1.0;)",
+"want": [
+"HbbTV",
+"TRIDENT",
+"HBBTV"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; Videocon A51 Build/IMM76I) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"Videocon A51",
+"Videocon",
+"A51"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.5; De-DE; Vivo V2 Build/GRJ90) AppleWebKit/533.1 (KHTML, Like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Vivo V2",
+"vivo",
+"V2"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (X11; U; Linux i686; de-AT) AppleWebKit/534.3 (KHTML, like Gecko) WeTab-Browser Safari/534.3",
+"want": [
+"WeTab",
+"WeTab",
+"WeTab"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.1.1; es-es; Woxter Tablet PC 101 IPS DUAL Build/JRO03H) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30",
+"want": [
+"Woxter Tablet PC 101 IPS DUAL",
+"Woxter",
+"Tablet PC 101 IPS DUAL"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.1; e2001v21_v89_gq2008s Build/JOP40D) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/29.0.1547.72 Mobile Safari/537.36",
+"want": [
+"Xianghe e2001v21",
+"Xianghe",
+"e2001v21"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; Xolo_X900 Build/AZ510_ICS_02.19I) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"Xolo X900",
+"Xolo",
+"X900"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.3.3; en-gb; TAB250 Build/GRI40) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1",
+"want": [
+"Yarvik TAB250",
+"Yarvik",
+"TAB250"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.0.4; STM805ND Build/IMM76I) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/33.0.1750.126 Safari/537.36",
+"want": [
+"Yifang STM805ND",
+"Yifang",
+"M805ND"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.2; ZP980 PLUS Build/JDQ39) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/34.0.1847.114 Mobile Safari/537.36",
+"want": [
+"ZP980 PLUS",
+"Zopo",
+"ZP980 PLUS"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 2.1-update1; de-de; San Francisco Build/ERE27) AppleWebKit/530.17 (KHTML, like Gecko) Version/4.0 Mobile Safari/530.17",
+"want": [
+"San Francisco",
+"ZTE",
+"San Francisco"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.1; en-us; ZTE Blade G2 Build/JOP40D) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"ZTE Blade G2",
+"ZTE",
+"Blade G2"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.0.4; zh-cn; ZTE N881E Build/IMM76I) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"ZTE N881E",
+"ZTE",
+"N881E"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 2.3.7; en-US; ZTE U880s Build/GWK74) AppleWebKit/535.19 (KHTML, like Gecko) Chrome/18.0.1025.166 Mobile Safari/535.19",
+"want": [
+"ZTE U880s",
+"ZTE",
+"U880s"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 4.2.1; ZTE V967S Build/JOP40D) AppleWebKit/537.31 (KHTML, like Gecko) Chrome/26.0.1410.28 Mobile Safari/537.31",
+"want": [
+"ZTE V967S",
+"ZTE",
+"V967S"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; U; Android 4.2.2; de-de; BOBBY Build/JDQ39) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+"want": [
+"BOBBY",
+"Cubot",
+"BOBBY"
+]
+},
+{
+"list": "device",
+"ua": "Mozilla/5.0 (Linux; Android 9; Pixel 2 XL Build/PPP5.180610.010; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/68.0.3440.85 Mobile Safari/537.36",
+"want": [
+"Pixel 2 XL",
+"Google",
+"Pixel 2 XL"
+]
+},
+{
+"list": "device",
+"ua": "Dalvik/2.1.0 (Linux; U; Android 9; LLD-AL10 Build/HONORLLD-AL10)",
+"want": [
+"Huawei Honor LLD-AL10",
+"Huawei",
+"Honor LLD-AL10"
+]
+}
+]

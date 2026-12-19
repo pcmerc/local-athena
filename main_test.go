@@ -431,3 +431,21 @@ func TestRedirectFile(t *testing.T) {
 		t.Fatalf("unescaped: %s", b)
 	}
 }
+
+func TestSourcesKey(t *testing.T) {
+	if got, want := sourcesKey([]string{"./logs"}), sourceKey("./logs"); got != want {
+		t.Errorf("one source: %s, want its own key %s", got, want)
+	}
+	a := sourcesKey([]string{"./east", "s3://b/AWSLogs/1/"})
+	b := sourcesKey([]string{"s3://b/AWSLogs/1/", "./east"})
+	if a != b || !strings.Contains(a, "-and-1-more-") || a == sourcesKey([]string{"./east", "s3://b/AWSLogs/2/"}) {
+		t.Errorf("%s, %s", a, b)
+	}
+	got, err := uniqueSources([]string{"./logs", "logs", "s3://b/p/", "s3://b/p/", "../x"})
+	if err != nil || strings.Join(got, " ") != "./logs s3://b/p/ ../x" {
+		t.Errorf("%v %v", got, err)
+	}
+	if _, err := uniqueSources([]string{"./logs", " "}); err == nil {
+		t.Error("an empty source was taken")
+	}
+}

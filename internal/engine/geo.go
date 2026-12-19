@@ -17,15 +17,15 @@ import (
 // GeoFunctions are the SQL functions over a GeoIP database, with what they
 // return. They take an IP address as text (a port or brackets are fine) and
 // return NULL when the database does not know it.
-var GeoFunctions = []GeoFunction{
+var GeoFunctions = []SQLFunction{
 	{"geo_country", "ISO country code, such as US"},
 	{"geo_country_name", "country name, in English"},
 	{"geo_asn", "autonomous system number, such as 16509"},
 	{"geo_org", "who runs the network, such as Amazon.com, Inc."},
 }
 
-// GeoFunction is one geo_ SQL function.
-type GeoFunction struct {
+// SQLFunction is one of the SQL functions local-athena adds, and what it returns.
+type SQLFunction struct {
 	Name string `json:"name"`
 	Doc  string `json:"doc"`
 }

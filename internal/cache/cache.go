@@ -57,9 +57,9 @@ const (
 	MinAge = time.Hour
 )
 
-// KeepUsing marks db and s3Dir as used every KeepEvery until ctx is done,
+// KeepUsing marks db and s3Dirs as used every KeepEvery until ctx is done,
 // so that a long-running local-athena's cache never looks unused.
-func KeepUsing(ctx context.Context, cacheDir, db, s3Dir string) {
+func KeepUsing(ctx context.Context, cacheDir, db string, s3Dirs []string) {
 	t := time.NewTicker(KeepEvery)
 	defer t.Stop()
 	for {
@@ -67,7 +67,7 @@ func KeepUsing(ctx context.Context, cacheDir, db, s3Dir string) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			Use(cacheDir, db, s3Dir, now)
+			Use(cacheDir, db, s3Dirs, now)
 		}
 	}
 }
@@ -93,8 +93,8 @@ func Check(cacheDir string) error {
 }
 
 // Use records that this run reads db (a cache database; "" for none) and
-// s3Dir (an S3 download folder; "" for none) at now.
-func Use(cacheDir, db, s3Dir string, now time.Time) error {
+// s3Dirs (S3 download folders) at now.
+func Use(cacheDir, db string, s3Dirs []string, now time.Time) error {
 	if err := Check(cacheDir); err != nil {
 		return err
 	}
@@ -112,8 +112,8 @@ func Use(cacheDir, db, s3Dir string, now time.Time) error {
 			}
 		}
 	}
-	if s3Dir != "" {
-		keep(touchMarker(s3Dir, now))
+	for _, d := range s3Dirs {
+		keep(touchMarker(d, now))
 	}
 	return first
 }

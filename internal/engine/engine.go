@@ -15,12 +15,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	duckdb "github.com/duckdb/duckdb-go/v2"
 	"github.com/duckdb/duckdb-go/v2/mapping"
@@ -34,7 +33,7 @@ import (
 var ErrCancelled = errors.New("query cancelled")
 
 // ErrNoLogs means the source holds no log files of a known format.
-var ErrNoLogs = errors.New("no AWS log files (ALB, NLB, Classic ELB, CloudFront, S3 access, VPC Flow Logs or WAF) found")
+var ErrNoLogs = errors.New("no AWS log files (ALB, NLB, Classic ELB, CloudFront, S3 access, VPC Flow Logs, WAF or CloudTrail) found")
 
 const (
 	filesTable = "_local_athena_files"
@@ -70,6 +69,11 @@ type Options struct {
 	// NamePrefix keeps only files whose path under Source starts with it
 	// (slash-separated), e.g. the "2026/12/1" of s3://b/.../2026/12/1.
 	NamePrefix string
+	// Sources, if given, are read together in place of Source, SourceLabel
+	// and NamePrefix: logs of one kind go into one table whichever source
+	// they came from, source_file says which, and log_source(source_file)
+	// gives the source's short name.
+	Sources []Source
 	// GeoIP, if set, answers the geo_ SQL functions and adds countries and
 	// networks to the dashboard. The engine does not close it.
 	GeoIP *geoip.DB
@@ -93,6 +97,33 @@ type Options struct {
 	// SLOs are objectives the dashboard shows the error budget of; for
 	// alerts on them, add BurnRules(SLOs) to Alerts.
 	SLOs []SLO
+	// CallRules pick the CloudTrail calls the dashboard marks on its
+	// charts (DefaultCallRules, say); none marks none.
+	CallRules []CallRule
+}
+
+// Source is one place logs are read from.
+type Source struct {
+	// Path is a local directory or single file of AWS logs.
+	Path string
+	// Label replaces the folder at the start of each source_file value,
+	// e.g. "s3://bucket/prefix" for files synced from S3. Default: the
+	// folder (the file's, for a single file).
+	Label string
+	// NamePrefix keeps only files whose path under the folder starts with
+	// it (slash-separated).
+	NamePrefix string
+}
+
+// source is a Source as the engine uses it.
+type source struct {
+	path     string   // absolute
+	real     string   // path with links followed
+	dir      bool     // path is a directory
+	root     string   // absolute, slash-separated directory, no trailing slash
+	label    string   // what root becomes in source_file
+	prefixes []string // NamePrefixes; none means every file
+	name     string   // short name, for log_source and the dashboard filter
 }
 
 // LoadProgress reports import progress.
@@ -129,11 +160,14 @@ type LoadStats struct {
 
 // Engine owns the DuckDB database.
 type Engine struct {
-	opts       Options
-	db         *sql.DB
-	sourceRoot string // absolute, slash-separated directory
-	version    string
-	macros     []string
+	opts Options
+	db   *sql.DB
+	// sources in the order given; byRoot is the same, the longest root
+	// first, for finding a file's.
+	sources []*source
+	byRoot  []*source
+	version string
+	macros  []string
 
 	loadMu  sync.Mutex
 	statsMu sync.RWMutex // guards stats, tables, generation and changedAt
@@ -161,6 +195,10 @@ type Engine struct {
 
 	runMu   sync.Mutex
 	running map[string]*runningQuery
+	// Queries run through run, those that failed (not cancelled) and the
+	// time they took, for Metrics.
+	queriesRun, queriesFailed, queryNanos atomic.Int64
+	started                               time.Time
 }
 
 type runningQuery struct {
@@ -185,32 +223,23 @@ func Open(opts Options) (*Engine, error) {
 		}
 		opts.Format = f.Name
 	}
-	src, err := filepath.Abs(opts.Source)
-	if err != nil {
-		return nil, err
-	}
-	st, err := os.Stat(src)
-	if err != nil {
-		return nil, err
-	}
-	opts.Source = src
-	root := src
-	if !st.IsDir() {
-		root = filepath.Dir(src)
-	}
-	if opts.SourceLabel == "" {
-		opts.SourceLabel = filepath.ToSlash(root)
-	}
-	opts.SourceLabel = strings.TrimSuffix(opts.SourceLabel, "/")
 	if opts.Lazy {
 		opts.DBPath = ""
 	}
-
-	e := &Engine{
-		opts:       opts,
-		sourceRoot: strings.TrimSuffix(filepath.ToSlash(root), "/"),
-		running:    map[string]*runningQuery{},
+	sources, err := openSources(opts)
+	if err != nil {
+		return nil, err
 	}
+	// What the rest of the engine reads as the source, when there is one.
+	opts.Source, opts.SourceLabel, opts.NamePrefix = sources[0].path, sources[0].label, ""
+	e := &Engine{
+		opts:    opts,
+		sources: sources,
+		byRoot:  append([]*source(nil), sources...),
+		running: map[string]*runningQuery{},
+		started: time.Now(),
+	}
+	sort.SliceStable(e.byRoot, func(i, j int) bool { return len(e.byRoot[i].root) > len(e.byRoot[j].root) })
 	if err := e.findMissingMacros(); err != nil {
 		return nil, err
 	}
@@ -252,6 +281,10 @@ func Open(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	if err := e.registerGeo(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
+	if err := e.registerUA(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
 	}
@@ -299,6 +332,7 @@ func (e *Engine) initConn(ex driver.ExecerContext) error {
 		// A failure (say, the json extension missing offline) only loses that macro.
 		_, _ = ex.ExecContext(ctx, "CREATE OR REPLACE TEMP MACRO "+name+AthenaMacros[name], nil)
 	}
+	_, _ = ex.ExecContext(ctx, "CREATE OR REPLACE TEMP MACRO "+e.logSourceMacro(), nil)
 	return nil
 }
 
@@ -322,42 +356,31 @@ func (e *Engine) Stats() LoadStats {
 	return e.stats
 }
 
-// sourceFor maps a local file path to its source_file value.
-func (e *Engine) sourceFor(local string) string {
-	p := filepath.ToSlash(local)
-	return e.opts.SourceLabel + strings.TrimPrefix(p, e.sourceRoot)
-}
-
-// sourceExpr is the SQL for source_file. It must agree with sourceFor, which
-// finds the rows of a changed file: both use forward slashes, so on Windows
-// the backslashes DuckDB reports in filename are turned around.
-func (e *Engine) sourceExpr() string { return e.sourceExprFor("filename") }
-
-// sourceExprFor is sourceExpr over another column of file names (col is a
-// constant of this package, never data).
-func (e *Engine) sourceExprFor(col string) string {
-	name := col
-	if runtime.GOOS == "windows" {
-		name = "replace(" + col + `, '\', '/')`
-	}
-	if e.opts.SourceLabel == e.sourceRoot {
-		return name
-	}
-	return fmt.Sprintf("concat(%s, substr(%s, %d))",
-		alb.SQLString(e.opts.SourceLabel), name, utf8.RuneCountInString(e.sourceRoot)+1)
-}
-
-func linesRelation(files []string, encoding, compression string) string {
+// linesRelation reads files as a relation of (line, filename): a line each,
+// or for a WholeFile format a JSON document each.
+func linesRelation(files []string, encoding, compression string, f *logformat.Format) string {
 	q := make([]string, len(files))
-	for i, f := range files {
-		q[i] = alb.SQLPath(f)
+	for i, p := range files {
+		q[i] = alb.SQLPath(p)
+	}
+	max := f.MaxLine
+	if max <= 0 {
+		max = 16 << 20
+	}
+	if f.WholeFile {
+		// read_csv sets aside room for its longest line in every file it
+		// has open, which for a document is too much; this reads each as
+		// it comes.
+		return "(SELECT CAST(json AS VARCHAR) AS line, filename FROM read_json_objects([" + strings.Join(q, ", ") + "]," +
+			" format = 'unstructured', maximum_object_size = " + fmt.Sprint(max) + ", filename = true," +
+			" compression = " + alb.SQLString(compression) + "))"
 	}
 	// One VARCHAR column per line: a delimiter and quote that never occur in
 	// ALB logs, so DuckDB hands over each raw line for the regex to parse.
 	return "read_csv([" + strings.Join(q, ", ") + "], columns = {'line': 'VARCHAR'}, header = false," +
 		" delim = '\x1f', quote = '', escape = '', auto_detect = false," +
 		" filename = true, strict_mode = false, null_padding = true," +
-		" max_line_size = 16777216, compression = " + alb.SQLString(compression) + ", encoding = " + alb.SQLString(encoding) + ")"
+		" max_line_size = " + fmt.Sprint(max) + ", compression = " + alb.SQLString(compression) + ", encoding = " + alb.SQLString(encoding) + ")"
 }
 
 // parquetRelation reads Parquet files, matching their columns by name, with
@@ -527,7 +550,8 @@ func (e *Engine) Schema(ctx context.Context) ([]TableInfo, error) {
 
 // Info summarises the engine for the UI.
 type Info struct {
-	Source        string        `json:"source"`
+	Source        string        `json:"source"`       // every source, comma-separated
+	Sources       []SourceInfo  `json:"sources"`      // the sources, for the dashboard's source filter
 	Table         string        `json:"table"`        // the first log table
 	ErrorsTable   string        `json:"errors_table"` // and its unparsed lines
 	DBPath        string        `json:"db_path"`
@@ -536,7 +560,8 @@ type Info struct {
 	Samples       []Sample      `json:"samples"`
 	Functions     []string      `json:"functions"`
 	Stats         LoadStats     `json:"stats"`
-	GeoIP         *GeoInfo      `json:"geoip,omitempty"`  // nil without a database
+	GeoIP         *GeoInfo      `json:"geoip,omitempty"` // nil without a database
+	UserAgents    UAInfo        `json:"user_agents"`
 	Follow        *FollowStatus `json:"follow,omitempty"` // nil unless following
 	Events        EventsInfo    `json:"events"`
 	Alerts        []Alert       `json:"alerts,omitempty"`
@@ -548,7 +573,7 @@ type Info struct {
 type GeoInfo struct {
 	Files       []geoip.File  `json:"files"`
 	Attribution string        `json:"attribution,omitempty"`
-	Functions   []GeoFunction `json:"functions"`
+	Functions   []SQLFunction `json:"functions"`
 }
 
 func (e *Engine) Info() Info {
@@ -558,7 +583,9 @@ func (e *Engine) Info() Info {
 	}
 	return Info{
 		GeoIP:             geo,
-		Source:            e.opts.SourceLabel,
+		UserAgents:        uaInfo(),
+		Source:            e.sourcesText(),
+		Sources:           e.SourceList(),
 		Table:             e.Table(),
 		ErrorsTable:       e.ErrorsTable(),
 		DBPath:            e.opts.DBPath,
@@ -603,8 +630,13 @@ func CleanSQL(s string) string {
 	return s
 }
 
-// run executes sql on its own connection and hands the rows to fn.
-func (e *Engine) run(ctx context.Context, query, id string, fn func(*sql.Rows) error) error {
+// ErrNotSelect is why a query that must only read was not run.
+var ErrNotSelect = errors.New("a pinned query runs only if it is one SELECT statement (WITH … SELECT, FROM … and VALUES are fine), so pinning a query can't change the data or write files")
+
+// run executes sql on its own connection and hands the rows to fn. With
+// selectOnly it first checks that sql is one SELECT statement, and runs
+// nothing otherwise.
+func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn func(*sql.Rows) error) error {
 	query = CleanSQL(query)
 	if query == "" {
 		return errors.New("query is empty")
@@ -619,6 +651,11 @@ func (e *Engine) run(ctx context.Context, query, id string, fn func(*sql.Rows) e
 		return err
 	}
 	defer conn.Close()
+	if selectOnly {
+		if err := onlySelect(conn, query); err != nil {
+			return err
+		}
+	}
 
 	rq := &runningQuery{sql: query, started: time.Now(), cancel: cancel}
 	// Borrow the native handle so Progress can ask DuckDB how far along the
@@ -638,6 +675,8 @@ func (e *Engine) run(ctx context.Context, query, id string, fn func(*sql.Rows) e
 		e.runMu.Unlock()
 	}()
 
+	e.queriesRun.Add(1)
+	defer func() { e.queryNanos.Add(int64(time.Since(rq.started))) }()
 	rows, err := conn.QueryContext(ctx, query)
 	if err == nil {
 		err = fn(rows)
@@ -648,11 +687,49 @@ func (e *Engine) run(ctx context.Context, query, id string, fn func(*sql.Rows) e
 	if err != nil && ctx.Err() != nil {
 		return ErrCancelled
 	}
+	if err != nil {
+		e.queriesFailed.Add(1)
+	}
 	return err
+}
+
+// onlySelect returns ErrNotSelect unless query is a single SELECT. It asks
+// DuckDB, which parses and binds the statement without running it.
+func onlySelect(conn *sql.Conn, query string) error {
+	return conn.Raw(func(dc any) error {
+		return duckdb.WithNativeConnection(dc.(driver.Conn), func(c mapping.Connection) error {
+			var stmts mapping.ExtractedStatements
+			n := mapping.ExtractStatements(c, query, &stmts)
+			defer mapping.DestroyExtracted(&stmts)
+			if n == 0 {
+				if msg := mapping.ExtractStatementsError(stmts); msg != "" {
+					return errors.New(msg)
+				}
+				return errors.New("query is empty")
+			}
+			if n != 1 {
+				return ErrNotSelect
+			}
+			var st mapping.PreparedStatement
+			state := mapping.PrepareExtractedStatement(c, stmts, 0, &st)
+			defer mapping.DestroyPrepare(&st)
+			if state == mapping.StateError {
+				return errors.New(mapping.PrepareError(st))
+			}
+			if mapping.PreparedStatementType(st) != mapping.StatementTypeSelect {
+				return ErrNotSelect
+			}
+			return nil
+		})
+	})
 }
 
 // Query runs sql and returns up to limit rows.
 func (e *Engine) Query(ctx context.Context, query string, limit int, id string) (*Result, error) {
+	return e.query(ctx, query, limit, id, false)
+}
+
+func (e *Engine) query(ctx context.Context, query string, limit int, id string, selectOnly bool) (*Result, error) {
 	if id == "" {
 		id = NewQueryID()
 	}
@@ -661,7 +738,7 @@ func (e *Engine) Query(ctx context.Context, query string, limit int, id string) 
 	}
 	res := &Result{QueryID: id, Limit: limit, Rows: [][]any{}}
 	started := time.Now()
-	err := e.run(ctx, query, id, func(rows *sql.Rows) error {
+	err := e.run(ctx, query, id, selectOnly, func(rows *sql.Rows) error {
 		cols, err := rows.ColumnTypes()
 		if err != nil {
 			return err
@@ -713,7 +790,7 @@ var ErrStop = errors.New("stop")
 
 // Stream runs sql and passes every row to fn.
 func (e *Engine) Stream(ctx context.Context, query, id string, fn RowFunc) error {
-	return e.run(ctx, query, id, func(rows *sql.Rows) error {
+	return e.run(ctx, query, id, false, func(rows *sql.Rows) error {
 		cols, err := rows.ColumnTypes()
 		if err != nil {
 			return err

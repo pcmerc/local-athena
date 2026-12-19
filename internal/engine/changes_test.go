@@ -99,6 +99,7 @@ func TestChanges(t *testing.T) {
 		{what: "Status", value: "503", change: "responses", before: "0", now: "80", impact: "new", key: "status"},
 		{what: "Client", value: "203.0.113.50", change: "requests", before: "0", now: "240", impact: "new", key: "client_ip"},
 		{what: "User agent", value: "scanner/1", change: "requests", before: "0", now: "240", impact: "new", key: "user_agent"},
+		{what: "Kind of client", value: "bot", change: "requests", before: "0", now: "240", impact: "new", key: "ua_kind"},
 		{what: "Path", value: "/wp-login.php", change: "requests", before: "0", now: "240", impact: "new", key: "path"},
 		{what: "Client", value: "198.51.100.200", change: "requests", before: "120", now: "0", impact: "stopped", key: "client_ip"},
 	} {
@@ -131,6 +132,8 @@ func TestChanges(t *testing.T) {
 			f.ClientIP = r.value
 		case "user_agent":
 			f.UserAgent = r.value
+		case "ua_kind":
+			f.UAKind = r.value
 		case "status":
 			f.Status = r.value
 		case "group":

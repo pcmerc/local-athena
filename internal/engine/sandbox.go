@@ -11,24 +11,26 @@ import (
 )
 
 // Sandbox fences DuckDB in before the web UI starts. Afterwards SQL can
-// read only the logs being served (the source folder, or the one source
-// file), cannot read or write any other file, install or load an
-// extension, or change a setting, this one included. It is one-way: the
-// engine stays fenced until it is closed.
+// read only the logs being served (the source folders and files), cannot
+// read or write any other file, install or load an extension, or change a
+// setting, this one included. It is one-way: the engine stays fenced until
+// it is closed.
 //
 // The terminal (the REPL and -e) is left as it is: what runs there is what
 // the person typed. The web API is reachable by anything that holds the
 // page's token, so it gets only what the dashboard and the SQL view need.
 func (e *Engine) Sandbox(ctx context.Context) error {
 	var dirs, files []string
-	st, err := os.Stat(e.opts.Source)
-	if err != nil {
-		return err
-	}
-	if st.IsDir() {
-		dirs = append(dirs, e.opts.Source)
-	} else {
-		files = append(files, e.opts.Source)
+	for _, s := range e.sources {
+		st, err := os.Stat(s.path)
+		if err != nil {
+			return err
+		}
+		if st.IsDir() {
+			dirs = append(dirs, s.path)
+		} else {
+			files = append(files, s.path)
+		}
 	}
 	list := func(paths []string, dir bool) string {
 		q := make([]string, len(paths))

@@ -236,7 +236,7 @@ func TestDashboardAPI(t *testing.T) {
 		t.Fatalf("dashboard: %d %v", code, out)
 	}
 	panels := out["panels"].(map[string]any)
-	for _, p := range []string{"totals", "series", "errors", "paths", "slow_paths", "targets", "clients", "user_agents"} {
+	for _, p := range []string{"totals", "series", "errors", "paths", "slow_paths", "targets", "clients", "user_agents", "ua_kinds"} {
 		if _, ok := panels[p]; !ok {
 			t.Errorf("panel %s missing", p)
 		}
@@ -381,5 +381,64 @@ func TestSavedQueriesAPI(t *testing.T) {
 	}
 	if code, out := do(t, ts, "GET", "/api/queries/Slow%20paths", s.Token, ""); code != 404 || out["kind"] != "not_found" {
 		t.Fatalf("get after delete: %d %v", code, out)
+	}
+}
+
+func TestPanelsAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, _ := do(t, ts, "POST", "/api/panels", "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	// Saved queries off: no panels.
+	if code, out := do(t, ts, "POST", "/api/panels", s.Token, `{"last":-1}`); code != 200 || len(out["panels"].([]any)) != 0 {
+		t.Fatalf("off: %d %v", code, out)
+	}
+	s.Queries = queries.New(filepath.Join(t.TempDir(), "queries"))
+	for name, sql := range map[string]string{
+		"b statuses": "-- Statuses\n-- panel: bar\nSELECT elb_status_code, count(*) AS n FROM {table} WHERE time >= {from} AND time < {to} AND {filter} GROUP BY 1",
+		"a plain":    "SELECT 1",
+	} {
+		if _, err := s.Queries.Save(name, sql, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out := do(t, ts, "POST", "/api/panels", s.Token, `{"last":-1,"filter":{"status":"5xx"}}`)
+	if code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	ps := out["panels"].([]any)
+	if len(ps) != 1 {
+		t.Fatalf("panels: %v", ps)
+	}
+	p := ps[0].(map[string]any)
+	if p["name"] != "b statuses" || p["show"] != "bar" || p["description"] != "Statuses" || p["error"] != nil ||
+		!strings.Contains(p["sql"].(string), "BETWEEN 500 AND 599") {
+		t.Errorf("%v", p)
+	}
+	if code, out := do(t, ts, "POST", "/api/panels", s.Token, `{"from":"yesterday","to":"today"}`); code != 400 {
+		t.Errorf("bad range: %d %v", code, out)
+	}
+}
+
+func TestBlocklistAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, _ := do(t, ts, "POST", "/api/blocklist", "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	code, out := do(t, ts, "POST", "/api/blocklist", s.Token, `{"last":-1}`)
+	if code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	files := out["files"].([]any)
+	if len(files) == 0 || files[0].(map[string]any)["name"] != "local-athena-suspects.csv" {
+		t.Errorf("files: %v", files)
+	}
+	for _, k := range []string{"ipv4", "ipv6", "skipped"} {
+		if _, ok := out[k].([]any); !ok {
+			t.Errorf("%s: %v", k, out[k])
+		}
+	}
+	if code, out := do(t, ts, "POST", "/api/blocklist", s.Token, `{"filter":{"ua_kind":"x"}}`); code != 400 {
+		t.Errorf("bad filter: %d %v", code, out)
 	}
 }

@@ -1,8 +1,9 @@
 # On every push to main: test, work out the next version from the commit
 # messages (scripts/next-version.sh), push a vX.Y.Z tag, build binaries on
 # native runners (DuckDB needs cgo, so no cross-compiling) and publish a
-# GitHub release with them, and push a Docker image of the Linux binaries to
-# ghcr.io/<owner>/local-athena.
+# GitHub release with them and a Scoop manifest, push a Docker image of the
+# Linux binaries to ghcr.io/<owner>/local-athena, and update the Homebrew
+# formula in <owner>/homebrew-tap (with a HOMEBREW_TAP_TOKEN secret).
 #
 # Run it by hand (Actions > Release > Run workflow) to force a patch, minor
 # or major bump. Put [skip release] in a commit message to leave it out.
@@ -118,6 +119,8 @@ jobs:
           esac
           "$bin" version
           cp README.md "dist/$name/"
+          # The binary bundles ua-parser's rules: their Apache-2.0 notice goes with it.
+          cp internal/useragent/LICENSE-uap-core "dist/$name/"
           if [ "${{ matrix.os }}" = windows ]; then
             (cd dist && 7z a -tzip "$name.zip" "$name" > /dev/null)
             archive="dist/$name.zip"
@@ -161,12 +164,27 @@ jobs:
       id-token: write # to sign the build provenance
       attestations: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+          path: src
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum *.tar.gz *.zip > checksums.txt
+      - name: Homebrew formula and Scoop manifest
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: src/scripts/packages.sh "$TAG" dist/checksums.txt packages "$GITHUB_REPOSITORY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: homebrew-formula
+          path: packages/local-athena.rb
+          if-no-files-found: error
+          retention-days: 1
       # A signed statement that each archive was built by this workflow from
       # this commit: gh attestation verify <archive> --repo <owner>/<repo>.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -179,7 +197,47 @@ jobs:
         run: |
           cd dist
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes \
-            *.tar.gz *.zip checksums.txt
+            *.tar.gz *.zip checksums.txt ../packages/local-athena.json
+
+  # The formula in <owner>/homebrew-tap, so `brew install <owner>/tap/local-athena`
+  # gets this release. It needs a HOMEBREW_TAP_TOKEN secret: a fine-grained
+  # token for that repository alone, with Contents read and write. Without
+  # one the job only says so. This workflow's own token has no say here.
+  homebrew:
+    needs: [tag, release]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Look for the tap token
+        id: token
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -n "$TAP_TOKEN" ]; then
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No HOMEBREW_TAP_TOKEN secret: the Homebrew tap was left as it was." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.token.outputs.set == 'true'
+        with:
+          name: homebrew-formula
+          path: formula
+      - name: Update the tap
+        if: steps.token.outputs.set == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP: ${{ github.repository_owner }}/homebrew-tap
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          file=Formula/local-athena.rb
+          # The file's blob SHA, to replace it; none the first time.
+          sha=$(gh api "repos/$TAP/contents/$file" --jq .sha 2>/dev/null || true)
+          args=(-X PUT "repos/$TAP/contents/$file" -f "message=local-athena $TAG"
+            -f "content=$(base64 -w0 formula/local-athena.rb)")
+          if [[ $sha =~ ^[0-9a-f]{40}$ ]]; then args+=(-f "sha=$sha"); fi
+          url=$(gh api "${args[@]}" --jq .commit.html_url)
+          echo "Updated the Homebrew formula in $TAP: $url" >> "$GITHUB_STEP_SUMMARY"
 
   # The Docker image, from the same Linux binaries as the release (so nothing
   # is compiled under emulation). Runs beside the release job: a registry
@@ -215,7 +273,7 @@ jobs:
             mkdir -m 777 "$demo"
             docker buildx build --target release --build-context bin=bin \
               --platform "linux/$arch" --load -t "local-athena:$arch" .
-            docker run --rm --platform "linux/$arch" "local-athena:$arch" version | grep -qx "local-athena $TAG"
+            test "$(docker run --rm --platform "linux/$arch" "local-athena:$arch" version)" = "local-athena $TAG"
             docker run --rm --platform "linux/$arch" -v "$demo:/data" "local-athena:$arch" sample /data --rows 500
             docker run --rm --platform "linux/$arch" -v "$demo:/data:ro" "local-athena:$arch" \
               --no-cache -e "SELECT count(*) FROM alb_logs" --format csv

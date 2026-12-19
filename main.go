@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -48,10 +49,10 @@ import (
 var version = "dev"
 
 const usage = `local-athena: query AWS logs with SQL, locally: load balancer (ALB,
-NLB, Classic), CloudFront, S3 server access, VPC Flow Logs and WAF.
+NLB, Classic), CloudFront, S3 server access, VPC Flow Logs, WAF and CloudTrail.
 
 Usage:
-  local-athena [flags] <folder | file | s3://bucket/prefix>
+  local-athena [flags] <folder | file | s3://bucket/prefix>...
   local-athena sample <folder> [--log-format F|all]   write demo logs
   local-athena check <source> --alert RULE [flags]    check alert rules (or --slo burn rates) once; exit 1 if any fires
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
@@ -64,7 +65,10 @@ Opens a SQL editor in your browser. The first run parses every log file
 into a cache; later runs import only new files. Each file's format is
 worked out from its name or first lines, and each format gets its own
 table: alb_logs, nlb_logs, elb_logs, cloudfront_logs, s3_access_logs,
-vpc_flow_logs and waf_logs.
+vpc_flow_logs, waf_logs and cloudtrail_logs. CloudTrail calls that change
+infrastructure are marked on the dashboard's charts (--cloudtrail-marks). Give several sources and they are read
+together: one table per format, with source_file (and log_source(source_file),
+a short name) saying which source a row came from.
 
 Examples:
   local-athena ./logs
@@ -72,6 +76,7 @@ Examples:
   local-athena ./logs --repl
   local-athena ./logs -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv
   local-athena ./exports --log-format cloudfront
+  local-athena s3://prod-logs/AWSLogs/111111111111/ s3://prod-logs/AWSLogs/222222222222/ --since 1d
 
 Every flag can also come from the environment as LOCAL_ATHENA_<FLAG>
 (e.g. LOCAL_ATHENA_PORT=9000, LOCAL_ATHENA_NO_BROWSER=true), and the source
@@ -80,7 +85,7 @@ from LOCAL_ATHENA_SOURCE. Flags on the command line win.
 Flags:
 `
 
-const exportUsage = `Usage: local-athena export <folder | file | s3://bucket/prefix/> --to DIR [flags]
+const exportUsage = `Usage: local-athena export <folder | file | s3://bucket/prefix/>... --to DIR [flags]
 
 Writes each log table as Parquet, a folder per table and a folder per day
 inside it (DIR/alb_logs/day=2026-12-15/data_0.parquet), which Athena, Spark,
@@ -130,6 +135,7 @@ type cli struct {
 	tablesOnly  string
 	followEvery time.Duration
 	events      string
+	ctMarks     string
 	alerts      alertFlags
 	alertQuiet  time.Duration
 	notify      listFlag
@@ -145,6 +151,9 @@ type cli struct {
 	verbose     bool
 	showVersion bool
 	allowHosts  string
+
+	metrics      bool
+	metricsToken string
 }
 
 func (c *cli) flags(fs *flag.FlagSet) {
@@ -178,6 +187,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m or stale>20m (no new logs for 20 minutes); repeat it or separate rules with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
+	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
@@ -187,6 +197,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.IntVar(&c.threads, "threads", 0, "DuckDB threads (default: all cores)")
 	fs.StringVar(&c.memoryLimit, "memory-limit", "", "DuckDB memory limit, e.g. 8GB (default: 80% of RAM)")
+	fs.BoolVar(&c.metrics, "metrics", false, "serve Prometheus metrics at /metrics (web UI only), behind a bearer token of their own that reads nothing else")
+	fs.StringVar(&c.metricsToken, "metrics-token", "", "where /metrics' bearer `token` comes from: env:NAME or a file holding it (default: a new one each run, printed at start); turns on --metrics")
 	fs.BoolVar(&c.verbose, "v", false, "log each HTTP request")
 	fs.BoolVar(&c.showVersion, "version", false, "print the version and exit")
 }
@@ -370,9 +382,9 @@ func runMain(args []string, mode string) error {
 		fmt.Println("local-athena", version)
 		return nil
 	}
-	if len(pos) != 1 {
+	if len(pos) == 0 {
 		fs.Usage()
-		return errors.New("give exactly one folder, file or s3:// URI to read logs from")
+		return errors.New("give a folder, file or s3:// URI to read logs from (or several)")
 	}
 	if !repl.ValidMode(c.format) {
 		return fmt.Errorf("--format must be one of %s", strings.Join(repl.Modes, ", "))
@@ -396,9 +408,17 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return err
 	}
+	callRules, err := engine.ParseCallRules(c.ctMarks)
+	if err != nil {
+		return fmt.Errorf("--cloudtrail-marks: %w", err)
+	}
 	maxAge, err := parseCacheAge(c.cacheAge)
 	if err != nil {
 		return fmt.Errorf("--cache-max-age: %w", err)
+	}
+	metricsToken, metricsFrom, metricsMade, err := c.metricsTokenFor(os.Getenv)
+	if err != nil {
+		return err
 	}
 	// -e @NAME: found now, so that a wrong name fails before the logs load.
 	var runSaved *queries.Query
@@ -460,15 +480,32 @@ func runMain(args []string, mode string) error {
 		Alerts:      c.alerts,
 		AlertQuiet:  c.alertQuiet,
 		SLOs:        c.slos,
+		CallRules:   callRules,
 		OnAlert: func(a engine.AlertChange) {
 			eprintf("%s %s\n", time.Now().Format("15:04:05"), a.Message)
 			notifier.Send(alertMessage(a, notifySource, time.Now()))
 		},
 	}
-	src := pos[0]
 	interactive := term.IsTerminal(int(os.Stderr.Fd()))
-
-	if s3sync.IsS3(src) {
+	srcs, err := uniqueSources(pos)
+	if err != nil {
+		return err
+	}
+	var syncs []func(context.Context) error
+	var s3Dirs, labels []string
+	for _, src := range srcs {
+		if !s3sync.IsS3(src) {
+			abs, err := filepath.Abs(src)
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(abs); err != nil {
+				return err
+			}
+			opts.Sources = append(opts.Sources, engine.Source{Path: abs})
+			labels = append(labels, abs)
+			continue
+		}
 		u, err := s3sync.ParseURI(src)
 		if err != nil {
 			return err
@@ -484,13 +521,18 @@ func runMain(args []string, mode string) error {
 			Progress: syncProgress(interactive),
 			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
 		}
-		opts.Source = s3sync.LocalDir(so.CacheDir, u)
-		opts.SourceLabel = "s3://" + u.Bucket + "/" + u.DirPrefix()
-		opts.NamePrefix = strings.TrimPrefix(u.Prefix, u.DirPrefix())
-		if err := os.MkdirAll(opts.Source, 0o700); err != nil {
+		dir := s3sync.LocalDir(so.CacheDir, u)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		opts.Refresh = func(ctx context.Context) error {
+		opts.Sources = append(opts.Sources, engine.Source{
+			Path:       dir,
+			Label:      "s3://" + u.Bucket + "/" + u.DirPrefix(),
+			NamePrefix: strings.TrimPrefix(u.Prefix, u.DirPrefix()),
+		})
+		s3Dirs = append(s3Dirs, dir)
+		labels = append(labels, u.String())
+		syncs = append(syncs, func(ctx context.Context) error {
 			o, quiet := so, following.Load()
 			if quiet {
 				// New logs land in today's folder (yesterday's, just after
@@ -505,36 +547,35 @@ func runMain(args []string, mode string) error {
 				return err
 			}
 			if !quiet || res.Downloaded > 0 {
-				eprintf("%d log files in S3, %d downloaded (%s)\n", res.Listed, res.Downloaded, s3sync.HumanBytes(res.Bytes))
+				eprintf("%d log files in %s, %d downloaded (%s)\n", res.Listed, u, res.Downloaded, s3sync.HumanBytes(res.Bytes))
+			}
+			return nil
+		})
+	}
+	if len(syncs) > 0 {
+		opts.Refresh = func(ctx context.Context) error {
+			for _, sync := range syncs {
+				if err := sync(ctx); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
-	} else {
-		abs, err := filepath.Abs(src)
-		if err != nil {
-			return err
-		}
-		if _, err := os.Stat(abs); err != nil {
-			return err
-		}
-		opts.Source = abs
 	}
-	notifySource = opts.SourceLabel
-	if notifySource == "" {
-		notifySource = opts.Source
-	}
+	notifySource = strings.Join(labels, ", ")
+	srcText := termsafe.Line(notifySource)
 
 	switch {
 	case c.lazy, c.noCache:
 	case c.dbPath != "":
 		opts.DBPath = c.dbPath
 	default:
-		opts.DBPath = defaultDBPath(c.cacheDir, src)
+		opts.DBPath = defaultDBPath(c.cacheDir, srcs...)
 	}
 	progress := loadProgress(interactive)
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
-	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourceKey(src)+".json")
+	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(srcs)+".json")
 	if c.check || c.export {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
@@ -567,17 +608,13 @@ func runMain(args []string, mode string) error {
 
 	// This run's cache is marked as used before anything unused is removed,
 	// and again while it runs, so another local-athena never removes it.
-	var s3Dir string
-	if s3sync.IsS3(src) {
-		s3Dir = opts.Source
-	}
-	if err := cache.Use(c.cacheDir, opts.DBPath, s3Dir, time.Now()); err != nil {
+	if err := cache.Use(c.cacheDir, opts.DBPath, s3Dirs, time.Now()); err != nil {
 		eprintf("Could not mark the cache as used: %v\n", err)
 	}
 	if maxAge > 0 {
-		pruneCache(c.cacheDir, maxAge, opts.DBPath, s3Dir)
+		pruneCache(c.cacheDir, maxAge, opts.DBPath, s3Dirs)
 	}
-	go cache.KeepUsing(context.Background(), c.cacheDir, opts.DBPath, s3Dir)
+	go cache.KeepUsing(context.Background(), c.cacheDir, opts.DBPath, s3Dirs)
 
 	e, err := engine.Open(opts)
 	if err != nil {
@@ -589,7 +626,7 @@ func runMain(args []string, mode string) error {
 	if c.lazy {
 		what = "Mapping"
 	}
-	eprintf("%s logs from %s\n", what, src)
+	eprintf("%s logs from %s\n", what, srcText)
 	st, err := e.Load(ctx)
 	if err != nil {
 		if errors.Is(err, engine.ErrNoLogs) && st.Rows > 0 {
@@ -639,6 +676,7 @@ func runMain(args []string, mode string) error {
 	srv := server.New(e)
 	srv.Verbose = c.verbose
 	srv.Queries = saved
+	srv.MetricsToken, srv.Version = metricsToken, version
 	for _, h := range strings.Split(c.allowHosts, ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			srv.AllowedHosts = append(srv.AllowedHosts, h)
@@ -662,9 +700,18 @@ func runMain(args []string, mode string) error {
 	case !isLoopbackHost(c.host):
 		eprintln("warning: listening beyond this machine over plain HTTP; anyone who can see the traffic can take the token from it and query your logs")
 	}
+	switch {
+	case metricsMade:
+		eprintf("Prometheus metrics at %s/metrics, with this bearer token (a new one each run; keep one with --metrics-token):\n  %s\n", strings.TrimSuffix(srv.URL(), "/"), metricsToken)
+	case metricsToken != "":
+		eprintf("Prometheus metrics at %s/metrics, with the bearer token from %s.\n", strings.TrimSuffix(srv.URL(), "/"), metricsFrom)
+		if tokenFileReadable(strings.TrimSpace(c.metricsToken)) {
+			eprintln("warning: other users on this machine can read the metrics token file; run chmod o-r on it")
+		}
+	}
 	if c.follow {
 		following.Store(true)
-		eprintf("Following %s: checking for new logs every %s.\n", src, shortDuration(c.followEvery))
+		eprintf("Following %s: checking for new logs every %s.\n", srcText, shortDuration(c.followEvery))
 		if len(c.alerts) > 0 {
 			quiet := "."
 			if c.alertQuiet > 0 {
@@ -960,8 +1007,8 @@ func humanDuration(d time.Duration) string {
 
 // pruneCache removes what has not been used for maxAge, keeping this run's
 // own cache, and says what went. It never stops the run.
-func pruneCache(cacheDir string, maxAge time.Duration, db, s3Dir string) {
-	gone, err := cache.Prune(cacheDir, cache.PruneOptions{OlderThan: maxAge, Keep: []string{db, s3Dir}})
+func pruneCache(cacheDir string, maxAge time.Duration, db string, s3Dirs []string) {
+	gone, err := cache.Prune(cacheDir, cache.PruneOptions{OlderThan: maxAge, Keep: append([]string{db}, s3Dirs...)})
 	if len(gone) > 0 {
 		var names []string
 		var bytes int64
@@ -1233,8 +1280,54 @@ func isLoopbackHost(h string) bool {
 var safeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // defaultDBPath gives each source its own cache file.
-func defaultDBPath(cacheDir, src string) string {
-	return filepath.Join(cacheDir, "db", sourceKey(src)+".duckdb")
+func defaultDBPath(cacheDir string, srcs ...string) string {
+	return filepath.Join(cacheDir, "db", sourcesKey(srcs)+".duckdb")
+}
+
+// uniqueSources drops a source given twice (as ./logs and logs, say).
+func uniqueSources(pos []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range pos {
+		if strings.TrimSpace(p) == "" {
+			return nil, errors.New("a source is empty")
+		}
+		k := sourceIdentity(p)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// sourceIdentity is what tells sources apart: a local path made absolute,
+// or the S3 URI.
+func sourceIdentity(src string) string {
+	if !s3sync.IsS3(src) {
+		if abs, err := filepath.Abs(src); err == nil {
+			return abs
+		}
+	}
+	return src
+}
+
+// sourcesKey names a set of sources' files under --cache-dir: the one
+// source's key, or the first's name, how many more, and a hash of the set.
+// Their order does not matter.
+func sourcesKey(srcs []string) string {
+	if len(srcs) == 1 {
+		return sourceKey(srcs[0])
+	}
+	ids := make([]string, len(srcs))
+	for i, s := range srcs {
+		ids[i] = sourceIdentity(s)
+	}
+	sort.Strings(ids)
+	sum := sha256.Sum256([]byte(strings.Join(ids, "\x00")))
+	first := sourceKey(ids[0])
+	first = first[:strings.LastIndex(first, "-")]
+	return fmt.Sprintf("%s-and-%d-more-%s", first, len(ids)-1, hex.EncodeToString(sum[:])[:10])
 }
 
 // sourceKey names a source's files under --cache-dir: a readable part of its

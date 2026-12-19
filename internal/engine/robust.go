@@ -6,8 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
+
+	"github.com/pcmerc/local-athena/internal/plainfile"
 )
 
 // SkippedFile is a log file that could not be read, and why.
@@ -63,7 +64,7 @@ func sniff(path string, size int64) (string, error) {
 	if size == 0 {
 		return compEmpty, nil
 	}
-	f, err := os.Open(path)
+	f, err := plainfile.Open(path)
 	if err != nil {
 		return "", err
 	}

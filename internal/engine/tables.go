@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -35,6 +35,7 @@ type TableStats struct {
 	UnparsedRows int64  `json:"unparsed_rows"`
 	MinTime      any    `json:"min_time"`
 	MaxTime      any    `json:"max_time"`
+	maxT         time.Time
 }
 
 // metaKey is where a format's layout hash is kept. ALB keeps the key it
@@ -103,6 +104,14 @@ func (e *Engine) Samples() []Sample {
 				s.Name = t.format.Title + ": " + s.Name
 			}
 			out = append(out, Sample{s.Name, s.SQL})
+		}
+		if len(e.origins()) > 1 {
+			name := "Rows per source"
+			if len(tables) > 1 {
+				name = t.format.Title + ": " + name
+			}
+			out = append(out, Sample{name, "SELECT log_source(source_file) AS source, count(*) AS rows,\n" +
+				"       min(time) AS first_seen, max(time) AS last_seen\nFROM " + t.name + "\nGROUP BY 1\nORDER BY rows DESC;"})
 		}
 	}
 	return out
@@ -203,7 +212,7 @@ func (e *Engine) planTables(groups map[*logformat.Format][]string, cached map[st
 	}
 	if e.opts.Table != "" && len(found) > 1 {
 		return nil, fmt.Errorf("--table names one table, but %s holds %d kinds of log (%s): add --log-format to pick one",
-			e.opts.Source, len(found), strings.Join(found, ", "))
+			e.sourcesText(), len(found), strings.Join(found, ", "))
 	}
 	var out []*tableSet
 	for _, f := range logformat.All {
@@ -231,29 +240,26 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 			return LoadStats{}, err
 		}
 	}
-	files, err := FindLogFiles(e.opts.Source, e.opts.Dates)
-	if err != nil {
-		return LoadStats{}, err
-	}
 	var stats LoadStats
-	kept := files[:0]
-	for _, f := range files {
-		if alb.GlobSafe(f) {
-			kept = append(kept, f)
-		} else {
-			stats.skip(f, `a backslash in a name with *, ? or [ can't be read as it is; rename the file`)
+	var files []string
+	seen := map[string]bool{}
+	for _, src := range e.sources {
+		found, err := findLogFiles(src.path, e.opts.Dates, stats.skip)
+		if err != nil {
+			return LoadStats{}, err
 		}
-	}
-	files = kept
-	if e.opts.NamePrefix != "" {
-		kept := files[:0]
-		for _, f := range files {
-			if strings.HasPrefix(strings.TrimPrefix(filepath.ToSlash(f), e.sourceRoot+"/"), e.opts.NamePrefix) {
-				kept = append(kept, f)
+		for _, f := range found {
+			switch {
+			case seen[f] || !src.keeps(f):
+			case !alb.GlobSafe(f):
+				stats.skip(f, `a backslash in a name with *, ? or [ can't be read as it is; rename the file`)
+			default:
+				files = append(files, f)
 			}
+			seen[f] = true
 		}
-		files = kept
 	}
+	sort.Strings(files)
 	cache := !e.opts.Lazy && e.opts.DBPath != ""
 	known := map[string]string{}
 	cachedFormats := map[string]bool{}
@@ -294,7 +300,7 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 		}
 		if minT.Valid {
 			ts.MinTime = FormatTime(minT.Time, "TIMESTAMP")
-			ts.MaxTime = FormatTime(maxT.Time, "TIMESTAMP")
+			ts.MaxTime, ts.maxT = FormatTime(maxT.Time, "TIMESTAMP"), maxT.Time.UTC()
 			if stats.MinTime == nil || minT.Time.Before(stats.minT) {
 				stats.MinTime, stats.minT = ts.MinTime, minT.Time
 			}
@@ -333,7 +339,7 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 }
 
 func (e *Engine) noLogs(stats LoadStats) error {
-	err := fmt.Errorf("%w under %s", ErrNoLogs, e.opts.Source)
+	err := fmt.Errorf("%w under %s", ErrNoLogs, e.sourcesText())
 	if stats.FilesUnknown > 0 {
 		hint := "; the format of " + plural(int64(stats.FilesUnknown), "file") + " was not recognised"
 		if f := logformat.ByName(e.opts.Format); f != nil {
@@ -406,7 +412,7 @@ func (e *Engine) createViews(ctx context.Context, t *tableSet, files []string, s
 		var lines []string
 		for _, comp := range order {
 			if comp != compParquet {
-				lines = append(lines, "SELECT line, filename FROM "+linesRelation(groups[comp], "utf-8", comp))
+				lines = append(lines, "SELECT line, filename FROM "+linesRelation(groups[comp], "utf-8", comp, t.format))
 			}
 		}
 		if len(lines) > 0 {
@@ -669,7 +675,7 @@ func (e *Engine) importFiles(ctx context.Context, t *tableSet, batch []fileInfo,
 			return wrap(err)
 		}
 	} else {
-		rel := linesRelation(paths, encoding, compression)
+		rel := linesRelation(paths, encoding, compression, t.format)
 		parse = []string{t.format.ParseSQL(rel, e.sourceExpr())}
 		unparsed = []string{t.format.UnparsedSQL(rel, e.sourceExpr())}
 	}

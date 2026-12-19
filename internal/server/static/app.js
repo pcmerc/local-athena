@@ -20,15 +20,21 @@
     try { return localStorage.getItem(KEY) || ""; } catch { return ""; }
   })();
   const $ = (id) => document.getElementById(id);
+  // Text from the logs can hold characters that change how the text around
+  // them is shown rather than show themselves: bidi overrides that run it
+  // backwards ("gpj.exe" for "exe.jpg"), line separators, controls. They
+  // are shown as \u escapes instead, so a value reads as what it holds.
+  const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+  const visible = (s) => (typeof s === "string" ? s.replace(HIDDEN, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")) : s);
   const el = (tag, attrs = {}, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
       if (k === "class") n.className = v;
-      else if (k === "text") n.textContent = v;
+      else if (k === "text") n.textContent = visible(v);
       else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
-      else n.setAttribute(k, v);
+      else n.setAttribute(k, k === "title" ? visible(v) : v);
     }
-    for (const k of kids) n.append(k);
+    for (const k of kids) n.append(typeof k === "string" ? visible(k) : k);
     return n;
   };
   const fmtInt = (n) => (typeof n === "number" ? n.toLocaleString() : String(n));
@@ -100,6 +106,13 @@
       fns.append("Athena/Presto functions you can also use: ");
       info.functions.forEach((f, i) => { if (i) fns.append(", "); fns.append(el("code", { text: f })); });
       fns.append(". Everything else is DuckDB SQL.");
+    }
+    const ua = info.user_agents;
+    if (ua && Array.isArray(ua.functions) && ua.functions.length) {
+      const u = el("div", { class: "geo-note" }, "User agents, read on this machine: ");
+      ua.functions.forEach((f, i) => { if (i) u.append(", "); u.append(el("code", { text: f.name + "(user_agent)", title: f.doc })); });
+      u.append(` (ua-parser's rules, ${ua.rules}, Apache License 2.0).`);
+      fns.append(u);
     }
     if (info.geoip) {
       const g = el("div", { class: "geo-note" }, "Client locations, looked up on this machine: ");
@@ -375,7 +388,7 @@
     if (!res) { $("status").textContent = "Pick a sample on the left or write a query, then press Run."; return; }
     if (!res.ok) {
       $("status").textContent = res.cancelled ? "" : "Query failed.";
-      $("error").textContent = res.error;
+      $("error").textContent = visible(res.error);
       $("error").classList.remove("hidden");
       return;
     }
@@ -426,7 +439,7 @@
         const td = document.createElement("td");
         const t = cellText(v);
         if (t === null) { td.textContent = "NULL"; td.className = "null"; }
-        else { td.textContent = t; if (shown.numeric[i]) td.className = "n"; if (t.length > 40) td.title = t.length > 2000 ? t.slice(0, 2000) + "…" : t; }
+        else { td.textContent = visible(t); if (shown.numeric[i]) td.className = "n"; if (t.length > 40) td.title = visible(t.length > 2000 ? t.slice(0, 2000) + "…" : t); }
         tr.append(td);
       });
       frag.append(tr);
@@ -526,11 +539,14 @@
   // The chart settings for d: the tab's own if its columns still exist,
   // else a guess (time or first text column on X, number columns on Y).
   function chartConfig(d) {
-    const tab = tabs[active];
+    const ys = d.columns.filter((_, i) => NUMERIC.test(d.types[i]));
+    const c = tabs[active].chart;
+    if (c && (c.x === "" || d.columns.includes(c.x)) && c.y.length && c.y.every((y) => ys.includes(y) && y !== c.x)) return c;
+    return guessChart(d);
+  }
+  function guessChart(d) {
     const numeric = d.types.map((t) => NUMERIC.test(t));
     const ys = d.columns.filter((_, i) => numeric[i]);
-    const c = tab.chart;
-    if (c && (c.x === "" || d.columns.includes(c.x)) && c.y.length && c.y.every((y) => ys.includes(y) && y !== c.x)) return c;
     // Numbers that label rather than measure: status codes, ids, ports, hours.
     const LABELISH = /(code|^id$|_id$|port|year|month|^day|hour|minute|priority|rank)/i;
     const xi = d.types.findIndex((t) => TIME_TYPE.test(t));
@@ -585,8 +601,6 @@
     if (!shown || $("result-chart").classList.contains("hidden")) return;
     const d = shown.res.data;
     const c = chartConfig(d);
-    const xi = d.columns.indexOf(c.x);
-    const xTime = xi >= 0 && TIME_TYPE.test(d.types[xi]);
 
     document.querySelectorAll("#rc-kind button").forEach((b) => b.classList.toggle("active", b.dataset.kind === c.kind));
     const xs = $("rc-x");
@@ -603,14 +617,26 @@
       } }, el("i", { class: k >= 0 ? "pal-" + (k % PALETTE) : "" }), col));
     });
 
-    // Rows in table order, or by time when X is a time.
-    let order = shown.order.slice();
-    if (xTime) order = order.filter((k) => d.rows[k][xi] != null).sort((a, b) => resultTime(d.rows[a][xi]) - resultTime(d.rows[b][xi]));
+    let order = chartOrder(d, c, shown.order.slice());
     let note = "";
     if (c.kind === "bar" && order.length > MAX_BARS) { note = `First ${fmtInt(MAX_BARS)} of ${fmtInt(order.length)} rows`; order = order.slice(0, MAX_BARS); }
     if (d.truncated) note = (note ? note + " · " : "") + `only the first ${fmtInt(d.limit)} rows were fetched`;
     $("rc-note").textContent = note;
-
+    const plot = $("rc-plot");
+    const height = Math.max(180, $("result-chart").clientHeight - plot.offsetTop + $("result-chart").offsetTop - 12);
+    drawResult(plot, d, c, order, height);
+  }
+  // Rows in the order given, or by time when X is a time.
+  function chartOrder(d, c, order) {
+    const xi = d.columns.indexOf(c.x);
+    if (xi < 0 || !TIME_TYPE.test(d.types[xi])) return order;
+    return order.filter((k) => d.rows[k][xi] != null).sort((a, b) => resultTime(d.rows[a][xi]) - resultTime(d.rows[b][xi]));
+  }
+  // Draws rows order of the result d into plot as c says: X a column (or
+  // the row number), Y one series per number column.
+  function drawResult(plot, d, c, order, height) {
+    const xi = d.columns.indexOf(c.x);
+    const xTime = xi >= 0 && TIME_TYPE.test(d.types[xi]);
     const times = xTime ? order.map((k) => resultTime(d.rows[k][xi])) : null;
     const dateOnly = xTime && /^DATE$/i.test(d.types[xi]);
     const oneDay = times && times.length && dayStr(times[0]) === dayStr(times[times.length - 1]);
@@ -625,8 +651,6 @@
       const ci = d.columns.indexOf(col);
       return { label: col, cls: "pal-" + (k % PALETTE), values: order.map((r) => { const v = d.rows[r][ci]; return v == null ? null : Number(v); }) };
     });
-    const plot = $("rc-plot");
-    const height = Math.max(180, $("result-chart").clientHeight - plot.offsetTop + $("result-chart").offsetTop - 12);
     let chart;
     chart = plotChart(plot, {
       n: order.length, series, kind: c.kind, label, height, fmtY: fmtAxis,
@@ -637,6 +661,7 @@
           ...series.map((s) => tipRow(s.cls, s.label, fmtNum(s.values[i]))));
       },
     });
+    return series;
   }
   new ResizeObserver(() => { if (view === "sql") renderResultChart(); }).observe($("results"));
 
@@ -692,6 +717,9 @@
         el("button", { class: "item", title: `Open ${q.name}\nSaved ${when}`, onclick: () => openSaved(q.name) },
           el("div", { class: "name", text: q.name }),
           el("div", { class: "meta", text: q.description || "Saved " + when })),
+        el("button", { class: "saved-pin" + (q.panel ? " on" : ""), text: q.panel ? "★" : "☆", "aria-pressed": q.panel ? "true" : "false",
+          title: q.panel ? `Pinned to the dashboard (as a ${q.panel}). Click to unpin.` : "Pin to the dashboard: it runs there over the range and filters on show",
+          "aria-label": `Pin ${q.name} to the dashboard`, onclick: () => pinSaved(q.name, q.panel ? "" : "table") }),
         el("button", { class: "saved-del", text: "×", title: `Delete ${q.name}`, "aria-label": `Delete ${q.name}`,
           onclick: () => deleteSaved(q.name) })));
     }
@@ -699,7 +727,7 @@
     note.replaceChildren();
     if (!saved.queries.length) {
       note.append("Nothing saved yet. Write a query and press Save (Ctrl/⌘+S). A ", el("code", { text: "--" }),
-        " comment on its first line shows here as what it is for.");
+        " comment on its first line shows here as what it is for. ☆ pins one to the dashboard.");
     } else if (!qs.length) {
       note.append("No saved query matches.");
     }
@@ -1016,7 +1044,9 @@
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
-  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network", tls: "TLS" };
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source" };
+  // The sources' short names, as the source filter takes them.
+  const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
   const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "" };
   // compare: "" (the period just before), "day", "week", or an ISO time.
@@ -1028,7 +1058,7 @@
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
-  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status", "country", "asn", "tls"];
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "tls", "source"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -1175,9 +1205,15 @@
     // Target changes read from the logs: worked out again wherever the
     // dashboard opens, so links and saved events leave them out.
     const detected = showDeploys ? (dashData.deploys || []).map((d) => ({ time: parseTs(d.time), label: d.label, detected: true, detail: deployDetail(d) })) : [];
-    return [...saved, ...fromLink, ...detected].sort((a, b) => a.time - b.time);
+    // Calls in CloudTrail that changed something (--cloudtrail-marks).
+    const changes = showChanges ? (dashData.changes || []).map((c) => ({ time: parseTs(c.time), label: c.label, detected: true, cloudtrail: true, detail: changeDetail(c) })) : [];
+    return [...saved, ...fromLink, ...detected, ...changes].sort((a, b) => a.time - b.time);
   }
   let showDeploys = store.get("deploys", true) !== false;
+  let showChanges = store.get("changes", true) !== false;
+  // How a mark is drawn: found in the logs, a CloudTrail change, or from a link.
+  const markClass = (m) => m.cloudtrail ? " detected infra" : m.detected ? " detected" : m.link ? " link" : "";
+  const changeDetail = (c) => [c.actor && "by " + c.actor, c.target, c.region, c.account && "account " + c.account].filter(Boolean).join(" · ");
   function deployDetail(d) {
     const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
     return [d.n_added ? `${L().target}s in: ${list(d.added, d.n_added)}` : "", d.n_removed ? `out: ${list(d.removed, d.n_removed)}` : ""]
@@ -1186,6 +1222,12 @@
   $("ev-deploys").addEventListener("change", (e) => {
     showDeploys = e.target.checked;
     store.set("deploys", showDeploys);
+    renderEvents();
+    renderCharts();
+  });
+  $("ev-changes").addEventListener("change", (e) => {
+    showChanges = e.target.checked;
+    store.set("changes", showChanges);
     renderEvents();
     renderCharts();
   });
@@ -1201,7 +1243,8 @@
       const li = el("li", {}, el("time", { datetime: m.time.toISOString(), text: fmtWhen(m.time) }), el("span", { class: "what", text: m.label }));
       if (m.detected) {
         li.classList.add("detected");
-        li.append(el("span", { class: "src", text: "from the logs", title: m.detail }));
+        if (m.cloudtrail) li.classList.add("infra");
+        li.append(el("span", { class: "src", text: m.cloudtrail ? "CloudTrail" : "from the logs", title: m.detail }));
       } else if (m.link) {
         li.append(el("span", { class: "src", text: "from the link" }));
         if (evEditable()) li.append(el("button", { type: "button", text: "Save", title: "Keep this event here",
@@ -1213,6 +1256,8 @@
     }
     $("ev-deploys-wrap").classList.toggle("hidden", !dashData || dashData.deploys == null);
     $("ev-deploys").checked = showDeploys;
+    $("ev-changes-wrap").classList.toggle("hidden", !dashData || dashData.changes == null);
+    $("ev-changes").checked = showChanges;
     const ev = (info && info.events) || {};
     $("events-form").classList.toggle("hidden", !ev.editable);
     const note = $("events-note");
@@ -1385,13 +1430,30 @@
         bars: res.columns.indexOf("requests"), raw: res.rows, sql: panel.sql,
       });
     }
+    // Pinned queries, if they ran for this dashboard: as tables, a line's
+    // chart above its rows.
+    const custom = customData && customData.key === customKey({ table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter }) ? customData.panels : [];
+    const figures = [...$("dash-custom").querySelectorAll(".panel.custom")];
+    custom.forEach((p, k) => {
+      const res = p.result || { columns: [], types: [], rows: [] };
+      const shape = customShape(p);
+      const cols = res.columns.map((c, i) => ({ name: c, i, numeric: NUMERIC.test(res.types[i]) }));
+      const fig = shape.show === "line" && figures[k] && figures[k].querySelector("figure.chart");
+      panels.push({
+        id: "pinned", wide: false, title: p.name, hint: [p.description, "Pinned saved query"].filter(Boolean).join(" · "),
+        empty: p.error ? "Failed: " + p.error : "Nothing in this range.",
+        cols, rows: res.rows.map((r) => cols.map((c) => panelCell(r[c.i]))),
+        bars: shape.show === "bar" && shape.chart ? res.columns.indexOf(shape.chart.y[0]) : -1,
+        raw: res.rows, sql: p.sql, figure: fig ? fig.cloneNode(true) : null,
+      });
+    });
     return {
       table: d.table, source: info ? info.source : "", from, to, span,
       prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
       bucket: fmtBucket(d.bucket_seconds),
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
       peak: $("dash-peak").textContent, link, kpis, slos, panels, generated: new Date(),
-      events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
+      events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
   }
@@ -1453,16 +1515,20 @@
     for (const p of r.panels) {
       const card = el("section", { class: p.wide ? "panel wide" : "panel" }, el("div", { class: "panel-head" }, el("h3", { text: p.title })));
       if (p.hint) card.append(el("div", { class: "panel-hint", text: p.hint }));
+      if (p.figure) {
+        p.figure.querySelectorAll(".guide, .selection, .hit").forEach((n) => n.remove());
+        card.append(p.figure);
+      }
       if (!p.rows.length) card.append(el("div", { class: "panel-empty", text: p.empty }));
       else {
-        const max = p.bars < 0 ? 0 : Math.max(...p.raw.map((x) => Number(x[p.bars]) || 0));
+        const max = p.bars < 0 ? 0 : Math.max(...p.raw.map((x) => Math.abs(Number(x[p.bars]) || 0)));
         const table = el("table", { class: "mini" },
           el("thead", {}, el("tr", {}, ...p.cols.map((c) => el("th", { class: c.numeric ? "n" : "", text: c.name })))));
         const tb = el("tbody");
         p.rows.forEach((cells, ri) => tb.append(el("tr", {}, ...cells.map((t, ci) => {
           const c = p.cols[ci];
           const td = el("td", { class: (c.numeric ? "n" : "") + (p.raw[ri][c.i] == null ? " null" : ""), text: t });
-          if (c.i === p.bars && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(p.raw[ri][c.i])) / max).toFixed(1) + "%"); }
+          if (c.i === p.bars && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Math.abs(Number(p.raw[ri][c.i]) || 0)) / max).toFixed(1) + "%"); }
           return td;
         }))));
         table.append(tb);
@@ -1507,7 +1573,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // Markdown escapes, so a value from the logs stays text: the marks that
   // make emphasis, code, links, HTML, entities, math or a table cell's end
   // anywhere in a line. (Line-start marks such as # never come first here.)
-  const mdEsc = (s) => String(s).replace(/[\r\n\t]+/g, " ").replace(/[\\`*_[\]<>|~&$]/g, "\\$&");
+  const mdEsc = (s) => visible(String(s)).replace(/[\r\n\t]+/g, " ").replace(/[\\`*_[\]<>|~&$]/g, "\\$&");
   function mdFence(text) {
     const run = Math.max(0, ...(String(text).match(/`+/g) || []).map((m) => m.length));
     const f = "`".repeat(Math.max(3, run + 1));
@@ -1545,7 +1611,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
   // A value in a code span: backticks cannot be escaped there, so they and
   // line breaks become plain quotes and spaces.
-  const mdCode = (s) => String(s).replace(/[\r\n\t]+/g, " ").replace(/`/g, "'");
+  const mdCode = (s) => visible(String(s)).replace(/[\r\n\t]+/g, " ").replace(/`/g, "'");
   // A table cell's code span. A | still ends the cell there unless escaped,
   // and some renderers (marked) read \ and the character after it as a pair
   // first, so a | stays in the cell only with an odd number of backslashes
@@ -1588,13 +1654,17 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   };
   $("dash-from").addEventListener("change", onWhen);
   $("dash-to").addEventListener("change", onWhen);
-  $("dash-group").addEventListener("change", (e) => {
-    const filter = { ...dash.filter };
-    if (e.target.value) filter.group = e.target.value; else delete filter.group;
-    setDash({ ...dash, filter });
-  });
-  // Another table: its columns mean other things, so its filters go.
-  $("dash-table").addEventListener("change", (e) => setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare, table: e.target.value }));
+  for (const [id, key] of [["dash-group", "group"], ["dash-source", "source"]]) {
+    $(id).addEventListener("change", (e) => {
+      const filter = { ...dash.filter };
+      if (e.target.value) filter[key] = e.target.value; else delete filter[key];
+      setDash({ ...dash, filter });
+    });
+  }
+  // Another table: its columns mean other things, so its filters go (but
+  // for the source, which every table has).
+  $("dash-table").addEventListener("change", (e) => setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare,
+    filter: dash.filter.source ? { source: dash.filter.source } : {}, table: e.target.value }));
   $("dash-compare").addEventListener("change", (e) => {
     const v = e.target.value;
     if (v !== "custom") return setDash({ ...dash, compare: v === "previous" ? "" : v });
@@ -1626,6 +1696,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       dashData = d;
       $("dash-error").classList.add("hidden");
       renderDashboard();
+      // The range as the dashboard settled it, so new logs in between leave
+      // the panels on the same minutes as the charts.
+      loadCustomPanels({ table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter });
     } catch (e) {
       if (ctrl !== dashCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
       if (dash.table && /cannot chart/.test(e.message)) { // a table from another source
@@ -1634,7 +1707,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         dashCtrl = null;
         return loadDashboard();
       }
-      $("dash-error").textContent = e.message;
+      $("dash-error").textContent = visible(e.message);
       $("dash-error").classList.remove("hidden");
       $("dash-status").textContent = "";
     } finally {
@@ -1662,6 +1735,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     chips.replaceChildren();
     for (const [k, v] of Object.entries(dash.filter)) {
       if (k === "group" && d && d.groups.length > 1) continue; // shown by the picker
+      if (k === "source" && sourceNames().length > 1) continue; // and so is this
       chips.append(el("span", { class: "chip", title: `${filterLabel(k)}: ${v}` },
         el("span", { class: "k", text: filterLabel(k) + ":" }), " ", el("span", { class: "v", text: v }),
         el("button", { class: "x", text: "×", title: "Remove this filter", onclick: () => {
@@ -1677,6 +1751,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     sel.setAttribute("aria-label", L().group);
     sel.replaceChildren(el("option", { value: "", text: L().group_all }), ...groups.map((x) => el("option", { value: x, text: x })));
     sel.value = dash.filter.group || "";
+    const ssel = $("dash-source"), sources = sourceNames();
+    if (dash.filter.source && !sources.includes(dash.filter.source)) sources.unshift(dash.filter.source);
+    ssel.classList.toggle("hidden", sources.length < 2);
+    ssel.replaceChildren(el("option", { value: "", text: "All sources" }), ...sources.map((x) => el("option", { value: x, text: x })));
+    ssel.value = dash.filter.source || "";
     const tsel = $("dash-table");
     const tables = d ? d.tables : [];
     tsel.classList.toggle("hidden", tables.length < 2);
@@ -1831,10 +1910,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     targets.forEach((tg, ri) => {
       const y = T + ri * rowH;
       const label = svgEl("text", { x: Lw - 6, y: y + rowH * 0.7, "text-anchor": "end", class: "heat-label" });
-      label.textContent = tg.length > 32 ? tg.slice(0, 31) + "…" : tg;
+      label.textContent = visible(tg.length > 32 ? tg.slice(0, 31) + "…" : tg);
       label.addEventListener("click", () => addFilter("target", tg));
       label.append(svgEl("title"));
-      label.lastChild.textContent = `${tg}: click to see only this ${L().target.toLowerCase()}`;
+      label.lastChild.textContent = visible(`${tg}: click to see only this ${L().target.toLowerCase()}`);
       svg.append(label);
       const cells = byTarget.get(tg);
       for (let i = 0; i < n; i++) {
@@ -1857,7 +1936,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // Events, and the time axis: a few labels.
     for (const m of marks) {
       const x = Lw + ((m.time.getTime() - from) / step) * cw;
-      if (x >= Lw && x <= W - R) svg.append(svgEl("line", { x1: x, x2: x, y1: T, y2: T + rowH * targets.length, class: "mark" + (m.detected ? " detected" : m.link ? " link" : "") }));
+      if (x >= Lw && x <= W - R) svg.append(svgEl("line", { x1: x, x2: x, y1: T, y2: T + rowH * targets.length, class: "mark" + markClass(m) }));
     }
     const every = Math.max(1, Math.ceil(n / Math.floor((W - Lw) / (90 * ts))));
     const multiDay = dayStr(new Date(from)) !== dayStr(new Date(to - 1));
@@ -1868,7 +1947,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       svg.append(tx);
     }
     plot.append(svg);
-    $("heat-note").textContent = worst ? `worst: ${worst.tg} at ${fmtWhen(new Date(worst.t), true)}, ${fmtPct(worst.rate)} 5xx` : "no 5xx";
+    $("heat-note").textContent = worst ? `worst: ${visible(worst.tg)} at ${fmtWhen(new Date(worst.t), true)}, ${fmtPct(worst.rate)} 5xx` : "no 5xx";
   }
   // Where the time goes: the parts of a request's time, as the format names them.
   const phaseSeries = () => (dashData.phases || []).slice(0, 3).map((name, i) => ({ key: "ph" + i, label: name, cls: "c-ph" + i }));
@@ -1998,7 +2077,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       s = String(s);
       if (s.length > maxChars) s = s.slice(0, maxChars - 1) + "…";
       const t = svgEl("text", { x: x(i) + bw / 2, y: H - 6 * ts, class: "axis", "text-anchor": "middle" });
-      t.textContent = s;
+      t.textContent = visible(s);
       svg.append(t);
     }
     const base = y(Math.max(sc.min, 0));
@@ -2066,7 +2145,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
     }
     marks.forEach((m, k) => {
-      const mx = L + m.pos * bw, cls = m.detected ? " detected" : m.link ? " link" : "";
+      const mx = L + m.pos * bw, cls = markClass(m);
       svg.append(svgEl("line", { x1: mx, x2: mx, y1: T, y2: T + ph, class: "mark" + cls }),
         svgEl("path", { d: `M${(mx - 4).toFixed(1)} ${T}h8l-4 5z`, class: "mark-flag" + cls }));
       if (!markLabels) return;
@@ -2075,7 +2154,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const chars = Math.min(32, Math.floor(room / (6 * ts)));
       if (chars < 4) return;
       const t = svgEl("text", { x: mx + 4, y: T + 14 * ts, class: "mark-label" });
-      t.textContent = [...m.label].length > chars ? [...m.label].slice(0, chars - 1).join("") + "…" : m.label;
+      t.textContent = visible([...m.label].length > chars ? [...m.label].slice(0, chars - 1).join("") + "…" : m.label);
       svg.append(t);
     });
     const guide = svgEl("rect", { class: "guide hidden", y: T, height: ph });
@@ -2228,7 +2307,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         ...(p.base.p95Hi != null ? [tipRow("c-band" + (p.out.p95 ? " out" : ""), "p95", `${fmtSec(p.base.p95Lo)} – ${fmtSec(p.base.p95Hi)}`)] : [])] : []),
       ...phaseSeries().filter((s) => p[s.key] != null).map((s) => tipRow(s.cls, s.label + " (avg)", fmtSec(p[s.key]))),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
-        .map((m) => el("div", { class: "ev" + (m.detected ? " detected" : "") }, el("time", { text: hhmm(m.time) }),
+        .map((m) => el("div", { class: "ev" + markClass(m) }, el("time", { text: hhmm(m.time) }),
           el("span", { text: m.label + (m.detail ? ` (${m.detail.length > 160 ? m.detail.slice(0, 160) + "…" : m.detail})` : "") }))));
   }
 
@@ -2251,8 +2330,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "clients", title: "Top clients", key: "client_ip" },
     { id: "countries", title: "Countries", key: "country", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
     { id: "networks", title: "Networks", key: "asn", hint: () => geoHint("Whose networks the clients are on (autonomous systems)") },
-    { id: "user_agents", title: "Top user agents", key: "user_agent" },
+    { id: "ua_kinds", title: "Kinds of client", key: "ua_kind", sub: "busiest", tips: () => uaKindDocs(),
+      hint: () => `What each client's user agent says it is, read on this machine with ua-parser's rules${uaRules()}, with each kind's busiest software. A client can claim to be anything. Hover a kind for what it covers; click it to see only that kind.` },
+    { id: "user_agents", title: "Top user agents", key: "user_agent", wide: true,
+      hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
+      action: { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
       hint: "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF. Click one to filter by it.",
       empty: () => "No client did anything suspicious in this range." },
     { id: "tls", title: "TLS versions and ciphers", key: "tls", wide: true,
@@ -2266,6 +2349,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
 
+  const uaRules = () => info && info.user_agents && info.user_agents.rules ? ` (${info.user_agents.rules})` : "";
+  // What each kind of client means, for the kinds panel's rows.
+  const uaKindDocs = () => Object.fromEntries(((info && info.user_agents && info.user_agents.kinds) || []).map((k) => [k.name, k.doc]));
   const geoHint = (h) => h + (info && info.geoip && info.geoip.attribution ? ". " + info.geoip.attribution : "");
   // geoText is a client's GeoIP info in a few words.
   const geoText = (g) => !g ? "" : [g.country && (g.country_name ? `${g.country_name} (${g.country})` : g.country),
@@ -2284,8 +2370,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const title = typeof p.title === "function" ? p.title() : p.title;
       const hint = typeof p.hint === "function" ? p.hint() : p.hint;
       const head = el("div", { class: "panel-head" }, el("h3", { text: title }),
-        el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
-          onclick: () => { setView("sql"); openSql(panel.sql, title, true); } }));
+        el("span", { class: "panel-tools" },
+          ...(p.action && res.rows.length ? [el("button", { class: "btn ghost small", text: p.action.text, title: p.action.title, onclick: p.action.onclick })] : []),
+          el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
+            onclick: () => { setView("sql"); openSql(panel.sql, title, true); } })));
       const card = el("section", { class: p.trace || p.wide ? "panel wide" : "panel" }, head);
       if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
       if (!res.rows.length) {
@@ -2300,7 +2388,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       // name their own filter: its value is in "value".
       const keyIdx = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
       const keyCol = p.rowKey ? res.columns.indexOf("value") : 0;
-      const shown = res.columns.map((_, i) => i !== keyIdx);
+      // sub: a column shown as a second line under the row's value.
+      const subIdx = p.sub ? res.columns.indexOf(p.sub) : -1;
+      const shown = res.columns.map((_, i) => i !== keyIdx && i !== subIdx);
+      const tips = p.tips ? p.tips() : null;
       const table = el("table", { class: "mini" });
       table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c })] : []))));
       const body = el("tbody");
@@ -2309,16 +2400,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const key = p.rowKey ? String(r[keyIdx]) : p.key;
         const known = !p.rowKey || LINK_FILTERS.includes(key);
         const active = !p.trace && dash.filter[key] === String(value);
+        const doc = tips && tips[String(value)] ? `${value}: ${tips[String(value)]}. ` : "";
         const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
           p.static ? el("tr", { class: "static" }) :
-          el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`,
+          el("tr", { class: active ? "active" : "", title: doc + (active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`),
             onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
         r.forEach((v, i) => {
           if (!shown[i]) return;
           const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
           const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
           if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
-          if (t.length > 60) td.title = t;
+          if (t.length > 60) td.title = visible(t);
+          if (i === keyCol && subIdx >= 0 && r[subIdx] != null && r[subIdx] !== "") td.append(el("div", { class: "sub", text: String(r[subIdx]) }));
           tr.append(td);
         });
         body.append(tr);
@@ -2329,10 +2422,224 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
   }
 
+
+  // ------------------------------------------------------------ blocklist
+  // The suspicious clients of the range and filters on show, as files to
+  // block them with. The server writes the files (it checks each address);
+  // this only saves them. Nothing here, or in the server, calls AWS.
+  const blockDlg = $("block-dlg");
+  $("block-close").addEventListener("click", () => blockDlg.close());
+  blockDlg.addEventListener("click", (e) => { if (e.target === blockDlg) blockDlg.close(); }); // the backdrop
+
+  async function openBlocklist() {
+    const body = $("block-body");
+    body.replaceChildren(el("p", { class: "muted", text: "Collecting the suspicious clients…" }));
+    if (!blockDlg.open) blockDlg.showModal();
+    const d = dashData;
+    let b;
+    try {
+      b = await api("/api/blocklist", { table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter });
+    } catch (e) {
+      body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    renderBlocklist(b);
+  }
+
+  function renderBlocklist(b) {
+    const body = $("block-body");
+    const n = b.ipv4.length + b.ipv6.length;
+    const filters = LINK_FILTERS.filter((k) => (dashData.filter || dash.filter)[k]).map((k) => `${filterLabel(k).toLowerCase()} ${(dashData.filter || dash.filter)[k]}`);
+    const where = `${b.table}, ${rangeText(parseTs(b.from), parseTs(b.to))}${filters.length ? ", with " + filters.join(", ") : ""}`;
+    const versions = [b.ipv4.length && `${fmtInt(b.ipv4.length)} IPv4`, b.ipv6.length && `${fmtInt(b.ipv6.length)} IPv6`].filter(Boolean).join(" and ");
+    const out = [el("p", { text: n ?
+      `${fmtInt(n)} ${n === 1 ? "address" : "addresses"} (${versions}) from the ${fmtInt(b.suspects)} suspicious ${b.suspects === 1 ? "client" : "clients"} in ${where}.` :
+      `None of the ${fmtInt(b.suspects)} suspicious clients in ${where} can be blocked by address.` })];
+    if (b.more) out.push(el("p", { text: `There were more than ${fmtInt(b.suspects)}: the rest are left out, as an IP set holds at most that many. Narrow the range or the filters to see them.` }));
+    if (b.skipped.length) {
+      out.push(el("p", { text: `Left out: ${fmtInt(b.skipped.length)}.` }),
+        el("ul", { class: "dlg-skipped" }, ...b.skipped.slice(0, 5).map((x) => el("li", {}, el("code", { text: visible(x.client) }), " " + x.why)),
+          ...(b.skipped.length > 5 ? [el("li", { text: `and ${fmtInt(b.skipped.length - 5)} more, listed in the CSV` })] : [])));
+    }
+    out.push(el("div", { class: "dlg-warn", text: "These are leads, not verdicts: look at the evidence before you block anyone. Blocking a shared address (a company proxy, a NAT, a mobile carrier) blocks everyone behind it. local-athena changes nothing in AWS: you run the commands." }));
+    out.push(el("ul", { class: "dlg-files" }, ...b.files.map((f) => el("li", {},
+      el("button", { class: "btn small", text: "Download", title: `Save ${f.name}`, onclick: () => download(f.name, f.type, f.text) }),
+      el("span", {}, el("code", { text: f.name }), el("br"), el("span", { class: "what", text: f.what }))))));
+    if (n) {
+      const lines = [];
+      for (const v of ["ipv4", "ipv6"]) {
+        if (!b[v].length) continue;
+        if (!lines.length) lines.push("# A new IP set; then block it with a rule in your web ACL:");
+        lines.push(`aws wafv2 create-ip-set --cli-input-json file://local-athena-blocklist-${v}.json`);
+      }
+      lines.push("", "# Or add them to an IP set you have (it shows the change and asks first):",
+        "sh local-athena-blocklist.sh IP_SET_NAME IP_SET_ID REGIONAL");
+      const text = lines.join("\n");
+      const copy = el("button", { class: "btn ghost small", text: "Copy", title: "Copy the commands" });
+      copy.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(text); flash(copy, "Copied"); } catch { flash(copy, "Copy failed"); }
+      });
+      out.push(el("p", { text: "Then, where you saved them:" }), el("div", { class: "dlg-cmds" }, el("pre", { text }), copy),
+        el("p", { class: "muted", text: "The IP set JSON is for load balancers (REGIONAL): for CloudFront, change Scope to CLOUDFRONT and add --region us-east-1." }));
+    }
+    body.replaceChildren(...out);
+  }
+
+  // ------------------------------------------------- pinned saved queries
+  // A saved query with a "-- panel: table", "bar" or "line" line among the
+  // comments it starts with shows above the panels, run by the server over
+  // the dashboard's table, range and filters.
+  let customData = null, customCtrl = null, customReq = null, customDraws = [];
+  const PANEL_SHOWS = ["table", "bar", "line"];
+  const PANEL_LINE = /^--\s*panel\s*:\s*([a-z]*)\s*$/i;
+  // Which dashboard the panels were run for.
+  const customKey = (r) => JSON.stringify([r.table, r.from, r.to, r.filter]);
+
+  async function loadCustomPanels(req = customReq) {
+    if (!req) return;
+    customReq = req;
+    if (customCtrl) customCtrl.abort();
+    const ctrl = (customCtrl = new AbortController());
+    $("dash-custom").classList.add("loading");
+    let c;
+    try {
+      c = await api("/api/panels", req, ctrl.signal);
+    } catch (e) {
+      if (ctrl !== customCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      c = { panels: [], error: sentence(e.message) };
+    } finally {
+      if (ctrl === customCtrl) customCtrl = null;
+    }
+    customData = { ...c, key: customKey(req) };
+    renderCustomPanels();
+  }
+
+  function renderCustomPanels() {
+    const box = $("dash-custom");
+    box.classList.remove("loading");
+    box.replaceChildren();
+    customDraws = [];
+    const c = customData;
+    const empty = !c || (!c.panels.length && !c.error && !c.more);
+    box.classList.toggle("hidden", empty);
+    if (empty) return;
+    if (c.error) box.append(el("section", { class: "panel wide" }, el("div", { class: "panel-error", role: "alert", text: "Your pinned panels: " + c.error })));
+    for (const p of c.panels) box.append(customPanel(p));
+    if (c.more) box.append(el("div", { class: "custom-more", text: `${fmtInt(c.more)} more pinned ${c.more === 1 ? "query is" : "queries are"} left out: the dashboard runs the first ${c.max} by name. Unpin some to make room.` }));
+    customDraws.forEach((f) => f());
+  }
+
+  // How p's rows show: a line needs a number column, a bar the same.
+  function customShape(p) {
+    const res = p.result;
+    if (!res || !res.rows.length) return { show: p.show };
+    const g = guessChart(res);
+    if (!g.y.length) return { show: "table", note: p.show === "table" ? "" : "No number column to draw, so a table." };
+    return { show: p.show, chart: { ...g, kind: "line" } };
+  }
+
+  function customPanel(p) {
+    const res = p.result;
+    const shape = customShape(p);
+    const card = el("section", { class: "panel custom" + (shape.show === "line" && shape.chart ? " wide" : "") });
+    const sel = el("select", { class: "panel-show", "aria-label": `How ${p.name} shows`, title: "How this panel shows its rows (the -- panel: line in the query)",
+      onchange: (e) => pinSaved(p.name, e.target.value) }, ...PANEL_SHOWS.map((x) => el("option", { value: x, text: x })));
+    if (!PANEL_SHOWS.includes(p.show)) sel.prepend(el("option", { value: p.show, text: p.show, disabled: "" }));
+    sel.value = p.show;
+    card.append(el("div", { class: "panel-head" }, el("h3", { text: p.name, title: `The saved query ${p.name}, pinned to the dashboard` }),
+      el("span", { class: "panel-tools" }, sel,
+        el("button", { class: "btn ghost small", text: "Edit", title: "Open the saved query, placeholders and all, to change it", onclick: () => { setView("sql"); openSaved(p.name); } }),
+        el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open the query as it ran here, the placeholders filled in", onclick: () => { setView("sql"); openSql(p.sql, p.name, true); } }),
+        el("button", { class: "panel-unpin", text: "×", title: `Unpin ${p.name} from the dashboard (the saved query stays)`, "aria-label": `Unpin ${p.name}`, onclick: () => pinSaved(p.name, "") }))));
+    const hint = [p.description, shape.note, res && res.truncated ? `First ${fmtInt(res.limit)} rows` : ""].filter(Boolean).join(" · ");
+    if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
+    if (p.error) {
+      card.append(el("div", { class: "panel-error", role: "alert", text: p.error }));
+      return card;
+    }
+    if (!res.rows.length) {
+      card.append(el("div", { class: "panel-empty", text: "Nothing in this range." }));
+      return card;
+    }
+    if (shape.show === "line") {
+      const plot = el("div", { class: "plot" }), legend = el("span", { class: "legend" });
+      card.append(el("figure", { class: "chart custom-chart" }, el("figcaption", {}, legend), plot));
+      const order = chartOrder(res, shape.chart, res.rows.map((_, k) => k));
+      customDraws.push(() => {
+        const series = drawResult(plot, res, shape.chart, order, 200);
+        legend.replaceChildren(...series.map((x) => el("span", { class: "lg" }, el("i", { class: x.cls }), x.label)));
+      });
+      return card;
+    }
+    const numeric = res.types.map((t) => NUMERIC.test(t));
+    const barCol = shape.show === "bar" && shape.chart ? res.columns.indexOf(shape.chart.y[0]) : -1;
+    const max = barCol < 0 ? 0 : Math.max(...res.rows.map((r) => Math.abs(Number(r[barCol]) || 0)));
+    const table = el("table", { class: "mini" }, el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", text: c })))));
+    const body = el("tbody");
+    for (const r of res.rows) {
+      const tr = el("tr", { class: "static" });
+      r.forEach((v, i) => {
+        const t = panelCell(v);
+        const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : ""), text: t });
+        if (i === barCol && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Math.abs(Number(v) || 0)) / max).toFixed(1) + "%"); }
+        if (t.length > 60) td.title = visible(t);
+        tr.append(td);
+      });
+      body.append(tr);
+    }
+    table.append(body);
+    card.append(el("div", { class: "mini-wrap" }, table));
+    return card;
+  }
+  const panelCell = (v) => v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) :
+    typeof v === "object" ? JSON.stringify(v) : String(v) === "" ? "(empty)" : String(v);
+
+  // sql with its "-- panel:" line set to show, or taken out for "". The
+  // line goes after a first-line comment (what the query is for), else
+  // first, as the server reads it: among the comments the query starts with.
+  function withPanel(sql, show) {
+    const bom = sql.startsWith("\ufeff") ? "\ufeff" : "";
+    const cr = sql.includes("\r\n") ? "\r" : "";
+    const lines = sql.slice(bom.length).split("\n");
+    const out = [];
+    let lead = true;
+    for (const l of lines) {
+      const t = l.trim();
+      if (lead && t !== "" && !t.startsWith("--")) lead = false;
+      if (lead && PANEL_LINE.test(t)) continue;
+      out.push(l);
+    }
+    if (show) out.splice(out.length && out[0].trim().startsWith("--") ? 1 : 0, 0, "-- panel: " + show + cr);
+    return bom + out.join("\n");
+  }
+
+  // Pins the saved query name to the dashboard (show: table, bar or line)
+  // or unpins it (""), by rewriting its file's "-- panel:" line.
+  async function pinSaved(name, show) {
+    try {
+      const q = await api(savedPath(name));
+      const sql = withPanel(q.sql, show);
+      if (sql !== q.sql) await api(savedPath(name), { sql, replace: true }, undefined, "PUT");
+      // A tab with the query as it was saved gets the new line too.
+      tabs.forEach((t, i) => {
+        if (t.saved !== name || t.sql.trim() !== q.sql.trim()) return;
+        t.sql = sql;
+        if (i === active) setEditor(sql);
+      });
+      saveTabs();
+      savedErr = "";
+    } catch (e) {
+      savedErr = sentence(e.message);
+      if (view === "dashboard") alert(savedErr);
+    }
+    loadSaved();
+    loadCustomPanels();
+  }
+
   let resizeTimer;
   new ResizeObserver(() => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (dashData && view === "dashboard") renderCharts(); }, 120);
+    resizeTimer = setTimeout(() => { if (dashData && view === "dashboard") { renderCharts(); customDraws.forEach((f) => f()); } }, 120);
   }).observe($("dash-charts"));
 
   // --------------------------------------------------------------- trace
@@ -2388,7 +2695,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       traceData = null;
       $("trace-body").replaceChildren();
       $("trace-intro").classList.remove("hidden");
-      $("trace-error").textContent = e.message;
+      $("trace-error").textContent = visible(e.message);
       $("trace-error").classList.remove("hidden");
       $("trace-status").textContent = "";
     } finally {
@@ -2435,7 +2742,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       r.forEach((v, i) => {
         const t = cellText(v);
         const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : ""), text: t == null ? "NULL" : t });
-        if (t && t.length > 40) td.title = t;
+        if (t && t.length > 40) td.title = visible(t);
         tr.append(td);
       });
       body.append(tr);

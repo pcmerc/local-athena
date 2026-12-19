@@ -61,6 +61,8 @@
         <ul class="events-list" id="events-list"></ul>
         <label class="ev-deploys hidden" id="ev-deploys-wrap" title="New targets taking requests and old ones stopping, close together: usually a deploy or scaling">
           <input type="checkbox" id="ev-deploys"> Mark target changes found in the logs</label>
+        <label class="ev-deploys hidden" id="ev-changes-wrap" title="Calls in the CloudTrail logs that changed networking, load balancers, compute, IAM, DNS, certificates or deployments (--cloudtrail-marks picks which)">
+          <input type="checkbox" id="ev-changes"> Mark infrastructure changes from CloudTrail</label>
         <form class="events-form" id="events-form">
           <label><span>Time <span class="muted">(UTC)</span></span><input type="datetime-local" id="ev-time" step="60" required></label>
           <label>What happened<input type="text" id="ev-label" maxlength="200" required autocomplete="off" placeholder="Deploy v1.4.2"></label>
@@ -86,6 +88,7 @@
     <input type="datetime-local" id="dash-compare-from" class="hidden" step="60" aria-label="Compare with the period starting at (UTC)"
       title="Compare with the period as long as this range starting at this time (UTC)">
     <select id="dash-group" class="hidden" aria-label="Load balancer"></select>
+    <select id="dash-source" class="hidden" aria-label="Source" title="Which source's logs to chart: the folders and S3 locations given"></select>
     <div class="chips" id="dash-filters"></div>
     <span class="spacer"></span>
     <span class="dash-status" id="dash-status"></span>
@@ -104,6 +107,7 @@
       <figure class="chart hidden" id="chart-phases"><figcaption><b>Where the time goes</b> average per request <span class="legend" data-for="phases"></span><span class="peak" id="phase-share"></span></figcaption><div class="plot"></div></figure>
       <div class="chart-hint">Drag across a chart to zoom in · click a bar to look closer · Shift+click to mark an event · click a row below to filter, or a request to trace it</div>
     </div>
+    <div class="dash-panels custom hidden" id="dash-custom" role="region" aria-label="Pinned saved queries"></div>
     <div class="dash-panels" id="dash-panels"></div>
   </div>
 </div>
@@ -214,6 +218,12 @@
     </section>
   </main>
 </div>
+
+<dialog class="dlg" id="block-dlg" aria-labelledby="block-title">
+  <div class="dlg-head"><h2 id="block-title">Block the suspicious clients</h2>
+    <button class="dlg-close" id="block-close" type="button" aria-label="Close" title="Close (Esc)">×</button></div>
+  <div id="block-body"></div>
+</dialog>
 
 <form id="export-form" method="post" action="/api/export" class="hidden">
   <input type="hidden" name="token"><input type="hidden" name="sql"><input type="hidden" name="filename">

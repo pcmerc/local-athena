@@ -66,8 +66,8 @@ func TestExportParquet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 7 {
-		t.Fatalf("exported %d tables, want 7: %+v", len(got), got)
+	if len(got) != 8 {
+		t.Fatalf("exported %d tables, want 8: %+v", len(got), got)
 	}
 	for _, x := range got {
 		if x.Rows == 0 || x.Days != 2 || x.Files < 2 || x.Bytes == 0 || x.DDL == "" {

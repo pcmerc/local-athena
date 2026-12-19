@@ -36,8 +36,10 @@ const (
 )
 
 // suspectsSQL is the panel's query, with the dashboard's placeholders.
-// waf is the WAF table to count blocks in ("" for none).
-func suspectsSQL(geo bool, waf string) string {
+// waf is the WAF table to count blocks in ("" for none). The panel lists
+// 15; a blocklist (export) up to limit, with when each was first and last
+// seen.
+func suspectsSQL(geo bool, waf string, export bool, limit int) string {
 	wafCTE, wafJoin, wafCol, wafWhy := "", "", "", ""
 	if waf != "" {
 		wafCTE = `,
@@ -60,15 +62,20 @@ blocked AS (
 	if geo {
 		geoCols = ",\n       geo_country(client_ip) AS country, geo_org(client_ip) AS network"
 	}
+	if export {
+		geoCols += ",\n       first_seen, last_seen"
+	}
 	return fmt.Sprintf(`WITH c AS (
   SELECT CAST({client} AS VARCHAR) AS client_ip,
          count(*) AS requests,
          count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS n4,
          count(*) FILTER (WHERE probe) AS probes,
          list(DISTINCT path) FILTER (WHERE probe) AS probed,
-         max(tool) AS tool
+         max(tool) AS tool,
+         min(time) AS first_seen,
+         max(time) AS last_seen
   FROM (
-    SELECT {client}, {status},
+    SELECT {client}, {status}, time,
            regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), %[1]s) AS probe,
            CAST({raw_path} AS VARCHAR) AS path,
            nullif(regexp_extract(lower(coalesce({ua}, '')), %[2]s, 1), '') AS tool
@@ -111,10 +118,10 @@ FROM flagged
 WHERE tool IS NOT NULL OR probing OR failing OR burst OR waf > 0
 ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * probing::INT + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
          requests DESC, client_ip
-LIMIT 15`,
+LIMIT %[14]d`,
 		alb.SQLString(probePaths), alb.SQLString(scannerAgents), wafCTE,
 		minProbes, minErrorReqs, minErrorShare, minBurst, burstFactor, blocks, wafJoin,
-		wafCol, geoCols, wafWhy)
+		wafCol, geoCols, wafWhy, limit)
 }
 
 // wafTable is the WAF table loaded alongside, if there is one.
