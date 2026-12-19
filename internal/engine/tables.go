@@ -543,7 +543,7 @@ func (e *Engine) importAll(ctx context.Context, t *tableSet, todo []fileInfo, st
 			}
 		}
 	}
-	for _, comp := range []string{compGzip, compNone} {
+	for _, comp := range []string{compGzip, compZstd, compNone} {
 		if err := flush(comp); err != nil {
 			return err
 		}
