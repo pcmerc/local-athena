@@ -1,0 +1,188 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// albLine builds a log line; target "" means the load balancer answered
+// itself (no target, no target status, processing time -1).
+func albLine(at time.Time, status int, target, path string, latency float64) string {
+	tgt, tstatus, lat := "-", "-", "-1"
+	if target != "" {
+		tgt, tstatus, lat = target, fmt.Sprint(status), fmt.Sprintf("%.3f", latency)
+	}
+	return fmt.Sprintf(`https %s app/lb-a/1 10.1.1.%d:1000 %s 0.001 %s 0.000 %d %s 10 100 "GET https://ex.com:443%s HTTP/1.1" "agent/%d" - - arn:tg`,
+		at.Format("2006-01-02T15:04:05.000000Z"), at.Minute()%3, tgt, lat, status, tstatus, path, status/100)
+}
+
+func col(t *testing.T, r *Result, row int, name string) string {
+	t.Helper()
+	for i, c := range r.Columns {
+		if c == name {
+			return fmt.Sprint(r.Rows[row][i])
+		}
+	}
+	t.Fatalf("no column %q in %v", name, r.Columns)
+	return ""
+}
+
+func dashboardFixture(t *testing.T, lazy bool) *Engine {
+	t.Helper()
+	dir := t.TempDir()
+	base := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	var cur, prev []string
+	for i := 0; i < 60; i++ { // 10:00-10:59, one OK request a minute
+		cur = append(cur, albLine(base.Add(time.Duration(i)*time.Minute), 200, "10.0.0.1:80", fmt.Sprintf("/orders/%d", 1000+i), 0.010))
+	}
+	for i := 0; i < 5; i++ { // 10:30: the load balancer itself returns 502
+		cur = append(cur, albLine(base.Add(30*time.Minute+time.Duration(i)*time.Second), 502, "", "/checkout", 0))
+	}
+	for i := 0; i < 3; i++ { // 10:31: a target fails slowly
+		cur = append(cur, albLine(base.Add(31*time.Minute+time.Duration(i)*time.Second), 500, "10.0.0.2:80", "/checkout", 0.5))
+	}
+	for i := 0; i < 30; i++ { // 09:00-09:29: the hour before
+		prev = append(prev, albLine(base.Add(-time.Hour+time.Duration(i)*time.Minute), 200, "10.0.0.1:80", "/", 0.010))
+	}
+	writeGz(t, filepath.Join(dir, "2026/12/10/cur.log.gz"), cur...)
+	writeGz(t, filepath.Join(dir, "2026/12/10/prev.log.gz"), prev...)
+	o := Options{Source: dir, Table: "alb_logs", Lazy: lazy}
+	if !lazy {
+		o.DBPath = filepath.Join(t.TempDir(), "c.duckdb")
+	}
+	e := open(t, o)
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestDashboard(t *testing.T) {
+	e := dashboardFixture(t, false)
+	ctx := context.Background()
+	hour := DashboardRequest{From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"}
+
+	d, err := e.Dashboard(ctx, hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.BucketSeconds != 60 || len(d.Panels["series"].Result.Rows) != 60 {
+		t.Fatalf("bucket %d, %d points", d.BucketSeconds, len(d.Panels["series"].Result.Rows))
+	}
+	tot := d.Panels["totals"].Result
+	for name, want := range map[string]string{
+		"requests": "68", "s5xx": "8", "elb_5xx": "5", "s4xx": "0", "prev_requests": "30", "prev_s5xx": "0",
+	} {
+		if got := col(t, tot, 0, name); got != want {
+			t.Errorf("totals.%s = %s, want %s", name, got, want)
+		}
+	}
+	// Minute 10:30 holds one OK request and the five 502s.
+	s := d.Panels["series"].Result
+	if col(t, s, 30, "bucket") != "2026-12-10 10:30:00" || col(t, s, 30, "s5xx") != "5" || col(t, s, 30, "requests") != "6" {
+		t.Errorf("10:30 bucket: %v", s.Rows[30])
+	}
+	if p := d.Panels["paths"].Result; col(t, p, 0, "path") != "/checkout" || col(t, p, 0, "5xx") != "8" ||
+		col(t, p, 1, "path") != "/orders/{n}" || col(t, p, 1, "requests") != "60" {
+		t.Errorf("paths: %v", p.Rows)
+	}
+	if tg := d.Panels["targets"].Result; col(t, tg, 0, "target") != "(no target)" || col(t, tg, 0, "elb_5xx") != "5" ||
+		col(t, tg, 1, "target") != "10.0.0.2:80" || col(t, tg, 1, "target_5xx") != "3" {
+		t.Errorf("targets: %v", tg.Rows)
+	}
+	if er := d.Panels["errors"].Result; col(t, er, 0, "status") != "502" || col(t, er, 0, "requests") != "5" {
+		t.Errorf("errors: %v", er.Rows)
+	}
+	if len(d.ELBs) != 1 || d.ELBs[0] != "app/lb-a/1" {
+		t.Errorf("elbs: %v", d.ELBs)
+	}
+	if d.Panels["slow_paths"].SQL == "" || d.Panels["elbs"] != nil {
+		t.Error("panel SQL missing, or the elbs helper query leaked into the panels")
+	}
+
+	// Filters narrow every panel.
+	for f, want := range map[DashboardFilter]string{
+		{Path: "/orders/{n}"}:   "60",
+		{Status: "5xx"}:         "8",
+		{Status: "502"}:         "5",
+		{Target: "(no target)"}: "5",
+		{Target: "10.0.0.2:80"}: "3",
+		{ELB: "app/lb-b/2"}:     "0",
+		{UserAgent: "agent/5"}:  "8",
+		{ClientIP: "10.1.1.0"}:  "25", // minutes 0, 3, ..., 57 and the five 502s at 10:30
+	} {
+		r := hour
+		r.Filter = f
+		d, err := e.Dashboard(ctx, r)
+		if err != nil {
+			t.Fatalf("%+v: %v", f, err)
+		}
+		if got := col(t, d.Panels["totals"].Result, 0, "requests"); got != want {
+			t.Errorf("filter %+v: %s requests, want %s", f, got, want)
+		}
+	}
+	if _, err := e.Dashboard(ctx, DashboardRequest{Filter: DashboardFilter{Status: "abc"}}); err == nil {
+		t.Error("bad status filter accepted")
+	}
+	if _, err := e.Dashboard(ctx, DashboardRequest{From: "2026-12-10T11:00:00Z", To: "2026-12-10T10:00:00Z"}); err == nil {
+		t.Error("backwards range accepted")
+	}
+
+	// No range: all of it, since the logs span less than a day.
+	d, err = e.Dashboard(ctx, DashboardRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.From != "2026-12-10T09:00:00Z" || d.To != "2026-12-10T10:59:01Z" || d.From != d.DataFrom || d.To != d.DataTo {
+		t.Errorf("default range %s - %s (data %s - %s)", d.From, d.To, d.DataFrom, d.DataTo)
+	}
+	if got := col(t, d.Panels["totals"].Result, 0, "requests"); got != "98" {
+		t.Errorf("all requests: %s", got)
+	}
+}
+
+func TestDashboardLast(t *testing.T) {
+	e := dashboardFixture(t, false)
+	for last, want := range map[int][2]string{
+		900: {"2026-12-10T10:44:01Z", "15"}, // newest 15 minutes
+		-1:  {"2026-12-10T09:00:00Z", "98"}, // everything
+	} {
+		d, err := e.Dashboard(context.Background(), DashboardRequest{Last: last, From: "ignored"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.From != want[0] || d.To != d.DataTo || col(t, d.Panels["totals"].Result, 0, "requests") != want[1] {
+			t.Errorf("last=%d: %s - %s, %s requests", last, d.From, d.To, col(t, d.Panels["totals"].Result, 0, "requests"))
+		}
+	}
+}
+
+func TestDashboardLazy(t *testing.T) {
+	e := dashboardFixture(t, true)
+	d, err := e.Dashboard(context.Background(), DashboardRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := col(t, d.Panels["totals"].Result, 0, "requests"); got != "98" {
+		t.Errorf("lazy requests: %s", got)
+	}
+}
+
+func TestBucketFor(t *testing.T) {
+	for span, want := range map[time.Duration]int{
+		15 * time.Minute:         60,
+		3 * time.Hour:            60,
+		6 * time.Hour:            300,
+		24 * time.Hour:           600,
+		7 * 24 * time.Hour:       3600,
+		90 * 24 * time.Hour:      43200,
+		3 * 365 * 24 * time.Hour: 86400,
+	} {
+		if got := bucketFor(span); got != want {
+			t.Errorf("bucketFor(%v) = %d, want %d", span, got, want)
+		}
+	}
+}

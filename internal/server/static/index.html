@@ -11,12 +11,44 @@
 <body>
 <header class="topbar">
   <div class="brand"><img src="/favicon.svg" alt="" width="20" height="20"><span>local-athena</span></div>
+  <nav class="views" role="tablist" aria-label="View">
+    <button role="tab" class="view-btn" data-view="dashboard">Dashboard</button>
+    <button role="tab" class="view-btn" data-view="sql">SQL</button>
+  </nav>
   <div class="source" id="source" title="">loading…</div>
   <div class="stats" id="stats"></div>
   <button class="btn ghost" id="reload" title="Look for new log files and import them">Reload logs</button>
 </header>
 
-<div class="layout">
+<div class="dash hidden" id="view-dashboard">
+  <div class="dash-bar">
+    <button class="btn ghost small" id="dash-back" disabled title="Back to the previous range and filters (Esc)">‹ Back</button>
+    <div class="seg" id="dash-presets" role="group" aria-label="Time range">
+      <button data-last="900">15m</button><button data-last="3600">1h</button><button data-last="21600">6h</button><button data-last="86400">24h</button><button data-last="604800">7d</button><button data-last="-1">All</button>
+    </div>
+    <label class="dash-when">From <input type="datetime-local" id="dash-from" step="60"></label>
+    <label class="dash-when">to <input type="datetime-local" id="dash-to" step="60"> UTC</label>
+    <select id="dash-elb" class="hidden" aria-label="Load balancer"></select>
+    <div class="chips" id="dash-filters"></div>
+    <span class="spacer"></span>
+    <span class="dash-status" id="dash-status"></span>
+  </div>
+  <div class="progress hidden" id="dash-progress"><div class="bar"></div></div>
+  <div class="dash-body">
+    <div class="error hidden" id="dash-error"></div>
+    <div class="kpis" id="dash-kpis"></div>
+    <div class="charts" id="dash-charts">
+      <figure class="chart" id="chart-requests"><figcaption><b>Requests</b> by status <span class="legend" data-for="requests"></span></figcaption><div class="plot"></div></figure>
+      <figure class="chart" id="chart-errors"><figcaption><b>Error rate</b> <span class="legend" data-for="errors"></span><span class="peak" id="dash-peak"></span></figcaption><div class="plot"></div></figure>
+      <figure class="chart" id="chart-latency"><figcaption><b>Target response time</b> <span class="legend" data-for="latency"></span></figcaption><div class="plot"></div></figure>
+      <div class="chart-hint">Drag across a chart to zoom in · click a bar to look closer · click a row below to filter</div>
+    </div>
+    <div class="dash-panels" id="dash-panels"></div>
+  </div>
+</div>
+<div class="tip hidden" id="dash-tip" role="tooltip"></div>
+
+<div class="layout hidden" id="view-sql">
   <aside class="sidebar">
     <div class="side-tabs" role="tablist">
       <button role="tab" class="side-tab active" data-pane="tables">Tables</button>
@@ -59,6 +91,9 @@
       </label>
       <span class="hint">Ctrl/⌘+Enter runs · Tab indents · Ctrl/⌘+/ comments</span>
       <span class="spacer"></span>
+      <div class="seg" id="result-mode" role="group" aria-label="Show results as">
+        <button data-mode="table" class="active">Table</button><button data-mode="chart" disabled title="Run a query that returns a number column to chart it">Chart</button>
+      </div>
       <button class="btn ghost" id="copy" disabled title="Copy shown rows as tab-separated text">Copy</button>
       <button class="btn ghost" id="download" disabled title="Run the query again and download every row as CSV">Download CSV</button>
     </div>
@@ -67,6 +102,15 @@
       <div class="status" id="status">Pick a sample on the left or write a query, then press Run.</div>
       <div class="error hidden" id="error"></div>
       <div class="grid-wrap" id="grid-wrap"><table class="grid" id="grid"></table></div>
+      <div class="result-chart hidden" id="result-chart">
+        <div class="chart-controls">
+          <div class="seg" id="rc-kind" role="group" aria-label="Chart type"><button data-kind="line">Line</button><button data-kind="bar">Bar</button></div>
+          <label>X <select id="rc-x"></select></label>
+          <span class="rc-label">Y</span><div class="chips" id="rc-y"></div>
+          <span class="spacer"></span><span class="rc-note" id="rc-note"></span>
+        </div>
+        <div class="plot" id="rc-plot"></div>
+      </div>
     </section>
   </main>
 </div>

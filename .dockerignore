@@ -6,3 +6,4 @@ local-athena
 *.duckdb
 *.duckdb.wal
 *.tmp
+.env

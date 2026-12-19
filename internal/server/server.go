@@ -121,6 +121,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/query", s.api(s.query))
 	mux.HandleFunc("POST /api/cancel", s.api(s.cancel))
 	mux.HandleFunc("POST /api/reload", s.api(s.reload))
+	mux.HandleFunc("POST /api/dashboard", s.api(s.dashboard))
 	mux.HandleFunc("POST /api/export", s.export)
 	return s.guard(mux)
 }
@@ -310,6 +311,15 @@ func (s *Server) cancel(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return map[string]bool{"cancelled": s.Engine.Cancel(req.QueryID)}, nil
+}
+
+func (s *Server) dashboard(r *http.Request) (any, error) {
+	var req engine.DashboardRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	// The request's context: a newer range from the UI aborts this one.
+	return s.Engine.Dashboard(r.Context(), req)
 }
 
 func (s *Server) reload(r *http.Request) (any, error) {
