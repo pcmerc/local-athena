@@ -40,7 +40,7 @@
     $("source").textContent = info.source;
     $("source").title = info.source + (info.db_path ? "\ncache: " + info.db_path : "\nno cache (in memory)") + "\nDuckDB " + info.duckdb_version;
     const s = info.stats;
-    showFollow({ follow: info.follow, max_time: s.max_time, alerts: info.alerts });
+    showFollow({ follow: info.follow, max_time: s.max_time, alerts: info.alerts, alert_history: lastStatus && lastStatus.alert_history });
     showNotifyButton();
     const stats = $("stats");
     stats.replaceChildren();
@@ -695,7 +695,57 @@
       f.error ? "Live · check failed" : "Live";
     document.title = (firing.length ? `⚠ ${firing.length} · ` : "") + BASE_TITLE;
     notifyAlerts(firing);
+    lastStatus = st;
+    $("live").classList.toggle("has-alerts", alerts.length > 0);
+    if (!$("alerts-pop").classList.contains("hidden")) renderAlertsPop();
   }
+  // The Alerts popover: every rule now, and the alerts so far.
+  let lastStatus = null;
+  function renderAlertsPop() {
+    const st = lastStatus || {};
+    const alerts = st.alerts || [], hist = st.alert_history || [];
+    const when = (s) => s ? fmtWhen(parseTs(s)) : "";
+    const lasted = (s) => s < 60 ? `${Math.round(s)} s` : fmtSpan(Math.round(s / 60) * 60);
+    const now = $("alerts-now");
+    now.replaceChildren(...[...alerts].sort((a, b) => b.firing - a.firing).map((a) => {
+      const how = a.error ? `can't check: ${a.error}` : a.firing ? (a.clearing ? `clearing, ${a.value || "too few requests"}` : `since ${when(a.since)}: ${a.value || "too few requests to judge now"}`) +
+        (a.peak && a.peak !== a.value ? ` · worst ${a.peak}` : "") : a.value ? `ok: ${a.value}` : "not enough requests to judge";
+      return el("li", { class: a.firing ? "firing" : "" }, el("span", { class: "what" }, `${a.rule} on ${a.table}`,
+        el("span", { class: "sub", text: how + (a.detail ? ` (${a.detail})` : "") })));
+    }));
+    if (!alerts.length) now.append(el("li", { class: "none", text: "No rules: start with --alert." }));
+    const list = $("alerts-history");
+    list.replaceChildren(...hist.map((h) => el("li", { class: h.end ? "" : "firing" },
+      el("time", { datetime: h.start, text: when(h.start) }),
+      el("span", { class: "what" }, `${h.rule} on ${h.table}`, el("span", { class: "sub", text:
+        `${h.end ? "lasted " + lasted(h.seconds) + ", to " + hhmm(parseTs(h.end)) : "firing for " + lasted(h.seconds)} · started at ${h.value}` +
+        (h.peak !== h.value ? `, worst ${h.peak}` : "") + (h.flaps ? ` · cleared and came back ${h.flaps}×` : "") })))));
+    if (!hist.length) list.append(el("li", { class: "none", text: "None since local-athena started." }));
+    const q = info && info.alert_quiet_seconds;
+    $("alerts-note").textContent = (q ? `An alert is resolved once clear for ${fmtEvery(q)}; back sooner, it is the same alert. ` : "") +
+      "Each start and end is also an event on the charts.";
+  }
+  $("live").addEventListener("click", () => {
+    const pop = $("alerts-pop");
+    if (!$("live").classList.contains("has-alerts")) return;
+    const open = pop.classList.toggle("hidden") === false;
+    $("live").setAttribute("aria-expanded", String(open));
+    if (open) renderAlertsPop();
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".live-wrap") && !$("alerts-pop").classList.contains("hidden")) {
+      $("alerts-pop").classList.add("hidden");
+      $("live").setAttribute("aria-expanded", "false");
+    }
+  });
+  // Escape closes it, before the dashboard's Escape (Back) sees the key.
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || $("alerts-pop").classList.contains("hidden")) return;
+    e.stopPropagation();
+    $("alerts-pop").classList.add("hidden");
+    $("live").setAttribute("aria-expanded", "false");
+    $("live").focus();
+  }, true);
   // Desktop notifications, once the person asks for them (browsers allow
   // them on localhost and HTTPS only). Alerts already firing when the page
   // opened are on the badge; only new ones notify.
@@ -800,7 +850,10 @@
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
   const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network" };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
-  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {} };
+  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "" };
+  // compare: "" (the period just before), "day", "week", or an ISO time.
+  const COMPARE_NAMED = ["day", "week"];
+  const cleanCompare = (v) => COMPARE_NAMED.includes(v) ? v : LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
 
   // The address bar carries the view, so a reload, a bookmark or a link
   // pasted to someone else opens the same dashboard:
@@ -823,6 +876,7 @@
     if (s.last) parts.push("last=" + s.last);
     else if (s.from && s.to) parts.push("from=" + linkTime(s.from), "to=" + linkTime(s.to));
     for (const k of LINK_FILTERS) if (s.filter[k]) parts.push(k + "=" + linkEnc(s.filter[k]));
+    if (s.compare) parts.push("compare=" + (COMPARE_NAMED.includes(s.compare) ? s.compare : linkTime(s.compare)));
     for (const m of marks.slice(-LINK_MARKS)) parts.push("mark=" + linkEnc(linkTime(m.time) + "~" + m.label));
     return "#" + parts.join("&");
   }
@@ -862,6 +916,7 @@
       }
     }
     for (const k of LINK_FILTERS) { const v = get(k); if (v) s.filter[k] = v; }
+    s.compare = cleanCompare(get("compare"));
     return { view: "dashboard", dash: s, marks: readMarks(p) };
   }
 
@@ -886,6 +941,7 @@
 
   let dash = startLink && startLink.dash ? startLink.dash : Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
   if (!dash.filter || typeof dash.filter !== "object") dash.filter = {};
+  dash.compare = cleanCompare(String(dash.compare || ""));
   if (dash.filter.elb) { dash.filter.group = dash.filter.elb; delete dash.filter.elb; } // saved by older versions
   if (startLink && startLink.dash) store.set("dash", dash);
   // Events that came in a link and are not saved here: shown on the charts
@@ -926,7 +982,7 @@
   $("dash-link").addEventListener("click", async () => {
     const d = dashData && !dashCtrl ? dashData : null;
     const s = d ? { ...dash, table: d.table, last: 0, from: parseTs(d.from).toISOString(), to: parseTs(d.to).toISOString() } : dash;
-    const url = location.origin + location.pathname + dashLink(s, d ? currentMarks() : linkMarks);
+    const url = location.origin + location.pathname + dashLink(s, d ? currentMarks().filter((m) => !m.detected) : linkMarks);
     try {
       await navigator.clipboard.writeText(url);
       flash($("dash-link"), "Link copied");
@@ -948,8 +1004,23 @@
     const key = (m) => m.time.getTime() + "~" + m.label;
     const have = new Set(saved.map(key));
     const fromLink = linkMarks.filter((m) => m.time >= from && m.time < to && !have.has(key(m)));
-    return [...saved, ...fromLink].sort((a, b) => a.time - b.time);
+    // Target changes read from the logs: worked out again wherever the
+    // dashboard opens, so links and saved events leave them out.
+    const detected = showDeploys ? (dashData.deploys || []).map((d) => ({ time: parseTs(d.time), label: d.label, detected: true, detail: deployDetail(d) })) : [];
+    return [...saved, ...fromLink, ...detected].sort((a, b) => a.time - b.time);
   }
+  let showDeploys = store.get("deploys", true) !== false;
+  function deployDetail(d) {
+    const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
+    return [d.n_added ? `${L().target}s in: ${list(d.added, d.n_added)}` : "", d.n_removed ? `out: ${list(d.removed, d.n_removed)}` : ""]
+      .filter(Boolean).join("; ");
+  }
+  $("ev-deploys").addEventListener("change", (e) => {
+    showDeploys = e.target.checked;
+    store.set("deploys", showDeploys);
+    renderEvents();
+    renderCharts();
+  });
   const evBtn = $("dash-events"), evPop = $("events-pop");
   const evEditable = () => !!(info && info.events && info.events.editable);
   function renderEvents() {
@@ -960,7 +1031,10 @@
     if (!marks.length) list.append(el("li", { class: "none", text: "None yet." }));
     for (const m of marks) {
       const li = el("li", {}, el("time", { datetime: m.time.toISOString(), text: fmtWhen(m.time) }), el("span", { class: "what", text: m.label }));
-      if (m.link) {
+      if (m.detected) {
+        li.classList.add("detected");
+        li.append(el("span", { class: "src", text: "from the logs", title: m.detail }));
+      } else if (m.link) {
         li.append(el("span", { class: "src", text: "from the link" }));
         if (evEditable()) li.append(el("button", { type: "button", text: "Save", title: "Keep this event here",
           onclick: () => saveEvent(m.time, m.label, m).catch((e) => evNote(e.message)) }));
@@ -969,6 +1043,8 @@
         title: "Delete this event", onclick: () => deleteEvent(m) }));
       list.append(li);
     }
+    $("ev-deploys-wrap").classList.toggle("hidden", !dashData || dashData.deploys == null);
+    $("ev-deploys").checked = showDeploys;
     const ev = (info && info.events) || {};
     $("events-form").classList.toggle("hidden", !ev.editable);
     const note = $("events-note");
@@ -1115,7 +1191,7 @@
     const d = dashData;
     const from = parseTs(d.from), to = parseTs(d.to), span = (to - from) / 1000;
     const link = location.origin + location.pathname +
-      dashLink({ ...dash, table: d.table, last: 0, from: from.toISOString(), to: to.toISOString(), filter: { ...d.filter } }, currentMarks());
+      dashLink({ ...dash, table: d.table, last: 0, from: from.toISOString(), to: to.toISOString(), filter: { ...d.filter } }, currentMarks().filter((m) => !m.detected));
     const kpis = [...$("dash-kpis").querySelectorAll(".kpi")].map((k) => ({
       label: k.querySelector(".label").textContent, value: k.querySelector(".value").textContent,
       sub: k.querySelector(".sub").textContent, delta: (k.querySelector(".delta") || {}).textContent || "",
@@ -1138,11 +1214,11 @@
     }
     return {
       table: d.table, source: info ? info.source : "", from, to, span,
-      prevFrom: new Date(from - span * 1000),
+      prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
       bucket: fmtBucket(d.bucket_seconds),
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
       peak: $("dash-peak").textContent, link, kpis, panels, generated: new Date(),
-      events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.label, source: m.link ? "from a link" : m.source || "" })),
+      events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
   }
@@ -1175,7 +1251,7 @@
     if (r.source) row("Source", r.source);
     row("Table", r.table);
     row("Time range", `${rangeText(r.from, r.to)} (${fmtSpan(r.span)}, ${r.bucket} buckets)`);
-    row("Compared with", rangeText(r.prevFrom, r.from));
+    row("Compared with", rangeText(r.prevFrom, r.prevTo) + (r.compareNote ? ` (${r.compareNote})` : ""));
     row("Filters", ...(r.filters.length ? r.filters.map(([k, v]) => el("span", { class: "chip" },
       el("span", { class: "k", text: k + ":" }), " ", el("span", { class: "v", text: v }))) : ["none"]));
     row("Dashboard", el("a", { href: r.link, text: "Open in local-athena" }), " (while it runs, with these logs)");
@@ -1273,7 +1349,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (r.source) out.push(`- **Source:** ${mdEsc(r.source)}`);
     out.push(`- **Table:** ${mdEsc(r.table)}`,
       `- **Time range:** ${mdEsc(`${rangeText(r.from, r.to)} (${fmtSpan(r.span)}, ${r.bucket} buckets)`)}`,
-      `- **Compared with:** ${mdEsc(rangeText(r.prevFrom, r.from))}`,
+      `- **Compared with:** ${mdEsc(rangeText(r.prevFrom, r.prevTo) + (r.compareNote ? ` (${r.compareNote})` : ""))}`,
       `- **Filters:** ${r.filters.length ? r.filters.map(([k, v]) => `${mdEsc(k)}: \`${mdCode(v)}\``).join(", ") : "none"}`,
       `- **Dashboard:** <${r.link}> (while local\\-athena runs, with these logs)`,
       `- **Generated:** ${mdEsc(isoMin(r.generated) + " UTC by local-athena")}`, "");
@@ -1329,7 +1405,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     setDash({ ...dash, filter });
   });
   // Another table: its columns mean other things, so its filters go.
-  $("dash-table").addEventListener("change", (e) => setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, table: e.target.value }));
+  $("dash-table").addEventListener("change", (e) => setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare, table: e.target.value }));
+  $("dash-compare").addEventListener("change", (e) => {
+    const v = e.target.value;
+    if (v !== "custom") return setDash({ ...dash, compare: v === "previous" ? "" : v });
+    // Start from the period shown now, for the person to move.
+    const start = dashData ? parseTs(dashData.compare_from) : new Date(Date.now() - 86400000);
+    $("dash-compare-from").classList.remove("hidden");
+    setDash({ ...dash, compare: new Date(Math.floor(start / 60000) * 60000).toISOString() });
+    $("dash-compare-from").focus();
+  });
+  $("dash-compare-from").addEventListener("change", (e) => {
+    if (e.target.value) setDash({ ...dash, compare: e.target.value + ":00.000Z" });
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && view === "dashboard" && dashHistory.length) $("dash-back").click();
   });
@@ -1344,7 +1432,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (!quiet) $("dash-status").textContent = "Loading…";
     renderDashControls();
     try {
-      const d = await api("/api/dashboard", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter }, ctrl.signal);
+      const d = await api("/api/dashboard", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter, compare: dash.compare }, ctrl.signal);
       if (ctrl !== dashCtrl) return;
       dashData = d;
       $("dash-error").classList.add("hidden");
@@ -1405,6 +1493,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     tsel.classList.toggle("hidden", tables.length < 2);
     tsel.replaceChildren(...tables.map((x) => el("option", { value: x, text: x })));
     if (d) tsel.value = d.table;
+    // What the range is compared with. A day or a week earlier overlaps
+    // ranges longer than that, so those are off then.
+    const csel = $("dash-compare"), custom = !!dash.compare && !COMPARE_NAMED.includes(dash.compare);
+    const span = d ? parseTs(d.to) - parseTs(d.from) : 0;
+    for (const o of csel.options) if (o.value === "day" || o.value === "week") o.disabled = span > (o.value === "day" ? 1 : 7) * 86400000;
+    csel.value = custom ? "custom" : dash.compare || "previous";
+    if (d && d.compare === "previous" && dash.compare) csel.value = "previous"; // fell back: see the note
+    $("dash-compare-from").classList.toggle("hidden", !custom || (d && d.compare !== "custom"));
+    if (d && d.compare === "custom") $("dash-compare-from").value = toLocalInput(parseTs(d.compare_from));
+    csel.title = d ? `Compared with ${fmtWhen(parseTs(d.compare_from))} – ${fmtWhen(parseTs(d.compare_to), true)} UTC` + (d.compare_note ? "\n" + d.compare_note : "") : "";
+  }
+  // How the figures name the period they are compared with.
+  function compareName(d = dashData, long = false) {
+    const c = d ? d.compare : "previous";
+    if (c === "day") return long ? `the same ${spanOf()} a day earlier` : "vs a day earlier";
+    if (c === "week") return long ? `the same ${spanOf()} a week earlier` : "vs a week earlier";
+    if (c === "custom") return long ? `the ${spanOf()} from ${fmtWhen(parseTs(d.compare_from), true)} UTC` : `vs ${fmtWhen(parseTs(d.compare_from), true)}`;
+    return long ? `the previous ${spanOf()}` : "vs before";
   }
 
   function renderDashboard() {
@@ -1414,7 +1520,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("lat-title").textContent = L().latency_chart;
     const from = parseTs(d.from), to = parseTs(d.to);
     const tot = rowsOf(d.panels.totals.result)[0];
-    $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}`;
+    $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}` +
+      (d.compare_note ? " · " + d.compare_note : "");
     renderKpis(tot, (to - from) / 1000);
     renderCharts();
     renderPanels();
@@ -1430,13 +1537,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const p5 = rate(num(t.prev_s5xx), prevReq), p4 = rate(num(t.prev_s4xx), prevReq);
     // A change: relative for counts and times, in points for rates. bad: which way is worse.
     const delta = (cur, prev, kind, bad) => {
-      if (!prevReq || cur == null || prev == null) return el("span", { class: "delta muted", text: "nothing before to compare" });
+      if (!prevReq || cur == null || prev == null) return el("span", { class: "delta muted", text: dashData.compare === "previous" ? "nothing before to compare" : "no logs then to compare" });
       let diff, text;
       if (kind === "pts") { diff = cur - prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff).toFixed(2)} pts`; }
       else { if (!prev) return el("span", { class: "delta muted", text: "new" }); diff = (cur - prev) / prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff * 100).toFixed(0)}%`; }
       const small = Math.abs(diff) < 0.05; // under 0.05 points, or under 5%
       const cls = small ? "muted" : bad === 0 ? "" : (diff > 0) === (bad > 0) ? "bad" : "good";
-      return el("span", { class: "delta " + cls, title: "Compared with the same length of time just before", text: text + " vs before" });
+      return el("span", { class: "delta " + cls, title: "Compared with " + compareName(dashData, true), text: text + " " + compareName() });
     };
     const tile = (label, value, sub, d, cls = "") => box.append(el("div", { class: "kpi " + cls },
       el("div", { class: "label", text: label }), el("div", { class: "value", text: value }),
@@ -1457,12 +1564,95 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const ERROR_SERIES = [{ key: "r5", label: "5xx %", cls: "c-5xx" }, { key: "r4", label: "4xx %", cls: "c-4xx" }];
   const LAT_SERIES = [{ key: "p50", label: "p50", cls: "c-p50" }, { key: "p95", label: "p95", cls: "c-p95" }, { key: "p99", label: "p99", cls: "c-p99" }];
 
+  // 5xx by target over time: a row per target (the busiest, and the ones
+  // with the most 5xx), a cell per heat bucket, darker the higher its 5xx
+  // rate. A cell zooms to that target and time; a name filters by it.
+  const HEAT_FULL = 25; // a 5xx rate (%) at or above this is the darkest
+  function renderHeat(marks) {
+    const fig = $("chart-heat"), plot = fig.querySelector(".plot");
+    const p = dashData.panels.target_heat;
+    const rows = p ? rowsOf(p.result) : [];
+    const tcol = p ? p.result.columns[1] : "";
+    const byTarget = new Map();
+    for (const r of rows) {
+      const k = String(r[tcol]);
+      if (!byTarget.has(k)) byTarget.set(k, new Map());
+      byTarget.get(k).set(parseTs(r.bucket).getTime(), { n: num(r.requests), e: num(r["5xx"]) });
+    }
+    fig.classList.toggle("hidden", byTarget.size === 0);
+    $("heat-title").textContent = `5xx by ${L().target.toLowerCase()}`;
+    plot.replaceChildren();
+    if (!byTarget.size) return;
+    const targets = [...byTarget.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const from = parseTs(dashData.from).getTime(), to = parseTs(dashData.to).getTime();
+    const step = dashData.heat_seconds * 1000, n = Math.max(1, Math.ceil((to - from) / step));
+    const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
+    const rowH = Math.round(18 * ts), T = 4, B = Math.round(20 * ts), R = 10;
+    const Lw = Math.min(260, Math.round(8 + 7 * ts * Math.max(...targets.map((t) => Math.min(t.length, 32)))));
+    const W = Math.max(320, plot.clientWidth), H = T + rowH * targets.length + B;
+    const cw = (W - Lw - R) / n;
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "chart-svg heat-svg" });
+    let worst = null;
+    targets.forEach((tg, ri) => {
+      const y = T + ri * rowH;
+      const label = svgEl("text", { x: Lw - 6, y: y + rowH * 0.7, "text-anchor": "end", class: "heat-label" });
+      label.textContent = tg.length > 32 ? tg.slice(0, 31) + "…" : tg;
+      label.addEventListener("click", () => addFilter("target", tg));
+      label.append(svgEl("title"));
+      label.lastChild.textContent = `${tg}: click to see only this ${L().target.toLowerCase()}`;
+      svg.append(label);
+      const cells = byTarget.get(tg);
+      for (let i = 0; i < n; i++) {
+        const t = from + i * step, c = cells.get(t);
+        if (!c || !c.n) continue;
+        const rate = (100 * c.e) / c.n;
+        const rect = svgEl("rect", { x: (Lw + i * cw + 0.5).toFixed(1), y: y + 1, width: Math.max(1, cw - 1).toFixed(1), height: rowH - 2, rx: 2,
+          class: "heat-cell" + (c.e ? " bad" : "") });
+        if (c.e) rect.setAttribute("fill-opacity", (0.3 + 0.7 * Math.min(1, rate / HEAT_FULL)).toFixed(2));
+        if (c.e && (!worst || rate > worst.rate)) worst = { rate, tg, t };
+        const end = new Date(Math.min(t + step, to));
+        rect.addEventListener("mousemove", (ev) => showTip(ev, el("div", { class: "th", text: `${tg} · ${fmtWhen(new Date(t))} – ${hhmm(end)} UTC` }),
+          tipRow("", "Requests", fmtInt(c.n)), tipRow("c-5xx", "5xx", fmtInt(c.e)), tipRow("c-5xx", "5xx rate", fmtPct(rate)),
+          el("div", { class: "muted", text: "Click to zoom in on this " + L().target.toLowerCase() + " then" })));
+        rect.addEventListener("mouseleave", hideTip);
+        rect.addEventListener("click", () => { hideTip(); setDash({ ...dash, last: 0, from: new Date(t).toISOString(), to: end.toISOString(), filter: { ...dash.filter, target: tg } }); });
+        svg.append(rect);
+      }
+    });
+    // Events, and the time axis: a few labels.
+    for (const m of marks) {
+      const x = Lw + ((m.time.getTime() - from) / step) * cw;
+      if (x >= Lw && x <= W - R) svg.append(svgEl("line", { x1: x, x2: x, y1: T, y2: T + rowH * targets.length, class: "mark" + (m.detected ? " detected" : m.link ? " link" : "") }));
+    }
+    const every = Math.max(1, Math.ceil(n / Math.floor((W - Lw) / (90 * ts))));
+    const multiDay = dayStr(new Date(from)) !== dayStr(new Date(to - 1));
+    for (let i = 0; i < n; i += every) {
+      const t = new Date(from + i * step);
+      const tx = svgEl("text", { x: Lw + i * cw, y: H - 6, class: "axis" });
+      tx.textContent = dashData.heat_seconds >= 86400 ? dayStr(t) : multiDay ? fmtWhen(t, true) : hhmm(t);
+      svg.append(tx);
+    }
+    plot.append(svg);
+    $("heat-note").textContent = worst ? `worst: ${worst.tg} at ${fmtWhen(new Date(worst.t), true)}, ${fmtPct(worst.rate)} 5xx` : "no 5xx";
+  }
+  // Where the time goes: the parts of a request's time, as the format names them.
+  const phaseSeries = () => (dashData.phases || []).slice(0, 3).map((name, i) => ({ key: "ph" + i, label: name, cls: "c-ph" + i }));
+  // Each part's share of all the time in the range: the buckets' averages
+  // weighted by their requests.
+  function phaseShare(pts) {
+    const ser = phaseSeries();
+    const tot = ser.map((s) => pts.reduce((a, p) => a + (p[s.key] || 0) * p.requests, 0));
+    const all = tot.reduce((a, b) => a + b, 0);
+    if (!all) return "";
+    const pct = (x) => { const v = (100 * x) / all; return v > 0 && v < 1 ? "<1%" : Math.round(v) + "%"; };
+    return "share of the time: " + ser.map((s, i) => `${s.label} ${pct(tot[i])}`).join(" · ");
+  }
   function seriesPoints() {
     return rowsOf(dashData.panels.series.result).map((r) => {
       const req = num(r.requests);
       return { t: parseTs(r.bucket), requests: req, s2xx: num(r.s2xx), s3xx: num(r.s3xx), s4xx: num(r.s4xx), s5xx: num(r.s5xx),
         own5: num(r.own_5xx), r5: req ? (100 * num(r.s5xx)) / req : null, r4: req ? (100 * num(r.s4xx)) / req : null,
-        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99) };
+        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99), ph0: num(r.ph0), ph1: num(r.ph1), ph2: num(r.ph2) };
     });
   }
 
@@ -1559,7 +1749,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
     }
     marks.forEach((m, k) => {
-      const mx = L + m.pos * bw, cls = m.link ? " link" : "";
+      const mx = L + m.pos * bw, cls = m.detected ? " detected" : m.link ? " link" : "";
       svg.append(svgEl("line", { x1: mx, x2: mx, y1: T, y2: T + ph, class: "mark" + cls }),
         svgEl("path", { d: `M${(mx - 4).toFixed(1)} ${T}h8l-4 5z`, class: "mark-flag" + cls }));
       if (!markLabels) return;
@@ -1647,7 +1837,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true }));
     charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks }));
     charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks }));
-    for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES]]) {
+    const phases = phaseSeries();
+    $("chart-phases").classList.toggle("hidden", !phases.length);
+    if (phases.length) charts.push(drawChart($("chart-phases"), pts, phases, { stacked: true, fmt: fmtSec, marks }));
+    $("phase-share").textContent = phases.length ? phaseShare(pts) : "";
+    renderHeat(marks);
+    for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES], ["phases", phases]]) {
       const lg = document.querySelector(`.legend[data-for="${id}"]`);
       lg.replaceChildren(...series.map((s) => el("span", { class: "lg" }, el("i", { class: s.cls }), s.label)));
     }
@@ -1699,24 +1894,28 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...(p.own5 ? [tipRow("c-5xx", "5xx " + L().own_5xx, fmtInt(p.own5))] : []),
       tipRow("c-5xx", "5xx rate", fmtPct(p.r5)), tipRow("c-4xx", "4xx rate", fmtPct(p.r4)),
       ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))),
+      ...phaseSeries().filter((s) => p[s.key] != null).map((s) => tipRow(s.cls, s.label + " (avg)", fmtSec(p[s.key]))),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
-        .map((m) => el("div", { class: "ev" }, el("time", { text: hhmm(m.time) }), el("span", { text: m.label }))));
+        .map((m) => el("div", { class: "ev" + (m.detected ? " detected" : "") }, el("time", { text: hhmm(m.time) }),
+          el("span", { text: m.label + (m.detail ? ` (${m.detail.length > 160 ? m.detail.slice(0, 160) + "…" : m.detail})` : "") }))));
   }
 
   // ---- tables
   const PANELS = [
     // Each row says which filter it is (the hidden filter_key column).
     { id: "changes", title: "What changed", rowKey: "filter_key", wide: true,
-      hint: () => `Compared with the previous ${spanOf()}: error and slow rates that rose above both their own before and everything else's now, and request counts far off the usual. Click a row to filter by it.`,
+      hint: () => `Compared with ${compareName(dashData, true)} (pick another next to the time range): error and slow rates that rose above both their own before and everything else's now, and request counts far off the usual. Click a row to filter by it.`,
       empty: () => num(rowsOf(dashData.panels.totals.result)[0].prev_requests) ?
-        `Nothing stands out against the previous ${spanOf()}. To look at a spike, drag across a chart to zoom in on it; it is then compared with the minutes just before it.` :
-        "There are no logs just before this range to compare it with." },
+        `Nothing stands out against ${compareName(dashData, true)}.` + (dashData.compare === "previous" ? " To look at a spike, drag across a chart to zoom in on it; it is then compared with the minutes just before it." : "") :
+        `There are no logs in ${compareName(dashData, true)} to compare this range with.` },
     { id: "errors", title: "Errors by status and reason", key: "status",
       hint: "Click a row to see only that status code" },
     { id: "paths", title: "Paths with the most errors", key: "path",
       hint: "Numbers and UUIDs in paths are grouped as {n} and {uuid}" },
     { id: "targets", title: () => L().targets, key: "target", hint: () => L().targets_hint },
     { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
+    { id: "time_paths", title: "Where the time goes, by path", key: "path", wide: true,
+      hint: () => `The paths that took the most time all told (requests × time): where a slowdown costs most. Then the average milliseconds in each part of a request's time (${(dashData.phases || []).join("; ")}). Click a row to filter by it.` },
     { id: "clients", title: "Top clients", key: "client_ip" },
     { id: "countries", title: "Countries", key: "country", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
     { id: "networks", title: "Networks", key: "asn", hint: () => geoHint("Whose networks the clients are on (autonomous systems)") },

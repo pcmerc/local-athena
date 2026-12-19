@@ -110,6 +110,10 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   It ends at the newest log entry, not at the clock, since logs arrive late.
 - Rates and percentiles need 20 requests in the window to judge; with fewer,
   an alert stays as it was, so a quiet hour doesn't flap.
+- An alert is resolved only once it has stayed clear for 5 minutes
+  (`--alert-quiet 10m` to change that, `0` to resolve at once). One that
+  comes back sooner carries on as the same alert: one start, one end, and
+  no pile of events from a rule on the edge.
 - Each rule is checked after every import, for each table with a dashboard
   (ALB, CloudFront, Classic ELB, S3 access logs). Repeat `--alert`, or
   separate rules with commas.
@@ -117,14 +121,37 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   - the terminal prints a line (`Alert 5xx>2%: 5xx 6.1%, over 2% (31 of 509 requests in the newest 5m of logs) in alb_logs`);
   - an [event marker](#the-browser-ui) is added at that time, so the chart
     and the report show when it happened;
-  - the **Live** badge turns red with the alert in it (its tooltip lists every
-    rule and where it stands), and the tab title starts with ⚠;
+  - the **Live** badge turns red with the alert in it, and the tab title
+    starts with ⚠. Click the badge for every rule and where it stands, and
+    the alerts so far: when each started, how long it lasted, the worst it
+    got, and how often it cleared and came back;
   - after you click **Notify me** in the top bar and allow it, the browser
     shows a desktop notification, also while the tab is in the background.
     Browsers allow these on `localhost` only (or HTTPS), not over plain HTTP
     on another address.
 - The checks run in the local-athena process: the browser doesn't need to be
   open. Nothing is sent anywhere else. In Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
+
+#### Checking from a script
+
+`local-athena check` runs the same rules once, prints how each stands, and
+exits **1** if any fires (0 if none does, 2 if the logs can't be checked):
+a smoke test after a deploy, or a cron job.
+
+```bash
+local-athena check s3://my-bucket/AWSLogs/... --since 1d --alert '5xx>1%/10m,p95>800ms/10m'
+```
+
+```text
+FIRING  5xx>1%/10m on alb_logs: 5xx 3.4% (51 of 1500 requests in the newest 10 min of logs)
+OK      p95>800ms/10m on alb_logs: p95 212 ms (1449 timed requests in the newest 10 min of logs)
+```
+
+A rule with too few requests to judge prints `UNKNOWN` and doesn't fail
+the check. `--format json` prints the results as JSON instead. It takes
+the usual flags (`--since`, `--cache-dir`, `--profile`…), imports what is
+new into the cache, and leaves no events behind. `stale>20m` checks against
+the clock: no new logs for 20 minutes.
 
 ### Try it without AWS
 
@@ -140,7 +167,8 @@ WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow.
 When there are ALB logs, their last day also has a few suspicious clients
 to find: a scanning tool probing for secrets, a client guessing
-passwords, and a burst.
+passwords, and a burst. A deploy replaces the targets every day at 13:55
+UTC; on the last day, one of the new ones fails from 14:05.
 
 ## Docker
 
@@ -230,11 +258,33 @@ It opens on the **Dashboard**, built for "what just happened?":
   the load balancer's own and the targets'), p95 and p99 target response
   time, and distinct clients, each compared with the same length of time just
   before.
+- **vs** next to the time range picks what those figures and **What changed**
+  compare against: the period just before (the default), the same hours **a
+  day earlier** or **a week earlier**, which tells a normal Monday-morning
+  peak from a real problem, or a period **from a time** you pick, as long as
+  the range. The two never overlap: a day earlier can't be compared with a
+  week-long range, so that falls back to the period just before and says so.
+  Links and the incident report keep the choice.
 - Charts of requests by status, error rate and p50/p95/p99 response time,
-  with the worst bucket called out. Drag across a chart to zoom in, or click a
+  with the worst bucket called out. **Where the time goes** splits the
+  average request into its parts, as the logs time them: the load balancer
+  taking the request, the target (or back end) answering, and the response
+  going back for ALB and Classic ELB; to the first byte and the rest for
+  CloudFront; S3's own processing and the transfer for S3. A slowdown at
+  the target and one in the load balancer or on the network look the same
+  on the response time chart, not on this one. A panel lists the paths that
+  took the most time all told (requests × time), each split the same way:
+  where a slowdown costs most.
+- **5xx by target** is a heatmap: a row per target (edge location for
+  CloudFront, operation for S3), a column per slice of the range, darker
+  the higher that slice's 5xx rate (full at 25%). One bad instance stands
+  out as a dark row even when the total error rate looks mild. It shows the
+  8 busiest targets and the 4 with the most 5xx. Hover a cell for its
+  figures; click it to zoom in on that target then, or click a name to
+  filter by it. Drag across a chart to zoom in, or click a
   bar to look at the few minutes around it at finer resolution. **Back**
   (or `Esc`) undoes it.
-- **What changed**: the range against the one just before it, as long. It
+- **What changed**: the range against the period it is compared with. It
   lists what moved most: a target whose 5xx rate jumped, a path that got
   slow, a status code that appeared, a client or user agent that turned up
   with a flood of requests or went quiet. A rate counts only when it rose
@@ -289,6 +339,16 @@ It opens on the **Dashboard**, built for "what just happened?":
     them and show them on the charts.
   - In SQL they are the `events` view (`time`, `label`, `source`), to line
     them up with the logs.
+  - **Deploys are found by themselves** in ALB and Classic ELB logs: new
+    targets starting to take requests and old ones stopping, close
+    together, show as green dotted lines ("Deploy? 3 targets in, 3 out",
+    or "Targets added" / "Targets gone" for scaling). The tooltip and the
+    report list which targets. A target counts as coming or going after 30
+    minutes without a request from it (more for one that is seldom asked),
+    so check a busy one's health too: a target failing its health checks
+    also goes quiet. They are worked out from the logs each time, so links
+    don't carry them; untick **Mark target changes** in **Events** to hide
+    them.
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its
@@ -546,7 +606,8 @@ You can also create your own tables and views, and they persist in the cache.
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
-| `--alert` | | with `--follow`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
+| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access |

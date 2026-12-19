@@ -7,9 +7,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -42,6 +44,7 @@ NLB, Classic), CloudFront, S3 server access, VPC Flow Logs and WAF.
 Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix>
   local-athena sample <folder> [--log-format F|all]   write demo logs
+  local-athena check <source> --alert RULE [flags]    check alert rules once; exit 1 if any fires
   local-athena geoip download                         fetch free GeoIP databases
   local-athena version
 
@@ -86,9 +89,11 @@ type cli struct {
 	geoip     string
 
 	follow      bool
+	check       bool // the check command: the --alert rules once, then exit
 	followEvery time.Duration
 	events      string
 	alerts      alertFlags
+	alertQuiet  time.Duration
 
 	profile    string
 	region     string
@@ -126,7 +131,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself")
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
-	fs.Var(&c.alerts, "alert", "with --follow: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m or stale>20m (no new logs for 20 minutes); repeat it or separate rules with commas")
+	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m or stale>20m (no new logs for 20 minutes); repeat it or separate rules with commas")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
@@ -190,11 +196,42 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		if !errors.Is(err, flag.ErrHelp) {
+		code := 1
+		var ce codeError
+		if errors.As(err, &ce) {
+			code, err = ce.code, ce.err
+		}
+		if err != nil && !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintln(os.Stderr, "local-athena:", err)
 		}
-		os.Exit(1)
+		os.Exit(code)
 	}
+}
+
+// codeError ends the program with code, after printing err if it is set.
+type codeError struct {
+	code int
+	err  error
+}
+
+func (c codeError) Error() string {
+	if c.err == nil {
+		return fmt.Sprintf("exit %d", c.code)
+	}
+	return c.err.Error()
+}
+
+func (c codeError) Unwrap() error { return c.err }
+
+// runCheck is the check command: exit 0 when no rule fires, 1 when one
+// does, 2 when the logs can't be checked.
+func runCheck(args []string) error {
+	err := runMain(args, true)
+	var ce codeError
+	if err == nil || errors.As(err, &ce) {
+		return err
+	}
+	return codeError{2, err}
 }
 
 func run(args []string) error {
@@ -202,6 +239,8 @@ func run(args []string) error {
 		switch args[0] {
 		case "sample":
 			return runSample(args[1:])
+		case "check":
+			return runCheck(args[1:])
 		case "geoip":
 			return runGeoIP(args[1:])
 		case "version":
@@ -209,7 +248,11 @@ func run(args []string) error {
 			return nil
 		}
 	}
-	var c cli
+	return runMain(args, false)
+}
+
+func runMain(args []string, check bool) error {
+	c := cli{check: check}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -245,7 +288,12 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	if c.follow || len(c.alerts) > 0 {
+	switch {
+	case c.check:
+		if err := checkCheck(c); err != nil {
+			return err
+		}
+	case c.follow || len(c.alerts) > 0:
 		if err := checkFollow(c, dates, time.Now()); err != nil {
 			return err
 		}
@@ -262,6 +310,7 @@ func run(args []string) error {
 		Threads:     c.threads,
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
+		AlertQuiet:  c.alertQuiet,
 		OnAlert: func(a engine.AlertChange) {
 			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), a.Message)
 		},
@@ -327,6 +376,10 @@ func run(args []string) error {
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
 	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourceKey(src)+".json")
+	if c.check {
+		// A check reports on stdout and leaves no events behind.
+		opts.EventsPath, opts.OnAlert = "", nil
+	}
 	for _, p := range strings.Split(c.events, ",") {
 		if p = strings.TrimSpace(p); p == "" {
 			continue
@@ -375,6 +428,9 @@ func run(args []string) error {
 		}
 	}
 	printStats(st, opts)
+	if c.check {
+		return reportCheck(os.Stdout, e.Alerts(), c.format == "json")
+	}
 
 	limit := c.limit
 	if limit < 0 {
@@ -422,7 +478,11 @@ func run(args []string) error {
 		following.Store(true)
 		fmt.Fprintf(os.Stderr, "Following %s: checking for new logs every %s.\n", src, shortDuration(c.followEvery))
 		if len(c.alerts) > 0 {
-			fmt.Fprintf(os.Stderr, "Alerts: %s (a line here when one starts or ends).\n", strings.ReplaceAll(c.alerts.String(), ",", ", "))
+			quiet := "."
+			if c.alertQuiet > 0 {
+				quiet = fmt.Sprintf("; resolved after %s clear.", shortDuration(c.alertQuiet))
+			}
+			fmt.Fprintf(os.Stderr, "Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
 		}
 		go e.Follow(ctx, c.followEvery, followReport(e.Stats()))
 	}
@@ -466,6 +526,8 @@ func checkFollow(c cli, dates engine.DateRange, now time.Time) error {
 		return errors.New("--alert needs --follow: alerts are checked each time new logs are looked for")
 	case c.followEvery < 10*time.Second:
 		return fmt.Errorf("--follow-every %s is too often: give 10s or more", c.followEvery)
+	case c.alertQuiet < 0 || c.alertQuiet > 24*time.Hour:
+		return fmt.Errorf("--alert-quiet %s: give 0 to 24h", c.alertQuiet)
 	case !dates.Until.IsZero() && dates.Until.Before(now.UTC().Truncate(24*time.Hour)):
 		return errors.New("--follow looks for new logs, but --until ends before today")
 	}
@@ -815,4 +877,67 @@ func plural(n int, what string) string {
 		return "1 " + what
 	}
 	return fmt.Sprintf("%d %ss", n, what)
+}
+
+// checkCheck vets the flags of the check command.
+func checkCheck(c cli) error {
+	switch {
+	case len(c.alerts) == 0:
+		return errors.New("check needs a rule: --alert '5xx>1%', say (repeat it or separate rules with commas)")
+	case c.follow || c.execute != "" || c.repl:
+		return errors.New("check runs once and exits: leave out --follow, -e and --repl")
+	}
+	return nil
+}
+
+// reportCheck prints how each rule stands, a line each (or JSON), and ends
+// with exit code 1 if any fires.
+func reportCheck(w io.Writer, alerts []engine.Alert, asJSON bool) error {
+	if len(alerts) == 0 {
+		return codeError{2, errors.New("nothing to check: the rules apply to HTTP logs (ALB, Classic ELB, CloudFront, S3 access) and there are none")}
+	}
+	firing := 0
+	type result struct {
+		Status string `json:"status"` // firing, ok, or unknown (too few requests, or an error)
+		engine.Alert
+	}
+	var out []result
+	for _, a := range alerts {
+		r := result{Status: "ok", Alert: a}
+		switch {
+		case a.Error != "":
+			r.Status = "unknown"
+		case a.Firing:
+			r.Status = "firing"
+			firing++
+		case a.Value == "":
+			r.Status = "unknown"
+		}
+		out = append(out, r)
+	}
+	if asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(map[string]any{"firing": firing, "results": out}); err != nil {
+			return err
+		}
+	} else {
+		for _, r := range out {
+			what := r.Value
+			switch {
+			case r.Error != "":
+				what = "can't check: " + r.Error
+			case what == "":
+				what = "too few requests to judge"
+			}
+			if r.Detail != "" {
+				what += " (" + r.Detail + ")"
+			}
+			fmt.Fprintf(w, "%-7s %s on %s: %s\n", strings.ToUpper(r.Status), r.Rule, r.Table, what)
+		}
+	}
+	if firing > 0 {
+		return codeError{1, nil}
+	}
+	return nil
 }

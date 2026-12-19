@@ -11,17 +11,33 @@ import (
 // Dash maps the incident dashboard onto a format: each field is a SQL
 // expression over the format's table.
 type Dash struct {
-	Status    string // HTTP status code returned to the client (INTEGER)
-	Upstream  string // the backend's status, NULL when the front end answered itself; "" if not logged
-	Latency   string // seconds spent waiting on the backend or serving; >= 0 when valid
-	Path      string // request path, before {n} / {uuid} grouping
-	Target    string // what the "targets" panel groups by
+	Status   string // HTTP status code returned to the client (INTEGER)
+	Upstream string // the backend's status, NULL when the front end answered itself; "" if not logged
+	Latency  string // seconds spent waiting on the backend or serving; >= 0 when valid
+	Path     string // request path, before {n} / {uuid} grouping
+	Target   string // what the "targets" panel groups by
+	// Backend is SQL for the server that answered (ip:port), NULL when none
+	// did; "" if the format's targets aren't servers a deploy replaces. New
+	// ones turning up and old ones going quiet mark deploys on the charts.
+	Backend string
+	// Phases split a request's time, in seconds, into parts that add up:
+	// at the load balancer, at the target, sending the response. A part is
+	// negative when not measured, and the request is left out.
+	Phases    []Phase
 	Client    string // client IP
 	UserAgent string
 	Bytes     string // bytes sent to the client
 	Group     string // what the picker in the bar chooses between (a load balancer, a bucket)
 	Detail    string // extra error detail for the errors panel ("" for none)
 	Labels    DashLabels
+}
+
+// A Phase is one part of a request's time: its name, a short column name
+// and SQL for seconds.
+type Phase struct {
+	Name string
+	Col  string
+	SQL  string
 }
 
 // Trace says how a format's rows name one request, for the trace view:

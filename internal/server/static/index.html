@@ -24,7 +24,16 @@
       aria-label="Text size" title="Text size (Ctrl+Alt+= larger, Ctrl+Alt+− smaller, Ctrl+Alt+0 default; ⌘ on a Mac)">Aa</button>
     <div class="menu hidden" id="text-size-menu" role="menu" aria-label="Text size"></div>
   </div>
-  <span class="live hidden" id="live"><i aria-hidden="true"></i><span id="live-text">Live</span></span>
+  <div class="live-wrap">
+    <button type="button" class="live hidden" id="live" aria-expanded="false" aria-controls="alerts-pop"><i aria-hidden="true"></i><span id="live-text">Live</span></button>
+    <div class="pop right hidden" id="alerts-pop" role="dialog" aria-label="Alerts">
+      <div class="pop-title">Alerts now</div>
+      <ul class="events-list" id="alerts-now"></ul>
+      <div class="pop-title">Alerts so far <span class="muted" id="alerts-since"></span></div>
+      <ul class="events-list" id="alerts-history"></ul>
+      <div class="pop-note" id="alerts-note"></div>
+    </div>
+  </div>
   <button class="btn ghost small hidden" id="notify-btn" title="Show a desktop notification when an alert starts">Notify me</button>
   <button class="btn ghost" id="reload" title="Look for new log files and import them">Reload logs</button>
   </div>
@@ -50,6 +59,8 @@
       <div class="pop hidden" id="events-pop" role="dialog" aria-label="Events on the charts">
         <div class="pop-title">Events in this range</div>
         <ul class="events-list" id="events-list"></ul>
+        <label class="ev-deploys hidden" id="ev-deploys-wrap" title="New targets taking requests and old ones stopping, close together: usually a deploy or scaling">
+          <input type="checkbox" id="ev-deploys"> Mark target changes found in the logs</label>
         <form class="events-form" id="events-form">
           <label><span>Time <span class="muted">(UTC)</span></span><input type="datetime-local" id="ev-time" step="60" required></label>
           <label>What happened<input type="text" id="ev-label" maxlength="200" required autocomplete="off" placeholder="Deploy v1.4.2"></label>
@@ -65,6 +76,15 @@
     </div>
     <label class="dash-when">From <input type="datetime-local" id="dash-from" step="60"></label>
     <label class="dash-when">to <input type="datetime-local" id="dash-to" step="60"> UTC</label>
+    <label class="dash-when" title="What the “vs” figures and What changed compare this range with: a period as long">vs
+      <select id="dash-compare" aria-label="Compare with">
+        <option value="previous">the period before</option>
+        <option value="day">a day earlier</option>
+        <option value="week">a week earlier</option>
+        <option value="custom">from a time…</option>
+      </select></label>
+    <input type="datetime-local" id="dash-compare-from" class="hidden" step="60" aria-label="Compare with the period starting at (UTC)"
+      title="Compare with the period as long as this range starting at this time (UTC)">
     <select id="dash-group" class="hidden" aria-label="Load balancer"></select>
     <div class="chips" id="dash-filters"></div>
     <span class="spacer"></span>
@@ -78,6 +98,9 @@
       <figure class="chart" id="chart-requests"><figcaption><b>Requests</b> by status <span class="legend" data-for="requests"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-errors"><figcaption><b>Error rate</b> <span class="legend" data-for="errors"></span><span class="peak" id="dash-peak"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-latency"><figcaption><b id="lat-title">Target response time</b> <span class="legend" data-for="latency"></span></figcaption><div class="plot"></div></figure>
+      <figure class="chart hidden" id="chart-heat"><figcaption><b id="heat-title">5xx by target</b> over time
+        <span class="legend heat-legend"><span class="lg"><i class="heat-none"></i>no requests</span><span class="lg"><i class="heat-ok"></i>no 5xx</span><span class="lg"><i class="heat-scale"></i>5xx rate, to 25%+</span></span><span class="peak" id="heat-note"></span></figcaption><div class="plot"></div></figure>
+      <figure class="chart hidden" id="chart-phases"><figcaption><b>Where the time goes</b> average per request <span class="legend" data-for="phases"></span><span class="peak" id="phase-share"></span></figcaption><div class="plot"></div></figure>
       <div class="chart-hint">Drag across a chart to zoom in · click a bar to look closer · Shift+click to mark an event · click a row below to filter, or a request to trace it</div>
     </div>
     <div class="dash-panels" id="dash-panels"></div>

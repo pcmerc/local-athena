@@ -179,3 +179,138 @@ func TestChanges(t *testing.T) {
 		t.Errorf("/missing: %v", rows)
 	}
 }
+
+func TestCompare(t *testing.T) {
+	e := changesFixture(t) // logs from 09:00 to 11:00 on 2026-12-10
+	ctx := context.Background()
+	prevRequests := func(d *Dashboard) int64 {
+		r := d.Panels["totals"].Result
+		for i, c := range r.Columns {
+			if c == "prev_requests" {
+				n, _ := r.Rows[0][i].(int64)
+				return n
+			}
+		}
+		t.Fatal("no prev_requests")
+		return 0
+	}
+	base := DashboardRequest{From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"}
+	plain, err := e.Dashboard(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Compare != "previous" || plain.CompareFrom != "2026-12-10T09:00:00Z" || plain.CompareTo != "2026-12-10T10:00:00Z" || prevRequests(plain) == 0 {
+		t.Fatalf("default: %s %s %s %d", plain.Compare, plain.CompareFrom, plain.CompareTo, prevRequests(plain))
+	}
+	for _, c := range []struct {
+		compare, mode, from string
+		prev                bool // the period it is compared with has logs
+		note                bool
+	}{
+		{"day", "day", "2026-12-09T10:00:00Z", false, false},
+		{"week", "week", "2026-12-03T10:00:00Z", false, false},
+		{"2026-12-10T09:00:00Z", "custom", "2026-12-10T09:00:00Z", true, false},
+		{"2026-12-10T08:30Z", "custom", "2026-12-10T08:30:00Z", true, false},
+		// A gap between the two: the hour from 09:00 is in neither.
+		{"2026-12-10T08:00:00Z", "custom", "2026-12-10T08:00:00Z", false, false},
+		{"2026-12-10T12:00:00Z", "custom", "2026-12-10T12:00:00Z", false, false},
+		// Overlapping the range: the period just before, with a note.
+		{"2026-12-10T10:30:00Z", "previous", "2026-12-10T09:00:00Z", true, true},
+		{"2026-12-10T09:01:00Z", "previous", "2026-12-10T09:00:00Z", true, true},
+	} {
+		req := base
+		req.Compare = c.compare
+		d, err := e.Dashboard(ctx, req)
+		if err != nil {
+			t.Fatalf("%s: %v", c.compare, err)
+		}
+		if d.Compare != c.mode || d.CompareFrom != c.from || (prevRequests(d) > 0) != c.prev || (d.CompareNote != "") != c.note {
+			t.Errorf("%s: got %s from %s, %d before, note %q", c.compare, d.Compare, d.CompareFrom, prevRequests(d), d.CompareNote)
+		}
+	}
+	// The hour from 08:30: only the half of it that has logs.
+	req := base
+	req.Compare = "2026-12-10T08:30:00Z"
+	half, _ := e.Dashboard(ctx, req)
+	if n, all := prevRequests(half), prevRequests(plain); n*2 != all {
+		t.Errorf("08:30 to 09:30 compared: %d requests before, want half of %d", n, all)
+	}
+	// A day earlier, for two days: overlaps, so the period just before.
+	d, err := e.Dashboard(ctx, DashboardRequest{From: "2026-12-09T11:00:00Z", To: "2026-12-11T11:00:00Z", Compare: "day"})
+	if err != nil || d.Compare != "previous" || d.CompareNote == "" || d.CompareFrom != "2026-12-07T11:00:00Z" {
+		t.Errorf("2 days vs a day earlier: %v %+v", err, d)
+	}
+	for _, bad := range []string{"yesterday", "2026-13-01", "0001-01-01T00:00:00Z", strings.Repeat("9", 50)} {
+		req := base
+		req.Compare = bad
+		if _, err := e.Dashboard(ctx, req); err == nil {
+			t.Errorf("compare %q: no error", bad)
+		}
+	}
+}
+
+func TestWhereTimeGoes(t *testing.T) {
+	e := changesFixture(t)
+	d, err := e.Dashboard(context.Background(), DashboardRequest{From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(d.Phases, "|") != "Load balancer, request|Target|Load balancer, response" {
+		t.Fatalf("phases %q", d.Phases)
+	}
+	s := d.Panels["series"].Result
+	if got := strings.Join(s.Columns[len(s.Columns)-3:], ","); got != "ph0,ph1,ph2" {
+		t.Errorf("series columns end %s", got)
+	}
+	p := d.Panels["time_paths"].Result
+	if got := strings.Join(p.Columns, ","); got != "path,requests,seconds,share %,avg_ms,lb_in_ms,target_ms,lb_out_ms" {
+		t.Errorf("time_paths columns %s", got)
+	}
+	// /a and /b each spend 40 minutes × 1.5 s on the failing target, and
+	// 140 × 0.05 s on the others: far more than anything else.
+	var share float64
+	for i, r := range p.Rows {
+		share += r[3].(float64)
+		if i < 2 && r[0] != "/a" && r[0] != "/b" {
+			t.Errorf("row %d: %v", i, r)
+		}
+	}
+	if share < 99.5 || share > 100.5 {
+		t.Errorf("shares add up to %.1f", share)
+	}
+	if r := p.Rows[0]; r[1] != int64(180) || r[2].(float64) != 67.2 || r[4].(float64) != 373 || r[5].(float64) != 1 || r[6].(float64) != 372 || r[7].(float64) != 0 {
+		t.Errorf("top path %v", r)
+	}
+}
+
+func TestTargetHeat(t *testing.T) {
+	e := changesFixture(t)
+	d, err := e.Dashboard(context.Background(), DashboardRequest{From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.HeatSeconds != 60 {
+		t.Errorf("heat bucket %d", d.HeatSeconds)
+	}
+	r := d.Panels["target_heat"].Result
+	if strings.Join(r.Columns, ",") != "bucket,target,requests,5xx" {
+		t.Fatalf("columns %v", r.Columns)
+	}
+	cells := map[string][2]int64{} // target@minute: requests, 5xx
+	for _, row := range r.Rows {
+		at := fmt.Sprint(row[0])
+		cells[row[1].(string)+"@"+at[strings.Index(at, " ")+1:strings.Index(at, " ")+6]] = [2]int64{row[2].(int64), row[3].(int64)}
+	}
+	if got := cells["10.0.0.3:80@10:19"]; got != [2]int64{2, 0} {
+		t.Errorf("10.0.0.3 at 10:19: %v", got)
+	}
+	if got := cells["10.0.0.3:80@10:20"]; got != [2]int64{2, 2} {
+		t.Errorf("10.0.0.3 at 10:20: %v", got)
+	}
+	if got := cells["10.0.0.1:80@10:30"]; got[1] != 0 || got[0] == 0 {
+		t.Errorf("10.0.0.1 at 10:30: %v", got)
+	}
+	if len(r.Rows) != 3*60 {
+		t.Errorf("%d cells, want 3 targets × 60 minutes", len(r.Rows))
+	}
+}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"os"
@@ -133,6 +135,8 @@ func TestFollowChecks(t *testing.T) {
 		"too often":        {cli{follow: true, followEvery: 5 * time.Second}, engine.DateRange{}},
 		"past":             {ok, engine.DateRange{Until: day("2026-12-18")}},
 		"alert, no follow": {cli{followEvery: time.Minute, alerts: alertFlags{{Text: "5xx>2%"}}}, engine.DateRange{}},
+		"quiet too long":   {cli{follow: true, followEvery: time.Minute, alertQuiet: 25 * time.Hour}, engine.DateRange{}},
+		"quiet negative":   {cli{follow: true, followEvery: time.Minute, alertQuiet: -time.Second}, engine.DateRange{}},
 	} {
 		if err := checkFollow(c.c, c.dates, now); err == nil {
 			t.Errorf("%s: no error", name)
@@ -166,5 +170,56 @@ func TestAlertFlags(t *testing.T) {
 	}
 	if err := fs.Parse([]string{"--alert", "cpu>2%"}); err == nil {
 		t.Fatal("a bad rule was taken")
+	}
+}
+
+func TestCheckCheck(t *testing.T) {
+	rule := alertFlags{{Text: "5xx>2%"}}
+	if err := checkCheck(cli{alerts: rule}); err != nil {
+		t.Error(err)
+	}
+	for name, c := range map[string]cli{
+		"no rule": {},
+		"follow":  {alerts: rule, follow: true},
+		"execute": {alerts: rule, execute: "SELECT 1"},
+		"repl":    {alerts: rule, repl: true},
+	} {
+		if checkCheck(c) == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestReportCheck(t *testing.T) {
+	alerts := []engine.Alert{
+		{Rule: "5xx>2%", Table: "alb_logs", Firing: true, Value: "5xx 6.1%", Detail: "31 of 509 requests in the newest 5 min of logs"},
+		{Rule: "p95>800ms", Table: "alb_logs", Value: "p95 120 ms", Detail: "498 timed requests in the newest 5 min of logs"},
+		{Rule: "p99>2s", Table: "alb_logs", Detail: "3 timed requests in the newest 5 min of logs"},
+	}
+	var b strings.Builder
+	err := reportCheck(&b, alerts, false)
+	var ce codeError
+	if !errors.As(err, &ce) || ce.code != 1 || ce.err != nil {
+		t.Fatalf("firing: %v", err)
+	}
+	want := "FIRING  5xx>2% on alb_logs: 5xx 6.1% (31 of 509 requests in the newest 5 min of logs)\n" +
+		"OK      p95>800ms on alb_logs: p95 120 ms (498 timed requests in the newest 5 min of logs)\n" +
+		"UNKNOWN p99>2s on alb_logs: too few requests to judge (3 timed requests in the newest 5 min of logs)\n"
+	if b.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
+	}
+	b.Reset()
+	if err := reportCheck(&b, alerts[1:], true); err != nil {
+		t.Fatalf("all clear: %v", err)
+	}
+	var js struct {
+		Firing  int
+		Results []struct{ Status, Rule string }
+	}
+	if err := json.Unmarshal([]byte(b.String()), &js); err != nil || js.Firing != 0 || len(js.Results) != 2 || js.Results[1].Status != "unknown" {
+		t.Errorf("json %v %s", err, b.String())
+	}
+	if err := reportCheck(&b, nil, false); !errors.As(err, &ce) || ce.code != 2 {
+		t.Errorf("nothing to check: %v", err)
 	}
 }

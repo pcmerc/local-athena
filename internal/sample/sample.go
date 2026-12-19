@@ -33,7 +33,8 @@ var (
 		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
 		"curl/8.7.1", "ELB-HealthChecker/2.0", "python-requests/2.32.3",
 	}
-	targets = []string{"10.0.1.15", "10.0.2.27", "10.0.3.41"}
+	// Two sets of targets, swapped by a deploy every day at deployAt.
+	targetSets = [2][]string{{"10.0.1.15", "10.0.2.27", "10.0.3.41"}, {"10.0.1.52", "10.0.2.63", "10.0.3.74"}}
 )
 
 const tsLayout = "2006-01-02T15:04:05.000000Z"
@@ -50,6 +51,31 @@ const (
 	incidentStart = 14*time.Hour + 5*time.Minute
 	incidentLen   = 30 * time.Minute
 )
+
+// A rolling deploy every day from deployAt replaces the targets, one a
+// minute for deployLen, so the dashboard marks a deploy just before the
+// incident (and on every other day, a deploy with nothing after it).
+const (
+	deployAt  = 13*time.Hour + 55*time.Minute
+	deployLen = 3 * time.Minute
+)
+
+// targetsAt is who answers requests at ts.
+func targetsAt(ts time.Time) []string {
+	ts = ts.UTC()
+	day := ts.Truncate(24 * time.Hour)
+	set := (day.Unix() / 86400) % 2
+	since := ts.Sub(day.Add(deployAt))
+	if since < 0 {
+		return targetSets[set]
+	}
+	if since >= deployLen {
+		return targetSets[1-set]
+	}
+	// Mid-deploy: the first n targets are new.
+	n := int(since/time.Minute) + 1
+	return append(append([]string{}, targetSets[1-set][:n]...), targetSets[set][n:]...)
+}
 
 func line(r *rand.Rand, ts time.Time, incident bool) string {
 	s, _ := albLine(r, ts, incident)
@@ -75,6 +101,7 @@ func albLine(r *rand.Rand, ts time.Time, incident bool) (string, albHit) {
 	if r.Float64() < 0.02 {
 		client = fmt.Sprintf("2001:db8::%x", 1+r.Intn(9999))
 	}
+	targets := targetsAt(ts)
 	target := pick(r, targets)
 	var elbCode, tgtCode, targetS, tgtField, reqS, respS, errReason string
 	slow := 1.0
@@ -293,7 +320,7 @@ func writeScanners(dir string, r *rand.Rand, day time.Time, files int) (string, 
 	lay := layout{gzip: true, line: func(r *rand.Rand, ts time.Time, _ bool) string {
 		q := reqs[k]
 		k++
-		target := pick(r, targets) + ":8080"
+		target := pick(r, targetsAt(ts)) + ":8080"
 		secs := fmt.Sprintf("%.3f", 0.002+r.Float64()*0.02)
 		return strings.Join([]string{
 			"https", ts.UTC().Format(tsLayout), lb, fmt.Sprintf("%s:%d", q.client, 1024+r.Intn(64512)), target,

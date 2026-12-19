@@ -36,7 +36,7 @@ type request struct {
 // incident one back end fails and the rest slow down.
 func newRequest(r *rand.Rand, ts time.Time, incident bool) request {
 	p := pick(r, paths)
-	q := request{ts: ts, verb: p.verb, path: p.path, target: pick(r, targets), agent: pick(r, agents),
+	q := request{ts: ts, verb: p.verb, path: p.path, target: pick(r, targetsAt(ts)), agent: pick(r, agents),
 		client: fmt.Sprintf("%d.%d.%d.%d", 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254)),
 		bytes:  200 + r.Intn(49800), incident: incident, latency: -1}
 	slow := 1.0
@@ -44,7 +44,7 @@ func newRequest(r *rand.Rand, ts time.Time, incident bool) request {
 		slow = 4
 	}
 	switch x := r.Float64(); {
-	case incident && q.target == targets[2] && x < 0.75:
+	case incident && q.target == targetsAt(ts)[2] && x < 0.75:
 		q.status = 502
 		if x < 0.25 {
 			q.status = 504
@@ -140,7 +140,7 @@ var layouts = map[string]layout{
 			proto := pick(r, []string{"tlsv12", "tlsv13", "tlsv13"})
 			return fmt.Sprintf(`tls 2.0 %s net/demo-nlb/c6e77e28c25b2234 g3d4b5e8bb8464cd %d.%d.%d.%d:%d %s:443 %d %d %d %d - %s - ECDHE-RSA-AES128-GCM-SHA256 %s x25519 mqtt.example.com - - - %s`,
 				ts.UTC().Format("2006-01-02T15:04:05"), 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254), 1024+r.Intn(64512),
-				pick(r, targets), 1000+r.Intn(600000), hs, 100+r.Intn(5000), 100+r.Intn(50000), cert, proto,
+				pick(r, targetsAt(ts)), 1000+r.Intn(600000), hs, 100+r.Intn(5000), 100+r.Intn(50000), cert, proto,
 				ts.Add(-time.Duration(r.Intn(600))*time.Second).UTC().Format("2006-01-02T15:04:05"))
 		},
 	},
@@ -208,7 +208,7 @@ var layouts = map[string]layout{
 		},
 		line: func(r *rand.Rand, ts time.Time, incident bool) string {
 			src := fmt.Sprintf("%d.%d.%d.%d", 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254))
-			dst, port, action, proto := pick(r, targets), pick(r, []int{443, 443, 443, 8080, 5432}), "ACCEPT", 6
+			dst, port, action, proto := pick(r, targetsAt(ts)), pick(r, []int{443, 443, 443, 8080, 5432}), "ACCEPT", 6
 			switch x := r.Float64(); {
 			case incident && x < 0.5: // a scan from one address
 				src, port, action = "198.51.100.66", 1+r.Intn(1024), "REJECT"

@@ -27,6 +27,8 @@ type Status struct {
 	MaxTime    any           `json:"max_time"`
 	Follow     *FollowStatus `json:"follow,omitempty"`
 	Alerts     []Alert       `json:"alerts,omitempty"`
+	// AlertHistory: the alerts since the start, newest first.
+	AlertHistory []AlertEpisode `json:"alert_history,omitempty"`
 }
 
 // Status returns the data's generation and how following is going. It is
@@ -40,6 +42,7 @@ func (e *Engine) Status() Status {
 	e.statsMu.RUnlock()
 	st.Follow = e.followStatus()
 	st.Alerts = e.Alerts()
+	st.AlertHistory = e.AlertHistory()
 	return st
 }
 
