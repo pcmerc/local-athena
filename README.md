@@ -132,6 +132,27 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 - The checks run in the local-athena process: the browser doesn't need to be
   open. Nothing is sent anywhere else. In Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
 
+#### Checking from a script
+
+`local-athena check` runs the same rules once, prints how each stands, and
+exits **1** if any fires (0 if none does, 2 if the logs can't be checked):
+a smoke test after a deploy, or a cron job.
+
+```bash
+local-athena check s3://my-bucket/AWSLogs/... --since 1d --alert '5xx>1%/10m,p95>800ms/10m'
+```
+
+```text
+FIRING  5xx>1%/10m on alb_logs: 5xx 3.4% (51 of 1500 requests in the newest 10 min of logs)
+OK      p95>800ms/10m on alb_logs: p95 212 ms (1449 timed requests in the newest 10 min of logs)
+```
+
+A rule with too few requests to judge prints `UNKNOWN` and doesn't fail
+the check. `--format json` prints the results as JSON instead. It takes
+the usual flags (`--since`, `--cache-dir`, `--profile`…), imports what is
+new into the cache, and leaves no events behind. `stale>20m` checks against
+the clock: no new logs for 20 minutes.
+
 ### Try it without AWS
 
 ```bash
@@ -586,7 +607,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
-| `--alert` | | with `--follow`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access |
