@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -51,6 +52,19 @@ const (
 )
 
 func line(r *rand.Rand, ts time.Time, incident bool) string {
+	s, _ := albLine(r, ts, incident)
+	return s
+}
+
+// albHit is a request as a WAF in front of the load balancer saw it.
+type albHit struct {
+	at                        time.Time
+	client, verb, path, agent string
+	root                      string // X-Ray root of the trace ID
+}
+
+// albLine is line, and the request it logs.
+func albLine(r *rand.Rand, ts time.Time, incident bool) (string, albHit) {
 	p := pick(r, paths)
 	scheme := pick(r, []string{"https", "https", "https", "http"})
 	port := 443
@@ -109,19 +123,23 @@ func line(r *rand.Rand, ts time.Time, incident bool) string {
 	if scheme == "https" && r.Float64() < 0.3 {
 		typ = "h2"
 	}
+	// Drawn in the order the fields need them, so the logs stay as they were.
+	var agent, root string
+	pickAgent := func() string { agent = pick(r, agents); return agent }
+	newRoot := func() string { root = fmt.Sprintf("1-%08x-%024x", ts.Unix(), r.Uint64()); return root }
 	fields := []string{
 		typ, ts.UTC().Format(tsLayout), lb,
 		fmt.Sprintf("%s:%d", client, 1024+r.Intn(64512)), tgtField,
 		reqS, targetS, respS, elbCode, tgtCode,
 		fmt.Sprint(100 + r.Intn(1900)), fmt.Sprint(200 + r.Intn(49800)),
 		fmt.Sprintf(`"%s %s://shop.example.com:%d%s HTTP/1.1"`, p.verb, scheme, port, p.path),
-		`"` + pick(r, agents) + `"`, cipher, proto, targetGroup,
-		fmt.Sprintf(`"Root=1-%08x-%024x"`, ts.Unix(), r.Uint64()), domain, certF, fmt.Sprint(r.Intn(3)),
+		`"` + pickAgent() + `"`, cipher, proto, targetGroup,
+		`"Root=` + newRoot() + `"`, domain, certF, fmt.Sprint(r.Intn(3)),
 		created.UTC().Format(tsLayout), `"forward"`, `"-"`, `"` + errReason + `"`,
 		`"` + tgtField + `"`, `"` + tgtCode + `"`, `"-"`, `"-"`, fmt.Sprintf("TID_%016x", r.Uint64()),
 		`"-"`, `"-"`, `"-"`,
 	}
-	return strings.Join(fields, " ")
+	return strings.Join(fields, " "), albHit{at: created, client: client, verb: p.verb, path: p.path, agent: agent, root: root}
 }
 
 // Options control Write.
@@ -160,10 +178,23 @@ func Write(dir string, o Options) ([]string, error) {
 		formats = []string{o.Format}
 	}
 	r := rand.New(rand.NewSource(o.Seed))
+	// With both ALB and WAF logs, the WAF also logs every request it let
+	// through to the load balancer, under the request's trace ID, as AWS
+	// does. Its own random numbers keep the other logs as they were.
+	link := slices.Contains(formats, "alb") && slices.Contains(formats, "waf")
+	lr := rand.New(rand.NewSource(o.Seed + 1))
 	perFile := max(1, o.Rows/(o.Days*o.FilesPerDay))
 	var written []string
 	for _, format := range formats {
 		lay := layouts[format]
+		var hits []albHit
+		if format == "alb" && link {
+			lay.line = func(r *rand.Rand, ts time.Time, incident bool) string {
+				s, h := albLine(r, ts, incident)
+				hits = append(hits, h)
+				return s
+			}
+		}
 		for d := 0; d < o.Days; d++ {
 			day := o.End.AddDate(0, 0, d-o.Days+1)
 			span := 24 * time.Hour / time.Duration(o.FilesPerDay)
@@ -183,8 +214,35 @@ func Write(dir string, o Options) ([]string, error) {
 					return written, err
 				}
 				written = append(written, path)
+				if len(hits) > 0 {
+					p, err := writeWAFAllows(dir, lr, day, start, i, hits)
+					if err != nil {
+						return written, err
+					}
+					written = append(written, p)
+					hits = hits[:0]
+				}
 			}
 		}
 	}
 	return written, nil
+}
+
+// writeWAFAllows writes the WAF's ALLOW entries for requests that reached
+// the load balancer, as a WAF log file of their own.
+func writeWAFAllows(dir string, r *rand.Rand, day, start time.Time, i int, hits []albHit) (string, error) {
+	waf := layouts["waf"]
+	path := filepath.Join(dir, waf.path(r, day, start, i))
+	stamps := make([]time.Time, len(hits))
+	for k, h := range hits {
+		stamps[k] = h.at
+	}
+	k := 0
+	lay := layout{gzip: true, line: func(r *rand.Rand, ts time.Time, _ bool) string {
+		h := hits[k]
+		k++
+		q := request{client: h.client, verb: h.verb, path: h.path, agent: h.agent}
+		return wafJSON(r, ts, q, pick(r, countries), "ALLOW", "Default_Action", "REGULAR", "", h.root)
+	}}
+	return path, writeFile(path, lay, r, stamps, [2]time.Time{})
 }

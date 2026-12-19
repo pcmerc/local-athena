@@ -26,6 +26,13 @@ var ALB = func() *Format {
 		},
 		byLines: anyLine(regexp.MustCompile(`^(http|https|h2|grpcs|ws|wss) \d{4}-\d\d-\d\dT\S+ app/`)),
 		Samples: albSamples,
+		Trace: &Trace{
+			ID: "trace_id", IDName: "trace_id", XRay: true, Client: "client_ip",
+			Summary: `time, elb, elb_status_code AS status, request_verb AS method, request_url AS url,
+       target_processing_time AS target_s,
+       CASE WHEN target_ip IS NULL THEN '-' ELSE target_ip || ':' || coalesce(CAST(target_port AS VARCHAR), '') END AS target,
+       error_reason, trace_id`,
+		},
 		Dash: &Dash{
 			Status:    "elb_status_code",
 			Upstream:  "target_status_code",

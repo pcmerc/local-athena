@@ -218,3 +218,34 @@ func TestDashboardAPI(t *testing.T) {
 		t.Errorf("bad time: %d %v", code, out)
 	}
 }
+
+func TestTraceAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, _ := do(t, ts, "POST", "/api/trace", "", `{"id":"x"}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	code, out := do(t, ts, "POST", "/api/dashboard", s.Token, `{"last":-1}`)
+	if code != 200 || out["trace_id_column"] != "trace_id" {
+		t.Fatalf("dashboard: %d %v", code, out["trace_id_column"])
+	}
+	res := out["panels"].(map[string]any)["requests"].(map[string]any)["result"].(map[string]any)
+	var id string
+	for i, c := range res["columns"].([]any) {
+		if c == "trace_id" {
+			id = res["rows"].([]any)[0].([]any)[i].(string)
+		}
+	}
+	body, _ := json.Marshal(map[string]string{"id": id})
+	code, out = do(t, ts, "POST", "/api/trace", s.Token, string(body))
+	if code != 200 || out["id"] != id || out["table"] != "alb_logs" || out["request"] == nil || out["nearby"] == nil {
+		t.Fatalf("trace: %d %v", code, out)
+	}
+	code, out = do(t, ts, "POST", "/api/trace", s.Token, `{"id":"' OR 1=1 --"}`)
+	if code != 404 || out["kind"] != "not_found" {
+		t.Errorf("unknown id: %d %v", code, out)
+	}
+	code, out = do(t, ts, "POST", "/api/trace", s.Token, `{}`)
+	if code != 400 {
+		t.Errorf("empty: %d %v", code, out)
+	}
+}

@@ -399,6 +399,34 @@ select {
   background-repeat: no-repeat;
 }
 
+.panel.wide { grid-column: 1 / -1; }
+.panel.wide .mini-wrap { max-height: calc(420px * var(--ts)); overflow: auto; }
+.panel.wide .mini th { position: sticky; top: 0; background: var(--panel); }
+
+/* ------------------------------------------------------------------ trace */
+.trace-find { display: flex; gap: 6px; align-items: center; flex: 1 1 calc(360px * var(--ts)); max-width: calc(640px * var(--ts)); }
+.trace-find input {
+  flex: 1; min-width: 0; font: calc(12.5px * var(--ts)) var(--mono); padding: 5px 9px; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+}
+.trace-find .btn.small { margin: 0; }
+.trace-intro { color: var(--muted); max-width: calc(720px * var(--ts)); line-height: 1.55; }
+.trace-intro p { margin: 0 0 8px; }
+.trace-body { display: flex; flex-direction: column; gap: 14px; }
+.trace-sub { color: var(--muted); font-weight: 400; margin-left: 6px; font-size: calc(12px * var(--ts)); }
+.record { columns: calc(440px * var(--ts)); column-gap: 0; font: calc(12px * var(--ts))/1.45 var(--mono); margin: 0; padding: 6px 0 8px; }
+.record .kv { display: grid; grid-template-columns: calc(170px * var(--ts)) minmax(0, 1fr); break-inside: avoid; border-bottom: 1px solid var(--border); }
+.record dt, .record dd { margin: 0; padding: 3px 12px; }
+.record dt { color: var(--muted); font-family: var(--sans); font-weight: 600; font-size: calc(11.5px * var(--ts)); }
+.record dd { overflow-wrap: anywhere; white-space: pre-wrap; }
+.record dd.null { color: var(--null); font-style: italic; }
+.mini tbody tr.anchor td { background: var(--accent-soft); font-weight: 600; }
+.mini tbody tr.anchor td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.trace-part { border-top: 1px solid var(--border); }
+.trace-part:first-of-type { border-top: 0; }
+.trace-part h4 { margin: 8px 12px 0; font-size: calc(12px * var(--ts)); font-weight: 650; display: flex; align-items: center; gap: 8px; }
+.trace-part h4 .btn.small { margin: 0 0 0 auto; }
+
 /* ---------------------------------------------------------- result charts */
 .toolbar .seg button { padding: 4px 12px; }
 .seg button:disabled { opacity: .45; cursor: default; background: var(--panel); }

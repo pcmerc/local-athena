@@ -40,7 +40,8 @@ type Format struct {
 	Table   string // default table name
 	Columns []Column
 	Samples []Sample
-	Dash    *Dash // nil: no incident dashboard
+	Dash    *Dash  // nil: no incident dashboard
+	Trace   *Trace // nil: its rows are not requests to trace
 
 	parse    func(rel, src string) string
 	unparsed func(rel, src string) string

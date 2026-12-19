@@ -77,7 +77,11 @@ FROM r
 		Title:   "AWS WAF",
 		Table:   "waf_logs",
 		Columns: columnsOf(cols),
-		parse:   parse,
+		Trace: &Trace{
+			ID: "httprequest.requestid", IDName: "requestid", Client: "client_ip",
+			Summary: "time, action, terminatingruleid AS rule, httpsourcename AS source, httpmethod AS method, host, uri, httprequest.requestid AS requestid",
+		},
+		parse: parse,
 		unparsed: func(rel, src string) string {
 			return ctes(rel) + fmt.Sprintf(`
 SELECT %s AS source_file, line
