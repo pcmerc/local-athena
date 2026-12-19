@@ -324,6 +324,7 @@
     $("error").classList.add("hidden");
     $("copy").disabled = $("download").disabled = true;
     shown = null;
+    setResultMode("table");
     if (!res) { $("status").textContent = "Pick a sample on the left or write a query, then press Run."; return; }
     if (!res.ok) {
       $("status").textContent = res.cancelled ? "" : "Query failed.";
@@ -350,6 +351,7 @@
     grid.append(el("thead", {}, head), el("tbody"));
     renderMore();
     $("grid-wrap").scrollTop = 0;
+    setResultMode((tabs[active] && tabs[active].mode) || "table");
   }
 
   function fmtMs(ms) { return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`; }
@@ -416,6 +418,7 @@
     $("grid").tBodies[0].replaceChildren();
     shown.rendered = 0;
     renderMore();
+    renderResultChart();
   }
 
   $("copy").addEventListener("click", async () => {
@@ -443,6 +446,141 @@
     f.elements.filename.value = name + ".csv";
     f.submit();
   });
+
+
+  // ------------------------------------------------------- result charts
+  const TIME_TYPE = /^(DATE|TIMESTAMP.*)$/i;
+  const MAX_BARS = 500;
+  const PALETTE = 6;
+  const resultTime = (v) => {
+    let s = String(v);
+    if (/^\d{4}-\d\d-\d\d$/.test(s)) s += "T00:00:00Z";
+    else {
+      s = s.replace(" ", "T");
+      if (/[+-]\d\d$/.test(s)) s += ":00";
+      else if (!/([zZ]|[+-]\d\d:?\d\d)$/.test(s)) s += "Z";
+    }
+    return new Date(s);
+  };
+  const fmtNum = (v) => v == null ? "NULL" : Number.isInteger(v) ? fmtInt(v) : v.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  const fmtAxis = (v) => Math.abs(v) >= 1e4 ? fmtCompact(v) : +v.toFixed(4) + "";
+
+  // The chart settings for d: the tab's own if its columns still exist,
+  // else a guess (time or first text column on X, number columns on Y).
+  function chartConfig(d) {
+    const tab = tabs[active];
+    const numeric = d.types.map((t) => NUMERIC.test(t));
+    const ys = d.columns.filter((_, i) => numeric[i]);
+    const c = tab.chart;
+    if (c && (c.x === "" || d.columns.includes(c.x)) && c.y.length && c.y.every((y) => ys.includes(y) && y !== c.x)) return c;
+    // Numbers that label rather than measure: status codes, ids, ports, hours.
+    const LABELISH = /(code|^id$|_id$|port|year|month|^day|hour|minute|priority|rank)/i;
+    const xi = d.types.findIndex((t) => TIME_TYPE.test(t));
+    // Else the text column that tells rows apart best.
+    let text = "", most = 0;
+    d.columns.forEach((col, i) => {
+      if (numeric[i]) return;
+      const distinct = new Set(d.rows.map((r) => r[i])).size;
+      if (distinct > most) { most = distinct; text = col; }
+    });
+    const x = xi >= 0 ? d.columns[xi] : text || ys.find((y) => LABELISH.test(y)) || (ys.length > 1 ? ys[0] : "");
+    let y = ys.filter((v) => v !== x);
+    if (y.some((v) => !LABELISH.test(v))) y = y.filter((v) => !LABELISH.test(v));
+    // Only series on a scale like the first one's, so none is flattened.
+    const peak = (col) => { const i = d.columns.indexOf(col); return Math.max(...d.rows.map((r) => Math.abs(Number(r[i]) || 0))); };
+    const p0 = peak(y[0]) || 1;
+    y = y.filter((v, k) => k === 0 || (peak(v) <= p0 * 20 && peak(v) * 20 >= p0)).slice(0, 4);
+    return { kind: xi >= 0 ? "line" : "bar", x, y };
+  }
+
+  // Shows the results as a table or a chart; save keeps the choice with the tab.
+  function setResultMode(mode, save) {
+    const chartable = !!(shown && shown.res.data.types.some((t) => NUMERIC.test(t)) && shown.res.data.rows.length);
+    if (save && tabs[active]) { tabs[active].mode = mode; saveTabs(); }
+    if (mode === "chart" && !chartable) mode = "table";
+    document.querySelectorAll("#result-mode button").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+    document.querySelector('#result-mode [data-mode="chart"]').disabled = !chartable;
+    $("grid-wrap").classList.toggle("hidden", mode === "chart");
+    $("result-chart").classList.toggle("hidden", mode !== "chart");
+    if (mode === "chart") renderResultChart();
+  }
+  $("result-mode").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b && !b.disabled) setResultMode(b.dataset.mode, true);
+  });
+
+  function updateChart(change) {
+    const d = shown.res.data;
+    tabs[active].chart = { ...chartConfig(d), ...change };
+    saveTabs();
+    renderResultChart();
+  }
+  $("rc-kind").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) updateChart({ kind: b.dataset.kind }); });
+  $("rc-x").addEventListener("change", (e) => {
+    const x = e.target.value, c = chartConfig(shown.res.data);
+    let y = c.y.filter((v) => v !== x);
+    if (!y.length) y = shown.res.data.columns.filter((col, i) => col !== x && NUMERIC.test(shown.res.data.types[i])).slice(0, 1);
+    updateChart({ x, y });
+  });
+
+  function renderResultChart() {
+    if (!shown || $("result-chart").classList.contains("hidden")) return;
+    const d = shown.res.data;
+    const c = chartConfig(d);
+    const xi = d.columns.indexOf(c.x);
+    const xTime = xi >= 0 && TIME_TYPE.test(d.types[xi]);
+
+    document.querySelectorAll("#rc-kind button").forEach((b) => b.classList.toggle("active", b.dataset.kind === c.kind));
+    const xs = $("rc-x");
+    xs.replaceChildren(el("option", { value: "", text: "(row number)" }), ...d.columns.map((col) => el("option", { value: col, text: col })));
+    xs.value = c.x;
+    const yBox = $("rc-y");
+    yBox.replaceChildren();
+    d.columns.forEach((col, i) => {
+      if (!NUMERIC.test(d.types[i]) || col === c.x) return;
+      const k = c.y.indexOf(col);
+      yBox.append(el("button", { class: "ychip" + (k >= 0 ? " on" : ""), title: k >= 0 ? "Hide this series" : "Show this series", onclick: () => {
+        const y = k >= 0 ? c.y.filter((v) => v !== col) : [...c.y, col];
+        if (y.length) updateChart({ y });
+      } }, el("i", { class: k >= 0 ? "pal-" + (k % PALETTE) : "" }), col));
+    });
+
+    // Rows in table order, or by time when X is a time.
+    let order = shown.order.slice();
+    if (xTime) order = order.filter((k) => d.rows[k][xi] != null).sort((a, b) => resultTime(d.rows[a][xi]) - resultTime(d.rows[b][xi]));
+    let note = "";
+    if (c.kind === "bar" && order.length > MAX_BARS) { note = `First ${fmtInt(MAX_BARS)} of ${fmtInt(order.length)} rows`; order = order.slice(0, MAX_BARS); }
+    if (d.truncated) note = (note ? note + " · " : "") + `only the first ${fmtInt(d.limit)} rows were fetched`;
+    $("rc-note").textContent = note;
+
+    const times = xTime ? order.map((k) => resultTime(d.rows[k][xi])) : null;
+    const dateOnly = xTime && /^DATE$/i.test(d.types[xi]);
+    const oneDay = times && times.length && dayStr(times[0]) === dayStr(times[times.length - 1]);
+    const label = (i) => {
+      if (xi < 0) return String(order[i] + 1);
+      if (xTime) return dateOnly ? dayStr(times[i]) : oneDay ? hhmm(times[i]) : fmtWhen(times[i]);
+      const v = d.rows[order[i]][xi];
+      return v == null ? "NULL" : typeof v === "object" ? JSON.stringify(v) : String(v);
+    };
+    const fullLabel = (i) => xTime ? (dateOnly ? dayStr(times[i]) + " " + times[i].getUTCFullYear() : String(d.rows[order[i]][xi])) : label(i);
+    const series = c.y.map((col, k) => {
+      const ci = d.columns.indexOf(col);
+      return { label: col, cls: "pal-" + (k % PALETTE), values: order.map((r) => { const v = d.rows[r][ci]; return v == null ? null : Number(v); }) };
+    });
+    const plot = $("rc-plot");
+    const height = Math.max(180, $("result-chart").clientHeight - plot.offsetTop + $("result-chart").offsetTop - 12);
+    let chart;
+    chart = plotChart(plot, {
+      n: order.length, series, kind: c.kind, label, height, fmtY: fmtAxis,
+      onHover: (i, ev) => {
+        chart && chart.showGuide(i);
+        if (i < 0) { hideTip(); return; }
+        showTip(ev, el("div", { class: "th", text: c.x ? `${c.x}: ${fullLabel(i)}` : `Row ${order[i] + 1}` }),
+          ...series.map((s) => tipRow(s.cls, s.label, fmtNum(s.values[i]))));
+      },
+    });
+  }
+  new ResizeObserver(() => { if (view === "sql") renderResultChart(); }).observe($("results"));
 
   // ------------------------------------------------------------- history
   function addHistory(r) {
@@ -479,6 +617,8 @@
     try {
       const s = await api("/api/reload", {});
       await Promise.all([loadInfo(), loadSchema()]);
+      dashStale = true;
+      if (view === "dashboard") loadDashboard();
       flash(b, s.files_loaded_now ? `+${fmtInt(s.files_loaded_now)} files` : "No new files");
     } catch (e) {
       alert("Reload failed:\n" + e.message);
@@ -487,6 +627,487 @@
       if (b.textContent === "Reloading…") b.textContent = "Reload logs";
     }
   });
+
+  // ----------------------------------------------------------- dashboard
+  const SVG = "http://www.w3.org/2000/svg";
+  const svgEl = (tag, attrs = {}) => {
+    const n = document.createElementNS(SVG, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    return n;
+  };
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const pad2 = (n) => String(n).padStart(2, "0");
+  // Times from the server are UTC: RFC 3339, or "YYYY-MM-DD HH:MM:SS".
+  const parseTs = (s) => new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : s.replace(" ", "T") + "Z");
+  const hhmm = (d) => pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
+  const dayStr = (d) => MONTHS[d.getUTCMonth()] + " " + d.getUTCDate();
+  const fmtWhen = (d, withDate = true) => (withDate ? dayStr(d) + " " : "") + hhmm(d);
+  const fmtSpan = (s) => s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 ? `${+(s / 3600).toFixed(1)} h` :
+    s === 86400 ? "1 day" : `${+(s / 86400).toFixed(1)} days`;
+  const fmtBucketShort = (s) => s < 3600 ? `${s / 60} min` : s < 86400 ? `${s / 3600} h` : "day";
+  const fmtBucket = (s) => s < 3600 ? `${s / 60}-minute` : s < 86400 ? `${s / 3600}-hour` : "1-day";
+  const fmtSec = (v) => v == null ? "–" : v < 1 ? `${Math.round(v * 1000)} ms` : `${v.toFixed(2)} s`;
+  const fmtPct = (v) => v == null ? "–" : v === 0 ? "0%" : v < 0.01 ? "<0.01%" : v < 10 ? `${v.toFixed(2)}%` : `${v.toFixed(1)}%`;
+  const fmtBytes = (b) => { if (b == null) return "–"; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; b = Number(b); while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; } return `${b < 10 && i ? b.toFixed(1) : Math.round(b)} ${u[i]}`; };
+  const fmtCompact = (n) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${+(n / 1e3).toFixed(1)}k` : fmtInt(n);
+  const toLocalInput = (d) => d.toISOString().slice(0, 16);
+
+  // Rows of a result as objects keyed by column name.
+  const rowsOf = (res) => res.rows.map((r) => Object.fromEntries(res.columns.map((c, i) => [c, r[i]])));
+  const num = (v) => (v == null ? null : Number(v));
+
+  const FILTER_LABELS = { elb: "Load balancer", path: "Path", target: "Target", client_ip: "Client", user_agent: "User agent", status: "Status" };
+  let dash = Object.assign({ last: 0, from: "", to: "", filter: {} }, store.get("dash", {}));
+  let dashHistory = [];
+  let dashData = null;
+  let dashCtrl = null;
+  let dashStale = true;
+  let hoverI = -1;
+
+  const saveDash = () => store.set("dash", dash);
+
+  function setDash(next) {
+    dashHistory.push(JSON.parse(JSON.stringify(dash)));
+    if (dashHistory.length > 50) dashHistory.shift();
+    dash = Object.assign({ last: 0, from: "", to: "", filter: {} }, next);
+    saveDash();
+    loadDashboard();
+  }
+  function zoomTo(from, to) {
+    setDash({ ...dash, last: 0, from: from.toISOString(), to: to.toISOString() });
+  }
+  function addFilter(key, value) {
+    if (value == null || value === "") return;
+    setDash({ ...dash, filter: { ...dash.filter, [key]: String(value) } });
+  }
+  $("dash-back").addEventListener("click", () => {
+    if (!dashHistory.length) return;
+    dash = dashHistory.pop();
+    saveDash();
+    loadDashboard();
+  });
+  $("dash-presets").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) setDash({ ...dash, last: +b.dataset.last, from: "", to: "" });
+  });
+  const onWhen = () => {
+    const f = $("dash-from").value, t = $("dash-to").value;
+    if (f && t) setDash({ ...dash, last: 0, from: f + ":00Z", to: t + ":00Z" });
+  };
+  $("dash-from").addEventListener("change", onWhen);
+  $("dash-to").addEventListener("change", onWhen);
+  $("dash-elb").addEventListener("change", (e) => {
+    const filter = { ...dash.filter };
+    if (e.target.value) filter.elb = e.target.value; else delete filter.elb;
+    setDash({ ...dash, filter });
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && view === "dashboard" && dashHistory.length) $("dash-back").click();
+  });
+
+  async function loadDashboard() {
+    dashStale = false;
+    if (dashCtrl) dashCtrl.abort();
+    const ctrl = (dashCtrl = new AbortController());
+    $("dash-progress").classList.remove("hidden");
+    $("dash-progress").classList.add("indeterminate");
+    $("dash-status").textContent = "Loading…";
+    renderDashControls();
+    try {
+      const d = await api("/api/dashboard", { last: dash.last, from: dash.from, to: dash.to, filter: dash.filter }, ctrl.signal);
+      if (ctrl !== dashCtrl) return;
+      dashData = d;
+      $("dash-error").classList.add("hidden");
+      renderDashboard();
+    } catch (e) {
+      if (ctrl !== dashCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      $("dash-error").textContent = e.message;
+      $("dash-error").classList.remove("hidden");
+      $("dash-status").textContent = "";
+    } finally {
+      if (ctrl === dashCtrl) {
+        $("dash-progress").classList.add("hidden");
+        dashCtrl = null;
+      }
+    }
+  }
+
+  function renderDashControls() {
+    $("dash-back").disabled = !dashHistory.length;
+    const d = dashData;
+    document.querySelectorAll("#dash-presets button").forEach((b) => {
+      const last = +b.dataset.last;
+      b.classList.toggle("active", dash.last === last);
+    });
+    if (d) {
+      $("dash-from").value = toLocalInput(parseTs(d.from));
+      $("dash-to").value = toLocalInput(parseTs(d.to));
+      $("dash-from").min = $("dash-to").min = toLocalInput(parseTs(d.data_from));
+      $("dash-from").max = $("dash-to").max = toLocalInput(new Date(parseTs(d.data_to).getTime() + 60000));
+    }
+    const chips = $("dash-filters");
+    chips.replaceChildren();
+    for (const [k, v] of Object.entries(dash.filter)) {
+      if (k === "elb" && d && d.elbs.length > 1) continue; // shown by the picker
+      chips.append(el("span", { class: "chip", title: `${FILTER_LABELS[k] || k}: ${v}` },
+        el("span", { class: "k", text: (FILTER_LABELS[k] || k) + ":" }), " ", el("span", { class: "v", text: v }),
+        el("button", { class: "x", text: "×", title: "Remove this filter", onclick: () => {
+          const filter = { ...dash.filter };
+          delete filter[k];
+          setDash({ ...dash, filter });
+        } })));
+    }
+    const sel = $("dash-elb");
+    const elbs = d ? d.elbs.slice() : [];
+    if (dash.filter.elb && !elbs.includes(dash.filter.elb)) elbs.unshift(dash.filter.elb);
+    sel.classList.toggle("hidden", elbs.length < 2);
+    sel.replaceChildren(el("option", { value: "", text: "All load balancers" }), ...elbs.map((x) => el("option", { value: x, text: x })));
+    sel.value = dash.filter.elb || "";
+  }
+
+  function renderDashboard() {
+    const d = dashData;
+    if (!d) return;
+    renderDashControls();
+    const from = parseTs(d.from), to = parseTs(d.to);
+    const tot = rowsOf(d.panels.totals.result)[0];
+    $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}`;
+    renderKpis(tot, (to - from) / 1000);
+    renderCharts();
+    renderPanels();
+  }
+
+  function renderKpis(t, seconds) {
+    const box = $("dash-kpis");
+    box.replaceChildren();
+    const req = num(t.requests), prevReq = num(t.prev_requests);
+    const rate = (n, of) => (of ? (100 * n) / of : null);
+    const r5 = rate(num(t.s5xx), req), r4 = rate(num(t.s4xx), req);
+    const p5 = rate(num(t.prev_s5xx), prevReq), p4 = rate(num(t.prev_s4xx), prevReq);
+    // A change: relative for counts and times, in points for rates. bad: which way is worse.
+    const delta = (cur, prev, kind, bad) => {
+      if (!prevReq || cur == null || prev == null) return el("span", { class: "delta muted", text: "nothing before to compare" });
+      let diff, text;
+      if (kind === "pts") { diff = cur - prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff).toFixed(2)} pts`; }
+      else { if (!prev) return el("span", { class: "delta muted", text: "new" }); diff = (cur - prev) / prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff * 100).toFixed(0)}%`; }
+      const small = Math.abs(diff) < 0.05; // under 0.05 points, or under 5%
+      const cls = small ? "muted" : bad === 0 ? "" : (diff > 0) === (bad > 0) ? "bad" : "good";
+      return el("span", { class: "delta " + cls, title: "Compared with the same length of time just before", text: text + " vs before" });
+    };
+    const tile = (label, value, sub, d, cls = "") => box.append(el("div", { class: "kpi " + cls },
+      el("div", { class: "label", text: label }), el("div", { class: "value", text: value }),
+      el("div", { class: "sub", text: sub }), d));
+    tile("Requests", fmtCompact(req), `${(req / seconds).toFixed(req / seconds < 10 ? 2 : 0)} per second`, delta(req, prevReq, "rel", 0));
+    tile("5xx errors", fmtPct(r5), `${fmtInt(num(t.s5xx))} · ${fmtInt(num(t.elb_5xx))} from the load balancer`, delta(r5, p5, "pts", 1), r5 >= 1 ? "alert" : "");
+    tile("4xx errors", fmtPct(r4), `${fmtInt(num(t.s4xx))} requests`, delta(r4, p4, "pts", 1));
+    tile("p95 response", fmtSec(num(t.p95)), `p50 ${fmtSec(num(t.p50))} · target time`, delta(num(t.p95), num(t.prev_p95), "rel", 1));
+    tile("p99 response", fmtSec(num(t.p99)), "slowest 1% of requests", delta(num(t.p99), num(t.prev_p99), "rel", 1));
+    tile("Clients", fmtCompact(num(t.clients)), `${fmtBytes(t.sent_bytes)} sent`, delta(num(t.clients), num(t.prev_clients), "rel", 0));
+  }
+
+  // ---- charts
+  const STATUS_SERIES = [
+    { key: "s2xx", label: "2xx", cls: "c-2xx" }, { key: "s3xx", label: "3xx", cls: "c-3xx" },
+    { key: "s4xx", label: "4xx", cls: "c-4xx" }, { key: "s5xx", label: "5xx", cls: "c-5xx" },
+  ];
+  const ERROR_SERIES = [{ key: "r5", label: "5xx %", cls: "c-5xx" }, { key: "r4", label: "4xx %", cls: "c-4xx" }];
+  const LAT_SERIES = [{ key: "p50", label: "p50", cls: "c-p50" }, { key: "p95", label: "p95", cls: "c-p95" }, { key: "p99", label: "p99", cls: "c-p99" }];
+
+  function seriesPoints() {
+    return rowsOf(dashData.panels.series.result).map((r) => {
+      const req = num(r.requests);
+      return { t: parseTs(r.bucket), requests: req, s2xx: num(r.s2xx), s3xx: num(r.s3xx), s4xx: num(r.s4xx), s5xx: num(r.s5xx),
+        elb5: num(r.elb_5xx), r5: req ? (100 * num(r.s5xx)) / req : null, r4: req ? (100 * num(r.s4xx)) / req : null,
+        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99) };
+    });
+  }
+
+  // Round axis bounds and step covering lo..hi (and 0).
+  function niceScale(lo, hi) {
+    lo = Math.min(0, lo || 0); hi = Math.max(0, hi || 0);
+    if (hi === lo) hi = lo + 1;
+    const raw = (hi - lo) / 4, mag = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+    return { min: Math.floor(lo / step) * step, max: Math.ceil(hi / step) * step, step };
+  }
+
+  // plotChart draws an SVG chart of n points into plot, shared by the
+  // dashboard and query results. series: [{ label, cls, values }].
+  // kind: "line", "bar" (grouped) or "stack". label(i): the x label of point i.
+  // Callbacks get point indexes: onHover(i, event) (i = -1 on leave),
+  // onSelect(a, b) after a drag, onClick(i).
+  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick }) {
+    plot.replaceChildren();
+    const W = Math.max(320, plot.clientWidth), H = height, L = 60, R = 10, T = 8, B = 22;
+    const pw = W - L - R, ph = H - T - B;
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "chart-svg" });
+    let lo = 0, hi = 0;
+    for (let i = 0; i < n; i++) {
+      if (kind === "stack") hi = Math.max(hi, series.reduce((a, s) => a + (s.values[i] || 0), 0));
+      else for (const s of series) { const v = s.values[i]; if (v != null) { hi = Math.max(hi, v); lo = Math.min(lo, v); } }
+    }
+    const sc = niceScale(lo, hi);
+    const y = (v) => T + ph - ((v - sc.min) / (sc.max - sc.min)) * ph;
+    const bw = pw / Math.max(n, 1);
+    const x = (i) => L + i * bw;
+    for (let v = sc.min; v <= sc.max + sc.step / 2; v += sc.step) {
+      svg.append(svgEl("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "grid-line" + (Math.abs(v) < sc.step / 1e6 ? " zero" : "") }));
+      const t = svgEl("text", { x: L - 6, y: y(v) + 3.5, class: "axis", "text-anchor": "end" });
+      t.textContent = fmtY(Math.abs(v) < sc.step / 1e6 ? 0 : v);
+      svg.append(t);
+    }
+    // X labels: about one per 110px, truncated to fit.
+    const every = Math.max(1, Math.ceil(110 / bw));
+    const maxChars = Math.max(4, Math.floor((every * bw - 8) / 6.2));
+    for (let i = 0; i < n; i += every) {
+      if (x(i) + bw / 2 > W - R - 34 && i) break; // would run off the right edge
+      let s = label(i);
+      if (s == null) continue;
+      s = String(s);
+      if (s.length > maxChars) s = s.slice(0, maxChars - 1) + "…";
+      const t = svgEl("text", { x: x(i) + bw / 2, y: H - 6, class: "axis", "text-anchor": "middle" });
+      t.textContent = s;
+      svg.append(t);
+    }
+    const base = y(Math.max(sc.min, 0));
+    if (kind === "stack") {
+      const gap = bw > 4 ? Math.min(2, bw * 0.15) : 0;
+      for (let i = 0; i < n; i++) {
+        let acc = 0;
+        for (const s of series) {
+          const v = s.values[i] || 0;
+          if (v <= 0) continue;
+          const y0 = y(acc), y1 = y(acc + v);
+          svg.append(svgEl("rect", { x: x(i) + gap / 2, y: y1, width: Math.max(0.6, bw - gap), height: Math.max(0.5, y0 - y1), class: s.cls }));
+          acc += v;
+        }
+      }
+    } else if (kind === "bar") {
+      const gap = bw > 6 ? Math.min(6, bw * 0.2) : 0;
+      const sw = Math.max(0.6, (bw - gap) / series.length);
+      for (let i = 0; i < n; i++) {
+        series.forEach((s, k) => {
+          const v = s.values[i];
+          if (v == null) return;
+          const yv = y(v);
+          svg.append(svgEl("rect", { x: x(i) + gap / 2 + k * sw, y: Math.min(yv, base), width: sw, height: Math.max(0.5, Math.abs(base - yv)), class: s.cls }));
+        });
+      }
+    } else {
+      for (const s of series) {
+        let d = "", pen = false;
+        const lone = [];
+        for (let i = 0; i < n; i++) {
+          const v = s.values[i];
+          if (v == null) { pen = false; continue; }
+          const px = x(i) + bw / 2, py = y(v);
+          if (!pen && (i + 1 >= n || s.values[i + 1] == null)) lone.push([px, py]);
+          d += (pen ? "L" : "M") + px.toFixed(1) + " " + py.toFixed(1);
+          pen = true;
+        }
+        if (d) svg.append(svgEl("path", { d, class: "line " + s.cls }));
+        for (const [px, py] of lone) svg.append(svgEl("circle", { cx: px, cy: py, r: 2.2, class: "dot " + s.cls }));
+      }
+    }
+    const guide = svgEl("rect", { class: "guide hidden", y: T, height: ph });
+    const sel = svgEl("rect", { class: "selection hidden", y: T, height: ph });
+    const hit = svgEl("rect", { x: L, y: T, width: pw, height: ph, class: "hit" + (onSelect || onClick ? " zoomable" : "") });
+    svg.append(guide, sel, hit);
+    plot.append(svg);
+    const chart = {
+      showGuide(i) {
+        if (i < 0) { guide.classList.add("hidden"); return; }
+        guide.setAttribute("x", x(i));
+        guide.setAttribute("width", Math.max(1, bw));
+        guide.classList.remove("hidden");
+      },
+      showSelection(a, b) {
+        if (a < 0) { sel.classList.add("hidden"); return; }
+        sel.setAttribute("x", x(a));
+        sel.setAttribute("width", (b - a + 1) * bw);
+        sel.classList.remove("hidden");
+      },
+    };
+    const idx = (ev) => {
+      const r = svg.getBoundingClientRect();
+      return Math.min(n - 1, Math.max(0, Math.floor((ev.clientX - r.left - L) / bw)));
+    };
+    let dragFrom = -1;
+    hit.addEventListener("mousemove", (ev) => {
+      const i = idx(ev);
+      if (onHover) onHover(i, ev);
+      if (dragFrom >= 0 && onSelect) chart.onDrag && chart.onDrag(Math.min(dragFrom, i), Math.max(dragFrom, i));
+    });
+    hit.addEventListener("mouseleave", () => onHover && onHover(-1));
+    if (onSelect || onClick) {
+      hit.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        dragFrom = idx(ev);
+        const up = (e2) => {
+          document.removeEventListener("mouseup", up);
+          const a = Math.min(dragFrom, idx(e2)), b = Math.max(dragFrom, idx(e2));
+          dragFrom = -1;
+          if (chart.onDrag) chart.onDrag(-1);
+          if (b > a && onSelect) onSelect(a, b);
+          else if (b === a && onClick) onClick(a);
+        };
+        document.addEventListener("mouseup", up);
+      });
+    }
+    return chart;
+  }
+
+  // Places the shared tooltip near the pointer.
+  function showTip(ev, ...rows) {
+    const tip = $("dash-tip");
+    tip.replaceChildren(...rows);
+    tip.classList.remove("hidden");
+    const r = tip.getBoundingClientRect();
+    let left = ev.clientX + 14, top = ev.clientY + 14;
+    if (left + r.width > innerWidth - 8) left = ev.clientX - r.width - 14;
+    if (top + r.height > innerHeight - 8) top = innerHeight - r.height - 8;
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  }
+  const hideTip = () => $("dash-tip").classList.add("hidden");
+  const tipRow = (cls, label, value) => el("div", { class: "tr" }, el("i", { class: cls }), el("span", { text: label }), el("b", { text: value }));
+
+  const charts = [];
+  function renderCharts() {
+    const pts = seriesPoints();
+    charts.length = 0;
+    const bucketMs = dashData.bucket_seconds * 1000;
+    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact }));
+    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v) }));
+    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec }));
+    for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES]]) {
+      const lg = document.querySelector(`.legend[data-for="${id}"]`);
+      lg.replaceChildren(...series.map((s) => el("span", { class: "lg" }, el("i", { class: s.cls }), s.label)));
+    }
+    let peak = -1;
+    pts.forEach((p, i) => { if (p.s5xx > 0 && (peak < 0 || p.r5 > pts[peak].r5)) peak = i; });
+    $("dash-peak").textContent = peak < 0 ? "no 5xx errors" :
+      `worst ${fmtBucketShort(dashData.bucket_seconds)}: ${fmtPct(pts[peak].r5)} 5xx at ${fmtWhen(pts[peak].t, true)}`;
+    charts.pts = pts;
+    charts.bucketMs = bucketMs;
+  }
+
+  function drawChart(fig, pts, series, { stacked = false, fmt }) {
+    const n = pts.length;
+    const multiDay = n && dayStr(pts[0].t) !== dayStr(pts[n - 1].t);
+    const chart = plotChart(fig.querySelector(".plot"), {
+      n, kind: stacked ? "stack" : "line", fmtY: fmt,
+      series: series.map((s) => ({ ...s, values: pts.map((p) => p[s.key]) })),
+      label: (i) => dashData.bucket_seconds >= 86400 ? dayStr(pts[i].t) : multiDay ? fmtWhen(pts[i].t, true) : hhmm(pts[i].t),
+      onHover: (i, ev) => setHover(i, ev),
+      onSelect: (a, b) => zoomTo(pts[a].t, new Date(pts[b].t.getTime() + charts.bucketMs)),
+      onClick: (i) => zoomAround(i),
+    });
+    chart.onDrag = (a, b) => { for (const c of charts) c.showSelection(a, b); };
+    return chart;
+  }
+
+  // A click on a bucket: the few buckets around it, which the server then
+  // draws at a finer resolution.
+  function zoomAround(i) {
+    const pts = charts.pts, bm = charts.bucketMs;
+    if (!pts[i] || bm <= 60000 && pts.length <= 15) return;
+    const start = Math.max(pts[0].t.getTime(), pts[i].t.getTime() - 2 * bm);
+    const end = Math.min(parseTs(dashData.to).getTime(), pts[i].t.getTime() + 3 * bm);
+    zoomTo(new Date(start), new Date(end));
+  }
+
+  function setHover(i, ev) {
+    hoverI = i;
+    for (const c of charts) c.showGuide(i);
+    if (i < 0) { hideTip(); return; }
+    const p = charts.pts[i];
+    const end = new Date(p.t.getTime() + charts.bucketMs);
+    showTip(ev,
+      el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
+      tipRow("", "Requests", fmtInt(p.requests)),
+      ...STATUS_SERIES.filter((s) => p[s.key]).map((s) => tipRow(s.cls, s.label, fmtInt(p[s.key]))),
+      ...(p.elb5 ? [tipRow("c-5xx", "5xx from the load balancer", fmtInt(p.elb5))] : []),
+      tipRow("c-5xx", "5xx rate", fmtPct(p.r5)), tipRow("c-4xx", "4xx rate", fmtPct(p.r4)),
+      ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))));
+  }
+
+  // ---- tables
+  const PANELS = [
+    { id: "errors", title: "Errors by status and reason", key: "status", col: "status",
+      hint: "Click a row to see only that status code" },
+    { id: "paths", title: "Paths with the most errors", key: "path", col: "path",
+      hint: "Numbers and UUIDs in paths are grouped as {n} and {uuid}" },
+    { id: "targets", title: "Targets", key: "target", col: "target",
+      hint: "elb_5xx: the load balancer answered 5xx itself (target unreachable, timed out or none healthy)" },
+    { id: "slow_paths", title: "Slowest paths", key: "path", col: "path", hint: "Target response time, paths with 5+ requests" },
+    { id: "clients", title: "Top clients", key: "client_ip", col: "client_ip" },
+    { id: "user_agents", title: "Top user agents", key: "user_agent", col: "user_agent" },
+  ];
+
+  function renderPanels() {
+    const box = $("dash-panels");
+    box.replaceChildren();
+    for (const p of PANELS) {
+      const panel = dashData.panels[p.id];
+      if (!panel) continue;
+      const res = panel.result;
+      const head = el("div", { class: "panel-head" }, el("h3", { text: p.title }),
+        el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
+          onclick: () => { setView("sql"); openSql(panel.sql, p.title, true); } }));
+      const card = el("section", { class: "panel" }, head);
+      if (p.hint) card.append(el("div", { class: "panel-hint", text: p.hint }));
+      if (!res.rows.length) {
+        card.append(el("div", { class: "panel-empty", text: "Nothing in this range." }));
+        box.append(card);
+        continue;
+      }
+      const numeric = res.types.map((t) => NUMERIC.test(t));
+      const reqCol = res.columns.indexOf("requests");
+      const maxReq = Math.max(...res.rows.map((r) => Number(r[reqCol]) || 0));
+      const keyCol = res.columns.indexOf(p.col);
+      const table = el("table", { class: "mini" });
+      table.append(el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", text: c })))));
+      const body = el("tbody");
+      for (const r of res.rows) {
+        const value = r[keyCol];
+        const active = dash.filter[p.key] === String(value);
+        const tr = el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${FILTER_LABELS[p.key].toLowerCase()} ${value === "" ? "(empty)" : value}`,
+          onclick: () => { if (!active) addFilter(p.key, value === "" ? "" : value); } });
+        r.forEach((v, i) => {
+          const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
+          const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : ""), text: t === "" ? "(empty)" : t });
+          if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
+          if (t.length > 60) td.title = t;
+          tr.append(td);
+        });
+        body.append(tr);
+      }
+      table.append(body);
+      card.append(el("div", { class: "mini-wrap" }, table));
+      box.append(card);
+    }
+  }
+
+  let resizeTimer;
+  new ResizeObserver(() => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { if (dashData && view === "dashboard") renderCharts(); }, 120);
+  }).observe($("dash-charts"));
+
+  // --------------------------------------------------------------- views
+  let view = store.get("view", "dashboard");
+  function setView(v) {
+    view = v;
+    store.set("view", v);
+    document.querySelectorAll(".view-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
+    $("view-dashboard").classList.toggle("hidden", v !== "dashboard");
+    $("view-sql").classList.toggle("hidden", v !== "sql");
+    if (v === "dashboard" && dashStale) loadDashboard();
+    else if (v === "dashboard" && dashData) renderCharts();
+    if (v === "sql") { refresh(); ed.focus(); }
+  }
+  document.querySelectorAll(".view-btn").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
 
   // ----------------------------------------------------------------- go
   (async () => {
@@ -507,6 +1128,6 @@
     renderTabs();
     renderHistory();
     saveTabs();
-    ed.focus();
+    setView(view === "sql" ? "sql" : "dashboard");
   })();
 })();

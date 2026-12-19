@@ -43,7 +43,17 @@ const tsLayout = "2006-01-02T15:04:05.000000Z"
 func pick[T any](r *rand.Rand, xs []T) T { return xs[r.Intn(len(xs))] }
 
 // Line returns one synthetic ALB log line for a response sent at ts.
-func Line(r *rand.Rand, ts time.Time) string {
+func Line(r *rand.Rand, ts time.Time) string { return line(r, ts, false) }
+
+// The incident Write stages on the last day, so the dashboard has something
+// to find: one target stops answering (502s and 504s) and the others slow
+// down under the extra load.
+const (
+	incidentStart = 14*time.Hour + 5*time.Minute
+	incidentLen   = 30 * time.Minute
+)
+
+func line(r *rand.Rand, ts time.Time, incident bool) string {
 	p := pick(r, paths)
 	scheme := pick(r, []string{"https", "https", "https", "http"})
 	port := 443
@@ -56,7 +66,17 @@ func Line(r *rand.Rand, ts time.Time) string {
 	}
 	target := pick(r, targets)
 	var elbCode, tgtCode, targetS, tgtField, reqS, respS, errReason string
+	slow := 1.0
+	if incident {
+		slow = 4
+	}
 	switch x := r.Float64(); {
+	case incident && target == targets[2] && x < 0.75:
+		elbCode, tgtCode, targetS, tgtField, reqS, respS = "502", "-", "-1", target+":8080", "0.000", "-1"
+		errReason = "TargetConnectionError"
+		if x < 0.25 {
+			elbCode, errReason = "504", "-"
+		}
 	case x < 0.01: // client closed the connection before the target answered
 		elbCode, tgtCode, targetS, tgtField, reqS, respS, errReason = "460", "-", "-1", "-", "-1", "-1", "-"
 	case x < 0.03:
@@ -77,7 +97,7 @@ func Line(r *rand.Rand, ts time.Time) string {
 			tgtCode = "500"
 		}
 		elbCode = tgtCode
-		targetS = fmt.Sprintf("%.3f", math.Max(0.001, math.Exp(r.NormFloat64()*0.6)*p.base))
+		targetS = fmt.Sprintf("%.3f", math.Max(0.001, math.Exp(r.NormFloat64()*0.6)*p.base*slow))
 		tgtField, reqS, respS, errReason = target+":8080", "0.000", "0.000", "-"
 	}
 	var secs float64
@@ -150,7 +170,11 @@ func Write(dir string, o Options) ([]string, error) {
 			name := fmt.Sprintf("%s_elasticloadbalancing_%s_%s_%s_10.0.0.%d_%08x.log.gz",
 				account, region, strings.ReplaceAll(lb, "/", "."), start.Format("20060102T1504Z"), i+10, r.Uint32())
 			path := filepath.Join(folder, name)
-			if err := writeGzip(path, r, stamps); err != nil {
+			var inc [2]time.Time
+			if d == o.Days-1 {
+				inc = [2]time.Time{day.Add(incidentStart), day.Add(incidentStart + incidentLen)}
+			}
+			if err := writeGzip(path, r, stamps, inc); err != nil {
 				return written, err
 			}
 			written = append(written, path)
@@ -159,14 +183,16 @@ func Write(dir string, o Options) ([]string, error) {
 	return written, nil
 }
 
-func writeGzip(path string, r *rand.Rand, stamps []time.Time) error {
+// writeGzip writes a line per stamp; those inside inc are part of the incident.
+func writeGzip(path string, r *rand.Rand, stamps []time.Time, inc [2]time.Time) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	zw := gzip.NewWriter(f)
 	for _, ts := range stamps {
-		if _, err := fmt.Fprintln(zw, Line(r, ts)); err != nil {
+		in := !ts.Before(inc[0]) && ts.Before(inc[1])
+		if _, err := fmt.Fprintln(zw, line(r, ts, in)); err != nil {
 			f.Close()
 			return err
 		}

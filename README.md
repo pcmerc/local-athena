@@ -122,6 +122,29 @@ To build the image yourself: `docker build -t local-athena .`
 
 ## The browser UI
 
+It opens on the **Dashboard**, built for "what just happened?":
+
+- Six figures for the time range: requests, 5xx and 4xx rates (5xx split into
+  the load balancer's own and the targets'), p95 and p99 target response
+  time, and distinct clients, each compared with the same length of time just
+  before.
+- Charts of requests by status, error rate and p50/p95/p99 response time,
+  with the worst bucket called out. Drag across a chart to zoom in, or click a
+  bar to look at the few minutes around it at finer resolution. **Back**
+  (or `Esc`) undoes it.
+- Tables of errors by status and reason, paths with the most errors and the
+  slowest paths (numbers and UUIDs grouped, so `/orders/{n}`), targets,
+  clients and user agents. Click a row to filter the whole dashboard by it;
+  **Open in SQL** takes the panel's query to the editor.
+- Ranges from the last 15 minutes to the last 7 days *of the logs* (not of the
+  clock, since logs are often a few days old), all of them, or exact UTC
+  times. With several load balancers in the logs, a picker narrows to one.
+
+`local-athena sample` stages a 30-minute outage at 14:05 UTC on its last day
+(one target failing, the rest slowing down) to try this on.
+
+The **SQL** view:
+
 - SQL editor with highlighting, tabs that survive a page reload, and
   `Ctrl/⌘+Enter` to run (it runs the selection if there is one).
 - Tables sidebar: every column with its type and meaning. Click a column to
@@ -131,6 +154,9 @@ To build the image yourself: `docker build -t local-athena .`
 - Results grid: click a header to sort, click a cell to expand it, **Copy**
   as tab-separated text, **Download CSV** for every row (not just the ones
   shown).
+- **Chart** any result: a line over time when there's a time column, bars per
+  value otherwise. Pick the X column and which number columns to plot; each
+  tab remembers its choice.
 - Progress bar and **Cancel** for long queries, plus a history of what you ran.
 
 The server listens on `127.0.0.1` only, checks the `Host` header (so other

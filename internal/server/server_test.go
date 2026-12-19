@@ -190,3 +190,31 @@ func TestExport(t *testing.T) {
 		t.Fatalf("bad sql export: %d %s", res.StatusCode, b)
 	}
 }
+
+func TestDashboardAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, _ := do(t, ts, "POST", "/api/dashboard", "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	code, out := do(t, ts, "POST", "/api/dashboard", s.Token, `{"last":-1}`)
+	if code != 200 {
+		t.Fatalf("dashboard: %d %v", code, out)
+	}
+	panels := out["panels"].(map[string]any)
+	for _, p := range []string{"totals", "series", "errors", "paths", "slow_paths", "targets", "clients", "user_agents"} {
+		if _, ok := panels[p]; !ok {
+			t.Errorf("panel %s missing", p)
+		}
+	}
+	totals := panels["totals"].(map[string]any)["result"].(map[string]any)["rows"].([]any)[0].([]any)
+	if totals[0].(float64) != 200 {
+		t.Errorf("requests = %v, want 200", totals[0])
+	}
+	if out["from"] != out["data_from"] || out["bucket_seconds"].(float64) <= 0 {
+		t.Errorf("range: %v - %v, bucket %v", out["from"], out["to"], out["bucket_seconds"])
+	}
+	code, out = do(t, ts, "POST", "/api/dashboard", s.Token, `{"from":"yesterday","to":"today"}`)
+	if code != 400 || !strings.Contains(out["error"].(string), "yesterday") {
+		t.Errorf("bad time: %d %v", code, out)
+	}
+}
