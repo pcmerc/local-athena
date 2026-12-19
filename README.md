@@ -934,3 +934,16 @@ release is `v0.1.0`. Put `[skip release]` in a commit message to leave that
 commit out. To force a bump, run the **Release** workflow by hand; that
 works on an already released commit too, to re-cut it as a minor or major
 version.
+
+Each archive also gets a signed build provenance attestation, which says
+the release workflow built it from that commit. To check a download:
+
+```bash
+gh attestation verify local-athena_<version>_linux_amd64.tar.gz --repo pcmerc/local-athena
+```
+
+The workflows pin every action to a commit and every base image to a
+digest, and check out the code without keeping the token (only the job that
+pushes the tag keeps it). Dependabot opens a pull request when a pinned
+action, image or Go module has an update; the manylinux image in
+`scripts/build-linux.sh` is moved by hand.

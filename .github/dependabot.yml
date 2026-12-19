@@ -1,0 +1,23 @@
+# Keeps the pinned actions (commit SHAs) and base images (digests) current,
+# and the Go modules, with a pull request for each update. The manylinux
+# image in scripts/build-linux.sh is pinned there and moved by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      aws-sdk:
+        patterns: ["github.com/aws/*"]
