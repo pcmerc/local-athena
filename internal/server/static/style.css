@@ -544,6 +544,7 @@ select {
 .mini td.wrap { white-space: normal; max-width: none; min-width: calc(18em * var(--ts)); }
 .mini th.n, .mini td.n { text-align: right; font-variant-numeric: tabular-nums; }
 .mini td.null { color: var(--null); font-style: italic; }
+.mini td .sub { font: calc(11px * var(--ts))/1.35 var(--sans); color: var(--muted); white-space: normal; }
 .mini tbody tr { cursor: pointer; }
 .mini tbody tr:hover td { background: var(--accent-soft); }
 .mini tbody tr.active td { background: var(--accent-soft); cursor: default; font-weight: 600; }

@@ -509,16 +509,21 @@ It opens on the **Dashboard**, built for "what just happened?":
   (or `Esc`) undoes it.
 - **What changed**: the range against the period it is compared with. It
   lists what moved most: a target whose 5xx rate jumped, a path that got
-  slow, a status code that appeared, a client or user agent that turned up
-  with a flood of requests or went quiet. A rate counts only when it rose
+  slow, a status code that appeared, a client, user agent or
+  [kind of client](#kinds-of-client) that turned up with a flood of
+  requests or went quiet. A rate counts only when it rose
   above both its own rate before and everyone else's now. So when one
   target fails and every path fails with it, the target is listed, not each
   path. Click a row to filter by it. Over a long range a short spike can be
   lost; drag across it on a chart to compare it with the minutes before.
 - Tables of errors by status and reason, paths with the most errors and the
   slowest paths (numbers and UUIDs grouped, so `/orders/{n}`), targets,
-  clients and user agents. Click a row to filter the whole dashboard by it;
+  clients and user agents (each with its kind, software and operating
+  system). Click a row to filter the whole dashboard by it;
   **Open in SQL** takes the panel's query to the editor.
+- **Kinds of client**: requests by browsers, phones and tablets, bots and
+  scripts, with each kind's busiest software. Click one to see only that
+  kind. See [Kinds of client](#kinds-of-client).
 - **Suspicious clients**: clients flagged for what they did, not how much.
   The signals are probing for secrets and admin pages (`/.env`, `/.git/`,
   `/wp-login.php`, `/phpmyadmin`, backups, path traversal and the like), a
@@ -707,6 +712,52 @@ To use other `.mmdb` files instead, such as MaxMind GeoLite2 (free with an
 account) or IPinfo Lite, pass them, or the folder they're in, with
 `--geoip`. Several files work as one: a country database and an ASN
 database together give both. `--geoip off` turns GeoIP off.
+
+### Kinds of client
+
+The **Kinds of client** panel sorts requests by what each client's
+User-Agent header says it is:
+
+| Kind | What counts |
+|---|---|
+| `browser` | a browser (or an app that names itself) on a desktop or laptop |
+| `mobile` | a browser or app on a phone or tablet |
+| `bot` | a crawler, monitor or other bot that says it is one: Googlebot, bingbot, ELB-HealthChecker, kube-probe, uptime checkers, Censys |
+| `script` | an HTTP library, command-line tool or scanner: curl, wget, python-requests, Go, Java, okhttp, the AWS CLI and SDKs, sqlmap, Nuclei, … |
+| `other` | a user agent the rules don't know |
+| `none` | no user agent at all (empty or `-`) |
+
+Click a row to filter the dashboard by that kind (`#dashboard&ua_kind=bot`
+in a link); the filter takes those six words and nothing else. A user agent
+is only what the client says it is: a scanner can call itself Chrome, so a
+kind is a lead, not proof. The **Suspicious clients** panel goes by what
+clients did instead.
+
+SQL gets five functions over a User-Agent header. They take text and
+return NULL for NULL:
+
+```sql
+SELECT ua_kind(user_agent) AS kind, ua_family(user_agent) AS software, count(*)
+FROM alb_logs
+GROUP BY ALL ORDER BY 3 DESC;
+```
+
+| Function | Returns |
+|---|---|
+| `ua_kind(ua)` | `browser`, `mobile`, `bot`, `script`, `other`, or `none` for no header |
+| `ua_family(ua)` | the browser, bot or library, such as `Chrome`, `Googlebot` or `curl`; `Other` if not known |
+| `ua_version(ua)` | the family's version, such as `120.0.6099` |
+| `ua_os(ua)` | the operating system, such as `Windows`, `Mac OS X`, `iOS` or `Android`; `Other` if not known |
+| `ua_device(ua)` | the device, such as `iPhone`, `Mac` or `Spider` (a bot); `Other` if not known |
+
+Headers are read on your machine with [ua-parser](https://github.com/ua-parser/uap-core)'s
+rules (uap-core v0.18.0, Apache License 2.0). The rules are bundled in
+`internal/useragent`, and their license, `LICENSE-uap-core`, ships in every
+release archive and in the image. The kinds are local-athena's own on
+top of them: ua-parser names the software, and local-athena sorts it.
+Only the first 2,048 bytes of a header are read. Each header is read once
+and remembered (up to 100,000 of them), and the panels and the filter read
+each distinct header once, not each request.
 
 The **SQL** view:
 
@@ -1073,7 +1124,8 @@ DLLs.
 Layout: `internal/alb` (log format and parsing SQL), `internal/engine`
 (DuckDB, import, queries), `internal/s3sync`, `internal/server` (HTTP API and
 the embedded UI in `static/`), `internal/repl`, `internal/sample`,
-`internal/geoip` (`.mmdb` lookups and the DB-IP download).
+`internal/geoip` (`.mmdb` lookups and the DB-IP download), `internal/useragent`
+(User-Agent parsing with ua-parser's bundled rules).
 
 ### Releases
 

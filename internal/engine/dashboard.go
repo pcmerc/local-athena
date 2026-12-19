@@ -22,6 +22,7 @@ type DashboardFilter struct {
 	Target    string `json:"target,omitempty"` // what the targets panel lists, such as ip:port
 	ClientIP  string `json:"client_ip,omitempty"`
 	UserAgent string `json:"user_agent,omitempty"`
+	UAKind    string `json:"ua_kind,omitempty"` // a kind of client, by its user agent: browser, bot…
 	Status    string `json:"status,omitempty"`  // 502, 4xx or 5xx
 	Country   string `json:"country,omitempty"` // the client's, by GeoIP: US, or - for unknown
 	ASN       string `json:"asn,omitempty"`     // the client's network, by GeoIP: AS16509, or -
@@ -324,7 +325,7 @@ func checkText(what, s string) error {
 func (f DashboardFilter) check() error {
 	for _, v := range []struct{ what, s string }{
 		{"load balancer", f.Group}, {"path", f.Path}, {"target", f.Target}, {"client", f.ClientIP},
-		{"user agent", f.UserAgent}, {"status", f.Status}, {"country", f.Country}, {"network", f.ASN}, {"TLS version", f.TLS},
+		{"user agent", f.UserAgent}, {"kind-of-client", f.UAKind}, {"status", f.Status}, {"country", f.Country}, {"network", f.ASN}, {"TLS version", f.TLS},
 		{"source", f.Source},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
@@ -372,6 +373,13 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool) ([]str
 	}
 	if f.UserAgent != "" {
 		w = append(w, "coalesce("+d.UserAgent+", '') = "+alb.SQLString(f.UserAgent))
+	}
+	if f.UAKind != "" {
+		c, err := uaKindWhere(table, d.UserAgent, f.UAKind)
+		if err != nil {
+			return nil, err
+		}
+		w = append(w, c)
 	}
 	if f.TLS != "" {
 		cond, ok := tlsVersions[f.TLS]
@@ -679,16 +687,56 @@ GROUP BY 1
 ORDER BY requests DESC
 LIMIT 10`),
 
-		"user_agents": q(`SELECT coalesce({ua}, '') AS user_agent,
-       count(*) AS requests,
-       count(DISTINCT {client}) AS clients,
-       count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS "4xx",
-       count(*) FILTER (WHERE {status} >= 500) AS "5xx"
-FROM {t}
-WHERE {where}
+		// Each user agent read once (ua-parser's rules, bundled).
+		"user_agents": q(`SELECT user_agent, ua_kind(user_agent) AS kind, ` + uaSoftware("user_agent") + ` AS software,
+       requests, clients, "4xx", "5xx"
+FROM (
+  SELECT coalesce({ua}, '') AS user_agent,
+         count(*) AS requests,
+         count(DISTINCT {client}) AS clients,
+         count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS "4xx",
+         count(*) FILTER (WHERE {status} >= 500) AS "5xx"
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1
+  ORDER BY requests DESC
+  LIMIT 10
+)
+ORDER BY requests DESC`),
+
+		// Requests by kind of client: browsers, phones, bots, scripts. Each
+		// user agent is read once; the families are each kind's busiest.
+		"ua_kinds": q(`WITH per AS (
+  SELECT coalesce({ua}, '') AS ua, {client} AS client,
+         count(*) AS n,
+         count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS n4,
+         count(*) FILTER (WHERE {status} >= 500) AS n5
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1, 2
+), k AS (
+  SELECT ua, ua_kind(ua) AS kind, ` + uaName("ua") + ` AS family
+  FROM (SELECT DISTINCT ua FROM per)
+), fam AS (
+  SELECT kind, family, sum(n) AS n,
+         row_number() OVER (PARTITION BY kind ORDER BY sum(n) DESC, family) AS rank
+  FROM per JOIN k USING (ua)
+  WHERE family IS NOT NULL
+  GROUP BY 1, 2
+), top AS (
+  SELECT kind, string_agg(family, ', ' ORDER BY n DESC, family) AS busiest
+  FROM fam
+  WHERE rank <= 3
+  GROUP BY 1
+)
+SELECT kind AS ua_kind, any_value(busiest) AS busiest,
+       sum(n) AS requests,
+       count(DISTINCT client) AS clients,
+       sum(n4) AS "4xx",
+       sum(n5) AS "5xx"
+FROM per JOIN k USING (ua) LEFT JOIN top USING (kind)
 GROUP BY 1
-ORDER BY requests DESC
-LIMIT 10`),
+ORDER BY requests DESC`),
 
 		// Every load balancer (bucket, distribution) in range, unfiltered, for the picker.
 		"groups": q(`SELECT {group} AS grp, count(*) AS requests

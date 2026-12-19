@@ -35,6 +35,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 # glibc and libstdc++, CA certificates for S3, no shell, runs as uid 65532.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS base
 COPY --from=dirs /out/ /
+# The binary bundles ua-parser's rules: their Apache-2.0 notice goes with it.
+COPY internal/useragent/LICENSE-uap-core /usr/share/doc/local-athena/
 # Every flag can be set as LOCAL_ATHENA_<FLAG>; arguments to `docker run`
 # still win. Listening on all interfaces is needed for -p to reach the UI;
 # keep it on this machine by publishing to 127.0.0.1.

@@ -41,6 +41,7 @@ func changesSQL(spec *logformat.Dash, f DashboardFilter, geo, sources bool) stri
 		{key: "group", label: spec.Labels.Group, expr: "CAST({group} AS VARCHAR)", rates: true, slow: true},
 		{key: "client_ip", label: "Client", expr: "CAST({client} AS VARCHAR)", rates: true},
 		{key: "user_agent", label: "User agent", expr: "coalesce({ua}, '')", rates: true},
+		{key: "ua_kind", label: "Kind of client", rates: true}, // from d_user_agent, below
 		// Status codes only change in number: 4xx and 5xx ones.
 		{key: "status", label: "Status", expr: "CASE WHEN {status} >= 400 THEN CAST({status} AS VARCHAR) END"},
 	}
@@ -55,7 +56,7 @@ func changesSQL(spec *logformat.Dash, f DashboardFilter, geo, sources bool) stri
 	set := map[string]bool{
 		"path": f.Path != "", "target": f.Target != "", "group": f.Group != "", "client_ip": f.ClientIP != "",
 		"user_agent": f.UserAgent != "", "status": f.Status != "", "country": f.Country != "", "asn": f.ASN != "",
-		"source": f.Source != "",
+		"source": f.Source != "", "ua_kind": f.UAKind != "" || f.UserAgent != "",
 	}
 	var cols, sets, keys, values, rates, slow []string
 	for _, d := range dims {
@@ -90,28 +91,31 @@ func changesSQL(spec *logformat.Dash, f DashboardFilter, geo, sources bool) stri
 		return "v.filter_key IN (" + strings.Join(keys, ", ") + ")"
 	}
 
-	geoJoin := ""
+	// Each user agent's kind, and each client's place, worked out once.
+	lookups := `,
+kinds AS (
+  SELECT ua, ua_kind(ua) AS d_ua_kind
+  FROM (SELECT DISTINCT d_user_agent AS ua FROM logrows)
+)`
+	join := " LEFT JOIN kinds ON kinds.ua = logrows.d_user_agent"
 	if geo {
-		geoJoin = `,
+		lookups += `,
 located AS (
   SELECT ip, coalesce(geo_country(ip), '-') AS d_country, coalesce('AS' || geo_asn(ip), '-') AS d_asn
   FROM (SELECT DISTINCT d_client_ip AS ip FROM logrows)
-),
-base AS (SELECT * FROM logrows LEFT JOIN located ON located.ip = logrows.d_client_ip)`
-	}
-	rowsName := "base"
-	if geo {
-		rowsName = "logrows"
+)`
+		join += " LEFT JOIN located ON located.ip = logrows.d_client_ip"
 	}
 
 	// One pass over the two ranges, grouped every way at once; the empty
 	// grouping set is the whole.
-	return `WITH ` + rowsName + ` AS (
+	return `WITH logrows AS (
   SELECT {cur} AS cur, {status} AS st, {lat} AS lat,
          ` + strings.Join(cols, ",\n         ") + `
   FROM {t}
   WHERE {prev_where}
-)` + geoJoin + `,
+)` + lookups + `,
+base AS (SELECT * FROM logrows` + join + `),
 slow AS (
   -- "slow" is slower than 95% of requests before
   SELECT quantile_cont(lat, 0.95) FILTER (WHERE NOT cur AND lat >= 0) AS slow_at FROM base

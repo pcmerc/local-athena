@@ -284,6 +284,10 @@ func Open(opts Options) (*Engine, error) {
 		e.db.Close()
 		return nil, err
 	}
+	if err := e.registerUA(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
 	e.loadUIEvents()
 	return e, nil
 }
@@ -556,7 +560,8 @@ type Info struct {
 	Samples       []Sample      `json:"samples"`
 	Functions     []string      `json:"functions"`
 	Stats         LoadStats     `json:"stats"`
-	GeoIP         *GeoInfo      `json:"geoip,omitempty"`  // nil without a database
+	GeoIP         *GeoInfo      `json:"geoip,omitempty"` // nil without a database
+	UserAgents    UAInfo        `json:"user_agents"`
 	Follow        *FollowStatus `json:"follow,omitempty"` // nil unless following
 	Events        EventsInfo    `json:"events"`
 	Alerts        []Alert       `json:"alerts,omitempty"`
@@ -568,7 +573,7 @@ type Info struct {
 type GeoInfo struct {
 	Files       []geoip.File  `json:"files"`
 	Attribution string        `json:"attribution,omitempty"`
-	Functions   []GeoFunction `json:"functions"`
+	Functions   []SQLFunction `json:"functions"`
 }
 
 func (e *Engine) Info() Info {
@@ -578,6 +583,7 @@ func (e *Engine) Info() Info {
 	}
 	return Info{
 		GeoIP:             geo,
+		UserAgents:        uaInfo(),
 		Source:            e.sourcesText(),
 		Sources:           e.SourceList(),
 		Table:             e.Table(),

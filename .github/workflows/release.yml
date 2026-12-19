@@ -118,6 +118,8 @@ jobs:
           esac
           "$bin" version
           cp README.md "dist/$name/"
+          # The binary bundles ua-parser's rules: their Apache-2.0 notice goes with it.
+          cp internal/useragent/LICENSE-uap-core "dist/$name/"
           if [ "${{ matrix.os }}" = windows ]; then
             (cd dist && 7z a -tzip "$name.zip" "$name" > /dev/null)
             archive="dist/$name.zip"

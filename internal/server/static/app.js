@@ -107,6 +107,13 @@
       info.functions.forEach((f, i) => { if (i) fns.append(", "); fns.append(el("code", { text: f })); });
       fns.append(". Everything else is DuckDB SQL.");
     }
+    const ua = info.user_agents;
+    if (ua && Array.isArray(ua.functions) && ua.functions.length) {
+      const u = el("div", { class: "geo-note" }, "User agents, read on this machine: ");
+      ua.functions.forEach((f, i) => { if (i) u.append(", "); u.append(el("code", { text: f.name + "(user_agent)", title: f.doc })); });
+      u.append(` (ua-parser's rules, ${ua.rules}, Apache License 2.0).`);
+      fns.append(u);
+    }
     if (info.geoip) {
       const g = el("div", { class: "geo-note" }, "Client locations, looked up on this machine: ");
       info.geoip.functions.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + "(ip)", title: f.doc })); });
@@ -1037,7 +1044,7 @@
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
-  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source" };
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
@@ -1051,7 +1058,7 @@
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
-  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status", "country", "asn", "tls", "source"];
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "tls", "source"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -2323,7 +2330,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "clients", title: "Top clients", key: "client_ip" },
     { id: "countries", title: "Countries", key: "country", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
     { id: "networks", title: "Networks", key: "asn", hint: () => geoHint("Whose networks the clients are on (autonomous systems)") },
-    { id: "user_agents", title: "Top user agents", key: "user_agent" },
+    { id: "ua_kinds", title: "Kinds of client", key: "ua_kind", sub: "busiest", tips: () => uaKindDocs(),
+      hint: () => `What each client's user agent says it is, read on this machine with ua-parser's rules${uaRules()}, with each kind's busiest software. A client can claim to be anything. Hover a kind for what it covers; click it to see only that kind.` },
+    { id: "user_agents", title: "Top user agents", key: "user_agent", wide: true,
+      hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       hint: "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF. Click one to filter by it.",
       empty: () => "No client did anything suspicious in this range." },
@@ -2338,6 +2348,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
 
+  const uaRules = () => info && info.user_agents && info.user_agents.rules ? ` (${info.user_agents.rules})` : "";
+  // What each kind of client means, for the kinds panel's rows.
+  const uaKindDocs = () => Object.fromEntries(((info && info.user_agents && info.user_agents.kinds) || []).map((k) => [k.name, k.doc]));
   const geoHint = (h) => h + (info && info.geoip && info.geoip.attribution ? ". " + info.geoip.attribution : "");
   // geoText is a client's GeoIP info in a few words.
   const geoText = (g) => !g ? "" : [g.country && (g.country_name ? `${g.country_name} (${g.country})` : g.country),
@@ -2372,7 +2385,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       // name their own filter: its value is in "value".
       const keyIdx = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
       const keyCol = p.rowKey ? res.columns.indexOf("value") : 0;
-      const shown = res.columns.map((_, i) => i !== keyIdx);
+      // sub: a column shown as a second line under the row's value.
+      const subIdx = p.sub ? res.columns.indexOf(p.sub) : -1;
+      const shown = res.columns.map((_, i) => i !== keyIdx && i !== subIdx);
+      const tips = p.tips ? p.tips() : null;
       const table = el("table", { class: "mini" });
       table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c })] : []))));
       const body = el("tbody");
@@ -2381,9 +2397,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const key = p.rowKey ? String(r[keyIdx]) : p.key;
         const known = !p.rowKey || LINK_FILTERS.includes(key);
         const active = !p.trace && dash.filter[key] === String(value);
+        const doc = tips && tips[String(value)] ? `${value}: ${tips[String(value)]}. ` : "";
         const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
           p.static ? el("tr", { class: "static" }) :
-          el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`,
+          el("tr", { class: active ? "active" : "", title: doc + (active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`),
             onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
         r.forEach((v, i) => {
           if (!shown[i]) return;
@@ -2391,6 +2408,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
           if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
           if (t.length > 60) td.title = visible(t);
+          if (i === keyCol && subIdx >= 0 && r[subIdx] != null && r[subIdx] !== "") td.append(el("div", { class: "sub", text: String(r[subIdx]) }));
           tr.append(td);
         });
         body.append(tr);

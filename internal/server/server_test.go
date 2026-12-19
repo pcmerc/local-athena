@@ -236,7 +236,7 @@ func TestDashboardAPI(t *testing.T) {
 		t.Fatalf("dashboard: %d %v", code, out)
 	}
 	panels := out["panels"].(map[string]any)
-	for _, p := range []string{"totals", "series", "errors", "paths", "slow_paths", "targets", "clients", "user_agents"} {
+	for _, p := range []string{"totals", "series", "errors", "paths", "slow_paths", "targets", "clients", "user_agents", "ua_kinds"} {
 		if _, ok := panels[p]; !ok {
 			t.Errorf("panel %s missing", p)
 		}
