@@ -164,6 +164,14 @@ It opens on the **Dashboard**, built for "what just happened?":
   with the worst bucket called out. Drag across a chart to zoom in, or click a
   bar to look at the few minutes around it at finer resolution. **Back**
   (or `Esc`) undoes it.
+- **What changed**: the range against the one just before it, as long. It
+  lists what moved most: a target whose 5xx rate jumped, a path that got
+  slow, a status code that appeared, a client or user agent that turned up
+  with a flood of requests or went quiet. A rate counts only when it rose
+  above both its own rate before and everyone else's now. So when one
+  target fails and every path fails with it, the target is listed, not each
+  path. Click a row to filter by it. Over a long range a short spike can be
+  lost; drag across it on a chart to compare it with the minutes before.
 - Tables of errors by status and reason, paths with the most errors and the
   slowest paths (numbers and UUIDs grouped, so `/orders/{n}`), targets,
   clients and user agents. Click a row to filter the whole dashboard by it;

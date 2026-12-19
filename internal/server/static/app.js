@@ -1183,6 +1183,12 @@
 
   // ---- tables
   const PANELS = [
+    // Each row says which filter it is (the hidden filter_key column).
+    { id: "changes", title: "What changed", rowKey: "filter_key", wide: true,
+      hint: () => `Compared with the previous ${spanOf()}: error and slow rates that rose above both their own before and everything else's now, and request counts far off the usual. Click a row to filter by it.`,
+      empty: () => num(rowsOf(dashData.panels.totals.result)[0].prev_requests) ?
+        `Nothing stands out against the previous ${spanOf()}. To look at a spike, drag across a chart to zoom in on it; it is then compared with the minutes just before it.` :
+        "There are no logs just before this range to compare it with." },
     { id: "errors", title: "Errors by status and reason", key: "status",
       hint: "Click a row to see only that status code" },
     { id: "paths", title: "Paths with the most errors", key: "path",
@@ -1202,6 +1208,9 @@
   const geoText = (g) => !g ? "" : [g.country && (g.country_name ? `${g.country_name} (${g.country})` : g.country),
     g.asn && `AS${g.asn}${g.org ? " " + g.org : ""}`].filter(Boolean).join(" · ") || "location unknown";
 
+  // "30 min", "day", "3 days": the range's length, after "the previous".
+  const spanOf = () => fmtSpan((parseTs(dashData.to) - parseTs(dashData.from)) / 1000).replace(/^1 day$/, "day");
+
   function renderPanels() {
     const box = $("dash-panels");
     box.replaceChildren();
@@ -1214,27 +1223,34 @@
       const head = el("div", { class: "panel-head" }, el("h3", { text: title }),
         el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
           onclick: () => { setView("sql"); openSql(panel.sql, title, true); } }));
-      const card = el("section", { class: p.trace ? "panel wide" : "panel" }, head);
+      const card = el("section", { class: p.trace || p.wide ? "panel wide" : "panel" }, head);
       if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
       if (!res.rows.length) {
-        card.append(el("div", { class: "panel-empty", text: "Nothing in this range." }));
+        card.append(el("div", { class: "panel-empty", text: p.empty ? p.empty() : "Nothing in this range." }));
         box.append(card);
         continue;
       }
       const numeric = res.types.map((t) => NUMERIC.test(t));
       const reqCol = res.columns.indexOf("requests");
       const maxReq = Math.max(...res.rows.map((r) => Number(r[reqCol]) || 0));
-      const keyCol = 0; // every panel lists what it filters by first
+      // Every panel lists what it filters by first, except one whose rows
+      // name their own filter: its value is in "value".
+      const keyIdx = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
+      const keyCol = p.rowKey ? res.columns.indexOf("value") : 0;
+      const shown = res.columns.map((_, i) => i !== keyIdx);
       const table = el("table", { class: "mini" });
-      table.append(el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", text: c })))));
+      table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c })] : []))));
       const body = el("tbody");
       for (const r of res.rows) {
         const value = r[keyCol];
-        const active = !p.trace && dash.filter[p.key] === String(value);
+        const key = p.rowKey ? String(r[keyIdx]) : p.key;
+        const known = !p.rowKey || LINK_FILTERS.includes(key);
+        const active = !p.trace && dash.filter[key] === String(value);
         const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
-          el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(p.key).toLowerCase()} ${value === "" ? "(empty)" : value}`,
-            onclick: () => { if (!active) addFilter(p.key, value === "" ? "" : value); } });
+          el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`,
+            onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
         r.forEach((v, i) => {
+          if (!shown[i]) return;
           const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
           const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : ""), text: t === "" ? "(empty)" : t });
           if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
