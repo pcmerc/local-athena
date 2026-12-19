@@ -94,8 +94,10 @@ func usableID(s string) bool {
 }
 
 // idMatch is the condition for rows of t carrying the request id or one of
-// the X-Ray ids; "" when t has no IDs or there is nothing to match.
-func idMatch(t *tableSet, id string, xray []string) string {
+// the X-Ray ids; "" when t has no IDs or there is nothing to match. val
+// puts a value in the SQL: a placeholder for what the user typed, a quoted
+// literal for values from the logs (shown in Open in SQL).
+func idMatch(t *tableSet, id string, xray []string, val func(string) string) string {
 	tr := t.format.Trace
 	if tr == nil || tr.ID == "" {
 		return ""
@@ -103,15 +105,15 @@ func idMatch(t *tableSet, id string, xray []string) string {
 	col := "CAST(" + tr.ID + " AS VARCHAR)"
 	var or []string
 	if usableID(id) {
-		or = append(or, col+" = "+alb.SQLString(id))
+		or = append(or, col+" = "+val(id))
 	}
 	for _, x := range xray {
 		if tr.XRay {
 			// A load balancer behind another logs the caller's root with
 			// its own Self ID: contains finds every hop.
-			or = append(or, "contains(lower("+col+"), "+alb.SQLString(x)+")")
+			or = append(or, "contains(lower("+col+"), "+val(x)+")")
 		} else {
-			or = append(or, "lower("+col+") = "+alb.SQLString(x))
+			or = append(or, "lower("+col+") = "+val(x))
 		}
 	}
 	if len(or) == 0 {
@@ -173,30 +175,33 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 	var aTime time.Time
 	for _, t := range tables {
 		tr := t.format.Trace
+		// What the user sent goes in as query parameters, never as SQL.
+		var args []any
+		param := func(v string) string { args = append(args, v); return "?" }
 		var conds []string
 		if usableID(req.ID) {
-			c := idMatch(t, req.ID, reqXRay)
+			c := idMatch(t, req.ID, reqXRay, param)
 			if c == "" {
 				continue // a table without IDs cannot hold this one
 			}
 			conds = append(conds, c)
 		}
 		if !at.IsZero() {
-			conds = append(conds, "time = "+tsLiteral(at))
+			conds = append(conds, "time = CAST("+param(at.UTC().Format(dashTimeLayout))+" AS TIMESTAMP)")
 		}
 		if req.Client != "" {
-			conds = append(conds, "CAST("+tr.Client+" AS VARCHAR) = "+alb.SQLString(req.Client))
+			conds = append(conds, "CAST("+tr.Client+" AS VARCHAR) = "+param(req.Client))
 		}
 		id, order := "NULL", "time"
 		if tr.ID != "" {
 			id = "CAST(" + tr.ID + " AS VARCHAR)"
-			order = "(" + id + " = " + alb.SQLString(req.ID) + ") DESC, time"
+			order = "(" + id + " = " + param(req.ID) + ") DESC, time"
 		}
 		// The row with exactly this ID, else the first in time sharing its
 		// X-Ray root (the first load balancer it passed).
 		q := fmt.Sprintf("SELECT %s, CAST(%s AS VARCHAR), time FROM %s WHERE %s AND time IS NOT NULL ORDER BY %s LIMIT 1",
 			id, tr.Client, t.name, strings.Join(conds, " AND "), order)
-		err := e.db.QueryRowContext(ctx, q).Scan(&aID, &aClient, &aTime)
+		err := e.db.QueryRowContext(ctx, q, args...).Scan(&aID, &aClient, &aTime)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -253,7 +258,7 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 		if t.format.Trace == nil {
 			continue
 		}
-		c := idMatch(t, out.ID, out.XRayIDs)
+		c := idMatch(t, out.ID, out.XRayIDs, alb.SQLString)
 		if c == "" {
 			continue
 		}
