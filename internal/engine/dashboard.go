@@ -124,6 +124,56 @@ type Dashboard struct {
 	ElapsedMS     float64 `json:"elapsed_ms"`
 }
 
+// condsSQL joins filter conditions, or is true when there are none.
+func condsSQL(conds []string) string {
+	if len(conds) == 0 {
+		return "true"
+	}
+	return strings.Join(conds, "\n    AND ")
+}
+
+const (
+	// baselineDays: how many earlier days the normal range is drawn from;
+	// a bucket needs minBaselineDays of them with logs at that time.
+	baselineDays    = 7
+	minBaselineDays = 3
+	maxBaselineSpan = 48 * time.Hour
+)
+
+// baselineSQL is the normal range for each bucket of the series: the
+// lowest and highest requests, 5xx rate and p95 at the same time of day on
+// each of the previous baselineDays days that has logs then. Each earlier
+// day is moved forward onto the range (a whole number of days keeps the
+// buckets aligned), and a day without a request in a bucket counts as 0.
+var baselineSQL = fmt.Sprintf(`WITH hist AS (
+  SELECT time_bucket({interval}, time + to_days(CAST(d.k AS INTEGER))) AS bucket, d.k,
+         count(*) AS requests,
+         count(*) FILTER (WHERE {status} >= 500) AS s5xx,
+         quantile_cont({lat}, 0.95) FILTER (WHERE {ok}) AS p95
+  FROM {t} JOIN range(1, %[1]d) d(k)
+    ON time >= {from} - to_days(CAST(d.k AS INTEGER)) AND time < {to} - to_days(CAST(d.k AS INTEGER))
+  WHERE time >= {from} - INTERVAL %[2]d DAY AND time < {to} - INTERVAL 1 DAY
+    AND {conds}
+  GROUP BY 1, 2
+), grid AS (
+  SELECT b.generate_series AS bucket, d.k
+  FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval}) b, range(1, %[1]d) d(k)
+  WHERE b.generate_series - to_days(CAST(d.k AS INTEGER)) >= {data_from}
+    AND b.generate_series + {interval} - to_days(CAST(d.k AS INTEGER)) <= {data_to}
+), g AS (
+  SELECT grid.bucket, coalesce(h.requests, 0) AS requests,
+         CASE WHEN h.requests > 0 THEN 100.0 * h.s5xx / h.requests END AS r5, h.p95
+  FROM grid LEFT JOIN hist h ON h.bucket = grid.bucket AND h.k = grid.k
+)
+SELECT bucket, count(*) AS days,
+       min(requests) AS req_lo, median(requests) AS req_mid, max(requests) AS req_hi,
+       min(r5) AS r5_lo, max(r5) AS r5_hi,
+       min(p95) AS p95_lo, max(p95) AS p95_hi
+FROM g
+GROUP BY bucket
+HAVING count(*) >= %[3]d
+ORDER BY bucket`, baselineDays+1, baselineDays, minBaselineDays)
+
 // ErrNoDashboard means no table has HTTP logs to chart.
 var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access): use SQL for these")
 
@@ -354,6 +404,8 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 		"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
 		"{heat_interval}", fmt.Sprintf("INTERVAL '%d seconds'", heatBucket),
 		"{from}", tsLiteral(from), "{to}", tsLiteral(to),
+		"{conds}", condsSQL(conds),
+		"{data_from}", tsLiteral(dataFrom), "{data_to}", tsLiteral(dataTo),
 	)
 	fields := strings.NewReplacer(
 		"{status}", spec.Status, "{upstream}", spec.Upstream, "{own}", own,
@@ -578,6 +630,11 @@ FROM r
 GROUP BY 1
 ORDER BY seconds DESC
 LIMIT 10`)
+	}
+	// The normal range: what the previous days looked like at the same time
+	// of day, for ranges where a time of day means something.
+	if bucket < 86400 && span <= maxBaselineSpan {
+		queries["baseline"] = q(baselineSQL)
 	}
 	if c := changesSQL(spec, req.Filter, geo); c != "" {
 		queries["changes"] = q(c)

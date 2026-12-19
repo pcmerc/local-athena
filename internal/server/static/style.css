@@ -22,6 +22,8 @@
   --c-5xx: #d23b55;
   --c-p50: #9aa3b5;
   --c-p95: #5b4fd6;
+  --c-band: rgba(100, 116, 139, .17);
+  --c-band-swatch: rgba(100, 116, 139, .45);
   --c-p99: #d06a24;
   --c-ph0: #7aa6c2;
   --c-ph1: #5b4fd6;
@@ -56,6 +58,8 @@
     --c-5xx: #f2687f;
     --c-p50: #6f7789;
     --c-p95: #9a91f5;
+    --c-band: rgba(148, 163, 184, .16);
+    --c-band-swatch: rgba(148, 163, 184, .45);
     --c-p99: #f0a060;
     --c-ph0: #8fbad6;
     --c-ph1: #9a91f5;
@@ -448,6 +452,11 @@ select {
   background: var(--bg); color: var(--text);
 }
 .events-form .btn { justify-self: start; }
+.chart-svg .band { fill: var(--c-band); stroke: none; pointer-events: none; }
+.chart-svg .out-dot { fill: var(--danger); stroke: var(--panel); stroke-width: 1.5; pointer-events: none; }
+.lg i.c-band, .tip i.c-band { background: var(--c-band-swatch); }
+.tip i.c-band.out { background: var(--danger); }
+.tip .tip-sub { color: var(--muted); margin-top: 4px; font-size: .92em; }
 .chart-svg .mark { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .chart-svg .mark.link { stroke: var(--muted); }
 .chart-svg .mark-flag { fill: var(--accent); }

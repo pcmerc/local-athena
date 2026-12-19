@@ -1701,12 +1701,68 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return "share of the time: " + ser.map((s, i) => `${s.label} ${pct(tot[i])}`).join(" · ");
   }
   function seriesPoints() {
+    const base = new Map();
+    const bp = dashData.panels.baseline;
+    for (const r of bp ? rowsOf(bp.result) : []) {
+      base.set(parseTs(r.bucket).getTime(), { days: num(r.days), reqLo: num(r.req_lo), reqMid: num(r.req_mid), reqHi: num(r.req_hi),
+        r5Lo: num(r.r5_lo), r5Hi: num(r.r5_hi), p95Lo: num(r.p95_lo), p95Hi: num(r.p95_hi) });
+    }
     return rowsOf(dashData.panels.series.result).map((r) => {
-      const req = num(r.requests);
-      return { t: parseTs(r.bucket), requests: req, s2xx: num(r.s2xx), s3xx: num(r.s3xx), s4xx: num(r.s4xx), s5xx: num(r.s5xx),
+      const req = num(r.requests), t = parseTs(r.bucket);
+      const p = { t, requests: req, s2xx: num(r.s2xx), s3xx: num(r.s3xx), s4xx: num(r.s4xx), s5xx: num(r.s5xx),
         own5: num(r.own_5xx), r5: req ? (100 * num(r.s5xx)) / req : null, r4: req ? (100 * num(r.s4xx)) / req : null,
-        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99), ph0: num(r.ph0), ph1: num(r.ph1), ph2: num(r.ph2) };
+        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99), ph0: num(r.ph0), ph1: num(r.ph1), ph2: num(r.ph2), base: base.get(t.getTime()) || null };
+      p.out = outsideNormal(p);
+      return p;
     });
+  }
+
+  // Where a bucket is outside its normal range: past it by more than chance
+  // would put it. With a range from a few days, one more day lands past the
+  // highest one time in eight, so a bucket must clear a margin for the noise
+  // in its own count: two standard errors for a rate, twice the square root
+  // for a count, a quarter for a percentile. The last bucket may be partial,
+  // so fewer requests there is not a drop.
+  function outsideNormal(p) {
+    const b = p.base, out = {};
+    if (!b) return out;
+    const n = p.requests;
+    if (n > Math.max(b.reqHi * 1.1, b.reqHi + 2 * Math.sqrt(b.reqHi)) && n - b.reqHi >= 5) out.requests = "above";
+    else if (n < Math.min(b.reqLo / 1.1, b.reqLo - 2 * Math.sqrt(b.reqLo)) && b.reqLo - n >= 5 &&
+      p.t.getTime() + dashData.bucket_seconds * 1000 <= parseTs(dashData.data_to).getTime() - 1000) out.requests = "below";
+    if (p.r5 != null && b.r5Hi != null && n >= 20 && p.s5xx >= 3) {
+      const h = Math.max(b.r5Hi, 0.5) / 100;
+      if (p.r5 > 100 * (h + 2 * Math.sqrt((h * (1 - h)) / n))) out.r5 = "above";
+    }
+    if (p.p95 != null && b.p95Hi != null && n >= 20 && p.p95 > b.p95Hi * 1.25) out.p95 = "above";
+    return out;
+  }
+
+  // The normal range of one figure, for a chart: lo/hi per bucket, and the
+  // buckets outside it with the value to mark.
+  function normalBand(pts, lo, hi, key, at) {
+    if (!pts.some((p) => p.base)) return null;
+    return { lo: pts.map((p) => p.base ? p.base[lo] : null), hi: pts.map((p) => p.base ? p.base[hi] : null),
+      out: pts.map((p) => p.out[key] ? { v: p[at], dir: p.out[key] } : null) };
+  }
+
+  // A sentence on what was outside the normal range, for "What changed".
+  function normalSummary() {
+    const bp = dashData.panels.baseline;
+    if (!bp) return "";
+    const pts = charts.pts || seriesPoints();
+    if (!pts.some((p) => p.base)) return " No normal range for the time of day yet: it needs logs from 3 earlier days at these times.";
+    const unit = fmtBucketShort(dashData.bucket_seconds), n = pts.filter((p) => p.base).length;
+    const count = (k, dir) => pts.filter((p) => p.out[k] === dir).length;
+    const parts = [];
+    const up = count("requests", "above"), down = count("requests", "below");
+    if (up) parts.push(`more requests than usual in ${up}`);
+    if (down) parts.push(`fewer requests than usual in ${down}`);
+    if (count("r5", "above")) parts.push(`a higher 5xx rate in ${count("r5", "above")}`);
+    if (count("p95", "above")) parts.push(`a slower p95 in ${count("p95", "above")}`);
+    const days = Math.max(...pts.map((p) => p.base ? p.base.days : 0));
+    const vs = `the same time on the previous ${days} days`;
+    return parts.length ? ` Against ${vs}: ${parts.join(", ")} of ${n} ${unit} buckets.` : ` Every ${unit} bucket is within ${vs}.`;
   }
 
   // Round axis bounds and step covering lo..hi (and 0).
@@ -1725,7 +1781,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // onSelect(a, b) after a drag, onClick(i).
   // marks: events to draw, [{pos (in buckets from the left), label, link}];
   // markLabels: write their labels (on one chart of a stack is enough).
-  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick, onMark, marks = [], markLabels = false }) {
+  // band: a normal range drawn behind, { lo: [], hi: [], out: [{ v, dir } | null] }.
+  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick, onMark, marks = [], markLabels = false, band = null }) {
     plot.replaceChildren();
     // Room for the axis labels grows with the text size.
     const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
@@ -1737,6 +1794,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     for (let i = 0; i < n; i++) {
       if (kind === "stack") hi = Math.max(hi, series.reduce((a, s) => a + (s.values[i] || 0), 0));
       else for (const s of series) { const v = s.values[i]; if (v != null) { hi = Math.max(hi, v); lo = Math.min(lo, v); } }
+      if (band && band.hi[i] != null) hi = Math.max(hi, band.hi[i]);
     }
     const sc = niceScale(lo, hi);
     const y = (v) => T + ph - ((v - sc.min) / (sc.max - sc.min)) * ph;
@@ -1762,6 +1820,22 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       svg.append(t);
     }
     const base = y(Math.max(sc.min, 0));
+    if (band) {
+      // One shape per run of buckets that have a range, stepped like the bars.
+      let top = [], bottom = [];
+      const flush = () => {
+        if (top.length) svg.append(svgEl("path", { d: "M" + top.concat(bottom.reverse()).map(([px, py]) => px.toFixed(1) + " " + py.toFixed(1)).join("L") + "Z", class: "band" }));
+        top = []; bottom = [];
+      };
+      for (let i = 0; i < n; i++) {
+        if (band.lo[i] == null || band.hi[i] == null) { flush(); continue; }
+        const a = kind === "line" ? x(i) + bw / 2 : x(i), b = kind === "line" ? a : x(i) + bw;
+        const yh = y(band.hi[i]), yl = y(band.lo[i]);
+        top.push([a, yh]); bottom.push([a, yl]);
+        if (b !== a) { top.push([b, yh]); bottom.push([b, yl]); }
+      }
+      flush();
+    }
     if (kind === "stack") {
       const gap = bw > 4 ? Math.min(2, bw * 0.15) : 0;
       for (let i = 0; i < n; i++) {
@@ -1799,6 +1873,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         }
         if (d) svg.append(svgEl("path", { d, class: "line " + s.cls }));
         for (const [px, py] of lone) svg.append(svgEl("circle", { cx: px, cy: py, r: 2.2, class: "dot " + s.cls }));
+      }
+    }
+    if (band) {
+      for (let i = 0; i < n; i++) {
+        const o = band.out[i];
+        if (!o || o.v == null) continue;
+        const r = Math.max(2.5, Math.min(4, bw / 3));
+        svg.append(svgEl("circle", { cx: x(i) + bw / 2, cy: Math.max(T + r, y(o.v) - (kind === "stack" && o.dir === "above" ? r + 1 : 0)), r, class: "out-dot " + o.dir }));
       }
     }
     marks.forEach((m, k) => {
@@ -1887,17 +1969,28 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const t0 = pts.length ? pts[0].t.getTime() : 0;
     const marks = currentMarks().map((m) => ({ ...m, pos: (m.time.getTime() - t0) / bucketMs }))
       .filter((m) => m.pos >= 0 && m.pos < pts.length);
-    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true }));
-    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks }));
-    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks }));
+    const bands = {
+      requests: normalBand(pts, "reqLo", "reqHi", "requests", "requests"),
+      errors: normalBand(pts, "r5Lo", "r5Hi", "r5", "r5"),
+      latency: normalBand(pts, "p95Lo", "p95Hi", "p95", "p95"),
+    };
+    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true, band: bands.requests }));
+    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks, band: bands.errors }));
+    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks, band: bands.latency }));
     const phases = phaseSeries();
     $("chart-phases").classList.toggle("hidden", !phases.length);
     if (phases.length) charts.push(drawChart($("chart-phases"), pts, phases, { stacked: true, fmt: fmtSec, marks }));
     $("phase-share").textContent = phases.length ? phaseShare(pts) : "";
     renderHeat(marks);
+    const bandName = { requests: "normal range", errors: "normal 5xx %", latency: "normal p95" };
     for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES], ["phases", phases]]) {
       const lg = document.querySelector(`.legend[data-for="${id}"]`);
       lg.replaceChildren(...series.map((s) => el("span", { class: "lg" }, el("i", { class: s.cls }), s.label)));
+      if (bands[id]) {
+        const days = Math.max(...pts.map((p) => p.base ? p.base.days : 0));
+        lg.append(el("span", { class: "lg", title: `The lowest to highest at the same time of day over the previous ${days} days of logs. A dot marks a ${fmtBucketShort(dashData.bucket_seconds)} well outside it.` },
+          el("i", { class: "c-band" }), bandName[id]));
+      }
     }
     let peak = -1;
     pts.forEach((p, i) => { if (p.s5xx > 0 && (peak < 0 || p.r5 > pts[peak].r5)) peak = i; });
@@ -1907,7 +2000,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     charts.bucketMs = bucketMs;
   }
 
-  function drawChart(fig, pts, series, { stacked = false, fmt, marks, markLabels }) {
+  function drawChart(fig, pts, series, { stacked = false, fmt, marks, markLabels, band }) {
     const n = pts.length;
     const multiDay = n && dayStr(pts[0].t) !== dayStr(pts[n - 1].t);
     const chart = plotChart(fig.querySelector(".plot"), {
@@ -1918,7 +2011,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       onSelect: (a, b) => zoomTo(pts[a].t, new Date(pts[b].t.getTime() + charts.bucketMs)),
       onClick: (i) => zoomAround(i),
       onMark: (i) => openEvents(pts[i].t),
-      marks, markLabels,
+      marks, markLabels, band,
     });
     chart.onDrag = (a, b) => { for (const c of charts) c.showSelection(a, b); };
     return chart;
@@ -1947,6 +2040,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...(p.own5 ? [tipRow("c-5xx", "5xx " + L().own_5xx, fmtInt(p.own5))] : []),
       tipRow("c-5xx", "5xx rate", fmtPct(p.r5)), tipRow("c-4xx", "4xx rate", fmtPct(p.r4)),
       ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))),
+      ...(p.base ? [el("div", { class: "tip-sub", text: `Normal at this time (previous ${p.base.days} days)` }),
+        tipRow("c-band" + (p.out.requests ? " out" : ""), "Requests", `${fmtInt(p.base.reqLo)} – ${fmtInt(p.base.reqHi)}`),
+        ...(p.base.r5Hi != null ? [tipRow("c-band" + (p.out.r5 ? " out" : ""), "5xx rate", `${fmtPct(p.base.r5Lo)} – ${fmtPct(p.base.r5Hi)}`)] : []),
+        ...(p.base.p95Hi != null ? [tipRow("c-band" + (p.out.p95 ? " out" : ""), "p95", `${fmtSec(p.base.p95Lo)} – ${fmtSec(p.base.p95Hi)}`)] : [])] : []),
       ...phaseSeries().filter((s) => p[s.key] != null).map((s) => tipRow(s.cls, s.label + " (avg)", fmtSec(p[s.key]))),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
         .map((m) => el("div", { class: "ev" + (m.detected ? " detected" : "") }, el("time", { text: hhmm(m.time) }),
@@ -1957,7 +2054,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const PANELS = [
     // Each row says which filter it is (the hidden filter_key column).
     { id: "changes", title: "What changed", rowKey: "filter_key", wide: true,
-      hint: () => `Compared with ${compareName(dashData, true)} (pick another next to the time range): error and slow rates that rose above both their own before and everything else's now, and request counts far off the usual. Click a row to filter by it.`,
+      hint: () => `Compared with ${compareName(dashData, true)} (pick another next to the time range): error and slow rates that rose above both their own before and everything else's now, and request counts far off the usual. Click a row to filter by it.` + normalSummary(),
       empty: () => num(rowsOf(dashData.panels.totals.result)[0].prev_requests) ?
         `Nothing stands out against ${compareName(dashData, true)}.` + (dashData.compare === "previous" ? " To look at a spike, drag across a chart to zoom in on it; it is then compared with the minutes just before it." : "") :
         `There are no logs in ${compareName(dashData, true)} to compare this range with.` },

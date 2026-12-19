@@ -356,6 +356,15 @@ It opens on the **Dashboard**, built for "what just happened?":
   on the response time chart, not on this one. A panel lists the paths that
   took the most time all told (requests × time), each split the same way:
   where a slowdown costs most.
+- The **normal range**, a grey band behind the request, error rate and p95
+  charts: the lowest to highest at the same time of day over the previous
+  7 days of logs, with the same filters. It tells a Monday-morning peak or a
+  nightly batch's errors from something new. A red dot marks a bucket well
+  outside it: past it by more than chance would put it (two standard errors
+  for the 5xx rate, a quarter for p95, and only with 20 requests or more in
+  the bucket), so the dots stay on what is unusual. **What changed** sums
+  them up, and hovering a bucket shows its normal range. It needs logs from
+  3 earlier days at those times, and shows for ranges up to 2 days.
 - **5xx by target** is a heatmap: a row per target (edge location for
   CloudFront, operation for S3), a column per slice of the range, darker
   the higher that slice's 5xx rate (full at 25%). One bad instance stands
