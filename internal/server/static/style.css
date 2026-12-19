@@ -272,7 +272,7 @@ select {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 8px 14px;
   background: var(--panel); border-bottom: 1px solid var(--border); flex: none;
 }
-.dash-bar .btn.small { margin: 0; }
+.dash-bar .btn.small { margin: 0; white-space: nowrap; }
 .dash-bar .spacer { flex: 1; }
 .seg { display: flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
 .seg button {

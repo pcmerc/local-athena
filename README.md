@@ -161,6 +161,13 @@ It opens on the **Dashboard**, built for "what just happened?":
 - Ranges from the last 15 minutes to the last 7 days *of the logs* (not of the
   clock, since logs are often a few days old), all of them, or exact UTC
   times. With several load balancers in the logs, a picker narrows to one.
+- The address bar keeps the range, filters and table
+  (`#dashboard&last=3600&status=5xx`), so a reload or a bookmark comes back
+  to the same view. **Copy link** copies a link with the exact times on show
+  (`from=…&to=…`), for an incident channel: anyone running local-athena on
+  the same logs sees the same minutes. The link holds no token or data, only
+  the view, and it opens on whatever port local-athena is running on there
+  (8642 unless changed).
 
 The dashboard works for ALB, Classic Load Balancer, CloudFront and S3 access
 logs, with each one's own columns and words: CloudFront shows edge locations

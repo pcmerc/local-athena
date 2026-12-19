@@ -675,8 +675,56 @@
   const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status" };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
   const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {} };
-  let dash = Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
+
+  // The address bar carries the view, so a reload, a bookmark or a link
+  // pasted to someone else opens the same dashboard:
+  //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
+  // Links come from other people, so only known keys are read, and each
+  // value is checked; the server checks them again and quotes them in SQL.
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status"];
+  const LINK_MAX = 2000; // characters in one value
+  const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
+  const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D)/gi, (m) => decodeURIComponent(m));
+  const linkTime = (s) => {
+    const d = new Date(s);
+    return isNaN(d) ? "" : d.toISOString().replace(/(:00)?\.000Z$/, "Z");
+  };
+  function dashLink(s) {
+    const parts = ["dashboard"];
+    if (s.table) parts.push("table=" + linkEnc(s.table));
+    if (s.last) parts.push("last=" + s.last);
+    else if (s.from && s.to) parts.push("from=" + linkTime(s.from), "to=" + linkTime(s.to));
+    for (const k of LINK_FILTERS) if (s.filter[k]) parts.push(k + "=" + linkEnc(s.filter[k]));
+    return "#" + parts.join("&");
+  }
+  // readLink returns { view, dash } for a link's hash, or null if it is not one.
+  function readLink(hash) {
+    const h = String(hash || "").replace(/^#/, "");
+    if (h === "sql") return { view: "sql" };
+    let p;
+    try { p = new URLSearchParams(h); } catch { return null; }
+    if (!p.has("dashboard")) return null;
+    const get = (k) => { const v = p.get(k); return v != null && v.length <= LINK_MAX ? v : ""; };
+    const s = { ...DASH_DEFAULT, filter: {} };
+    s.table = get("table");
+    const last = get("last");
+    if (/^(-1|[1-9]\d{0,8})$/.test(last)) s.last = +last;
+    else {
+      const from = get("from"), to = get("to");
+      if (LINK_TIME.test(from) && LINK_TIME.test(to) && linkTime(from) && linkTime(to) && new Date(from) < new Date(to)) {
+        s.from = new Date(from).toISOString();
+        s.to = new Date(to).toISOString();
+      }
+    }
+    for (const k of LINK_FILTERS) { const v = get(k); if (v) s.filter[k] = v; }
+    return { view: "dashboard", dash: s };
+  }
+  const startLink = readLink(location.hash);
+
+  let dash = startLink && startLink.dash ? startLink.dash : Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
+  if (!dash.filter || typeof dash.filter !== "object") dash.filter = {};
   if (dash.filter.elb) { dash.filter.group = dash.filter.elb; delete dash.filter.elb; } // saved by older versions
+  if (startLink && startLink.dash) store.set("dash", dash);
   let noDashboard = false;
   let dashHistory = [];
   let dashData = null;
@@ -684,7 +732,35 @@
   let dashStale = true;
   let hoverI = -1;
 
-  const saveDash = () => store.set("dash", dash);
+  const saveDash = () => { store.set("dash", dash); writeLink(); };
+  // writeLink puts the current view in the address bar, without adding to
+  // the browser's history (Back in the dashboard steps through that).
+  function writeLink() {
+    const h = view === "sql" ? "#sql" : dashLink(dash);
+    if (location.hash !== h) history.replaceState(history.state, "", h);
+  }
+  // A link pasted into the address bar of an open page.
+  window.addEventListener("hashchange", () => {
+    const link = readLink(location.hash);
+    if (!link) return writeLink();
+    if (link.dash && JSON.stringify(link.dash) !== JSON.stringify(dash) && !noDashboard) setDash(link.dash);
+    setView(link.view);
+  });
+  // Copy link: the exact time range on show, so the link shows the same
+  // minutes later on and to someone with more recent logs.
+  $("dash-link").addEventListener("click", async () => {
+    const d = dashData && !dashCtrl ? dashData : null;
+    const s = d ? { ...dash, table: d.table, last: 0, from: parseTs(d.from).toISOString(), to: parseTs(d.to).toISOString() } : dash;
+    const url = location.origin + location.pathname + dashLink(s);
+    try {
+      await navigator.clipboard.writeText(url);
+      flash($("dash-link"), "Link copied");
+    } catch {
+      // No clipboard (a plain-HTTP address other than localhost): show the
+      // link selected, to copy by hand.
+      window.prompt("Copy this link:", url);
+    }
+  });
 
   function setDash(next) {
     dashHistory.push(JSON.parse(JSON.stringify(dash)));
@@ -1220,11 +1296,12 @@
   setTextSize(store.get("textSize", "default"), false);
 
   // --------------------------------------------------------------- views
-  let view = store.get("view", "dashboard");
+  let view = startLink ? startLink.view : store.get("view", "dashboard");
   function setView(v) {
     if (v === "dashboard" && noDashboard) v = "sql";
     view = v;
     store.set("view", v);
+    writeLink();
     document.querySelectorAll(".view-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
     $("view-dashboard").classList.toggle("hidden", v !== "dashboard");
     $("view-sql").classList.toggle("hidden", v !== "sql");
