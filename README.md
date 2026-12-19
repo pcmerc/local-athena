@@ -260,7 +260,7 @@ docker run --rm -p 127.0.0.1:8642:8642 \
 ```
 
 Then open <http://localhost:8642>. The container reads logs from `/data` and
-keeps the parsed-log cache, S3 downloads and REPL history in `/cache`; with a
+keeps the parsed-log cache, S3 downloads, saved queries and REPL history in `/cache`; with a
 named volume there, later runs import only new files. Pin a version with a
 tag such as `ghcr.io/pcmerc/local-athena:0.3`.
 
@@ -307,7 +307,8 @@ Good to know:
   `--user "$(id -u):$(id -g)"`.
 - The image sets its defaults through environment variables
   (`LOCAL_ATHENA_SOURCE=/data`, `LOCAL_ATHENA_HOST=0.0.0.0`,
-  `LOCAL_ATHENA_NO_BROWSER=true`, `LOCAL_ATHENA_CACHE_DIR=/cache`). Every
+  `LOCAL_ATHENA_NO_BROWSER=true`, `LOCAL_ATHENA_CACHE_DIR=/cache`,
+  `LOCAL_ATHENA_QUERIES=/cache/queries`). Every
   flag works that way, e.g. `-e LOCAL_ATHENA_MEMORY_LIMIT=4GB`.
 
 ### Docker Compose
@@ -561,6 +562,35 @@ The **SQL** view:
   value otherwise. Pick the X column and which number columns to plot; each
   tab remembers its choice.
 - Progress bar and **Cancel** for long queries, plus a history of what you ran.
+- **Save** (`Ctrl/⌘+S`) keeps a query by name; the **Saved** tab lists them
+  to open again. See [Saved queries](#saved-queries).
+
+### Saved queries
+
+Saved queries are plain `.sql` files, one per query, in a folder: by default
+`local-athena/queries` in your config folder (`~/.config` on Linux,
+`~/Library/Application Support` on macOS, `%AppData%` on Windows). Point
+`--queries` at a folder in your project to keep them in git with the rest of
+the team's work, or give `--queries off` to turn saving off.
+
+```bash
+local-athena ./logs --queries ./queries     # the UI's Saved tab reads and writes ./queries
+local-athena ./logs -e @"slow targets" --format csv   # run one from a script
+```
+
+A `--` comment on a query's first line shows in the Saved tab as what it is
+for. Saving under a name that's taken asks before replacing it; saving the
+query a tab was opened from replaces it without asking. In the terminal,
+`.saved` lists them, `.run NAME` runs one and `.save NAME` saves the last
+query you ran (`.save! NAME` replaces one).
+
+Names are letters, digits, spaces and `_ - .`, up to 64, starting with a
+letter or digit, so a name is always one file in that folder and never a
+path. Files are written as `0600` in a `0700` folder, by writing a new file
+and renaming it over the old one, so a save is never half done. Links and
+anything else that isn't a plain file are left alone, and a folder that
+every user on the machine can write to is refused, as `ssh` does with its
+keys: a query someone else put there would run as you.
 
 **Aa** in the top bar sets the text size for the whole UI (90% to 150%;
 `Ctrl/⌘+Alt+=` and `Ctrl/⌘+Alt+−` step it, `Ctrl/⌘+Alt+0` resets it). The
@@ -588,6 +618,7 @@ table, column and function names. Dot commands:
 |---|---|
 | `.tables`, `.schema [table]` | list tables / columns with descriptions |
 | `.samples`, `.sample N` | list / run the sample queries |
+| `.saved`, `.run NAME`, `.save NAME` | list / run [saved queries](#saved-queries), save the last query (`.save!` replaces) |
 | `.mode table\|csv\|tsv\|json\|jsonl\|line` | output format |
 | `.limit N` | most rows shown (0 = all) |
 | `.output FILE` | write results to a file (`.output` alone to go back) |
@@ -700,7 +731,8 @@ You can also create your own tables and views, and they persist in the cache.
 | `--port`, `--host` | `8642`, `127.0.0.1` | web UI address (the next free port is used if taken) |
 | `--allow-host` | | extra names the UI may be reached by, comma-separated (`*` for any) |
 | `--no-browser` | | just print the URL |
-| `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above) |
+| `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
+| `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |

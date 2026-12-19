@@ -19,13 +19,14 @@
     set(k, v) { try { localStorage.setItem("local-athena." + k, JSON.stringify(v)); } catch {} },
   };
 
-  async function api(path, body, signal) {
+  async function api(path, body, signal, method) {
     const opts = { headers: { "X-Local-Athena-Token": TOKEN }, signal };
     if (body !== undefined) {
       opts.method = "POST";
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
+    if (method) opts.method = method;
     const res = await fetch(path, opts);
     let data;
     try { data = await res.json(); } catch { data = { error: res.statusText } }
@@ -178,7 +179,7 @@
     } else {
       newTab(sql, title);
     }
-    Object.assign(tabs[active], { fromSample: true, sampleSql: sql.trim(), sql });
+    Object.assign(tabs[active], { fromSample: true, sampleSql: sql.trim(), sql, saved: undefined });
     renderTabs();
     saveTabs();
     if (run) runQuery();
@@ -629,10 +630,145 @@
   }
   $("clear-history").addEventListener("click", () => { store.set("history", []); renderHistory(); });
 
+  // --------------------------------------------------------------- saved
+  // Saved queries are .sql files in a folder on this machine (--queries);
+  // the server checks every name, so this only shows what it says.
+  let saved = { enabled: false, queries: [] };
+  let savedErr = "";
+  const sentence = (m) => m.charAt(0).toUpperCase() + m.slice(1);
+  const savedPath = (name) => "/api/queries/" + encodeURIComponent(name);
+  async function loadSaved() {
+    try {
+      saved = await api("/api/queries");
+    } catch (e) {
+      saved = { enabled: saved.enabled, dir: saved.dir, queries: [] };
+      savedErr = sentence(e.message);
+    }
+    renderSaved();
+  }
+  function renderSaved() {
+    $("saved-tab").classList.toggle("hidden", !saved.enabled);
+    $("save").classList.toggle("hidden", !saved.enabled || !$("save-form").classList.contains("hidden"));
+    const box = $("saved");
+    box.replaceChildren();
+    if (savedErr) box.append(el("div", { class: "saved-error", role: "alert", text: savedErr }));
+    const f = $("saved-filter").value.trim().toLowerCase();
+    const qs = saved.queries.filter((q) => !f || q.name.toLowerCase().includes(f) || (q.description || "").toLowerCase().includes(f));
+    for (const q of qs) {
+      const when = new Date(q.modified).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      box.append(el("div", { class: "saved-item" },
+        el("button", { class: "item", title: `Open ${q.name}\nSaved ${when}`, onclick: () => openSaved(q.name) },
+          el("div", { class: "name", text: q.name }),
+          el("div", { class: "meta", text: q.description || "Saved " + when })),
+        el("button", { class: "saved-del", text: "×", title: `Delete ${q.name}`, "aria-label": `Delete ${q.name}`,
+          onclick: () => deleteSaved(q.name) })));
+    }
+    const note = $("saved-note");
+    note.replaceChildren();
+    if (!saved.queries.length) {
+      note.append("Nothing saved yet. Write a query and press Save (Ctrl/⌘+S). A ", el("code", { text: "--" }),
+        " comment on its first line shows here as what it is for.");
+    } else if (!qs.length) {
+      note.append("No saved query matches.");
+    }
+    if (saved.dir) note.append(el("div", { class: "saved-dir", text: "Kept as .sql files in " + saved.dir }));
+  }
+  $("saved-filter").addEventListener("input", renderSaved);
+  async function openSaved(name) {
+    try {
+      const q = await api(savedPath(name));
+      savedErr = "";
+      openSql(q.sql, q.name);
+      tabs[active].saved = q.name;
+      saveTabs();
+      renderSaved();
+    } catch (e) {
+      savedErr = sentence(e.message);
+      loadSaved();
+    }
+  }
+  async function deleteSaved(name) {
+    if (!window.confirm(`Delete the saved query "${name}"?\n\nThis removes ${name}.sql from ${saved.dir}.`)) return;
+    try {
+      await api(savedPath(name), undefined, undefined, "DELETE");
+      savedErr = "";
+      tabs.forEach((t) => { if (t.saved === name) delete t.saved; });
+      saveTabs();
+    } catch (e) {
+      savedErr = sentence(e.message);
+    }
+    loadSaved();
+  }
+
+  // A name to offer: the one the tab was saved as, else the tab's title if it
+  // is more than "Query 3", cut down to what a name may hold.
+  function suggestName(t) {
+    if (t.saved) return t.saved;
+    if (/^Query \d+$/.test(t.title) || t.title === "History") return "";
+    return t.title.replace(/[^A-Za-z0-9 _.-]+/g, " ").replace(/\s+/g, " ").replace(/^[^A-Za-z0-9]+/, "")
+      .slice(0, 64).replace(/[ .]+$/, "");
+  }
+  function openSaveForm() {
+    if (!saved.enabled || view !== "sql") return;
+    if (!ed.value.trim()) { flash($("save"), "Nothing to save"); return; }
+    $("save").classList.add("hidden");
+    $("save-form").classList.remove("hidden");
+    $("save-err").textContent = "";
+    const n = $("save-name");
+    n.value = suggestName(tabs[active]);
+    n.focus();
+    n.select();
+  }
+  function closeSaveForm() {
+    $("save-form").classList.add("hidden");
+    $("save").classList.remove("hidden");
+    ed.focus();
+  }
+  $("save").addEventListener("click", openSaveForm);
+  $("save-cancel").addEventListener("click", closeSaveForm);
+  $("save-name").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSaveForm(); } });
+  $("save-name").addEventListener("input", () => { $("save-err").textContent = ""; });
+  $("save-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = $("save-name").value.trim();
+    if (!name) { $("save-err").textContent = "Give it a name."; return; }
+    const t = tabs[active];
+    const sql = ed.value;
+    const put = (replace) => api(savedPath(name), { sql, replace }, undefined, "PUT");
+    try {
+      let q;
+      try {
+        // Saving the tab's own query again replaces it without asking.
+        q = await put(name === t.saved);
+      } catch (err) {
+        if (err.kind !== "exists") throw err;
+        if (!window.confirm(`A saved query named "${name}" already exists. Replace it?`)) { $("save-name").focus(); return; }
+        q = await put(true);
+      }
+      Object.assign(t, { sql, saved: q.name, title: q.name, fromSample: false });
+      savedErr = "";
+      renderTabs();
+      saveTabs();
+      closeSaveForm();
+      flash($("save"), "Saved");
+      loadSaved();
+    } catch (err) {
+      $("save-err").textContent = sentence(err.message);
+      $("save-name").focus();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s" && view === "sql") {
+      e.preventDefault();
+      openSaveForm();
+    }
+  });
+
   // ------------------------------------------------------------- sidebar
   document.querySelectorAll(".side-tab").forEach((b) => b.addEventListener("click", () => {
     document.querySelectorAll(".side-tab").forEach((x) => x.classList.toggle("active", x === b));
     document.querySelectorAll(".side-pane").forEach((p) => p.classList.toggle("hidden", p.id !== "pane-" + b.dataset.pane));
+    if (b.dataset.pane === "saved") loadSaved();
   }));
 
   $("reload").addEventListener("click", async () => {
@@ -2473,5 +2609,6 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     renderHistory();
     saveTabs();
     setView(view);
+    loadSaved();
   })();
 })();

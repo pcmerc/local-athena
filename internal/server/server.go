@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/queries"
 )
 
 //go:embed static
@@ -41,6 +42,8 @@ type Server struct {
 	// header), on top of localhost, IP addresses, the bind address and this
 	// machine's hostname. "*" allows any name.
 	AllowedHosts []string
+	// Queries is the saved queries folder; nil turns saving off.
+	Queries *queries.Store
 
 	bindHost string
 	http     *http.Server
@@ -126,6 +129,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/trace", s.api(s.trace))
 	mux.HandleFunc("POST /api/events", s.api(s.events))
 	mux.HandleFunc("POST /api/export", s.export)
+	mux.HandleFunc("GET /api/queries", s.api(s.listQueries))
+	mux.HandleFunc("GET /api/queries/{name}", s.api(s.getQuery))
+	mux.HandleFunc("PUT /api/queries/{name}", s.api(s.saveQuery))
+	mux.HandleFunc("DELETE /api/queries/{name}", s.api(s.deleteQuery))
 	return s.guard(mux)
 }
 
@@ -445,4 +452,83 @@ func (l *lazyWriter) Write(p []byte) (int, error) {
 		f.Flush()
 	}
 	return n, err
+}
+
+// savedList is what the Saved pane shows.
+type savedList struct {
+	Enabled bool            `json:"enabled"`
+	Dir     string          `json:"dir,omitempty"`
+	Queries []queries.Query `json:"queries"`
+}
+
+func (s *Server) listQueries(r *http.Request) (any, error) {
+	if s.Queries == nil {
+		return savedList{Queries: []queries.Query{}}, nil
+	}
+	qs, err := s.Queries.List()
+	if err != nil {
+		return nil, queryError(err)
+	}
+	return savedList{Enabled: true, Dir: s.Queries.Dir(), Queries: qs}, nil
+}
+
+func (s *Server) savedStore() (*queries.Store, error) {
+	if s.Queries == nil {
+		return nil, &apiError{http.StatusNotFound, "saved queries are off (local-athena was started with --queries off)", "error"}
+	}
+	return s.Queries, nil
+}
+
+func (s *Server) getQuery(r *http.Request) (any, error) {
+	st, err := s.savedStore()
+	if err != nil {
+		return nil, err
+	}
+	q, err := st.Get(r.PathValue("name"))
+	if err != nil {
+		return nil, queryError(err)
+	}
+	return q, nil
+}
+
+func (s *Server) saveQuery(r *http.Request) (any, error) {
+	st, err := s.savedStore()
+	if err != nil {
+		return nil, err
+	}
+	var req struct {
+		SQL     string `json:"sql"`
+		Replace bool   `json:"replace"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	q, err := st.Save(r.PathValue("name"), req.SQL, req.Replace)
+	if err != nil {
+		return nil, queryError(err)
+	}
+	return q, nil
+}
+
+func (s *Server) deleteQuery(r *http.Request) (any, error) {
+	st, err := s.savedStore()
+	if err != nil {
+		return nil, err
+	}
+	if err := st.Delete(r.PathValue("name")); err != nil {
+		return nil, queryError(err)
+	}
+	return map[string]bool{"deleted": true}, nil
+}
+
+// queryError gives a saved-query error its status. None of them are SQL
+// errors, which is what api assumes otherwise.
+func queryError(err error) error {
+	switch {
+	case errors.Is(err, queries.ErrNotFound):
+		return &apiError{http.StatusNotFound, err.Error(), "not_found"}
+	case errors.Is(err, queries.ErrExists):
+		return &apiError{http.StatusConflict, err.Error(), "exists"}
+	}
+	return badRequest(err.Error())
 }

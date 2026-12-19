@@ -32,6 +32,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/notify"
+	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/repl"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -91,6 +92,7 @@ type cli struct {
 	until     string
 	cacheDir  string
 	geoip     string
+	queries   string
 
 	follow      bool
 	check       bool // the check command: the --alert rules once, then exit
@@ -118,7 +120,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.allowHosts, "allow-host", "", "extra host names the web UI may be reached by, comma-separated (e.g. behind a proxy; * allows any)")
 	fs.BoolVar(&c.noBrowser, "no-browser", false, "do not open a browser; just print the URL")
 	fs.BoolVar(&c.repl, "repl", false, "query in the terminal instead of the browser (reads a script if stdin is not a terminal)")
-	fs.StringVar(&c.execute, "e", "", "run these SQL statements, print the results and exit")
+	fs.StringVar(&c.execute, "e", "", "run these SQL statements, print the results and exit; @NAME runs the saved query NAME")
 	fs.StringVar(&c.execute, "execute", "", "same as -e")
 	fs.StringVar(&c.format, "format", "table", "terminal output: "+strings.Join(repl.Modes, ", "))
 	fs.IntVar(&c.limit, "limit", -1, "most rows printed in the terminal (0 = all; default 1000 for table, all otherwise)")
@@ -132,6 +134,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
+	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
 
 	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself")
@@ -301,6 +304,22 @@ func runMain(args []string, check bool) error {
 	targets, err := notifyTargets(c, os.Getenv)
 	if err != nil {
 		return err
+	}
+	saved, err := c.savedQueries()
+	if err != nil {
+		return err
+	}
+	// -e @NAME: found now, so that a wrong name fails before the logs load.
+	var runSaved *queries.Query
+	if name, ok := strings.CutPrefix(strings.TrimSpace(c.execute), "@"); ok {
+		if saved == nil {
+			return errors.New("-e @NAME runs a saved query, but saved queries are off (--queries off)")
+		}
+		q, err := saved.Get(name)
+		if err != nil {
+			return fmt.Errorf("-e @%s: %w", name, err)
+		}
+		runSaved = &q
 	}
 	switch {
 	case c.check:
@@ -483,10 +502,12 @@ func runMain(args []string, check bool) error {
 			limit = 1000
 		}
 	}
-	r := &repl.REPL{Engine: e, Mode: c.format, Limit: limit,
+	r := &repl.REPL{Engine: e, Mode: c.format, Limit: limit, Queries: saved,
 		HistoryPath: filepath.Join(c.cacheDir, "history")}
 
 	switch {
+	case runSaved != nil:
+		return r.RunSaved(ctx, *runSaved)
 	case c.execute != "":
 		return r.RunScript(ctx, strings.NewReader(c.execute))
 	case c.repl && !term.IsTerminal(int(os.Stdin.Fd())):
@@ -500,6 +521,7 @@ func runMain(args []string, check bool) error {
 
 	srv := server.New(e)
 	srv.Verbose = c.verbose
+	srv.Queries = saved
 	for _, h := range strings.Split(c.allowHosts, ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			srv.AllowedHosts = append(srv.AllowedHosts, h)
@@ -554,6 +576,19 @@ func (l *listFlag) Set(v string) error {
 	}
 	*l = append(*l, v)
 	return nil
+}
+
+// savedQueries is the --queries folder, or nil when saving is off.
+func (c *cli) savedQueries() (*queries.Store, error) {
+	dir := strings.TrimSpace(c.queries)
+	if dir == "" || strings.EqualFold(dir, "off") {
+		return nil, nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("--queries %s: %w", dir, err)
+	}
+	return queries.New(abs), nil
 }
 
 // notifyTargets reads the --notify webhooks, and refuses them where no alert

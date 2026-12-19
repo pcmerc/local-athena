@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/queries"
 )
 
 // REPL runs statements against an engine.
@@ -30,9 +31,11 @@ type REPL struct {
 	Limit       int       // max rows printed; 0 = all
 	Timer       bool
 	HistoryPath string
+	Queries     *queries.Store // saved queries; nil when off
 
 	out     io.Writer
 	outFile *os.File
+	last    string // the last SQL statement that ran, for .save
 }
 
 func (r *REPL) init() {
@@ -110,7 +113,37 @@ func (r *REPL) Exec(ctx context.Context, stmt string) error {
 	if r.Timer {
 		fmt.Fprintf(r.Err, "Run time: %.3f s\n", time.Since(started).Seconds())
 	}
+	r.last = stmt
 	return nil
+}
+
+// RunSaved runs a saved query's statements. Saved queries hold SQL only, as
+// in the web UI: one with a dot-command in it is refused, not half run.
+func (r *REPL) RunSaved(ctx context.Context, q queries.Query) error {
+	r.init()
+	var sp Splitter
+	stmts := sp.Feed(q.SQL)
+	if rest := sp.Rest(); strings.TrimSpace(stripComments(rest)) != "" {
+		stmts = append(stmts, rest)
+	}
+	for _, st := range stmts {
+		if strings.HasPrefix(strings.TrimSpace(st), ".") {
+			return fmt.Errorf("the saved query %q has a dot-command in it; saved queries hold SQL only", q.Name)
+		}
+	}
+	for _, st := range stmts {
+		if err := r.Exec(ctx, st); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *REPL) savedStore() (*queries.Store, error) {
+	if r.Queries == nil {
+		return nil, errors.New("saved queries are off (local-athena was started with --queries off)")
+	}
+	return r.Queries, nil
 }
 
 const help = `SQL statements end with ;  Ctrl+C cancels a running query, Ctrl+D quits.
@@ -119,6 +152,9 @@ const help = `SQL statements end with ;  Ctrl+C cancels a running query, Ctrl+D 
 .schema [TABLE]         Show columns (default: the log table)
 .samples                List sample queries
 .sample N               Run sample query N
+.saved                  List saved queries (the web UI's Saved tab)
+.run NAME               Run saved query NAME
+.save NAME              Save the last query that ran as NAME (.save! NAME replaces one)
 .functions              Athena/Presto functions added on top of DuckDB, and geo_ ones
 .mode [MODE]            Output format: table, csv, tsv, json, jsonl, line
 .limit [N]              Show at most N rows (0 = all)
@@ -187,6 +223,62 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 		}
 		fmt.Fprintf(r.Err, "-- %s\n%s\n", samples[n-1].Name, samples[n-1].SQL)
 		return r.Exec(ctx, samples[n-1].SQL)
+	case ".saved":
+		st, err := r.savedStore()
+		if err != nil {
+			return err
+		}
+		qs, err := st.List()
+		if err != nil {
+			return err
+		}
+		for _, q := range qs {
+			if q.Description != "" {
+				fmt.Fprintf(r.out, "%-28s  %s\n", q.Name, q.Description)
+			} else {
+				fmt.Fprintln(r.out, q.Name)
+			}
+		}
+		if len(qs) == 0 {
+			fmt.Fprintf(r.Err, "No saved queries in %s yet. Run one, then .save NAME\n", st.Dir())
+		} else {
+			fmt.Fprintf(r.Err, "In %s. Run one with .run NAME\n", st.Dir())
+		}
+	case ".run":
+		st, err := r.savedStore()
+		if err != nil {
+			return err
+		}
+		name := strings.Join(args, " ")
+		if name == "" {
+			return errors.New("usage: .run NAME (see .saved)")
+		}
+		q, err := st.Get(name)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		fmt.Fprintf(r.Err, "-- %s\n%s", q.Name, q.SQL)
+		return r.RunSaved(ctx, q)
+	case ".save", ".save!":
+		st, err := r.savedStore()
+		if err != nil {
+			return err
+		}
+		name := strings.Join(args, " ")
+		if name == "" {
+			return errors.New("usage: .save NAME, to save the last query that ran (.save! NAME replaces one)")
+		}
+		if r.last == "" {
+			return errors.New("run a query first; .save saves the last one that ran")
+		}
+		q, err := st.Save(name, r.last+";\n", cmd == ".save!")
+		if errors.Is(err, queries.ErrExists) {
+			return fmt.Errorf("%w; .save! %s replaces it", err, name)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(r.Err, "Saved as %s in %s\n", q.Name, st.Dir())
 	case ".functions":
 		info := e.Info()
 		fmt.Fprintln(r.out, strings.Join(info.Functions, "\n"))

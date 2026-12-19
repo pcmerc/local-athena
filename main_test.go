@@ -305,3 +305,15 @@ func TestBudgetText(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedQueriesFlag(t *testing.T) {
+	for _, v := range []string{"", " ", "off", "OFF"} {
+		if st, err := (&cli{queries: v}).savedQueries(); st != nil || err != nil {
+			t.Errorf("--queries %q = %v, %v; want off", v, st, err)
+		}
+	}
+	st, err := (&cli{queries: "team/queries"}).savedQueries()
+	if err != nil || !filepath.IsAbs(st.Dir()) || !strings.HasSuffix(st.Dir(), filepath.Join("team", "queries")) {
+		t.Fatalf("--queries team/queries = %v, %v", st, err)
+	}
+}

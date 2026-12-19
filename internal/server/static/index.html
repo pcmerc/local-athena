@@ -139,6 +139,7 @@
     <div class="side-tabs" role="tablist">
       <button role="tab" class="side-tab active" data-pane="tables">Tables</button>
       <button role="tab" class="side-tab" data-pane="samples">Samples</button>
+      <button role="tab" class="side-tab" data-pane="saved" id="saved-tab">Saved</button>
       <button role="tab" class="side-tab" data-pane="history">History</button>
     </div>
     <div class="side-pane" id="pane-tables">
@@ -147,6 +148,11 @@
       <div class="side-note" id="functions"></div>
     </div>
     <div class="side-pane hidden" id="pane-samples"><div id="samples"></div></div>
+    <div class="side-pane hidden" id="pane-saved">
+      <input class="filter" id="saved-filter" placeholder="Filter saved queries…" spellcheck="false" aria-label="Filter saved queries">
+      <div id="saved"></div>
+      <div class="side-note" id="saved-note"></div>
+    </div>
     <div class="side-pane hidden" id="pane-history">
       <div id="history"></div>
       <button class="btn ghost small" id="clear-history">Clear history</button>
@@ -167,6 +173,14 @@
     <div class="toolbar">
       <button class="btn primary" id="run" title="Run (Ctrl/⌘+Enter). Runs the selection if there is one.">Run</button>
       <button class="btn danger hidden" id="cancel">Cancel</button>
+      <button class="btn ghost" id="save" title="Save this query by name, to open again from the Saved tab (Ctrl/⌘+S)">Save</button>
+      <form class="save-form hidden" id="save-form">
+        <input id="save-name" maxlength="64" spellcheck="false" autocomplete="off" aria-label="Name to save the query as"
+          placeholder="Name, e.g. slow targets" title="Letters, digits, spaces and _ - . (up to 64)">
+        <button class="btn primary small" type="submit">Save</button>
+        <button class="btn ghost small" type="button" id="save-cancel">Cancel</button>
+        <span class="save-err" id="save-err" role="alert"></span>
+      </form>
       <label class="limit">Show
         <select id="limit">
           <option value="100">100 rows</option>
