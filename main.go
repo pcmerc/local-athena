@@ -49,7 +49,8 @@ import (
 var version = "dev"
 
 const usage = `local-athena: query AWS logs with SQL, locally: load balancer (ALB,
-NLB, Classic), CloudFront, S3 server access, VPC Flow Logs, WAF and CloudTrail.
+NLB, Classic), CloudFront, S3 server access, API Gateway, VPC Flow Logs, WAF and
+CloudTrail, and Nginx and Apache access logs.
 
 Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix>...
@@ -119,6 +120,7 @@ type cli struct {
 	rebuild   bool
 	table     string
 	logFormat string
+	webFormat string
 	since     string
 	until     string
 	cacheDir  string
@@ -172,6 +174,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.lazy, "lazy", false, "do not import: parse the files on every query (no cache, slower queries)")
 	fs.BoolVar(&c.rebuild, "rebuild", false, "throw away the cache and import every file again")
 	fs.StringVar(&c.logFormat, "log-format", "", "read every file as this kind of log instead of detecting it: "+strings.Join(logformat.Names(), ", "))
+	fs.StringVar(&c.webFormat, "web-log-format", "", "how web server logs are laid out: your nginx `log_format` or Apache LogFormat (as in the config file, quotes and all), or "+strings.Join(logformat.WebPresets(), ", ")+" (default: combined and common, as found)")
 	fs.StringVar(&c.table, "table", "", "name of the table of parsed logs, when there is one kind (default: alb_logs, cloudfront_logs, ...)")
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
@@ -398,6 +401,9 @@ func runMain(args []string, mode string) error {
 
 	dates, err := parseDates(c.since, c.until, time.Now())
 	if err != nil {
+		return err
+	}
+	if err := logformat.ConfigureWeb(c.webFormat); err != nil {
 		return err
 	}
 	targets, err := notifyTargets(c, os.Getenv)
@@ -1466,7 +1472,7 @@ func printStats(st engine.LoadStats, o engine.Options) {
 		}
 	}
 	if st.FilesUnknown > 0 {
-		eprintf("note: left out %s in no AWS log format local-athena knows, such as %s (--log-format reads them as one)\n",
+		eprintf("note: left out %s in no log format local-athena knows, such as %s (--log-format reads them as one; --web-log-format gives a web server's own layout)\n",
 			plural(st.FilesUnknown, "file"), st.Unknown[0])
 	}
 	if st.FilesSkipped > 0 {
@@ -1711,7 +1717,7 @@ func checkCheck(c cli) error {
 // objective's error budget, and ends with exit code 1 if any rule fires.
 func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, asJSON bool) error {
 	if len(alerts) == 0 {
-		return codeError{2, errors.New("nothing to check: the rules apply to HTTP logs (ALB, Classic ELB, CloudFront, S3 access) and there are none")}
+		return codeError{2, errors.New("nothing to check: the rules apply to HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway) and there are none")}
 	}
 	firing := 0
 	type result struct {

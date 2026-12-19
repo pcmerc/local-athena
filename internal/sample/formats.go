@@ -15,7 +15,8 @@ import (
 )
 
 // Formats lists the kinds of log Write can produce.
-var Formats = []string{"alb", "nlb", "elb", "cloudfront", "s3", "vpc", "waf", "cloudtrail"}
+// The newer ones come last, so the logs drawn before them stay as they were.
+var Formats = []string{"alb", "nlb", "elb", "cloudfront", "s3", "vpc", "waf", "cloudtrail", "web", "apigw"}
 
 // request is one HTTP request, for the formats that log them.
 type request struct {
@@ -249,6 +250,82 @@ var layouts = map[string]layout{
 			return wafJSON(r, ts, q, country, action, rule, ruleType, labels, fmt.Sprintf("1-%08x-%024x", ts.Unix(), r.Uint64()))
 		},
 	},
+}
+
+func init() {
+	layouts["web"] = layout{gzip: true,
+		// nginx on two hosts, rotated by logrotate with dateext.
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			return filepath.Join("nginx", fmt.Sprintf("web-%d", 1+i%2), "access.log-"+start.Format("2006010215")+".gz")
+		},
+		line: webLine,
+	}
+	layouts["apigw"] = layout{gzip: true,
+		// API Gateway straight to Firehose, a JSON entry a line.
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			return filepath.Join("apigw", start.Format("2006/01/02/15"),
+				fmt.Sprintf("amazon-apigateway-demo-1-%s-%08x-%04x-%04x", start.Format("2006-01-02-15-04-05"), r.Uint32(), r.Intn(1<<16), r.Intn(1<<16))+".gz")
+		},
+		line: apigwLine,
+	}
+}
+
+// webLine is nginx's combined format with the timings people add to it:
+// rt=$request_time urt=$upstream_response_time us=$upstream_status
+// ua=$upstream_addr, behind Debian's vhost:port.
+func webLine(r *rand.Rand, ts time.Time, incident bool) string {
+	q := newRequest(r, ts, incident)
+	rt, urt, us, ua := 0.0, "-", "-", "-"
+	switch {
+	case q.backend != 0:
+		rt = q.latency + 0.0005
+		urt, us, ua = fmt.Sprintf("%.3f", q.latency), fmt.Sprint(q.backend), q.target+":8080"
+	case q.status == 504:
+		rt, urt, us, ua = 60, "60.001", "504", q.target+":8080"
+	case q.status == 502:
+		rt, urt, us, ua = 0.002, "0.001", "502", q.target+":8080"
+	default: // 503: nginx's own rate limit, no upstream asked
+		rt = 0
+	}
+	ref := "-"
+	if strings.HasPrefix(q.agent, "Mozilla") {
+		ref = "https://shop.example.com/"
+	}
+	return fmt.Sprintf(`shop.example.com:443 %s - - [%s] "%s %s HTTP/1.1" %d %d "%s" "%s" rt=%.3f urt="%s" us="%s" ua="%s"`,
+		q.client, q.ts.UTC().Format("02/Jan/2006:15:04:05 -0700"), q.verb, q.path, q.status, q.bytes, ref, q.agent, rt, urt, us, ua)
+}
+
+// apigwRoutes maps the sample's paths to API Gateway resources.
+var apigwRoutes = map[string]string{"/api/items/42": "/items/{id}", "/api/search": "/search", "/api/profile": "/profile"}
+
+// apigwLine is an entry in the JSON layout AWS's console offers, with the
+// latencies and integration status added. The incident's failing back end
+// is the integration timing out or erroring.
+func apigwLine(r *rand.Rand, ts time.Time, incident bool) string {
+	q := newRequest(r, ts, incident)
+	path, _, _ := strings.Cut(strings.TrimPrefix(q.path, "/api"), "?")
+	if path == "" {
+		path = "/"
+	}
+	route, ok := apigwRoutes[strings.SplitN(q.path, "?", 2)[0]]
+	if !ok {
+		route = path
+	}
+	status, integ, lat, ilat, errMsg := q.status, fmt.Sprint(q.backend), "-", "-", "-"
+	switch {
+	case q.backend != 0:
+		il := int(q.latency * 1000)
+		ilat, lat = fmt.Sprint(il), fmt.Sprint(il+2+r.Intn(8))
+	case q.status == 504:
+		integ, ilat, lat, errMsg = "-", "29000", "29010", "Endpoint request timed out"
+	case q.status == 502:
+		integ, ilat, lat, errMsg = "502", "3", "6", "Internal server error"
+	default: // 503 as API Gateway's throttling, which answers 429
+		status, integ, lat, errMsg = 429, "-", "1", "Too Many Requests"
+	}
+	id := fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", r.Uint32(), r.Intn(1<<16), r.Intn(1<<16), r.Intn(1<<16), r.Int63n(1<<48))
+	return fmt.Sprintf(`{"requestId":"%s","ip":"%s","caller":"-","user":"-","requestTime":"%s","requestTimeEpoch":"%d","httpMethod":"%s","resourcePath":"%s","path":"%s","status":"%d","protocol":"HTTP/1.1","responseLength":"%d","responseLatency":"%s","integrationLatency":"%s","integrationStatus":"%s","errorMessage":"%s","userAgent":"%s","domainName":"api.example.com","apiId":"a1b2c3d4e5","stage":"prod"}`,
+		id, q.client, q.ts.UTC().Format("02/Jan/2006:15:04:05 -0700"), q.ts.UnixMilli(), q.verb, route, path, status, q.bytes, lat, ilat, integ, errMsg, q.agent)
 }
 
 // writeFile writes a format's header and a line per stamp; those inside

@@ -3,8 +3,9 @@
 Query AWS logs with SQL on your own machine: point it at a folder (or an
 `s3://` prefix) and a SQL editor opens in your browser. It reads Application,
 Network and Classic Load Balancer access logs, CloudFront standard logs, S3
-server access logs, VPC Flow Logs, AWS WAF logs and CloudTrail logs, and
-works out which is which by itself. It works like Athena, without the Glue table, partitions or per-query
+server access logs, API Gateway access logs, VPC Flow Logs, AWS WAF logs and
+CloudTrail logs, and Nginx and Apache access logs too, and works out which is
+which by itself. It works like Athena, without the Glue table, partitions or per-query
 bill.
 
 ```bash
@@ -381,7 +382,7 @@ local-athena ./demo-logs
 ```
 
 That writes ALB logs. `--log-format cloudfront` (or `nlb`, `elb`, `s3`,
-`vpc`, `waf`, `cloudtrail`) writes another kind, and `--log-format all` writes every kind
+`vpc`, `waf`, `cloudtrail`, `web`, `apigw`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow,
@@ -1003,6 +1004,8 @@ mostly run unchanged:
 | Classic Load Balancer | `elb_logs` | `elb_name`, `request_ip`, `backend_ip`, `elb_response_code`, … |
 | CloudFront standard logs | `cloudfront_logs` | the `#Fields:` header decides the columns, so logs v1 and v2 (with fields picked and reordered) both read; `date`, `location`, `request_ip`, `status`, `uri`, `time_taken`, `x_edge_result_type`, … |
 | S3 server access logs | `s3_access_logs` | `bucket_name`, `operation`, `key`, `httpstatus`, `errorcode`, `totaltime` (ms), … |
+| Nginx and Apache access logs | `web_logs` | the same columns whatever the layout, `NULL` where it doesn't log that: `client_ip`, `method`, `url`, `path`, `query`, `status`, `bytes_sent`, `referrer`, `user_agent`, `request_time` and `upstream_time` (seconds), `upstream_addr`, `upstream_status`, `host`, `request_id`, and `fields` for the rest (see [below](#web-server-and-api-gateway-logs)) |
+| API Gateway access logs | `apigw_logs` | JSON, by the field names AWS's examples use: `request_id`, `client_ip`, `method`, `path`, `route`, `status`, `response_latency_ms`, `integration_latency_ms`, `integration_status`, `error_message`, `domain_name`, `stage`, …, and the whole entry as `record` (`record->>'yourField'`) |
 | VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, plus `protocol_name` and `end_time` |
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
 | AWS CloudTrail | `cloudtrail_logs` | one row per event in each file's `Records`: `eventtime`, `eventsource`, `eventname`, `useridentity` as a struct (`useridentity.arn`), `requestparameters` and `responseelements` as JSON (`requestparameters->>'groupId'`), `errorcode`, `readonly`, `resources`, plus shortcuts `service` (`ec2`, `iam`, …) and `actor` (the user, role and session, or service); digest files are skipped |
@@ -1026,6 +1029,60 @@ local-athena ./exports --log-format cloudfront
 
 (It's `--log-format` because `--format` is the terminal's output format.)
 With a single kind of log, `--table` renames its table.
+
+### Web server and API Gateway logs
+
+Nginx and Apache logs are found by their lines, under names like
+`access.log`, `access.log.2.gz`, `access.log-20261219.gz` or Apache's
+`access_log`. Without help, local-athena reads the layouts both servers
+ship with: `combined` (nginx's default), `common`, and Debian's
+`vhost_combined` (`host:port` first). What people add to the end of the line
+for timing is read too, where it can't be mistaken for anything else:
+
+- `key=value` pairs: `rt=` or `request_time=` (seconds), `urt=`
+  (`$upstream_response_time`, the tries added up), `us=` (upstream status),
+  `ua=` (upstream address), `host=`, `request_id=`;
+- a decimal number of seconds after the user agent (`… "curl/8" 0.532`),
+  as `$request_time` and then `$upstream_response_time`.
+
+A whole number after the user agent is left in `extra`: it might be
+Apache's `%D` microseconds, `%T` seconds or `%O` bytes. For anything else,
+give your server's own layout with `--web-log-format`, pasted from its
+config file, directive and quotes and all:
+
+```bash
+local-athena ./nginx-logs --web-log-format "log_format timed '\$remote_addr - \$remote_user [\$time_local] \"\$request\" \$status \$body_bytes_sent \"\$http_referer\" \"\$http_user_agent\" \$request_time \$upstream_response_time \$upstream_addr \$upstream_status';"
+local-athena ./apache-logs --web-log-format 'LogFormat "%v %h %l %u %t \"%r\" %>s %b %D \"%{User-Agent}i\"" timed'
+```
+
+A long layout is easier kept in a file than quoted for the shell:
+`--web-log-format "$(cat layout.conf)"`. The names `combined`, `common`,
+`combinedio`, `vhost_combined` and `main` (nginx's sample) work too.
+nginx variables (`$remote_addr`, `$time_local`, `$time_iso8601`, `$msec`,
+`$request`, `$request_time`, `$upstream_*`, `$ssl_protocol`, `$host`,
+`$request_id`, …) and Apache's `%` directives (`%h`, `%t` and
+`%{format}t`, `%r`, `%>s`, `%b`, `%D`, `%{ms}T`, `%v`, `%{Header}i`, …) fill
+the columns they mean; any others are kept by name in `fields`
+(`fields['gzip_ratio']`, `fields['header_x_trace']`). The layout needs a
+time. JSON layouts (nginx's `escape=json`) read the same way.
+
+With `$upstream_addr` logged, the dashboard's back-end panels show upstreams
+instead of HTTP methods; with `$upstream_status` it tells nginx's own 5xx
+from the upstream's, and with both `$request_time` and
+`$upstream_response_time`, "Where the time goes" splits the two. A
+`$request_id` (or `X-Request-ID`, `%L`) makes requests findable in the
+trace view.
+
+API Gateway writes access logs in whatever JSON layout the stage names, so
+each column is read from the names AWS's examples use, in camelCase or
+snake_case (`requestId`, `ip` or `sourceIp`, `httpMethod`, `routeKey` or
+`resourcePath`, `status`, `responseLatency`, `integrationLatency`,
+`integrationStatus`, `errorMessage`, …); anything else is in `record`. The
+lines can be the entries as Firehose delivers them (straight from API
+Gateway, one after another), a CloudWatch Logs export (a time, then the
+entry), or CloudWatch Logs subscription records (`DATA_MESSAGE`) from a
+Firehose stream. Log `integrationStatus` to tell API Gateway's own errors
+(throttling, timeouts, authorizers) from your back end's on the dashboard.
 
 ### ALB columns
 
@@ -1116,7 +1173,8 @@ You can also create your own tables and views, and they persist in the cache.
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
 | `--rebuild` | | throw the cache away and import everything again |
-| `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc`, `waf` or `cloudtrail` |
+| `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `web`, `apigw`, `vpc`, `waf` or `cloudtrail` |
+| `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
 | `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |

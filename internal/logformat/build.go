@@ -163,6 +163,12 @@ func quoteIdent(n string) string {
 
 func (s regexSpec) apply(f *Format) {
 	re, names := s.regex()
+	applyRegex(f, re, names, s.cols, s.key)
+}
+
+// applyRegex makes f read lines that match re, whose groups are names,
+// into cols; key is a group every entry fills.
+func applyRegex(f *Format, re string, names []string, cols []col, key string) {
 	f.parse = func(rel, src string) string {
 		return fmt.Sprintf(`
 WITH p AS MATERIALIZED (
@@ -174,7 +180,7 @@ SELECT
     %s AS source_file
 FROM p
 WHERE m.%s <> ''
-`, SQLString(re), sqlList(names), rel, selectList(s.cols), src, s.key)
+`, SQLString(re), sqlList(names), rel, selectList(cols), src, key)
 	}
 	f.unparsed = func(rel, src string) string {
 		return fmt.Sprintf(`
@@ -184,7 +190,7 @@ WHERE trim(line) <> ''
   AND NOT regexp_matches(line, %s)
 `, src, rel, SQLString(re))
 	}
-	f.Columns = columnsOf(s.cols)
+	f.Columns = columnsOf(cols)
 	f.layout = hashOf(append([]string{"regex", re, f.parse("REL", "SRC")}, names...)...)
 }
 

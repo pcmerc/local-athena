@@ -129,10 +129,10 @@ func idMatch(t *tableSet, id string, xray []string, val func(string) string) str
 
 // found is the row a trace request picks: its table, ID, client and time.
 type found struct {
-	t       *tableSet
-	id      sql.NullString
-	client  sql.NullString
-	at      time.Time
+	t      *tableSet
+	id     sql.NullString
+	client sql.NullString
+	at     time.Time
 }
 
 // findRequest finds the row req names: the first in time that matches.
@@ -182,7 +182,7 @@ func (e *Engine) findRequest(ctx context.Context, req TraceRequest) (*found, err
 		if req.Table != "" {
 			return nil, fmt.Errorf("%q has no requests to trace: use one of %s", req.Table, strings.Join(names, ", "))
 		}
-		return nil, errors.New("these logs have no requests to trace (ALB, Classic ELB, CloudFront, S3 access or WAF logs)")
+		return nil, errors.New("these logs have no requests to trace (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway or WAF logs)")
 	}
 
 	reqXRay := xrayIDs(req.ID)
