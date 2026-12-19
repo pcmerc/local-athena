@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -31,12 +32,31 @@ func (s *LoadStats) skip(path, reason string) {
 const (
 	compEmpty = "empty"
 	compGzip  = "gzip"
+	compZstd  = "zstd"
 	compNone  = "none"
 )
 
 var errNotText = errors.New("neither gzip nor text (binary data)")
 
-// sniff reports how to read the file at path.
+// binaryFormats are file types that turn up among logs but can't be read as
+// log lines, by their first bytes, so a skipped file says what it is.
+var binaryFormats = []struct {
+	magic []byte
+	what  string
+	note  string
+}{
+	{[]byte("PAR1"), "a Parquet file", " (AWS's Parquet log delivery isn't supported yet: deliver the logs as text to read them)"},
+	{[]byte{0xfd, '7', 'z', 'X', 'Z', 0}, "xz-compressed", ""},
+	{[]byte("PK\x03\x04"), "a zip archive", ""},
+	{[]byte{0x04, 0x22, 0x4d, 0x18}, "LZ4-compressed", ""},
+	{[]byte{0xff, 0x06, 0x00, 0x00, 's', 'N', 'a', 'P', 'p', 'Y'}, "Snappy-compressed", ""},
+	{[]byte("ORC"), "an ORC file", ""},
+	{[]byte("Obj\x01"), "an Avro file", ""},
+	{[]byte("7z\xbc\xaf\x27\x1c"), "a 7-Zip archive", ""},
+}
+
+// sniff reports how to read the file at path: compEmpty, compGzip,
+// compZstd or compNone (text), or why it can't be read.
 func sniff(path string, size int64) (string, error) {
 	if size == 0 {
 		return compEmpty, nil
@@ -60,8 +80,18 @@ func sniff(path string, size int64) (string, error) {
 			return "", errors.New("truncated gzip")
 		}
 		return compGzip, nil
-	case bytes.IndexByte(head, 0) >= 0:
-		return "", errNotText
+	case bytes.HasPrefix(head, []byte{0x28, 0xb5, 0x2f, 0xfd}):
+		return compZstd, nil
+	case len(head) >= 4 && string(head[:3]) == "BZh" && head[3] >= '1' && head[3] <= '9':
+		return "", errors.New("bzip2-compressed, not gzip or text")
+	}
+	for _, b := range binaryFormats {
+		if bytes.HasPrefix(head, b.magic) {
+			return "", errors.New(b.what + ", not gzip or text" + b.note)
+		}
+	}
+	if bytes.IndexByte(head, 0) >= 0 {
+		return "", fmt.Errorf("%w; it starts with % x", errNotText, head[:min(len(head), 16)])
 	}
 	return compNone, nil
 }
@@ -93,6 +123,9 @@ func skipReason(path, comp string, err error) string {
 	}
 	if comp == compGzip && strings.Contains(strings.ToLower(m), "gzip") {
 		return "corrupt or truncated gzip (" + m + ")"
+	}
+	if comp == compZstd && strings.Contains(strings.ToLower(m), "zstd") {
+		return "corrupt or truncated zstd (" + m + ")"
 	}
 	return m
 }

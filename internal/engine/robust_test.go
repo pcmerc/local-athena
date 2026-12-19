@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // writeBadFiles fills dir with good logs and every kind of bad file seen in
@@ -34,7 +36,26 @@ func writeBadFiles(t *testing.T, dir string) []string {
 	write("truncated.log.gz", gz.Bytes()[:gz.Len()/2])                                        // skipped
 	write("magic-only.log.gz", []byte{0x1f, 0x8b})                                            // skipped
 	write("binary.log.gz", []byte{0x00, 0x01, 0x02})                                          // no known format: left out
-	return []string{"magic-only.log.gz", "truncated.log.gz"}
+
+	// Named like ALB logs, so they are sniffed rather than detected.
+	alb := func(id string) string {
+		return "123_elasticloadbalancing_us-east-1_app.x.1_20261201T0005Z_10.0.0.1_" + id + ".log.gz"
+	}
+	write(alb("zstd"), zstdBytes(t, lineFull+"\n"+lineFull+"\n"+lineOld+"\n"))         // imported as zstd
+	write("zstd-detected.log.gz", zstdBytes(t, lineFull+"\n"+lineFull+"\n"))           // detected through zstd, imported
+	write(alb("parquet"), append([]byte("PAR1\x15\x04\x15\x00"), make([]byte, 64)...)) // skipped: says Parquet
+	write(alb("binary"), []byte{0x00, 0x01, 0x02, 0xff})                               // skipped: shows its first bytes
+	return []string{alb("binary"), alb("parquet"), "magic-only.log.gz", "truncated.log.gz"}
+}
+
+func zstdBytes(t *testing.T, s string) []byte {
+	t.Helper()
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+	return enc.EncodeAll([]byte(s), nil)
 }
 
 func skippedNames(st LoadStats) []string {
@@ -59,21 +80,27 @@ func TestSkipsUnreadableFiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lazy=%v: %v", lazy, err)
 		}
-		// good1 (2) + good2 (1) + plain-text (1) + gzipped (200)
-		if st.Rows != 204 {
-			t.Errorf("lazy=%v: rows = %d, want 204", lazy, st.Rows)
+		// good1 (2) + good2 (1) + plain-text (1) + gzipped (200) + zstd (3) + zstd-detected (2)
+		if st.Rows != 209 {
+			t.Errorf("lazy=%v: rows = %d, want 209", lazy, st.Rows)
 		}
-		if got := skippedNames(st); strings.Join(got, ",") != strings.Join(wantSkipped, ",") || st.FilesSkipped != 2 || st.FilesUnknown != 1 {
+		if got := skippedNames(st); strings.Join(got, ",") != strings.Join(wantSkipped, ",") || st.FilesSkipped != 4 || st.FilesUnknown != 1 {
 			t.Errorf("lazy=%v: skipped %d %v (unknown %d), want %v", lazy, st.FilesSkipped, got, st.FilesUnknown, wantSkipped)
 		}
 		for _, f := range st.Skipped {
 			if f.Reason == "" || strings.Contains(f.Reason, f.Path) {
 				t.Errorf("lazy=%v: reason for %s: %q", lazy, f.Path, f.Reason)
 			}
+			want := map[string]string{"parquet": "a Parquet file", "binary": "starts with 00 01 02 ff"}
+			for id, w := range want {
+				if strings.HasSuffix(f.Path, "_"+id+".log.gz") && !strings.Contains(f.Reason, w) {
+					t.Errorf("lazy=%v: reason for %s: %q, want it to say %q", lazy, id, f.Reason, w)
+				}
+			}
 		}
 		if !lazy {
-			if st.FilesLoadedNow != 5 {
-				t.Errorf("files loaded now = %d, want 5", st.FilesLoadedNow)
+			if st.FilesLoadedNow != 7 {
+				t.Errorf("files loaded now = %d, want 7", st.FilesLoadedNow)
 			}
 			// Skipped files are retried; the rest are cached.
 			e.Close()
@@ -82,7 +109,7 @@ func TestSkipsUnreadableFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if st2.Rows != 204 || st2.FilesSkipped != 2 || st2.FilesLoadedNow != 0 {
+			if st2.Rows != 209 || st2.FilesSkipped != 4 || st2.FilesLoadedNow != 0 {
 				t.Errorf("second load: rows %d, skipped %d, new %d", st2.Rows, st2.FilesSkipped, st2.FilesLoadedNow)
 			}
 		}

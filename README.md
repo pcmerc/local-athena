@@ -276,11 +276,12 @@ is dropped silently; header and comment lines are not counted. Files that aren't
 failing the import.
 
 Files are read by what their first bytes say, not by their name: a `.log.gz`
-that is really plain text, or a gzipped `.log`, imports fine, and empty files
-import as no rows. A file that can't be read at all (a truncated or corrupt
-gzip, binary data) is skipped with a warning that names it and says why; the
-rest of the import goes on, and skipped files are tried again on the next
-start. In the web UI they show up as "unreadable files" next to the row count.
+that is really plain text, zstd-compressed or a gzipped `.log` imports fine,
+and empty files import as no rows. A file that can't be read at all (a
+truncated or corrupt gzip, a Parquet file, other binary data) is skipped with
+a warning that names it and says why (what kind of file it is, or its first
+bytes); the rest of the import goes on, and skipped files are tried again on
+the next start. In the web UI they show up as "unreadable files" next to the row count.
 
 ### SQL dialect
 
