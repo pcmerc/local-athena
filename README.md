@@ -21,7 +21,7 @@ Download a binary from the [releases page](../../releases): Linux and macOS
 (amd64 and arm64) and Windows (amd64, a single `.exe` in a zip). The Linux
 builds run on any distro with glibc 2.28 or newer, such as Ubuntu 20.04+,
 Debian 10+, RHEL 8+ and Amazon Linux 2. There is also a [Docker
-image](#docker). Or build it yourself with Go 1.26+ and a C compiler (DuckDB
+image](#docker). Or build it yourself with Go 1.27.5+ and a C compiler (DuckDB
 needs cgo):
 
 ```bash
