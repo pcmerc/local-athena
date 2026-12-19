@@ -35,6 +35,46 @@ type DashboardRequest struct {
 	To     string          `json:"to"`
 	Last   int             `json:"last"`
 	Filter DashboardFilter `json:"filter"`
+	// Compare picks what the "vs before" figures and the "what changed"
+	// panel compare the range with, a period as long: "previous" (or ""),
+	// the one just before; "day" or "week", the same hours a day or a week
+	// earlier; or a time, the period starting then.
+	Compare string `json:"compare,omitempty"`
+}
+
+// compareOffsets are the named comparisons, as how far back they look.
+var compareOffsets = map[string]time.Duration{"day": 24 * time.Hour, "week": 7 * 24 * time.Hour}
+
+// comparison works out the period to compare [from, to) with. It never
+// overlaps the range: a choice that would (a day earlier, for a week's
+// range) falls back to the period just before, with a note saying so.
+func comparison(compare string, from, to time.Time) (mode string, start time.Time, note string, err error) {
+	span := to.Sub(from)
+	previous := func(why string) (string, time.Time, string, error) { return "previous", from.Add(-span), why, nil }
+	switch c := strings.TrimSpace(compare); c {
+	case "", "previous":
+		return previous("")
+	case "day", "week":
+		if compareOffsets[c] < span {
+			return previous(fmt.Sprintf("A %s earlier overlaps a range this long: compared with the period just before.", c))
+		}
+		return c, from.Add(-compareOffsets[c]), "", nil
+	default:
+		if len(c) > 40 {
+			return "", time.Time{}, "", errors.New("cannot read the time to compare with")
+		}
+		t, err := parseDashTime(c)
+		if err != nil {
+			return "", time.Time{}, "", fmt.Errorf("compare with: %w", err)
+		}
+		if t.Year() < 1970 || t.Year() > 2200 {
+			return "", time.Time{}, "", errors.New("the time to compare with is out of range")
+		}
+		if t.Before(to) && t.Add(span).After(from) {
+			return previous("The period to compare with overlaps the range: compared with the period just before.")
+		}
+		return "custom", t, "", nil
+	}
 }
 
 // DashboardPanel is one of the dashboard's queries and its result.
@@ -45,14 +85,20 @@ type DashboardPanel struct {
 
 // Dashboard is everything the incident view draws.
 type Dashboard struct {
-	Table         string                     `json:"table"`
-	Tables        []string                   `json:"tables"` // every table the dashboard can chart
-	Format        string                     `json:"format"`
-	Labels        logformat.DashLabels       `json:"labels"`
-	From          string                     `json:"from"`
-	To            string                     `json:"to"`
-	DataFrom      string                     `json:"data_from"`
-	DataTo        string                     `json:"data_to"`
+	Table    string               `json:"table"`
+	Tables   []string             `json:"tables"` // every table the dashboard can chart
+	Format   string               `json:"format"`
+	Labels   logformat.DashLabels `json:"labels"`
+	From     string               `json:"from"`
+	To       string               `json:"to"`
+	DataFrom string               `json:"data_from"`
+	DataTo   string               `json:"data_to"`
+	// What the range is compared with: previous, day, week or custom, the
+	// period [CompareFrom, CompareTo), and why, if not what was asked.
+	Compare       string                     `json:"compare"`
+	CompareFrom   string                     `json:"compare_from"`
+	CompareTo     string                     `json:"compare_to"`
+	CompareNote   string                     `json:"compare_note,omitempty"`
 	BucketSeconds int                        `json:"bucket_seconds"`
 	Filter        DashboardFilter            `json:"filter"`
 	Panels        map[string]*DashboardPanel `json:"panels"`
@@ -93,7 +139,7 @@ func tsLiteral(t time.Time) string {
 // timestamp with a space or a T.
 func parseDashTime(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
-	for _, l := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999", dashTimeLayout, "2006-01-02T15:04", "2006-01-02"} {
+	for _, l := range []string{time.RFC3339Nano, "2006-01-02T15:04Z07:00", "2006-01-02T15:04:05.999999", dashTimeLayout, "2006-01-02T15:04", "2006-01-02"} {
 		if t, err := time.Parse(l, s); err == nil {
 			return t.UTC(), nil
 		}
@@ -227,10 +273,19 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	}
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
 	where := strings.Join(append([]string{inRange}, conds...), "\n  AND ")
-	// The window just before, as long as this one, for the "vs before" figures.
-	prevWhere := strings.Join(append([]string{
-		fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from.Add(-span)), tsLiteral(to)),
-	}, conds...), "\n  AND ")
+	// The range and the period it is compared with, as long, for the "vs
+	// before" figures and the "what changed" panel. They never overlap, so
+	// {cur} tells them apart.
+	cmpMode, cmpFrom, cmpNote, err := comparison(req.Compare, from, to)
+	if err != nil {
+		return nil, err
+	}
+	cmpTo := cmpFrom.Add(span)
+	both := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(cmpFrom), tsLiteral(to))
+	if cmpTo != from {
+		both = fmt.Sprintf("(%s OR (time >= %s AND time < %s))", inRange, tsLiteral(cmpFrom), tsLiteral(cmpTo))
+	}
+	prevWhere := strings.Join(append([]string{both}, conds...), "\n  AND ")
 
 	// Placeholders in the queries below, filled from the format's mapping.
 	own := "false" // the front end answered 5xx itself
@@ -256,7 +311,7 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	parts := strings.NewReplacer("{target_cols}", targetCols, "{target_order}", targetOrder, "{error_cols}", errorCols)
 	fill := strings.NewReplacer(
 		"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
-		"{cur}", fmt.Sprintf("time >= %s", tsLiteral(from)),
+		"{cur}", "("+inRange+")",
 		"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
 		"{from}", tsLiteral(from), "{to}", tsLiteral(to),
 	)
@@ -478,6 +533,10 @@ LIMIT 50`)
 		To:            to.Format(time.RFC3339),
 		DataFrom:      dataFrom.Format(time.RFC3339),
 		DataTo:        dataTo.Format(time.RFC3339),
+		Compare:       cmpMode,
+		CompareFrom:   cmpFrom.Format(time.RFC3339),
+		CompareTo:     cmpTo.Format(time.RFC3339),
+		CompareNote:   cmpNote,
 		BucketSeconds: bucket,
 		Filter:        req.Filter,
 		Panels:        make(map[string]*DashboardPanel, len(queries)),

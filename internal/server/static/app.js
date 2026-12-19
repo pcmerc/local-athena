@@ -800,7 +800,10 @@
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
   const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network" };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
-  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {} };
+  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "" };
+  // compare: "" (the period just before), "day", "week", or an ISO time.
+  const COMPARE_NAMED = ["day", "week"];
+  const cleanCompare = (v) => COMPARE_NAMED.includes(v) ? v : LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
 
   // The address bar carries the view, so a reload, a bookmark or a link
   // pasted to someone else opens the same dashboard:
@@ -823,6 +826,7 @@
     if (s.last) parts.push("last=" + s.last);
     else if (s.from && s.to) parts.push("from=" + linkTime(s.from), "to=" + linkTime(s.to));
     for (const k of LINK_FILTERS) if (s.filter[k]) parts.push(k + "=" + linkEnc(s.filter[k]));
+    if (s.compare) parts.push("compare=" + (COMPARE_NAMED.includes(s.compare) ? s.compare : linkTime(s.compare)));
     for (const m of marks.slice(-LINK_MARKS)) parts.push("mark=" + linkEnc(linkTime(m.time) + "~" + m.label));
     return "#" + parts.join("&");
   }
@@ -862,6 +866,7 @@
       }
     }
     for (const k of LINK_FILTERS) { const v = get(k); if (v) s.filter[k] = v; }
+    s.compare = cleanCompare(get("compare"));
     return { view: "dashboard", dash: s, marks: readMarks(p) };
   }
 
@@ -886,6 +891,7 @@
 
   let dash = startLink && startLink.dash ? startLink.dash : Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
   if (!dash.filter || typeof dash.filter !== "object") dash.filter = {};
+  dash.compare = cleanCompare(String(dash.compare || ""));
   if (dash.filter.elb) { dash.filter.group = dash.filter.elb; delete dash.filter.elb; } // saved by older versions
   if (startLink && startLink.dash) store.set("dash", dash);
   // Events that came in a link and are not saved here: shown on the charts
@@ -1138,7 +1144,7 @@
     }
     return {
       table: d.table, source: info ? info.source : "", from, to, span,
-      prevFrom: new Date(from - span * 1000),
+      prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
       bucket: fmtBucket(d.bucket_seconds),
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
       peak: $("dash-peak").textContent, link, kpis, panels, generated: new Date(),
@@ -1175,7 +1181,7 @@
     if (r.source) row("Source", r.source);
     row("Table", r.table);
     row("Time range", `${rangeText(r.from, r.to)} (${fmtSpan(r.span)}, ${r.bucket} buckets)`);
-    row("Compared with", rangeText(r.prevFrom, r.from));
+    row("Compared with", rangeText(r.prevFrom, r.prevTo) + (r.compareNote ? ` (${r.compareNote})` : ""));
     row("Filters", ...(r.filters.length ? r.filters.map(([k, v]) => el("span", { class: "chip" },
       el("span", { class: "k", text: k + ":" }), " ", el("span", { class: "v", text: v }))) : ["none"]));
     row("Dashboard", el("a", { href: r.link, text: "Open in local-athena" }), " (while it runs, with these logs)");
@@ -1273,7 +1279,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (r.source) out.push(`- **Source:** ${mdEsc(r.source)}`);
     out.push(`- **Table:** ${mdEsc(r.table)}`,
       `- **Time range:** ${mdEsc(`${rangeText(r.from, r.to)} (${fmtSpan(r.span)}, ${r.bucket} buckets)`)}`,
-      `- **Compared with:** ${mdEsc(rangeText(r.prevFrom, r.from))}`,
+      `- **Compared with:** ${mdEsc(rangeText(r.prevFrom, r.prevTo) + (r.compareNote ? ` (${r.compareNote})` : ""))}`,
       `- **Filters:** ${r.filters.length ? r.filters.map(([k, v]) => `${mdEsc(k)}: \`${mdCode(v)}\``).join(", ") : "none"}`,
       `- **Dashboard:** <${r.link}> (while local\\-athena runs, with these logs)`,
       `- **Generated:** ${mdEsc(isoMin(r.generated) + " UTC by local-athena")}`, "");
@@ -1329,7 +1335,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     setDash({ ...dash, filter });
   });
   // Another table: its columns mean other things, so its filters go.
-  $("dash-table").addEventListener("change", (e) => setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, table: e.target.value }));
+  $("dash-table").addEventListener("change", (e) => setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare, table: e.target.value }));
+  $("dash-compare").addEventListener("change", (e) => {
+    const v = e.target.value;
+    if (v !== "custom") return setDash({ ...dash, compare: v === "previous" ? "" : v });
+    // Start from the period shown now, for the person to move.
+    const start = dashData ? parseTs(dashData.compare_from) : new Date(Date.now() - 86400000);
+    $("dash-compare-from").classList.remove("hidden");
+    setDash({ ...dash, compare: new Date(Math.floor(start / 60000) * 60000).toISOString() });
+    $("dash-compare-from").focus();
+  });
+  $("dash-compare-from").addEventListener("change", (e) => {
+    if (e.target.value) setDash({ ...dash, compare: e.target.value + ":00.000Z" });
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && view === "dashboard" && dashHistory.length) $("dash-back").click();
   });
@@ -1344,7 +1362,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (!quiet) $("dash-status").textContent = "Loading…";
     renderDashControls();
     try {
-      const d = await api("/api/dashboard", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter }, ctrl.signal);
+      const d = await api("/api/dashboard", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter, compare: dash.compare }, ctrl.signal);
       if (ctrl !== dashCtrl) return;
       dashData = d;
       $("dash-error").classList.add("hidden");
@@ -1405,6 +1423,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     tsel.classList.toggle("hidden", tables.length < 2);
     tsel.replaceChildren(...tables.map((x) => el("option", { value: x, text: x })));
     if (d) tsel.value = d.table;
+    // What the range is compared with. A day or a week earlier overlaps
+    // ranges longer than that, so those are off then.
+    const csel = $("dash-compare"), custom = !!dash.compare && !COMPARE_NAMED.includes(dash.compare);
+    const span = d ? parseTs(d.to) - parseTs(d.from) : 0;
+    for (const o of csel.options) if (o.value === "day" || o.value === "week") o.disabled = span > (o.value === "day" ? 1 : 7) * 86400000;
+    csel.value = custom ? "custom" : dash.compare || "previous";
+    if (d && d.compare === "previous" && dash.compare) csel.value = "previous"; // fell back: see the note
+    $("dash-compare-from").classList.toggle("hidden", !custom || (d && d.compare !== "custom"));
+    if (d && d.compare === "custom") $("dash-compare-from").value = toLocalInput(parseTs(d.compare_from));
+    csel.title = d ? `Compared with ${fmtWhen(parseTs(d.compare_from))} – ${fmtWhen(parseTs(d.compare_to), true)} UTC` + (d.compare_note ? "\n" + d.compare_note : "") : "";
+  }
+  // How the figures name the period they are compared with.
+  function compareName(d = dashData, long = false) {
+    const c = d ? d.compare : "previous";
+    if (c === "day") return long ? `the same ${spanOf()} a day earlier` : "vs a day earlier";
+    if (c === "week") return long ? `the same ${spanOf()} a week earlier` : "vs a week earlier";
+    if (c === "custom") return long ? `the ${spanOf()} from ${fmtWhen(parseTs(d.compare_from), true)} UTC` : `vs ${fmtWhen(parseTs(d.compare_from), true)}`;
+    return long ? `the previous ${spanOf()}` : "vs before";
   }
 
   function renderDashboard() {
@@ -1414,7 +1450,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("lat-title").textContent = L().latency_chart;
     const from = parseTs(d.from), to = parseTs(d.to);
     const tot = rowsOf(d.panels.totals.result)[0];
-    $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}`;
+    $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}` +
+      (d.compare_note ? " · " + d.compare_note : "");
     renderKpis(tot, (to - from) / 1000);
     renderCharts();
     renderPanels();
@@ -1430,13 +1467,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const p5 = rate(num(t.prev_s5xx), prevReq), p4 = rate(num(t.prev_s4xx), prevReq);
     // A change: relative for counts and times, in points for rates. bad: which way is worse.
     const delta = (cur, prev, kind, bad) => {
-      if (!prevReq || cur == null || prev == null) return el("span", { class: "delta muted", text: "nothing before to compare" });
+      if (!prevReq || cur == null || prev == null) return el("span", { class: "delta muted", text: dashData.compare === "previous" ? "nothing before to compare" : "no logs then to compare" });
       let diff, text;
       if (kind === "pts") { diff = cur - prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff).toFixed(2)} pts`; }
       else { if (!prev) return el("span", { class: "delta muted", text: "new" }); diff = (cur - prev) / prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff * 100).toFixed(0)}%`; }
       const small = Math.abs(diff) < 0.05; // under 0.05 points, or under 5%
       const cls = small ? "muted" : bad === 0 ? "" : (diff > 0) === (bad > 0) ? "bad" : "good";
-      return el("span", { class: "delta " + cls, title: "Compared with the same length of time just before", text: text + " vs before" });
+      return el("span", { class: "delta " + cls, title: "Compared with " + compareName(dashData, true), text: text + " " + compareName() });
     };
     const tile = (label, value, sub, d, cls = "") => box.append(el("div", { class: "kpi " + cls },
       el("div", { class: "label", text: label }), el("div", { class: "value", text: value }),
@@ -1707,10 +1744,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const PANELS = [
     // Each row says which filter it is (the hidden filter_key column).
     { id: "changes", title: "What changed", rowKey: "filter_key", wide: true,
-      hint: () => `Compared with the previous ${spanOf()}: error and slow rates that rose above both their own before and everything else's now, and request counts far off the usual. Click a row to filter by it.`,
+      hint: () => `Compared with ${compareName(dashData, true)} (pick another next to the time range): error and slow rates that rose above both their own before and everything else's now, and request counts far off the usual. Click a row to filter by it.`,
       empty: () => num(rowsOf(dashData.panels.totals.result)[0].prev_requests) ?
-        `Nothing stands out against the previous ${spanOf()}. To look at a spike, drag across a chart to zoom in on it; it is then compared with the minutes just before it.` :
-        "There are no logs just before this range to compare it with." },
+        `Nothing stands out against ${compareName(dashData, true)}.` + (dashData.compare === "previous" ? " To look at a spike, drag across a chart to zoom in on it; it is then compared with the minutes just before it." : "") :
+        `There are no logs in ${compareName(dashData, true)} to compare this range with.` },
     { id: "errors", title: "Errors by status and reason", key: "status",
       hint: "Click a row to see only that status code" },
     { id: "paths", title: "Paths with the most errors", key: "path",

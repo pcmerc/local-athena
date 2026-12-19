@@ -230,11 +230,18 @@ It opens on the **Dashboard**, built for "what just happened?":
   the load balancer's own and the targets'), p95 and p99 target response
   time, and distinct clients, each compared with the same length of time just
   before.
+- **vs** next to the time range picks what those figures and **What changed**
+  compare against: the period just before (the default), the same hours **a
+  day earlier** or **a week earlier**, which tells a normal Monday-morning
+  peak from a real problem, or a period **from a time** you pick, as long as
+  the range. The two never overlap: a day earlier can't be compared with a
+  week-long range, so that falls back to the period just before and says so.
+  Links and the incident report keep the choice.
 - Charts of requests by status, error rate and p50/p95/p99 response time,
   with the worst bucket called out. Drag across a chart to zoom in, or click a
   bar to look at the few minutes around it at finer resolution. **Back**
   (or `Esc`) undoes it.
-- **What changed**: the range against the one just before it, as long. It
+- **What changed**: the range against the period it is compared with. It
   lists what moved most: a target whose 5xx rate jumped, a path that got
   slow, a status code that appeared, a client or user agent that turned up
   with a flood of requests or went quiet. A rate counts only when it rose

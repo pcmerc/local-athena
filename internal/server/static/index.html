@@ -65,6 +65,15 @@
     </div>
     <label class="dash-when">From <input type="datetime-local" id="dash-from" step="60"></label>
     <label class="dash-when">to <input type="datetime-local" id="dash-to" step="60"> UTC</label>
+    <label class="dash-when" title="What the “vs” figures and What changed compare this range with: a period as long">vs
+      <select id="dash-compare" aria-label="Compare with">
+        <option value="previous">the period before</option>
+        <option value="day">a day earlier</option>
+        <option value="week">a week earlier</option>
+        <option value="custom">from a time…</option>
+      </select></label>
+    <input type="datetime-local" id="dash-compare-from" class="hidden" step="60" aria-label="Compare with the period starting at (UTC)"
+      title="Compare with the period as long as this range starting at this time (UTC)">
     <select id="dash-group" class="hidden" aria-label="Load balancer"></select>
     <div class="chips" id="dash-filters"></div>
     <span class="spacer"></span>

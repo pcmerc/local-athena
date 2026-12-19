@@ -103,7 +103,7 @@ base AS (SELECT * FROM logrows LEFT JOIN located ON located.ip = logrows.d_clien
 	// One pass over the two ranges, grouped every way at once; the empty
 	// grouping set is the whole.
 	return `WITH ` + rowsName + ` AS (
-  SELECT time >= {from} AS cur, {status} AS st, {lat} AS lat,
+  SELECT {cur} AS cur, {status} AS st, {lat} AS lat,
          ` + strings.Join(cols, ",\n         ") + `
   FROM {t}
   WHERE {prev_where}
