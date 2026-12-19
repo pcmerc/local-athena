@@ -532,7 +532,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   minute and 10× the usual client's busiest minute), or requests the WAF
   blocked, when WAF logs are loaded alongside. Each row says why it was
   flagged. These are leads to look at, not verdicts: an uptime checker
-  polling a missing page looks like a failing client.
+  polling a missing page looks like a failing client. **Block…** turns
+  them into files for an AWS WAF IP set; see
+  [Blocking suspicious clients](#blocking-suspicious-clients).
 - **TLS**, for the question before tightening a load balancer's security
   policy: who would it cut off? **TLS versions and ciphers** lists what
   clients connected with (`none` is plain HTTP), noting old protocols (TLS
@@ -712,6 +714,49 @@ To use other `.mmdb` files instead, such as MaxMind GeoLite2 (free with an
 account) or IPinfo Lite, pass them, or the folder they're in, with
 `--geoip`. Several files work as one: a country database and an ASN
 database together give both. `--geoip off` turns GeoIP off.
+
+### Blocking suspicious clients
+
+**Block…** on the Suspicious clients panel makes three files from the
+suspicious clients in the range and filters on show (all of them, up to
+10,000, not just the 15 the panel lists):
+
+| File | What it is |
+|---|---|
+| `local-athena-suspects.csv` | The evidence: every suspicious client, why it was flagged, its requests, busiest minute, 4xx share, WAF blocks, when it was first and last seen, and whether it is on the blocklist |
+| `local-athena-blocklist-ipv4.json` (and `-ipv6`) | A new WAF IP set of the addresses, as `aws wafv2 create-ip-set` takes it |
+| `local-athena-blocklist.sh` | A script that adds the addresses to an IP set you have |
+
+local-athena never calls AWS: you look at the evidence, then run the
+commands yourself. To make a new IP set:
+
+```bash
+aws wafv2 create-ip-set --cli-input-json file://local-athena-blocklist-ipv4.json
+```
+
+then add a rule to your web ACL that blocks requests from it (an IP set
+reference statement). The JSON is for load balancers (`REGIONAL`); for
+CloudFront, change `Scope` to `CLOUDFRONT` and add `--region us-east-1`.
+
+To add the addresses to an IP set you already have:
+
+```bash
+sh local-athena-blocklist.sh IP_SET_NAME IP_SET_ID REGIONAL
+```
+
+`update-ip-set` replaces a set's whole list, so the script reads the set
+first and sends the old addresses and the new together. It takes the IPv4
+or IPv6 addresses to match the set, shows what it would add, and asks
+before it changes anything (`--yes` skips the question). It needs the AWS
+CLI and `wafv2:GetIPSet` and `wafv2:UpdateIPSet`. If the set changes while
+it runs, AWS refuses the update rather than losing the change.
+
+Only addresses go on the list, each checked and written back as a `/32` or
+`/128`, so nothing else from a log reaches the files. Private, loopback and
+other non-public addresses are left out (the CSV says so): a WAF in front
+of an internet-facing load balancer sees public ones, and blocking your own
+network is rarely the fix. Blocking a shared address, such as a company
+proxy, a NAT or a mobile carrier's, blocks everyone behind it.
 
 ### Kinds of client
 

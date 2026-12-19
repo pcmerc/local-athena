@@ -554,6 +554,35 @@ select {
 }
 
 .panel.wide { grid-column: 1 / -1; }
+
+/* ------------------------------------------------------------- dialogs */
+.dlg {
+  width: min(calc(680px * var(--ts)), calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0;
+  background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0,0,0,.25);
+}
+.dlg::backdrop { background: rgba(15, 18, 26, .45); }
+.dlg-head { display: flex; align-items: center; gap: 8px; padding: 12px 16px 0; }
+.dlg-head h2 { margin: 0; font-size: calc(15px * var(--ts)); font-weight: 650; }
+.dlg-close { margin-left: auto; border: 0; background: none; color: var(--muted); font-size: calc(20px * var(--ts)); line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.dlg-close:hover { background: var(--panel-2); color: var(--text); }
+#block-body { padding: 8px 16px 16px; font-size: calc(13px * var(--ts)); line-height: 1.5; }
+#block-body p { margin: 6px 0; }
+#block-body .muted { color: var(--muted); }
+.dlg-warn { background: var(--danger-soft); border-radius: 8px; padding: 8px 10px; margin: 10px 0; }
+.dlg-files { list-style: none; margin: 10px 0; padding: 0; }
+.dlg-files li { display: flex; align-items: baseline; gap: 10px; padding: 6px 0; border-top: 1px solid var(--border); }
+.dlg-files li:first-child { border-top: 0; }
+.dlg-files .btn { flex: none; }
+.dlg-files .what { color: var(--muted); font-size: calc(12px * var(--ts)); }
+.dlg-files code, .dlg-skipped code { font-family: var(--mono); font-size: calc(12px * var(--ts)); }
+.dlg-cmds { position: relative; }
+.dlg-cmds pre {
+  margin: 6px 0 0; padding: 10px calc(64px * var(--ts)) 10px 12px; background: var(--panel-2); border-radius: 8px; overflow-x: auto;
+  font: calc(12px * var(--ts))/1.5 var(--mono); white-space: pre;
+}
+.dlg-cmds .btn { position: absolute; top: 6px; right: 6px; }
+.dlg-skipped { color: var(--muted); font-size: calc(12px * var(--ts)); margin: 6px 0 0; padding-left: 18px; }
 .dash-panels.custom.loading { opacity: .55; transition: opacity .2s; }
 .panel.custom { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
 .panel-tools { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }

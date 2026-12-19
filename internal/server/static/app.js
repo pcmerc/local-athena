@@ -2335,6 +2335,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "user_agents", title: "Top user agents", key: "user_agent", wide: true,
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
+      action: { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
       hint: "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF. Click one to filter by it.",
       empty: () => "No client did anything suspicious in this range." },
     { id: "tls", title: "TLS versions and ciphers", key: "tls", wide: true,
@@ -2369,8 +2370,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const title = typeof p.title === "function" ? p.title() : p.title;
       const hint = typeof p.hint === "function" ? p.hint() : p.hint;
       const head = el("div", { class: "panel-head" }, el("h3", { text: title }),
-        el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
-          onclick: () => { setView("sql"); openSql(panel.sql, title, true); } }));
+        el("span", { class: "panel-tools" },
+          ...(p.action && res.rows.length ? [el("button", { class: "btn ghost small", text: p.action.text, title: p.action.title, onclick: p.action.onclick })] : []),
+          el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
+            onclick: () => { setView("sql"); openSql(panel.sql, title, true); } })));
       const card = el("section", { class: p.trace || p.wide ? "panel wide" : "panel" }, head);
       if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
       if (!res.rows.length) {
@@ -2419,6 +2422,68 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
   }
 
+
+  // ------------------------------------------------------------ blocklist
+  // The suspicious clients of the range and filters on show, as files to
+  // block them with. The server writes the files (it checks each address);
+  // this only saves them. Nothing here, or in the server, calls AWS.
+  const blockDlg = $("block-dlg");
+  $("block-close").addEventListener("click", () => blockDlg.close());
+  blockDlg.addEventListener("click", (e) => { if (e.target === blockDlg) blockDlg.close(); }); // the backdrop
+
+  async function openBlocklist() {
+    const body = $("block-body");
+    body.replaceChildren(el("p", { class: "muted", text: "Collecting the suspicious clients…" }));
+    if (!blockDlg.open) blockDlg.showModal();
+    const d = dashData;
+    let b;
+    try {
+      b = await api("/api/blocklist", { table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter });
+    } catch (e) {
+      body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    renderBlocklist(b);
+  }
+
+  function renderBlocklist(b) {
+    const body = $("block-body");
+    const n = b.ipv4.length + b.ipv6.length;
+    const filters = LINK_FILTERS.filter((k) => (dashData.filter || dash.filter)[k]).map((k) => `${filterLabel(k).toLowerCase()} ${(dashData.filter || dash.filter)[k]}`);
+    const where = `${b.table}, ${rangeText(parseTs(b.from), parseTs(b.to))}${filters.length ? ", with " + filters.join(", ") : ""}`;
+    const versions = [b.ipv4.length && `${fmtInt(b.ipv4.length)} IPv4`, b.ipv6.length && `${fmtInt(b.ipv6.length)} IPv6`].filter(Boolean).join(" and ");
+    const out = [el("p", { text: n ?
+      `${fmtInt(n)} ${n === 1 ? "address" : "addresses"} (${versions}) from the ${fmtInt(b.suspects)} suspicious ${b.suspects === 1 ? "client" : "clients"} in ${where}.` :
+      `None of the ${fmtInt(b.suspects)} suspicious clients in ${where} can be blocked by address.` })];
+    if (b.more) out.push(el("p", { text: `There were more than ${fmtInt(b.suspects)}: the rest are left out, as an IP set holds at most that many. Narrow the range or the filters to see them.` }));
+    if (b.skipped.length) {
+      out.push(el("p", { text: `Left out: ${fmtInt(b.skipped.length)}.` }),
+        el("ul", { class: "dlg-skipped" }, ...b.skipped.slice(0, 5).map((x) => el("li", {}, el("code", { text: visible(x.client) }), " " + x.why)),
+          ...(b.skipped.length > 5 ? [el("li", { text: `and ${fmtInt(b.skipped.length - 5)} more, listed in the CSV` })] : [])));
+    }
+    out.push(el("div", { class: "dlg-warn", text: "These are leads, not verdicts: look at the evidence before you block anyone. Blocking a shared address (a company proxy, a NAT, a mobile carrier) blocks everyone behind it. local-athena changes nothing in AWS: you run the commands." }));
+    out.push(el("ul", { class: "dlg-files" }, ...b.files.map((f) => el("li", {},
+      el("button", { class: "btn small", text: "Download", title: `Save ${f.name}`, onclick: () => download(f.name, f.type, f.text) }),
+      el("span", {}, el("code", { text: f.name }), el("br"), el("span", { class: "what", text: f.what }))))));
+    if (n) {
+      const lines = [];
+      for (const v of ["ipv4", "ipv6"]) {
+        if (!b[v].length) continue;
+        if (!lines.length) lines.push("# A new IP set; then block it with a rule in your web ACL:");
+        lines.push(`aws wafv2 create-ip-set --cli-input-json file://local-athena-blocklist-${v}.json`);
+      }
+      lines.push("", "# Or add them to an IP set you have (it shows the change and asks first):",
+        "sh local-athena-blocklist.sh IP_SET_NAME IP_SET_ID REGIONAL");
+      const text = lines.join("\n");
+      const copy = el("button", { class: "btn ghost small", text: "Copy", title: "Copy the commands" });
+      copy.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(text); flash(copy, "Copied"); } catch { flash(copy, "Copy failed"); }
+      });
+      out.push(el("p", { text: "Then, where you saved them:" }), el("div", { class: "dlg-cmds" }, el("pre", { text }), copy),
+        el("p", { class: "muted", text: "The IP set JSON is for load balancers (REGIONAL): for CloudFront, change Scope to CLOUDFRONT and add --region us-east-1." }));
+    }
+    body.replaceChildren(...out);
+  }
 
   // ------------------------------------------------- pinned saved queries
   // A saved query with a "-- panel: table", "bar" or "line" line among the

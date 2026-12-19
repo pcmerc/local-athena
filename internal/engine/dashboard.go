@@ -796,7 +796,7 @@ ORDER BY requests DESC
 LIMIT 10`)
 	}
 
-	queries["suspects"] = q(suspectsSQL(geo, e.wafTable()))
+	queries["suspects"] = q(suspectsSQL(geo, e.wafTable(), false, 15))
 	// Errors by target over time: the busiest targets and the ones with the
 	// most 5xx (12 at most), in buckets of about a 60th of the range.
 	queries["target_heat"] = q(`WITH per AS (

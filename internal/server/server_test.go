@@ -419,3 +419,26 @@ func TestPanelsAPI(t *testing.T) {
 		t.Errorf("bad range: %d %v", code, out)
 	}
 }
+
+func TestBlocklistAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, _ := do(t, ts, "POST", "/api/blocklist", "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	code, out := do(t, ts, "POST", "/api/blocklist", s.Token, `{"last":-1}`)
+	if code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	files := out["files"].([]any)
+	if len(files) == 0 || files[0].(map[string]any)["name"] != "local-athena-suspects.csv" {
+		t.Errorf("files: %v", files)
+	}
+	for _, k := range []string{"ipv4", "ipv6", "skipped"} {
+		if _, ok := out[k].([]any); !ok {
+			t.Errorf("%s: %v", k, out[k])
+		}
+	}
+	if code, out := do(t, ts, "POST", "/api/blocklist", s.Token, `{"filter":{"ua_kind":"x"}}`); code != 400 {
+		t.Errorf("bad filter: %d %v", code, out)
+	}
+}

@@ -145,6 +145,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/reload", s.api(s.reload))
 	mux.HandleFunc("POST /api/dashboard", s.api(s.dashboard))
 	mux.HandleFunc("POST /api/panels", s.api(s.panels))
+	mux.HandleFunc("POST /api/blocklist", s.api(s.blocklist))
 	mux.HandleFunc("POST /api/trace", s.api(s.trace))
 	mux.HandleFunc("POST /api/events", s.api(s.events))
 	mux.HandleFunc("POST /api/export", s.export)
@@ -369,6 +370,21 @@ func (s *Server) dashboard(r *http.Request) (any, error) {
 
 // panels runs the saved queries pinned to the dashboard over its table,
 // range and filters.
+// blocklist makes the files to block the dashboard's suspicious clients
+// with. They come back as text for the page to save: nothing is sent to
+// AWS, by this or anything else in local-athena.
+func (s *Server) blocklist(r *http.Request) (any, error) {
+	var req engine.DashboardRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	b, err := s.Engine.Blocklist(r.Context(), req)
+	if errors.Is(err, engine.ErrNoDashboard) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	return b, err
+}
+
 func (s *Server) panels(r *http.Request) (any, error) {
 	var req engine.DashboardRequest
 	if err := decode(r, &req); err != nil {
