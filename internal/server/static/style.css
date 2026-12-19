@@ -139,6 +139,7 @@ body {
 .col .t { margin-left: auto; color: var(--muted); font-size: calc(11px * var(--ts)); white-space: nowrap; }
 .side-note { color: var(--muted); font-size: calc(11.5px * var(--ts)); padding: 10px 6px; }
 .side-note code { font-family: var(--mono); font-size: calc(11px * var(--ts)); }
+.side-note .geo-note { margin-top: 8px; }
 
 .item {
   display: block; width: 100%; text-align: left; padding: 7px 8px; margin-bottom: 4px;

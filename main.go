@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -23,6 +24,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/repl"
 	"github.com/pcmerc/local-athena/internal/s3sync"
@@ -39,6 +41,7 @@ NLB, Classic), CloudFront, S3 server access, VPC Flow Logs and WAF.
 Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix>
   local-athena sample <folder> [--log-format F|all]   write demo logs
+  local-athena geoip download                         fetch free GeoIP databases
   local-athena version
 
 Opens a SQL editor in your browser. The first run parses every log file
@@ -79,6 +82,7 @@ type cli struct {
 	since     string
 	until     string
 	cacheDir  string
+	geoip     string
 
 	profile    string
 	region     string
@@ -111,6 +115,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
+	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
 	fs.StringVar(&c.region, "region", "", "bucket region for s3:// sources (default: detected)")
@@ -185,6 +190,8 @@ func run(args []string) error {
 		switch args[0] {
 		case "sample":
 			return runSample(args[1:])
+		case "geoip":
+			return runGeoIP(args[1:])
 		case "version":
 			fmt.Println("local-athena", version)
 			return nil
@@ -283,6 +290,15 @@ func run(args []string) error {
 		opts.DBPath = defaultDBPath(c.cacheDir, src)
 	}
 	opts.Progress = loadProgress(interactive)
+
+	geo, err := openGeoIP(c.geoip, c.cacheDir)
+	if err != nil {
+		return err
+	}
+	if geo != nil {
+		defer geo.Close()
+		opts.GeoIP = geo
+	}
 
 	e, err := engine.Open(opts)
 	if err != nil {
@@ -550,6 +566,89 @@ func runSample(args []string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Wrote %d files to %s\nTry: local-athena %s\n", len(files), pos[0], pos[0])
+	return nil
+}
+
+// openGeoIP opens the GeoIP databases named by --geoip, or the downloaded
+// ones under the cache folder when there are any. It returns nil, nil when
+// there are none to use.
+func openGeoIP(flagValue, cacheDir string) (*geoip.DB, error) {
+	var paths []string
+	switch v := strings.TrimSpace(flagValue); strings.ToLower(v) {
+	case "off", "none", "false":
+		return nil, nil
+	case "":
+		dir := filepath.Join(cacheDir, "geoip")
+		if found, _ := filepath.Glob(filepath.Join(dir, "*.mmdb")); len(found) == 0 {
+			return nil, nil
+		}
+		paths = []string{dir}
+	default:
+		for _, p := range strings.Split(v, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				paths = append(paths, p)
+			}
+		}
+	}
+	db, err := geoip.Open(paths...)
+	if err != nil {
+		return nil, fmt.Errorf("--geoip: %w", err)
+	}
+	var names []string
+	for _, f := range db.Files() {
+		names = append(names, f.Name+" ("+f.Built.Format("2006-01-02")+")")
+	}
+	fmt.Fprintf(os.Stderr, "GeoIP: %s\n", strings.Join(names, ", "))
+	if a := db.Attribution(); a != "" {
+		fmt.Fprintln(os.Stderr, "      ", a)
+	}
+	return db, nil
+}
+
+const geoipUsage = `Usage: local-athena geoip download [--cache-dir DIR]
+
+Downloads the free DB-IP Lite country and ASN databases (refreshed
+monthly) into --cache-dir/geoip, where local-athena finds them by itself.
+Run it again to update them.
+
+Only the database files are downloaded; your logs and their IP addresses
+never leave this machine. The data is DB-IP's, under CC BY 4.0
+(https://db-ip.com): credit them if you publish what you find with it.
+
+To use other .mmdb files (MaxMind GeoLite2, IPinfo Lite), pass them with
+--geoip instead.
+
+Flags:
+`
+
+func runGeoIP(args []string) error {
+	fs := flag.NewFlagSet("local-athena geoip", flag.ContinueOnError)
+	cacheDir := fs.String("cache-dir", defaultCacheDir(), "the cache folder local-athena runs with")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), geoipUsage)
+		fs.PrintDefaults()
+	}
+	if err := flagsFromEnv(fs, os.Getenv); err != nil {
+		return err
+	}
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || pos[0] != "download" {
+		fs.Usage()
+		return errors.New("the geoip command takes one action: download")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	dir := filepath.Join(*cacheDir, "geoip")
+	fmt.Fprintf(os.Stderr, "Downloading DB-IP Lite databases into %s\n", dir)
+	client := &http.Client{Timeout: 10 * time.Minute}
+	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f, a...) }
+	if _, err := geoip.Download(ctx, client, geoip.DBIPBase, dir, time.Now(), logf); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Done. %s\nlocal-athena now looks client addresses up in them: try geo_country(client_ip) in SQL.\n", geoip.Attribution)
 	return nil
 }
 

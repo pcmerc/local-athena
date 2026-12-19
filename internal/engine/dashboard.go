@@ -20,7 +20,9 @@ type DashboardFilter struct {
 	Target    string `json:"target,omitempty"` // what the targets panel lists, such as ip:port
 	ClientIP  string `json:"client_ip,omitempty"`
 	UserAgent string `json:"user_agent,omitempty"`
-	Status    string `json:"status,omitempty"` // 502, 4xx or 5xx
+	Status    string `json:"status,omitempty"`  // 502, 4xx or 5xx
+	Country   string `json:"country,omitempty"` // the client's, by GeoIP: US, or - for unknown
+	ASN       string `json:"asn,omitempty"`     // the client's network, by GeoIP: AS16509, or -
 }
 
 // DashboardRequest picks the table, the time range [From, To) and filters.
@@ -58,6 +60,7 @@ type Dashboard struct {
 	// Traceable: the "requests" panel's rows open in the trace view, by
 	// TraceIDColumn when the logs have request IDs, else by time and client.
 	Traceable     bool    `json:"traceable"`
+	GeoIP         bool    `json:"geoip"` // countries and networks are on show
 	TraceIDColumn string  `json:"trace_id_column"`
 	ElapsedMS     float64 `json:"elapsed_ms"`
 }
@@ -105,8 +108,21 @@ func pathPattern(path string) string {
 		`'/[0-9]+(/|$)', '/{n}\1', 'g'), '/[0-9]+(/|$)', '/{n}\1', 'g')`
 }
 
-func (f DashboardFilter) where(d *logformat.Dash) ([]string, error) {
+func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool) ([]string, error) {
 	var w []string
+	for _, g := range []struct{ fn, v string }{{"geo_country", f.Country}, {"geo_asn", f.ASN}} {
+		if g.v == "" {
+			continue
+		}
+		if !geo {
+			return nil, ErrNoGeoIP
+		}
+		c, err := geoWhere(table, d.Client, g.fn, g.v)
+		if err != nil {
+			return nil, err
+		}
+		w = append(w, c)
+	}
 	if f.Group != "" {
 		w = append(w, d.Group+" = "+alb.SQLString(f.Group))
 	}
@@ -202,7 +218,8 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	span := to.Sub(from)
 	bucket := bucketFor(span)
 
-	conds, err := req.Filter.where(spec)
+	geo := e.opts.GeoIP != nil
+	conds, err := req.Filter.where(spec, t, geo)
 	if err != nil {
 		return nil, err
 	}
@@ -371,6 +388,55 @@ ORDER BY requests DESC
 LIMIT 50`),
 	}
 
+	// Where the clients are, by GeoIP: each client looked up once.
+	if geo {
+		queries["clients"] = q(`SELECT client_ip, requests, "share %", "4xx", "5xx",
+       geo_country(client_ip) AS country, geo_org(client_ip) AS network
+FROM (
+  SELECT CAST({client} AS VARCHAR) AS client_ip,
+         count(*) AS requests,
+         round(100.0 * count(*) / sum(count(*)) OVER (), 2) AS "share %",
+         count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS "4xx",
+         count(*) FILTER (WHERE {status} >= 500) AS "5xx"
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1
+  ORDER BY requests DESC
+  LIMIT 10
+)
+ORDER BY requests DESC`)
+		byClient := `WITH c AS (
+  SELECT CAST({client} AS VARCHAR) AS ip,
+         count(*) AS n,
+         count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS n4,
+         count(*) FILTER (WHERE {status} >= 500) AS n5
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1
+)
+`
+		queries["countries"] = q(byClient + `SELECT coalesce(geo_country(ip), '-') AS country,
+       coalesce(any_value(geo_country_name(ip)), 'unknown') AS name,
+       sum(n) AS requests,
+       count(*) AS clients,
+       sum(n4) AS "4xx",
+       sum(n5) AS "5xx"
+FROM c
+GROUP BY 1
+ORDER BY requests DESC
+LIMIT 10`)
+		queries["networks"] = q(byClient + `SELECT coalesce('AS' || geo_asn(ip), '-') AS asn,
+       coalesce(any_value(geo_org(ip)), 'unknown') AS network,
+       sum(n) AS requests,
+       count(*) AS clients,
+       sum(n4) AS "4xx",
+       sum(n5) AS "5xx"
+FROM c
+GROUP BY 1
+ORDER BY requests DESC
+LIMIT 10`)
+	}
+
 	// The newest requests, one by one, to open in the trace view.
 	traceID := ""
 	if tr := tbl.format.Trace; tr != nil {
@@ -395,6 +461,7 @@ LIMIT 50`)
 
 	d := &Dashboard{
 		Traceable:     tbl.format.Trace != nil,
+		GeoIP:         geo,
 		TraceIDColumn: traceID,
 		Table:         t,
 		Tables:        charted,

@@ -77,6 +77,13 @@
       info.functions.forEach((f, i) => { if (i) fns.append(", "); fns.append(el("code", { text: f })); });
       fns.append(". Everything else is DuckDB SQL.");
     }
+    if (info.geoip) {
+      const g = el("div", { class: "geo-note" }, "Client locations, looked up on this machine: ");
+      info.geoip.functions.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + "(ip)", title: f.doc })); });
+      g.append(` (${info.geoip.files.map((f) => f.name).join(", ")}).`);
+      if (info.geoip.attribution) g.append(" " + info.geoip.attribution + ".");
+      fns.append(g);
+    }
   }
 
   // -------------------------------------------------------------- schema
@@ -676,7 +683,7 @@
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
-  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status" };
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network" };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
   const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {} };
 
@@ -685,7 +692,7 @@
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
-  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status"];
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status", "country", "asn"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -1183,10 +1190,17 @@
     { id: "targets", title: () => L().targets, key: "target", hint: () => L().targets_hint },
     { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
     { id: "clients", title: "Top clients", key: "client_ip" },
+    { id: "countries", title: "Countries", key: "country", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
+    { id: "networks", title: "Networks", key: "asn", hint: () => geoHint("Whose networks the clients are on (autonomous systems)") },
     { id: "user_agents", title: "Top user agents", key: "user_agent" },
     { id: "requests", title: "Latest requests", trace: true,
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
+
+  const geoHint = (h) => h + (info && info.geoip && info.geoip.attribution ? ". " + info.geoip.attribution : "");
+  // geoText is a client's GeoIP info in a few words.
+  const geoText = (g) => !g ? "" : [g.country && (g.country_name ? `${g.country_name} (${g.country})` : g.country),
+    g.asn && `AS${g.asn}${g.org ? " " + g.org : ""}`].filter(Boolean).join(" · ") || "location unknown";
 
   function renderPanels() {
     const box = $("dash-panels");
@@ -1365,7 +1379,8 @@
       const t = cellText(row[i]);
       dl.append(el("div", { class: "kv" }, el("dt", { text: c, title: docOf(d.table, c) }), el("dd", { class: t == null ? "null" : "", text: t == null ? "NULL" : t })));
     });
-    const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}`, d.request.sql);
+    const geo = geoText(d.client_geo);
+    const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${geo ? " · " + geo : ""}`, d.request.sql);
     req.append(dl);
     box.append(req);
 
