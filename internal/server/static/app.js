@@ -797,6 +797,254 @@
     }
   });
 
+  // ------------------------------------------------------ incident report
+  // Report saves the dashboard as on show, for a postmortem or a ticket:
+  // an HTML page (figures, charts, tables) that needs no server, no script
+  // and no network, or Markdown to paste. Every value from the logs goes in
+  // as text: textContent for the page, backslash escapes for Markdown.
+  const repBtn = $("dash-report"), repMenu = $("report-menu");
+  const repItems = () => [...repMenu.querySelectorAll('[role="menuitem"]')];
+  function openReportMenu() {
+    repMenu.classList.remove("hidden");
+    repBtn.setAttribute("aria-expanded", "true");
+    repItems()[0].focus();
+  }
+  function closeReportMenu(focusButton) {
+    if (repMenu.classList.contains("hidden")) return;
+    repMenu.classList.add("hidden");
+    repBtn.setAttribute("aria-expanded", "false");
+    if (focusButton) repBtn.focus();
+  }
+  repBtn.addEventListener("click", () => (repMenu.classList.contains("hidden") ? openReportMenu() : closeReportMenu(false)));
+  repBtn.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openReportMenu(); }
+  });
+  repMenu.addEventListener("keydown", (e) => {
+    const items = repItems(), i = items.indexOf(document.activeElement);
+    let j = -1;
+    switch (e.key) {
+      case "ArrowDown": j = (i + 1) % items.length; break;
+      case "ArrowUp": j = (i - 1 + items.length) % items.length; break;
+      case "Home": j = 0; break;
+      case "End": j = items.length - 1; break;
+      case "Escape": e.preventDefault(); e.stopPropagation(); closeReportMenu(true); return;
+      case "Tab": closeReportMenu(false); return;
+      default: return;
+    }
+    e.preventDefault();
+    items[j].focus();
+  });
+  document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".report-wrap")) closeReportMenu(false); });
+  repMenu.addEventListener("click", async (e) => {
+    const b = e.target.closest('[role="menuitem"]');
+    if (!b) return;
+    closeReportMenu(true);
+    if (!dashData || dashCtrl) return flash(repBtn, "Still loading");
+    const r = reportData();
+    const name = reportName(r);
+    if (b.dataset.act === "html") download(name + ".html", "text/html;charset=utf-8", reportHTML(r));
+    else if (b.dataset.act === "md") download(name + ".md", "text/markdown;charset=utf-8", reportMarkdown(r));
+    else {
+      const md = reportMarkdown(r);
+      try {
+        await navigator.clipboard.writeText(md);
+        flash(repBtn, "Copied");
+      } catch {
+        // No clipboard (plain HTTP away from localhost): save it instead.
+        download(name + ".md", "text/markdown;charset=utf-8", md);
+      }
+    }
+  });
+  function download(name, type, text) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = el("a", { href: url, download: name, class: "hidden" });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  const isoMin = (d) => d.toISOString().slice(0, 16).replace("T", " ");
+  const rangeText = (from, to) => `${isoMin(from)} – ${isoDay(from) === isoDay(to) ? isoMin(to).slice(11) : isoMin(to)} UTC`;
+  const isoDay = (d) => d.toISOString().slice(0, 10);
+  // Panel hints say what to click or drag; a report cannot be clicked.
+  const staticHint = (h) => (h || "").split(/(?<=\.)\s+/).filter((x) => !/\b(click|drag)\b/i.test(x)).join(" ");
+
+  // reportData is everything both reports show, as plain strings.
+  function reportData() {
+    const d = dashData;
+    const from = parseTs(d.from), to = parseTs(d.to), span = (to - from) / 1000;
+    const link = location.origin + location.pathname +
+      dashLink({ ...dash, table: d.table, last: 0, from: from.toISOString(), to: to.toISOString(), filter: { ...d.filter } });
+    const kpis = [...$("dash-kpis").querySelectorAll(".kpi")].map((k) => ({
+      label: k.querySelector(".label").textContent, value: k.querySelector(".value").textContent,
+      sub: k.querySelector(".sub").textContent, delta: (k.querySelector(".delta") || {}).textContent || "",
+    }));
+    const panels = [];
+    for (const p of PANELS) {
+      const panel = d.panels[p.id];
+      if (!panel || p.trace) continue; // single requests: open them in the trace view
+      const res = panel.result;
+      const hide = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
+      const cols = res.columns.map((c, i) => ({ name: c, i, numeric: NUMERIC.test(res.types[i]) })).filter((c) => c.i !== hide);
+      const cell = (v) => v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v) || "(empty)";
+      panels.push({
+        id: p.id, wide: !!p.wide, title: typeof p.title === "function" ? p.title() : p.title,
+        hint: staticHint(typeof p.hint === "function" ? p.hint() : p.hint),
+        empty: p.empty ? staticHint(p.empty()) : "Nothing in this range.",
+        cols, rows: res.rows.map((r) => cols.map((c) => cell(r[c.i]))),
+        bars: res.columns.indexOf("requests"), raw: res.rows, sql: panel.sql,
+      });
+    }
+    return {
+      table: d.table, source: info ? info.source : "", from, to, span,
+      prevFrom: new Date(from - span * 1000),
+      bucket: fmtBucket(d.bucket_seconds),
+      filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
+      peak: $("dash-peak").textContent, link, kpis, panels, generated: new Date(),
+      title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
+    };
+  }
+  const reportName = (r) => ["incident", r.table, r.from.toISOString().slice(0, 16), r.to.toISOString().slice(0, 16)]
+    .join("-").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 120);
+
+  // The page: the app's own stylesheet, the tiles and charts as on show
+  // (copies, less the parts that only work with a pointer), and tables.
+  function reportHTML(r) {
+    const doc = document.implementation.createHTMLDocument(r.title);
+    doc.documentElement.lang = "en";
+    const ts = document.documentElement.dataset.textSize;
+    if (ts) doc.documentElement.dataset.textSize = ts;
+    const meta = (attrs) => { const m = doc.createElement("meta"); for (const [k, v] of Object.entries(attrs)) m.setAttribute(k, v); return m; };
+    // No script, nothing fetched: the page shows the same anywhere, offline.
+    doc.head.prepend(meta({ charset: "utf-8" }),
+      meta({ "http-equiv": "Content-Security-Policy", content: "default-src 'none'; style-src 'unsafe-inline'" }),
+      meta({ name: "referrer", content: "no-referrer" }),
+      meta({ name: "viewport", content: "width=device-width, initial-scale=1" }));
+    const css = [];
+    for (const sheet of document.styleSheets) {
+      try { for (const rule of sheet.cssRules) css.push(rule.cssText); } catch {}
+    }
+    css.push(REPORT_CSS);
+
+    const body = doc.body;
+    body.className = "report";
+    const dl = el("dl", { class: "report-meta" });
+    const row = (k, ...v) => dl.append(el("dt", { text: k }), el("dd", {}, ...v));
+    if (r.source) row("Source", r.source);
+    row("Table", r.table);
+    row("Time range", `${rangeText(r.from, r.to)} (${fmtSpan(r.span)}, ${r.bucket} buckets)`);
+    row("Compared with", rangeText(r.prevFrom, r.from));
+    row("Filters", ...(r.filters.length ? r.filters.map(([k, v]) => el("span", { class: "chip" },
+      el("span", { class: "k", text: k + ":" }), " ", el("span", { class: "v", text: v }))) : ["none"]));
+    row("Dashboard", el("a", { href: r.link, text: "Open in local-athena" }), " (while it runs, with these logs)");
+    row("Generated", isoMin(r.generated) + " UTC by local-athena");
+    body.append(el("h1", { text: r.title }), dl);
+
+    body.append(el("h2", { text: "Figures" }), $("dash-kpis").cloneNode(true));
+    const charts = el("div", { class: "charts" });
+    for (const f of $("dash-charts").querySelectorAll("figure.chart")) {
+      if (f.classList.contains("hidden")) continue;
+      const c = f.cloneNode(true);
+      c.querySelectorAll(".guide, .selection, .hit").forEach((n) => n.remove());
+      charts.append(c);
+    }
+    body.append(el("h2", { text: "Charts" }), charts);
+
+    body.append(el("h2", { text: "Panels" }));
+    const grid = el("div", { class: "dash-panels" });
+    for (const p of r.panels) {
+      const card = el("section", { class: p.wide ? "panel wide" : "panel" }, el("div", { class: "panel-head" }, el("h3", { text: p.title })));
+      if (p.hint) card.append(el("div", { class: "panel-hint", text: p.hint }));
+      if (!p.rows.length) card.append(el("div", { class: "panel-empty", text: p.empty }));
+      else {
+        const max = p.bars < 0 ? 0 : Math.max(...p.raw.map((x) => Number(x[p.bars]) || 0));
+        const table = el("table", { class: "mini" },
+          el("thead", {}, el("tr", {}, ...p.cols.map((c) => el("th", { class: c.numeric ? "n" : "", text: c.name })))));
+        const tb = el("tbody");
+        p.rows.forEach((cells, ri) => tb.append(el("tr", {}, ...cells.map((t, ci) => {
+          const c = p.cols[ci];
+          const td = el("td", { class: (c.numeric ? "n" : "") + (p.raw[ri][c.i] == null ? " null" : ""), text: t });
+          if (c.i === p.bars && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(p.raw[ri][c.i])) / max).toFixed(1) + "%"); }
+          return td;
+        }))));
+        table.append(tb);
+        card.append(el("div", { class: "mini-wrap" }, table));
+      }
+      card.append(el("details", { class: "report-sql" }, el("summary", { text: "SQL" }), el("pre", { text: p.sql })));
+      grid.append(card);
+    }
+    body.append(grid);
+    // Ids belong to the app's page; in a copy they would only clash.
+    body.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+    // The stylesheet goes in as text: a <style> made here would fall under
+    // this page's policy, which allows no inline styles.
+    const html = doc.documentElement.outerHTML, end = html.indexOf("</head>");
+    return "<!DOCTYPE html>\n" + html.slice(0, end) + "<style>\n" + css.join("\n").replace(/<\/style/gi, "<\\/style") + "\n</style>" + html.slice(end) + "\n";
+  }
+  const REPORT_CSS = `
+html, body.report { height: auto; }
+body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 auto; padding: 24px; }
+.report h1 { font-size: calc(20px * var(--ts)); margin: 0 0 12px; }
+.report h2 { font-size: calc(15px * var(--ts)); margin: 22px 0 8px; }
+.report-meta { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+.report-meta dt { color: var(--muted); }
+.report-meta dd { margin: 0; overflow-wrap: anywhere; }
+.report-meta .chip { margin-right: 6px; }
+.report a { color: var(--accent); }
+.report .chart-svg { width: 100%; height: auto; }
+.report .kpi .sub { white-space: normal; }
+.report .mini td { white-space: normal; overflow-wrap: anywhere; }
+.report .mini tbody tr { cursor: default; }
+.report .mini tbody tr:hover td { background: none; }
+.report .panel.wide .mini-wrap { max-height: none; }
+.report-sql { padding: 0 12px 8px; color: var(--muted); }
+.report-sql summary { cursor: pointer; }
+.report-sql pre { white-space: pre-wrap; font: calc(11.5px * var(--ts))/1.4 var(--mono); color: var(--text); background: var(--panel-2); padding: 8px; border-radius: 6px; }
+@media print {
+  body.report { padding: 0; max-width: none; }
+  .report .dash-panels { grid-template-columns: 1fr; }
+  .report .kpi, .report .chart { break-inside: avoid; }
+}`;
+
+  // Markdown escapes, so a value from the logs stays text: the marks that
+  // make emphasis, code, links, HTML, entities, math or a table cell's end
+  // anywhere in a line. (Line-start marks such as # never come first here.)
+  const mdEsc = (s) => String(s).replace(/[\r\n\t]+/g, " ").replace(/[\\`*_[\]<>|~&$]/g, "\\$&");
+  function mdFence(text) {
+    const run = Math.max(0, ...(String(text).match(/`+/g) || []).map((m) => m.length));
+    const f = "`".repeat(Math.max(3, run + 1));
+    return `${f}sql\n${text}\n${f}`;
+  }
+  const mdTable = (head, rows, right = []) => [
+    "| " + head.map(mdEsc).join(" | ") + " |",
+    "| " + head.map((_, i) => (right[i] ? "---:" : "---")).join(" | ") + " |",
+    ...rows.map((r) => "| " + r.map(mdEsc).join(" | ") + " |"),
+  ].join("\n");
+  function reportMarkdown(r) {
+    const out = [`# ${mdEsc(r.title)}`, ""];
+    if (r.source) out.push(`- **Source:** ${mdEsc(r.source)}`);
+    out.push(`- **Table:** ${mdEsc(r.table)}`,
+      `- **Time range:** ${mdEsc(`${rangeText(r.from, r.to)} (${fmtSpan(r.span)}, ${r.bucket} buckets)`)}`,
+      `- **Compared with:** ${mdEsc(rangeText(r.prevFrom, r.from))}`,
+      `- **Filters:** ${r.filters.length ? r.filters.map(([k, v]) => `${mdEsc(k)}: \`${mdCode(v)}\``).join(", ") : "none"}`,
+      `- **Dashboard:** <${r.link}> (while local\\-athena runs, with these logs)`,
+      `- **Generated:** ${mdEsc(isoMin(r.generated) + " UTC by local-athena")}`, "");
+    out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
+    if (r.peak) out.push(`Error rate, ${mdEsc(r.peak)}`, "");
+    out.push("The charts are in the HTML report.", "");
+    for (const p of r.panels) {
+      out.push(`## ${mdEsc(p.title)}`, "");
+      if (p.hint) out.push(mdEsc(p.hint), "");
+      out.push(p.rows.length ? mdTable(p.cols.map((c) => c.name), p.rows, p.cols.map((c) => c.numeric)) : `_${mdEsc(p.empty)}_`, "");
+      out.push("<details><summary>SQL</summary>", "", mdFence(p.sql), "", "</details>", "");
+    }
+    return out.join("\n");
+  }
+  // A value in a code span: backticks cannot be escaped there, so they and
+  // line breaks become plain quotes and spaces.
+  const mdCode = (s) => String(s).replace(/[\r\n\t]+/g, " ").replace(/`/g, "'");
+
   function setDash(next) {
     dashHistory.push(JSON.parse(JSON.stringify(dash)));
     if (dashHistory.length > 50) dashHistory.shift();

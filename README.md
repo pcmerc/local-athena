@@ -198,6 +198,19 @@ It opens on the **Dashboard**, built for "what just happened?":
   the same logs sees the same minutes. The link holds no token or data, only
   the view, and it opens on whatever port local-athena is running on there
   (8642 unless changed).
+- **Report** saves the dashboard as on show for a postmortem or a ticket:
+  the range and what it is compared with, the filters, the figures, the
+  charts and every panel but *Latest requests*, each with its SQL.
+  - **Download HTML** is one file that opens in any browser, offline: the
+    charts are drawn in it (SVG), and it has no script and loads nothing
+    (its own Content-Security-Policy says so).
+  - **Download Markdown** and **Copy Markdown** give the same as text with
+    tables, for GitHub, GitLab or a wiki. Markdown has no charts.
+
+  Values from the logs (paths, user agents, network names) go in as text,
+  escaped, so a crafted one can't add markup to the report (though a
+  Markdown viewer may still turn a URL in one into a link). A report holds what the dashboard shows, which can include client IPs and
+  user agents: check it before posting it anywhere public.
 
 The dashboard works for ALB, Classic Load Balancer, CloudFront and S3 access
 logs, with each one's own columns and words: CloudFront shows edge locations

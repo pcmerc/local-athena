@@ -33,6 +33,15 @@
     <select id="dash-table" class="hidden" aria-label="Log table" title="Which logs to chart"></select>
     <button class="btn ghost small" id="dash-back" disabled title="Back to the previous range and filters (Esc)">‹ Back</button>
     <button class="btn ghost small" id="dash-link" title="Copy a link to this dashboard: the exact time range and filters on show">Copy link</button>
+    <div class="report-wrap">
+      <button class="btn ghost small" id="dash-report" aria-haspopup="menu" aria-expanded="false" aria-controls="report-menu"
+        title="Save the dashboard as on show (figures, charts, tables) for a postmortem or a ticket">Report ▾</button>
+      <div class="menu hidden" id="report-menu" role="menu" aria-label="Report">
+        <button type="button" role="menuitem" tabindex="-1" data-act="html">Download HTML <span class="pct">with charts</span></button>
+        <button type="button" role="menuitem" tabindex="-1" data-act="md">Download Markdown</button>
+        <button type="button" role="menuitem" tabindex="-1" data-act="copy">Copy Markdown</button>
+      </div>
+    </div>
     <div class="seg" id="dash-presets" role="group" aria-label="Time range">
       <button data-last="900">15m</button><button data-last="3600">1h</button><button data-last="21600">6h</button><button data-last="86400">24h</button><button data-last="604800">7d</button><button data-last="-1">All</button>
     </div>
