@@ -4,11 +4,15 @@ package s3sync
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/netip"
+	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -19,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/pcmerc/local-athena/internal/engine"
@@ -33,6 +38,10 @@ type URI struct {
 // IsS3 reports whether s names an S3 location.
 func IsS3(s string) bool { return strings.HasPrefix(strings.ToLower(s), "s3://") }
 
+// Bucket names: lower case, digits, dots and hyphens today; upper case and
+// underscores in some old us-east-1 buckets.
+var bucketName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$`)
+
 // ParseURI parses s3://bucket[/prefix].
 func ParseURI(s string) (URI, error) {
 	if !IsS3(s) {
@@ -43,7 +52,43 @@ func ParseURI(s string) (URI, error) {
 	if bucket == "" {
 		return URI{}, fmt.Errorf("no bucket in %q", s)
 	}
+	if !bucketName.MatchString(bucket) || strings.Contains(bucket, "..") {
+		return URI{}, fmt.Errorf("%q is not an S3 bucket name", bucket)
+	}
+	// The prefix becomes a folder in the cache, so it gets the same checks
+	// as the keys under it.
+	if dir := strings.TrimSuffix(prefix, "/"); dir != "" {
+		if _, err := keyPath(dir); err != nil {
+			return URI{}, fmt.Errorf("the prefix %q: %w", prefix, err)
+		}
+	}
 	return URI{Bucket: bucket, Prefix: prefix}, nil
+}
+
+// keyPath turns an object key into a path under the bucket's folder in
+// the cache, or refuses it. Keys are anyone's who can write to the bucket,
+// so nothing is cleaned up or reinterpreted: a key that is not already a
+// plain relative path on every system, such as "a/../b", "/a", "a//b",
+// "a\..\b" (Windows treats \ as a separator) or "c:x", is refused.
+func keyPath(key string) (string, error) {
+	if !fs.ValidPath(key) || key == "." {
+		return "", errors.New("not a plain relative path")
+	}
+	for _, r := range key {
+		switch {
+		case r == '\\' || r == ':':
+			return "", fmt.Errorf("has %q in it", r)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
+			return "", errors.New("has a control character in it")
+		}
+	}
+	for _, el := range strings.Split(key, "/") {
+		if len(el) > 255 {
+			return "", errors.New("has a name longer than 255 bytes in it")
+		}
+	}
+	// On Windows this also refuses reserved names such as NUL and COM1.
+	return filepath.Localize(key)
 }
 
 // DirPrefix is the prefix up to and including its last slash.
@@ -66,6 +111,9 @@ type Options struct {
 	Profile  string // AWS shared-config profile
 	Region   string // bucket region; detected when empty
 	Endpoint string // custom S3 endpoint (MinIO, LocalStack); implies path-style
+	// AllowHTTP lets Endpoint be plain http:// on a host other than this
+	// machine; see CheckEndpoint.
+	AllowHTTP bool
 
 	Concurrency int
 	Progress    func(Progress)
@@ -89,6 +137,10 @@ type Result struct {
 	Listed     int
 	Downloaded int
 	Bytes      int64
+	// Refused counts keys that cannot be a file name here (see keyPath);
+	// Failed counts files whose download failed. Neither stops the rest.
+	Refused int
+	Failed  int
 }
 
 // LocalDir is where the files under u's DirPrefix are kept.
@@ -98,13 +150,46 @@ func LocalDir(cacheDir string, u URI) string {
 
 type object struct {
 	key      string
+	rel      string // path under the bucket's folder (keyPath)
 	size     int64
 	modified time.Time
+}
+
+// CheckEndpoint vets a custom S3 endpoint: an http or https URL with a
+// host, and no user name or password in it. Plain HTTP is for a server on
+// this machine (localhost, 127.0.0.1, ::1): requests are signed, but
+// anyone on the way reads the logs and could change them, so another host
+// needs allowHTTP.
+func CheckEndpoint(endpoint string, allowHTTP bool) error {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return fmt.Errorf("--s3-endpoint %q is not an http or https URL", endpoint)
+	}
+	if u.User != nil {
+		return errors.New("--s3-endpoint must not hold a user name or password; credentials come from the AWS profile")
+	}
+	if u.Scheme == "http" && !allowHTTP && !loopback(u.Hostname()) {
+		return fmt.Errorf("--s3-endpoint %s is plain HTTP, where anyone on the network sees the logs and can change them: use https, or add --s3-allow-http for a server on a network you trust", u.Redacted())
+	}
+	return nil
+}
+
+func loopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
 
 // Client builds an S3 client from the usual AWS configuration (env vars,
 // ~/.aws/config and credentials, SSO, instance roles).
 func Client(ctx context.Context, o Options) (*s3.Client, error) {
+	if o.Endpoint != "" {
+		if err := CheckEndpoint(o.Endpoint, o.AllowHTTP); err != nil {
+			return nil, err
+		}
+	}
 	var opts []func(*config.LoadOptions) error
 	if o.Profile != "" {
 		opts = append(opts, config.WithSharedConfigProfile(o.Profile))
@@ -203,6 +288,13 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 	if err := os.MkdirAll(res.LocalDir, 0o700); err != nil {
 		return nil, err
 	}
+	// Every file is written through the bucket's folder as an os.Root, so
+	// nothing (a link planted in the cache included) can lead outside it.
+	root, err := os.OpenRoot(filepath.Join(o.CacheDir, o.URI.Bucket))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 	prog := Progress{Listing: true}
 	report := func() {
 		if o.Progress != nil {
@@ -211,10 +303,18 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 	}
 
 	var todo []object
+	refuse := func(key string, err error) {
+		res.Refused++
+		if res.Refused <= maxReported {
+			o.logf("Skipping s3://%s/%q: the key %v", o.URI.Bucket, key, err)
+		}
+	}
 	for _, prefix := range listPrefixes(o.URI, o.Dates, time.Now()) {
 		p := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{
 			Bucket: aws.String(o.URI.Bucket),
 			Prefix: aws.String(prefix),
+			// Keys may hold characters XML cannot carry; ask for them encoded.
+			EncodingType: types.EncodingTypeUrl,
 		})
 		for p.HasMorePages() {
 			page, err := p.NextPage(ctx)
@@ -223,16 +323,33 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 			}
 			for _, obj := range page.Contents {
 				key := aws.ToString(obj.Key)
+				if page.EncodingType == types.EncodingTypeUrl {
+					k, err := url.QueryUnescape(key)
+					if err != nil {
+						refuse(key, err)
+						continue
+					}
+					key = k
+				}
 				if !engine.IsLogFile(key) || !o.Dates.KeepPath(strings.TrimPrefix(key, o.URI.DirPrefix())) {
+					continue
+				}
+				// Only keys under the prefix, as given: "incoming/../AWSLogs/…"
+				// must not land in AWSLogs/'s folder.
+				rel, err := keyPath(key)
+				if err == nil && !strings.HasPrefix(key, o.URI.DirPrefix()) {
+					err = errors.New("is not under " + o.URI.DirPrefix())
+				}
+				if err != nil {
+					refuse(key, err)
 					continue
 				}
 				prog.Listed++
 				size := aws.ToInt64(obj.Size)
-				local := localPath(o.CacheDir, o.URI.Bucket, key)
-				if st, err := os.Stat(local); err == nil && st.Size() == size {
+				if st, err := root.Stat(rel); err == nil && st.Mode().IsRegular() && st.Size() == size {
 					continue // log files never change once written
 				}
-				todo = append(todo, object{key, size, aws.ToTime(obj.LastModified)})
+				todo = append(todo, object{key, rel, size, aws.ToTime(obj.LastModified)})
 				prog.ToDownload++
 				prog.BytesToDownload += size
 			}
@@ -242,6 +359,9 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 	prog.Listing = false
 	res.Listed = prog.Listed
 	report()
+	if res.Refused > maxReported {
+		o.logf("Skipped %d keys in all that cannot be file names here", res.Refused)
+	}
 	if len(todo) == 0 {
 		return res, nil
 	}
@@ -254,19 +374,23 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 		done     atomic.Int64
 		bytes    atomic.Int64
 	)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	jobs := make(chan object)
 	for i := 0; i < o.Concurrency; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for obj := range jobs {
-				if err := download(ctx, client, o, obj); err != nil {
+				if err := download(ctx, client, root, o, obj); err != nil {
+					// One file that cannot be written here (a name too long
+					// for this disk, a file where a folder should be) must
+					// not stop the others, on this run or the next.
 					mu.Lock()
+					res.Failed++
 					if firstErr == nil {
 						firstErr = err
-						cancel()
+					}
+					if res.Failed <= maxReported && ctx.Err() == nil {
+						o.logf("%v", err)
 					}
 					mu.Unlock()
 					continue
@@ -291,44 +415,57 @@ feed:
 	close(jobs)
 	wg.Wait()
 	res.Downloaded, res.Bytes = int(done.Load()), bytes.Load()
-	if firstErr != nil {
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	if res.Failed > maxReported {
+		o.logf("%d files could not be downloaded; they are tried again next time", res.Failed)
+	}
+	if res.Failed > 0 && res.Downloaded == 0 {
+		// Nothing worked: most likely credentials or permissions, which
+		// the first error explains.
 		return res, firstErr
 	}
-	return res, ctx.Err()
+	return res, nil
 }
 
-func localPath(cacheDir, bucket, key string) string {
-	clean := path.Clean("/" + key) // no escaping the cache with ../
-	return filepath.Join(cacheDir, bucket, filepath.FromSlash(clean))
-}
+// maxReported is how many refused keys or failed downloads are listed one
+// by one before only a count is given.
+const maxReported = 5
 
-func download(ctx context.Context, client *s3.Client, o Options, obj object) error {
-	local := localPath(o.CacheDir, o.URI.Bucket, obj.key)
-	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
-		return err
+func download(ctx context.Context, client *s3.Client, root *os.Root, o Options, obj object) error {
+	fail := func(err error) error {
+		return fmt.Errorf("downloading s3://%s/%q: %w", o.URI.Bucket, obj.key, err)
+	}
+	dir := filepath.Dir(obj.rel)
+	if err := root.MkdirAll(dir, 0o700); err != nil {
+		return fail(err)
 	}
 	out, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(o.URI.Bucket), Key: aws.String(obj.key)})
 	if err != nil {
-		return fmt.Errorf("downloading s3://%s/%s: %w", o.URI.Bucket, obj.key, explain(err))
+		return fail(explain(err))
 	}
 	defer out.Body.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(local), ".part-*")
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	tmp := filepath.Join(dir, ".part-"+hex.EncodeToString(rnd[:]))
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return fail(err)
 	}
-	_, err = io.Copy(tmp, out.Body)
-	if cerr := tmp.Close(); err == nil {
+	_, err = io.Copy(f, out.Body)
+	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), local)
+		err = root.Rename(tmp, obj.rel)
 	}
 	if err != nil {
-		os.Remove(tmp.Name())
-		return fmt.Errorf("downloading s3://%s/%s: %w", o.URI.Bucket, obj.key, err)
+		root.Remove(tmp)
+		return fail(err)
 	}
 	if !obj.modified.IsZero() {
-		_ = os.Chtimes(local, obj.modified, obj.modified)
+		_ = root.Chtimes(obj.rel, obj.modified, obj.modified)
 	}
 	return nil
 }

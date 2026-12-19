@@ -11,9 +11,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"math"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -35,11 +35,13 @@ import (
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/notify"
+	"github.com/pcmerc/local-athena/internal/private"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/repl"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sample"
 	"github.com/pcmerc/local-athena/internal/server"
+	"github.com/pcmerc/local-athena/internal/termsafe"
 )
 
 // version is set at build time: -ldflags "-X main.version=v1.2.3".
@@ -133,9 +135,10 @@ type cli struct {
 	notify      listFlag
 	slos        sloFlags
 
-	profile    string
-	region     string
-	s3Endpoint string
+	profile     string
+	region      string
+	s3Endpoint  string
+	s3AllowHTTP bool
 
 	threads     int
 	memoryLimit string
@@ -179,7 +182,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
 	fs.StringVar(&c.region, "region", "", "bucket region for s3:// sources (default: detected)")
-	fs.StringVar(&c.s3Endpoint, "s3-endpoint", "", "custom S3 endpoint URL, e.g. MinIO or LocalStack")
+	fs.StringVar(&c.s3Endpoint, "s3-endpoint", "", "custom S3 endpoint URL, e.g. MinIO or LocalStack; https, or http on this machine")
+	fs.BoolVar(&c.s3AllowHTTP, "s3-allow-http", false, "allow a plain http:// --s3-endpoint on another host (the logs cross the network unencrypted)")
 
 	fs.IntVar(&c.threads, "threads", 0, "DuckDB threads (default: all cores)")
 	fs.StringVar(&c.memoryLimit, "memory-limit", "", "DuckDB memory limit, e.g. 8GB (default: 80% of RAM)")
@@ -191,7 +195,41 @@ func defaultCacheDir() string {
 	if d, err := os.UserCacheDir(); err == nil {
 		return filepath.Join(d, "local-athena")
 	}
-	return filepath.Join(os.TempDir(), "local-athena")
+	// No HOME (some services): a folder of this user's own in the temp
+	// folder. Someone else can make it first, but useCacheDir then refuses
+	// it rather than using it.
+	name := "local-athena"
+	if uid := os.Getuid(); uid >= 0 {
+		name = fmt.Sprintf("local-athena-%d", uid)
+	}
+	return filepath.Join(os.TempDir(), name)
+}
+
+// useCacheDir makes the cache folder if create says so, and checks that it
+// and what local-athena reads from it are this user's alone. Cache
+// databases, downloads, GeoIP databases, events and the REPL history all
+// live there, and are read (or removed) as this user.
+func useCacheDir(dir string, create bool) error {
+	if create {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	fail := func(err error) error {
+		return fmt.Errorf("%w\nlocal-athena keeps cache databases, downloads and history there and uses them as you; pass --cache-dir to use another folder", err)
+	}
+	if err := cache.Check(dir); err != nil {
+		return fail(err)
+	}
+	for _, sub := range []string{"geoip", "events"} {
+		if err := private.CheckDir(filepath.Join(dir, sub)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fail(fmt.Errorf("the cache folder is not safe to use: %w", err))
+		}
+	}
+	if err := private.CheckFile(filepath.Join(dir, "history")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail(fmt.Errorf("the cache folder is not safe to use: %w", err))
+	}
+	return nil
 }
 
 const envPrefix = "LOCAL_ATHENA_"
@@ -245,7 +283,7 @@ func main() {
 			code, err = ce.code, ce.err
 		}
 		if err != nil && !errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(os.Stderr, "local-athena:", err)
+			eprintln("local-athena:", err)
 		}
 		os.Exit(code)
 	}
@@ -339,6 +377,9 @@ func runMain(args []string, mode string) error {
 	if !repl.ValidMode(c.format) {
 		return fmt.Errorf("--format must be one of %s", strings.Join(repl.Modes, ", "))
 	}
+	if err := useCacheDir(c.cacheDir, true); err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -397,7 +438,7 @@ func runMain(args []string, mode string) error {
 		notifier = notify.New(targets, notify.Options{
 			UserAgent: "local-athena/" + version,
 			Logf: func(f string, a ...any) {
-				fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(f, a...))
+				eprintf("%s %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(f, a...))
 			},
 		})
 		defer func() {
@@ -420,7 +461,7 @@ func runMain(args []string, mode string) error {
 		AlertQuiet:  c.alertQuiet,
 		SLOs:        c.slos,
 		OnAlert: func(a engine.AlertChange) {
-			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), a.Message)
+			eprintf("%s %s\n", time.Now().Format("15:04:05"), a.Message)
 			notifier.Send(alertMessage(a, notifySource, time.Now()))
 		},
 	}
@@ -432,11 +473,16 @@ func runMain(args []string, mode string) error {
 		if err != nil {
 			return err
 		}
+		if c.s3Endpoint != "" {
+			if err := s3sync.CheckEndpoint(c.s3Endpoint, c.s3AllowHTTP); err != nil {
+				return err
+			}
+		}
 		so := s3sync.Options{
 			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates,
-			Profile: c.profile, Region: c.region, Endpoint: c.s3Endpoint,
+			Profile: c.profile, Region: c.region, Endpoint: c.s3Endpoint, AllowHTTP: c.s3AllowHTTP,
 			Progress: syncProgress(interactive),
-			Logf:     func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
+			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
 		}
 		opts.Source = s3sync.LocalDir(so.CacheDir, u)
 		opts.SourceLabel = "s3://" + u.Bucket + "/" + u.DirPrefix()
@@ -452,14 +498,14 @@ func runMain(args []string, mode string) error {
 				o.Dates = recentDates(so.Dates, time.Now())
 				o.Progress = nil
 			} else {
-				fmt.Fprintf(os.Stderr, "Checking %s for new logs…\n", u)
+				eprintf("Checking %s for new logs…\n", u)
 			}
 			res, err := s3sync.Sync(ctx, o)
 			if err != nil {
 				return err
 			}
 			if !quiet || res.Downloaded > 0 {
-				fmt.Fprintf(os.Stderr, "%d log files in S3, %d downloaded (%s)\n", res.Listed, res.Downloaded, s3sync.HumanBytes(res.Bytes))
+				eprintf("%d log files in S3, %d downloaded (%s)\n", res.Listed, res.Downloaded, s3sync.HumanBytes(res.Bytes))
 			}
 			return nil
 		}
@@ -501,7 +547,7 @@ func runMain(args []string, mode string) error {
 		if err != nil {
 			return fmt.Errorf("--events: %w", err)
 		}
-		fmt.Fprintf(os.Stderr, "%s from %s\n", plural(len(evs), "event"), p)
+		eprintf("%s from %s\n", plural(len(evs), "event"), p)
 		opts.EventFiles = append(opts.EventFiles, p)
 	}
 	opts.Progress = func(p engine.LoadProgress) {
@@ -526,7 +572,7 @@ func runMain(args []string, mode string) error {
 		s3Dir = opts.Source
 	}
 	if err := cache.Use(c.cacheDir, opts.DBPath, s3Dir, time.Now()); err != nil {
-		fmt.Fprintf(os.Stderr, "Could not mark the cache as used: %v\n", err)
+		eprintf("Could not mark the cache as used: %v\n", err)
 	}
 	if maxAge > 0 {
 		pruneCache(c.cacheDir, maxAge, opts.DBPath, s3Dir)
@@ -543,11 +589,11 @@ func runMain(args []string, mode string) error {
 	if c.lazy {
 		what = "Mapping"
 	}
-	fmt.Fprintf(os.Stderr, "%s logs from %s\n", what, src)
+	eprintf("%s logs from %s\n", what, src)
 	st, err := e.Load(ctx)
 	if err != nil {
 		if errors.Is(err, engine.ErrNoLogs) && st.Rows > 0 {
-			fmt.Fprintln(os.Stderr, "warning:", err)
+			eprintln("warning:", err)
 		} else if errors.Is(err, engine.ErrNoLogs) {
 			return fmt.Errorf("%w\nPoint local-athena at the folder you synced with `aws s3 sync`, or try `local-athena sample ./demo-logs` for demo data", err)
 		} else {
@@ -598,40 +644,45 @@ func runMain(args []string, mode string) error {
 			srv.AllowedHosts = append(srv.AllowedHosts, h)
 		}
 	}
+	// From here on SQL can read only the logs being served: the web API
+	// answers anything that holds the token, not only what was typed here.
+	if err := e.Sandbox(ctx); err != nil {
+		return err
+	}
 	if err := srv.Listen(c.host, c.port); err != nil {
 		return err
 	}
-	url := srv.URL()
-	fmt.Fprintf(os.Stderr, "\nlocal-athena is running at %s\nPress Ctrl+C to stop.\n", url)
+	url := srv.OpenURL()
+	eprintf("\nlocal-athena is running at %s\nOpen that link (the token after # is what lets the page query); press Ctrl+C to stop.\n", url)
 	switch {
 	case os.Getenv("LOCAL_ATHENA_CONTAINER") != "":
 		// The Docker image listens on every interface inside the container;
 		// what is reachable from outside is decided by how the port is published.
-		fmt.Fprintln(os.Stderr, "(In a container: the URL assumes the port is published as is, e.g. -p 127.0.0.1:8642:8642.)")
+		eprintln("(In a container: the URL assumes the port is published as is, e.g. -p 127.0.0.1:8642:8642.)")
 	case !isLoopbackHost(c.host):
-		fmt.Fprintln(os.Stderr, "warning: listening beyond this machine; anyone who can reach it and loads the page can query your logs")
+		eprintln("warning: listening beyond this machine over plain HTTP; anyone who can see the traffic can take the token from it and query your logs")
 	}
 	if c.follow {
 		following.Store(true)
-		fmt.Fprintf(os.Stderr, "Following %s: checking for new logs every %s.\n", src, shortDuration(c.followEvery))
+		eprintf("Following %s: checking for new logs every %s.\n", src, shortDuration(c.followEvery))
 		if len(c.alerts) > 0 {
 			quiet := "."
 			if c.alertQuiet > 0 {
 				quiet = fmt.Sprintf("; resolved after %s clear.", shortDuration(c.alertQuiet))
 			}
-			fmt.Fprintf(os.Stderr, "Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
+			eprintf("Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
 		}
 		if len(targets) > 0 {
 			var names []string
 			for _, t := range targets {
 				names = append(names, t.Label)
 			}
-			fmt.Fprintf(os.Stderr, "Sending alerts to %s.\n", strings.Join(names, ", "))
+			eprintf("Sending alerts to %s.\n", strings.Join(names, ", "))
 		}
 		go e.Follow(ctx, c.followEvery, followReport(e.Stats()))
 	}
 	if !c.noBrowser {
-		openBrowser(url)
+		defer openBrowser(url, c.cacheDir)()
 	}
 	return srv.Serve(ctx)
 }
@@ -685,7 +736,7 @@ func runExport(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error 
 	got, err := e.ExportParquet(ctx, engine.ExportOptions{
 		Dir: c.exportTo, Tables: tables, Compression: c.compression, Overwrite: c.overwrite,
 		Progress: func(table string, rows int64) {
-			fmt.Fprintf(os.Stderr, "Writing %s (%s rows)…\n", table, humanInt(rows))
+			eprintf("Writing %s (%s rows)…\n", table, humanInt(rows))
 		},
 	})
 	if err != nil {
@@ -696,7 +747,7 @@ func runExport(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error 
 	width := make([]int, 5)
 	var notes []string
 	for i, x := range got {
-		cells[i] = []string{x.Table, humanInt(x.Rows) + " rows", plural(x.Days, "day"), plural(x.Files, "file"), s3sync.HumanBytes(x.Bytes)}
+		cells[i] = []string{termsafe.Line(x.Table), humanInt(x.Rows) + " rows", plural(x.Days, "day"), plural(x.Files, "file"), s3sync.HumanBytes(x.Bytes)}
 		for j, v := range cells[i] {
 			width[j] = max(width[j], utf8.RuneCountInString(v))
 		}
@@ -709,13 +760,13 @@ func runExport(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error 
 		for j := 1; j < len(cells[i]); j++ {
 			fmt.Fprintf(w, "  %*s", width[j], cells[i][j])
 		}
-		fmt.Fprintf(w, "  %s\n", x.Dir)
+		fmt.Fprintf(w, "  %s\n", termsafe.Line(x.Dir))
 	}
 	for _, n := range notes {
-		fmt.Fprintln(os.Stderr, n)
+		eprintln(n)
 	}
 	dir, _ := filepath.Abs(c.exportTo)
-	fmt.Fprintf(os.Stderr, "Done in %s. For Athena, upload the folder (aws s3 sync %s s3://YOUR-BUCKET/YOUR-PREFIX/)\nand run the <table>.athena.sql next to each table folder, with that location filled in.\n",
+	eprintf("Done in %s. For Athena, upload the folder (aws s3 sync %s s3://YOUR-BUCKET/YOUR-PREFIX/)\nand run the <table>.athena.sql next to each table folder, with that location filled in.\n",
 		time.Since(started).Round(100*time.Millisecond), dir)
 	return nil
 }
@@ -772,6 +823,9 @@ func runCache(args []string) error {
 	if err != nil {
 		return fmt.Errorf("--cache-max-age: %w", err)
 	}
+	if err := useCacheDir(*cacheDir, false); err != nil {
+		return err
+	}
 	if !prune {
 		if *olderThan != "" || *dryRun {
 			return errors.New("--older-than and --dry-run go with local-athena cache prune")
@@ -795,7 +849,7 @@ func runCache(args []string) error {
 	}
 	var bytes int64
 	for _, g := range gone {
-		fmt.Printf("%-8s  %9s  %s\n", g.Kind, s3sync.HumanBytes(g.Bytes), g.Name)
+		fmt.Printf("%-8s  %9s  %s\n", g.Kind, s3sync.HumanBytes(g.Bytes), termsafe.Line(g.Name))
 		bytes += g.Bytes
 	}
 	verb := "Removed"
@@ -803,9 +857,9 @@ func runCache(args []string) error {
 		verb = "Would remove"
 	}
 	if len(gone) == 0 {
-		fmt.Fprintf(os.Stderr, "Nothing in the cache has gone unused for %s.\n", humanDuration(age))
+		eprintf("Nothing in the cache has gone unused for %s.\n", humanDuration(age))
 	} else {
-		fmt.Fprintf(os.Stderr, "%s %s (%s) that no run used in %s.\n", verb, entries(len(gone)), s3sync.HumanBytes(bytes), humanDuration(age))
+		eprintf("%s %s (%s) that no run used in %s.\n", verb, entries(len(gone)), s3sync.HumanBytes(bytes), humanDuration(age))
 	}
 	return err
 }
@@ -817,7 +871,7 @@ func listCache(w io.Writer, cacheDir string, auto time.Duration, now time.Time) 
 		return err
 	}
 	abs, _ := filepath.Abs(cacheDir)
-	fmt.Fprintf(w, "Cache folder: %s\n\n", abs)
+	fmt.Fprintf(w, "Cache folder: %s\n\n", termsafe.Line(abs))
 	if len(list) == 0 {
 		fmt.Fprintln(w, "Nothing cached yet.")
 		return nil
@@ -828,7 +882,7 @@ func listCache(w io.Writer, cacheDir string, auto time.Duration, now time.Time) 
 		if auto > 0 && now.Sub(en.LastUsed) >= auto {
 			note = "  (goes at the next start)"
 		}
-		fmt.Fprintf(w, "%-16s  %9s  %-8s  %s%s\n", usedAgo(en.LastUsed, now), s3sync.HumanBytes(en.Bytes), en.Kind, en.Name, note)
+		fmt.Fprintf(w, "%-16s  %9s  %-8s  %s%s\n", usedAgo(en.LastUsed, now), s3sync.HumanBytes(en.Bytes), en.Kind, termsafe.Line(en.Name), note)
 		total += en.Bytes
 	}
 	fmt.Fprintf(w, "\n%s in %s.", s3sync.HumanBytes(total), entries(len(list)))
@@ -915,11 +969,11 @@ func pruneCache(cacheDir string, maxAge time.Duration, db, s3Dir string) {
 			names = append(names, g.Name)
 			bytes += g.Bytes
 		}
-		fmt.Fprintf(os.Stderr, "Cache: removed what no run used in %s (%s): %s. --cache-max-age changes this.\n",
+		eprintf("Cache: removed what no run used in %s (%s): %s. --cache-max-age changes this.\n",
 			humanDuration(maxAge), s3sync.HumanBytes(bytes), strings.Join(names, ", "))
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Cache cleanup: %v\n", err)
+		eprintf("Cache cleanup: %v\n", err)
 	}
 }
 
@@ -1000,10 +1054,10 @@ func runNotifyTest(args []string) error {
 		m := notify.Message{Rule: "test", Text: "local-athena can post here: a test of --notify", At: time.Now()}
 		if err := notify.Test(ctx, t, m, notify.Options{UserAgent: "local-athena/" + version}); err != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "%s: %v\n", t.Label, err)
+			eprintf("%s: %v\n", t.Label, err)
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "%s: sent\n", t.Label)
+		eprintf("%s: sent\n", t.Label)
 	}
 	if failed > 0 {
 		return codeError{1, nil}
@@ -1143,20 +1197,20 @@ func followReport(last engine.LoadStats) func(engine.LoadStats, error) {
 		at := time.Now().Format("15:04:05")
 		if err != nil {
 			if err.Error() != failing {
-				fmt.Fprintf(os.Stderr, "%s checking for new logs failed (trying again later): %v\n", at, err)
+				eprintf("%s checking for new logs failed (trying again later): %v\n", at, err)
 			}
 			failing = err.Error()
 			return
 		}
 		if failing != "" {
-			fmt.Fprintf(os.Stderr, "%s checking for new logs works again\n", at)
+			eprintf("%s checking for new logs works again\n", at)
 			failing = ""
 		}
 		if logs(st) == seen {
 			return // nothing new (--lazy maps every file on each check)
 		}
 		seen = logs(st)
-		fmt.Fprintf(os.Stderr, "%s new logs: %d rows from %s in all\n", at, st.Rows, plural(st.FilesTotal, "file"))
+		eprintf("%s new logs: %d rows from %s in all\n", at, st.Rows, plural(st.FilesTotal, "file"))
 	}
 }
 
@@ -1283,71 +1337,152 @@ func loadProgress(tty bool) func(engine.LoadProgress) {
 				fmt.Fprintln(os.Stderr)
 			}
 		} else if p.FilesDone == p.FilesTotal || p.FilesDone == 0 {
-			fmt.Fprintln(os.Stderr, msg)
+			eprintln(msg)
 		}
 	}
 }
 
 func printStats(st engine.LoadStats, o engine.Options) {
 	if st.Rebuilt != "" {
-		fmt.Fprintf(os.Stderr, "Rebuilt the cache: %s.\n", st.Rebuilt)
+		eprintf("Rebuilt the cache: %s.\n", st.Rebuilt)
 	}
-	fmt.Fprintf(os.Stderr, "%d rows from %d files", st.Rows, st.FilesTotal)
+	eprintf("%d rows from %d files", st.Rows, st.FilesTotal)
 	if !o.Lazy && o.DBPath != "" {
-		fmt.Fprintf(os.Stderr, " (%d new", st.FilesLoadedNow)
+		eprintf(" (%d new", st.FilesLoadedNow)
 		if st.FilesRemoved > 0 {
-			fmt.Fprintf(os.Stderr, ", %d gone", st.FilesRemoved)
+			eprintf(", %d gone", st.FilesRemoved)
 		}
-		fmt.Fprint(os.Stderr, ")")
+		eprint(")")
 	}
 	if st.MinTime != nil {
-		fmt.Fprintf(os.Stderr, ", %v to %v UTC", st.MinTime, st.MaxTime)
+		eprintf(", %v to %v UTC", st.MinTime, st.MaxTime)
 	}
-	fmt.Fprintf(os.Stderr, " in %.1fs\n", st.Seconds)
+	eprintf(" in %.1fs\n", st.Seconds)
 	if len(st.Tables) > 1 {
 		for _, t := range st.Tables {
-			fmt.Fprintf(os.Stderr, "  %-16s %10d rows from %s (%s)\n", t.Table, t.Rows, plural(t.Files, "file"), t.Title)
+			eprintf("  %-16s %10d rows from %s (%s)\n", t.Table, t.Rows, plural(t.Files, "file"), t.Title)
 		}
 	}
 	for _, t := range st.Tables {
-		if t.UnparsedRows > 0 {
-			fmt.Fprintf(os.Stderr, "note: %s did not parse as %s entries; see table %s\n", plural(int(t.UnparsedRows), "line"), t.Title, t.ErrorsTable)
+		switch {
+		case t.UnparsedRows >= engine.MaxUnparsedKept && !o.Lazy:
+			eprintf("note: at least %s did not parse as %s entries; table %s keeps the first %s\n",
+				plural(int(t.UnparsedRows), "line"), t.Title, t.ErrorsTable, humanInt(engine.MaxUnparsedKept))
+		case t.UnparsedRows > 0:
+			eprintf("note: %s did not parse as %s entries; see table %s\n", plural(int(t.UnparsedRows), "line"), t.Title, t.ErrorsTable)
 		}
 	}
 	if st.FilesUnknown > 0 {
-		fmt.Fprintf(os.Stderr, "note: left out %s in no AWS log format local-athena knows, such as %s (--log-format reads them as one)\n",
+		eprintf("note: left out %s in no AWS log format local-athena knows, such as %s (--log-format reads them as one)\n",
 			plural(st.FilesUnknown, "file"), st.Unknown[0])
 	}
 	if st.FilesSkipped > 0 {
-		fmt.Fprintf(os.Stderr, "warning: skipped %d unreadable files (they are retried on the next start):\n", st.FilesSkipped)
+		eprintf("warning: skipped %d unreadable files (they are retried on the next start):\n", st.FilesSkipped)
 		for i, f := range st.Skipped {
 			if i == 5 {
 				break
 			}
-			fmt.Fprintf(os.Stderr, "  %s: %s\n", f.Path, f.Reason)
+			eprintf("  %s: %s\n", f.Path, f.Reason)
 		}
 		if st.FilesSkipped > 5 {
-			fmt.Fprintf(os.Stderr, "  ...and %d more\n", st.FilesSkipped-5)
+			eprintf("  ...and %d more\n", st.FilesSkipped-5)
 		}
 	}
 	if o.DBPath != "" {
-		fmt.Fprintf(os.Stderr, "Cache: %s\n", o.DBPath)
+		eprintf("Cache: %s\n", o.DBPath)
 	}
 }
 
-func openBrowser(url string) {
+// openBrowser opens url, which carries the token, in the default browser.
+// A command line can be read by every user of the machine (ps), so on
+// macOS and Linux the browser is given a file that only this user can
+// read, which sends it on to url, as Jupyter does. Browsers in a snap or a
+// flatpak cannot read that file, so they get url itself. The returned
+// function removes the file.
+// eprintf, eprintln and eprint write to stderr with nothing a terminal
+// would act on: messages carry file names, S3 keys, and error text from
+// DuckDB and remote servers, all of which may hold escape sequences.
+func eprintf(format string, a ...any) {
+	fmt.Fprint(os.Stderr, termsafe.Text(fmt.Sprintf(format, a...)))
+}
+
+func eprintln(a ...any) { fmt.Fprint(os.Stderr, termsafe.Text(fmt.Sprintln(a...))) }
+
+func eprint(a ...any) { fmt.Fprint(os.Stderr, termsafe.Text(fmt.Sprint(a...))) }
+
+func openBrowser(url, privateDir string) func() {
+	target, cleanup := url, func() {}
+	if runtime.GOOS != "windows" && !sandboxedBrowser() {
+		if f, err := redirectFile(url, privateDir); err == nil {
+			target, cleanup = f, func() { os.Remove(f) }
+		}
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", url)
+		cmd = exec.Command("open", target)
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+		// Other users cannot read a process's command line on Windows.
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
 	default:
-		cmd = exec.Command("xdg-open", url)
+		cmd = exec.Command("xdg-open", target)
 	}
 	if err := cmd.Start(); err == nil {
 		go cmd.Wait()
 	}
+	return cleanup
+}
+
+// redirectFile writes a page that sends the browser on to url, readable by
+// this user only.
+func redirectFile(url, dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, "open-*.html") // 0600
+	if err != nil {
+		return "", err
+	}
+	u := html.EscapeString(url)
+	_, err = fmt.Fprintf(f, `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=%s">
+<title>local-athena</title></head>
+<body><p><a href="%s">Open local-athena</a></p></body></html>
+`, u, u)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// sandboxedBrowser reports whether the default browser on Linux is a snap
+// or a flatpak, which cannot open files in hidden folders such as ~/.cache.
+func sandboxedBrowser() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	out, err := exec.Command("xdg-settings", "get", "default-web-browser").Output()
+	if err != nil {
+		return false
+	}
+	name := strings.TrimSpace(string(out))
+	if name == "" || strings.ContainsAny(name, "/\\") {
+		return false
+	}
+	dirs := []string{"/var/lib/snapd/desktop/applications", "/var/lib/flatpak/exports/share/applications"}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, ".local/share/flatpak/exports/share/applications"))
+	}
+	for _, d := range dirs {
+		if _, err := os.Stat(filepath.Join(d, name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func runSample(args []string) error {
@@ -1372,7 +1507,7 @@ func runSample(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Wrote %d files to %s\nTry: local-athena %s\n", len(files), pos[0], pos[0])
+	eprintf("Wrote %d files to %s\nTry: local-athena %s\n", len(files), pos[0], pos[0])
 	return nil
 }
 
@@ -1405,9 +1540,9 @@ func openGeoIP(flagValue, cacheDir string) (*geoip.DB, error) {
 	for _, f := range db.Files() {
 		names = append(names, f.Name+" ("+f.Built.Format("2006-01-02")+")")
 	}
-	fmt.Fprintf(os.Stderr, "GeoIP: %s\n", strings.Join(names, ", "))
+	eprintf("GeoIP: %s\n", strings.Join(names, ", "))
 	if a := db.Attribution(); a != "" {
-		fmt.Fprintln(os.Stderr, "      ", a)
+		eprintln("      ", a)
 	}
 	return db, nil
 }
@@ -1446,16 +1581,18 @@ func runGeoIP(args []string) error {
 		fs.Usage()
 		return errors.New("the geoip command takes one action: download")
 	}
+	if err := useCacheDir(*cacheDir, true); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	dir := filepath.Join(*cacheDir, "geoip")
-	fmt.Fprintf(os.Stderr, "Downloading DB-IP Lite databases into %s\n", dir)
-	client := &http.Client{Timeout: 10 * time.Minute}
-	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f, a...) }
-	if _, err := geoip.Download(ctx, client, geoip.DBIPBase, dir, time.Now(), logf); err != nil {
+	eprintf("Downloading DB-IP Lite databases into %s\n", dir)
+	logf := func(f string, a ...any) { eprintf(f, a...) }
+	if _, err := geoip.Download(ctx, geoip.NewClient(), geoip.DBIPBase, dir, time.Now(), logf); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Done. %s\nlocal-athena now looks client addresses up in them: try geo_country(client_ip) in SQL.\n", geoip.Attribution)
+	eprintf("Done. %s\nlocal-athena now looks client addresses up in them: try geo_country(client_ip) in SQL.\n", geoip.Attribution)
 	return nil
 }
 
@@ -1503,13 +1640,16 @@ func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, as
 		out = append(out, r)
 	}
 	if asJSON {
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
 		v := map[string]any{"firing": firing, "results": out}
 		if slos != nil {
 			v["slos"] = slos
 		}
-		if err := enc.Encode(v); err != nil {
+		b, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return err
+		}
+		// Means the same JSON, with no C1 or bidi controls left raw.
+		if _, err := w.Write(append(termsafe.JSON(b), '\n')); err != nil {
 			return err
 		}
 	} else {
@@ -1524,10 +1664,10 @@ func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, as
 			if r.Detail != "" {
 				what += " (" + r.Detail + ")"
 			}
-			fmt.Fprintf(w, "%-7s %s on %s: %s\n", strings.ToUpper(r.Status), r.Rule, r.Table, what)
+			fmt.Fprintln(w, termsafe.Line(fmt.Sprintf("%-7s %s on %s: %s", strings.ToUpper(r.Status), r.Rule, r.Table, what)))
 		}
 		for _, st := range slos {
-			fmt.Fprintf(w, "%-7s %s over %s on %s: %s\n", "BUDGET", st.Name, days(st.PeriodDays), st.Table, budgetText(st))
+			fmt.Fprintln(w, termsafe.Line(fmt.Sprintf("%-7s %s over %s on %s: %s", "BUDGET", st.Name, days(st.PeriodDays), st.Table, budgetText(st))))
 		}
 	}
 	if firing > 0 {

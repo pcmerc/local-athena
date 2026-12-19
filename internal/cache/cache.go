@@ -7,7 +7,9 @@
 // Only db/ and s3/ under the cache folder are ever touched. GeoIP databases,
 // dashboard events, the REPL history and anything else are left alone.
 // Removal never follows a link: it goes through os.Root, and links found
-// inside are skipped.
+// inside are skipped. The cache folder, and db/ and s3/ in it, must be this
+// user's alone (see package private): someone else who could change them
+// could point s3/ at any of the user's folders, and its contents would go.
 package cache
 
 import (
@@ -21,6 +23,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/private"
 )
 
 const (
@@ -68,9 +72,32 @@ func KeepUsing(ctx context.Context, cacheDir, db, s3Dir string) {
 	}
 }
 
+// Check reports why cacheDir cannot be trusted, or nil: it, and db/ and s3/
+// in it when they are there, must be folders owned by this user that
+// nobody else can change. A link is judged by the folder it leads to. A
+// cache folder that does not exist yet is fine.
+func Check(cacheDir string) error {
+	for i, p := range []string{cacheDir, filepath.Join(cacheDir, "db"), filepath.Join(cacheDir, "s3")} {
+		err := private.CheckDir(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			if i == 0 {
+				return nil
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("the cache folder is not safe to use: %w", err)
+		}
+	}
+	return nil
+}
+
 // Use records that this run reads db (a cache database; "" for none) and
 // s3Dir (an S3 download folder; "" for none) at now.
 func Use(cacheDir, db, s3Dir string, now time.Time) error {
+	if err := Check(cacheDir); err != nil {
+		return err
+	}
 	start(cacheDir, now)
 	var first error
 	keep := func(err error) {
@@ -156,6 +183,9 @@ type file struct {
 func List(cacheDir string) ([]Entry, error) {
 	cacheDir, err := filepath.Abs(cacheDir)
 	if err != nil {
+		return nil, err
+	}
+	if err := Check(cacheDir); err != nil {
 		return nil, err
 	}
 	start(cacheDir, time.Now())
@@ -327,6 +357,9 @@ func Prune(cacheDir string, o PruneOptions) ([]Entry, error) {
 	}
 	cacheDir, err := filepath.Abs(cacheDir)
 	if err != nil {
+		return nil, err
+	}
+	if err := Check(cacheDir); err != nil {
 		return nil, err
 	}
 	start(cacheDir, o.Now)

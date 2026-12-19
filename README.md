@@ -57,7 +57,10 @@ needs, not the bucket's whole history. Press **Reload logs** in the UI to
 pull new files.
 
 `--s3-endpoint http://localhost:9000` points it at MinIO, LocalStack and
-similar services.
+similar services. An endpoint must be `https://`, or plain `http://` on this
+machine (`localhost`, `127.0.0.1`, `::1`): over plain HTTP anyone on the
+network reads the logs and could change them. For a server on a network you
+trust, `--s3-allow-http` lets an `http://` endpoint on another host through.
 
 ### Following new logs
 
@@ -305,7 +308,8 @@ docker run --rm -p 127.0.0.1:8642:8642 \
   ghcr.io/pcmerc/local-athena
 ```
 
-Then open <http://localhost:8642>. The container reads logs from `/data` and
+Then open the link it prints, `http://localhost:8642/#token=…`. The
+container reads logs from `/data` and
 keeps the parsed-log cache, S3 downloads, saved queries and REPL history in `/cache`; with a
 named volume there, later runs import only new files. Pin a version with a
 tag such as `ghcr.io/pcmerc/local-athena:0.3`.
@@ -342,11 +346,14 @@ Good to know:
 
 - Inside the container the UI listens on `0.0.0.0` so the published port can
   reach it. `-p 127.0.0.1:…` keeps it on your machine; `-p 8642:8642` would
-  share it with your network. Either way it answers only to `localhost`, IP
-  addresses and the host's own name; reaching it by another DNS name (say,
-  behind a proxy) needs `--allow-host that.name`.
-- The URL it prints uses the container's port. If you publish another one
-  (`-p 127.0.0.1:9000:8642`), open that instead.
+  share it with your network, where the token travels in plain HTTP. Either
+  way it answers only to `localhost`, IP addresses and the host's own name;
+  reaching it by another DNS name (say, behind a proxy) needs
+  `--allow-host that.name`.
+- Open the link it prints (with `-d`, find it with `docker logs`): the
+  `#token=…` part is what lets the page query. The link uses the container's
+  port. If you publish another one (`-p 127.0.0.1:9000:8642`), change the
+  port and keep the rest.
 - It runs as a non-root user (uid 65532) on a distroless base, with no shell.
   Your logs only need to be world-readable. To write into a bind mount, as
   `sample` does or with a host folder for `/cache`, add
@@ -363,7 +370,7 @@ Good to know:
 `127.0.0.1`, your logs read-only on `/data`, and a named volume for the cache.
 
 ```bash
-LOGS=./logs docker compose up        # then open http://localhost:8642
+LOGS=./logs docker compose up        # then open the link it prints
 ```
 
 `LOGS`, `SOURCE` (an `s3://` prefix instead of a folder), `SINCE`, `PORT` and
@@ -464,7 +471,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   (`from=…&to=…`), for an incident channel: anyone running local-athena on
   the same logs sees the same minutes. The link holds no token or data, only
   the view, and it opens on whatever port local-athena is running on there
-  (8642 unless changed).
+  (8642 unless changed), in a browser that has opened that run's printed
+  link.
 - **Events** mark moments on the charts (a deploy, a config change, when
   someone was paged) as dashed lines with their labels, and list them in a
   chart's tooltip. **Shift+click** a chart to mark that minute, or open
@@ -510,8 +518,9 @@ It opens on the **Dashboard**, built for "what just happened?":
     tables, for GitHub, GitLab or a wiki. Markdown has no charts.
 
   Values from the logs (paths, user agents, network names) go in as text,
-  escaped, so a crafted one can't add markup to the report (though a
-  Markdown viewer may still turn a URL in one into a link). A report holds
+  escaped, so a crafted one can't add markup to the report; in Markdown
+  they sit in code spans, so a URL or an `@name` in one is not made a link
+  or a mention once pasted into GitHub or Jira. A report holds
   what the dashboard shows, which can include client IPs and user agents:
   check it before posting it anywhere public.
 
@@ -603,7 +612,10 @@ The **SQL** view:
   IPs, p50/p95/p99 by path, 5xx errors, rejected flows, WAF blocks, and more.
 - Results grid: click a header to sort, click a cell to expand it, **Copy**
   as tab-separated text, **Download CSV** for every row (not just the ones
-  shown).
+  shown). In both, text that starts with `=`, `+`, `-`, `@`, a tab or a CR
+  gets a `'` in front, so a spreadsheet shows it rather than running it as a
+  formula (log fields are anyone's); numbers and a bare `-` stay as they
+  are. The CLI's `--format csv` writes values unchanged.
 - **Chart** any result: a line over time when there's a time column, bars per
   value otherwise. Pick the X column and which number columns to plot; each
   tab remembers its choice.
@@ -634,19 +646,36 @@ Names are letters, digits, spaces and `_ - .`, up to 64, starting with a
 letter or digit, so a name is always one file in that folder and never a
 path. Files are written as `0600` in a `0700` folder, by writing a new file
 and renaming it over the old one, so a save is never half done. Links and
-anything else that isn't a plain file are left alone, and a folder that
-every user on the machine can write to is refused, as `ssh` does with its
-keys: a query someone else put there would run as you.
+anything else that isn't a plain file are left alone. As `ssh` does with
+its keys, a folder or a query file that someone else owns, or that other
+users can change, is refused: a query someone else put there would run as
+you. (Group write is fine when the group is your own.) For a team's
+queries, keep your own copy, such as a git checkout.
 
 **Aa** in the top bar sets the text size for the whole UI (90% to 150%;
 `Ctrl/⌘+Alt+=` and `Ctrl/⌘+Alt+−` step it, `Ctrl/⌘+Alt+0` resets it). The
 browser remembers the choice.
 
-The server listens on `127.0.0.1` only, checks the `Host` header (so other
-websites can't reach it through DNS rebinding), and requires a random token
-generated on each run. The `Host` check stays on with `--host 0.0.0.0` too:
+The server listens on `127.0.0.1` only, and every query needs a random
+token made on each run. The token is in the link local-athena prints and
+opens (`http://localhost:8642/#token=…`), never in the page itself, so other
+users of the machine, or anything else that can reach the port, can load the
+page but not query. The page keeps the token for this browser and takes it
+out of the address bar; a page opened without it says to open the printed
+link. On macOS and Linux the browser is opened through a file only you can
+read, so the token never appears in a command line that `ps` shows.
+
+The server also checks the `Host` header, so other websites can't reach it
+through DNS rebinding. That check stays on with `--host 0.0.0.0` too:
 besides `localhost` it accepts IP addresses and the machine's hostname, plus
-any names you give with `--allow-host`.
+any names you give with `--allow-host`. Beyond this machine the traffic is
+plain HTTP, so anyone who can watch it can take the token.
+
+SQL from the web UI runs fenced in: it can read only the logs being served,
+cannot read or write other files, install or load DuckDB extensions, or
+change settings. It can still write inside the logs folder (with `COPY …
+TO`). SQL typed in [the terminal](#the-terminal) runs without the fence,
+except that DuckDB's community extensions are off everywhere.
 
 ## The terminal
 
@@ -725,7 +754,10 @@ and any field newer than this tool ends up in `extra` (in the ALB, NLB,
 Classic and S3 tables too; CloudFront and VPC files name their fields in a
 header, so new ones are simply read). Lines that don't parse go to a `<table>_unparsed` table
 (`alb_logs_unparsed`, `waf_logs_unparsed`, …) with their file name, so nothing
-is dropped silently; header and comment lines are not counted. Files that aren't valid UTF-8 are read as Latin-1 instead of
+is dropped silently; header and comment lines are not counted. An imported
+table's `_unparsed` table keeps the first 1,000,000 such lines (a small file
+of junk can hold tens of millions); the note at start says when it is full.
+Files that aren't valid UTF-8 are read as Latin-1 instead of
 failing the import.
 
 Files are read by what their first bytes say, not by their name: a `.log.gz`
@@ -735,6 +767,9 @@ truncated or corrupt gzip, binary data) is skipped with
 a warning that names it and says why (what kind of file it is, or its first
 bytes); the rest of the import goes on, and skipped files are tried again on
 the next start. In the web UI they show up as "unreadable files" next to the row count.
+A name with `*`, `?` or `[` in it is read as that one file, not as a pattern;
+outside Windows, a name that also holds a backslash can't be passed to DuckDB
+that way and is skipped with a warning (rename the file).
 
 ALB access logs can also be Parquet files (CloudWatch's log delivery to S3
 can write them that way), whatever their name (`.log.gz` or `.parquet`).
@@ -794,7 +829,8 @@ You can also create your own tables and views, and they persist in the cache.
 | `--notify` | | with `--alert`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
-| `--profile`, `--region`, `--s3-endpoint` | | S3 access |
+| `--profile`, `--region`, `--s3-endpoint` | | S3 access; the endpoint is `https://`, or `http://` on this machine |
+| `--s3-allow-http` | off | allow a plain `http://` `--s3-endpoint` on another host |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |
 
 Every flag can also be set in the environment as `LOCAL_ATHENA_<FLAG>`
@@ -840,8 +876,15 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
 - When a version with cleanup first runs, whatever is cached already counts
   as used that day, so nothing goes for 30 days after an upgrade.
 - Links in the cache are never followed. Folders local-athena makes in it
-  are private to you (`0700`), and so is a new REPL history (`0600`), since
+  are private to you (`0700`), and so is the REPL history (`0600`), since
   they hold your logs and the queries you typed.
+- The cache folder must be yours alone, as `ssh` wants of `~/.ssh`:
+  local-athena refuses to start with one that someone else owns or that
+  other users can change (as it does if `db/`, `s3/`, `geoip/`, `events/`
+  or the history are like that). Someone who could change it could plant
+  cache databases you would read, or point `s3/` at your files for the
+  cleanup to remove. With no home folder, the default is
+  `local-athena-<uid>` in the temp folder, under the same rule.
 
 ## Development
 
@@ -891,3 +934,16 @@ release is `v0.1.0`. Put `[skip release]` in a commit message to leave that
 commit out. To force a bump, run the **Release** workflow by hand; that
 works on an already released commit too, to re-cut it as a minor or major
 version.
+
+Each archive also gets a signed build provenance attestation, which says
+the release workflow built it from that commit. To check a download:
+
+```bash
+gh attestation verify local-athena_<version>_linux_amd64.tar.gz --repo pcmerc/local-athena
+```
+
+The workflows pin every action to a commit and every base image to a
+digest, and check out the code without keeping the token (only the job that
+pushes the tag keeps it). Dependabot opens a pull request when a pinned
+action, image or Go module has an update; the manylinux image in
+`scripts/build-linux.sh` is moved by hand.

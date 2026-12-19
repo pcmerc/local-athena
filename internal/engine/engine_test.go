@@ -264,3 +264,33 @@ func TestPathDate(t *testing.T) {
 		t.Fatal("KeepPath")
 	}
 }
+
+func TestFormulaSafe(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                        "",
+		"-":                       "-",
+		"-1":                      "-1",
+		"+2.5e3":                  "+2.5e3",
+		"-.5":                     "-.5",
+		"GET /":                   "GET /",
+		"=HYPERLINK(\"x\",\"y\")": "'=HYPERLINK(\"x\",\"y\")",
+		"@SUM(A1)":                "'@SUM(A1)",
+		"+cmd|' /C calc'!A0":      "'+cmd|' /C calc'!A0",
+		"-2+3":                    "'-2+3",
+		"-inf":                    "'-inf",
+		"\t=1":                    "'\t=1",
+		"\r=1":                    "'\r=1",
+	} {
+		if got := FormulaSafe(in); got != want {
+			t.Errorf("FormulaSafe(%q) = %q, want %q", in, got, want)
+		}
+	}
+	var sb strings.Builder
+	e := open(t, Options{Source: t.TempDir()})
+	if err := e.ExportCSV(context.Background(), `SELECT -1 AS "=n", '=1+1' AS s, '-' AS d`, "", &sb); err != nil {
+		t.Fatal(err)
+	}
+	if sb.String() != "'=n,s,d\n-1,'=1+1,-\n" {
+		t.Fatalf("csv: %q", sb.String())
+	}
+}

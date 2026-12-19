@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
@@ -234,6 +235,16 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	if err != nil {
 		return LoadStats{}, err
 	}
+	var stats LoadStats
+	kept := files[:0]
+	for _, f := range files {
+		if alb.GlobSafe(f) {
+			kept = append(kept, f)
+		} else {
+			stats.skip(f, `a backslash in a name with *, ? or [ can't be read as it is; rename the file`)
+		}
+	}
+	files = kept
 	if e.opts.NamePrefix != "" {
 		kept := files[:0]
 		for _, f := range files {
@@ -244,7 +255,6 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 		files = kept
 	}
 	cache := !e.opts.Lazy && e.opts.DBPath != ""
-	var stats LoadStats
 	known := map[string]string{}
 	cachedFormats := map[string]bool{}
 	if !e.opts.Lazy {
@@ -570,6 +580,11 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 	return nil
 }
 
+// MaxUnparsedKept caps the lines an imported table's errors table keeps:
+// they are there to see what went wrong, and a small file of junk can hold
+// tens of millions. A variable for the tests.
+var MaxUnparsedKept int64 = 1_000_000
+
 // importAll imports one format's new files in batches of ~64 MB
 // (compressed), which keep progress moving and memory flat. Each batch
 // holds files of one compression, sniffed from their first bytes; empty
@@ -663,12 +678,26 @@ func (e *Engine) importFiles(ctx context.Context, t *tableSet, batch []fileInfo,
 		return err
 	}
 	defer tx.Rollback()
+	var kept int64
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+t.errors).Scan(&kept); err != nil {
+		return err
+	}
 	for i := range parse {
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s %s", t.name, parse[i])); err != nil {
 			return wrap(err)
 		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s %s", t.errors, unparsed[i])); err != nil {
+		room := MaxUnparsedKept - kept
+		if room <= 0 {
+			continue
+		}
+		res, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s SELECT * FROM (%s) LIMIT %d", t.errors, unparsed[i], room))
+		if err != nil {
 			return err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			kept += n
+		} else {
+			kept = MaxUnparsedKept // can't tell: keep no more
 		}
 	}
 	if err := e.recordFiles(ctx, tx, batch); err != nil {

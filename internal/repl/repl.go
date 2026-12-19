@@ -20,6 +20,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/queries"
+	"github.com/pcmerc/local-athena/internal/termsafe"
 )
 
 // REPL runs statements against an engine.
@@ -51,6 +52,12 @@ func (r *REPL) init() {
 	if r.out == nil {
 		r.out = r.Out
 	}
+}
+
+// terminal reports whether results go to a terminal.
+func (r *REPL) terminal() bool {
+	f, ok := r.out.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 func (r *REPL) width() int {
@@ -90,7 +97,7 @@ func (r *REPL) Exec(ctx context.Context, stmt string) error {
 	}()
 
 	started := time.Now()
-	p := &Printer{W: r.out, Mode: r.Mode, Width: r.width()}
+	p := &Printer{W: r.out, Mode: r.Mode, Width: r.width(), Terminal: r.terminal()}
 	res, err := p.Print(qctx, r.Engine, stmt, r.Limit)
 	if err != nil {
 		if errors.Is(err, engine.ErrCancelled) {
@@ -184,7 +191,7 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 			return err
 		}
 		for _, t := range s {
-			fmt.Fprintf(r.out, "%-30s %s, %d columns\n", t.Name, t.Kind, len(t.Columns))
+			fmt.Fprintf(r.out, "%-30s %s, %d columns\n", termsafe.Line(t.Name), t.Kind, len(t.Columns))
 		}
 	case ".schema":
 		name := arg(0)
@@ -203,9 +210,9 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 			for _, c := range t.Columns {
 				w = max(w, len(c.Name))
 			}
-			fmt.Fprintf(r.out, "%s (%s)\n", t.Name, t.Kind)
+			fmt.Fprintf(r.out, "%s (%s)\n", termsafe.Line(t.Name), t.Kind)
 			for _, c := range t.Columns {
-				fmt.Fprintf(r.out, "  %-*s  %-10s  %s\n", w, c.Name, c.Type, c.Doc)
+				fmt.Fprintf(r.out, "  %-*s  %-10s  %s\n", w, termsafe.Line(c.Name), termsafe.Line(c.Type), c.Doc)
 			}
 			return nil
 		}
@@ -257,7 +264,9 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		fmt.Fprintf(r.Err, "-- %s\n%s", q.Name, q.SQL)
+		// Shown as it will run: a saved query is a file anyone with access
+		// to the folder may have written, and escapes could hide a part.
+		fmt.Fprintf(r.Err, "-- %s\n%s", q.Name, termsafe.Text(q.SQL))
 		return r.RunSaved(ctx, q)
 	case ".save", ".save!":
 		st, err := r.savedStore()
@@ -325,7 +334,8 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 		}
 		r.out = r.Out
 		if arg(0) != "" {
-			fh, err := os.Create(arg(0))
+			// Results can be as private as the logs: not readable by others.
+			fh, err := os.OpenFile(arg(0), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 			if err != nil {
 				return err
 			}
@@ -403,15 +413,7 @@ func (r *REPL) Interactive(ctx context.Context, banner string) error {
 			ln.ReadHistory(f)
 			f.Close()
 		}
-		defer func() {
-			// The history holds the queries typed, so it is kept private.
-			if err := os.MkdirAll(filepath.Dir(r.HistoryPath), 0o700); err == nil {
-				if f, err := os.OpenFile(r.HistoryPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600); err == nil {
-					ln.WriteHistory(f)
-					f.Close()
-				}
-			}
-		}()
+		defer func() { _ = writeHistory(r.HistoryPath, ln.WriteHistory) }()
 	}
 	if banner != "" {
 		fmt.Fprintln(r.Err, banner)
@@ -438,14 +440,14 @@ func (r *REPL) Interactive(ctx context.Context, banner string) error {
 				if errors.Is(err, io.EOF) {
 					return nil
 				}
-				fmt.Fprintln(r.Err, "Error:", err)
+				fmt.Fprintln(r.Err, "Error:", termsafe.Text(err.Error()))
 			}
 			continue
 		}
 		for _, stmt := range sp.Feed(line + "\n") {
 			ln.AppendHistory(strings.Join(strings.Fields(stmt), " ") + ";")
 			if err := r.Exec(ctx, stmt); err != nil {
-				fmt.Fprintln(r.Err, "Error:", err)
+				fmt.Fprintln(r.Err, "Error:", termsafe.Text(err.Error()))
 			}
 		}
 	}
@@ -496,4 +498,29 @@ func (r *REPL) completer(ctx context.Context) liner.WordCompleter {
 
 func isWordByte(b byte) bool {
 	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+// writeHistory saves the history through a new 0600 file renamed over the
+// old one: the queries typed are kept private whatever mode or link was
+// there before, and a crash never leaves half a history.
+func writeHistory(name string, write func(io.Writer) (int, error)) error {
+	dir := filepath.Dir(name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".history-*") // 0600
+	if err != nil {
+		return err
+	}
+	_, err = write(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), name)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }

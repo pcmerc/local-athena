@@ -3,9 +3,11 @@ package repl
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -141,5 +143,62 @@ func TestSavedQueries(t *testing.T) {
 	}
 	if err := r.Exec(ctx, ".run ../etc/passwd"); err == nil {
 		t.Fatal(".run with a path ran")
+	}
+}
+
+func TestWriteHistory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache")
+	name := filepath.Join(dir, "history")
+	write := func(w io.Writer) (int, error) { return io.WriteString(w, "SELECT 1;\n") }
+	if err := writeHistory(name, write); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	// An old history anyone could read, or a link put in its place, is
+	// replaced by a private file, not written through.
+	os.Chmod(name, 0o644)
+	other := filepath.Join(t.TempDir(), "elsewhere")
+	os.WriteFile(other, []byte("keep"), 0o644)
+	if err := writeHistory(name, write); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Lstat(name); st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", st.Mode())
+	}
+	os.Remove(name)
+	os.Symlink(other, name)
+	if err := writeHistory(name, write); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(other); string(b) != "keep" {
+		t.Errorf("wrote through a link: %q", b)
+	}
+	if st, _ := os.Lstat(name); !st.Mode().IsRegular() {
+		t.Errorf("history is %v", st.Mode())
+	}
+}
+
+// Log values are anyone's who can send a request; their escapes must not
+// reach a terminal.
+func TestPrinterControlCharacters(t *testing.T) {
+	e := newEngine(t)
+	q := `SELECT 'ua' || chr(27) || ']52;c;ZXZpbA==' || chr(7) || chr(155) || '31m' || chr(8238) AS "c` + "\x1b" + `ol"`
+	for _, mode := range Modes {
+		for _, terminal := range []bool{true, false} {
+			var b bytes.Buffer
+			p := &Printer{W: &b, Mode: mode, Terminal: terminal}
+			if _, err := p.Print(context.Background(), e, q, 0); err != nil {
+				t.Fatal(mode, err)
+			}
+			out := b.String()
+			raw := strings.ContainsAny(out, "\x1b\a\u009b\u202e")
+			// Table and line output are always clean; the rest only when
+			// they go to a terminal (a file keeps the data as it is).
+			if want := !terminal && mode != "table" && mode != "line"; raw != want {
+				t.Errorf("mode %s, terminal %v: raw controls %v in %q", mode, terminal, raw, out)
+			}
+		}
 	}
 }

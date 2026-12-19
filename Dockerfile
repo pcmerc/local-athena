@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # local-athena in a container: the web UI on port 8642, logs read from /data,
 # the parsed-log cache (and S3 downloads) kept in /cache.
@@ -12,13 +12,16 @@
 # under emulation:
 #
 #   docker buildx build --target release --build-context bin=./bin --platform linux/amd64,linux/arm64 .
+#
+# Base images are pinned by digest (the tag stays for reading); Dependabot
+# moves the digests along.
 
 # /data and a /cache the non-root user can write to. Runs on the build
 # machine's platform; the directories are the same for every architecture.
-FROM --platform=$BUILDPLATFORM busybox:stable AS dirs
+FROM --platform=$BUILDPLATFORM busybox:stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 AS dirs
 RUN mkdir -p /out/data /out/cache && chown 65532:65532 /out/cache
 
-FROM golang:1.27-trixie AS build
+FROM golang:1.27-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
@@ -30,7 +33,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
  && /out/local-athena version
 
 # glibc and libstdc++, CA certificates for S3, no shell, runs as uid 65532.
-FROM gcr.io/distroless/cc-debian13:nonroot AS base
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS base
 COPY --from=dirs /out/ /
 # Every flag can be set as LOCAL_ATHENA_<FLAG>; arguments to `docker run`
 # still win. Listening on all interfaces is needed for -p to reach the UI;

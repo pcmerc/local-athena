@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -183,6 +185,41 @@ func TestBucketFor(t *testing.T) {
 	} {
 		if got := bucketFor(span); got != want {
 			t.Errorf("bucketFor(%v) = %d, want %d", span, got, want)
+		}
+	}
+}
+
+func TestDashboardRequestLimits(t *testing.T) {
+	e := dashboardFixture(t, true)
+	ctx := context.Background()
+	for _, req := range []DashboardRequest{
+		{From: "0001-01-01", To: "9999-12-31"},
+		{From: "1969-12-31", To: "2026-12-11"},
+		{From: "2026-12-10", To: "2200-01-01"},
+		{Filter: DashboardFilter{Path: "/a\x00b"}},
+		{Filter: DashboardFilter{UserAgent: "x\x1b[31m"}},
+		{Filter: DashboardFilter{ClientIP: "1.2.3.4\u0085"}},
+		{Filter: DashboardFilter{Target: "\xff"}},
+		{Filter: DashboardFilter{Group: strings.Repeat("a", 5000)}},
+	} {
+		if _, err := e.Dashboard(ctx, req); err == nil {
+			t.Errorf("%+v: no error", req)
+		}
+	}
+	// A huge "last" is all of the data, not an overflow.
+	d, err := e.Dashboard(ctx, DashboardRequest{Last: 1 << 62})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(fmt.Sprint(d.From), "2026-12-10") {
+		t.Errorf("last=1<<62: from %v", d.From)
+	}
+	if _, err := e.Dashboard(ctx, DashboardRequest{From: "1970-01-01", To: "2199-12-31"}); err != nil {
+		t.Errorf("1970-2199: %v", err)
+	}
+	for _, req := range []TraceRequest{{ID: "Root=1-a\x00"}, {Client: "1.2.3.4\n"}, {ID: "x", Time: "0001-01-01"}} {
+		if _, err := e.Trace(ctx, req); err == nil || errors.Is(err, ErrNotFound) {
+			t.Errorf("%+v: %v", req, err)
 		}
 	}
 }

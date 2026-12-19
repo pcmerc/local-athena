@@ -152,3 +152,52 @@ func TestPrune(t *testing.T) {
 		t.Error("the s3 folder itself went")
 	}
 }
+
+// Someone else who can write to the cache folder could point s3/ at any of
+// the user's folders; Prune must refuse such a cache, not empty the folder.
+func TestPruneRefusesSharedCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no permission bits to check on Windows")
+	}
+	base := t.TempDir()
+	victim := filepath.Join(base, "docs")
+	os.MkdirAll(victim, 0o700)
+	doc := filepath.Join(victim, "notes.txt")
+	os.WriteFile(doc, []byte("keep"), 0o600)
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	os.Chtimes(doc, old, old)
+
+	cache := filepath.Join(base, "cache")
+	os.MkdirAll(cache, 0o777)
+	os.Chmod(cache, 0o777) // whatever the umask
+	if err := os.Symlink(victim, filepath.Join(cache, "s3")); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(cache, sinceFile), []byte("2020-01-01T00:00:00Z\n"), 0o600)
+	if _, err := Prune(cache, PruneOptions{OlderThan: 30 * 24 * time.Hour}); err == nil || !strings.Contains(err.Error(), "not safe") {
+		t.Fatalf("a cache anyone can change: %v", err)
+	}
+	if _, err := List(cache); err == nil {
+		t.Fatal("List took a cache anyone can change")
+	}
+	if err := Use(cache, "", "", time.Now()); err == nil {
+		t.Fatal("Use took a cache anyone can change")
+	}
+	if _, err := os.Stat(doc); err != nil {
+		t.Fatalf("the user's file went: %v", err)
+	}
+
+	// s3/ leading to a folder anyone can change is refused too.
+	os.Chmod(cache, 0o700)
+	os.Chmod(victim, 0o777)
+	if err := Check(cache); err == nil {
+		t.Fatal("s3/ leading to a folder anyone can change")
+	}
+	os.Chmod(victim, 0o700)
+	if err := Check(cache); err != nil {
+		t.Fatalf("a private cache: %v", err)
+	}
+	if err := Check(filepath.Join(base, "none")); err != nil {
+		t.Fatalf("a cache not made yet: %v", err)
+	}
+}

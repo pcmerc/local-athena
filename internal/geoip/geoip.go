@@ -14,8 +14,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/oschwald/maxminddb-golang/v2"
+
+	"github.com/pcmerc/local-athena/internal/termsafe"
 )
 
 // Info is what the databases know about one address. Empty fields are
@@ -189,7 +192,7 @@ func merge(info *Info, m map[string]any) {
 	}
 	if info.CountryName == "" && info.Country != "" {
 		if s, ok := m["country"].(string); ok {
-			info.CountryName = s
+			info.CountryName = str(s)
 		}
 	}
 	if info.ASN == 0 {
@@ -206,12 +209,20 @@ func merge(info *Info, m map[string]any) {
 	}
 }
 
+// str reads a name from a database record. The file is whatever was put
+// in the GeoIP folder, so a name is cut to 256 bytes (at a character
+// boundary) and loses any control character, which would otherwise reach
+// a terminal or a report with the query's results.
 func str(v any) string {
 	s, _ := v.(string)
 	if len(s) > 256 {
-		s = s[:256]
+		cut := 256
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut]
 	}
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(termsafe.Strip(s))
 }
 
 func asn(v any) uint64 {

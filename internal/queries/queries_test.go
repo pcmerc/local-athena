@@ -175,3 +175,32 @@ func TestLinksAndOddFiles(t *testing.T) {
 	}
 	os.Chmod(dir, 0o700)
 }
+
+// A query someone else could have written is not run, as ssh does with
+// keys: a folder or a file anyone can change is refused.
+func TestSharedQueriesRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no permission bits to check on Windows")
+	}
+	dir := filepath.Join(t.TempDir(), "q")
+	s := New(dir)
+	if _, err := s.Save("count", "SELECT 1", false); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(dir, "count.sql")
+	os.Chmod(f, 0o666)
+	if _, err := s.Get("count"); err == nil || !strings.Contains(err.Error(), "not run") {
+		t.Fatalf("a query anyone can change: %v", err)
+	}
+	if qs, _ := s.List(); len(qs) != 0 {
+		t.Fatalf("listed: %+v", qs)
+	}
+	os.Chmod(f, 0o600)
+	if _, err := s.Get("count"); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(dir, 0o777)
+	if _, err := s.Get("count"); err == nil {
+		t.Fatal("a folder anyone can change")
+	}
+}

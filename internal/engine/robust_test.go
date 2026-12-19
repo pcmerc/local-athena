@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -132,5 +134,31 @@ func TestSkipsBadFileInBatch(t *testing.T) {
 	}
 	if st.Rows != 50 || st.FilesSkipped != 1 || filepath.Base(st.Skipped[0].Path) != "zzz.log.gz" {
 		t.Errorf("rows %d, skipped %+v", st.Rows, st.Skipped)
+	}
+}
+
+func TestUnparsedKeptIsCapped(t *testing.T) {
+	defer func(n int64) { MaxUnparsedKept = n }(MaxUnparsedKept)
+	MaxUnparsedKept = 5
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	good := albLine(at, 200, "10.0.0.1:80", "/", 0.01)
+	var lines []string
+	for i := 0; i < 4; i++ {
+		lines = append(lines, good, fmt.Sprintf("junk %d", i))
+	}
+	writePlain(t, filepath.Join(dir, "a.log"), lines...)
+	o := Options{Source: dir, Table: "alb_logs", DBPath: filepath.Join(t.TempDir(), "c.duckdb")}
+	e := open(t, o)
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	writePlain(t, filepath.Join(dir, "b.log"), lines...)
+	st, err := e.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Rows != 8 || st.UnparsedRows != 5 {
+		t.Fatalf("rows %d, unparsed %d; want 8 and 5", st.Rows, st.UnparsedRows)
 	}
 }
