@@ -131,7 +131,9 @@ func (e *Engine) classify(files []string, known map[string]string, stats *LoadSt
 				continue // empty, and its name does not say what it would hold
 			}
 			var err error
-			f, err = logformat.Detect(p)
+			if f, err = e.detectParquet(p); f == nil && err == nil {
+				f, err = logformat.Detect(p)
+			}
 			switch {
 			case errors.Is(err, logformat.ErrUnknown):
 				stats.unknown(p)
@@ -144,6 +146,42 @@ func (e *Engine) classify(files []string, known map[string]string, stats *LoadSt
 		groups[f] = append(groups[f], p)
 	}
 	return groups
+}
+
+// detectParquet tells the format of a Parquet file by its column names. It
+// returns nil and no error when p is not a Parquet file at all.
+func (e *Engine) detectParquet(p string) (*logformat.Format, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if comp, _ := sniff(p, st.Size()); comp != compParquet {
+		return nil, nil
+	}
+	cols, err := parquetColumns(context.Background(), e.db, parquetRelation([]string{p}))
+	if err != nil {
+		return nil, errors.New(skipReason(p, compParquet, err))
+	}
+	names := make([]string, len(cols))
+	for i, c := range cols {
+		names[i] = c.Name
+	}
+	if f := logformat.FromParquetNames(names); f != nil {
+		return f, nil
+	}
+	return nil, logformat.ErrUnknown
+}
+
+// noParquet is why a Parquet file of a format that is read only as text is
+// skipped.
+func noParquet(*logformat.Format) string {
+	var titles []string
+	for _, f := range logformat.All {
+		if f.ReadsParquet() {
+			titles = append(titles, f.Title)
+		}
+	}
+	return "a Parquet file, which local-athena reads only for " + strings.Join(titles, ", ") + " logs"
 }
 
 func (s *LoadStats) unknown(p string) {
@@ -325,6 +363,9 @@ func (e *Engine) createViews(ctx context.Context, t *tableSet, files []string, s
 			case err != nil:
 				stats.skip(p, err.Error())
 				continue
+			case comp == compParquet && !t.format.ReadsParquet():
+				stats.skip(p, noParquet(t.format))
+				continue
 			case comp == compEmpty:
 				keep = append(keep, p)
 				continue
@@ -337,17 +378,35 @@ func (e *Engine) createViews(ctx context.Context, t *tableSet, files []string, s
 		}
 		files = keep
 		rel := emptyLines
-		if len(order) > 0 {
-			parts := make([]string, len(order))
-			for i, comp := range order {
-				parts[i] = "SELECT line, filename FROM " + linesRelation(groups[comp], "utf-8", comp)
+		var lines []string
+		for _, comp := range order {
+			if comp != compParquet {
+				lines = append(lines, "SELECT line, filename FROM "+linesRelation(groups[comp], "utf-8", comp))
 			}
-			rel = "(" + strings.Join(parts, " UNION ALL ") + ")"
+		}
+		if len(lines) > 0 {
+			rel = "(" + strings.Join(lines, " UNION ALL ") + ")"
 		}
 		src := e.sourceExpr()
+		parse, unparsed := t.format.ParseSQL(rel, src), t.format.UnparsedSQL(rel, src)
+		if pq := groups[compParquet]; len(pq) > 0 {
+			pp, pu, err := e.parquetSQL(ctx, t.format, pq)
+			if err != nil {
+				if bad, ok := fileInError(err, pq); ok && !fatalImportError(ctx, err) {
+					stats.skip(bad, skipReason(bad, compParquet, err))
+					files = slices.DeleteFunc(files, func(f string) bool { return f == bad })
+					continue
+				}
+				return err
+			}
+			for i := range pp {
+				parse = "(" + parse + ") UNION ALL (" + pp[i] + ")"
+				unparsed = "(" + unparsed + ") UNION ALL (" + pu[i] + ")"
+			}
+		}
 		if err := e.exec(ctx,
-			fmt.Sprintf("CREATE OR REPLACE VIEW %s AS %s", t.name, t.format.ParseSQL(rel, src)),
-			fmt.Sprintf("CREATE OR REPLACE VIEW %s AS %s", t.errors, t.format.UnparsedSQL(rel, src)),
+			fmt.Sprintf("CREATE OR REPLACE VIEW %s AS %s", t.name, parse),
+			fmt.Sprintf("CREATE OR REPLACE VIEW %s AS %s", t.errors, unparsed),
 		); err != nil {
 			return err
 		}
@@ -526,6 +585,10 @@ func (e *Engine) importAll(ctx context.Context, t *tableSet, todo []fileInfo, st
 			stats.skip(f.path, err.Error())
 			advance(1, f.size)
 			continue
+		case comp == compParquet && !t.format.ReadsParquet():
+			stats.skip(f.path, noParquet(t.format))
+			advance(1, f.size)
+			continue
 		case comp == compEmpty:
 			emptyFiles = append(emptyFiles, f)
 			continue
@@ -543,7 +606,7 @@ func (e *Engine) importAll(ctx context.Context, t *tableSet, todo []fileInfo, st
 			}
 		}
 	}
-	for _, comp := range []string{compGzip, compZstd, compNone} {
+	for _, comp := range []string{compGzip, compZstd, compNone, compParquet} {
 		if err := flush(comp); err != nil {
 			return err
 		}
@@ -563,21 +626,35 @@ func (e *Engine) importFiles(ctx context.Context, t *tableSet, batch []fileInfo,
 	for i, f := range batch {
 		paths[i] = f.path
 	}
-	rel := linesRelation(paths, encoding, compression)
-	src := e.sourceExpr()
-	tx, err := e.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s %s", t.name, t.format.ParseSQL(rel, src))); err != nil {
+	wrap := func(err error) error {
 		if len(batch) == 1 {
 			return fmt.Errorf("importing %s: %w", batch[0].path, err)
 		}
 		return fmt.Errorf("importing %d files starting with %s: %w", len(batch), batch[0].path, err)
 	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s %s", t.errors, t.format.UnparsedSQL(rel, src))); err != nil {
+	var parse, unparsed []string
+	if compression == compParquet {
+		var err error
+		if parse, unparsed, err = e.parquetSQL(ctx, t.format, paths); err != nil {
+			return wrap(err)
+		}
+	} else {
+		rel := linesRelation(paths, encoding, compression)
+		parse = []string{t.format.ParseSQL(rel, e.sourceExpr())}
+		unparsed = []string{t.format.UnparsedSQL(rel, e.sourceExpr())}
+	}
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
+	}
+	defer tx.Rollback()
+	for i := range parse {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s %s", t.name, parse[i])); err != nil {
+			return wrap(err)
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s %s", t.errors, unparsed[i])); err != nil {
+			return err
+		}
 	}
 	if err := e.recordFiles(ctx, tx, batch); err != nil {
 		return err

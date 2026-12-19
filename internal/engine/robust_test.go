@@ -43,7 +43,7 @@ func writeBadFiles(t *testing.T, dir string) []string {
 	}
 	write(alb("zstd"), zstdBytes(t, lineFull+"\n"+lineFull+"\n"+lineOld+"\n"))         // imported as zstd
 	write("zstd-detected.log.gz", zstdBytes(t, lineFull+"\n"+lineFull+"\n"))           // detected through zstd, imported
-	write(alb("parquet"), append([]byte("PAR1\x15\x04\x15\x00"), make([]byte, 64)...)) // skipped: says Parquet
+	write(alb("parquet"), append([]byte("PAR1\x15\x04\x15\x00"), make([]byte, 64)...)) // skipped: a broken Parquet file
 	write(alb("binary"), []byte{0x00, 0x01, 0x02, 0xff})                               // skipped: shows its first bytes
 	return []string{alb("binary"), alb("parquet"), "magic-only.log.gz", "truncated.log.gz"}
 }
@@ -91,7 +91,7 @@ func TestSkipsUnreadableFiles(t *testing.T) {
 			if f.Reason == "" || strings.Contains(f.Reason, f.Path) {
 				t.Errorf("lazy=%v: reason for %s: %q", lazy, f.Path, f.Reason)
 			}
-			want := map[string]string{"parquet": "a Parquet file", "binary": "starts with 00 01 02 ff"}
+			want := map[string]string{"parquet": "unreadable Parquet file", "binary": "starts with 00 01 02 ff"}
 			for id, w := range want {
 				if strings.HasSuffix(f.Path, "_"+id+".log.gz") && !strings.Contains(f.Reason, w) {
 					t.Errorf("lazy=%v: reason for %s: %q, want it to say %q", lazy, id, f.Reason, w)

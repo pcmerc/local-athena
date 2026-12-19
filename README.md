@@ -230,7 +230,7 @@ mostly run unchanged:
 
 | Logs | Table | Notes |
 |---|---|---|
-| Application Load Balancer | `alb_logs` | columns below |
+| Application Load Balancer | `alb_logs` | columns below; text or Parquet |
 | Network Load Balancer (TLS listeners) | `nlb_logs` | `tls_handshake_time_ms`, `tls_protocol_version`, `alpn_*`, … |
 | Classic Load Balancer | `elb_logs` | `elb_name`, `request_ip`, `backend_ip`, `elb_response_code`, … |
 | CloudFront standard logs | `cloudfront_logs` | the `#Fields:` header decides the columns, so logs v1 and v2 (with fields picked and reordered) both read; `date`, `location`, `request_ip`, `status`, `uri`, `time_taken`, `x_edge_result_type`, … |
@@ -282,10 +282,20 @@ failing the import.
 Files are read by what their first bytes say, not by their name: a `.log.gz`
 that is really plain text, zstd-compressed or a gzipped `.log` imports fine,
 and empty files import as no rows. A file that can't be read at all (a
-truncated or corrupt gzip, a Parquet file, other binary data) is skipped with
+truncated or corrupt gzip, binary data) is skipped with
 a warning that names it and says why (what kind of file it is, or its first
 bytes); the rest of the import goes on, and skipped files are tried again on
 the next start. In the web UI they show up as "unreadable files" next to the row count.
+
+ALB access logs can also be Parquet files (CloudWatch's log delivery to S3
+can write them that way), whatever their name (`.log.gz` or `.parquet`).
+Their columns are matched by name to the table's (`client_ip`, `clientIp`
+and `client-ip` all count) and give the same rows the text logs would: times
+become UTC timestamps, whether the file stores them as timestamps, text or
+epoch numbers, and lists such as `actions_executed` are joined the way the
+text log writes them. Columns the table doesn't have go to `extra` as JSON,
+and rows without a time go to `alb_logs_unparsed`. Parquet files of other
+kinds of log are skipped with a note.
 
 ### SQL dialect
 

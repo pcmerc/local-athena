@@ -47,6 +47,38 @@ type Format struct {
 	layout   string
 	byName   func(base string) bool
 	byLines  func(lines []string) bool
+
+	// For formats AWS also delivers as Parquet: the SQL over a read_parquet
+	// relation, and whether a file's column names are this format's.
+	parquet        func(rel string, cols []ParquetColumn, src string) (parse, unparsed string)
+	byParquetNames func(names []string) bool
+}
+
+// ParquetColumn is a column of Parquet log files as DuckDB reads them.
+type ParquetColumn = alb.ParquetColumn
+
+// ParquetFileColumn is the column a read_parquet relation for ParquetSQL
+// must add with each row's file (filename = '__la_file').
+const ParquetFileColumn = alb.ParquetFileColumn
+
+// ReadsParquet reports whether the format's logs can be read from Parquet.
+func (f *Format) ReadsParquet() bool { return f.parquet != nil }
+
+// ParquetSQL is ParseSQL and UnparsedSQL for rel, a read_parquet relation
+// with cols; src is the source_file expression over ParquetFileColumn.
+func (f *Format) ParquetSQL(rel string, cols []ParquetColumn, src string) (parse, unparsed string) {
+	return f.parquet(rel, cols, src)
+}
+
+// FromParquetNames returns the format whose Parquet files have columns named
+// so, or nil.
+func FromParquetNames(names []string) *Format {
+	for _, f := range All {
+		if f.byParquetNames != nil && f.byParquetNames(names) {
+			return f
+		}
+	}
+	return nil
 }
 
 // ParseSQL returns a SELECT of the format's columns plus source_file, from
@@ -119,7 +151,7 @@ func FromName(name string) *Format {
 
 // logSuffixes are the endings of files worth looking inside when their
 // name does not give their format away.
-var logSuffixes = []string{".log.gz", ".log", ".gz", ".json", ".json.gz"}
+var logSuffixes = []string{".log.gz", ".log", ".gz", ".json", ".json.gz", ".parquet"}
 
 // IsCandidate reports whether a file may hold logs: a name only one
 // format uses, or a log-like extension. Hidden files never are.

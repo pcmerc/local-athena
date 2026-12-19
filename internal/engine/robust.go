@@ -34,6 +34,9 @@ const (
 	compGzip  = "gzip"
 	compZstd  = "zstd"
 	compNone  = "none"
+	// compParquet is not a compression but a file format: read_parquet
+	// reads it instead of read_csv.
+	compParquet = "parquet"
 )
 
 var errNotText = errors.New("neither gzip nor text (binary data)")
@@ -45,7 +48,6 @@ var binaryFormats = []struct {
 	what  string
 	note  string
 }{
-	{[]byte("PAR1"), "a Parquet file", " (AWS's Parquet log delivery isn't supported yet: deliver the logs as text to read them)"},
 	{[]byte{0xfd, '7', 'z', 'X', 'Z', 0}, "xz-compressed", ""},
 	{[]byte("PK\x03\x04"), "a zip archive", ""},
 	{[]byte{0x04, 0x22, 0x4d, 0x18}, "LZ4-compressed", ""},
@@ -56,7 +58,7 @@ var binaryFormats = []struct {
 }
 
 // sniff reports how to read the file at path: compEmpty, compGzip,
-// compZstd or compNone (text), or why it can't be read.
+// compZstd, compNone (text) or compParquet, or why it can't be read.
 func sniff(path string, size int64) (string, error) {
 	if size == 0 {
 		return compEmpty, nil
@@ -82,6 +84,8 @@ func sniff(path string, size int64) (string, error) {
 		return compGzip, nil
 	case bytes.HasPrefix(head, []byte{0x28, 0xb5, 0x2f, 0xfd}):
 		return compZstd, nil
+	case bytes.HasPrefix(head, []byte("PAR1")):
+		return compParquet, nil
 	case len(head) >= 4 && string(head[:3]) == "BZh" && head[3] >= '1' && head[3] <= '9':
 		return "", errors.New("bzip2-compressed, not gzip or text")
 	}
@@ -117,6 +121,8 @@ func skipReason(path, comp string, err error) string {
 	// The path is shown next to the reason: don't repeat it.
 	m = strings.ReplaceAll(m, "importing "+path+": ", "")
 	m = strings.ReplaceAll(m, ": "+path, "")
+	m = strings.ReplaceAll(m, " '"+path+"'", "")
+	m = strings.ReplaceAll(m, ` "`+path+`"`, "")
 	m = strings.TrimSpace(m)
 	if len(m) > 200 {
 		m = m[:200] + "…"
@@ -126,6 +132,9 @@ func skipReason(path, comp string, err error) string {
 	}
 	if comp == compZstd && strings.Contains(strings.ToLower(m), "zstd") {
 		return "corrupt or truncated zstd (" + m + ")"
+	}
+	if comp == compParquet {
+		return "unreadable Parquet file (" + m + ")"
 	}
 	return m
 }
