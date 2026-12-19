@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -84,6 +85,9 @@ type cli struct {
 	cacheDir  string
 	geoip     string
 
+	follow      bool
+	followEvery time.Duration
+
 	profile    string
 	region     string
 	s3Endpoint string
@@ -116,6 +120,9 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
+
+	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself")
+	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
 	fs.StringVar(&c.region, "region", "", "bucket region for s3:// sources (default: detected)")
@@ -233,6 +240,14 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if c.follow {
+		if err := checkFollow(c, dates, time.Now()); err != nil {
+			return err
+		}
+	}
+	// following is set once the first import is done and --follow takes
+	// over: from then on an S3 check is quiet unless it finds something.
+	var following atomic.Bool
 	opts := engine.Options{
 		Table:       c.table,
 		Format:      c.logFormat,
@@ -263,12 +278,22 @@ func run(args []string) error {
 			return err
 		}
 		opts.Refresh = func(ctx context.Context) error {
-			fmt.Fprintf(os.Stderr, "Checking %s for new logs…\n", u)
-			res, err := s3sync.Sync(ctx, so)
+			o, quiet := so, following.Load()
+			if quiet {
+				// New logs land in today's folder (yesterday's, just after
+				// midnight UTC), so only those are listed again.
+				o.Dates = recentDates(so.Dates, time.Now())
+				o.Progress = nil
+			} else {
+				fmt.Fprintf(os.Stderr, "Checking %s for new logs…\n", u)
+			}
+			res, err := s3sync.Sync(ctx, o)
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(os.Stderr, "%d log files in S3, %d downloaded (%s)\n", res.Listed, res.Downloaded, s3sync.HumanBytes(res.Bytes))
+			if !quiet || res.Downloaded > 0 {
+				fmt.Fprintf(os.Stderr, "%d log files in S3, %d downloaded (%s)\n", res.Listed, res.Downloaded, s3sync.HumanBytes(res.Bytes))
+			}
 			return nil
 		}
 	} else {
@@ -289,7 +314,12 @@ func run(args []string) error {
 	default:
 		opts.DBPath = defaultDBPath(c.cacheDir, src)
 	}
-	opts.Progress = loadProgress(interactive)
+	progress := loadProgress(interactive)
+	opts.Progress = func(p engine.LoadProgress) {
+		if !following.Load() { // a --follow check prints one line when it is done
+			progress(p)
+		}
+	}
 
 	geo, err := openGeoIP(c.geoip, c.cacheDir)
 	if err != nil {
@@ -365,10 +395,75 @@ func run(args []string) error {
 	case !isLoopbackHost(c.host):
 		fmt.Fprintln(os.Stderr, "warning: listening beyond this machine; anyone who can reach it and loads the page can query your logs")
 	}
+	if c.follow {
+		following.Store(true)
+		fmt.Fprintf(os.Stderr, "Following %s: checking for new logs every %s.\n", src, shortDuration(c.followEvery))
+		go e.Follow(ctx, c.followEvery, followReport(e.Stats().Generation))
+	}
 	if !c.noBrowser {
 		openBrowser(url)
 	}
 	return srv.Serve(ctx)
+}
+
+// checkFollow refuses --follow where it could not do anything.
+func checkFollow(c cli, dates engine.DateRange, now time.Time) error {
+	switch {
+	case c.execute != "" || c.repl:
+		return errors.New("--follow is for the web UI; leave it out with -e and --repl")
+	case c.followEvery < 10*time.Second:
+		return fmt.Errorf("--follow-every %s is too often: give 10s or more", c.followEvery)
+	case !dates.Until.IsZero() && dates.Until.Before(now.UTC().Truncate(24*time.Hour)):
+		return errors.New("--follow looks for new logs, but --until ends before today")
+	}
+	return nil
+}
+
+// recentDates narrows a date range to today and yesterday (UTC), for the
+// S3 listing of a --follow check.
+func recentDates(d engine.DateRange, now time.Time) engine.DateRange {
+	since := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	if d.Since.Before(since) {
+		d.Since = since
+	}
+	return d
+}
+
+// followReport prints what each --follow check found: new files, and a
+// failure once (not every minute while it lasts), then when it is over.
+func followReport(gen uint64) func(engine.LoadStats, error) {
+	var failing string
+	return func(st engine.LoadStats, err error) {
+		at := time.Now().Format("15:04:05")
+		if err != nil {
+			if err.Error() != failing {
+				fmt.Fprintf(os.Stderr, "%s checking for new logs failed (trying again later): %v\n", at, err)
+			}
+			failing = err.Error()
+			return
+		}
+		if failing != "" {
+			fmt.Fprintf(os.Stderr, "%s checking for new logs works again\n", at)
+			failing = ""
+		}
+		if st.Generation == gen {
+			return // nothing changed (--lazy maps every file on each check)
+		}
+		gen = st.Generation
+		fmt.Fprintf(os.Stderr, "%s new logs: %d rows from %s in all\n", at, st.Rows, plural(st.FilesTotal, "file"))
+	}
+}
+
+// shortDuration writes 1m for 1m0s and 1h for 1h0m0s.
+func shortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 func isLoopbackHost(h string) bool {

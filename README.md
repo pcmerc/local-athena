@@ -59,6 +59,37 @@ pull new files.
 `--s3-endpoint http://localhost:9000` points it at MinIO, LocalStack and
 similar services.
 
+### Following new logs
+
+During an incident, start it with `--follow` and it keeps checking for new
+logs, every minute (`--follow-every 30s` to change that; 10s at least):
+
+```bash
+local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --since 1d --follow
+```
+
+- Each check is what **Reload logs** does: an S3 source is listed again and
+  new files downloaded, then whatever is new is imported. For S3 only today's
+  and yesterday's (UTC) day folders are listed again, so a check stays cheap
+  however much history the prefix holds.
+- A **Live** badge in the top bar says when the last check ran and when new
+  logs last came in. It turns red if a check fails (expired credentials, say).
+  The logs already loaded stay, and the check is retried, waiting longer
+  each time, up to 15 minutes. The terminal prints a line when new logs come
+  in, and one when checks fail, not every minute.
+- The dashboard reloads itself when new logs come in, for a range that ends
+  at the newest log (*15m* to *All*). A fixed range (From … to) stays as it
+  is. Untick **Auto-refresh** to keep the dashboard still while you read it.
+  It also waits while you are dragging across a chart or reading a tooltip.
+  The SQL editor never re-runs a query by itself.
+- The page checks for news every few seconds (a cheap request that runs no
+  query), and not at all while its tab is hidden.
+
+*Live* is as fresh as AWS delivers the logs: load balancers write theirs
+every 5 minutes, CloudFront several times an hour, and S3 server access
+logging on a best-effort basis that can run hours late. In Docker, set
+`LOCAL_ATHENA_FOLLOW=true` (and `LOCAL_ATHENA_FOLLOW_EVERY`) like any flag.
+
 ### Try it without AWS
 
 ```bash
@@ -453,6 +484,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc` or `waf` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
+| `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |

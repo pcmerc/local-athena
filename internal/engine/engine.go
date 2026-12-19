@@ -96,6 +96,8 @@ type LoadStats struct {
 	MinTime        any     `json:"min_time"`
 	MaxTime        any     `json:"max_time"`
 	Rebuilt        string  `json:"rebuilt,omitempty"`
+	// Generation goes up by one with every load that changed the data.
+	Generation uint64 `json:"generation"`
 	// One entry per log table, in order.
 	Tables []TableStats `json:"tables"`
 	// Files whose format was not recognised, left out (Unknown: the first 5).
@@ -118,9 +120,16 @@ type Engine struct {
 	macros     []string
 
 	loadMu  sync.Mutex
-	statsMu sync.RWMutex // guards stats and tables
+	statsMu sync.RWMutex // guards stats, tables, generation and changedAt
 	stats   LoadStats
 	tables  []*tableSet
+	// generation counts the loads that changed the data; changedAt is the
+	// last such load's time.
+	generation uint64
+	changedAt  time.Time
+
+	followMu sync.Mutex
+	follow   *FollowStatus
 
 	runMu   sync.Mutex
 	running map[string]*runningQuery
@@ -478,16 +487,17 @@ func (e *Engine) Schema(ctx context.Context) ([]TableInfo, error) {
 
 // Info summarises the engine for the UI.
 type Info struct {
-	Source        string    `json:"source"`
-	Table         string    `json:"table"`        // the first log table
-	ErrorsTable   string    `json:"errors_table"` // and its unparsed lines
-	DBPath        string    `json:"db_path"`
-	Lazy          bool      `json:"lazy"`
-	DuckDBVersion string    `json:"duckdb_version"`
-	Samples       []Sample  `json:"samples"`
-	Functions     []string  `json:"functions"`
-	Stats         LoadStats `json:"stats"`
-	GeoIP         *GeoInfo  `json:"geoip,omitempty"` // nil without a database
+	Source        string        `json:"source"`
+	Table         string        `json:"table"`        // the first log table
+	ErrorsTable   string        `json:"errors_table"` // and its unparsed lines
+	DBPath        string        `json:"db_path"`
+	Lazy          bool          `json:"lazy"`
+	DuckDBVersion string        `json:"duckdb_version"`
+	Samples       []Sample      `json:"samples"`
+	Functions     []string      `json:"functions"`
+	Stats         LoadStats     `json:"stats"`
+	GeoIP         *GeoInfo      `json:"geoip,omitempty"`  // nil without a database
+	Follow        *FollowStatus `json:"follow,omitempty"` // nil unless following
 }
 
 // GeoInfo describes the GeoIP databases in use.
@@ -513,6 +523,7 @@ func (e *Engine) Info() Info {
 		Samples:       e.Samples(),
 		Functions:     e.macros,
 		Stats:         e.Stats(),
+		Follow:        e.followStatus(),
 	}
 }
 

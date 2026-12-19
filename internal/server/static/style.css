@@ -101,6 +101,21 @@ body {
 .stats b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .stats .warn b { color: var(--danger); }
 
+/* Following (--follow): a dot that is green while checks work, red when
+   they fail, and briefly ringed when new logs came in. */
+.live {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: none;
+  font-size: calc(12px * var(--ts)); color: var(--muted); padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px;
+}
+.live i { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 0 transparent; transition: box-shadow .4s; }
+.live.fresh i { box-shadow: 0 0 0 4px var(--accent-soft); }
+.live.fresh { color: var(--text); }
+.live.failing i { background: var(--danger); }
+.live.failing { color: var(--danger); border-color: var(--danger); }
+.dash-auto { color: var(--muted); display: flex; align-items: center; gap: 5px; font-size: calc(12px * var(--ts)); white-space: nowrap; }
+.dash-auto input { margin: 0; accent-color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .live i { transition: none; } }
+
 .layout { flex: 1; display: flex; min-height: 0; }
 
 .sidebar {

@@ -247,7 +247,9 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	var stats LoadStats
 	known := map[string]string{}
 	cachedFormats := map[string]bool{}
-	if cache {
+	if !e.opts.Lazy {
+		// Without a cache file this is only what an earlier Load imported
+		// into memory: it spares re-reading every file's first lines.
 		known, cachedFormats = e.knownFiles(ctx)
 	}
 	groups := e.classify(files, known, &stats)
@@ -299,6 +301,15 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	}
 	stats.Seconds = time.Since(started).Seconds()
 	e.statsMu.Lock()
+	prev := e.stats
+	// Lazy views map every file on each load, so there only the totals tell.
+	imported := !e.opts.Lazy && (stats.FilesLoadedNow > 0 || stats.FilesRemoved > 0)
+	if e.generation == 0 || imported || stats.Rebuilt != "" ||
+		stats.Rows != prev.Rows || stats.UnparsedRows != prev.UnparsedRows || stats.FilesTotal != prev.FilesTotal {
+		e.generation++
+		e.changedAt = time.Now()
+	}
+	stats.Generation = e.generation
 	e.stats = stats
 	e.tables = tables
 	e.statsMu.Unlock()
