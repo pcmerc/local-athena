@@ -325,7 +325,8 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 		}
 		r.out = r.Out
 		if arg(0) != "" {
-			fh, err := os.Create(arg(0))
+			// Results can be as private as the logs: not readable by others.
+			fh, err := os.OpenFile(arg(0), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 			if err != nil {
 				return err
 			}
@@ -403,15 +404,7 @@ func (r *REPL) Interactive(ctx context.Context, banner string) error {
 			ln.ReadHistory(f)
 			f.Close()
 		}
-		defer func() {
-			// The history holds the queries typed, so it is kept private.
-			if err := os.MkdirAll(filepath.Dir(r.HistoryPath), 0o700); err == nil {
-				if f, err := os.OpenFile(r.HistoryPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600); err == nil {
-					ln.WriteHistory(f)
-					f.Close()
-				}
-			}
-		}()
+		defer func() { _ = writeHistory(r.HistoryPath, ln.WriteHistory) }()
 	}
 	if banner != "" {
 		fmt.Fprintln(r.Err, banner)
@@ -496,4 +489,29 @@ func (r *REPL) completer(ctx context.Context) liner.WordCompleter {
 
 func isWordByte(b byte) bool {
 	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+// writeHistory saves the history through a new 0600 file renamed over the
+// old one: the queries typed are kept private whatever mode or link was
+// there before, and a crash never leaves half a history.
+func writeHistory(name string, write func(io.Writer) (int, error)) error {
+	dir := filepath.Dir(name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".history-*") // 0600
+	if err != nil {
+		return err
+	}
+	_, err = write(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), name)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }

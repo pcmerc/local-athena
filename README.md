@@ -639,9 +639,11 @@ Names are letters, digits, spaces and `_ - .`, up to 64, starting with a
 letter or digit, so a name is always one file in that folder and never a
 path. Files are written as `0600` in a `0700` folder, by writing a new file
 and renaming it over the old one, so a save is never half done. Links and
-anything else that isn't a plain file are left alone, and a folder that
-every user on the machine can write to is refused, as `ssh` does with its
-keys: a query someone else put there would run as you.
+anything else that isn't a plain file are left alone. As `ssh` does with
+its keys, a folder or a query file that someone else owns, or that other
+users can change, is refused: a query someone else put there would run as
+you. (Group write is fine when the group is your own.) For a team's
+queries, keep your own copy, such as a git checkout.
 
 **Aa** in the top bar sets the text size for the whole UI (90% to 150%;
 `Ctrl/⌘+Alt+=` and `Ctrl/⌘+Alt+−` step it, `Ctrl/⌘+Alt+0` resets it). The
@@ -860,8 +862,15 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
 - When a version with cleanup first runs, whatever is cached already counts
   as used that day, so nothing goes for 30 days after an upgrade.
 - Links in the cache are never followed. Folders local-athena makes in it
-  are private to you (`0700`), and so is a new REPL history (`0600`), since
+  are private to you (`0700`), and so is the REPL history (`0600`), since
   they hold your logs and the queries you typed.
+- The cache folder must be yours alone, as `ssh` wants of `~/.ssh`:
+  local-athena refuses to start with one that someone else owns or that
+  other users can change (as it does if `db/`, `s3/`, `geoip/`, `events/`
+  or the history are like that). Someone who could change it could plant
+  cache databases you would read, or point `s3/` at your files for the
+  cleanup to remove. With no home folder, the default is
+  `local-athena-<uid>` in the temp folder, under the same rule.
 
 ## Development
 

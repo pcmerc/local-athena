@@ -19,13 +19,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/pcmerc/local-athena/internal/private"
 )
 
 const (
@@ -125,10 +126,10 @@ func (s *Store) open() (*os.Root, error) {
 	if !fi.IsDir() {
 		return nil, fmt.Errorf("the saved queries folder %s is not a folder", s.dir)
 	}
-	// As ssh does with its keys: a folder anyone on the machine can write to
+	// As ssh does with its keys: a folder someone else owns or can write to
 	// could be given queries you then run as yourself.
-	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o002 != 0 {
-		return nil, fmt.Errorf("the saved queries folder %s can be changed by every user on this machine; run chmod o-w on it first", s.dir)
+	if err := private.CheckDir(s.dir); err != nil {
+		return nil, fmt.Errorf("the saved queries folder is not used: %w", err)
 	}
 	return os.OpenRoot(s.dir)
 }
@@ -208,6 +209,10 @@ func read(root *os.Root, name string, full bool) (Query, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		return Query{}, fmt.Errorf("%s is not a plain file (a link, say), so it is not read", file)
+	}
+	// Nor one someone else owns or can change, in a folder that is yours.
+	if err := private.CheckFileInfo(file, fi); err != nil {
+		return Query{}, fmt.Errorf("%w, so it is not run", err)
 	}
 	if full && fi.Size() > MaxSize {
 		return Query{}, fmt.Errorf("%s is larger than %d KB, the most a saved query can be", file, MaxSize>>10)

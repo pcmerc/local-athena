@@ -36,6 +36,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/notify"
+	"github.com/pcmerc/local-athena/internal/private"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/repl"
 	"github.com/pcmerc/local-athena/internal/s3sync"
@@ -192,7 +193,41 @@ func defaultCacheDir() string {
 	if d, err := os.UserCacheDir(); err == nil {
 		return filepath.Join(d, "local-athena")
 	}
-	return filepath.Join(os.TempDir(), "local-athena")
+	// No HOME (some services): a folder of this user's own in the temp
+	// folder. Someone else can make it first, but useCacheDir then refuses
+	// it rather than using it.
+	name := "local-athena"
+	if uid := os.Getuid(); uid >= 0 {
+		name = fmt.Sprintf("local-athena-%d", uid)
+	}
+	return filepath.Join(os.TempDir(), name)
+}
+
+// useCacheDir makes the cache folder if create says so, and checks that it
+// and what local-athena reads from it are this user's alone. Cache
+// databases, downloads, GeoIP databases, events and the REPL history all
+// live there, and are read (or removed) as this user.
+func useCacheDir(dir string, create bool) error {
+	if create {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	fail := func(err error) error {
+		return fmt.Errorf("%w\nlocal-athena keeps cache databases, downloads and history there and uses them as you; pass --cache-dir to use another folder", err)
+	}
+	if err := cache.Check(dir); err != nil {
+		return fail(err)
+	}
+	for _, sub := range []string{"geoip", "events"} {
+		if err := private.CheckDir(filepath.Join(dir, sub)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fail(fmt.Errorf("the cache folder is not safe to use: %w", err))
+		}
+	}
+	if err := private.CheckFile(filepath.Join(dir, "history")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail(fmt.Errorf("the cache folder is not safe to use: %w", err))
+	}
+	return nil
 }
 
 const envPrefix = "LOCAL_ATHENA_"
@@ -339,6 +374,9 @@ func runMain(args []string, mode string) error {
 	}
 	if !repl.ValidMode(c.format) {
 		return fmt.Errorf("--format must be one of %s", strings.Join(repl.Modes, ", "))
+	}
+	if err := useCacheDir(c.cacheDir, true); err != nil {
+		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -777,6 +815,9 @@ func runCache(args []string) error {
 	auto, err := parseCacheAge(*maxAge)
 	if err != nil {
 		return fmt.Errorf("--cache-max-age: %w", err)
+	}
+	if err := useCacheDir(*cacheDir, false); err != nil {
+		return err
 	}
 	if !prune {
 		if *olderThan != "" || *dryRun {
@@ -1517,6 +1558,9 @@ func runGeoIP(args []string) error {
 	if len(pos) != 1 || pos[0] != "download" {
 		fs.Usage()
 		return errors.New("the geoip command takes one action: download")
+	}
+	if err := useCacheDir(*cacheDir, true); err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
