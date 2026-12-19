@@ -26,6 +26,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
@@ -33,7 +34,7 @@ import (
 var ErrCancelled = errors.New("query cancelled")
 
 // ErrNoLogs means the source holds no log files of a known format.
-var ErrNoLogs = errors.New("no AWS log files (ALB, NLB, Classic ELB, CloudFront, S3 access, VPC Flow Logs, WAF or CloudTrail) found")
+var ErrNoLogs = errors.New("no log files (ALB, NLB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, VPC Flow Logs, WAF or CloudTrail) found")
 
 const (
 	filesTable = "_local_athena_files"
@@ -77,6 +78,9 @@ type Options struct {
 	// GeoIP, if set, answers the geo_ SQL functions and adds countries and
 	// networks to the dashboard. The engine does not close it.
 	GeoIP *geoip.DB
+	// IPRanges, if set, tells real crawlers from ones that only say so and
+	// labels cloud addresses (ip_crawler, ip_cloud, fake_bot).
+	IPRanges *ipranges.Set
 	// Refresh, if set, runs at the start of every Load (an S3 sync, say).
 	Refresh func(context.Context) error
 	// Progress, if set, is told how an import is going.
@@ -100,6 +104,10 @@ type Options struct {
 	// CallRules pick the CloudTrail calls the dashboard marks on its
 	// charts (DefaultCallRules, say); none marks none.
 	CallRules []CallRule
+	// RollupRows is how many rows an HTTP log table needs before it gets
+	// per-minute summaries, which long dashboard ranges read: 0 means
+	// DefaultRollupRows, -1 never. Lazy tables never have them.
+	RollupRows int64
 }
 
 // Source is one place logs are read from.
@@ -143,6 +151,10 @@ type LoadStats struct {
 	MinTime        any     `json:"min_time"`
 	MaxTime        any     `json:"max_time"`
 	Rebuilt        string  `json:"rebuilt,omitempty"`
+	// RollupsBuilt names the tables whose per-minute summaries this load
+	// built from scratch, in RollupSeconds.
+	RollupsBuilt  []string `json:"rollups_built,omitempty"`
+	RollupSeconds float64  `json:"rollup_seconds,omitempty"`
 	// Generation goes up by one with every load that changed the data.
 	Generation uint64 `json:"generation"`
 	// One entry per log table, in order.
@@ -170,9 +182,11 @@ type Engine struct {
 	macros  []string
 
 	loadMu  sync.Mutex
-	statsMu sync.RWMutex // guards stats, tables, generation and changedAt
+	statsMu sync.RWMutex // guards stats, tables, generation, changedAt and rollups
 	stats   LoadStats
 	tables  []*tableSet
+	// rollups: the tables whose per-minute summaries are up to date.
+	rollups map[string]bool
 	// generation counts the loads that changed the data; changedAt is the
 	// last such load's time.
 	generation uint64
@@ -281,6 +295,10 @@ func Open(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	if err := e.registerGeo(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
+	if err := e.registerRanges(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
 	}
@@ -560,7 +578,8 @@ type Info struct {
 	Samples       []Sample      `json:"samples"`
 	Functions     []string      `json:"functions"`
 	Stats         LoadStats     `json:"stats"`
-	GeoIP         *GeoInfo      `json:"geoip,omitempty"` // nil without a database
+	GeoIP         *GeoInfo      `json:"geoip,omitempty"`     // nil without a database
+	IPRanges      *RangesInfo   `json:"ip_ranges,omitempty"` // nil without the lists
 	UserAgents    UAInfo        `json:"user_agents"`
 	Follow        *FollowStatus `json:"follow,omitempty"` // nil unless following
 	Events        EventsInfo    `json:"events"`
@@ -583,6 +602,7 @@ func (e *Engine) Info() Info {
 	}
 	return Info{
 		GeoIP:             geo,
+		IPRanges:          e.rangesInfo(),
 		UserAgents:        uaInfo(),
 		Source:            e.sourcesText(),
 		Sources:           e.SourceList(),

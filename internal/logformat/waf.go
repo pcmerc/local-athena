@@ -80,6 +80,10 @@ FROM r
 		Trace: &Trace{
 			ID: "httprequest.requestid", IDName: "requestid", Client: "client_ip",
 			Summary: "time, action, terminatingruleid AS rule, httpsourcename AS source, httpmethod AS method, host, uri, httprequest.requestid AS requestid",
+			Method:  "httpmethod",
+			URL: "CASE lower(httprequest.scheme) WHEN 'http' THEN 'http' ELSE 'https' END || '://' || host || " +
+				"coalesce(uri, '/') || coalesce('?' || args, '')",
+			UserAgent: "user_agent",
 		},
 		parse: parse,
 		unparsed: func(rel, src string) string {

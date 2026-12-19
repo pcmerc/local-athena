@@ -66,8 +66,8 @@ func TestExportParquet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 8 {
-		t.Fatalf("exported %d tables, want 8: %+v", len(got), got)
+	if len(got) != len(sample.Formats) {
+		t.Fatalf("exported %d tables, want %d: %+v", len(got), len(sample.Formats), got)
 	}
 	for _, x := range got {
 		if x.Rows == 0 || x.Days != 2 || x.Files < 2 || x.Bytes == 0 || x.DDL == "" {
@@ -106,6 +106,9 @@ func TestExportParquet(t *testing.T) {
 	}
 	if strings.Contains(string(ddl), "`day` date") {
 		t.Error("day is a column as well as the partition")
+	}
+	if ddl, err := os.ReadFile(filepath.Join(out, "web_logs.athena.sql")); err != nil || !strings.Contains(string(ddl), "`fields` map<string,string>") {
+		t.Errorf("web DDL: %v\n%s", err, ddl)
 	}
 
 	// Again: refused without --overwrite, and nothing touched.

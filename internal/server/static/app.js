@@ -70,6 +70,7 @@
     const s = info.stats;
     showFollow({ follow: info.follow, max_time: s.max_time, alerts: info.alerts, alert_history: lastStatus && lastStatus.alert_history });
     showNotifyButton();
+    showAsk();
     const stats = $("stats");
     stats.replaceChildren();
     const add = (label, value, cls, title) => stats.append(el("span", { class: cls || "", title: title || "" }, el("b", { text: value }), " " + label));
@@ -78,11 +79,11 @@
     noDashboard = tables.length > 0 && !tables.some((t) => t.dashboard);
     const db = document.querySelector('.view-btn[data-view="dashboard"]');
     db.disabled = noDashboard;
-    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access). These logs are for SQL." : "";
+    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway), AWS WAF and VPC Flow Logs. These logs are for SQL." : "";
     noTrace = tables.length > 0 && !tables.some((t) => t.traceable);
     const tb = document.querySelector('.view-btn[data-view="trace"]');
     tb.disabled = noTrace;
-    tb.title = noTrace ? "Traces follow requests (ALB, Classic ELB, CloudFront, S3 access and WAF logs). These logs are for SQL." : "";
+    tb.title = noTrace ? "Traces follow requests (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway and WAF logs). These logs are for SQL." : "";
     if ((noDashboard && view === "dashboard") || (noTrace && view === "trace")) setView(view);
     add(tables.length > 1 ? `rows in ${tables.length} tables` : "rows", fmtInt(s.rows), "",
       tables.map((t) => `${t.table}: ${fmtInt(t.rows)} rows from ${fmtInt(t.files)} files (${t.title})`).join("\n"));
@@ -113,6 +114,12 @@
       ua.functions.forEach((f, i) => { if (i) u.append(", "); u.append(el("code", { text: f.name + "(user_agent)", title: f.doc })); });
       u.append(` (ua-parser's rules, ${ua.rules}, Apache License 2.0).`);
       fns.append(u);
+    }
+    if (info.ip_ranges) {
+      const g = el("div", { class: "geo-note" }, "Crawler and cloud addresses, looked up on this machine: ");
+      info.ip_ranges.functions.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name === "fake_bot" ? "fake_bot(ua, ip)" : f.name + "(ip)", title: f.doc })); });
+      g.append(` (${info.ip_ranges.lists.map((l) => l.name).join(", ")}).`);
+      fns.append(g);
     }
     if (info.geoip) {
       const g = el("div", { class: "geo-note" }, "Client locations, looked up on this machine: ");
@@ -219,6 +226,63 @@
     if (run) runQuery();
     else ed.focus();
   }
+
+  // ----------------------------------------------------------------- ask
+  // With --ask, a question in plain English goes to Claude with the tables'
+  // column names, types and descriptions (the server builds that, never a
+  // row), and the query that comes back goes in the editor. It never runs
+  // by itself: the person reads it, then presses Run.
+  let askCtrl = null;
+  function showAsk() {
+    $("ask-form").classList.toggle("hidden", !info.ask);
+    if (info.ask) $("ask-q").title = `Sends your question and the tables' column names, types and descriptions to Claude (${info.ask.model}). ` +
+      "No log data is sent. The query comes back into the editor, and nothing runs until you press Run.";
+  }
+  function askNote(text, cls) {
+    const n = $("ask-note");
+    n.className = "ask-note" + (cls ? " " + cls : "");
+    n.setAttribute("role", cls === "err" ? "alert" : "status");
+    n.textContent = visible(text);
+  }
+  // Text as "-- " comment lines: whitespace (newlines too) becomes one
+  // space and hidden characters escapes, so no comment ends early.
+  function commentLines(text, width = 96) {
+    const lines = [];
+    let line = "--";
+    for (const w of visible(String(text || "")).split(/\s+/).filter(Boolean)) {
+      if (line.length > 2 && line.length + 1 + w.length > width) { lines.push(line); line = "--"; }
+      line += " " + w;
+    }
+    if (line !== "--") lines.push(line);
+    return lines;
+  }
+  $("ask-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (askCtrl) { askCtrl.abort(); return; } // the button is Cancel while asking
+    const q = $("ask-q").value.trim();
+    if (!q) { askNote("Type a question first."); $("ask-q").focus(); return; }
+    const ctrl = askCtrl = new AbortController();
+    const go = $("ask-go");
+    go.textContent = "Cancel";
+    askNote("Asking Claude… this can take a minute.", "busy");
+    try {
+      const a = await api("/api/ask", { question: q, table: dash.table || "" }, ctrl.signal);
+      const cost = `${a.model}, ${fmtInt(a.input_tokens)} tokens in, ${fmtInt(a.output_tokens)} out`;
+      if (!a.sql) {
+        askNote(`No query for that: ${a.explanation || "these tables don't hold it."} (${cost})`, "warn");
+        return;
+      }
+      openSql([...commentLines("Asked Claude: " + q), ...commentLines(a.explanation), a.sql].join("\n") + "\n", "Asked Claude", false);
+      if (a.warning) askNote(`Not run. ${a.warning} (${cost})`, "warn");
+      else askNote(`Not run yet: read the query, then press Run. (${cost})`);
+    } catch (e) {
+      if (e.name === "AbortError") askNote("Stopped asking.");
+      else askNote(e.message, "err");
+    } finally {
+      if (askCtrl === ctrl) askCtrl = null;
+      go.textContent = "Ask Claude";
+    }
+  });
 
   // -------------------------------------------------------------- editor
   const ed = $("sql");
@@ -1044,11 +1108,24 @@
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
-  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source" };
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source", latency: "Response time",
+    action: "Action", rule: "Rule", label: "Label", host: "Host", dest: "Destination", port: "Port", protocol: "Protocol", interface: "Interface" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
-  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "" };
+  // A filter's value for people: a response-time range reads as times.
+  const filterValue = (k, v) => {
+    if (k !== "latency") return v;
+    const [a, b] = String(v).split("-"), lo = parseFloat(a), hi = parseFloat(b);
+    if (a && b) return `${fmtEdge(lo)} – ${fmtEdge(hi)}`;
+    return a ? `${fmtEdge(lo)} and slower` : b ? `under ${fmtEdge(hi)}` : v;
+  };
+  // deploy: a moment to compare before and after (an ISO time, or ""),
+  // over dwin minutes either side (0 for the default).
+  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "", deploy: "", dwin: 0 };
+  const CMP_WINDOWS = [15, 30, 60, 120, 360, 1440];
+  const cleanDeploy = (v) => LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
+  const cleanDwin = (v) => CMP_WINDOWS.includes(Number(v)) ? Number(v) : 0;
   // compare: "" (the period just before), "day", "week", or an ISO time.
   const COMPARE_NAMED = ["day", "week"];
   const cleanCompare = (v) => COMPARE_NAMED.includes(v) ? v : LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
@@ -1058,7 +1135,8 @@
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
-  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "tls", "source"];
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "tls", "source", "latency",
+    "action", "rule", "label", "host", "dest", "port", "protocol", "interface"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -1075,6 +1153,7 @@
     else if (s.from && s.to) parts.push("from=" + linkTime(s.from), "to=" + linkTime(s.to));
     for (const k of LINK_FILTERS) if (s.filter[k]) parts.push(k + "=" + linkEnc(s.filter[k]));
     if (s.compare) parts.push("compare=" + (COMPARE_NAMED.includes(s.compare) ? s.compare : linkTime(s.compare)));
+    if (s.deploy) parts.push("deploy=" + linkTime(s.deploy), ...(s.dwin ? ["dwin=" + s.dwin] : []));
     for (const m of marks.slice(-LINK_MARKS)) parts.push("mark=" + linkEnc(linkTime(m.time) + "~" + m.label));
     return "#" + parts.join("&");
   }
@@ -1115,6 +1194,8 @@
     }
     for (const k of LINK_FILTERS) { const v = get(k); if (v) s.filter[k] = v; }
     s.compare = cleanCompare(get("compare"));
+    s.deploy = cleanDeploy(get("deploy"));
+    s.dwin = s.deploy ? cleanDwin(get("dwin")) : 0;
     return { view: "dashboard", dash: s, marks: readMarks(p) };
   }
 
@@ -1140,6 +1221,8 @@
   let dash = startLink && startLink.dash ? startLink.dash : Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
   if (!dash.filter || typeof dash.filter !== "object") dash.filter = {};
   dash.compare = cleanCompare(String(dash.compare || ""));
+  dash.deploy = cleanDeploy(String(dash.deploy || ""));
+  dash.dwin = dash.deploy ? cleanDwin(dash.dwin) : 0;
   if (dash.filter.elb) { dash.filter.group = dash.filter.elb; delete dash.filter.elb; } // saved by older versions
   if (startLink && startLink.dash) store.set("dash", dash);
   // Events that came in a link and are not saved here: shown on the charts
@@ -1241,6 +1324,8 @@
     if (!marks.length) list.append(el("li", { class: "none", text: "None yet." }));
     for (const m of marks) {
       const li = el("li", {}, el("time", { datetime: m.time.toISOString(), text: fmtWhen(m.time) }), el("span", { class: "what", text: m.label }));
+      if (dashData && dashData.kind === "http") li.append(el("button", { type: "button", class: "cmp-open", text: "Before/after",
+        title: "Compare the requests before and after this", onclick: () => { closeEvents(false); openCompare(m.time, m.label); } }));
       if (m.detected) {
         li.classList.add("detected");
         if (m.cloudtrail) li.classList.add("infra");
@@ -1451,8 +1536,8 @@
       table: d.table, source: info ? info.source : "", from, to, span,
       prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
       bucket: fmtBucket(d.bucket_seconds),
-      filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), d.filter[k]]),
-      peak: $("dash-peak").textContent, link, kpis, slos, panels, generated: new Date(),
+      filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), filterValue(k, d.filter[k])]),
+      peak: $("dash-peak").textContent, link, kpis, slos, panels, generated: new Date(), approx: !!d.approx,
       events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
@@ -1491,6 +1576,7 @@
       el("span", { class: "k", text: k + ":" }), " ", el("span", { class: "v", text: v }))) : ["none"]));
     row("Dashboard", el("a", { href: r.link, text: "Open in local-athena" }), " (while it runs, with these logs)");
     row("Generated", isoMin(r.generated) + " UTC by local-athena");
+    if (r.approx) row("≈", "Percentiles read from per-minute summaries, within a few percent; the counts are exact");
     body.append(el("h1", { text: r.title }), dl);
 
     if (r.events.length) {
@@ -1595,7 +1681,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       `- **Compared with:** ${mdEsc(rangeText(r.prevFrom, r.prevTo) + (r.compareNote ? ` (${r.compareNote})` : ""))}`,
       `- **Filters:** ${r.filters.length ? r.filters.map(([k, v]) => `${mdEsc(k)}: \`${mdCode(v)}\``).join(", ") : "none"}`,
       `- **Dashboard:** <${r.link}> (while local\\-athena runs, with these logs)`,
-      `- **Generated:** ${mdEsc(isoMin(r.generated) + " UTC by local-athena")}`, "");
+      `- **Generated:** ${mdEsc(isoMin(r.generated) + " UTC by local-athena")}`);
+    if (r.approx) out.push("- **≈:** percentiles read from per\\-minute summaries, within a few percent; the counts are exact");
+    out.push("");
     if (r.events.length) out.push("## Events", "", mdTable(["Time (UTC)", "What happened", "Source"], r.events.map((e) => [e.when, e.label, e.source])), "");
     out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
     if (r.peak) out.push(`Error rate, ${mdEsc(r.peak)}`, "");
@@ -1736,8 +1824,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     for (const [k, v] of Object.entries(dash.filter)) {
       if (k === "group" && d && d.groups.length > 1) continue; // shown by the picker
       if (k === "source" && sourceNames().length > 1) continue; // and so is this
-      chips.append(el("span", { class: "chip", title: `${filterLabel(k)}: ${v}` },
-        el("span", { class: "k", text: filterLabel(k) + ":" }), " ", el("span", { class: "v", text: v }),
+      chips.append(el("span", { class: "chip", title: `${filterLabel(k)}: ${filterValue(k, v)}` },
+        el("span", { class: "k", text: filterLabel(k) + ":" }), " ", el("span", { class: "v", text: filterValue(k, v) }),
         el("button", { class: "x", text: "×", title: "Remove this filter", onclick: () => {
           const filter = { ...dash.filter };
           delete filter[k];
@@ -1784,29 +1872,35 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function renderDashboard() {
     const d = dashData;
     if (!d) return;
+    const board = d.kind && d.kind !== "http";
+    $("dash-charts").classList.toggle("hidden", board);
+    $("board-charts").classList.toggle("hidden", !board);
+    repBtn.disabled = board;
+    repBtn.title = board ? "Reports cover HTTP logs: pick an HTTP table" : "Save what is on show as a report";
+    if (board) { loadCompare(); return renderBoard(); }
     renderDashControls();
     $("lat-title").textContent = L().latency_chart;
     const from = parseTs(d.from), to = parseTs(d.to);
     const tot = rowsOf(d.panels.totals.result)[0];
     $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}` +
-      (d.compare_note ? " · " + d.compare_note : "");
+      (d.compare_note ? " · " + d.compare_note : "") + (d.approx ? " · ≈ percentiles from per-minute summaries" : "");
+    $("dash-status").title = d.approx ? APPROX_NOTE : "";
     renderKpis(tot, (to - from) / 1000);
     renderSlos();
     renderCharts();
     renderPanels();
     renderEvents();
+    loadCompare();
   }
 
-  function renderKpis(t, seconds) {
-    const box = $("dash-kpis");
+  const rate = (n, of) => (of ? (100 * n) / of : null);
+  // kpiKit draws figures into box, each with its change against the period
+  // compared with, which had prevTotal rows.
+  function kpiKit(box, prevTotal) {
     box.replaceChildren();
-    const req = num(t.requests), prevReq = num(t.prev_requests);
-    const rate = (n, of) => (of ? (100 * n) / of : null);
-    const r5 = rate(num(t.s5xx), req), r4 = rate(num(t.s4xx), req);
-    const p5 = rate(num(t.prev_s5xx), prevReq), p4 = rate(num(t.prev_s4xx), prevReq);
     // A change: relative for counts and times, in points for rates. bad: which way is worse.
     const delta = (cur, prev, kind, bad) => {
-      if (!prevReq || cur == null || prev == null) return el("span", { class: "delta muted", text: dashData.compare === "previous" ? "nothing before to compare" : "no logs then to compare" });
+      if (!prevTotal || cur == null || prev == null) return el("span", { class: "delta muted", text: dashData.compare === "previous" ? "nothing before to compare" : "no logs then to compare" });
       let diff, text;
       if (kind === "pts") { diff = cur - prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff).toFixed(2)} pts`; }
       else { if (!prev) return el("span", { class: "delta muted", text: "new" }); diff = (cur - prev) / prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff * 100).toFixed(0)}%`; }
@@ -1814,14 +1908,32 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const cls = small ? "muted" : bad === 0 ? "" : (diff > 0) === (bad > 0) ? "bad" : "good";
       return el("span", { class: "delta " + cls, title: "Compared with " + compareName(dashData, true), text: text + " " + compareName() });
     };
-    const tile = (label, value, sub, d, cls = "") => box.append(el("div", { class: "kpi " + cls },
-      el("div", { class: "label", text: label }), el("div", { class: "value", text: value }),
-      el("div", { class: "sub", text: sub }), d));
+    const tile = (label, value, sub, d, cls = "") => {
+      const n = el("div", { class: "kpi " + cls },
+        el("div", { class: "label", text: label }), el("div", { class: "value", text: value }),
+        el("div", { class: "sub", text: sub }), d);
+      box.append(n);
+      return n;
+    };
+    return { delta, tile };
+  }
+  // Percentiles read from the per-minute summaries (long ranges of big
+  // tables) are within a few percent, and say so with a ≈.
+  const APPROX_NOTE = "Within a few percent: read from per-minute summaries of the logs, as the range is long. The counts are exact.";
+  const approxSec = (v, on) => (on && v != null ? "≈ " : "") + fmtSec(v);
+
+  function renderKpis(t, seconds) {
+    const req = num(t.requests), prevReq = num(t.prev_requests);
+    const { delta, tile } = kpiKit($("dash-kpis"), prevReq);
+    const r5 = rate(num(t.s5xx), req), r4 = rate(num(t.s4xx), req);
+    const p5 = rate(num(t.prev_s5xx), prevReq), p4 = rate(num(t.prev_s4xx), prevReq);
     tile("Requests", fmtCompact(req), `${(req / seconds).toFixed(req / seconds < 10 ? 2 : 0)} per second`, delta(req, prevReq, "rel", 0));
     tile("5xx errors", fmtPct(r5), `${fmtInt(num(t.s5xx))}` + (L().own_5xx ? ` · ${fmtInt(num(t.own_5xx))} ${L().own_5xx}` : " requests"), delta(r5, p5, "pts", 1), r5 >= 1 ? "alert" : "");
     tile("4xx errors", fmtPct(r4), `${fmtInt(num(t.s4xx))} requests`, delta(r4, p4, "pts", 1));
-    tile("p95 response", fmtSec(num(t.p95)), `p50 ${fmtSec(num(t.p50))} · ${L().latency}`, delta(num(t.p95), num(t.prev_p95), "rel", 1));
-    tile("p99 response", fmtSec(num(t.p99)), "slowest 1% of requests", delta(num(t.p99), num(t.prev_p99), "rel", 1));
+    const ap = !!dashData.approx;
+    const pt = [tile("p95 response", approxSec(num(t.p95), ap), `p50 ${approxSec(num(t.p50), ap)} · ${L().latency}`, delta(num(t.p95), num(t.prev_p95), "rel", 1)),
+      tile("p99 response", approxSec(num(t.p99), ap), "slowest 1% of requests", delta(num(t.p99), num(t.prev_p99), "rel", 1))];
+    if (ap) pt.forEach((n) => { n.title = APPROX_NOTE; });
     tile("Clients", fmtCompact(num(t.clients)), `${fmtBytes(t.sent_bytes)} sent`, delta(num(t.clients), num(t.prev_clients), "rel", 0));
   }
 
@@ -1898,7 +2010,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     plot.replaceChildren();
     if (!byTarget.size) return;
     const targets = [...byTarget.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    const from = parseTs(dashData.from).getTime(), to = parseTs(dashData.to).getTime();
+    // Cells start where the server buckets from: the range start, down to the minute.
+    const from = parseTs(dashData.heat_from || dashData.from).getTime(), to = parseTs(dashData.to).getTime();
     const step = dashData.heat_seconds * 1000, n = Math.max(1, Math.ceil((to - from) / step));
     const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
     const rowH = Math.round(18 * ts), T = 4, B = Math.round(20 * ts), R = 10;
@@ -1948,6 +2061,97 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
     plot.append(svg);
     $("heat-note").textContent = worst ? `worst: ${visible(worst.tg)} at ${fmtWhen(new Date(worst.t), true)}, ${fmtPct(worst.rate)} 5xx` : "no 5xx";
+  }
+  // The latency heatmap's bands, from the edges the server gives: band 0
+  // is under the first edge, the last is the last edge and slower.
+  const fmtEdge = (v) => v < 1 ? `${+(v * 1000).toPrecision(3)} ms` : `${+v.toPrecision(3)} s`;
+  function bandLabel(edges, i) {
+    if (i === 0) return `<${fmtEdge(edges[0])}`;
+    if (i >= edges.length) return `≥${fmtEdge(edges[edges.length - 1])}`;
+    const lo = fmtEdge(edges[i - 1]), hi = fmtEdge(edges[i]);
+    return lo.split(" ")[1] === hi.split(" ")[1] ? `${lo.split(" ")[0]}–${hi}` : `${lo}–${hi}`;
+  }
+  // The response-time filter for a band: lo-hi in seconds, an end left out.
+  const bandFilter = (edges, i) => (i === 0 ? "" : String(edges[i - 1])) + "-" + (i >= edges.length ? "" : String(edges[i]));
+  // How long requests took, over time: each column is a slice of the range,
+  // each row a band of response times, shaded by the share of that slice's
+  // requests in it, so two speeds of request or a pile-up at a timeout show
+  // up where a p95 line smooths them over.
+  function renderLatHeat(marks) {
+    const fig = $("chart-latheat"), plot = fig.querySelector(".plot");
+    const p = dashData.panels.latency_heat, edges = dashData.latency_edges || [];
+    const rows = p ? rowsOf(p.result) : [];
+    fig.classList.toggle("hidden", rows.length === 0 || !edges.length);
+    plot.replaceChildren();
+    $("latheat-note").textContent = "";
+    if (!rows.length || !edges.length) return;
+    // Cells start where the server buckets from: the range start, down to the minute.
+    const from = parseTs(dashData.heat_from || dashData.from).getTime(), to = parseTs(dashData.to).getTime();
+    const step = dashData.heat_seconds * 1000, n = Math.max(1, Math.ceil((to - from) / step));
+    const cells = new Map(), colTotal = new Map(), bandTotal = new Map();
+    let lo = Infinity, hi = -1, all = 0;
+    for (const r of rows) {
+      const t = parseTs(r.bucket).getTime(), b = num(r.band), c = { n: num(r.requests), e: num(r["5xx"]) };
+      cells.set(t + ":" + b, c);
+      colTotal.set(t, (colTotal.get(t) || 0) + c.n);
+      bandTotal.set(b, (bandTotal.get(b) || 0) + c.n);
+      lo = Math.min(lo, b); hi = Math.max(hi, b); all += c.n;
+    }
+    const bands = [];
+    for (let b = hi; b >= lo; b--) bands.push(b); // slowest at the top
+    const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
+    const rowH = Math.round(14 * ts), T = 4, B = Math.round(20 * ts), R = 10;
+    const Lw = Math.round(14 + 7.2 * ts * Math.max(...bands.map((b) => bandLabel(edges, b).length)));
+    const W = Math.max(320, plot.clientWidth), H = T + rowH * bands.length + B;
+    const cw = (W - Lw - R) / n;
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "chart-svg heat-svg" });
+    bands.forEach((b, ri) => {
+      const y = T + ri * rowH;
+      if (ri % (bands.length > 10 ? 2 : 1) === 0 || ri === bands.length - 1) {
+        const label = svgEl("text", { x: Lw - 6, y: y + rowH * 0.75, "text-anchor": "end", class: "heat-label band" });
+        label.textContent = bandLabel(edges, b);
+        svg.append(label);
+      }
+      for (let i = 0; i < n; i++) {
+        const t = from + i * step, c = cells.get(t + ":" + b);
+        if (!c || !c.n) continue;
+        const share = c.n / (colTotal.get(t) || 1);
+        const bad = c.e * 2 >= c.n;
+        const rect = svgEl("rect", { x: (Lw + i * cw + 0.5).toFixed(1), y: y + 0.5, width: Math.max(1, cw - 1).toFixed(1), height: rowH - 1, rx: 1.5,
+          class: "latheat-cell" + (bad ? " bad" : ""), "fill-opacity": (0.12 + 0.88 * Math.sqrt(share)).toFixed(2) });
+        const end = new Date(Math.min(t + step, to));
+        rect.addEventListener("mousemove", (ev) => showTip(ev, el("div", { class: "th", text: `${bandLabel(edges, b)} · ${fmtWhen(new Date(t))} – ${hhmm(end)} UTC` }),
+          tipRow("", "Requests", fmtInt(c.n)), tipRow("", "Share of the requests then", fmtPct(100 * share)),
+          tipRow("c-5xx", "5xx", fmtInt(c.e)),
+          el("div", { class: "muted", text: "Click to see only these requests" })));
+        rect.addEventListener("mouseleave", hideTip);
+        rect.addEventListener("click", () => {
+          hideTip();
+          setDash({ ...dash, last: 0, from: new Date(t).toISOString(), to: end.toISOString(), filter: { ...dash.filter, latency: bandFilter(edges, b) } });
+        });
+        svg.append(rect);
+      }
+    });
+    for (const m of marks) {
+      const x = Lw + ((m.time.getTime() - from) / step) * cw;
+      if (x >= Lw && x <= W - R) svg.append(svgEl("line", { x1: x, x2: x, y1: T, y2: T + rowH * bands.length, class: "mark" + markClass(m) }));
+    }
+    const every = Math.max(1, Math.ceil(n / Math.floor((W - Lw) / (90 * ts))));
+    const multiDay = dayStr(new Date(from)) !== dayStr(new Date(to - 1));
+    for (let i = 0; i < n; i += every) {
+      const t = new Date(from + i * step);
+      const tx = svgEl("text", { x: Lw + i * cw, y: H - 6, class: "axis" });
+      tx.textContent = dashData.heat_seconds >= 86400 ? dayStr(t) : multiDay ? fmtWhen(t, true) : hhmm(t);
+      svg.append(tx);
+    }
+    plot.append(svg);
+    // The busiest band, and how many took a second or more.
+    let top = lo;
+    for (const [b, c] of bandTotal) if (c > bandTotal.get(top)) top = b;
+    const sec = edges.indexOf(1);
+    let slow = 0;
+    for (const [b, c] of bandTotal) if (sec >= 0 && b > sec) slow += c;
+    $("latheat-note").textContent = `most at ${bandLabel(edges, top)}` + (slow ? ` · ${fmtPct((100 * slow) / all)} took 1 s or more` : "");
   }
   // Where the time goes: the parts of a request's time, as the format names them.
   const phaseSeries = () => (dashData.phases || []).slice(0, 3).map((name, i) => ({ key: "ph" + i, label: name, cls: "c-ph" + i }));
@@ -2223,6 +2427,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   const charts = [];
   function renderCharts() {
+    if (dashData.kind && dashData.kind !== "http") return renderBoardCharts();
     const pts = seriesPoints();
     charts.length = 0;
     const bucketMs = dashData.bucket_seconds * 1000;
@@ -2243,15 +2448,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (phases.length) charts.push(drawChart($("chart-phases"), pts, phases, { stacked: true, fmt: fmtSec, marks }));
     $("phase-share").textContent = phases.length ? phaseShare(pts) : "";
     renderHeat(marks);
+    renderLatHeat(marks);
     const bandName = { requests: "normal range", errors: "normal 5xx %", latency: "normal p95" };
     for (const [id, series] of [["requests", STATUS_SERIES], ["errors", ERROR_SERIES], ["latency", LAT_SERIES], ["phases", phases]]) {
       const lg = document.querySelector(`.legend[data-for="${id}"]`);
       lg.replaceChildren(...series.map((s) => el("span", { class: "lg" }, el("i", { class: s.cls }), s.label)));
       if (bands[id]) {
         const days = Math.max(...pts.map((p) => p.base ? p.base.days : 0));
-        lg.append(el("span", { class: "lg", title: `The lowest to highest at the same time of day over the previous ${days} days of logs. A dot marks a ${fmtBucketShort(dashData.bucket_seconds)} well outside it.` },
+        const approx = id === "latency" && dashData.approx_band ? " Its p95 is read from per-minute summaries, within a few percent." : "";
+        lg.append(el("span", { class: "lg", title: `The lowest to highest at the same time of day over the previous ${days} days of logs. A dot marks a ${fmtBucketShort(dashData.bucket_seconds)} well outside it.` + approx },
           el("i", { class: "c-band" }), bandName[id]));
       }
+      if (id === "latency" && dashData.approx) lg.append(el("span", { class: "lg muted", title: APPROX_NOTE, text: "≈ from per-minute summaries" }));
     }
     let peak = -1;
     pts.forEach((p, i) => { if (p.s5xx > 0 && (peak < 0 || p.r5 > pts[peak].r5)) peak = i; });
@@ -2294,17 +2502,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (i < 0) { hideTip(); return; }
     const p = charts.pts[i];
     const end = new Date(p.t.getTime() + charts.bucketMs);
+    if (dashData.kind && dashData.kind !== "http") return boardTip(ev, p, end);
     showTip(ev,
       el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
       tipRow("", "Requests", fmtInt(p.requests)),
       ...STATUS_SERIES.filter((s) => p[s.key]).map((s) => tipRow(s.cls, s.label, fmtInt(p[s.key]))),
       ...(p.own5 ? [tipRow("c-5xx", "5xx " + L().own_5xx, fmtInt(p.own5))] : []),
       tipRow("c-5xx", "5xx rate", fmtPct(p.r5)), tipRow("c-4xx", "4xx rate", fmtPct(p.r4)),
-      ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, fmtSec(p[s.key]))),
+      ...LAT_SERIES.map((s) => tipRow(s.cls, s.label, approxSec(p[s.key], dashData.approx))),
       ...(p.base ? [el("div", { class: "tip-sub", text: `Normal at this time (previous ${p.base.days} days)` }),
         tipRow("c-band" + (p.out.requests ? " out" : ""), "Requests", `${fmtInt(p.base.reqLo)} – ${fmtInt(p.base.reqHi)}`),
         ...(p.base.r5Hi != null ? [tipRow("c-band" + (p.out.r5 ? " out" : ""), "5xx rate", `${fmtPct(p.base.r5Lo)} – ${fmtPct(p.base.r5Hi)}`)] : []),
-        ...(p.base.p95Hi != null ? [tipRow("c-band" + (p.out.p95 ? " out" : ""), "p95", `${fmtSec(p.base.p95Lo)} – ${fmtSec(p.base.p95Hi)}`)] : [])] : []),
+        ...(p.base.p95Hi != null ? [tipRow("c-band" + (p.out.p95 ? " out" : ""), "p95", `${approxSec(p.base.p95Lo, dashData.approx_band)} – ${fmtSec(p.base.p95Hi)}`)] : [])] : []),
       ...phaseSeries().filter((s) => p[s.key] != null).map((s) => tipRow(s.cls, s.label + " (avg)", fmtSec(p[s.key]))),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
         .map((m) => el("div", { class: "ev" + markClass(m) }, el("time", { text: hhmm(m.time) }),
@@ -2345,7 +2554,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "tls_clients", title: "Clients on TLS 1.0 and 1.1", key: "client_ip", wide: true, wrap: "user_agent",
       hint: "The clients a TLS 1.2 minimum would cut off, busiest first. Click a row to see only that client.",
       empty: () => "No client used TLS 1.0 or 1.1 in this range." },
-    { id: "requests", title: "Latest requests", trace: true,
+    { id: "requests", title: "Latest requests", trace: true, curl: true,
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
 
@@ -2360,10 +2569,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // "30 min", "day", "3 days": the range's length, after "the previous".
   const spanOf = () => fmtSpan((parseTs(dashData.to) - parseTs(dashData.from)) / 1000).replace(/^1 day$/, "day");
 
-  function renderPanels() {
+  function renderPanels(list = PANELS) {
     const box = $("dash-panels");
     box.replaceChildren();
-    for (const p of PANELS) {
+    for (const p of list) {
       const panel = dashData.panels[p.id];
       if (!panel) continue;
       const res = panel.result;
@@ -2374,7 +2583,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           ...(p.action && res.rows.length ? [el("button", { class: "btn ghost small", text: p.action.text, title: p.action.title, onclick: p.action.onclick })] : []),
           el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
             onclick: () => { setView("sql"); openSql(panel.sql, title, true); } })));
-      const card = el("section", { class: p.trace || p.wide ? "panel wide" : "panel" }, head);
+      const card = el("section", { class: p.trace || p.wide || p.latest ? "panel wide" : "panel" }, head);
       if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
       if (!res.rows.length) {
         card.append(el("div", { class: "panel-empty", text: p.empty ? p.empty() : "Nothing in this range." }));
@@ -2382,7 +2591,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         continue;
       }
       const numeric = res.types.map((t) => NUMERIC.test(t));
-      const reqCol = res.columns.indexOf("requests");
+      const reqCol = res.columns.indexOf(p.bar || "requests");
       const maxReq = Math.max(...res.rows.map((r) => Number(r[reqCol]) || 0));
       // Every panel lists what it filters by first, except one whose rows
       // name their own filter: its value is in "value".
@@ -2393,7 +2602,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const shown = res.columns.map((_, i) => i !== keyIdx && i !== subIdx);
       const tips = p.tips ? p.tips() : null;
       const table = el("table", { class: "mini" });
-      table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c })] : []))));
+      table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c })] : []),
+        ...(p.curl ? [el("th", { class: "act" })] : []))));
       const body = el("tbody");
       for (const r of res.rows) {
         const value = r[keyCol];
@@ -2407,13 +2617,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
             onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
         r.forEach((v, i) => {
           if (!shown[i]) return;
-          const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
+          // Port numbers are names, not amounts: no thousands separators.
+          const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !/port$/.test(res.columns[i]) ? fmtInt(v) : String(v)) : String(v);
           const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
           if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
           if (t.length > 60) td.title = visible(t);
           if (i === keyCol && subIdx >= 0 && r[subIdx] != null && r[subIdx] !== "") td.append(el("div", { class: "sub", text: String(r[subIdx]) }));
           tr.append(td);
         });
+        if (p.curl) {
+          const b = el("button", { class: "btn ghost tiny", text: "curl", title: "Copy a curl command that sends this request again" });
+          b.addEventListener("click", (e) => { e.stopPropagation(); copyCurl(b, requestOf(res, r)); });
+          tr.append(el("td", { class: "act" }, b));
+        }
         body.append(tr);
       }
       table.append(body);
@@ -2422,6 +2638,276 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
   }
 
+
+  // ------------------------------------------------------- before/after
+  // How requests went either side of a deploy or event: before against
+  // the targets that started then (or everything after), per path and per
+  // target, with a verdict. Opened from the events list; dash.deploy keeps
+  // it open across reloads and in links.
+  let cmpCtrl = null, cmpKey = "", cmpData = null, cmpLabel = "";
+  const cmpReqKey = () => JSON.stringify([dashData && dashData.table, dash.filter, dash.deploy, dash.dwin]);
+  function openCompare(time, label) {
+    dash.deploy = new Date(time).toISOString();
+    cmpLabel = label || "";
+    saveDash();
+    loadCompare();
+    $("deploy-cmp").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  function closeCompare() {
+    if (cmpCtrl) cmpCtrl.abort();
+    dash.deploy = "";
+    dash.dwin = 0;
+    cmpKey = "";
+    cmpData = null;
+    saveDash();
+    $("deploy-cmp").classList.add("hidden");
+  }
+  async function loadCompare() {
+    const box = $("deploy-cmp");
+    if (!dash.deploy || !dashData || dashData.kind !== "http") { box.classList.add("hidden"); return; }
+    box.classList.remove("hidden");
+    const key = cmpReqKey();
+    if (key === cmpKey && cmpData) return renderCompare(cmpData);
+    if (cmpCtrl) cmpCtrl.abort();
+    const ctrl = cmpCtrl = new AbortController();
+    cmpKey = key;
+    cmpData = null;
+    box.replaceChildren(cmpHead(), el("div", { class: "panel-empty", text: "Comparing…" }));
+    let d;
+    try {
+      d = await api("/api/deploy-compare", { table: dashData.table, filter: dash.filter, at: dash.deploy, window: dash.dwin || undefined }, ctrl.signal);
+    } catch (e) {
+      if (ctrl !== cmpCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      cmpKey = "";
+      box.replaceChildren(cmpHead(), el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    } finally {
+      if (ctrl === cmpCtrl) cmpCtrl = null;
+    }
+    cmpData = d;
+    renderCompare(d);
+  }
+  // The moment's name: the label it was opened with, or a mark's then.
+  function cmpName() {
+    const at = new Date(dash.deploy);
+    if (!cmpLabel) {
+      const m = currentMarks().find((x) => Math.abs(x.time - at) < 1000);
+      if (m) cmpLabel = m.label;
+    }
+    return cmpLabel;
+  }
+  function cmpHead() {
+    const at = new Date(dash.deploy), name = cmpName();
+    const win = el("select", { "aria-label": "Minutes either side", title: "How long before and after to compare" },
+      ...CMP_WINDOWS.map((w) => el("option", { value: String(w), text: (w < 60 ? w + " min" : w / 60 + " h") + " either side" })));
+    win.value = String(dash.dwin || 30);
+    win.addEventListener("change", () => { dash.dwin = win.value === "30" ? 0 : Number(win.value); saveDash(); loadCompare(); });
+    return el("div", { class: "panel-head" },
+      el("h3", { text: "Before and after " + (name ? `“${name}”` : "this moment") }),
+      el("span", { class: "cmp-at", text: `${fmtWhen(at, true)} UTC` }),
+      el("span", { class: "panel-tools" }, win,
+        el("button", { type: "button", class: "dlg-close", text: "×", "aria-label": "Close the comparison", title: "Close", onclick: closeCompare })));
+  }
+  function renderCompare(d) {
+    const box = $("deploy-cmp");
+    const tgt = L().target.toLowerCase();
+    const sides = d.sides || [];
+    const after = sides.find((s) => s.key === "after");
+    // One column per side, one row per figure; the figure that moved is
+    // marked on the side after.
+    const span = (s) => `${hhmm(parseTs(s.from))} – ${hhmm(parseTs(s.to))}`;
+    const r5 = (s) => s.requests ? `${fmtPct(rate(s.s5xx, s.requests))} (${fmtInt(s.s5xx)})` : "–";
+    const r4 = (s) => s.requests ? `${fmtPct(rate(s.s4xx, s.requests))} (${fmtInt(s.s4xx)})` : "–";
+    const mark = (s, ch) => s === after && ch ? (ch > 0 ? " bad" : " good") : "";
+    const rows = [
+      ["UTC", span, () => ""],
+      ["Requests", (s) => fmtInt(s.requests), () => ""],
+      ["5xx", r5, (s) => mark(s, d.err_change)],
+      ["4xx", r4, () => ""],
+      ["p50 " + L().latency, (s) => fmtSec(s.p50), () => ""],
+      ["p95 " + L().latency, (s) => fmtSec(s.p95), (s) => mark(s, d.lat_change)],
+      ["p99 " + L().latency, (s) => fmtSec(s.p99), () => ""],
+    ];
+    const grid = el("table", { class: "mini cmp-grid" },
+      el("thead", {}, el("tr", {}, el("th"), ...sides.map((s) => el("th", { class: "n", text: s.name })))),
+      el("tbody", {}, ...rows.map(([label, f, cls]) => el("tr", { class: "static" }, el("th", { text: label }),
+        ...sides.map((s) => el("td", { class: "n" + cls(s), text: f(s) }))))));
+    const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
+    const what = d.by_target ? `After: the ${fmtInt(d.n_new)} new ${tgt}${d.n_new === 1 ? "" : "s"} that started then (${list(d.new_targets, d.n_new)}).` +
+        (sides.some((s) => s.key === "others") ? ` The other ${tgt}s after show the old version in the same minutes.` : "") :
+      d.targets ? `No new ${tgt}s started then: every request after is compared with every request before.` : "Every request after is compared with every request before.";
+    box.replaceChildren(cmpHead(),
+      el("div", { class: "cmp-verdict " + d.verdict, text: d.headline }),
+      el("ul", { class: "cmp-findings" }, ...d.findings.map((f) => el("li", { text: f }))),
+      el("div", { class: "panel-hint", text: what + " Filters other than status and response time apply." }),
+      el("div", { class: "mini-wrap" }, grid),
+      el("div", { class: "cmp-tables" },
+        cmpTable(d.paths, "Paths", "The most extra 5xx first: those past what the rate before would give. Click one to filter by it.", "path", "requests_after"),
+        ...(d.targets ? [cmpTable(d.targets, L().targets, `Each ${tgt} either side, the most 5xx after first. Click one to filter by it.`, "target", "requests_after")] : [])));
+  }
+  function cmpTable(panel, title, hint, key, bar) {
+    const res = panel.result;
+    const card = el("div", { class: "cmp-table" }, el("div", { class: "panel-head" }, el("h3", { text: title }),
+      el("span", { class: "panel-tools" }, el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this query in the SQL editor",
+        onclick: () => { setView("sql"); openSql(panel.sql, "Before and after: " + title.toLowerCase(), true); } }))),
+      el("div", { class: "panel-hint", text: hint }));
+    if (!res.rows.length) { card.append(el("div", { class: "panel-empty", text: "No requests either side." })); return card; }
+    const numeric = res.types.map((t) => NUMERIC.test(t));
+    const barCol = res.columns.indexOf(bar), max = Math.max(...res.rows.map((r) => Number(r[barCol]) || 0));
+    const changeCol = res.columns.indexOf("change");
+    const body = el("tbody");
+    for (const r of res.rows) {
+      const value = String(r[0]);
+      const active = dash.filter[key] === value;
+      const tr = el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value}`,
+        onclick: () => { if (!active) addFilter(key, value); } });
+      r.forEach((v, i) => {
+        const t = v == null ? "–" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
+        const ch = i === changeCol ? (/more 5xx|slower|new path/.test(t) ? " bad" : /fewer 5xx|faster/.test(t) ? " good" : "") : "";
+        const td = el("td", { class: (numeric[i] ? "n" : "") + ch, text: t });
+        if (i === barCol && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / max).toFixed(1) + "%"); }
+        if (t.length > 60) td.title = visible(t);
+        tr.append(td);
+      });
+      body.append(tr);
+    }
+    card.append(el("div", { class: "mini-wrap" }, el("table", { class: "mini" },
+      el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", text: c })))), body)));
+    return card;
+  }
+
+  // ------------------------------------------------------------ boards
+  // AWS WAF and VPC Flow Logs: their own figures, charts and panels, on the
+  // dashboard's range, filters and events.
+  const BOARD_SERIES = {
+    waf: {
+      stack: [{ key: "allowed", label: "allowed", cls: "c-2xx" }, { key: "counted", label: "matched a COUNT rule", cls: "c-4xx" },
+        { key: "challenged", label: "CAPTCHA or challenge", cls: "c-p95" }, { key: "blocked", label: "blocked", cls: "c-5xx" }],
+      stackTitle: "Requests", stackSub: "by what the WAF did",
+      line: [{ key: "rBlocked", label: "blocked %", cls: "c-5xx" }, { key: "rCounted", label: "COUNT-rule matches %", cls: "c-4xx" }],
+      lineTitle: "Block rate", lineFmt: (v) => fmtPct(v),
+    },
+    vpc: {
+      stack: [{ key: "accepted", label: "accepted", cls: "c-2xx" }, { key: "rejected", label: "rejected", cls: "c-5xx" }],
+      stackTitle: "Flows", stackSub: "accepted and rejected",
+      line: [{ key: "bytes", label: "bytes accepted", cls: "c-p95" }],
+      lineTitle: "Traffic", lineFmt: (v) => fmtBytes(v),
+    },
+  };
+  const latestTitle = (what, all) => () => dash.filter.action ? `Latest ${all}` : `Latest ${what}`;
+  const BOARD_PANELS = {
+    waf: [
+      { id: "rules", title: "Rules that blocked or challenged", key: "rule", wide: true,
+        hint: "The rule that decided each request the WAF didn't allow, with the path it saw most. Click a rule to see only what it matched." },
+      { id: "count_rules", title: "What COUNT rules would block", key: "rule", wide: true,
+        hint: "Rules in COUNT mode (in the web ACL or a rule group) and the requests they matched. let_through: requests nothing else stopped, which the rule would block if you set it to Block. Click one to see those requests.",
+        empty: () => "No request matched a rule in COUNT mode in this range." },
+      { id: "paths", title: "Paths", key: "path", hint: "The paths blocked most; numbers and UUIDs are grouped as {n} and {uuid}" },
+      { id: "countries", title: "Countries", key: "country", hint: "Where the requests came from, as the WAF saw it" },
+      { id: "clients", title: "Top clients", key: "client_ip", wide: true, wrap: "user_agent",
+        hint: "The clients blocked most, then the busiest. Click one to see only its requests." },
+      { id: "labels", title: "Labels", key: "label",
+        hint: "Labels rules added to requests, such as a managed rule group's findings. Click one to see only those requests.",
+        empty: () => "No rule added a label in this range." },
+      { id: "requests", title: latestTitle("blocked and challenged requests", "requests"), trace: true, curl: true, wrap: "user_agent",
+        hint: "Newest first, with the range and filters above (pick an action to see others). Click one to trace it through the other logs." },
+    ],
+    vpc: [
+      { id: "rejected", title: "Sources turned away most", key: "client_ip", wide: true, bar: "flows",
+        hint: "The addresses with the most rejected flows, and what they tried: many ports is a port scan, many hosts a sweep. Click one to see only its traffic.",
+        empty: () => "No flow was rejected in this range." },
+      { id: "ports", title: "Destination ports", key: "port", bar: "flows", hint: "Ports traffic went to, and how much of it was rejected. Click one to see only that port." },
+      { id: "interfaces", title: "Network interfaces", key: "interface", bar: "flows" },
+      { id: "talkers", title: "Top talkers", key: "client_ip", bar: "mb", wide: true, hint: "Accepted traffic by source and destination, most bytes first" },
+      { id: "countries", title: "Countries", key: "country", bar: "flows", hint: () => geoHint("Where the sources are, by GeoIP; - is private or unknown") },
+      { id: "requests", title: latestTitle("rejected flows", "flows"), key: "client_ip", latest: true,
+        hint: "Newest first, with the range and filters above (pick an action to see others). Click a row to see only that source." },
+    ],
+  };
+
+  function boardPoints() {
+    return rowsOf(dashData.panels.series.result).map((r) => {
+      const p = { t: parseTs(r.bucket) };
+      for (const [k, v] of Object.entries(r)) if (k !== "bucket") p[k] = num(v);
+      if (dashData.kind === "waf") {
+        p.rBlocked = rate(p.blocked, p.requests);
+        p.rCounted = rate(p.counted, p.requests);
+      }
+      return p;
+    });
+  }
+
+  function renderBoard() {
+    const d = dashData;
+    renderDashControls();
+    const from = parseTs(d.from), to = parseTs(d.to);
+    $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}` +
+      (d.compare_note ? " · " + d.compare_note : "");
+    $("dash-slos").classList.add("hidden");
+    renderBoardKpis(rowsOf(d.panels.totals.result)[0], (to - from) / 1000);
+    renderBoardCharts();
+    renderPanels(BOARD_PANELS[d.kind]);
+    renderEvents();
+  }
+
+  function renderBoardCharts() {
+    const d = dashData, spec = BOARD_SERIES[d.kind];
+    const pts = boardPoints();
+    charts.length = 0;
+    const bucketMs = d.bucket_seconds * 1000;
+    const t0 = pts.length ? pts[0].t.getTime() : 0;
+    const marks = currentMarks().map((m) => ({ ...m, pos: (m.time.getTime() - t0) / bucketMs })).filter((m) => m.pos >= 0 && m.pos < pts.length);
+    $("board-a-title").textContent = spec.stackTitle;
+    $("board-a-sub").textContent = spec.stackSub;
+    $("board-b-title").textContent = spec.lineTitle;
+    charts.push(drawChart($("chart-board-a"), pts, spec.stack, { stacked: true, fmt: fmtCompact, marks, markLabels: true }));
+    charts.push(drawChart($("chart-board-b"), pts, spec.line, { fmt: spec.lineFmt, marks }));
+    for (const [id, series] of [["board-a", spec.stack], ["board-b", spec.line]]) {
+      document.querySelector(`.legend[data-for="${id}"]`).replaceChildren(...series.map((x) => el("span", { class: "lg" }, el("i", { class: x.cls }), x.label)));
+    }
+    const worst = d.kind === "waf" ? "blocked" : "rejected";
+    let peak = -1;
+    pts.forEach((p, i) => { if (p[worst] > 0 && (peak < 0 || p[worst] > pts[peak][worst])) peak = i; });
+    $("board-peak").textContent = peak < 0 ? `nothing ${worst}` : `most ${worst}: ${fmtInt(pts[peak][worst])} at ${fmtWhen(pts[peak].t, true)}`;
+    charts.pts = pts;
+    charts.bucketMs = bucketMs;
+  }
+
+  function renderBoardKpis(t, seconds) {
+    const share = (n, of) => fmtPct(rate(n, of));
+    if (dashData.kind === "waf") {
+      const req = num(t.requests), prev = num(t.prev_requests);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const rb = rate(num(t.blocked), req), pb = rate(num(t.prev_blocked), prev);
+      tile("Requests", fmtCompact(req), `${(req / seconds).toFixed(req / seconds < 10 ? 2 : 0)} per second`, delta(req, prev, "rel", 0));
+      tile("Blocked", fmtPct(rb), `${fmtInt(num(t.blocked))} requests · ${fmtInt(num(t.blocking_rules))} rules`, delta(rb, pb, "pts", 0));
+      tile("Blocked clients", fmtCompact(num(t.blocked_clients)), `of ${fmtInt(num(t.clients))} clients`, delta(num(t.blocked_clients), num(t.prev_blocked_clients), "rel", 0));
+      tile("CAPTCHA or challenge", fmtCompact(num(t.challenged)), `${share(num(t.challenged), req)} of requests`, delta(num(t.challenged), num(t.prev_challenged), "rel", 0));
+      tile("COUNT-rule matches", fmtCompact(num(t.counted)), "let through: a rule in COUNT would block them", delta(num(t.counted), num(t.prev_counted), "rel", 0));
+      return;
+    }
+    const flows = num(t.flows), prev = num(t.prev_flows);
+    const { delta, tile } = kpiKit($("dash-kpis"), prev);
+    const rr = rate(num(t.rejected), flows), pr = rate(num(t.prev_rejected), prev);
+    tile("Flows", fmtCompact(flows), `${fmtInt(num(t.sources))} sources`, delta(flows, prev, "rel", 0));
+    tile("Rejected", fmtPct(rr), `${fmtInt(num(t.rejected))} flows`, delta(rr, pr, "pts", 0), rr >= 10 ? "alert" : "");
+    tile("Rejected sources", fmtCompact(num(t.rejected_sources)), `tried ${fmtInt(num(t.rejected_ports))} ports`, delta(num(t.rejected_sources), num(t.prev_rejected_sources), "rel", 0));
+    tile("Traffic", fmtBytes(t.bytes), `${fmtBytes(t.rejected_bytes)} rejected`, delta(num(t.bytes), num(t.prev_bytes), "rel", 0));
+  }
+
+  function boardTip(ev, p, end) {
+    const spec = BOARD_SERIES[dashData.kind];
+    const total = dashData.kind === "waf" ? ["Requests", fmtInt(p.requests)] : ["Flows", fmtInt(p.flows)];
+    showTip(ev,
+      el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
+      tipRow("", ...total),
+      ...spec.stack.filter((x) => p[x.key]).map((x) => tipRow(x.cls, x.label, fmtInt(p[x.key]))),
+      ...spec.line.map((x) => tipRow(x.cls, x.label, spec.lineFmt(p[x.key]))),
+      ...(p.blocked_clients ? [tipRow("", "clients blocked", fmtInt(p.blocked_clients))] : []),
+      ...(p.rejected_sources ? [tipRow("", "sources rejected", fmtInt(p.rejected_sources))] : []),
+      ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
+        .map((m) => el("div", { class: "ev" + markClass(m) }, el("time", { text: hhmm(m.time) }), el("span", { text: m.label }))));
+  }
 
   // ------------------------------------------------------------ blocklist
   // The suspicious clients of the range and filters on show, as files to
@@ -2719,6 +3205,27 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   };
 
   // tracePanel is a card like the dashboard's, with Open in SQL.
+  // copyText puts text on the clipboard, or shows it to copy by hand where
+  // there is no clipboard (plain HTTP away from localhost).
+  async function copyText(btn, text, ask) {
+    try {
+      await navigator.clipboard.writeText(text);
+      flash(btn, "Copied");
+    } catch {
+      window.prompt(ask, text);
+    }
+  }
+  // The curl command for a request in a panel, from the server, which quotes
+  // what came from the logs.
+  async function copyCurl(btn, t) {
+    try {
+      const c = await api("/api/curl", t);
+      await copyText(btn, c.command, "Copy this command:");
+    } catch (err) {
+      flash(btn, err.message && err.message.length < 60 ? err.message : "No curl for this one");
+    }
+  }
+
   function tracePanel(title, sub, sql) {
     const head = el("div", { class: "panel-head" }, el("h3", {}, title, el("span", { class: "trace-sub", text: sub })));
     if (sql) head.append(el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this query in the SQL editor",
@@ -2767,8 +3274,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       dl.append(el("div", { class: "kv" }, el("dt", { text: c, title: docOf(d.table, c) }), el("dd", { class: t == null ? "null" : "", text: t == null ? "NULL" : t })));
     });
     const geo = geoText(d.client_geo);
-    const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${geo ? " · " + geo : ""}`, d.request.sql);
+    const who = [geo, d.client_cloud, d.client_crawler && `a ${d.client_crawler} crawler address`].filter(Boolean).join(" · ");
+    const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${who ? " · " + who : ""}`, d.request.sql);
+    // A crawler by its user agent only: its company doesn't list the address.
+    if (d.fake_bot) req.append(el("p", { class: "trace-warn", role: "note",
+      text: `Says it is ${d.fake_bot}, but its address isn't one its company publishes for its crawlers: someone else using the name.` }));
     req.append(dl);
+    if (d.curl) {
+      const copy = el("button", { class: "btn ghost small curl-btn", text: "Copy as curl", title: "Copy a curl command that sends this request again (bash, zsh and other POSIX shells)",
+        onclick: () => copyText(copy, d.curl.command, "Copy this command:") });
+      req.querySelector(".panel-head").insertBefore(copy, req.querySelector(".panel-head button"));
+      req.append(el("div", { class: "curl" }, el("pre", { text: d.curl.command }),
+        ...(d.curl.notes || []).map((n) => el("div", { class: "panel-hint", text: n }))));
+    }
     box.append(req);
 
     // The same ID in every log.

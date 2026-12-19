@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/ask"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/queries"
 )
@@ -48,6 +49,8 @@ type Server struct {
 	// a bearer token (see metrics); Version is reported there.
 	MetricsToken string
 	Version      string
+	// Asker, if set, turns questions into SQL with Claude (--ask).
+	Asker *ask.Asker
 
 	bindHost string
 	http     *http.Server
@@ -146,7 +149,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/dashboard", s.api(s.dashboard))
 	mux.HandleFunc("POST /api/panels", s.api(s.panels))
 	mux.HandleFunc("POST /api/blocklist", s.api(s.blocklist))
+	mux.HandleFunc("POST /api/deploy-compare", s.api(s.deployCompare))
 	mux.HandleFunc("POST /api/trace", s.api(s.trace))
+	mux.HandleFunc("POST /api/curl", s.api(s.curl))
+	mux.HandleFunc("POST /api/ask", s.api(s.ask))
 	mux.HandleFunc("POST /api/events", s.api(s.events))
 	mux.HandleFunc("POST /api/export", s.export)
 	mux.HandleFunc("GET /api/queries", s.api(s.listQueries))
@@ -313,7 +319,70 @@ func decode(r *http.Request, v any) error {
 	return nil
 }
 
-func (s *Server) info(r *http.Request) (any, error) { return s.Engine.Info(), nil }
+func (s *Server) info(r *http.Request) (any, error) {
+	type askInfo struct {
+		Model string `json:"model"`
+	}
+	v := struct {
+		engine.Info
+		Ask *askInfo `json:"ask,omitempty"` // nil unless --ask
+	}{Info: s.Engine.Info()}
+	if s.Asker != nil {
+		v.Ask = &askInfo{Model: s.Asker.Model()}
+	}
+	return v, nil
+}
+
+// ask asks Claude for a query that answers a question, sending it the
+// question and the schema (names, types and descriptions), never a row.
+// The answer goes in the editor; nothing runs until the person runs it.
+func (s *Server) ask(r *http.Request) (any, error) {
+	if s.Asker == nil {
+		return nil, &apiError{http.StatusNotFound, "asking Claude is off: start local-athena with --ask to turn it on", "ask_off"}
+	}
+	var req struct {
+		Question string `json:"question"`
+		Table    string `json:"table"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	tables, err := s.Engine.Schema(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	info := s.Engine.Info()
+	q := ask.Request{Question: req.Question, Dialect: "DuckDB " + info.DuckDBVersion}
+	for _, t := range tables {
+		at := ask.Table{Name: t.Name, Kind: t.Kind}
+		for _, c := range t.Columns {
+			at.Columns = append(at.Columns, ask.Column{Name: c.Name, Type: c.Type, Doc: c.Doc})
+		}
+		q.Tables = append(q.Tables, at)
+		if t.Name == req.Table {
+			q.Focus = t.Name
+		}
+	}
+	var fns []engine.SQLFunction
+	if info.GeoIP != nil {
+		fns = append(fns, info.GeoIP.Functions...)
+	}
+	if info.IPRanges != nil {
+		fns = append(fns, info.IPRanges.Functions...)
+	}
+	for _, f := range fns {
+		q.Functions = append(q.Functions, ask.Function{Name: f.Name, Doc: f.Doc})
+	}
+	for _, m := range info.Functions {
+		q.Functions = append(q.Functions, ask.Function{Name: m, Doc: "as in Athena"})
+	}
+	ans, err := s.Asker.Ask(r.Context(), q)
+	var ae *ask.Error
+	if errors.As(err, &ae) {
+		return nil, &apiError{ae.Status, ae.Msg, "ask"}
+	}
+	return ans, err
+}
 
 // status is what the page polls to see whether new logs came in.
 func (s *Server) status(r *http.Request) (any, error) { return s.Engine.Status(), nil }
@@ -385,6 +454,19 @@ func (s *Server) blocklist(r *http.Request) (any, error) {
 	return b, err
 }
 
+// deployCompare compares the requests before and after a moment.
+func (s *Server) deployCompare(r *http.Request) (any, error) {
+	var req engine.DeployCompareRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c, err := s.Engine.DeployCompare(r.Context(), req)
+	if errors.Is(err, engine.ErrNoDashboard) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	return c, err
+}
+
 func (s *Server) panels(r *http.Request) (any, error) {
 	var req engine.DashboardRequest
 	if err := decode(r, &req); err != nil {
@@ -441,6 +523,22 @@ func (s *Server) trace(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs.", "not_found"}
 	}
 	return t, err
+}
+
+// curl builds a curl command that sends a logged request again.
+func (s *Server) curl(r *http.Request) (any, error) {
+	var req engine.TraceRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c, err := s.Engine.Curl(r.Context(), req)
+	switch {
+	case errors.Is(err, engine.ErrNotFound):
+		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs.", "not_found"}
+	case errors.Is(err, engine.ErrNoCurl):
+		return nil, &apiError{http.StatusUnprocessableEntity, "These logs don't record enough of the request to send it again.", "no_curl"}
+	}
+	return c, err
 }
 
 // events adds ({"action":"add","time":…,"label":…}) or deletes

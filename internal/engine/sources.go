@@ -242,11 +242,11 @@ func (e *Engine) SourceList() []SourceInfo {
 }
 
 // sourceWhere is the condition for rows from the source called name.
-func (e *Engine) sourceWhere(name string) (string, error) {
+func (e *Engine) sourceWhere(name string, lit func(string) string) (string, error) {
 	var names []string
 	for _, s := range e.origins() {
 		if s.name == name {
-			return "log_source(source_file) = " + alb.SQLString(name), nil
+			return "log_source(source_file) = " + lit(name), nil
 		}
 		names = append(names, s.name)
 	}

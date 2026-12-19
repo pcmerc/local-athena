@@ -3,8 +3,9 @@
 Query AWS logs with SQL on your own machine: point it at a folder (or an
 `s3://` prefix) and a SQL editor opens in your browser. It reads Application,
 Network and Classic Load Balancer access logs, CloudFront standard logs, S3
-server access logs, VPC Flow Logs, AWS WAF logs and CloudTrail logs, and
-works out which is which by itself. It works like Athena, without the Glue table, partitions or per-query
+server access logs, API Gateway access logs, VPC Flow Logs, AWS WAF logs and
+CloudTrail logs, and Nginx and Apache access logs too, and works out which is
+which by itself. It works like Athena, without the Glue table, partitions or per-query
 bill.
 
 ```bash
@@ -154,6 +155,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `p95>800ms` | the 95th percentile response time is over 800 ms (also `p50`, `p99`; `ms` or `s`) |
 | `requests<100/10m` | fewer than 100 requests came in during the newest 10 minutes (or `requests>…` for a surge) |
 | `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
+| `suspects` | a new scanner, prober or fake crawler turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
 
 - A window other than 5 minutes goes after a slash: `5xx>1%/15m` (1m to 24h).
   It ends at the newest log entry, not at the clock, since logs arrive late.
@@ -164,8 +166,19 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   comes back sooner carries on as the same alert: one start, one end, and
   no pile of events from a rule on the edge.
 - Each rule is checked after every import, for each table with a dashboard
-  (ALB, CloudFront, Classic ELB, S3 access logs). Repeat `--alert`, or
-  separate rules with commas.
+  (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache and API Gateway
+  logs). Repeat `--alert`, or separate rules with commas.
+- `suspects` flags clients as the dashboard's **Suspicious clients**
+  [panel](#the-browser-ui) does, but only the sure signs: a scanning tool's
+  user agent, three or more probe paths (`/.env`, `/wp-login.php`…), or a crawler's name from
+  an address its company doesn't list ([fake crawlers](#fake-crawlers-and-cloud-addresses)).
+  It tells of each client once, naming the first three of a check
+  (`Alert suspects: 2 new suspicious clients: 203.0.113.13 (nuclei user
+  agent, 48 probes), 3.88.14.201 (fake Googlebot from AWS EC2 us-east-1), in
+  the newest 15 min of logs in alb_logs`), and again whenever a later check
+  finds more while it fires. A client counts as new again after a day
+  unflagged. Paths the scanner asked for aren't in the message: they're
+  its own words, and the panel shows them.
 - When an alert starts, and when it is resolved:
   - the terminal prints a line (`Alert 5xx>2%: 5xx 6.1%, over 2% (31 of 509 requests in the newest 5m of logs) in alb_logs`);
   - an [event marker](#the-browser-ui) is added at that time, so the chart
@@ -240,7 +253,8 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
    "message": "Resolved 5xx>2% after 20 s: …"}
   ```
 
-  `state` is `firing`, `resolved`, or `test` from `notify-test`. Put
+  `state` is `firing`, `resolved`, or `test` from `notify-test` (and
+  `digest` for the [daily digest](#daily-digest)). Put
   `slack:` or `json:` in front of the URL to pick the format yourself (for a
   Slack-compatible service, or JSON to a Slack workflow).
 - A webhook URL is a password: anyone who has it can post. `env:NAME` reads
@@ -256,8 +270,48 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
   if the server asks with `Retry-After`), then the terminal says it wasn't
   sent. At most 10 messages a minute go to each webhook; past that, the
   terminal says so and they resume once the minute allows.
-- Repeat `--notify` for more than one webhook. It needs `--follow` and
-  `--alert`; `check` doesn't send anything, its exit code is for your script.
+- Repeat `--notify` for more than one webhook. It needs `--follow`, and
+  `--alert`, `--slo` or `--digest`; `check` doesn't send anything, its exit
+  code is for your script.
+
+#### Daily digest
+
+`--digest` sends the webhooks a summary of the last day, each day at a time
+you pick:
+
+```bash
+local-athena s3://my-bucket/AWSLogs/... --since 2d --follow --digest '09:00 Europe/Berlin' --notify env:SLACK_HOOK
+```
+
+```text
+Daily digest, Thu 18 Dec 09:00 to Fri 19 Dec 09:00 CET
+alb_logs: 2,760 requests (+38% on the day before) · 5xx 3.6% (was 4.5%) · p95 392 ms (was 469 ms)
+  Most 5xx: `/api/items` 18, `/static/app.js` 15, `/api/items/{n}` 13
+  4 suspicious clients, such as 203.0.113.13 (nuclei user agent, 48 probes, 100% answered 4xx, 1 blocked by the WAF); 3.88.14.201 (fake Googlebot from AWS EC2 us-east-1); 198.51.100.150 (200 requests in a minute)
+  1 target change (deploys, scaling or failing health checks)
+1 alert: 5xx>2% on alb_logs (12 min)
+Objective availability 99.9% on alb_logs: 72% of the error budget left
+```
+
+- For each HTTP table: requests, the 5xx rate and p95 against the day
+  before, the three paths with the most 5xx (ids folded to `{n}` and
+  `{uuid}`), the suspicious clients (as the [dashboard](#the-browser-ui)
+  has them) and the target changes. Then the alerts that fired during the day and how each
+  [objective](#objectives-and-error-budgets) stands. A table with no logs in
+  the day says when its newest entry is from, which is how a stopped log
+  delivery shows.
+- The time is `HH:MM` on this machine's clock, or with a time zone after it
+  (`'18:30 UTC'`, `'09:00 America/New_York'`). The day runs from that time
+  yesterday to that time today, 23 or 25 hours when the clocks change. A
+  machine that slept through it sends one digest when it wakes, for the
+  latest day.
+- It needs `--follow` and `--notify`, and goes to the same webhooks as the
+  alerts (it may be the only thing sent there). The terminal prints it too.
+  Slack gets it as a message; JSON webhooks get `"type": "digest"`, the text
+  in `message`, and the figures in `digest`.
+- Like alerts, it carries no request from the logs: counts, names, and
+  addresses only, with paths in backticks (where Slack makes no links or
+  mentions of them). In Docker, `LOCAL_ATHENA_DIGEST='09:00 Europe/Berlin'`.
 
 #### Checking from a script
 
@@ -381,12 +435,16 @@ local-athena ./demo-logs
 ```
 
 That writes ALB logs. `--log-format cloudfront` (or `nlb`, `elb`, `s3`,
-`vpc`, `waf`, `cloudtrail`) writes another kind, and `--log-format all` writes every kind
+`vpc`, `waf`, `cloudtrail`, `web`, `apigw`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow,
 and the CloudTrail logs hold a daily deploy and a security group change just
 before the incident, marked on the charts.
+During the incident the WAF logs also show a botnet on the login page and
+the VPC Flow Logs a port scan from 198.51.100.66, and every day a Bot
+Control rule in COUNT mode flags HTTP libraries, for the WAF board's *What
+COUNT rules would block*.
 When there are ALB logs, their last day also has a few suspicious clients
 to find: a scanning tool probing for secrets, a client guessing
 passwords, and a burst. A deploy replaces the targets every day at 13:55
@@ -420,11 +478,15 @@ docker run --rm -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache ghcr.io/pcm
   -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv > status.csv
 ```
 
-GeoIP databases live in the cache volume too, so download them once and
-every later run uses them:
+GeoIP databases and crawler and cloud IP ranges live in the cache volume
+too, so download them once and every later run uses them:
 
 ```bash
 docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena geoip download
+```
+
+```bash
+docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena ipranges download
 ```
 
 For S3, hand the container your credentials as environment variables. This
@@ -473,7 +535,8 @@ LOGS=./logs docker compose up        # then open the link it prints
 through when set. `docker compose up --build` builds the image from your
 checkout instead of pulling it; `docker compose down -v` also deletes the
 cache. `docker compose run --rm local-athena geoip download` puts the GeoIP
-databases in the cache volume.
+databases in the cache volume, and `ipranges download` the crawler and
+cloud lists.
 
 To build the image yourself: `docker build -t local-athena .`
 
@@ -523,6 +586,16 @@ It opens on the **Dashboard**, built for "what just happened?":
   filter by it. Drag across a chart to zoom in, or click a
   bar to look at the few minutes around it at finer resolution. **Back**
   (or `Esc`) undoes it.
+- **How long requests took** is a heatmap of response times: a column per
+  slice of the range, a row per band of times (1–2.5 ms up to 60 s and
+  slower), darker the more of that slice's requests took that long. It
+  shows what a p95 line smooths over: two speeds of request (a cache hit and
+  a miss), a slow minority, or requests piling up at a timeout. A cell where
+  most requests were 5xx is red. Click a cell to see only those requests,
+  in that slice of time: every panel then answers *which paths, targets and
+  clients were slow*. The **Response time** filter (`latency=0.5-1` in a
+  link, in seconds; `10-` for 10 s and slower) stays until you remove it.
+  With the target filter on, it is that target's heatmap.
 - **What changed**: the range against the period it is compared with. It
   lists what moved most: a target whose 5xx rate jumped, a path that got
   slow, a status code that appeared, a client, user agent or
@@ -545,8 +618,11 @@ It opens on the **Dashboard**, built for "what just happened?":
   `/wp-login.php`, `/phpmyadmin`, backups, path traversal and the like), a
   scanning tool's user agent (sqlmap, Nikto, Nuclei, zgrab, …), mostly 4xx
   answers (20+ requests, at least half 4xx), a burst (60+ requests in a
-  minute and 10× the usual client's busiest minute), or requests the WAF
-  blocked, when WAF logs are loaded alongside. Each row says why it was
+  minute and 10× the usual client's busiest minute), requests the WAF
+  blocked, when WAF logs are loaded alongside, or, with the crawler lists,
+  saying it is Googlebot (or bingbot, Applebot, GPTBot, …) from an address
+  that crawler's company doesn't publish (see
+  [Fake crawlers and cloud addresses](#fake-crawlers-and-cloud-addresses)). Each row says why it was
   flagged. These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client. **Block…** turns
   them into files for an AWS WAF IP set; see
@@ -636,6 +712,33 @@ It opens on the **Dashboard**, built for "what just happened?":
     ```
 
     Untick **Mark infrastructure changes** in **Events** to hide them.
+- **Before/after**: next to each event, deploy and change in **Events**, it
+  compares the requests either side of that moment (30 minutes by default,
+  from 15 minutes to a day) and says in plain words whether things got
+  worse, better or neither:
+  - When new targets started taking requests then (a deploy found in the
+    logs, or your own event at the same time), *after* is their requests,
+    so the new version is measured on its own. The old targets still
+    serving after it (a rolling deploy) are shown alongside: if they got
+    worse too, the cause may be something other than the deploy, and it
+    says so. With no new targets, every request after is compared with
+    every request before.
+  - The verdict looks at the 5xx rate (worse when the rise is clear by a
+    two-proportion test, at least half a point, and half as much again)
+    and at p95 (a quarter longer and at least 20 ms). With fewer than 50
+    requests either side it says there are too few to tell; pick a longer
+    window.
+  - It names the path with the most extra 5xx and, with several new
+    targets, one that answered most of them.
+  - A table of the figures either side (requests, 5xx, 4xx, p50, p95,
+    p99), then **Paths** (the most extra 5xx first, with what changed:
+    more or fewer 5xx, slower, faster, new) and **Targets** (new, kept or
+    gone, with their 5xx and p95 after). Click a path or target to filter
+    the dashboard by it; the comparison follows the filters, but for status
+    and response time, which would decide the answer.
+  - Links carry it (`deploy=` and `dwin=`), so it opens again for whoever
+    you send them to. The sample's last-day deploy shows one new target
+    failing (pick **2 h either side**: the sample is small).
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its
@@ -653,24 +756,86 @@ It opens on the **Dashboard**, built for "what just happened?":
   what the dashboard shows, which can include client IPs and user agents:
   check it before posting it anywhere public.
 
-The dashboard works for ALB, Classic Load Balancer, CloudFront and S3 access
-logs, with each one's own columns and words: CloudFront shows edge locations
-and *time taken* per distribution, S3 shows operations and *total time* per
-bucket, Classic shows back-end instances. When the logs hold more than one of
-these, a picker at the top left switches between them. NLB, VPC Flow and WAF
-logs aren't requests with a status and a response time, so they are SQL only;
-each comes with its own sample queries (rejected traffic and top talkers,
-blocking rules and blocked clients, TLS handshake times).
+The dashboard works for ALB, Classic Load Balancer, CloudFront, S3 access,
+Nginx/Apache and API Gateway logs, with each one's own columns and words:
+CloudFront shows edge locations and *time taken* per distribution, S3 shows
+operations and *total time* per bucket, Classic shows back-end instances, API
+Gateway shows routes and splits API Gateway's time from the integration's.
+When the logs hold more than one of these, a picker at the top left switches
+between them. AWS WAF and VPC Flow Logs get boards of their own in the same
+picker (below). NLB and CloudTrail logs are SQL only, with their own sample
+queries.
+
+### WAF and VPC Flow Logs boards
+
+Pick `waf_logs` or `vpc_flow_logs` at the top left for a board of what the
+WAF decided or what the network let through. The time range, **vs**,
+filters, links, events, CloudTrail changes and your pinned panels work as on
+the HTTP dashboard. Click a row in any panel to filter by it.
+
+The **WAF** board:
+
+- Figures: requests, the share blocked and by how many rules, the clients
+  blocked, CAPTCHAs and challenges, and requests that matched a rule in
+  COUNT mode, each against the period compared with.
+- Requests over time by what the WAF did (allowed, matched a COUNT rule,
+  CAPTCHA or challenge, blocked), and the block rate.
+- **Rules that blocked or challenged**, with the path each saw most.
+- **What COUNT rules would block**: rules in COUNT mode, in the web ACL or
+  a rule group (a managed group you are trying out, or one rule overridden
+  to Count), with the requests they matched and how many of those nothing
+  else stopped. That is what the rule would start blocking if you set it to
+  Block: check those requests before you do. The **Rule** filter matches the
+  rule that decided a request or any COUNT rule it matched, so clicking one
+  shows exactly those requests.
+- Paths, countries (as the WAF saw them), top clients and the labels rules
+  added, each with how much was blocked.
+- **Latest blocked and challenged requests**, which open in the trace view
+  (with the load balancer's entry for the same request) or copy as curl.
+  Pick an action (`action=ALLOW` in a link) to list those instead.
+
+The **VPC Flow Logs** board:
+
+- Figures: flows, the share rejected, the sources turned away and how many
+  ports they tried, and the traffic.
+- Flows over time, accepted and rejected, and the bytes accepted.
+- **Sources turned away most**, with the ports and hosts they tried: many
+  ports is marked as a port scan, many hosts as an address sweep.
+- **Destination ports**, **network interfaces** and **top talkers** (accepted
+  traffic by source and destination, most bytes first), and, with GeoIP,
+  where the sources are.
+- **Latest rejected flows**, or of the action you pick.
+
+Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
+`CHALLENGE`; `ACCEPT`, `REJECT`), **rule**, **label** and **host** (WAF);
+**dest**, **port**, **protocol** (`TCP`, `UDP`, …) and **interface** (VPC).
+Records with no flow in them (`NODATA`, `SKIPDATA`) aren't counted. The
+group picker lists web ACLs, or flow logs by the ID in their file names.
 
 `local-athena sample` stages a 30-minute outage at 14:05 UTC on its last day
 (one target failing, the rest slowing down) to try this on.
 
 **Latest requests**, the last panel, lists requests one by one, newest first,
-with the range and filters above. Click one to **trace** it.
+with the range and filters above. Click one to **trace** it, or **curl** to
+copy a command that sends it again, to reproduce a 5xx:
+
+```bash
+curl -sS -i -g -A 'Mozilla/5.0 (…)' 'https://shop.example.com:443/api/search?q=shoes&page=2'
+```
+
+It repeats the method, URL and user agent, which is all a log has: no
+cookies, other headers or body, so a POST goes without its body (and the
+command says to check what it does before you run it). URLs and user agents
+come from strangers, so the command is built to be safe to paste into a
+POSIX shell (bash, zsh, sh): every value is single-quoted, control and
+non-ASCII characters in the URL are percent-encoded, and `-g` stops curl
+reading `[]` and `{}` as patterns. It is for POSIX shells, not PowerShell
+or `cmd`. Logs that keep only the path (web servers) get `HOST` to replace,
+and S3's requests are signed, so without credentials they get a 403.
 
 The **Trace** view follows one request through the logs:
 
-- **The request**: every field of its log entry.
+- **The request**: every field of its log entry, and **Copy as curl**.
 - **The same request in every log**: ALB logs carry the request's X-Ray trace
   ID (`trace_id`, `Root=1-…`). Each load balancer the request passed logs the
   same root, an internal one behind another adding its own `Self=` ID, and
@@ -730,6 +895,54 @@ To use other `.mmdb` files instead, such as MaxMind GeoLite2 (free with an
 account) or IPinfo Lite, pass them, or the folder they're in, with
 `--geoip`. Several files work as one: a country database and an ASN
 database together give both. `--geoip off` turns GeoIP off.
+
+### Fake crawlers and cloud addresses
+
+Anyone can call their scraper Googlebot. Google, Bing, Apple and OpenAI
+publish the addresses their crawlers use, and AWS and Google Cloud publish
+theirs by service and region. To get those lists:
+
+```bash
+local-athena ipranges download
+```
+
+That saves them under `--cache-dir/ipranges`, where local-athena finds them
+by itself from then on. Only the lists are downloaded; addresses are looked
+up on your machine. The lists change often (cloud ones every few days), so
+run it again now and then: local-athena says when they are over a month
+old. `--ipranges FOLDER` reads them from elsewhere, `--ipranges off` turns
+them off.
+
+With them:
+
+- **Suspicious clients** flags a client that says it is a crawler from an
+  address its company doesn't list: *says it is Googlebot but isn't (from
+  AWS EC2 us-east-1)*. The real crawler, from its company's addresses, isn't
+  flagged, and a crawler whose company's lists didn't download isn't
+  judged either way.
+- **Top clients** and Suspicious clients show each client's cloud, service
+  and region, and a trace says whose cloud its client is in, or that its
+  address is a Google (Bing, …) crawler's, and warns when the request only
+  says it is a crawler.
+- SQL gets three functions, and the sidebar two sample queries (*Fake
+  crawlers*, *Requests from clouds*):
+
+| Function | Returns |
+|---|---|
+| `ip_crawler(ip)` | the company whose crawlers use the address: `Google`, `Bing`, `Apple` or `OpenAI` |
+| `ip_cloud(ip)` | the cloud, service and region, such as `AWS EC2 us-east-1` or `Google Cloud europe-west1`; the most specific range wins |
+| `fake_bot(user_agent, ip)` | the crawler the user agent names (`Googlebot`, `bingbot`, `GPTBot`, …) when its company's lists don't have the address; NULL for the real one, for a user agent naming none, and when that company's lists aren't there |
+
+```sql
+SELECT fake_bot(user_agent, client_ip) AS says_it_is, client_ip, ip_cloud(client_ip) AS cloud, count(*)
+FROM alb_logs
+WHERE user_agent ILIKE '%bot%'
+GROUP BY ALL HAVING says_it_is IS NOT NULL ORDER BY 4 DESC;
+```
+
+Each function looks up one address at a time, so for big tables group by
+client first, as the sample queries do. The sample logs have a real
+Googlebot (66.249.66.1) and a fake one in AWS (3.88.14.201).
 
 ### Blocking suspicious clients
 
@@ -840,6 +1053,9 @@ The **SQL** view:
 - Progress bar and **Cancel** for long queries, plus a history of what you ran.
 - **Save** (`Ctrl/⌘+S`) keeps a query by name; the **Saved** tab lists them
   to open again. See [Saved queries](#saved-queries).
+- **Ask Claude** (with `--ask`): a question in plain English becomes a query
+  in the editor, for you to read and run. See
+  [Asking Claude for a query](#asking-claude-for-a-query).
 
 ### Saved queries
 
@@ -942,6 +1158,45 @@ bidi overrides (which can make `exe.jpg` read `gpj.exe`), line separators
 and other controls appear as `\u202e`-style escapes in the grid, the panels,
 the trace view and the reports.
 
+### Asking Claude for a query
+
+With `--ask`, the SQL view has a box above the tabs. Type a question in plain
+English, such as "which paths got the most 5xx in the last hour?", and Claude
+writes a DuckDB query for it. The query goes in the editor, under the
+question and Claude's explanation as `--` comments. **Nothing runs until you
+press Run**, so read it first. A query that isn't a plain read (`DROP`,
+`COPY … TO`) or that holds more than one statement comes with a warning,
+and the web UI's fence still applies when it runs.
+
+```bash
+ant auth login        # or set ANTHROPIC_API_KEY
+local-athena ./logs --ask
+```
+
+**What is sent** to the Anthropic API: your question, the name of the table
+on the dashboard, and every table's name, column names, types and
+descriptions, plus the names of the extra SQL functions. **Never** a row of
+the logs, the logs' path or the page's token. The question goes as you typed
+it, so leave secrets out of it.
+
+- **Credentials:** what `ant auth login` saved (a sign-in to the Claude
+  Console, with no key to make) or `ANTHROPIC_API_KEY`. local-athena warns at
+  start when it finds neither. `ANTHROPIC_BASE_URL` sends questions to
+  another endpoint, such as your gateway; the start-up message names it, and
+  warns when it is plain HTTP on another machine.
+- **Which model:** the start-up message and the note under the box name it.
+  The request turns on the API's server-side fallback: if the model declines
+  a question, another model answers, and the note names that one.
+- **Limits:** one question at a time, 60 an hour per run, and up to two
+  minutes each (**Cancel** stops one). An answer that isn't in the form
+  asked for, a query over 20,000 characters, or a query holding hidden
+  characters (bidi marks, controls) is refused.
+- **Cost:** questions are billed to your Anthropic account. The note under
+  the box shows the tokens each one used. Most are the schema, which the API
+  caches between questions.
+
+`--ask` is for the web UI: `check`, `export`, `-e` and `--repl` refuse it.
+
 ## The terminal
 
 ```bash
@@ -978,6 +1233,8 @@ mostly run unchanged:
 | Classic Load Balancer | `elb_logs` | `elb_name`, `request_ip`, `backend_ip`, `elb_response_code`, … |
 | CloudFront standard logs | `cloudfront_logs` | the `#Fields:` header decides the columns, so logs v1 and v2 (with fields picked and reordered) both read; `date`, `location`, `request_ip`, `status`, `uri`, `time_taken`, `x_edge_result_type`, … |
 | S3 server access logs | `s3_access_logs` | `bucket_name`, `operation`, `key`, `httpstatus`, `errorcode`, `totaltime` (ms), … |
+| Nginx and Apache access logs | `web_logs` | the same columns whatever the layout, `NULL` where it doesn't log that: `client_ip`, `method`, `url`, `path`, `query`, `status`, `bytes_sent`, `referrer`, `user_agent`, `request_time` and `upstream_time` (seconds), `upstream_addr`, `upstream_status`, `host`, `request_id`, and `fields` for the rest (see [below](#web-server-and-api-gateway-logs)) |
+| API Gateway access logs | `apigw_logs` | JSON, by the field names AWS's examples use: `request_id`, `client_ip`, `method`, `path`, `route`, `status`, `response_latency_ms`, `integration_latency_ms`, `integration_status`, `error_message`, `domain_name`, `stage`, …, and the whole entry as `record` (`record->>'yourField'`) |
 | VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, plus `protocol_name` and `end_time` |
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
 | AWS CloudTrail | `cloudtrail_logs` | one row per event in each file's `Records`: `eventtime`, `eventsource`, `eventname`, `useridentity` as a struct (`useridentity.arn`), `requestparameters` and `responseelements` as JSON (`requestparameters->>'groupId'`), `errorcode`, `readonly`, `resources`, plus shortcuts `service` (`ec2`, `iam`, …) and `actor` (the user, role and session, or service); digest files are skipped |
@@ -1001,6 +1258,60 @@ local-athena ./exports --log-format cloudfront
 
 (It's `--log-format` because `--format` is the terminal's output format.)
 With a single kind of log, `--table` renames its table.
+
+### Web server and API Gateway logs
+
+Nginx and Apache logs are found by their lines, under names like
+`access.log`, `access.log.2.gz`, `access.log-20261219.gz` or Apache's
+`access_log`. Without help, local-athena reads the layouts both servers
+ship with: `combined` (nginx's default), `common`, and Debian's
+`vhost_combined` (`host:port` first). What people add to the end of the line
+for timing is read too, where it can't be mistaken for anything else:
+
+- `key=value` pairs: `rt=` or `request_time=` (seconds), `urt=`
+  (`$upstream_response_time`, the tries added up), `us=` (upstream status),
+  `ua=` (upstream address), `host=`, `request_id=`;
+- a decimal number of seconds after the user agent (`… "curl/8" 0.532`),
+  as `$request_time` and then `$upstream_response_time`.
+
+A whole number after the user agent is left in `extra`: it might be
+Apache's `%D` microseconds, `%T` seconds or `%O` bytes. For anything else,
+give your server's own layout with `--web-log-format`, pasted from its
+config file, directive and quotes and all:
+
+```bash
+local-athena ./nginx-logs --web-log-format "log_format timed '\$remote_addr - \$remote_user [\$time_local] \"\$request\" \$status \$body_bytes_sent \"\$http_referer\" \"\$http_user_agent\" \$request_time \$upstream_response_time \$upstream_addr \$upstream_status';"
+local-athena ./apache-logs --web-log-format 'LogFormat "%v %h %l %u %t \"%r\" %>s %b %D \"%{User-Agent}i\"" timed'
+```
+
+A long layout is easier kept in a file than quoted for the shell:
+`--web-log-format "$(cat layout.conf)"`. The names `combined`, `common`,
+`combinedio`, `vhost_combined` and `main` (nginx's sample) work too.
+nginx variables (`$remote_addr`, `$time_local`, `$time_iso8601`, `$msec`,
+`$request`, `$request_time`, `$upstream_*`, `$ssl_protocol`, `$host`,
+`$request_id`, …) and Apache's `%` directives (`%h`, `%t` and
+`%{format}t`, `%r`, `%>s`, `%b`, `%D`, `%{ms}T`, `%v`, `%{Header}i`, …) fill
+the columns they mean; any others are kept by name in `fields`
+(`fields['gzip_ratio']`, `fields['header_x_trace']`). The layout needs a
+time. JSON layouts (nginx's `escape=json`) read the same way.
+
+With `$upstream_addr` logged, the dashboard's back-end panels show upstreams
+instead of HTTP methods; with `$upstream_status` it tells nginx's own 5xx
+from the upstream's, and with both `$request_time` and
+`$upstream_response_time`, "Where the time goes" splits the two. A
+`$request_id` (or `X-Request-ID`, `%L`) makes requests findable in the
+trace view.
+
+API Gateway writes access logs in whatever JSON layout the stage names, so
+each column is read from the names AWS's examples use, in camelCase or
+snake_case (`requestId`, `ip` or `sourceIp`, `httpMethod`, `routeKey` or
+`resourcePath`, `status`, `responseLatency`, `integrationLatency`,
+`integrationStatus`, `errorMessage`, …); anything else is in `record`. The
+lines can be the entries as Firehose delivers them (straight from API
+Gateway, one after another), a CloudWatch Logs export (a time, then the
+entry), or CloudWatch Logs subscription records (`DATA_MESSAGE`) from a
+Firehose stream. Log `integrationStatus` to tell API Gateway's own errors
+(throttling, timeouts, authorizers) from your back end's on the dashboard.
 
 ### ALB columns
 
@@ -1085,24 +1396,29 @@ You can also create your own tables and views, and they persist in the cache.
 | `--allow-host` | | extra names the UI may be reached by, comma-separated (`*` for any) |
 | `--no-browser` | | just print the URL |
 | `--metrics`, `--metrics-token` | off | serve [Prometheus metrics](#prometheus-metrics) at `/metrics`, behind a bearer token from `env:NAME` or a file (else a new one, printed); the token opens nothing else |
+| `--ask` | off | web UI: a box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions, never log data (see [Asking Claude for a query](#asking-claude-for-a-query)) |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
 | `--rebuild` | | throw the cache away and import everything again |
-| `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc`, `waf` or `cloudtrail` |
+| `--rollups` | `auto` | per-minute summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-per-minute-summaries)) |
+| `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `web`, `apigw`, `vpc`, `waf` or `cloudtrail` |
+| `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
 | `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
-| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow` and `check` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
-| `--notify` | | with `--alert`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
+| `--notify` | | with `--alert` or `--digest`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
+| `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses; `off` to disable |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access; the endpoint is `https://`, or `http://` on this machine |
 | `--s3-allow-http` | off | allow a plain `http://` `--s3-endpoint` on another host |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |
@@ -1117,6 +1433,35 @@ disappeared (or now fall outside `--since`/`--until`) are removed from the
 table, so the table always matches what is on disk. The cache is a regular
 DuckDB database, so you can open it with the `duckdb` CLI as well. Only one
 process can have it open for writing at a time.
+
+### Big tables: per-minute summaries
+
+Once an HTTP log table reaches 5 million rows, local-athena also keeps
+per-minute summaries of it in the cache: requests by status, bytes, how long
+each part of a request took, and a histogram of response times. The first run
+past that size builds them (under a second for 6 million rows on 4 cores);
+after that each import sums again only the minutes its new or removed files
+touch.
+
+The dashboard reads them for ranges over 3 hours, with no filter or only the
+group and source pickers:
+
+- Counts, error rates, bytes and the latency heatmap stay exact.
+- p50, p95 and p99 come from the histogram, within a few percent, and show a
+  ≈ (the status line says so too, and so does a saved report).
+- The normal range on the charts reads them at any range, its p95 with a ≈ in
+  the tooltip.
+- Shorter ranges, and any other filter, read the table as before.
+
+They speed up the figures and charts, not the top-10 lists (paths, clients,
+suspicious clients, what changed, TLS), which still read the table: on 6
+million ALB rows over 30 days and 4 cores, the totals went from 0.7 s to
+0.2 s, but the whole dashboard only from about 9.7 s to 8.7 s.
+
+`--rollups on` keeps them for tables of any size, and `--rollups off` for
+none (it drops any already kept). They live in internal tables
+(`_local_athena_rollup_*`) that the schema doesn't list, and `--lazy` never
+builds them.
 
 ### Cleaning up the cache
 

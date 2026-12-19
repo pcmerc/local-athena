@@ -15,7 +15,7 @@ import (
 // "requests<100/10m", or "stale>20m" (no new log entry for 20 minutes).
 type AlertRule struct {
 	Text      string        `json:"rule"`
-	Metric    string        `json:"metric"` // 5xx, 4xx, p50, p95, p99, requests, stale or burn
+	Metric    string        `json:"metric"` // 5xx, 4xx, p50, p95, p99, requests, stale, burn or suspects
 	Above     bool          `json:"above"`  // > rather than <
 	Threshold float64       `json:"threshold"`
 	Window    time.Duration `json:"-"`
@@ -34,11 +34,15 @@ const (
 var alertRe = regexp.MustCompile(`^\s*([A-Za-z0-9]+)\s*([<>])\s*([0-9]*\.?[0-9]+)\s*(%|ms|s|m|h)?\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 // ParseAlertRule reads a rule such as 5xx>2%, p95>800ms/10m,
-// requests<100/10m or stale>20m.
+// requests<100/10m or stale>20m, or suspects (each new scanner, prober or
+// fake crawler in the newest 15 minutes of logs) or suspects/1h.
 func ParseAlertRule(s string) (AlertRule, error) {
+	if r, ok, err := parseSuspectsRule(s); ok {
+		return r, err
+	}
 	m := alertRe.FindStringSubmatch(s)
 	if m == nil {
-		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m or stale>20m", s)
+		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, stale>20m or suspects", s)
 	}
 	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
 	v, err := strconv.ParseFloat(m[3], 64)
@@ -79,7 +83,7 @@ func ParseAlertRule(s string) (AlertRule, error) {
 		r.Text = "stale>" + m[3] + unit
 		return r, nil
 	default:
-		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests and stale")
+		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests and stale (and suspects, on its own, for new scanners)")
 	}
 	r.Threshold = v
 	if m[5] != "" {
@@ -157,6 +161,8 @@ type alertState struct {
 	num    float64
 	hasNum bool
 	fired  int
+	// seen: for a suspects rule, the clients it flagged, and when last.
+	seen map[string]time.Time
 }
 
 func alertKey(rule, table string) string { return rule + "\x00" + table }
@@ -312,6 +318,8 @@ func (r AlertRule) threshold() string {
 		return fmtAge(time.Duration(r.Threshold))
 	case "burn":
 		return strconv.FormatFloat(r.Threshold, 'f', -1, 64) + "x"
+	case "suspects":
+		return "none new"
 	}
 	return fmtSeconds(r.Threshold)
 }
@@ -353,6 +361,10 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	e.alertMu.Unlock()
 	for _, r := range e.opts.Alerts {
 		for _, t := range tables {
+			if r.Metric == "suspects" {
+				e.checkSuspects(ctx, r, t, now, &changes)
+				continue
+			}
 			var (
 				v            float64
 				text, detail string

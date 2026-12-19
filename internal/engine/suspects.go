@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/ipranges"
 )
 
 // The "suspicious clients" panel lists clients by what they did in the time
@@ -35,11 +36,27 @@ const (
 	burstFactor   = 10  // ...this many times the usual client's busiest minute
 )
 
+// suspectOpts say what the suspicious clients query can use: GeoIP, the
+// WAF table to count blocks in ("" for none), the crawler and cloud lists.
+// The panel lists 15; a blocklist (export) up to limit, with when each was
+// first and last seen. parts adds what each was flagged for as columns of
+// their own (tool, probes, fake_of, failing, burst), for text made without
+// the paths a scanner picked; scan also keeps only scanners, probers and
+// fake crawlers, what the suspects alert rule tells of.
+type suspectOpts struct {
+	geo, crawlers, clouds bool
+	waf                   string
+	export, parts, scan   bool
+	limit                 int
+}
+
+func (e *Engine) suspectOpts(export bool, limit int) suspectOpts {
+	return suspectOpts{geo: e.opts.GeoIP != nil, crawlers: e.crawlers(), clouds: e.clouds(), waf: e.wafTable(), export: export, limit: limit}
+}
+
 // suspectsSQL is the panel's query, with the dashboard's placeholders.
-// waf is the WAF table to count blocks in ("" for none). The panel lists
-// 15; a blocklist (export) up to limit, with when each was first and last
-// seen.
-func suspectsSQL(geo bool, waf string, export bool, limit int) string {
+func suspectsSQL(o suspectOpts) string {
+	geo, waf, export, limit := o.geo, o.waf, o.export, o.limit
 	wafCTE, wafJoin, wafCol, wafWhy := "", "", "", ""
 	if waf != "" {
 		wafCTE = `,
@@ -62,8 +79,30 @@ blocked AS (
 	if geo {
 		geoCols = ",\n       geo_country(client_ip) AS country, geo_org(client_ip) AS network"
 	}
+	// A crawler a client says it is, but whose company doesn't list its
+	// address: looked up once per client that names one.
+	fake, fakeWhy := "CAST(NULL AS VARCHAR)", ""
+	if o.crawlers {
+		fake = "CASE WHEN claim IS NOT NULL THEN fake_bot(claim, client_ip) END"
+		fakeWhy = `,
+         CASE WHEN fake IS NOT NULL THEN format('says it is {} but isn''t', fake) END`
+		if o.clouds {
+			fakeWhy = `,
+         CASE WHEN fake IS NOT NULL THEN format('says it is {} but isn''t{}', fake, coalesce(' (from ' || ip_cloud(client_ip) || ')', '')) END`
+		}
+	}
+	if o.clouds {
+		geoCols += ",\n       ip_cloud(client_ip) AS cloud"
+	}
 	if export {
 		geoCols += ",\n       first_seen, last_seen"
+	}
+	flaggedIf := "tool IS NOT NULL OR probing OR failing OR burst OR waf > 0 OR fake IS NOT NULL"
+	if o.scan {
+		flaggedIf = "tool IS NOT NULL OR probing OR fake IS NOT NULL"
+	}
+	if o.parts || o.scan {
+		geoCols += ",\n       tool, probes, fake AS fake_of, failing, burst"
 	}
 	return fmt.Sprintf(`WITH c AS (
   SELECT CAST({client} AS VARCHAR) AS client_ip,
@@ -72,13 +111,15 @@ blocked AS (
          count(*) FILTER (WHERE probe) AS probes,
          list(DISTINCT path) FILTER (WHERE probe) AS probed,
          max(tool) AS tool,
+         max(claim) AS claim,
          min(time) AS first_seen,
          max(time) AS last_seen
   FROM (
     SELECT {client}, {status}, time,
            regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), %[1]s) AS probe,
            CAST({raw_path} AS VARCHAR) AS path,
-           nullif(regexp_extract(lower(coalesce({ua}, '')), %[2]s, 1), '') AS tool
+           nullif(regexp_extract(lower(coalesce({ua}, '')), %[2]s, 1), '') AS tool,
+           nullif(regexp_extract(lower(coalesce({ua}, '')), %[15]s, 1), '') AS claim
     FROM {t}
     WHERE {where}
   )
@@ -101,12 +142,13 @@ flagged AS (
          probes >= %[4]d AS probing,
          requests >= %[5]d AND n4 >= %[6]g * requests AS failing,
          peak >= greatest(%[7]d, %[8]d * usual_peak) AS burst,
-         %[9]s AS waf
+         %[9]s AS waf,
+         %[16]s AS fake
   FROM c JOIN minutes USING (client_ip) CROSS JOIN usual%[10]s
 )
 SELECT client_ip,
        concat_ws(' · ',
-         CASE WHEN tool IS NOT NULL THEN format('{} user agent', tool) END,
+         CASE WHEN tool IS NOT NULL THEN format('{} user agent', tool) END%[17]s,
          CASE WHEN probing THEN format('{} probes, such as {}', probes,
            array_to_string(list_slice(list_sort(probed), 1, 3), ', ')) END%[13]s,
          CASE WHEN failing THEN format('{:.0f}%% answered 4xx', 100.0 * n4 / requests) END,
@@ -115,13 +157,13 @@ SELECT client_ip,
        peak AS "peak/min",
        round(100.0 * n4 / requests, 1) AS "4xx %%"%[11]s%[12]s
 FROM flagged
-WHERE tool IS NOT NULL OR probing OR failing OR burst OR waf > 0
-ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * probing::INT + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
+WHERE %[18]s
+ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * (fake IS NOT NULL)::INT + 3 * probing::INT + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
          requests DESC, client_ip
 LIMIT %[14]d`,
 		alb.SQLString(probePaths), alb.SQLString(scannerAgents), wafCTE,
 		minProbes, minErrorReqs, minErrorShare, minBurst, burstFactor, blocks, wafJoin,
-		wafCol, geoCols, wafWhy, limit)
+		wafCol, geoCols, wafWhy, limit, alb.SQLString(ipranges.ClaimPattern), fake, fakeWhy, flaggedIf)
 }
 
 // wafTable is the WAF table loaded alongside, if there is one.

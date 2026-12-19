@@ -28,6 +28,74 @@ type DashboardFilter struct {
 	ASN       string `json:"asn,omitempty"`     // the client's network, by GeoIP: AS16509, or -
 	TLS       string `json:"tls,omitempty"`     // a TLS version, such as TLSv1.2, or none for plain HTTP
 	Source    string `json:"source,omitempty"`  // a source's short name, with several sources
+	// Latency: a band of response times, in seconds, as lo-hi (either end
+	// may be left out): 0.5-1, or 10- for 10 s and slower.
+	Latency string `json:"latency,omitempty"`
+
+	// The boards' own: AWS WAF and VPC Flow Logs.
+	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT
+	Rule      string `json:"rule,omitempty"`      // WAF: the rule that decided, or a COUNT rule that matched
+	Label     string `json:"label,omitempty"`     // WAF: a label a rule added
+	Host      string `json:"host,omitempty"`      // WAF: the Host header
+	Dest      string `json:"dest,omitempty"`      // VPC: the destination address
+	Port      string `json:"port,omitempty"`      // VPC: the destination port
+	Protocol  string `json:"protocol,omitempty"`  // VPC: TCP, UDP, ICMP, …
+	Interface string `json:"interface,omitempty"` // VPC: the network interface
+}
+
+// LatencyEdges split response times, in seconds, into the latency
+// heatmap's bands: band 0 is below the first edge, band i is from edge i-1
+// to edge i, and the last band is the last edge and slower.
+var LatencyEdges = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}
+
+// latencyBand is SQL for the band a time in seconds, lat, falls in.
+func latencyBand(lat string) string {
+	var b strings.Builder
+	b.WriteString("CASE")
+	for i, e := range LatencyEdges {
+		fmt.Fprintf(&b, " WHEN %s < %s THEN %d", lat, strconv.FormatFloat(e, 'f', -1, 64), i)
+	}
+	fmt.Fprintf(&b, " ELSE %d END", len(LatencyEdges))
+	return b.String()
+}
+
+// maxLatency is the most seconds a latency filter takes: a week.
+const maxLatency = 7 * 24 * 3600
+
+// latencyRange reads a latency filter: lo-hi in seconds, either end
+// optional, lo below hi.
+func latencyRange(s string) (lo, hi float64, hasLo, hasHi bool, err error) {
+	bad := fmt.Errorf("response-time filter %q: give a range in seconds, such as 0.5-1, or 10- for 10 s and slower", s)
+	a, b, ok := strings.Cut(strings.TrimSpace(s), "-")
+	if !ok || len(s) > 40 {
+		return 0, 0, false, false, bad
+	}
+	read := func(v string) (float64, bool, error) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return 0, false, nil
+		}
+		for _, r := range v {
+			if !(r >= '0' && r <= '9' || r == '.') {
+				return 0, false, bad
+			}
+		}
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f < 0 || f > maxLatency {
+			return 0, false, bad
+		}
+		return f, true, nil
+	}
+	if lo, hasLo, err = read(a); err != nil {
+		return
+	}
+	if hi, hasHi, err = read(b); err != nil {
+		return
+	}
+	if !hasLo && !hasHi || hasLo && hasHi && hi <= lo {
+		return 0, 0, false, false, bad
+	}
+	return lo, hi, hasLo, hasHi, nil
 }
 
 // tlsVersions are the TLS filter's values, as the SQL each one stands for:
@@ -102,6 +170,9 @@ type DashboardPanel struct {
 
 // Dashboard is everything the incident view draws.
 type Dashboard struct {
+	// Kind: http for HTTP logs; waf or vpc for the boards of AWS WAF and
+	// VPC Flow Logs, whose panels are their own.
+	Kind     string               `json:"kind"`
 	Table    string               `json:"table"`
 	Tables   []string             `json:"tables"` // every table the dashboard can chart
 	Format   string               `json:"format"`
@@ -117,11 +188,23 @@ type Dashboard struct {
 	CompareTo     string `json:"compare_to"`
 	CompareNote   string `json:"compare_note,omitempty"`
 	BucketSeconds int    `json:"bucket_seconds"`
-	// HeatSeconds is the target heatmap's bucket, coarser than the charts'.
-	HeatSeconds int                        `json:"heat_seconds"`
-	Filter      DashboardFilter            `json:"filter"`
-	Panels      map[string]*DashboardPanel `json:"panels"`
-	Groups      []string                   `json:"groups"`
+	// HeatSeconds is the heatmaps' bucket, coarser than the charts'; their
+	// first starts at HeatFrom (From, back to the minute), so each holds
+	// whole minutes.
+	HeatSeconds int    `json:"heat_seconds"`
+	HeatFrom    string `json:"heat_from,omitempty"`
+	// Approx: the range is long and the table big, so the totals, the
+	// series and the latency heatmap were read from per-minute summaries.
+	// Their counts are exact; p50/p95/p99 are within a few percent.
+	Approx bool `json:"approx,omitempty"`
+	// ApproxBand: the normal range was read from the summaries, at any
+	// range: its counts are exact, its p95 within a few percent.
+	ApproxBand bool `json:"approx_band,omitempty"`
+	// LatencyEdges: the latency heatmap's bands, as LatencyEdges.
+	LatencyEdges []float64                  `json:"latency_edges"`
+	Filter       DashboardFilter            `json:"filter"`
+	Panels       map[string]*DashboardPanel `json:"panels"`
+	Groups       []string                   `json:"groups"`
 	// Phases name the parts a request's time splits into, as the series'
 	// ph0, ph1… columns (average seconds) and the time_paths panel show.
 	Phases []string `json:"phases"`
@@ -234,7 +317,11 @@ var baselineSQL = fmt.Sprintf(`WITH hist AS (
   WHERE time >= {from} - INTERVAL %[2]d DAY AND time < {to} - INTERVAL 1 DAY
     AND {conds}
   GROUP BY 1, 2
-), grid AS (
+), `, baselineDays+1, baselineDays) + baselineRest
+
+// baselineRest is the normal range after its hist: the grid of buckets
+// and days, and the lows and highs.
+var baselineRest = fmt.Sprintf(`grid AS (
   SELECT b.generate_series AS bucket, d.k
   FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval}) b, range(1, %[1]d) d(k)
   WHERE b.generate_series - to_days(CAST(d.k AS INTEGER)) >= {data_from}
@@ -254,7 +341,7 @@ HAVING count(*) >= %[3]d
 ORDER BY bucket`, baselineDays+1, baselineDays, minBaselineDays)
 
 // ErrNoDashboard means no table has HTTP logs to chart.
-var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access): use SQL for these")
+var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway), AWS WAF and VPC Flow Logs: use SQL for these")
 
 // bucketSizes are the chart resolutions, smallest first.
 var bucketSizes = []int{60, 300, 600, 900, 1800, 3600, 10800, 21600, 43200, 86400}
@@ -326,7 +413,9 @@ func (f DashboardFilter) check() error {
 	for _, v := range []struct{ what, s string }{
 		{"load balancer", f.Group}, {"path", f.Path}, {"target", f.Target}, {"client", f.ClientIP},
 		{"user agent", f.UserAgent}, {"kind-of-client", f.UAKind}, {"status", f.Status}, {"country", f.Country}, {"network", f.ASN}, {"TLS version", f.TLS},
-		{"source", f.Source},
+		{"source", f.Source}, {"response-time", f.Latency},
+		{"action", f.Action}, {"rule", f.Rule}, {"label", f.Label}, {"host", f.Host}, {"destination", f.Dest},
+		{"port", f.Port}, {"protocol", f.Protocol}, {"network interface", f.Interface},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err
@@ -344,7 +433,26 @@ func pathPattern(path string) string {
 		`'/[0-9]+(/|$)', '/{n}\1', 'g'), '/[0-9]+(/|$)', '/{n}\1', 'g')`
 }
 
-func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool) ([]string, error) {
+// quote writes a filter's value into SQL as a literal, for SQL that is
+// shown and can be run again from the SQL view.
+func quote(v string) string { return alb.SQLString(v) }
+
+// sqlArgs collects filter values bound as parameters, for SQL that only
+// runs here: bind keeps the value and writes its placeholder, so the
+// values line up with the placeholders in the order the SQL names them.
+type sqlArgs []any
+
+func (a *sqlArgs) bind(v string) string {
+	*a = append(*a, v)
+	return "?"
+}
+
+// where turns f into conditions on table, each value written by lit:
+// quote, or a sqlArgs' bind.
+func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool, lit func(string) string) ([]string, error) {
+	if err := f.boardOnly(); err != nil {
+		return nil, err
+	}
 	var w []string
 	for _, g := range []struct{ fn, v string }{{"geo_country", f.Country}, {"geo_asn", f.ASN}} {
 		if g.v == "" {
@@ -353,29 +461,29 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool) ([]str
 		if !geo {
 			return nil, ErrNoGeoIP
 		}
-		c, err := geoWhere(table, d.Client, g.fn, g.v)
+		c, err := geoWhere(table, d.Client, g.fn, g.v, lit)
 		if err != nil {
 			return nil, err
 		}
 		w = append(w, c)
 	}
 	if f.Group != "" {
-		w = append(w, d.Group+" = "+alb.SQLString(f.Group))
+		w = append(w, d.Group+" = "+lit(f.Group))
 	}
 	if f.Path != "" {
-		w = append(w, pathPattern(d.Path)+" = "+alb.SQLString(f.Path))
+		w = append(w, pathPattern(d.Path)+" = "+lit(f.Path))
 	}
 	if f.Target != "" {
-		w = append(w, d.Target+" = "+alb.SQLString(f.Target))
+		w = append(w, d.Target+" = "+lit(f.Target))
 	}
 	if f.ClientIP != "" {
-		w = append(w, d.Client+" = "+alb.SQLString(f.ClientIP))
+		w = append(w, d.Client+" = "+lit(f.ClientIP))
 	}
 	if f.UserAgent != "" {
-		w = append(w, "coalesce("+d.UserAgent+", '') = "+alb.SQLString(f.UserAgent))
+		w = append(w, "coalesce("+d.UserAgent+", '') = "+lit(f.UserAgent))
 	}
 	if f.UAKind != "" {
-		c, err := uaKindWhere(table, d.UserAgent, f.UAKind)
+		c, err := uaKindWhere(table, d.UserAgent, f.UAKind, lit)
 		if err != nil {
 			return nil, err
 		}
@@ -390,6 +498,21 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool) ([]str
 			return nil, fmt.Errorf("TLS filter %q: use SSLv3, TLSv1, TLSv1.1, TLSv1.2, TLSv1.3 or none", f.TLS)
 		}
 		w = append(w, tlsExpr(d.TLSProtocol)+" "+cond)
+	}
+	if f.Latency != "" {
+		lo, hi, hasLo, hasHi, err := latencyRange(f.Latency)
+		if err != nil {
+			return nil, err
+		}
+		lat := "(" + d.Latency + ")"
+		if hasLo {
+			w = append(w, lat+" >= "+strconv.FormatFloat(lo, 'f', -1, 64))
+		} else {
+			w = append(w, lat+" >= 0")
+		}
+		if hasHi {
+			w = append(w, lat+" < "+strconv.FormatFloat(hi, 'f', -1, 64))
+		}
 	}
 	switch s := strings.ToLower(strings.TrimSpace(f.Status)); {
 	case s == "":
@@ -415,8 +538,9 @@ func snake(s string) string {
 // the filters as SQL conditions on the table.
 type dashScope struct {
 	tbl              *tableSet
-	spec             *logformat.Dash
-	dataFrom, dataTo time.Time // the table's first and last time (exclusive)
+	spec             *logformat.Dash // nil for a board
+	board            *boardSpec      // nil for HTTP logs
+	dataFrom, dataTo time.Time       // the table's first and last time (exclusive)
 	from, to         time.Time
 	conds            []string
 	charted          []string // every table the dashboard can chart
@@ -427,7 +551,7 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	var tbl *tableSet
 	var charted []string
 	for _, t := range e.tablesNow() {
-		if t.format.Dash == nil {
+		if t.format.Dash == nil && boards[t.format.Name] == nil {
 			continue
 		}
 		charted = append(charted, t.name)
@@ -442,6 +566,10 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 		return nil, ErrNoDashboard
 	}
 	spec := tbl.format.Dash
+	var board *boardSpec
+	if spec == nil {
+		board = boards[tbl.format.Name]
+	}
 	t := tbl.name
 
 	var minT, maxT *time.Time
@@ -486,18 +614,41 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	if err := req.Filter.check(); err != nil {
 		return nil, err
 	}
-	conds, err := req.Filter.where(spec, t, e.opts.GeoIP != nil)
+	var conds []string
+	if board != nil {
+		if conds, err = board.where(req.Filter, t, e.opts.GeoIP != nil); err == nil {
+			conds, err = e.sourceCond(conds, req.Filter.Source, quote)
+		}
+	} else {
+		conds, err = e.httpConds(spec, t, req.Filter, quote)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if req.Filter.Source != "" {
-		c, err := e.sourceWhere(req.Filter.Source)
-		if err != nil {
-			return nil, err
-		}
-		conds = append(conds, c)
+	return &dashScope{tbl: tbl, spec: spec, board: board, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, charted: charted}, nil
+}
+
+// httpConds is f as conditions on HTTP logs' table t, each value written
+// by lit. The scope's are quoted; SQL that runs here alone can bind them
+// instead.
+func (e *Engine) httpConds(spec *logformat.Dash, t string, f DashboardFilter, lit func(string) string) ([]string, error) {
+	conds, err := f.where(spec, t, e.opts.GeoIP != nil, lit)
+	if err != nil {
+		return nil, err
 	}
-	return &dashScope{tbl: tbl, spec: spec, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, charted: charted}, nil
+	return e.sourceCond(conds, f.Source, lit)
+}
+
+// sourceCond adds the source filter, if any, to conds.
+func (e *Engine) sourceCond(conds []string, source string, lit func(string) string) ([]string, error) {
+	if source == "" {
+		return conds, nil
+	}
+	c, err := e.sourceWhere(source, lit)
+	if err != nil {
+		return nil, err
+	}
+	return append(conds, c), nil
 }
 
 // Dashboard runs the incident view's queries for one table and time range.
@@ -506,6 +657,9 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	sc, err := e.scope(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if sc.board != nil {
+		return e.board(ctx, sc, req, started)
 	}
 	tbl, spec, t := sc.tbl, sc.spec, sc.tbl.name
 	dataFrom, dataTo, from, to, conds := sc.dataFrom, sc.dataTo, sc.from, sc.to, sc.conds
@@ -516,6 +670,11 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
 	where := strings.Join(append([]string{inRange}, conds...), "\n  AND ")
+	heatFrom := from.Truncate(time.Minute)
+	// Per-minute summaries answer the long ranges of big tables, when the
+	// filters are ones they keep.
+	summed := e.hasRollup(t) && rollupFilter(req.Filter)
+	useRollup := summed && span > rollupLongRange
 	// The range and the period it is compared with, as long, for the "vs
 	// before" figures and the "what changed" panel. They never overlap, so
 	// {cur} tells them apart.
@@ -529,6 +688,7 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 		both = fmt.Sprintf("(%s OR (time >= %s AND time < %s))", inRange, tsLiteral(cmpFrom), tsLiteral(cmpTo))
 	}
 	prevWhere := strings.Join(append([]string{both}, conds...), "\n  AND ")
+	prevOnly := strings.Join(append([]string{fmt.Sprintf("time >= %s AND time < %s", tsLiteral(cmpFrom), tsLiteral(cmpTo))}, conds...), "\n  AND ")
 
 	// Placeholders in the queries below, filled from the format's mapping.
 	own := "false" // the front end answered 5xx itself
@@ -576,6 +736,8 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 		"{from}", tsLiteral(from), "{to}", tsLiteral(to),
 		"{conds}", condsSQL(conds),
 		"{data_from}", tsLiteral(dataFrom), "{data_to}", tsLiteral(dataTo),
+		"{heat_from}", tsLiteral(heatFrom),
+		"{rconds}", condsSQL(rollupConds(req.Filter)), "{prev_only}", prevOnly,
 	)
 	fields := strings.NewReplacer(
 		"{status}", spec.Status, "{upstream}", spec.Upstream, "{own}", own,
@@ -676,17 +838,6 @@ GROUP BY 1
 ORDER BY {target_order}, requests DESC
 LIMIT 10`),
 
-		"clients": q(`SELECT {client} AS client_ip,
-       count(*) AS requests,
-       round(100.0 * count(*) / sum(count(*)) OVER (), 2) AS "share %",
-       count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS "4xx",
-       count(*) FILTER (WHERE {status} >= 500) AS "5xx"
-FROM {t}
-WHERE {where}
-GROUP BY 1
-ORDER BY requests DESC
-LIMIT 10`),
-
 		// Each user agent read once (ua-parser's rules, bundled).
 		"user_agents": q(`SELECT user_agent, ua_kind(user_agent) AS kind, ` + uaSoftware("user_agent") + ` AS software,
        requests, clients, "4xx", "5xx"
@@ -747,10 +898,18 @@ ORDER BY requests DESC
 LIMIT 50`),
 	}
 
-	// Where the clients are, by GeoIP: each client looked up once.
+	// The busiest clients, with where they are (GeoIP) and whose cloud
+	// they are in (the cloud lists): each looked up once.
+	clientCols := ""
 	if geo {
-		queries["clients"] = q(`SELECT client_ip, requests, "share %", "4xx", "5xx",
-       geo_country(client_ip) AS country, geo_org(client_ip) AS network
+		clientCols += `,
+       geo_country(client_ip) AS country, geo_org(client_ip) AS network`
+	}
+	if e.clouds() {
+		clientCols += `,
+       ip_cloud(client_ip) AS cloud`
+	}
+	queries["clients"] = q(`SELECT client_ip, requests, "share %", "4xx", "5xx"` + clientCols + `
 FROM (
   SELECT CAST({client} AS VARCHAR) AS client_ip,
          count(*) AS requests,
@@ -764,6 +923,8 @@ FROM (
   LIMIT 10
 )
 ORDER BY requests DESC`)
+	// Where the clients are, by GeoIP: each client looked up once.
+	if geo {
 		byClient := `WITH c AS (
   SELECT CAST({client} AS VARCHAR) AS ip,
          count(*) AS n,
@@ -796,7 +957,7 @@ ORDER BY requests DESC
 LIMIT 10`)
 	}
 
-	queries["suspects"] = q(suspectsSQL(geo, e.wafTable(), false, 15))
+	queries["suspects"] = q(suspectsSQL(e.suspectOpts(false, 15)))
 	// Errors by target over time: the busiest targets and the ones with the
 	// most 5xx (12 at most), in buckets of about a 60th of the range.
 	queries["target_heat"] = q(`WITH per AS (
@@ -809,7 +970,7 @@ LIMIT 10`)
   UNION
   (SELECT target FROM per WHERE n5 > 0 ORDER BY n5 DESC, target LIMIT 4)
 )
-SELECT time_bucket({heat_interval}, time, {from}) AS bucket, {target} AS {target_col},
+SELECT time_bucket({heat_interval}, time, {heat_from}) AS bucket, {target} AS {target_col},
        count(*) AS requests,
        count(*) FILTER (WHERE {status} >= 500) AS "5xx"
 FROM {t}
@@ -817,6 +978,19 @@ WHERE {where}
   AND {target} IN (SELECT target FROM top)
 GROUP BY 1, 2
 ORDER BY 2, 1`)
+	// How long requests took over time, in bands: what a p95 line hides,
+	// such as two speeds of request, or many piling up at a timeout.
+	queries["latency_heat"] = q(`SELECT time_bucket({heat_interval}, time, {heat_from}) AS bucket, ` + latencyBand("lat") + ` AS band,
+       count(*) AS requests,
+       count(*) FILTER (WHERE s >= 500) AS "5xx"
+FROM (
+  SELECT time, ({lat}) AS lat, {status} AS s
+  FROM {t}
+  WHERE {where}
+    AND {ok}
+)
+GROUP BY 1, 2
+ORDER BY 1, 2`)
 	// The paths that take the most time, all told: where a slowdown costs
 	// most, split into the parts of a request's time.
 	if len(spec.Phases) > 0 {
@@ -843,8 +1017,19 @@ LIMIT 10`)
 	}
 	// The normal range: what the previous days looked like at the same time
 	// of day, for ranges where a time of day means something.
+	approxBand := false
 	if bucket < 86400 && span <= maxBaselineSpan {
-		queries["baseline"] = q(baselineSQL)
+		if approxBand = summed; summed {
+			// Eight days of the table: the summaries, at any range.
+			queries["baseline"] = q("WITH " + rollupBaselineHist(t, from, to) + ", " + baselineRest)
+		} else {
+			queries["baseline"] = q(baselineSQL)
+		}
+	}
+	if useRollup {
+		queries["totals"] = q(rollupTotalsSQL(t, spec, from, to, cmpFrom, cmpTo))
+		queries["series"] = q(rollupSeriesSQL(t, spec, from, to))
+		queries["latency_heat"] = q(rollupLatencyHeatSQL(t, from, to))
 	}
 	if spec.TLSProtocol != "" {
 		tq := strings.NewReplacer("{tls_proto}", tlsExpr(spec.TLSProtocol), "{tls_cipher}", tlsExpr(spec.TLSCipher))
@@ -879,6 +1064,7 @@ LIMIT 50`)
 	}
 
 	d := &Dashboard{
+		Kind:          "http",
 		Traceable:     tbl.format.Trace != nil,
 		GeoIP:         geo,
 		TraceIDColumn: traceID,
@@ -896,6 +1082,10 @@ LIMIT 50`)
 		CompareNote:   cmpNote,
 		BucketSeconds: bucket,
 		HeatSeconds:   heatBucket,
+		HeatFrom:      heatFrom.Format(time.RFC3339),
+		Approx:        useRollup,
+		ApproxBand:    approxBand,
+		LatencyEdges:  LatencyEdges,
 		Filter:        req.Filter,
 		Panels:        make(map[string]*DashboardPanel, len(queries)),
 		Groups:        []string{},

@@ -72,6 +72,35 @@ func TestSlackText(t *testing.T) {
 	}
 }
 
+func TestDigestBody(t *testing.T) {
+	m := Message{State: "digest", At: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Source: "./logs",
+		Lines: []string{"Daily digest, Thu 18 Dec 09:00 to Fri 19 Dec 09:00 CET",
+			"alb_logs: 1,234 requests · 5xx 0.3%", "  Most 5xx: `/x/<!channel>&` 3"},
+		Data: map[string]any{"tables": 1}}
+	s := slackText(m)
+	want := ":bar_chart: *Daily digest, Thu 18 Dec 09:00 to Fri 19 Dec 09:00 CET*\nalb_logs: 1,234 requests · 5xx 0.3%\n• Most 5xx: `/x/&lt;!channel&gt;&amp;` 3\nLogs: `./logs`"
+	if s != want {
+		t.Errorf("slack:\n%s\nwant\n%s", s, want)
+	}
+	b, err := m.body(JSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v map[string]any
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	if v["type"] != "digest" || v["state"] != "digest" || !strings.HasPrefix(v["message"].(string), "Daily digest") ||
+		strings.Count(v["message"].(string), "\n") != 2 || v["digest"].(map[string]any)["tables"] != 1.0 {
+		t.Errorf("json: %s", b)
+	}
+	// An alert has no digest field.
+	b, _ = Message{State: "firing", Rule: "5xx>2%"}.body(JSON)
+	if strings.Contains(string(b), "digest") {
+		t.Errorf("alert json: %s", b)
+	}
+}
+
 // hook is a webhook server that answers with the codes given, then 200.
 type hook struct {
 	mu     sync.Mutex

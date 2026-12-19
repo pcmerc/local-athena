@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -87,13 +88,16 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	if err != nil {
 		return nil, err
 	}
+	if sc.spec == nil {
+		return nil, errors.New("the blocklist is made from HTTP logs' suspicious clients: pick an HTTP table")
+	}
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
 	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
 	// The format's fields first, the range and filters last, so a filter
 	// value is never read as a placeholder.
 	q := strings.NewReplacer("{client}", sc.spec.Client, "{status}", sc.spec.Status,
 		"{raw_path}", sc.spec.Path, "{ua}", sc.spec.UserAgent).Replace(
-		suspectsSQL(e.opts.GeoIP != nil, e.wafTable(), true, MaxBlocklist+1))
+		suspectsSQL(e.suspectOpts(true, MaxBlocklist+1)))
 	q = strings.NewReplacer("{t}", sc.tbl.name, "{from}", tsLiteral(sc.from), "{to}", tsLiteral(sc.to),
 		"{where}", where).Replace(q)
 	res, err := e.Query(ctx, q, MaxBlocklist+1, "")

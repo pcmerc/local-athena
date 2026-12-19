@@ -32,6 +32,7 @@ var ALB = func() *Format {
        target_processing_time AS target_s,
        CASE WHEN target_ip IS NULL THEN '-' ELSE target_ip || ':' || coalesce(CAST(target_port AS VARCHAR), '') END AS target,
        error_reason, trace_id`,
+			Method: "request_verb", URL: "request_url", UserAgent: "user_agent",
 		},
 		Dash: &Dash{
 			Status:      "elb_status_code",

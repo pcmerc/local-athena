@@ -112,7 +112,7 @@ func (f *Format) Docs() map[string]string {
 }
 
 // All lists the formats, in the order their tables are listed.
-var All = []*Format{ALB, NLB, ELB, CloudFront, S3, VPC, WAF, CloudTrail}
+var All = []*Format{ALB, NLB, ELB, CloudFront, S3, Web, APIGateway, VPC, WAF, CloudTrail}
 
 // ByName finds a format by its short name or an alias.
 func ByName(name string) *Format {
@@ -126,6 +126,10 @@ func ByName(name string) *Format {
 		name = "vpc"
 	case "trail", "ct":
 		name = "cloudtrail"
+	case "nginx", "apache", "httpd", "access":
+		name = "web"
+	case "apigateway", "api-gateway", "api":
+		name = "apigw"
 	}
 	for _, f := range All {
 		if f.Name == name {
@@ -187,8 +191,17 @@ func IsCandidate(name string) bool {
 			return true
 		}
 	}
-	return false
+	// Web servers' logs, as logrotate leaves them (access.log.1,
+	// access.log.2.gz, Apache's access_log and ssl_access_log.20261219),
+	// and what Firehose writes to S3, which can hold any kind.
+	return rotatedLog.MatchString(lower) || firehoseName.MatchString(lower)
 }
+
+var (
+	rotatedLog = regexp.MustCompile(`(?:\.log|_log)(?:[.-][0-9]+)?(?:\.gz)?$`)
+	// stream-version-YYYY-MM-DD-HH-MM-SS-random
+	firehoseName = regexp.MustCompile(`^.+-[0-9]+-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9a-f-]{8,}(?:\.gz)?$`)
+)
 
 // ErrUnknown means a file's contents match no format.
 var ErrUnknown = errors.New("not a known AWS log format")

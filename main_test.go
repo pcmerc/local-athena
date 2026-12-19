@@ -131,13 +131,15 @@ func TestFollowChecks(t *testing.T) {
 		c     cli
 		dates engine.DateRange
 	}{
-		"-e":               {cli{follow: true, followEvery: time.Minute, execute: "SELECT 1"}, engine.DateRange{}},
-		"--repl":           {cli{follow: true, followEvery: time.Minute, repl: true}, engine.DateRange{}},
-		"too often":        {cli{follow: true, followEvery: 5 * time.Second}, engine.DateRange{}},
-		"past":             {ok, engine.DateRange{Until: day("2026-12-18")}},
-		"alert, no follow": {cli{followEvery: time.Minute, alerts: alertFlags{{Text: "5xx>2%"}}}, engine.DateRange{}},
-		"quiet too long":   {cli{follow: true, followEvery: time.Minute, alertQuiet: 25 * time.Hour}, engine.DateRange{}},
-		"quiet negative":   {cli{follow: true, followEvery: time.Minute, alertQuiet: -time.Second}, engine.DateRange{}},
+		"-e":                {cli{follow: true, followEvery: time.Minute, execute: "SELECT 1"}, engine.DateRange{}},
+		"--repl":            {cli{follow: true, followEvery: time.Minute, repl: true}, engine.DateRange{}},
+		"too often":         {cli{follow: true, followEvery: 5 * time.Second}, engine.DateRange{}},
+		"past":              {ok, engine.DateRange{Until: day("2026-12-18")}},
+		"alert, no follow":  {cli{followEvery: time.Minute, alerts: alertFlags{{Text: "5xx>2%"}}}, engine.DateRange{}},
+		"quiet too long":    {cli{follow: true, followEvery: time.Minute, alertQuiet: 25 * time.Hour}, engine.DateRange{}},
+		"quiet negative":    {cli{follow: true, followEvery: time.Minute, alertQuiet: -time.Second}, engine.DateRange{}},
+		"digest, no follow": {cli{followEvery: time.Minute, digest: "09:00", notify: listFlag{"https://example.com/h"}}, engine.DateRange{}},
+		"digest, no notify": {cli{follow: true, followEvery: time.Minute, digest: "09:00"}, engine.DateRange{}},
 	} {
 		if err := checkFollow(c.c, c.dates, now); err == nil {
 			t.Errorf("%s: no error", name)
@@ -184,6 +186,7 @@ func TestCheckCheck(t *testing.T) {
 		"follow":  {alerts: rule, follow: true},
 		"execute": {alerts: rule, execute: "SELECT 1"},
 		"repl":    {alerts: rule, repl: true},
+		"digest":  {alerts: rule, digest: "09:00"},
 	} {
 		if checkCheck(c) == nil {
 			t.Errorf("%s: no error", name)
@@ -235,6 +238,10 @@ func TestNotifyTargets(t *testing.T) {
 	ts, err := notifyTargets(cli{follow: true, alerts: rules, notify: listFlag{"env:HOOK", "https://example.com/h"}}, getenv)
 	if err != nil || len(ts) != 2 || ts[0].Label != "Slack (hooks.slack.com)" || ts[1].Label != "JSON (example.com)" {
 		t.Errorf("%+v %v", ts, err)
+	}
+	// A digest alone is reason enough for a webhook.
+	if ts, err := notifyTargets(cli{follow: true, digest: "09:00", notify: listFlag{"https://example.com/h"}}, getenv); err != nil || len(ts) != 1 {
+		t.Errorf("digest: %+v %v", ts, err)
 	}
 	if ts, err := notifyTargets(cli{follow: true, alerts: rules}, getenv); ts != nil || err != nil {
 		t.Errorf("none: %v %v", ts, err)
@@ -332,6 +339,7 @@ func TestCheckExport(t *testing.T) {
 		"-e":          func(c *cli) { c.execute = "select 1" },
 		"alert":       func(c *cli) { c.alerts.Set("5xx>1%") },
 		"notify":      func(c *cli) { c.notify = listFlag{"https://example.com/x"} },
+		"digest":      func(c *cli) { c.digest = "09:00" },
 	}
 	for name, f := range bad {
 		c := ok
@@ -447,5 +455,34 @@ func TestSourcesKey(t *testing.T) {
 	}
 	if _, err := uniqueSources([]string{"./logs", " "}); err == nil {
 		t.Error("an empty source was taken")
+	}
+}
+
+func TestCheckAsk(t *testing.T) {
+	for _, c := range []cli{{ask: true}, {ask: true, follow: true}, {check: true}, {repl: true}} {
+		if err := checkAsk(c); err != nil {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+	for name, c := range map[string]cli{
+		"check":  {ask: true, check: true},
+		"export": {ask: true, export: true},
+		"-e":     {ask: true, execute: "SELECT 1"},
+		"repl":   {ask: true, repl: true},
+	} {
+		if checkAsk(c) == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestParseRollups(t *testing.T) {
+	for in, want := range map[string]int64{"auto": 0, "": 0, "ON": 1, "off": -1} {
+		if got, err := parseRollups(in); err != nil || got != want {
+			t.Errorf("%q: %d, %v", in, got, err)
+		}
+	}
+	if _, err := parseRollups("5m"); err == nil {
+		t.Error("5m taken")
 	}
 }

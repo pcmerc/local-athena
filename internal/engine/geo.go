@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	duckdb "github.com/duckdb/duckdb-go/v2"
-	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/geoip"
 )
 
@@ -100,13 +99,13 @@ var (
 
 // geoWhere is the condition for a country or ASN filter on the dashboard:
 // clients looked up once each, not once per row. "-" means unknown.
-func geoWhere(table, client, fn, value string) (string, error) {
+func geoWhere(table, client, fn, value string, lit func(string) string) (string, error) {
 	var match string
 	switch v := strings.TrimSpace(value); {
 	case v == "-":
 		match = fn + "(ip) IS NULL"
 	case fn == "geo_country" && countryFilter.MatchString(v):
-		match = fn + "(ip) = " + alb.SQLString(strings.ToUpper(v))
+		match = fn + "(ip) = " + lit(strings.ToUpper(v))
 	case fn == "geo_asn" && asnFilter.MatchString(v):
 		n, err := strconv.ParseUint(asnFilter.FindStringSubmatch(v)[1], 10, 32)
 		if err != nil {
