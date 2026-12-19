@@ -8,7 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.1
 	github.com/aws/smithy-go v1.31.0
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
-	github.com/klauspost/compress v1.20.2
+	github.com/klauspost/compress v1.21.0
 	github.com/mattn/go-runewidth v0.0.33
 	github.com/maxmind/mmdbwriter v1.2.0
 	github.com/oschwald/maxminddb-golang/v2 v2.10.0
