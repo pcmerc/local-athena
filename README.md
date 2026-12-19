@@ -190,6 +190,10 @@ The **SQL** view:
   tab remembers its choice.
 - Progress bar and **Cancel** for long queries, plus a history of what you ran.
 
+**Aa** in the top bar sets the text size for the whole UI (90% to 150%;
+`Ctrl/⌘+Alt+=` and `Ctrl/⌘+Alt+−` step it, `Ctrl/⌘+Alt+0` resets it). The
+browser remembers the choice.
+
 The server listens on `127.0.0.1` only, checks the `Host` header (so other
 websites can't reach it through DNS rebinding), and requires a random token
 generated on each run. The `Host` check stays on with `--host 0.0.0.0` too:
