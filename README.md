@@ -784,6 +784,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc` or `waf` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
+| `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
 | `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m` (see [Alerts](#alerts)); repeatable or comma-separated |
@@ -804,6 +805,41 @@ disappeared (or now fall outside `--since`/`--until`) are removed from the
 table, so the table always matches what is on disk. The cache is a regular
 DuckDB database, so you can open it with the `duckdb` CLI as well. Only one
 process can have it open for writing at a time.
+
+### Cleaning up the cache
+
+Each source gets its own cache database, and S3 sources their own downloads,
+so a cache folder used for many sources keeps growing. local-athena cleans
+it up as it goes: every run marks the cache of the source it reads as used
+(again every 20 minutes while it runs), and at start it removes the cache
+database and S3 downloads of any source no run has used for 30 days. Opening
+such a source again imports (and downloads) it again.
+
+```bash
+local-athena cache                          # what is cached, how big, and when it was last used
+local-athena cache prune --older-than 7d    # remove what no run used for a week, now
+local-athena cache prune --dry-run          # just list what would go
+local-athena ./logs --cache-max-age 90d     # keep things longer (off: never remove anything)
+```
+
+```text
+in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
+35 days ago        11.0 MB  database  old-logs-8ff2756447.duckdb  (goes at the next start)
+40 days ago       812.4 MB  s3        s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/  (goes at the next start)
+```
+
+- Only cache databases (`db/`) and S3 downloads (`s3/`) are removed. GeoIP
+  databases, dashboard events, saved queries and the REPL history stay.
+- S3 downloads are judged file by file: a file goes only when no source
+  that covers it (an `s3://` prefix it is under) has been used within the
+  age, so a longer prefix you still use keeps its files.
+- Nothing is removed that was used in the last hour: a running local-athena
+  marks its cache every 20 minutes, so another one never pulls it away.
+- When a version with cleanup first runs, whatever is cached already counts
+  as used that day, so nothing goes for 30 days after an upgrade.
+- Links in the cache are never followed. Folders local-athena makes in it
+  are private to you (`0700`), and so is a new REPL history (`0600`), since
+  they hold your logs and the queries you typed.
 
 ## Development
 

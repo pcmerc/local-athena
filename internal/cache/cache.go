@@ -1,0 +1,458 @@
+// Package cache keeps --cache-dir from growing without end. Each run marks
+// the cache of the source it reads as used (the cache database's time, and a
+// marker file in the source's S3 download folder); what no run has used for
+// a while can then be removed: whole cache databases, and S3 downloads that
+// no recently used source covers.
+//
+// Only db/ and s3/ under the cache folder are ever touched. GeoIP databases,
+// dashboard events, the REPL history and anything else are left alone.
+// Removal never follows a link: it goes through os.Root, and links found
+// inside are skipped.
+package cache
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	// Marker is the file in an S3 download folder whose time says when a
+	// source last used it.
+	Marker = ".local-athena-used"
+	// sinceFile is made the first time a run keeps track. Whatever was
+	// cached before it gets a fresh start then, rather than being judged by
+	// times that said nothing about use.
+	sinceFile = ".cleanup-since"
+)
+
+// Entry is one thing in the cache: a source's cache database, or a source's
+// S3 downloads.
+type Entry struct {
+	Kind     string    `json:"kind"` // "database" or "s3"
+	Name     string    `json:"name"` // the file name, or the s3:// URI
+	Path     string    `json:"path"`
+	Bytes    int64     `json:"bytes"`
+	Files    int       `json:"files"`
+	LastUsed time.Time `json:"last_used"`
+}
+
+const (
+	// KeepEvery is how often a running local-athena marks its source as
+	// used again.
+	KeepEvery = 20 * time.Minute
+	// MinAge is the least age Prune takes, so that it never removes the
+	// cache of a local-athena that is running now.
+	MinAge = time.Hour
+)
+
+// KeepUsing marks db and s3Dir as used every KeepEvery until ctx is done,
+// so that a long-running local-athena's cache never looks unused.
+func KeepUsing(ctx context.Context, cacheDir, db, s3Dir string) {
+	t := time.NewTicker(KeepEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			Use(cacheDir, db, s3Dir, now)
+		}
+	}
+}
+
+// Use records that this run reads db (a cache database; "" for none) and
+// s3Dir (an S3 download folder; "" for none) at now.
+func Use(cacheDir, db, s3Dir string, now time.Time) error {
+	start(cacheDir, now)
+	var first error
+	keep := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	if db != "" {
+		for _, p := range dbFiles(db) {
+			if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+				keep(os.Chtimes(p, now, now))
+			}
+		}
+	}
+	if s3Dir != "" {
+		keep(touchMarker(s3Dir, now))
+	}
+	return first
+}
+
+func dbFiles(db string) []string { return []string{db, db + ".wal"} }
+
+func touchMarker(dir string, now time.Time) error {
+	p := filepath.Join(dir, Marker)
+	fi, err := os.Lstat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		f.Close()
+	case err != nil:
+		return err
+	case !fi.Mode().IsRegular():
+		return nil // not ours; leave it
+	}
+	return os.Chtimes(p, now, now)
+}
+
+// start gives what was cached before tracking began its fresh start, once.
+func start(cacheDir string, now time.Time) {
+	since := filepath.Join(cacheDir, sinceFile)
+	if _, err := os.Lstat(since); !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if _, err := os.Stat(cacheDir); err != nil {
+		return // nothing cached yet
+	}
+	if ents, err := os.ReadDir(filepath.Join(cacheDir, "db")); err == nil {
+		for _, e := range ents {
+			if e.Type().IsRegular() && (strings.HasSuffix(e.Name(), ".duckdb") || strings.HasSuffix(e.Name(), ".duckdb.wal")) {
+				os.Chtimes(filepath.Join(cacheDir, "db", e.Name()), now, now)
+			}
+		}
+	}
+	if ents, err := os.ReadDir(filepath.Join(cacheDir, "s3")); err == nil {
+		for _, e := range ents {
+			if e.IsDir() {
+				touchMarker(filepath.Join(cacheDir, "s3", e.Name()), now)
+			}
+		}
+	}
+	if f, err := os.OpenFile(since, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+		f.WriteString(now.UTC().Format(time.RFC3339) + "\n")
+		f.Close()
+	}
+}
+
+// file is one S3 download, with the time the newest use of any source
+// covering it says.
+type file struct {
+	rel   string // slash path under s3/
+	group string // the folder of the nearest marker, or the bucket's
+	bytes int64
+	used  time.Time
+}
+
+// List returns what is in the cache, most recently used first.
+func List(cacheDir string) ([]Entry, error) {
+	cacheDir, err := filepath.Abs(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	start(cacheDir, time.Now())
+	dbs, err := listDBs(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	files, markers, err := listS3(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	out := append(dbs, groupS3(cacheDir, files, markers, nil)...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].LastUsed.After(out[j].LastUsed) })
+	return out, nil
+}
+
+func listDBs(cacheDir string) ([]Entry, error) {
+	dir := filepath.Join(cacheDir, "db")
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Entry
+	for _, e := range ents {
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), ".duckdb") {
+			continue
+		}
+		en := Entry{Kind: "database", Name: e.Name(), Path: filepath.Join(dir, e.Name())}
+		for _, p := range dbFiles(en.Path) {
+			if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+				en.Bytes += fi.Size()
+				en.Files++
+				if fi.ModTime().After(en.LastUsed) {
+					en.LastUsed = fi.ModTime()
+				}
+			}
+		}
+		en.Bytes += dirSize(en.Path + ".tmp")
+		out = append(out, en)
+	}
+	return out, nil
+}
+
+// dirSize is the size of the plain files in a folder (DuckDB's spill
+// folder), not following links.
+func dirSize(dir string) int64 {
+	var n int64
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if fi, err := d.Info(); err == nil {
+				n += fi.Size()
+			}
+		}
+		return nil
+	})
+	return n
+}
+
+// listS3 walks s3/, giving each file the newest time of the markers above it
+// (and its own, for a download newer than any of them).
+func listS3(cacheDir string) ([]file, map[string]time.Time, error) {
+	root, err := os.OpenRoot(filepath.Join(cacheDir, "s3"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	var files []file
+	markers := map[string]time.Time{}
+	var walk func(rel, group string, used time.Time) error
+	walk = func(rel, group string, used time.Time) error {
+		f, err := root.Open(rel)
+		if err != nil {
+			return err
+		}
+		ents, err := f.ReadDir(-1)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		for _, e := range ents {
+			if e.Name() == Marker && e.Type().IsRegular() {
+				if fi, err := e.Info(); err == nil {
+					markers[rel] = fi.ModTime()
+					group = rel
+					if fi.ModTime().After(used) {
+						used = fi.ModTime()
+					}
+				}
+			}
+		}
+		if group == "" && rel != "." {
+			group = rel // a bucket's folder, for downloads no marker covers
+		}
+		for _, e := range ents {
+			p := path.Join(rel, e.Name())
+			switch {
+			case e.IsDir():
+				if err := walk(p, group, used); err != nil {
+					return err
+				}
+			case e.Type().IsRegular() && e.Name() != Marker:
+				fi, err := e.Info()
+				if err != nil {
+					continue
+				}
+				t := used
+				if fi.ModTime().After(t) {
+					t = fi.ModTime()
+				}
+				files = append(files, file{rel: p, group: group, bytes: fi.Size(), used: t})
+			}
+		}
+		return nil
+	}
+	return files, markers, walk(".", "", time.Time{})
+}
+
+func groupS3(cacheDir string, files []file, markers map[string]time.Time, only func(file) bool) []Entry {
+	by := map[string]*Entry{}
+	var order []string
+	for _, f := range files {
+		if only != nil && !only(f) {
+			continue
+		}
+		en := by[f.group]
+		if en == nil {
+			en = &Entry{Kind: "s3", Name: "s3://" + f.group + "/", Path: filepath.Join(cacheDir, "s3", filepath.FromSlash(f.group)),
+				LastUsed: markers[f.group]}
+			by[f.group] = en
+			order = append(order, f.group)
+		}
+		en.Files++
+		en.Bytes += f.bytes
+		if f.used.After(en.LastUsed) {
+			en.LastUsed = f.used
+		}
+	}
+	out := make([]Entry, 0, len(order))
+	for _, g := range order {
+		out = append(out, *by[g])
+	}
+	return out
+}
+
+// PruneOptions control Prune.
+type PruneOptions struct {
+	// OlderThan: what no run has used for this long goes; at least MinAge.
+	OlderThan time.Duration
+	// Keep are the cache database and S3 download folder this run uses,
+	// which stay whatever their times say.
+	Keep   []string
+	DryRun bool
+	Now    time.Time
+}
+
+// Prune removes what has not been used for o.OlderThan and returns it.
+func Prune(cacheDir string, o PruneOptions) ([]Entry, error) {
+	if o.Now.IsZero() {
+		o.Now = time.Now()
+	}
+	if o.OlderThan < MinAge {
+		return nil, fmt.Errorf("only what no run has used for an hour or more can go: a running local-athena marks its cache as used every %d minutes", int(KeepEvery/time.Minute))
+	}
+	cacheDir, err := filepath.Abs(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	start(cacheDir, o.Now)
+	cutoff := o.Now.Add(-o.OlderThan)
+	var keep []string
+	for _, k := range o.Keep {
+		if k == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(k); err == nil {
+			keep = append(keep, abs)
+		}
+	}
+	kept := func(p string) bool {
+		for _, k := range keep {
+			if p == k || strings.HasPrefix(p, k+string(filepath.Separator)) {
+				return true
+			}
+		}
+		return false
+	}
+	var out []Entry
+	var first error
+	note := func(err error) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && first == nil {
+			first = err
+		}
+	}
+
+	dbs, err := listDBs(cacheDir)
+	note(err)
+	if len(dbs) > 0 {
+		root, err := os.OpenRoot(filepath.Join(cacheDir, "db"))
+		note(err)
+		for _, en := range dbs {
+			if root == nil || !en.LastUsed.Before(cutoff) || kept(en.Path) {
+				continue
+			}
+			out = append(out, en)
+			if !o.DryRun {
+				note(root.Remove(en.Name))
+				note(root.Remove(en.Name + ".wal"))
+				note(root.RemoveAll(en.Name + ".tmp"))
+			}
+		}
+		if root != nil {
+			root.Close()
+		}
+	}
+
+	files, markers, err := listS3(cacheDir)
+	note(err)
+	gone := func(f file) bool {
+		return f.used.Before(cutoff) && !kept(filepath.Join(cacheDir, "s3", filepath.FromSlash(f.rel)))
+	}
+	out = append(out, groupS3(cacheDir, files, markers, gone)...)
+	if !o.DryRun && len(files) > 0 {
+		root, err := os.OpenRoot(filepath.Join(cacheDir, "s3"))
+		if err == nil {
+			for _, f := range files {
+				if gone(f) {
+					note(root.Remove(f.rel))
+				}
+			}
+			// An old marker with nothing left under it goes, then the folders
+			// left empty.
+			for dir, t := range markers {
+				if t.Before(cutoff) && !kept(filepath.Join(cacheDir, "s3", filepath.FromSlash(dir))) && empty(root, dir) {
+					note(root.Remove(path.Join(dir, Marker)))
+				}
+			}
+			removeEmptyDirs(root, ".")
+			root.Close()
+		} else {
+			note(err)
+		}
+	}
+	return out, first
+}
+
+// empty reports whether dir holds nothing but its marker and empty folders.
+func empty(root *os.Root, dir string) bool {
+	f, err := root.Open(dir)
+	if err != nil {
+		return false
+	}
+	ents, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		switch {
+		case e.Name() == Marker && e.Type().IsRegular():
+		case e.IsDir() && empty(root, path.Join(dir, e.Name())) && !hasMarker(root, path.Join(dir, e.Name())):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func hasMarker(root *os.Root, dir string) bool {
+	_, err := root.Lstat(path.Join(dir, Marker))
+	return err == nil
+}
+
+// removeEmptyDirs removes the empty folders under dir, deepest first, and
+// reports whether dir itself is empty now.
+func removeEmptyDirs(root *os.Root, dir string) bool {
+	f, err := root.Open(dir)
+	if err != nil {
+		return false
+	}
+	ents, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
+		return false
+	}
+	left := 0
+	for _, e := range ents {
+		p := path.Join(dir, e.Name())
+		if e.IsDir() && removeEmptyDirs(root, p) && root.Remove(p) == nil {
+			continue
+		}
+		left++
+	}
+	return left == 0
+}

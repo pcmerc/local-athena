@@ -404,8 +404,9 @@ func (r *REPL) Interactive(ctx context.Context, banner string) error {
 			f.Close()
 		}
 		defer func() {
-			if err := os.MkdirAll(filepath.Dir(r.HistoryPath), 0o755); err == nil {
-				if f, err := os.Create(r.HistoryPath); err == nil {
+			// The history holds the queries typed, so it is kept private.
+			if err := os.MkdirAll(filepath.Dir(r.HistoryPath), 0o700); err == nil {
+				if f, err := os.OpenFile(r.HistoryPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600); err == nil {
 					ln.WriteHistory(f)
 					f.Close()
 				}

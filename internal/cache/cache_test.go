@@ -1,0 +1,154 @@
+package cache
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+func write(t *testing.T, path string, size int, at time.Time) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func TestPrune(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	days := func(n int) time.Time { return now.Add(-time.Duration(n) * 24 * time.Hour) }
+	dir := t.TempDir()
+	j := func(p ...string) string { return filepath.Join(append([]string{dir}, p...)...) }
+
+	// Before tracking: everything is old, and gets a fresh start.
+	write(t, j("db", "old-1.duckdb"), 100, days(90))
+	write(t, j("s3", "bucket", "AWSLogs", "a.log.gz"), 10, days(90))
+	if err := Use(dir, "", "", days(40)); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(j("db", "old-1.duckdb")); !fi.ModTime().Equal(days(40)) {
+		t.Fatalf("not given a fresh start: %v", fi.ModTime())
+	}
+	if !exists(j("s3", "bucket", Marker)) || !exists(j(sinceFile)) {
+		t.Fatal("no marker for the bucket, or no start file")
+	}
+	// The fresh start happens once.
+	write(t, j("db", "old-2.duckdb"), 100, days(90))
+	Use(dir, "", "", days(39))
+	if fi, _ := os.Stat(j("db", "old-2.duckdb")); !fi.ModTime().Equal(days(90)) {
+		t.Fatal("a second fresh start")
+	}
+
+	write(t, j("db", "old-1.duckdb.wal"), 5, days(40))
+	write(t, j("db", "old-1.duckdb.tmp", "spill"), 7, days(40))
+	write(t, j("db", "recent.duckdb"), 100, days(50))
+	write(t, j("db", "current.duckdb"), 100, days(60))
+	if err := Use(dir, j("db", "recent.duckdb"), "", days(2)); err != nil {
+		t.Fatal(err)
+	}
+	// An old source, and a newer one inside it (a longer prefix).
+	outer, inner := j("s3", "bucket", "AWSLogs"), j("s3", "bucket", "AWSLogs", "123", "elb")
+	write(t, filepath.Join(outer, "b.log.gz"), 10, days(45))
+	write(t, filepath.Join(inner, "2026", "c.log.gz"), 20, days(45))
+	Use(dir, "", outer, days(35))
+	Use(dir, "", inner, days(1))
+	// Downloaded just now, in an old source: stays.
+	write(t, filepath.Join(outer, "new.log.gz"), 10, now)
+	// Things that are not ours to remove.
+	for _, p := range [][]string{{"geoip", "dbip-country.mmdb"}, {"events", "x.json"}, {"history"}, {"queries", "q.sql"}, {"db", "notes.txt"}} {
+		write(t, j(p...), 1, days(400))
+	}
+	if runtime.GOOS != "windows" {
+		outside := filepath.Join(t.TempDir(), "keep.log.gz")
+		write(t, outside, 1, days(400))
+		if err := os.Symlink(filepath.Dir(outside), j("s3", "bucket", "link")); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if !exists(outside) {
+				t.Error("a file outside the cache, behind a link, went")
+			}
+		}()
+	}
+
+	if _, err := Prune(dir, PruneOptions{OlderThan: time.Minute, Now: now}); err == nil {
+		t.Fatal("an age under an hour was taken")
+	}
+	list, err := List(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range list {
+		names = append(names, e.Kind+" "+e.Name)
+	}
+	want := []string{"s3 s3://bucket/AWSLogs/", "s3 s3://bucket/AWSLogs/123/elb/", "database recent.duckdb",
+		"database old-1.duckdb", "database current.duckdb", "database old-2.duckdb"}
+	if strings.Join(names, "|") != strings.Join(want, "|") {
+		t.Fatalf("List:\n%s\nwant\n%s", strings.Join(names, "\n"), strings.Join(want, "\n"))
+	}
+
+	o := PruneOptions{OlderThan: 30 * 24 * time.Hour, Now: now, Keep: []string{j("db", "current.duckdb")}, DryRun: true}
+	dry, err := Prune(dir, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists(j("db", "old-1.duckdb")) {
+		t.Fatal("a dry run removed something")
+	}
+	o.DryRun = false
+	gone, err := Prune(dir, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gone) != len(dry) {
+		t.Errorf("dry run said %d, the real one %d", len(dry), len(gone))
+	}
+	var got []string
+	for _, e := range gone {
+		got = append(got, e.Name)
+	}
+	sort.Strings(got)
+	if strings.Join(got, "|") != "old-1.duckdb|old-2.duckdb|s3://bucket/AWSLogs/" {
+		t.Errorf("removed %v", got)
+	}
+	for _, p := range [][]string{{"db", "old-1.duckdb"}, {"db", "old-1.duckdb.wal"}, {"db", "old-1.duckdb.tmp"}, {"db", "old-2.duckdb"},
+		{"s3", "bucket", "AWSLogs", "a.log.gz"}, {"s3", "bucket", "AWSLogs", "b.log.gz"}} {
+		if exists(j(p...)) {
+			t.Errorf("%s is still there", filepath.Join(p...))
+		}
+	}
+	for _, p := range [][]string{{"db", "recent.duckdb"}, {"db", "current.duckdb"}, {"s3", "bucket", "AWSLogs", "new.log.gz"},
+		{"s3", "bucket", "AWSLogs", Marker}, {"s3", "bucket", "AWSLogs", "123", "elb", "2026", "c.log.gz"}, {"s3", "bucket", "AWSLogs", "123", "elb", Marker},
+		{"geoip", "dbip-country.mmdb"}, {"events", "x.json"}, {"history"}, {"queries", "q.sql"}, {"db", "notes.txt"}, {sinceFile}} {
+		if !exists(j(p...)) {
+			t.Errorf("%s went", filepath.Join(p...))
+		}
+	}
+
+	// Everything older than a day, with nothing kept: the empty folders go too.
+	os.Remove(j("s3", "bucket", "AWSLogs", "new.log.gz"))
+	if _, err := Prune(dir, PruneOptions{OlderThan: 12 * time.Hour, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if exists(j("s3", "bucket", "AWSLogs", "123")) || exists(j("db", "current.duckdb")) || exists(j("db", "recent.duckdb")) {
+		t.Error("left over after pruning everything")
+	}
+	if !exists(j("s3")) {
+		t.Error("the s3 folder itself went")
+	}
+}

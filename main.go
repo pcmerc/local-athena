@@ -30,6 +30,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/pcmerc/local-athena/internal/cache"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/logformat"
@@ -54,6 +55,7 @@ Usage:
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena notify-test <webhook | env:NAME>...    send a test message to --notify webhooks
   local-athena geoip download                         fetch free GeoIP databases
+  local-athena cache [prune]                          list what is cached, or remove what has not been used
   local-athena version
 
 Opens a SQL editor in your browser. The first run parses every log file
@@ -113,6 +115,7 @@ type cli struct {
 	since     string
 	until     string
 	cacheDir  string
+	cacheAge  string
 	geoip     string
 	queries   string
 
@@ -161,6 +164,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
+	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this `long` (e.g. 30d or 12h; off keeps everything)")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
 
@@ -282,6 +286,8 @@ func run(args []string) error {
 			return runCheck(args[1:])
 		case "export":
 			return runMain(args[1:], "export")
+		case "cache":
+			return runCache(args[1:])
 		case "notify-test":
 			return runNotifyTest(args[1:])
 		case "geoip":
@@ -348,6 +354,10 @@ func runMain(args []string, mode string) error {
 	saved, err := c.savedQueries()
 	if err != nil {
 		return err
+	}
+	maxAge, err := parseCacheAge(c.cacheAge)
+	if err != nil {
+		return fmt.Errorf("--cache-max-age: %w", err)
 	}
 	// -e @NAME: found now, so that a wrong name fails before the logs load.
 	var runSaved *queries.Query
@@ -431,7 +441,7 @@ func runMain(args []string, mode string) error {
 		opts.Source = s3sync.LocalDir(so.CacheDir, u)
 		opts.SourceLabel = "s3://" + u.Bucket + "/" + u.DirPrefix()
 		opts.NamePrefix = strings.TrimPrefix(u.Prefix, u.DirPrefix())
-		if err := os.MkdirAll(opts.Source, 0o755); err != nil {
+		if err := os.MkdirAll(opts.Source, 0o700); err != nil {
 			return err
 		}
 		opts.Refresh = func(ctx context.Context) error {
@@ -508,6 +518,20 @@ func runMain(args []string, mode string) error {
 		defer geo.Close()
 		opts.GeoIP = geo
 	}
+
+	// This run's cache is marked as used before anything unused is removed,
+	// and again while it runs, so another local-athena never removes it.
+	var s3Dir string
+	if s3sync.IsS3(src) {
+		s3Dir = opts.Source
+	}
+	if err := cache.Use(c.cacheDir, opts.DBPath, s3Dir, time.Now()); err != nil {
+		fmt.Fprintf(os.Stderr, "Could not mark the cache as used: %v\n", err)
+	}
+	if maxAge > 0 {
+		pruneCache(c.cacheDir, maxAge, opts.DBPath, s3Dir)
+	}
+	go cache.KeepUsing(context.Background(), c.cacheDir, opts.DBPath, s3Dir)
 
 	e, err := engine.Open(opts)
 	if err != nil {
@@ -703,6 +727,200 @@ func humanInt(n int64) string {
 		s = s[:i] + "," + s[i:]
 	}
 	return s
+}
+
+const cacheUsage = `Usage:
+  local-athena cache                        list each source's cache database and S3 downloads
+  local-athena cache prune [--older-than 30d] [--dry-run]
+                                            remove what no run has used for that long
+
+Every run marks the cache of the source it reads as used, and at start
+removes what no run has used for --cache-max-age (30 days unless set).
+GeoIP databases, dashboard events, saved queries and the REPL history are
+never removed.
+
+Flags:
+`
+
+// runCache is the cache command.
+func runCache(args []string) error {
+	prune := len(args) > 0 && args[0] == "prune"
+	if prune {
+		args = args[1:]
+	}
+	fs := flag.NewFlagSet("local-athena cache", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), cacheUsage)
+		fs.PrintDefaults()
+	}
+	cacheDir := fs.String("cache-dir", defaultCacheDir(), "the cache folder local-athena runs with")
+	maxAge := fs.String("cache-max-age", "30d", "what local-athena removes at start, as the main command takes it")
+	olderThan := fs.String("older-than", "", "with prune: remove what no run has used for this long (default: --cache-max-age, or 30d if that is off)")
+	dryRun := fs.Bool("dry-run", false, "with prune: list what would go, and remove nothing")
+	if err := flagsFromEnv(fs, os.Getenv); err != nil {
+		return err
+	}
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		fs.Usage()
+		return fmt.Errorf("unexpected %q", pos[0])
+	}
+	auto, err := parseCacheAge(*maxAge)
+	if err != nil {
+		return fmt.Errorf("--cache-max-age: %w", err)
+	}
+	if !prune {
+		if *olderThan != "" || *dryRun {
+			return errors.New("--older-than and --dry-run go with local-athena cache prune")
+		}
+		return listCache(os.Stdout, *cacheDir, auto, time.Now())
+	}
+	age := auto
+	if *olderThan != "" {
+		if age, err = parseAge(strings.ToLower(strings.TrimSpace(*olderThan))); err != nil {
+			return fmt.Errorf("--older-than: %w", err)
+		}
+		if age < cache.MinAge {
+			return fmt.Errorf("--older-than: at least %s; a running local-athena marks its cache as used every %d minutes", humanDuration(cache.MinAge), int(cache.KeepEvery/time.Minute))
+		}
+	} else if age == 0 {
+		age = 30 * 24 * time.Hour
+	}
+	gone, err := cache.Prune(*cacheDir, cache.PruneOptions{OlderThan: age, DryRun: *dryRun})
+	if err != nil && len(gone) == 0 {
+		return err
+	}
+	var bytes int64
+	for _, g := range gone {
+		fmt.Printf("%-8s  %9s  %s\n", g.Kind, s3sync.HumanBytes(g.Bytes), g.Name)
+		bytes += g.Bytes
+	}
+	verb := "Removed"
+	if *dryRun {
+		verb = "Would remove"
+	}
+	if len(gone) == 0 {
+		fmt.Fprintf(os.Stderr, "Nothing in the cache has gone unused for %s.\n", humanDuration(age))
+	} else {
+		fmt.Fprintf(os.Stderr, "%s %s (%s) that no run used in %s.\n", verb, entries(len(gone)), s3sync.HumanBytes(bytes), humanDuration(age))
+	}
+	return err
+}
+
+// listCache prints what is cached, most recently used first.
+func listCache(w io.Writer, cacheDir string, auto time.Duration, now time.Time) error {
+	list, err := cache.List(cacheDir)
+	if err != nil {
+		return err
+	}
+	abs, _ := filepath.Abs(cacheDir)
+	fmt.Fprintf(w, "Cache folder: %s\n\n", abs)
+	if len(list) == 0 {
+		fmt.Fprintln(w, "Nothing cached yet.")
+		return nil
+	}
+	var total int64
+	for _, en := range list {
+		note := ""
+		if auto > 0 && now.Sub(en.LastUsed) >= auto {
+			note = "  (goes at the next start)"
+		}
+		fmt.Fprintf(w, "%-16s  %9s  %-8s  %s%s\n", usedAgo(en.LastUsed, now), s3sync.HumanBytes(en.Bytes), en.Kind, en.Name, note)
+		total += en.Bytes
+	}
+	fmt.Fprintf(w, "\n%s in %s.", s3sync.HumanBytes(total), entries(len(list)))
+	if auto > 0 {
+		fmt.Fprintf(w, " What no run uses for %s is removed when local-athena starts (--cache-max-age).\n", humanDuration(auto))
+	} else {
+		fmt.Fprintln(w, " Nothing is removed by itself (--cache-max-age off); local-athena cache prune does it.")
+	}
+	return nil
+}
+
+func entries(n int) string {
+	if n == 1 {
+		return "1 entry"
+	}
+	return strconv.Itoa(n) + " entries"
+}
+
+// usedAgo says when something was last used, roughly.
+func usedAgo(t, now time.Time) string {
+	d := now.Sub(t)
+	switch {
+	case d < time.Hour:
+		return "in the last hour"
+	case d < 24*time.Hour:
+		return plural(int(d/time.Hour), "hour") + " ago"
+	case d < 48*time.Hour:
+		return "yesterday"
+	}
+	return plural(int(d/(24*time.Hour)), "day") + " ago"
+}
+
+// parseCacheAge reads --cache-max-age: 0 for off.
+func parseCacheAge(s string) (time.Duration, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "off" || s == "0" || s == "" {
+		return 0, nil
+	}
+	d, err := parseAge(s)
+	if err != nil {
+		return 0, err
+	}
+	if d < cache.MinAge {
+		return 0, fmt.Errorf("at least %s, or off", humanDuration(cache.MinAge))
+	}
+	return d, nil
+}
+
+// parseAge reads an age such as 30d, 36h or 1h30m.
+func parseAge(s string) (time.Duration, error) {
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		days, err := strconv.Atoi(n)
+		if err != nil || days < 0 || days > 3650 {
+			return 0, fmt.Errorf("%q is not an age such as 30d or 12h", s)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("%q is not an age such as 30d or 12h", s)
+	}
+	return d, nil
+}
+
+// humanDuration writes d in days when it is whole days, else as Go does.
+func humanDuration(d time.Duration) string {
+	if d >= 24*time.Hour && d%(24*time.Hour) == 0 {
+		return plural(int(d/(24*time.Hour)), "day")
+	}
+	if d%time.Hour == 0 {
+		return plural(int(d/time.Hour), "hour")
+	}
+	return d.String()
+}
+
+// pruneCache removes what has not been used for maxAge, keeping this run's
+// own cache, and says what went. It never stops the run.
+func pruneCache(cacheDir string, maxAge time.Duration, db, s3Dir string) {
+	gone, err := cache.Prune(cacheDir, cache.PruneOptions{OlderThan: maxAge, Keep: []string{db, s3Dir}})
+	if len(gone) > 0 {
+		var names []string
+		var bytes int64
+		for _, g := range gone {
+			names = append(names, g.Name)
+			bytes += g.Bytes
+		}
+		fmt.Fprintf(os.Stderr, "Cache: removed what no run used in %s (%s): %s. --cache-max-age changes this.\n",
+			humanDuration(maxAge), s3sync.HumanBytes(bytes), strings.Join(names, ", "))
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Cache cleanup: %v\n", err)
+	}
 }
 
 // savedQueries is the --queries folder, or nil when saving is off.

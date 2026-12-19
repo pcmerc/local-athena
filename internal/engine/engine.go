@@ -217,7 +217,7 @@ func Open(opts Options) (*Engine, error) {
 
 	dsn := ""
 	if opts.DBPath != "" {
-		if err := os.MkdirAll(filepath.Dir(opts.DBPath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(opts.DBPath), 0o700); err != nil {
 			return nil, err
 		}
 		dsn = opts.DBPath

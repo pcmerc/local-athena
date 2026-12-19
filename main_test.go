@@ -357,3 +357,41 @@ func TestCheckExport(t *testing.T) {
 		t.Fatalf("from the environment: overwrite %v, to %q", c.overwrite, c.exportTo)
 	}
 }
+
+func TestCacheAge(t *testing.T) {
+	for in, want := range map[string]time.Duration{"off": 0, "0": 0, "": 0, "OFF": 0, "30d": 30 * 24 * time.Hour, "36h": 36 * time.Hour, "1h": time.Hour, "1h30m": 90 * time.Minute} {
+		if got, err := parseCacheAge(in); err != nil || got != want {
+			t.Errorf("parseCacheAge(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"5m", "-1d", "x", "30days", "1.5d", "99999d"} {
+		if got, err := parseCacheAge(in); err == nil {
+			t.Errorf("parseCacheAge(%q) = %v, want an error", in, got)
+		}
+	}
+	for d, want := range map[time.Duration]string{24 * time.Hour: "1 day", 30 * 24 * time.Hour: "30 days", 36 * time.Hour: "36 hours", 90 * time.Minute: "1h30m0s"} {
+		if got := humanDuration(d); got != want {
+			t.Errorf("humanDuration(%v) = %q, want %q", d, got, want)
+		}
+	}
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	for ago, want := range map[time.Duration]string{time.Minute: "in the last hour", 5 * time.Hour: "5 hours ago", 30 * time.Hour: "yesterday", 40 * 24 * time.Hour: "40 days ago"} {
+		if got := usedAgo(now.Add(-ago), now); got != want {
+			t.Errorf("usedAgo(%v) = %q, want %q", ago, got, want)
+		}
+	}
+}
+
+func TestListCache(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "db", "logs-abc.duckdb")
+	os.MkdirAll(filepath.Dir(db), 0o700)
+	os.WriteFile(db, make([]byte, 2048), 0o600)
+	var b strings.Builder
+	if err := listCache(&b, dir, 30*24*time.Hour, time.Now().Add(31*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if out := b.String(); !strings.Contains(out, "logs-abc.duckdb  (goes at the next start)") || !strings.Contains(out, "1 entry. What no run uses for 30 days") {
+		t.Fatalf("list:\n%s", out)
+	}
+}
