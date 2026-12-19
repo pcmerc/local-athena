@@ -124,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/reload", s.api(s.reload))
 	mux.HandleFunc("POST /api/dashboard", s.api(s.dashboard))
 	mux.HandleFunc("POST /api/trace", s.api(s.trace))
+	mux.HandleFunc("POST /api/events", s.api(s.events))
 	mux.HandleFunc("POST /api/export", s.export)
 	return s.guard(mux)
 }
@@ -341,6 +342,39 @@ func (s *Server) trace(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs.", "not_found"}
 	}
 	return t, err
+}
+
+// events adds ({"action":"add","time":…,"label":…}) or deletes
+// ({"action":"delete","id":…}) an event marked on the charts.
+func (s *Server) events(r *http.Request) (any, error) {
+	var req struct {
+		Action string `json:"action"`
+		Time   string `json:"time"`
+		Label  string `json:"label"`
+		ID     string `json:"id"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	switch req.Action {
+	case "add":
+		t, err := engine.ParseEventTime(req.Time)
+		if err != nil {
+			return nil, badRequest(err.Error())
+		}
+		ev, err := s.Engine.AddEvent(t, req.Label)
+		if errors.Is(err, engine.ErrEventLabel) || errors.Is(err, engine.ErrEventTime) {
+			return nil, badRequest(err.Error())
+		}
+		return ev, err
+	case "delete":
+		err := s.Engine.DeleteEvent(req.ID)
+		if errors.Is(err, engine.ErrNotFound) {
+			return nil, &apiError{http.StatusNotFound, "No such event; it may have been deleted already.", "not_found"}
+		}
+		return map[string]bool{"deleted": err == nil}, err
+	}
+	return nil, badRequest(`action must be "add" or "delete"`)
 }
 
 func (s *Server) reload(r *http.Request) (any, error) {

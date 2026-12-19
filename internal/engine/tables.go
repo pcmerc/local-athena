@@ -313,6 +313,8 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	e.stats = stats
 	e.tables = tables
 	e.statsMu.Unlock()
+	e.loadFileEvents()
+	e.updateEventsView()
 	if stats.FilesTotal == 0 {
 		return stats, e.noLogs(stats)
 	}

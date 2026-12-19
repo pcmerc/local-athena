@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -254,5 +255,49 @@ func TestTraceAPI(t *testing.T) {
 	code, out = do(t, ts, "POST", "/api/trace", s.Token, `{}`)
 	if code != 400 {
 		t.Errorf("empty: %d %v", code, out)
+	}
+}
+
+func TestEventsAPI(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 50, FilesPerDay: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Open(engine.Options{Source: dir, EventsPath: filepath.Join(t.TempDir(), "events.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := New(e)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { ts.Close(); e.Close() })
+
+	if code, _ := do(t, ts, "POST", "/api/events", "", `{"action":"add","time":"2026-12-15T14:05:00Z","label":"x"}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	code, ev := do(t, ts, "POST", "/api/events", s.Token, `{"action":"add","time":"2026-12-15T14:05Z","label":"Deploy <b>v2</b>\n"}`)
+	if code != 200 || ev["label"] != "Deploy <b>v2</b>" || ev["time"] != "2026-12-15T14:05:00Z" || ev["id"] == "" {
+		t.Fatalf("add: %d %v", code, ev)
+	}
+	for _, body := range []string{
+		`{"action":"add","time":"soon","label":"x"}`,
+		`{"action":"add","time":"2026-12-15T14:05Z","label":"  "}`,
+		`{"action":"add","time":"2026-12-15T14:05Z","label":"` + strings.Repeat("x", 201) + `"}`,
+		`{"action":"rename"}`,
+	} {
+		if code, out := do(t, ts, "POST", "/api/events", s.Token, body); code != 400 {
+			t.Errorf("%s: %d %v", body, code, out)
+		}
+	}
+	if code, out := do(t, ts, "POST", "/api/events", s.Token, `{"action":"delete","id":"nope"}`); code != 404 {
+		t.Fatalf("delete unknown: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "POST", "/api/events", s.Token, `{"action":"delete","id":"`+ev["id"].(string)+`"}`); code != 200 || out["deleted"] != true {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	if code, info := do(t, ts, "GET", "/api/info", s.Token, ""); code != 200 || info["events"].(map[string]any)["editable"] != true {
+		t.Fatalf("info: %v", info["events"])
 	}
 }

@@ -229,9 +229,34 @@ It opens on the **Dashboard**, built for "what just happened?":
   the same logs sees the same minutes. The link holds no token or data, only
   the view, and it opens on whatever port local-athena is running on there
   (8642 unless changed).
+- **Events** mark moments on the charts (a deploy, a config change, when
+  someone was paged) as dashed lines with their labels, and list them in a
+  chart's tooltip. **Shift+click** a chart to mark that minute, or open
+  **Events** to add one at any time, or delete one.
+  - Events you add are saved for this source under `--cache-dir/events/`
+    (readable by you only), so they are there next time.
+  - `--events deploys.csv` reads more from a CSV file, one per line (`time,label`),
+    for example from a CI pipeline. The file is read again with every
+    reload, and with `--follow` every check, so new lines show up by
+    themselves. These are read-only in the UI. Example:
+
+    ```csv
+    time,label
+    2026-12-15T14:05Z,Deploy v1.4.2
+    2026-12-15 14:40,"Rollback to v1.4.1, cache flushed"
+    ```
+
+    Times are UTC (`2026-12-15T14:05Z`, `2026-12-15 14:05`, or RFC 3339
+    with any offset).
+  - **Copy link** carries the events in the range (up to 20), so whoever
+    opens it sees them too, greyed until they **Save** them. Reports list
+    them and show them on the charts.
+  - In SQL they are the `events` view (`time`, `label`, `source`), to line
+    them up with the logs.
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
-  the range and what it is compared with, the filters, the figures, the
-  charts and every panel but *Latest requests*, each with its SQL.
+  the range and what it is compared with, the filters, the events, the
+  figures, the charts and every panel but *Latest requests*, each with its
+  SQL.
   - **Download HTML** is one file that opens in any browser, offline: the
     charts are drawn in it (SVG), and it has no script and loads nothing
     (its own Content-Security-Policy says so).
@@ -484,6 +509,7 @@ You can also create your own tables and views, and they persist in the cache.
 | `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `vpc` or `waf` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
+| `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access |
