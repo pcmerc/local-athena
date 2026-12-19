@@ -395,6 +395,19 @@ It opens on the **Dashboard**, built for "what just happened?":
   blocked, when WAF logs are loaded alongside. Each row says why it was
   flagged. These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client.
+- **TLS**, for the question before tightening a load balancer's security
+  policy: who would it cut off? **TLS versions and ciphers** lists what
+  clients connected with (`none` is plain HTTP), noting old protocols (TLS
+  1.0 and 1.1), TLS 1.2 ciphers without forward secrecy (no ECDHE) and CBC
+  ciphers. **What a stricter TLS policy would turn away** counts the
+  requests and clients that a TLS 1.2 minimum, a strict TLS 1.2 policy
+  (forward secrecy and GCM or ChaCha20 only, like AWS's `…-Res-…` policies)
+  and TLS 1.3 only would each refuse. **Clients on TLS 1.0 and 1.1** names
+  them, with their user agent: often one old integration rather than many
+  browsers. Click a version to filter by it (`tls=TLSv1` in a link, or
+  `none`). For ALB, Classic ELB, CloudFront and S3 access logs; NLB TLS
+  logs have SQL samples for the same. Check the cipher list of the AWS
+  policy you have in mind before you switch.
 - Ranges from the last 15 minutes to the last 7 days *of the logs* (not of the
   clock, since logs are often a few days old), all of them, or exact UTC
   times. With several load balancers in the logs, a picker narrows to one.

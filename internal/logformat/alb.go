@@ -34,7 +34,8 @@ var ALB = func() *Format {
        error_reason, trace_id`,
 		},
 		Dash: &Dash{
-			Status:   "elb_status_code",
+			Status:      "elb_status_code",
+			TLSProtocol: "ssl_protocol", TLSCipher: "ssl_cipher",
 			Upstream: "target_status_code",
 			Latency:  "target_processing_time",
 			Path:     "url_extract_path(request_url)",

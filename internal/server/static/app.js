@@ -848,7 +848,7 @@
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
-  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network" };
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network", tls: "TLS" };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
   const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "" };
   // compare: "" (the period just before), "day", "week", or an ISO time.
@@ -860,7 +860,7 @@
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
-  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status", "country", "asn"];
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status", "country", "asn", "tls"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -2073,6 +2073,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       hint: "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF. Click one to filter by it.",
       empty: () => "No client did anything suspicious in this range." },
+    { id: "tls", title: "TLS versions and ciphers", key: "tls", wide: true,
+      hint: "What clients connected with. TLS 1.0 and 1.1 are old protocols; on TLS 1.2, a cipher without ECDHE has no forward secrecy and one without GCM or ChaCha20 is CBC, which strict policies drop. Click a row to see only that TLS version." },
+    { id: "tls_policy", title: "What a stricter TLS policy would turn away", static: true, wide: true,
+      hint: "Requests over TLS in this range that each kind of load balancer security policy would refuse, and from how many clients. Before you tighten the policy, look at who they are: below, or filter by a TLS version." },
+    { id: "tls_clients", title: "Clients on TLS 1.0 and 1.1", key: "client_ip", wide: true, wrap: "user_agent",
+      hint: "The clients a TLS 1.2 minimum would cut off, busiest first. Click a row to see only that client.",
+      empty: () => "No client used TLS 1.0 or 1.1 in this range." },
     { id: "requests", title: "Latest requests", trace: true,
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
@@ -2121,6 +2128,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const known = !p.rowKey || LINK_FILTERS.includes(key);
         const active = !p.trace && dash.filter[key] === String(value);
         const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
+          p.static ? el("tr", { class: "static" }) :
           el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`,
             onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
         r.forEach((v, i) => {

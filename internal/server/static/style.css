@@ -574,3 +574,5 @@ select {
   .pal-5 { fill: #c49a80; stroke: #c49a80; background: #c49a80 !important; }
 }
 .slo.bad .slo-bar { background: var(--danger-soft); }
+.mini tbody tr.static { cursor: default; }
+.mini tbody tr.static:hover td { background: none; }
