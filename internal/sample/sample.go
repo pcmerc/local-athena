@@ -150,6 +150,10 @@ type Options struct {
 	FilesPerDay int
 	End         time.Time // last day; default 2026-12-15
 	Format      string    // one of Formats, or "all"; default alb
+	// Scanners adds a few suspicious clients to the ALB logs' last day, in
+	// a file of their own: a scanning tool probing for secrets and admin
+	// pages, a client guessing passwords, and a burst.
+	Scanners bool
 }
 
 // Write creates logs under dir, laid out as AWS writes them, and returns
@@ -223,9 +227,85 @@ func Write(dir string, o Options) ([]string, error) {
 					hits = hits[:0]
 				}
 			}
+			if format == "alb" && o.Scanners && d == o.Days-1 {
+				// Their own random numbers, so the other logs stay as they were.
+				p, err := writeScanners(dir, rand.New(rand.NewSource(o.Seed+2)), day, o.FilesPerDay)
+				if err != nil {
+					return written, err
+				}
+				written = append(written, p)
+			}
 		}
 	}
 	return written, nil
+}
+
+// The suspicious clients Write adds with Scanners. 203.0.113.13 is also
+// among the clients the sample WAF blocks.
+const (
+	scannerIP  = "203.0.113.13"
+	guesserIP  = "192.0.2.44"
+	burstIP    = "198.51.100.150"
+	scannerUA  = "Mozilla/5.0 (compatible; Nuclei - Open-source project (github.com/projectdiscovery/nuclei))"
+	scannerAt  = 3*time.Hour + 12*time.Minute
+	guesserAt  = 8 * time.Hour
+	burstAt    = 9*time.Hour + 40*time.Minute
+	burstCount = 400
+)
+
+var probes = []string{"/.env", "/.git/config", "/wp-login.php", "/wp-admin/install.php", "/xmlrpc.php", "/phpmyadmin/",
+	"/.aws/credentials", "/server-status", "/actuator/env", "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php",
+	"/cgi-bin/luci", "/config.php.bak", "/backup.zip", "/.DS_Store", "/admin/.env", "/api/.env"}
+
+// writeScanners writes the suspicious clients' requests as one more ALB log
+// file for day.
+func writeScanners(dir string, r *rand.Rand, day time.Time, files int) (string, error) {
+	type req struct {
+		at                        time.Time
+		client, verb, path, agent string
+		status                    string
+	}
+	var reqs []req
+	for i := 0; i < 3*len(probes); i++ { // three passes over the probes, in three minutes
+		status := "404"
+		if r.Intn(5) == 0 {
+			status = "403"
+		}
+		reqs = append(reqs, req{day.Add(scannerAt + time.Duration(i)*time.Duration(3*time.Minute)/time.Duration(3*len(probes))),
+			scannerIP, "GET", probes[i%len(probes)], scannerUA, status})
+	}
+	for i := 0; i < 120; i++ { // a password every minute for two hours
+		reqs = append(reqs, req{day.Add(guesserAt + time.Duration(i)*time.Minute + time.Duration(r.Intn(30))*time.Second),
+			guesserIP, "POST", "/api/login", agents[1], "401"})
+	}
+	for i := 0; i < burstCount; i++ { // 400 searches in two minutes
+		reqs = append(reqs, req{day.Add(burstAt + time.Duration(i)*300*time.Millisecond),
+			burstIP, "GET", fmt.Sprintf("/api/search?q=item%d", i), "python-requests/2.32.3", "200"})
+	}
+	slices.SortFunc(reqs, func(a, b req) int { return a.at.Compare(b.at) })
+	stamps := make([]time.Time, len(reqs))
+	for i, q := range reqs {
+		stamps[i] = q.at
+	}
+	alb := layouts["alb"]
+	path := filepath.Join(dir, alb.path(r, day, day.Add(scannerAt), files))
+	k := 0
+	lay := layout{gzip: true, line: func(r *rand.Rand, ts time.Time, _ bool) string {
+		q := reqs[k]
+		k++
+		target := pick(r, targets) + ":8080"
+		secs := fmt.Sprintf("%.3f", 0.002+r.Float64()*0.02)
+		return strings.Join([]string{
+			"https", ts.UTC().Format(tsLayout), lb, fmt.Sprintf("%s:%d", q.client, 1024+r.Intn(64512)), target,
+			"0.000", secs, "0.000", q.status, q.status, fmt.Sprint(100 + r.Intn(400)), fmt.Sprint(200 + r.Intn(2000)),
+			fmt.Sprintf(`"%s https://shop.example.com:443%s HTTP/1.1"`, q.verb, q.path), `"` + q.agent + `"`,
+			"ECDHE-RSA-AES128-GCM-SHA256", "TLSv1.2", targetGroup,
+			fmt.Sprintf(`"Root=1-%08x-%024x"`, ts.Unix(), r.Uint64()), `"shop.example.com"`, `"` + cert + `"`, "0",
+			ts.UTC().Format(tsLayout), `"forward"`, `"-"`, `"-"`, `"` + target + `"`, `"` + q.status + `"`, `"-"`, `"-"`,
+			fmt.Sprintf("TID_%016x", r.Uint64()), `"-"`, `"-"`, `"-"`,
+		}, " ")
+	}}
+	return path, writeFile(path, lay, r, stamps, [2]time.Time{})
 }
 
 // writeWAFAllows writes the WAF's ALLOW entries for requests that reached

@@ -561,7 +561,7 @@ func runSample(args []string) error {
 		fs.Usage()
 		return errors.New("give the folder to write to")
 	}
-	files, err := sample.Write(pos[0], sample.Options{Days: *days, Rows: *rows, Seed: *seed, Format: *format})
+	files, err := sample.Write(pos[0], sample.Options{Days: *days, Rows: *rows, Seed: *seed, Format: *format, Scanners: true})
 	if err != nil {
 		return err
 	}

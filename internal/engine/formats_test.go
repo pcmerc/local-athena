@@ -367,7 +367,7 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 // dashboards find the incident staged on the last day.
 func TestSampleEveryFormat(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := sample.Write(dir, sample.Options{Format: "all", Days: 2, Rows: 4000, Seed: 3}); err != nil {
+	if _, err := sample.Write(dir, sample.Options{Format: "all", Days: 2, Rows: 4000, Seed: 3, Scanners: true}); err != nil {
 		t.Fatal(err)
 	}
 	e := open(t, Options{Source: dir})
@@ -393,6 +393,22 @@ func TestSampleEveryFormat(t *testing.T) {
 		if s5, req := col(t, tot, 0, "s5xx"), col(t, tot, 0, "requests"); s5 == "0" || req == "0" {
 			t.Errorf("%s: no incident in the dashboard: %s 5xx of %s", ts.Table, s5, req)
 		}
+	}
+	// The sample's suspicious clients, each for what it did; the scanner is
+	// also among the clients the WAF blocked.
+	d, err := e.Dashboard(context.Background(), DashboardRequest{Table: "alb_logs", From: "2026-12-15T00:00:00Z", To: "2026-12-16T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sus := d.Panels["suspects"].Result
+	var got []string
+	for i := range sus.Rows {
+		got = append(got, col(t, sus, i, "client_ip")+": "+col(t, sus, i, "why"))
+	}
+	if s := strings.Join(got, "\n"); !strings.HasPrefix(s, "203.0.113.13: nuclei user agent · 48 probes, such as /.DS_Store, /.aws/credentials, /.env · ") ||
+		!strings.Contains(s, " blocked by the WAF · 100% answered 4xx\n198.51.100.150: 200 requests in a minute\n192.0.2.44: 100% answered 4xx") ||
+		len(got) != 3 {
+		t.Errorf("suspects:\n%s", s)
 	}
 	// The sample WAF logs each request it let through to the ALB under the
 	// request's trace ID, so a trace finds both.

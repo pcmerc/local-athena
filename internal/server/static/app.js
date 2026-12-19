@@ -1199,6 +1199,9 @@
     { id: "countries", title: "Countries", key: "country", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
     { id: "networks", title: "Networks", key: "asn", hint: () => geoHint("Whose networks the clients are on (autonomous systems)") },
     { id: "user_agents", title: "Top user agents", key: "user_agent" },
+    { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
+      hint: "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF. Click one to filter by it.",
+      empty: () => "No client did anything suspicious in this range." },
     { id: "requests", title: "Latest requests", trace: true,
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
@@ -1252,7 +1255,7 @@
         r.forEach((v, i) => {
           if (!shown[i]) return;
           const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
-          const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : ""), text: t === "" ? "(empty)" : t });
+          const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
           if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
           if (t.length > 60) td.title = t;
           tr.append(td);

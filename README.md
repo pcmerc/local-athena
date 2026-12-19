@@ -71,6 +71,9 @@ That writes ALB logs. `--log-format cloudfront` (or `nlb`, `elb`, `s3`,
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow.
+When there are ALB logs, their last day also has a few suspicious clients
+to find: a scanning tool probing for secrets, a client guessing
+passwords, and a burst.
 
 ## Docker
 
@@ -176,6 +179,15 @@ It opens on the **Dashboard**, built for "what just happened?":
   slowest paths (numbers and UUIDs grouped, so `/orders/{n}`), targets,
   clients and user agents. Click a row to filter the whole dashboard by it;
   **Open in SQL** takes the panel's query to the editor.
+- **Suspicious clients**: clients flagged for what they did, not how much.
+  The signals are probing for secrets and admin pages (`/.env`, `/.git/`,
+  `/wp-login.php`, `/phpmyadmin`, backups, path traversal and the like), a
+  scanning tool's user agent (sqlmap, Nikto, Nuclei, zgrab, …), mostly 4xx
+  answers (20+ requests, at least half 4xx), a burst (60+ requests in a
+  minute and 10× the usual client's busiest minute), or requests the WAF
+  blocked, when WAF logs are loaded alongside. Each row says why it was
+  flagged. These are leads to look at, not verdicts: an uptime checker
+  polling a missing page looks like a failing client.
 - Ranges from the last 15 minutes to the last 7 days *of the logs* (not of the
   clock, since logs are often a few days old), all of them, or exact UTC
   times. With several load balancers in the logs, a picker narrows to one.
