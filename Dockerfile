@@ -18,7 +18,7 @@
 FROM --platform=$BUILDPLATFORM busybox:stable AS dirs
 RUN mkdir -p /out/data /out/cache && chown 65532:65532 /out/cache
 
-FROM golang:1.26-trixie AS build
+FROM golang:1.27-trixie AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
