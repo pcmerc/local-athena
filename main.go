@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -51,7 +52,7 @@ const usage = `local-athena: query AWS logs with SQL, locally: load balancer (AL
 NLB, Classic), CloudFront, S3 server access, VPC Flow Logs and WAF.
 
 Usage:
-  local-athena [flags] <folder | file | s3://bucket/prefix>
+  local-athena [flags] <folder | file | s3://bucket/prefix>...
   local-athena sample <folder> [--log-format F|all]   write demo logs
   local-athena check <source> --alert RULE [flags]    check alert rules (or --slo burn rates) once; exit 1 if any fires
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
@@ -64,7 +65,9 @@ Opens a SQL editor in your browser. The first run parses every log file
 into a cache; later runs import only new files. Each file's format is
 worked out from its name or first lines, and each format gets its own
 table: alb_logs, nlb_logs, elb_logs, cloudfront_logs, s3_access_logs,
-vpc_flow_logs and waf_logs.
+vpc_flow_logs and waf_logs. Give several sources and they are read
+together: one table per format, with source_file (and log_source(source_file),
+a short name) saying which source a row came from.
 
 Examples:
   local-athena ./logs
@@ -72,6 +75,7 @@ Examples:
   local-athena ./logs --repl
   local-athena ./logs -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv
   local-athena ./exports --log-format cloudfront
+  local-athena s3://prod-logs/AWSLogs/111111111111/ s3://prod-logs/AWSLogs/222222222222/ --since 1d
 
 Every flag can also come from the environment as LOCAL_ATHENA_<FLAG>
 (e.g. LOCAL_ATHENA_PORT=9000, LOCAL_ATHENA_NO_BROWSER=true), and the source
@@ -80,7 +84,7 @@ from LOCAL_ATHENA_SOURCE. Flags on the command line win.
 Flags:
 `
 
-const exportUsage = `Usage: local-athena export <folder | file | s3://bucket/prefix/> --to DIR [flags]
+const exportUsage = `Usage: local-athena export <folder | file | s3://bucket/prefix/>... --to DIR [flags]
 
 Writes each log table as Parquet, a folder per table and a folder per day
 inside it (DIR/alb_logs/day=2026-12-15/data_0.parquet), which Athena, Spark,
@@ -370,9 +374,9 @@ func runMain(args []string, mode string) error {
 		fmt.Println("local-athena", version)
 		return nil
 	}
-	if len(pos) != 1 {
+	if len(pos) == 0 {
 		fs.Usage()
-		return errors.New("give exactly one folder, file or s3:// URI to read logs from")
+		return errors.New("give a folder, file or s3:// URI to read logs from (or several)")
 	}
 	if !repl.ValidMode(c.format) {
 		return fmt.Errorf("--format must be one of %s", strings.Join(repl.Modes, ", "))
@@ -465,10 +469,26 @@ func runMain(args []string, mode string) error {
 			notifier.Send(alertMessage(a, notifySource, time.Now()))
 		},
 	}
-	src := pos[0]
 	interactive := term.IsTerminal(int(os.Stderr.Fd()))
-
-	if s3sync.IsS3(src) {
+	srcs, err := uniqueSources(pos)
+	if err != nil {
+		return err
+	}
+	var syncs []func(context.Context) error
+	var s3Dirs, labels []string
+	for _, src := range srcs {
+		if !s3sync.IsS3(src) {
+			abs, err := filepath.Abs(src)
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(abs); err != nil {
+				return err
+			}
+			opts.Sources = append(opts.Sources, engine.Source{Path: abs})
+			labels = append(labels, abs)
+			continue
+		}
 		u, err := s3sync.ParseURI(src)
 		if err != nil {
 			return err
@@ -484,13 +504,18 @@ func runMain(args []string, mode string) error {
 			Progress: syncProgress(interactive),
 			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
 		}
-		opts.Source = s3sync.LocalDir(so.CacheDir, u)
-		opts.SourceLabel = "s3://" + u.Bucket + "/" + u.DirPrefix()
-		opts.NamePrefix = strings.TrimPrefix(u.Prefix, u.DirPrefix())
-		if err := os.MkdirAll(opts.Source, 0o700); err != nil {
+		dir := s3sync.LocalDir(so.CacheDir, u)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		opts.Refresh = func(ctx context.Context) error {
+		opts.Sources = append(opts.Sources, engine.Source{
+			Path:       dir,
+			Label:      "s3://" + u.Bucket + "/" + u.DirPrefix(),
+			NamePrefix: strings.TrimPrefix(u.Prefix, u.DirPrefix()),
+		})
+		s3Dirs = append(s3Dirs, dir)
+		labels = append(labels, u.String())
+		syncs = append(syncs, func(ctx context.Context) error {
 			o, quiet := so, following.Load()
 			if quiet {
 				// New logs land in today's folder (yesterday's, just after
@@ -505,36 +530,35 @@ func runMain(args []string, mode string) error {
 				return err
 			}
 			if !quiet || res.Downloaded > 0 {
-				eprintf("%d log files in S3, %d downloaded (%s)\n", res.Listed, res.Downloaded, s3sync.HumanBytes(res.Bytes))
+				eprintf("%d log files in %s, %d downloaded (%s)\n", res.Listed, u, res.Downloaded, s3sync.HumanBytes(res.Bytes))
+			}
+			return nil
+		})
+	}
+	if len(syncs) > 0 {
+		opts.Refresh = func(ctx context.Context) error {
+			for _, sync := range syncs {
+				if err := sync(ctx); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
-	} else {
-		abs, err := filepath.Abs(src)
-		if err != nil {
-			return err
-		}
-		if _, err := os.Stat(abs); err != nil {
-			return err
-		}
-		opts.Source = abs
 	}
-	notifySource = opts.SourceLabel
-	if notifySource == "" {
-		notifySource = opts.Source
-	}
+	notifySource = strings.Join(labels, ", ")
+	srcText := termsafe.Line(notifySource)
 
 	switch {
 	case c.lazy, c.noCache:
 	case c.dbPath != "":
 		opts.DBPath = c.dbPath
 	default:
-		opts.DBPath = defaultDBPath(c.cacheDir, src)
+		opts.DBPath = defaultDBPath(c.cacheDir, srcs...)
 	}
 	progress := loadProgress(interactive)
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
-	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourceKey(src)+".json")
+	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(srcs)+".json")
 	if c.check || c.export {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
@@ -567,17 +591,13 @@ func runMain(args []string, mode string) error {
 
 	// This run's cache is marked as used before anything unused is removed,
 	// and again while it runs, so another local-athena never removes it.
-	var s3Dir string
-	if s3sync.IsS3(src) {
-		s3Dir = opts.Source
-	}
-	if err := cache.Use(c.cacheDir, opts.DBPath, s3Dir, time.Now()); err != nil {
+	if err := cache.Use(c.cacheDir, opts.DBPath, s3Dirs, time.Now()); err != nil {
 		eprintf("Could not mark the cache as used: %v\n", err)
 	}
 	if maxAge > 0 {
-		pruneCache(c.cacheDir, maxAge, opts.DBPath, s3Dir)
+		pruneCache(c.cacheDir, maxAge, opts.DBPath, s3Dirs)
 	}
-	go cache.KeepUsing(context.Background(), c.cacheDir, opts.DBPath, s3Dir)
+	go cache.KeepUsing(context.Background(), c.cacheDir, opts.DBPath, s3Dirs)
 
 	e, err := engine.Open(opts)
 	if err != nil {
@@ -589,7 +609,7 @@ func runMain(args []string, mode string) error {
 	if c.lazy {
 		what = "Mapping"
 	}
-	eprintf("%s logs from %s\n", what, src)
+	eprintf("%s logs from %s\n", what, srcText)
 	st, err := e.Load(ctx)
 	if err != nil {
 		if errors.Is(err, engine.ErrNoLogs) && st.Rows > 0 {
@@ -664,7 +684,7 @@ func runMain(args []string, mode string) error {
 	}
 	if c.follow {
 		following.Store(true)
-		eprintf("Following %s: checking for new logs every %s.\n", src, shortDuration(c.followEvery))
+		eprintf("Following %s: checking for new logs every %s.\n", srcText, shortDuration(c.followEvery))
 		if len(c.alerts) > 0 {
 			quiet := "."
 			if c.alertQuiet > 0 {
@@ -960,8 +980,8 @@ func humanDuration(d time.Duration) string {
 
 // pruneCache removes what has not been used for maxAge, keeping this run's
 // own cache, and says what went. It never stops the run.
-func pruneCache(cacheDir string, maxAge time.Duration, db, s3Dir string) {
-	gone, err := cache.Prune(cacheDir, cache.PruneOptions{OlderThan: maxAge, Keep: []string{db, s3Dir}})
+func pruneCache(cacheDir string, maxAge time.Duration, db string, s3Dirs []string) {
+	gone, err := cache.Prune(cacheDir, cache.PruneOptions{OlderThan: maxAge, Keep: append([]string{db}, s3Dirs...)})
 	if len(gone) > 0 {
 		var names []string
 		var bytes int64
@@ -1233,8 +1253,54 @@ func isLoopbackHost(h string) bool {
 var safeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // defaultDBPath gives each source its own cache file.
-func defaultDBPath(cacheDir, src string) string {
-	return filepath.Join(cacheDir, "db", sourceKey(src)+".duckdb")
+func defaultDBPath(cacheDir string, srcs ...string) string {
+	return filepath.Join(cacheDir, "db", sourcesKey(srcs)+".duckdb")
+}
+
+// uniqueSources drops a source given twice (as ./logs and logs, say).
+func uniqueSources(pos []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range pos {
+		if strings.TrimSpace(p) == "" {
+			return nil, errors.New("a source is empty")
+		}
+		k := sourceIdentity(p)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// sourceIdentity is what tells sources apart: a local path made absolute,
+// or the S3 URI.
+func sourceIdentity(src string) string {
+	if !s3sync.IsS3(src) {
+		if abs, err := filepath.Abs(src); err == nil {
+			return abs
+		}
+	}
+	return src
+}
+
+// sourcesKey names a set of sources' files under --cache-dir: the one
+// source's key, or the first's name, how many more, and a hash of the set.
+// Their order does not matter.
+func sourcesKey(srcs []string) string {
+	if len(srcs) == 1 {
+		return sourceKey(srcs[0])
+	}
+	ids := make([]string, len(srcs))
+	for i, s := range srcs {
+		ids[i] = sourceIdentity(s)
+	}
+	sort.Strings(ids)
+	sum := sha256.Sum256([]byte(strings.Join(ids, "\x00")))
+	first := sourceKey(ids[0])
+	first = first[:strings.LastIndex(first, "-")]
+	return fmt.Sprintf("%s-and-%d-more-%s", first, len(ids)-1, hex.EncodeToString(sum[:])[:10])
 }
 
 // sourceKey names a source's files under --cache-dir: a readable part of its

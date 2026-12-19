@@ -1022,7 +1022,9 @@
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
-  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network", tls: "TLS" };
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source" };
+  // The sources' short names, as the source filter takes them.
+  const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
   const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "" };
   // compare: "" (the period just before), "day", "week", or an ISO time.
@@ -1034,7 +1036,7 @@
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
-  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status", "country", "asn", "tls"];
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "status", "country", "asn", "tls", "source"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -1594,13 +1596,17 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   };
   $("dash-from").addEventListener("change", onWhen);
   $("dash-to").addEventListener("change", onWhen);
-  $("dash-group").addEventListener("change", (e) => {
-    const filter = { ...dash.filter };
-    if (e.target.value) filter.group = e.target.value; else delete filter.group;
-    setDash({ ...dash, filter });
-  });
-  // Another table: its columns mean other things, so its filters go.
-  $("dash-table").addEventListener("change", (e) => setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare, table: e.target.value }));
+  for (const [id, key] of [["dash-group", "group"], ["dash-source", "source"]]) {
+    $(id).addEventListener("change", (e) => {
+      const filter = { ...dash.filter };
+      if (e.target.value) filter[key] = e.target.value; else delete filter[key];
+      setDash({ ...dash, filter });
+    });
+  }
+  // Another table: its columns mean other things, so its filters go (but
+  // for the source, which every table has).
+  $("dash-table").addEventListener("change", (e) => setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare,
+    filter: dash.filter.source ? { source: dash.filter.source } : {}, table: e.target.value }));
   $("dash-compare").addEventListener("change", (e) => {
     const v = e.target.value;
     if (v !== "custom") return setDash({ ...dash, compare: v === "previous" ? "" : v });
@@ -1668,6 +1674,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     chips.replaceChildren();
     for (const [k, v] of Object.entries(dash.filter)) {
       if (k === "group" && d && d.groups.length > 1) continue; // shown by the picker
+      if (k === "source" && sourceNames().length > 1) continue; // and so is this
       chips.append(el("span", { class: "chip", title: `${filterLabel(k)}: ${v}` },
         el("span", { class: "k", text: filterLabel(k) + ":" }), " ", el("span", { class: "v", text: v }),
         el("button", { class: "x", text: "×", title: "Remove this filter", onclick: () => {
@@ -1683,6 +1690,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     sel.setAttribute("aria-label", L().group);
     sel.replaceChildren(el("option", { value: "", text: L().group_all }), ...groups.map((x) => el("option", { value: x, text: x })));
     sel.value = dash.filter.group || "";
+    const ssel = $("dash-source"), sources = sourceNames();
+    if (dash.filter.source && !sources.includes(dash.filter.source)) sources.unshift(dash.filter.source);
+    ssel.classList.toggle("hidden", sources.length < 2);
+    ssel.replaceChildren(el("option", { value: "", text: "All sources" }), ...sources.map((x) => el("option", { value: x, text: x })));
+    ssel.value = dash.filter.source || "";
     const tsel = $("dash-table");
     const tables = d ? d.tables : [];
     tsel.classList.toggle("hidden", tables.length < 2);

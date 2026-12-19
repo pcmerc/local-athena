@@ -26,6 +26,7 @@ type DashboardFilter struct {
 	Country   string `json:"country,omitempty"` // the client's, by GeoIP: US, or - for unknown
 	ASN       string `json:"asn,omitempty"`     // the client's network, by GeoIP: AS16509, or -
 	TLS       string `json:"tls,omitempty"`     // a TLS version, such as TLSv1.2, or none for plain HTTP
+	Source    string `json:"source,omitempty"`  // a source's short name, with several sources
 }
 
 // tlsVersions are the TLS filter's values, as the SQL each one stands for:
@@ -321,6 +322,7 @@ func (f DashboardFilter) check() error {
 	for _, v := range []struct{ what, s string }{
 		{"load balancer", f.Group}, {"path", f.Path}, {"target", f.Target}, {"client", f.ClientIP},
 		{"user agent", f.UserAgent}, {"status", f.Status}, {"country", f.Country}, {"network", f.ASN}, {"TLS version", f.TLS},
+		{"source", f.Source},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err
@@ -471,6 +473,13 @@ func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboar
 	conds, err := req.Filter.where(spec, t, geo)
 	if err != nil {
 		return nil, err
+	}
+	if req.Filter.Source != "" {
+		c, err := e.sourceWhere(req.Filter.Source)
+		if err != nil {
+			return nil, err
+		}
+		conds = append(conds, c)
 	}
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
 	where := strings.Join(append([]string{inRange}, conds...), "\n  AND ")
@@ -770,7 +779,7 @@ LIMIT 10`)
 		queries["tls_policy"] = q(tq.Replace(tlsPolicySQL))
 		queries["tls_clients"] = q(tq.Replace(tlsClientsSQL))
 	}
-	if c := changesSQL(spec, req.Filter, geo); c != "" {
+	if c := changesSQL(spec, req.Filter, geo, len(e.origins()) > 1); c != "" {
 		queries["changes"] = q(c)
 	}
 

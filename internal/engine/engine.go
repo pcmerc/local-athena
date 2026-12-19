@@ -15,12 +15,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	duckdb "github.com/duckdb/duckdb-go/v2"
 	"github.com/duckdb/duckdb-go/v2/mapping"
@@ -70,6 +68,11 @@ type Options struct {
 	// NamePrefix keeps only files whose path under Source starts with it
 	// (slash-separated), e.g. the "2026/12/1" of s3://b/.../2026/12/1.
 	NamePrefix string
+	// Sources, if given, are read together in place of Source, SourceLabel
+	// and NamePrefix: logs of one kind go into one table whichever source
+	// they came from, source_file says which, and log_source(source_file)
+	// gives the source's short name.
+	Sources []Source
 	// GeoIP, if set, answers the geo_ SQL functions and adds countries and
 	// networks to the dashboard. The engine does not close it.
 	GeoIP *geoip.DB
@@ -93,6 +96,30 @@ type Options struct {
 	// SLOs are objectives the dashboard shows the error budget of; for
 	// alerts on them, add BurnRules(SLOs) to Alerts.
 	SLOs []SLO
+}
+
+// Source is one place logs are read from.
+type Source struct {
+	// Path is a local directory or single file of AWS logs.
+	Path string
+	// Label replaces the folder at the start of each source_file value,
+	// e.g. "s3://bucket/prefix" for files synced from S3. Default: the
+	// folder (the file's, for a single file).
+	Label string
+	// NamePrefix keeps only files whose path under the folder starts with
+	// it (slash-separated).
+	NamePrefix string
+}
+
+// source is a Source as the engine uses it.
+type source struct {
+	path     string   // absolute
+	real     string   // path with links followed
+	dir      bool     // path is a directory
+	root     string   // absolute, slash-separated directory, no trailing slash
+	label    string   // what root becomes in source_file
+	prefixes []string // NamePrefixes; none means every file
+	name     string   // short name, for log_source and the dashboard filter
 }
 
 // LoadProgress reports import progress.
@@ -129,11 +156,14 @@ type LoadStats struct {
 
 // Engine owns the DuckDB database.
 type Engine struct {
-	opts       Options
-	db         *sql.DB
-	sourceRoot string // absolute, slash-separated directory
-	version    string
-	macros     []string
+	opts Options
+	db   *sql.DB
+	// sources in the order given; byRoot is the same, the longest root
+	// first, for finding a file's.
+	sources []*source
+	byRoot  []*source
+	version string
+	macros  []string
 
 	loadMu  sync.Mutex
 	statsMu sync.RWMutex // guards stats, tables, generation and changedAt
@@ -185,32 +215,22 @@ func Open(opts Options) (*Engine, error) {
 		}
 		opts.Format = f.Name
 	}
-	src, err := filepath.Abs(opts.Source)
-	if err != nil {
-		return nil, err
-	}
-	st, err := os.Stat(src)
-	if err != nil {
-		return nil, err
-	}
-	opts.Source = src
-	root := src
-	if !st.IsDir() {
-		root = filepath.Dir(src)
-	}
-	if opts.SourceLabel == "" {
-		opts.SourceLabel = filepath.ToSlash(root)
-	}
-	opts.SourceLabel = strings.TrimSuffix(opts.SourceLabel, "/")
 	if opts.Lazy {
 		opts.DBPath = ""
 	}
-
-	e := &Engine{
-		opts:       opts,
-		sourceRoot: strings.TrimSuffix(filepath.ToSlash(root), "/"),
-		running:    map[string]*runningQuery{},
+	sources, err := openSources(opts)
+	if err != nil {
+		return nil, err
 	}
+	// What the rest of the engine reads as the source, when there is one.
+	opts.Source, opts.SourceLabel, opts.NamePrefix = sources[0].path, sources[0].label, ""
+	e := &Engine{
+		opts:    opts,
+		sources: sources,
+		byRoot:  append([]*source(nil), sources...),
+		running: map[string]*runningQuery{},
+	}
+	sort.SliceStable(e.byRoot, func(i, j int) bool { return len(e.byRoot[i].root) > len(e.byRoot[j].root) })
 	if err := e.findMissingMacros(); err != nil {
 		return nil, err
 	}
@@ -299,6 +319,7 @@ func (e *Engine) initConn(ex driver.ExecerContext) error {
 		// A failure (say, the json extension missing offline) only loses that macro.
 		_, _ = ex.ExecContext(ctx, "CREATE OR REPLACE TEMP MACRO "+name+AthenaMacros[name], nil)
 	}
+	_, _ = ex.ExecContext(ctx, "CREATE OR REPLACE TEMP MACRO "+e.logSourceMacro(), nil)
 	return nil
 }
 
@@ -320,31 +341,6 @@ func (e *Engine) Stats() LoadStats {
 	e.statsMu.RLock()
 	defer e.statsMu.RUnlock()
 	return e.stats
-}
-
-// sourceFor maps a local file path to its source_file value.
-func (e *Engine) sourceFor(local string) string {
-	p := filepath.ToSlash(local)
-	return e.opts.SourceLabel + strings.TrimPrefix(p, e.sourceRoot)
-}
-
-// sourceExpr is the SQL for source_file. It must agree with sourceFor, which
-// finds the rows of a changed file: both use forward slashes, so on Windows
-// the backslashes DuckDB reports in filename are turned around.
-func (e *Engine) sourceExpr() string { return e.sourceExprFor("filename") }
-
-// sourceExprFor is sourceExpr over another column of file names (col is a
-// constant of this package, never data).
-func (e *Engine) sourceExprFor(col string) string {
-	name := col
-	if runtime.GOOS == "windows" {
-		name = "replace(" + col + `, '\', '/')`
-	}
-	if e.opts.SourceLabel == e.sourceRoot {
-		return name
-	}
-	return fmt.Sprintf("concat(%s, substr(%s, %d))",
-		alb.SQLString(e.opts.SourceLabel), name, utf8.RuneCountInString(e.sourceRoot)+1)
 }
 
 func linesRelation(files []string, encoding, compression string) string {
@@ -527,7 +523,8 @@ func (e *Engine) Schema(ctx context.Context) ([]TableInfo, error) {
 
 // Info summarises the engine for the UI.
 type Info struct {
-	Source        string        `json:"source"`
+	Source        string        `json:"source"`       // every source, comma-separated
+	Sources       []SourceInfo  `json:"sources"`      // the sources, for the dashboard's source filter
 	Table         string        `json:"table"`        // the first log table
 	ErrorsTable   string        `json:"errors_table"` // and its unparsed lines
 	DBPath        string        `json:"db_path"`
@@ -558,7 +555,8 @@ func (e *Engine) Info() Info {
 	}
 	return Info{
 		GeoIP:             geo,
-		Source:            e.opts.SourceLabel,
+		Source:            e.sourcesText(),
+		Sources:           e.SourceList(),
 		Table:             e.Table(),
 		ErrorsTable:       e.ErrorsTable(),
 		DBPath:            e.opts.DBPath,

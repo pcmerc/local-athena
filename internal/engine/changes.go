@@ -34,7 +34,7 @@ type changeDim struct {
 const minPrev = 20
 
 // changesSQL is the panel's query, with the dashboard's placeholders.
-func changesSQL(spec *logformat.Dash, f DashboardFilter, geo bool) string {
+func changesSQL(spec *logformat.Dash, f DashboardFilter, geo, sources bool) string {
 	dims := []changeDim{
 		{key: "path", label: "Path", expr: "{path}", rates: true, slow: true},
 		{key: "target", label: spec.Labels.Target, expr: "CAST({target} AS VARCHAR)", rates: true, slow: true},
@@ -49,9 +49,13 @@ func changesSQL(spec *logformat.Dash, f DashboardFilter, geo bool) string {
 			changeDim{key: "country", label: "Country", rates: true},
 			changeDim{key: "asn", label: "Network", rates: true})
 	}
+	if sources {
+		dims = append(dims, changeDim{key: "source", label: "Source", expr: "log_source(source_file)", rates: true, slow: true})
+	}
 	set := map[string]bool{
 		"path": f.Path != "", "target": f.Target != "", "group": f.Group != "", "client_ip": f.ClientIP != "",
 		"user_agent": f.UserAgent != "", "status": f.Status != "", "country": f.Country != "", "asn": f.ASN != "",
+		"source": f.Source != "",
 	}
 	var cols, sets, keys, values, rates, slow []string
 	for _, d := range dims {

@@ -64,6 +64,34 @@ machine (`localhost`, `127.0.0.1`, `::1`): over plain HTTP anyone on the
 network reads the logs and could change them. For a server on a network you
 trust, `--s3-allow-http` lets an `http://` endpoint on another host through.
 
+### Several sources at once
+
+```bash
+local-athena s3://prod-logs/AWSLogs/111111111111/elasticloadbalancing/us-east-1/ \
+             s3://prod-logs/AWSLogs/222222222222/elasticloadbalancing/us-east-1/ \
+             ./downloaded-logs --since 1d
+```
+
+Give any number of folders, files and `s3://` locations, and they are read
+together, as if they were one folder: the logs of each kind go into one
+table (`alb_logs` holds every account's load balancers), so the dashboard,
+traces, alerts and queries cover all of them. `source_file` says which file
+a row came from, and `log_source(source_file)` gives its source's short
+name: the `s3://` location, or the folder's name (with the folders above it
+when two have the same name). Above the dashboard a **Source** picker charts
+one of them, "What changed" can point at one, and the samples gain
+**Rows per source**:
+
+```sql
+SELECT log_source(source_file) AS source, count(*) FROM alb_logs GROUP BY 1;
+```
+
+Each `s3://` location is synced on its own. A source inside another (a
+folder and one of its subfolders, or `s3://b/AWSLogs/` and
+`s3://b/AWSLogs/111111111111/`) is refused, since its files would be read
+twice; the same one given twice is read once. A set of sources has its own
+cache, whatever order they come in.
+
 ### Following new logs
 
 During an incident, start it with `--follow` and it keeps checking for new
@@ -728,8 +756,10 @@ mostly run unchanged:
 
 Every table also has `time` (a UTC `TIMESTAMP`) and `day` (a `DATE`, so you
 can filter on it the way you would on an Athena partition), and
-`source_file`. The tables sidebar in the UI and `.schema` in the terminal
-describe every column.
+`source_file` (and, through the `log_source(source_file)` function, the
+short name of [the source](#several-sources-at-once) it came from). The
+tables sidebar in the UI and `.schema` in the terminal describe every
+column.
 
 The kind of each file is worked out from its name where AWS's naming is clear
 (`…_elasticloadbalancing_…_app.…` for ALB, `E2ABCDEF.2026-12-01-10.abc123.gz`
