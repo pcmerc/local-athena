@@ -209,8 +209,9 @@ It opens on the **Dashboard**, built for "what just happened?":
 
   Values from the logs (paths, user agents, network names) go in as text,
   escaped, so a crafted one can't add markup to the report (though a
-  Markdown viewer may still turn a URL in one into a link). A report holds what the dashboard shows, which can include client IPs and
-  user agents: check it before posting it anywhere public.
+  Markdown viewer may still turn a URL in one into a link). A report holds
+  what the dashboard shows, which can include client IPs and user agents:
+  check it before posting it anywhere public.
 
 The dashboard works for ALB, Classic Load Balancer, CloudFront and S3 access
 logs, with each one's own columns and words: CloudFront shows edge locations
