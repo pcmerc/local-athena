@@ -18,6 +18,9 @@ var ALB = func() *Format {
 		Table:    "alb_logs",
 		parse:    alb.ParseSelectSQL,
 		unparsed: alb.UnparsedSelectSQL,
+		parquet:  alb.ParquetSelectSQL,
+
+		byParquetNames: alb.LooksLikeParquetLog,
 		byName: func(b string) bool {
 			return strings.Contains(b, "_elasticloadbalancing_") && strings.Contains(b, "_app.")
 		},

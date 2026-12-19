@@ -278,10 +278,14 @@ func (e *Engine) sourceFor(local string) string {
 // sourceExpr is the SQL for source_file. It must agree with sourceFor, which
 // finds the rows of a changed file: both use forward slashes, so on Windows
 // the backslashes DuckDB reports in filename are turned around.
-func (e *Engine) sourceExpr() string {
-	name := "filename"
+func (e *Engine) sourceExpr() string { return e.sourceExprFor("filename") }
+
+// sourceExprFor is sourceExpr over another column of file names (col is a
+// constant of this package, never data).
+func (e *Engine) sourceExprFor(col string) string {
+	name := col
 	if runtime.GOOS == "windows" {
-		name = `replace(filename, '\', '/')`
+		name = "replace(" + col + `, '\', '/')`
 	}
 	if e.opts.SourceLabel == e.sourceRoot {
 		return name
@@ -301,6 +305,89 @@ func linesRelation(files []string, encoding, compression string) string {
 		" delim = '\x1f', quote = '', escape = '', auto_detect = false," +
 		" filename = true, strict_mode = false, null_padding = true," +
 		" max_line_size = 16777216, compression = " + alb.SQLString(compression) + ", encoding = " + alb.SQLString(encoding) + ")"
+}
+
+// parquetRelation reads Parquet files, matching their columns by name, with
+// each row's file in logformat.ParquetFileColumn.
+func parquetRelation(files []string) string {
+	q := make([]string, len(files))
+	for i, f := range files {
+		q[i] = alb.SQLString(f)
+	}
+	return "read_parquet([" + strings.Join(q, ", ") + "], union_by_name = true, filename = " +
+		alb.SQLString(logformat.ParquetFileColumn) + ")"
+}
+
+// parquetColumns lists the columns of a read_parquet relation.
+func parquetColumns(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, rel string) ([]logformat.ParquetColumn, error) {
+	rows, err := q.QueryContext(ctx, "SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM "+rel+")")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var cols []logformat.ParquetColumn
+	for rows.Next() {
+		var c logformat.ParquetColumn
+		if err := rows.Scan(&c.Name, &c.Type); err != nil {
+			return nil, err
+		}
+		cols = append(cols, c)
+	}
+	return cols, rows.Err()
+}
+
+// parquetSQL returns the format's SQL for Parquet files, one parse and one
+// unparsed SELECT per group of files with the same columns: read_parquet's
+// union_by_name can't read a column that is a list in one file and text in
+// another as one.
+func (e *Engine) parquetSQL(ctx context.Context, f *logformat.Format, files []string) (parse, unparsed []string, err error) {
+	q := make([]string, len(files))
+	for i, p := range files {
+		q[i] = alb.SQLString(p)
+	}
+	rows, err := e.db.QueryContext(ctx, `SELECT file_name, CAST(list_sort(list(concat_ws(':',
+		coalesce(name, ''), coalesce(CAST(type AS VARCHAR), ''), coalesce(CAST(converted_type AS VARCHAR), ''),
+		coalesce(CAST(logical_type AS VARCHAR), ''), coalesce(CAST(repetition_type AS VARCHAR), ''),
+		coalesce(CAST(num_children AS VARCHAR), '')))) AS VARCHAR)
+		FROM parquet_schema([`+strings.Join(q, ", ")+`]) GROUP BY file_name`)
+	if err != nil {
+		return nil, nil, err
+	}
+	sigOf := map[string]string{}
+	for rows.Next() {
+		var file, sig string
+		if err := rows.Scan(&file, &sig); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		sigOf[file] = sig
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	var order []string
+	groups := map[string][]string{}
+	for _, p := range files {
+		sig := sigOf[p]
+		if groups[sig] == nil {
+			order = append(order, sig)
+		}
+		groups[sig] = append(groups[sig], p)
+	}
+	src := e.sourceExprFor(logformat.ParquetFileColumn)
+	for _, sig := range order {
+		rel := parquetRelation(groups[sig])
+		cols, err := parquetColumns(ctx, e.db, rel)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, u := f.ParquetSQL(rel, cols, src)
+		parse, unparsed = append(parse, p), append(unparsed, u)
+	}
+	return parse, unparsed, nil
 }
 
 type fileInfo struct {
