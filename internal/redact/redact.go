@@ -487,10 +487,14 @@ var (
 	// bracket, = or comma.
 	textPathRe = regexp.MustCompile(`(^|[\s"'(\[=,])(/[^\s"'<>,)\]]*)`)
 	arnRe      = regexp.MustCompile(`\barn:(aws[a-z-]*):([a-z0-9-]*):([a-z0-9-]*):([0-9]{12})?:([^\s"',]+)`)
-	accountRe  = regexp.MustCompile(`\b[0-9]{12}\b`)
-	accessRe   = regexp.MustCompile(`\b(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA|AGPA)[A-Z0-9]{16}\b`)
-	ipv4Re     = regexp.MustCompile(`\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b`)
-	ipv6Re     = regexp.MustCompile(`(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3})?(?:%[0-9a-z]+)?`)
+	// No \b around these two: Go counts _ as a word character, and AWS
+	// joins the parts of its log files' names with _
+	// (123456789012_elasticloadbalancing_…_10.0.0.10_….log.gz). Whole
+	// words only is checked on each match (replaceWords).
+	accountRe = regexp.MustCompile(`[0-9]{12,}`)
+	accessRe  = regexp.MustCompile(`\b(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA|AGPA)[A-Z0-9]{16}\b`)
+	ipv4Re    = regexp.MustCompile(`[0-9]{1,3}(?:\.[0-9]{1,3}){3}`)
+	ipv6Re    = regexp.MustCompile(`(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3})?(?:%[0-9a-z]+)?`)
 )
 
 // Text redacts free text.
@@ -528,7 +532,9 @@ func (r *Redactor) text(v string, s seen, ipPrefix string) string {
 		})
 	}
 	if digitRun(v, 12) {
-		v = accountRe.ReplaceAllStringFunc(v, func(a string) string { return r.label("account", "account", a) })
+		v = replaceWords(accountRe, v, func(a string) (string, bool) {
+			return r.label("account", "account", a), len(a) == 12
+		})
 	}
 	if len(v) >= 20 && strings.Contains(v, "A") {
 		v = accessRe.ReplaceAllStringFunc(v, func(k string) string { return r.label("key", "key", k) })
@@ -578,16 +584,17 @@ func digitRun(v string, n int) bool {
 
 // replaceAddrs replaces the addresses re finds in v: only whole words, so
 // not a version number's part (Firefox/1.2.3.4.5) nor std::vector's. A
-// port after an IPv4 address stays.
+// port after an IPv4 address stays. An _ next to one is a separator, as
+// in a log file's name.
 func replaceAddrs(re *regexp.Regexp, v string, v6 bool, label func(netip.Addr) string) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range re.FindAllStringIndex(v, -1) {
 		i, j := m[0], m[1]
-		if i > 0 && (wordChar(v[i-1]) || v[i-1] == '.' || v6 && v[i-1] == ':') {
+		if i > 0 && (alnum(v[i-1]) || v[i-1] == '.' || v6 && v[i-1] == ':') {
 			continue
 		}
-		if j < len(v) && (wordChar(v[j]) || (v[j] == '.' || v6 && v[j] == ':') && j+1 < len(v) && wordChar(v[j+1])) {
+		if j < len(v) && (alnum(v[j]) || (v[j] == '.' || v6 && v[j] == ':') && j+1 < len(v) && alnum(v[j+1])) {
 			continue
 		}
 		a, err := netip.ParseAddr(v[i:j])
@@ -605,8 +612,33 @@ func replaceAddrs(re *regexp.Regexp, v string, v6 bool, label func(netip.Addr) s
 	return b.String()
 }
 
-func wordChar(c byte) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+// replaceWords replaces what re finds in v that is a whole word (an _ next
+// to it is a separator), if label says to.
+func replaceWords(re *regexp.Regexp, v string, label func(string) (string, bool)) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range re.FindAllStringIndex(v, -1) {
+		i, j := m[0], m[1]
+		if i > 0 && alnum(v[i-1]) || j < len(v) && alnum(v[j]) {
+			continue
+		}
+		l, ok := label(v[i:j])
+		if !ok {
+			continue
+		}
+		b.WriteString(v[last:i])
+		b.WriteString(l)
+		last = j
+	}
+	if last == 0 {
+		return v
+	}
+	b.WriteString(v[last:])
+	return b.String()
+}
+
+func alnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // LabelRe matches the labels Value makes for addresses and user agents, so

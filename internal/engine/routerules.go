@@ -65,6 +65,19 @@ func (e *Engine) withRoute(spec *logformat.Dash, route, q string) string {
 	return strings.ReplaceAll(q, "{route}", cond)
 }
 
+// withRouteArg is withRoute with the route bound as a parameter, for a
+// route that came in a request: the query, and its arguments in order.
+func (e *Engine) withRouteArg(spec *logformat.Dash, route, q string) (string, []any) {
+	if route == "" {
+		return strings.ReplaceAll(q, "{route}", ""), nil
+	}
+	args := make([]any, strings.Count(q, "{route}"))
+	for i := range args {
+		args[i] = route
+	}
+	return strings.ReplaceAll(q, "{route}", " AND "+groupPath(spec.Path, e.opts.Routes != nil)+" = ?"), args
+}
+
 var braced = regexp.MustCompile(`\{[^{}/]*\}`)
 
 // checkRuleRoute says whether the dashboard ever groups a path as route:

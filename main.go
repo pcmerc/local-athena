@@ -62,6 +62,7 @@ Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix>...
   local-athena sample <folder> [--log-format F|all]   write demo logs
   local-athena check <source> --alert RULE [flags]    check alert rules (or --slo burn rates) once; exit 1 if any fires
+  local-athena backtest <source> --alert RULE [flags] replay alert rules over the logs: when each would have fired, how often
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
   local-athena notify-test <webhook | env:NAME>...    send a test message to --notify webhooks
@@ -97,6 +98,27 @@ from LOCAL_ATHENA_SOURCE. Flags on the command line win.
 Flags:
 `
 
+const backtestUsage = `Usage: local-athena backtest <folder | file | s3://bucket/prefix/>... --alert RULE [flags]
+
+Replays alert rules over the logs, as --follow would have checked them while
+the logs came in: once a minute of logs (anomaly rules as each 5 minutes
+closes, suspects once a window), each rule over its window up to then, with
+the same minimum of requests and the same quiet time (--alert-quiet). Says when each would have fired, for how long, how often,
+and the worst it measured: how close it came, if it never fired. An
+objective (--slo) is tested as its fast and slow burn alerts.
+
+It reads the logs as local-athena always does, through the same cache;
+--since and --until pick the days to replay. Nothing is sent and no events
+are added: tune a rule here, then watch with it.
+
+Examples:
+  local-athena backtest ./logs --alert '5xx>2%' --alert 'p95>800ms/10m'
+  local-athena backtest ./logs --alert '/checkout p95>500ms' --alert-quiet 10m --since 7d
+  local-athena backtest ./logs --slo 'availability=99.9%' --format json
+
+Flags:
+`
+
 const exportUsage = `Usage: local-athena export <folder | file | s3://bucket/prefix/>... --to DIR [flags]
 
 Writes each log table as Parquet, a folder per table and a folder per day
@@ -107,10 +129,12 @@ pandas and DuckDB read as they are. Next to each folder goes
 It reads the logs as local-athena always does, through the same cache, so
 --since, --until and --log-format work here too. A table already in DIR is
 left alone unless --overwrite is given, and then only if it is an earlier
-export.
+export. --redact writes a redacted copy, as the web UI's are: addresses as
+labels, paths as patterns, no user agents or query strings.
 
 Examples:
   local-athena export ./logs --to ./parquet
+  local-athena export ./logs --redact --to ./parquet-to-share
   local-athena export s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --to ./parquet --tables alb_logs
 
 Flags:
@@ -170,6 +194,7 @@ type cli struct {
 
 	follow      bool
 	check       bool // the check command: the --alert rules once, then exit
+	backtest    bool // the backtest command: replay the --alert rules over the logs, then exit
 	export      bool // the export command: write the tables as Parquet, then exit
 	suggest     bool // the routes command: draft a routes file, then exit
 	exportTo    string
@@ -200,6 +225,10 @@ type cli struct {
 	metrics      bool
 	metricsToken string
 	ask          bool
+
+	athenaCost  bool
+	athenaPrice float64
+	redact      bool
 }
 
 func (c *cli) flags(fs *flag.FlagSet) {
@@ -252,6 +281,9 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.memoryLimit, "memory-limit", "", "DuckDB memory limit, e.g. 8GB (default: 80% of RAM)")
 	fs.BoolVar(&c.metrics, "metrics", false, "serve Prometheus metrics at /metrics (web UI only), behind a bearer token of their own that reads nothing else")
 	fs.StringVar(&c.metricsToken, "metrics-token", "", "where /metrics' bearer `token` comes from: env:NAME or a file holding it (default: a new one each run, printed at start); turns on --metrics")
+	fs.BoolVar(&c.athenaCost, "athena-cost", false, "with -e or --repl: after each query, print about what it would cost on Amazon Athena over the same files in S3 (the web UI always shows it)")
+	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl or export: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, and user agents, query strings and cookies are left out")
+	fs.Float64Var(&c.athenaPrice, "athena-price", engine.DefaultAthenaPrice, "Athena's `price` in dollars a TB scanned, for the cost estimates (it differs in some regions)")
 	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or the sign-in that \"ant auth login\" saved")
 	fs.BoolVar(&c.verbose, "v", false, "log each HTTP request")
 	fs.BoolVar(&c.showVersion, "version", false, "print the version and exit")
@@ -388,6 +420,8 @@ func run(args []string) error {
 			return runSample(args[1:])
 		case "check":
 			return runCheck(args[1:])
+		case "backtest":
+			return runBacktestCommand(args[1:])
 		case "export":
 			return runMain(args[1:], "export")
 		case "routes":
@@ -408,10 +442,21 @@ func run(args []string) error {
 	return runMain(args, "")
 }
 
+// runBacktestCommand is the backtest command: exit 0 once the rules are
+// replayed, 2 when the logs can't be.
+func runBacktestCommand(args []string) error {
+	err := runMain(args, "backtest")
+	var ce codeError
+	if err == nil || errors.As(err, &ce) || errors.Is(err, flag.ErrHelp) {
+		return err
+	}
+	return codeError{2, err}
+}
+
 // runMain runs local-athena in mode: "" (the UI or the terminal), "check",
-// "export" or "routes".
+// "backtest", "export" or "routes".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", export: mode == "export", suggest: mode == "routes"}
+	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -425,6 +470,13 @@ func runMain(args []string, mode string) error {
 			printFlags(fs)
 		}
 		c.exportFlags(fs)
+	}
+	if c.backtest {
+		fs.Init("local-athena backtest", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), backtestUsage)
+			printFlags(fs)
+		}
 	}
 	if c.suggest {
 		fs.Init("local-athena routes", flag.ContinueOnError)
@@ -503,6 +555,9 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return fmt.Errorf("--keep: %w", err)
 	}
+	if err := checkRedactAndCost(c); err != nil {
+		return err
+	}
 	if keep.on() && c.lazy {
 		return errors.New("--keep trims the imported tables, and --lazy imports nothing: use --since to read fewer days")
 	}
@@ -535,6 +590,10 @@ func runMain(args []string, mode string) error {
 		if err := checkCheck(c); err != nil {
 			return err
 		}
+	case c.backtest:
+		if err := checkBacktest(c); err != nil {
+			return err
+		}
 	case c.suggest:
 		if err := checkSuggest(c); err != nil {
 			return err
@@ -544,7 +603,7 @@ func runMain(args []string, mode string) error {
 			return err
 		}
 	}
-	if c.follow || c.check {
+	if c.follow || c.check || c.backtest {
 		// An objective's fast and slow burns are alerts like the others.
 		c.alerts = append(c.alerts, engine.BurnRules(c.slos)...)
 	}
@@ -575,6 +634,7 @@ func runMain(args []string, mode string) error {
 		Dates:       dates,
 		Keep:        keep.Age,
 		KeepBytes:   keep.Bytes,
+		AthenaPrice: c.athenaPrice,
 		Threads:     c.threads,
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
@@ -680,7 +740,7 @@ func runMain(args []string, mode string) error {
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
 	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(srcs)+".json")
-	if c.check || c.export || c.suggest {
+	if c.check || c.backtest || c.export || c.suggest {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
 	}
@@ -725,10 +785,17 @@ func runMain(args []string, mode string) error {
 	}
 	// The web UI's redacted copies are labelled with a key of this user's
 	// own, in the cache folder; made the first time.
-	if c.execute == "" && !c.repl && !c.check && !c.export && !c.suggest {
+	if c.execute == "" && !c.repl && !c.check && !c.backtest && !c.export && !c.suggest {
 		rd, err := redact.Open(c.cacheDir)
 		if err != nil {
 			eprintf("Redacted reports, downloads and links are off: %v\n", err)
+		}
+		opts.Redactor = rd
+	} else if c.redact {
+		// Asked for: without the key nothing is written.
+		rd, err := redact.Open(c.cacheDir)
+		if err != nil {
+			return fmt.Errorf("--redact: %w", err)
 		}
 		opts.Redactor = rd
 	}
@@ -771,6 +838,9 @@ func runMain(args []string, mode string) error {
 	if c.suggest {
 		return runSuggest(ctx, os.Stdout, e, c)
 	}
+	if c.backtest {
+		return runBacktest(ctx, os.Stdout, e, c)
+	}
 	if c.check {
 		slos, err := e.SLOs(ctx, "")
 		if err != nil {
@@ -786,8 +856,11 @@ func runMain(args []string, mode string) error {
 			limit = 1000
 		}
 	}
-	r := &repl.REPL{Engine: e, Mode: c.format, Limit: limit, Queries: saved,
+	r := &repl.REPL{Engine: e, Mode: c.format, Limit: limit, Queries: saved, Cost: c.athenaCost,
 		HistoryPath: filepath.Join(c.cacheDir, "history")}
+	if c.redact {
+		r.Redactor = e.Redactor()
+	}
 
 	switch {
 	case runSaved != nil:
@@ -923,6 +996,17 @@ func (c *cli) exportFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every log table)")
 }
 
+// checkRedactAndCost checks --redact and --athena-price.
+func checkRedactAndCost(c cli) error {
+	if c.redact && c.execute == "" && !c.repl && !c.export {
+		return errors.New("--redact is for -e, --repl and export: in the web UI, reports, downloads and links have a Redacted choice of their own")
+	}
+	if !(c.athenaPrice > 0 && c.athenaPrice <= 1000) {
+		return errors.New("--athena-price: dollars a TB scanned, more than 0 and at most 1000")
+	}
+	return nil
+}
+
 func checkExport(c cli) error {
 	switch {
 	case strings.TrimSpace(c.exportTo) == "":
@@ -989,7 +1073,7 @@ func runExport(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error 
 	}
 	started := time.Now()
 	got, err := e.ExportParquet(ctx, engine.ExportOptions{
-		Dir: c.exportTo, Tables: tables, Compression: c.compression, Overwrite: c.overwrite,
+		Dir: c.exportTo, Tables: tables, Compression: c.compression, Overwrite: c.overwrite, Redact: c.redact,
 		Progress: func(table string, rows int64) {
 			eprintf("Writing %s (%s rows)…\n", table, humanInt(rows))
 		},
@@ -1382,6 +1466,8 @@ func notifyTargets(c cli, getenv func(string) string) ([]notify.Target, error) {
 	switch {
 	case c.check:
 		return nil, errors.New("--notify is for --follow: check reports on stdout and in its exit code, so a script decides what to send")
+	case c.backtest:
+		return nil, errors.New("--notify is for --follow: backtest only reports what would have been sent")
 	case len(c.alerts) == 0 && len(c.slos) == 0 && c.digest == "":
 		return nil, errors.New("--notify sends alerts: give the rules with --alert or --slo (and --follow), or ask for a daily summary with --digest")
 	}
@@ -1650,8 +1736,8 @@ func parseRollups(s string) (int64, error) {
 
 // checkAsk refuses --ask where there is no web UI to ask from.
 func checkAsk(c cli) error {
-	if c.ask && (c.check || c.export || c.suggest || c.execute != "" || c.repl) {
-		return errors.New("--ask is for the web UI's Ask box: leave it out with check, export, routes, -e and --repl")
+	if c.ask && (c.check || c.backtest || c.export || c.suggest || c.execute != "" || c.repl) {
+		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, -e and --repl")
 	}
 	return nil
 }
@@ -2222,6 +2308,207 @@ func checkCheck(c cli) error {
 		return errors.New("check runs once and exits: leave out --follow, --digest, -e and --repl")
 	}
 	return nil
+}
+
+func checkBacktest(c cli) error {
+	switch {
+	case len(c.alerts) == 0 && len(c.slos) == 0:
+		return errors.New("backtest needs a rule: --alert '5xx>1%', say, or an objective: --slo 'availability=99.9%' (repeat them or separate with commas)")
+	case c.follow || c.execute != "" || c.repl || c.digest != "":
+		return errors.New("backtest replays the logs once and exits: leave out --follow, --digest, -e and --repl")
+	case c.alertQuiet < 0 || c.alertQuiet > 24*time.Hour:
+		return fmt.Errorf("--alert-quiet %s: give 0 to 24h", c.alertQuiet)
+	}
+	return nil
+}
+
+// runBacktest replays the rules over the logs and reports on w.
+func runBacktest(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
+	res, err := e.Backtest(ctx, c.alerts, engine.BacktestOptions{})
+	if err != nil {
+		return codeError{2, err}
+	}
+	return reportBacktest(w, res, e.AlertQuiet(), c.format == "json")
+}
+
+// backtestListed: how many of a rule's alerts the text report lists, the
+// newest; JSON has them all (up to the engine's limit).
+const backtestListed = 20
+
+// reportBacktest prints what each rule would have done (or JSON); exit code
+// 2 if none could be replayed.
+func reportBacktest(w io.Writer, res []engine.Backtest, quiet time.Duration, asJSON bool) error {
+	failed := 0
+	for _, r := range res {
+		if r.Error != "" {
+			failed++
+		}
+	}
+	if asJSON {
+		b, err := json.MarshalIndent(map[string]any{"quiet_seconds": quiet.Seconds(), "results": res}, "", "  ")
+		if err != nil {
+			return err
+		}
+		if _, err := w.Write(append(termsafe.JSON(b), '\n')); err != nil {
+			return err
+		}
+	} else {
+		for _, r := range res {
+			for _, line := range backtestLines(r) {
+				fmt.Fprintln(w, termsafe.Line(line))
+			}
+		}
+		if quiet > 0 {
+			fmt.Fprintf(w, "An alert is resolved once clear for %s (--alert-quiet); back sooner, it is the same alert.\n", shortDuration(quiet))
+		}
+	}
+	if len(res) > 0 && failed == len(res) {
+		return codeError{2, nil}
+	}
+	return nil
+}
+
+// backtestLines is one rule's report: what it would have done, each time it
+// fired (the newest backtestListed), and how it was checked.
+func backtestLines(r engine.Backtest) []string {
+	head := r.Rule + " on " + r.Table + ": "
+	if r.Error != "" {
+		return []string{head + "can't test: " + r.Error}
+	}
+	from, _ := time.Parse(time.RFC3339, r.From)
+	to, _ := time.Parse(time.RFC3339, r.To)
+	span := to.Sub(from)
+	of := " in " + spanText(span) + " of logs"
+	var lines []string
+	if r.Fired == 0 {
+		line := head + "would not have fired" + of
+		if r.Worst != "" {
+			line += "; at worst " + r.Worst + " (" + clock(r.WorstAt) + ")"
+		}
+		lines = append(lines, line)
+	} else {
+		line := head + "would have fired " + times(r.Fired) + of + ", for " + spanText(time.Duration(r.FiringSeconds*float64(time.Second))) + " in all"
+		if span > 0 {
+			line += fmt.Sprintf(" (%s of the time)", pctText(100*r.FiringSeconds/span.Seconds()))
+		}
+		if r.Again > 0 {
+			line += fmt.Sprintf(", and %s more while firing", times(r.Again))
+		}
+		lines = append(lines, line)
+		eps := r.Episodes
+		if len(eps) > backtestListed {
+			eps = eps[len(eps)-backtestListed:]
+		}
+		for _, ep := range eps {
+			line := "  " + clockSpan(ep.Start, ep.End) + " (" + spanText(time.Duration(ep.Seconds*float64(time.Second))) + "): " + ep.Value
+			if ep.Peak != ep.Value {
+				line += "; at worst " + ep.Peak
+			}
+			if ep.Flaps > 0 {
+				line += fmt.Sprintf("; cleared and came back %s", times(ep.Flaps))
+			}
+			lines = append(lines, line)
+		}
+		if earlier := len(r.Episodes) - len(eps) + r.More; earlier > 0 {
+			lines = append(lines, fmt.Sprintf("  … and %d earlier", earlier))
+		}
+	}
+	how := fmt.Sprintf("  checked %s times, %s", commas(r.Checks), everyText(time.Duration(r.EverySeconds)*time.Second))
+	if r.Unknown > 0 && r.Checks > 0 {
+		why := r.UnknownWhy
+		if why == "" {
+			why = "too few requests"
+		}
+		how += fmt.Sprintf("; %s of checks couldn't judge: %s", pctText(100*float64(r.Unknown)/float64(r.Checks)), why)
+	}
+	if r.Note != "" {
+		how += "; " + r.Note
+	}
+	return append(lines, how)
+}
+
+// everyText is how often a rule was checked: once a minute, once every 15 min.
+func everyText(d time.Duration) string {
+	switch d {
+	case time.Minute:
+		return "once a minute"
+	case time.Hour:
+		return "once an hour"
+	}
+	return "once every " + spanText(d)
+}
+
+// clock is an RFC 3339 time as 2026-12-14 10:05 UTC.
+func clock(s string) string {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return s
+	}
+	return t.UTC().Format("2006-01-02 15:04") + " UTC"
+}
+
+// clockSpan is when an alert fired: 2026-12-14 10:05-10:40 UTC within a
+// day, 2026-12-14 23:50 UTC to 2026-12-15 00:20 UTC across one, and
+// 2026-12-14 10:05 UTC, still firing at the end, with no end.
+func clockSpan(start, end string) string {
+	if end == "" {
+		return clock(start) + ", still firing at the end"
+	}
+	a, errA := time.Parse(time.RFC3339, start)
+	b, errB := time.Parse(time.RFC3339, end)
+	if errA != nil || errB != nil {
+		return start + " to " + end
+	}
+	a, b = a.UTC(), b.UTC()
+	if a.Format(time.DateOnly) == b.Format(time.DateOnly) {
+		return a.Format("2006-01-02 15:04") + "-" + b.Format("15:04") + " UTC"
+	}
+	return clock(start) + " to " + clock(end)
+}
+
+func times(n int) string {
+	switch n {
+	case 1:
+		return "once"
+	case 2:
+		return "twice"
+	}
+	return commas(n) + " times"
+}
+
+// spanText is a length of time: 40 s, 12 min, 5.5 h, 2.9 days.
+func spanText(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%d s", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%d min", int(d.Round(time.Minute)/time.Minute))
+	case d < 48*time.Hour:
+		return strconv.FormatFloat(math.Round(d.Hours()*10)/10, 'f', -1, 64) + " h"
+	}
+	return strconv.FormatFloat(math.Round(d.Hours()/24*10)/10, 'f', -1, 64) + " days"
+}
+
+func pctText(p float64) string {
+	switch {
+	case p > 0 && p < 0.1:
+		return "under 0.1%"
+	case p >= 10:
+		return fmt.Sprintf("%.0f%%", p)
+	}
+	return strconv.FormatFloat(math.Round(p*10)/10, 'f', -1, 64) + "%"
+}
+
+// commas writes n with thousands separators: 4,180.
+func commas(n int) string {
+	s := strconv.Itoa(n)
+	if n < 0 {
+		return "-" + commas(-n)
+	}
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 // reportCheck prints how each rule stands, a line each (or JSON), then each

@@ -224,20 +224,7 @@ func (e *Engine) checkSuspects(ctx context.Context, r AlertRule, t *tableSet, no
 	}
 
 	n := len(fresh)
-	text := "no new suspicious clients"
-	if n > 0 {
-		names := make([]string, 0, suspectsListed)
-		for i, s := range fresh {
-			if i == suspectsListed {
-				break
-			}
-			names = append(names, s.String())
-		}
-		text = fmt.Sprintf("%s: %s", plural(int64(n), "new suspicious client"), strings.Join(names, ", "))
-		if n > suspectsListed {
-			text += fmt.Sprintf(" and %d more", n-suspectsListed)
-		}
-	}
+	text := suspectsText(fresh)
 	detail := fmt.Sprintf("%d flagged in the newest %s of logs", len(list), win)
 	if len(list) == 0 {
 		detail = "none flagged in the newest " + win + " of logs"
@@ -305,6 +292,27 @@ func (e *Engine) checkSuspects(ctx context.Context, r AlertRule, t *tableSet, no
 		at = now
 	}
 	e.markAlert(at, msg)
+}
+
+// suspectsText says what a check found: the first few new suspicious
+// clients by name, and how many more.
+func suspectsText(fresh []suspect) string {
+	n := len(fresh)
+	if n == 0 {
+		return "no new suspicious clients"
+	}
+	names := make([]string, 0, suspectsListed)
+	for i, s := range fresh {
+		if i == suspectsListed {
+			break
+		}
+		names = append(names, s.String())
+	}
+	text := fmt.Sprintf("%s: %s", plural(int64(n), "new suspicious client"), strings.Join(names, ", "))
+	if n > suspectsListed {
+		text += fmt.Sprintf(" and %d more", n-suspectsListed)
+	}
+	return text
 }
 
 // forgetOldest removes the n entries seen longest ago.

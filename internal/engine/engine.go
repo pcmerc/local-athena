@@ -76,6 +76,9 @@ type Options struct {
 	// cut at the earliest hour that fits (the newest hour always stays).
 	// With Keep too, the later of the two cuts wins. See keep.go.
 	KeepBytes int64
+	// AthenaPrice is the dollars a TB scanned that AthenaCost uses; zero
+	// is DefaultAthenaPrice.
+	AthenaPrice float64
 	// Threads and MemoryLimit tune DuckDB; zero values keep its defaults.
 	Threads     int
 	MemoryLimit string
@@ -262,6 +265,8 @@ type Engine struct {
 	// time they took, for Metrics.
 	queriesRun, queriesFailed, queryNanos atomic.Int64
 	started                               time.Time
+
+	redactOnceState // the redacting SQL function, for export --redact
 }
 
 type runningQuery struct {
@@ -647,6 +652,9 @@ type Info struct {
 	Alerts        []Alert       `json:"alerts,omitempty"`
 	// AlertQuietSeconds: how long an alert must stay clear to be resolved.
 	AlertQuietSeconds float64 `json:"alert_quiet_seconds,omitempty"`
+	// Rules: the --alert rules and --slo objectives, as given (tidied),
+	// for testing against the logs.
+	Rules []string `json:"rules,omitempty"`
 }
 
 // GeoInfo describes the GeoIP databases in use.
@@ -680,7 +688,26 @@ func (e *Engine) Info() Info {
 		Events:            e.eventsInfo(),
 		Alerts:            e.Alerts(),
 		AlertQuietSeconds: e.opts.AlertQuiet.Seconds(),
+		Rules:             e.ruleTexts(),
 	}
+}
+
+// AlertQuiet is how long an alert must stay clear to be resolved.
+func (e *Engine) AlertQuiet() time.Duration { return e.opts.AlertQuiet }
+
+// ruleTexts are the --alert rules (not the burn alerts made from
+// objectives) and the --slo objectives.
+func (e *Engine) ruleTexts() []string {
+	var out []string
+	for _, r := range e.opts.Alerts {
+		if r.slo == nil {
+			out = append(out, r.Text)
+		}
+	}
+	for _, s := range e.opts.SLOs {
+		out = append(out, s.Text)
+	}
+	return out
 }
 
 // ---- queries ------------------------------------------------------------
@@ -694,6 +721,8 @@ type Result struct {
 	Truncated bool     `json:"truncated"`
 	Limit     int      `json:"limit"`
 	ElapsedMS float64  `json:"elapsed_ms"`
+	// Athena is about what the query would cost on Athena, if asked for.
+	Athena *AthenaCost `json:"athena,omitempty"`
 }
 
 // NewQueryID returns a random id for Query and Cancel.
@@ -948,11 +977,10 @@ func (e *Engine) exportCSV(ctx context.Context, query, id string, w io.Writer, r
 		},
 		Row: func(vals []any) error {
 			for i, v := range vals {
-				s := TextValue(v, types[i])
-				if rd != nil && !plainValue(v) {
-					s = rd.Value(roles[i], s)
+				if rd != nil {
+					v = RedactCell(rd, roles[i], v, types[i])
 				}
-				out[i] = FormulaSafe(s)
+				out[i] = FormulaSafe(TextValue(v, types[i]))
 			}
 			if err := cw.Write(out); err != nil {
 				return err

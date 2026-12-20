@@ -22,15 +22,24 @@ import (
 )
 
 // Event is a moment marked on the dashboard's charts: a deploy, a config
-// change, the time someone was paged.
+// change, the time someone was paged. One added in the UI can carry a
+// note: what was seen, what was tried, in as many lines as it takes (a
+// timeline note), shown with it on the charts and in reports.
 type Event struct {
-	// ID names an event added in the UI, for deleting it; events from a
-	// file have none and are read-only.
+	// ID names an event added in the UI, for editing or deleting it;
+	// events from a file have none and are read-only.
 	ID    string `json:"id,omitempty"`
 	Time  string `json:"time"` // RFC 3339, UTC
 	Label string `json:"label"`
 	// Source is the events file's name, or "" for one added in the UI.
 	Source string `json:"source,omitempty"`
+	// Note is the longer text, if any: plain text, lines kept.
+	Note string `json:"note,omitempty"`
+	// Author is who added it: "" for whoever runs local-athena, or the
+	// name a teammate's link was made for.
+	Author string `json:"author,omitempty"`
+	// Edited is when it was last changed, if it was (RFC 3339, UTC).
+	Edited string `json:"edited,omitempty"`
 
 	t time.Time
 }
@@ -38,6 +47,9 @@ type Event struct {
 // Limits on events, which come from people and files, not logs.
 const (
 	MaxEventLabel   = 200     // characters
+	MaxEventNote    = 4000    // characters
+	maxNoteLines    = 100     // lines in a note
+	MaxAuthor       = 64      // characters in an author's name
 	MaxEvents       = 1000    // added in the UI
 	maxFileEvents   = 10000   // in all the --events files together
 	maxEventsFile   = 1 << 20 // bytes in one file
@@ -49,6 +61,9 @@ const (
 var (
 	ErrEventTime  = errors.New("give the event's time as 2026-12-15T14:05:00Z (UTC), between 1970 and 2200")
 	ErrEventLabel = fmt.Errorf("give the event a label of 1 to %d characters", MaxEventLabel)
+	ErrEventNote  = fmt.Errorf("a note is at most %d characters on %d lines", MaxEventNote, maxNoteLines)
+	// ErrNotYours is for a change to an event someone else added.
+	ErrNotYours = errors.New("only the person who added it, or whoever runs local-athena, can change or delete it")
 )
 
 // ParseEventTime reads a time in UTC: RFC 3339, or without a zone (taken as
@@ -81,6 +96,52 @@ func CleanEventLabel(s string) (string, error) {
 		return "", ErrEventLabel
 	}
 	return s, nil
+}
+
+// CleanEventNote tidies a note: lines kept (any line break becomes \n),
+// tabs as spaces, other control characters and bidi controls dropped,
+// spaces at the ends of lines and blank lines at its ends trimmed, and no
+// more than one blank line in a row. "" is no note.
+func CleanEventNote(s string) (string, error) {
+	if !utf8.ValidString(s) {
+		return "", ErrEventNote
+	}
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n", "\t", " ").Replace(s)
+	var lines []string
+	blank := 0
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimRightFunc(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+				return -1
+			}
+			return r
+		}, line), unicode.IsSpace)
+		if line == "" {
+			if blank++; blank > 1 || len(lines) == 0 {
+				continue
+			}
+		} else {
+			blank = 0
+		}
+		lines = append(lines, line)
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	s = strings.Join(lines, "\n")
+	if utf8.RuneCountInString(s) > MaxEventNote || len(lines) > maxNoteLines {
+		return "", ErrEventNote
+	}
+	return s, nil
+}
+
+// cleanAuthor is a name as one short line, or "" if it isn't one.
+func cleanAuthor(s string) string {
+	s, err := CleanEventLabel(s)
+	if err != nil || utf8.RuneCountInString(s) > MaxAuthor {
+		return ""
+	}
+	return s
 }
 
 func newEvent(t time.Time, label, id, source string) Event {
@@ -168,10 +229,16 @@ func (e *Engine) loadUIEvents() {
 	for _, ev := range st.Events {
 		t, err1 := ParseEventTime(ev.Time)
 		label, err2 := CleanEventLabel(ev.Label)
-		if err1 != nil || err2 != nil || ev.ID == "" || len(ev.ID) > 64 {
+		note, err3 := CleanEventNote(ev.Note)
+		if err1 != nil || err2 != nil || err3 != nil || ev.ID == "" || len(ev.ID) > 64 {
 			continue // edited by hand, badly: leave that one out
 		}
-		e.uiEvents = append(e.uiEvents, newEvent(t, label, ev.ID, ""))
+		x := newEvent(t, label, ev.ID, "")
+		x.Note, x.Author = note, cleanAuthor(ev.Author)
+		if ed, err := ParseEventTime(ev.Edited); err == nil {
+			x.Edited = ed.Format(time.RFC3339)
+		}
+		e.uiEvents = append(e.uiEvents, x)
 	}
 }
 
@@ -263,18 +330,42 @@ func (e *Engine) eventsInfo() EventsInfo {
 	return EventsInfo{Files: files, Editable: e.opts.EventsPath != "" && e.uiEventsErr == "", Error: msg}
 }
 
-// AddEvent marks a moment, and saves it with the others added in the UI.
-func (e *Engine) AddEvent(t time.Time, label string) (Event, error) {
-	if t.Year() < 1970 || t.Year() >= 2200 {
-		return Event{}, ErrEventTime
+// EventInput is what someone writes for an event: its time, label and
+// note, and who they are ("" for whoever runs local-athena).
+type EventInput struct {
+	Time   time.Time
+	Label  string
+	Note   string
+	Author string
+}
+
+// clean checks and tidies what was written.
+func (in EventInput) clean() (EventInput, error) {
+	if in.Time.Year() < 1970 || in.Time.Year() >= 2200 {
+		return in, ErrEventTime
 	}
-	label, err := CleanEventLabel(label)
+	in.Time = in.Time.UTC().Truncate(time.Second)
+	var err error
+	if in.Label, err = CleanEventLabel(in.Label); err != nil {
+		return in, err
+	}
+	if in.Note, err = CleanEventNote(in.Note); err != nil {
+		return in, err
+	}
+	in.Author = cleanAuthor(in.Author)
+	return in, nil
+}
+
+// AddEvent marks a moment, and saves it with the others added in the UI.
+func (e *Engine) AddEvent(in EventInput) (Event, error) {
+	in, err := in.clean()
 	if err != nil {
 		return Event{}, err
 	}
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
-	ev := newEvent(t.Truncate(time.Second), label, hex.EncodeToString(b), "")
+	ev := newEvent(in.Time, in.Label, hex.EncodeToString(b), "")
+	ev.Note, ev.Author = in.Note, in.Author
 	err = e.editEvents(func(list []Event) ([]Event, error) {
 		if len(list) >= MaxEvents {
 			return nil, fmt.Errorf("there are %d events already; delete some first", MaxEvents)
@@ -284,11 +375,50 @@ func (e *Engine) AddEvent(t time.Time, label string) (Event, error) {
 	return ev, err
 }
 
-// DeleteEvent removes an event added in the UI.
-func (e *Engine) DeleteEvent(id string) error {
+// mayChange reports whether by ("" for whoever runs local-athena) may
+// change or delete ev: its author may, and so may the one running it.
+func mayChange(ev Event, by string) bool { return by == "" || ev.Author == by }
+
+// EditEvent changes the time, label and note of an event added in the UI;
+// in.Author is who is changing it. Its author stays who added it.
+func (e *Engine) EditEvent(id string, in EventInput) (Event, error) {
+	in, err := in.clean()
+	if err != nil {
+		return Event{}, err
+	}
+	var out Event
+	err = e.editEvents(func(list []Event) ([]Event, error) {
+		for i, ev := range list {
+			if ev.ID != id {
+				continue
+			}
+			if !mayChange(ev, in.Author) {
+				return nil, ErrNotYours
+			}
+			if ev.t.Equal(in.Time) && ev.Label == in.Label && ev.Note == in.Note {
+				out = ev
+				return list, nil
+			}
+			x := newEvent(in.Time, in.Label, ev.ID, "")
+			x.Note, x.Author = in.Note, ev.Author
+			x.Edited = time.Now().UTC().Format(time.RFC3339)
+			list[i], out = x, x
+			return list, nil
+		}
+		return nil, ErrNotFound
+	})
+	return out, err
+}
+
+// DeleteEvent removes an event added in the UI; by is who asks ("" for
+// whoever runs local-athena).
+func (e *Engine) DeleteEvent(id, by string) error {
 	return e.editEvents(func(list []Event) ([]Event, error) {
 		for i, ev := range list {
 			if ev.ID == id {
+				if !mayChange(ev, by) {
+					return nil, ErrNotYours
+				}
 				return append(list[:i:i], list[i+1:]...), nil
 			}
 		}
@@ -365,7 +495,8 @@ func (e *Engine) eventsChanged() {
 	e.updateEventsView()
 }
 
-// updateEventsView keeps an events view for SQL (time, label, source),
+// updateEventsView keeps an events view for SQL (time, label, source,
+// note, author),
 // there only while there are events, so they can be lined up with the logs.
 // It is left alone when a log table has the name.
 func (e *Engine) updateEventsView() {
@@ -382,12 +513,15 @@ func (e *Engine) updateEventsView() {
 		return
 	}
 	rows := make([]string, len(evs))
-	for i, ev := range evs {
-		src := "NULL"
-		if ev.Source != "" {
-			src = logformat.SQLString(ev.Source)
+	orNull := func(s string) string {
+		if s == "" {
+			return "NULL"
 		}
-		rows[i] = fmt.Sprintf("(TIMESTAMP '%s', %s, %s)", ev.t.Format("2006-01-02 15:04:05"), logformat.SQLString(ev.Label), src)
+		return logformat.SQLString(s)
 	}
-	_ = e.exec(context.Background(), "CREATE OR REPLACE VIEW "+eventsViewName+" AS SELECT * FROM (VALUES "+strings.Join(rows, ", ")+") v(time, label, source)")
+	for i, ev := range evs {
+		rows[i] = fmt.Sprintf("(TIMESTAMP '%s', %s, %s, %s, %s)", ev.t.Format("2006-01-02 15:04:05"), logformat.SQLString(ev.Label),
+			orNull(ev.Source), orNull(ev.Note), orNull(ev.Author))
+	}
+	_ = e.exec(context.Background(), "CREATE OR REPLACE VIEW "+eventsViewName+" AS SELECT * FROM (VALUES "+strings.Join(rows, ", ")+") v(time, label, source, note, author)")
 }

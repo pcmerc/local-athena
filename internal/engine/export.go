@@ -35,6 +35,9 @@ type ExportOptions struct {
 	Overwrite bool
 	// Progress, if set, is told about each table as it starts.
 	Progress func(table string, rows int64)
+	// Redact writes a redacted copy (see exportredact.go), with the key
+	// Options.Redactor holds.
+	Redact bool
 }
 
 // ExportedTable is one table ExportParquet wrote.
@@ -107,6 +110,14 @@ func (e *Engine) ExportParquet(ctx context.Context, o ExportOptions) ([]Exported
 	if len(tables) == 0 {
 		return nil, errors.New("there are no tables to export")
 	}
+	if o.Redact {
+		if e.opts.Redactor == nil {
+			return nil, ErrNoRedact
+		}
+		if err := e.registerRedact(ctx); err != nil {
+			return nil, fmt.Errorf("redacting: %w", err)
+		}
+	}
 	// Every refusal comes before any work.
 	for _, t := range tables {
 		if err := checkExportTarget(filepath.Join(dir, t.name), o.Overwrite); err != nil {
@@ -121,7 +132,7 @@ func (e *Engine) ExportParquet(ctx context.Context, o ExportOptions) ([]Exported
 	}
 	var out []ExportedTable
 	for _, t := range tables {
-		x, err := e.exportTable(ctx, t, dir, codec, o.Progress)
+		x, err := e.exportTable(ctx, t, dir, codec, o.Progress, o.Redact)
 		if err != nil {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				err = ErrCancelled
@@ -194,7 +205,7 @@ func randomSuffix() string {
 	return hex.EncodeToString(b)
 }
 
-func (e *Engine) exportTable(ctx context.Context, t *tableSet, dir, codec string, progress func(string, int64)) (ExportedTable, error) {
+func (e *Engine) exportTable(ctx context.Context, t *tableSet, dir, codec string, progress func(string, int64), redacted bool) (ExportedTable, error) {
 	x := ExportedTable{Table: t.name, Dir: filepath.Join(dir, t.name)}
 	cols, err := e.columnTypes(ctx, t.name)
 	if err != nil {
@@ -222,7 +233,15 @@ func (e *Engine) exportTable(ctx context.Context, t *tableSet, dir, codec string
 		}
 	}()
 	sel := "*"
-	if _, ok := cols["source_file"]; ok {
+	_, hasSource := cols["source_file"]
+	switch {
+	case redacted:
+		src := ""
+		if hasSource {
+			src = e.exportSourceExpr()
+		}
+		sel = redactedSelect(cols, src)
+	case hasSource:
 		sel = "* REPLACE (" + e.exportSourceExpr() + " AS source_file)"
 	}
 	q := fmt.Sprintf("COPY (SELECT %s FROM %s) TO %s (FORMAT parquet, PARTITION_BY (day), COMPRESSION %s)",

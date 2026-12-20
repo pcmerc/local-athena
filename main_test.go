@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -225,6 +226,102 @@ func TestReportCheck(t *testing.T) {
 	}
 	if err := reportCheck(&b, nil, nil, false); !errors.As(err, &ce) || ce.code != 2 {
 		t.Errorf("nothing to check: %v", err)
+	}
+}
+
+func TestCheckBacktest(t *testing.T) {
+	rule := alertFlags{{Text: "5xx>2%"}}
+	for name, c := range map[string]cli{
+		"rule":      {backtest: true, alerts: rule},
+		"objective": {backtest: true, slos: sloFlags{{Kind: "availability", Target: 0.999}}},
+		"quiet 0":   {backtest: true, alerts: rule, alertQuiet: 0},
+		"quiet 24h": {backtest: true, alerts: rule, alertQuiet: 24 * time.Hour},
+	} {
+		if err := checkBacktest(c); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, c := range map[string]cli{
+		"no rule":    {backtest: true},
+		"follow":     {backtest: true, alerts: rule, follow: true},
+		"execute":    {backtest: true, alerts: rule, execute: "SELECT 1"},
+		"repl":       {backtest: true, alerts: rule, repl: true},
+		"digest":     {backtest: true, alerts: rule, digest: "09:00"},
+		"quiet long": {backtest: true, alerts: rule, alertQuiet: 25 * time.Hour},
+		"quiet < 0":  {backtest: true, alerts: rule, alertQuiet: -time.Second},
+	} {
+		if checkBacktest(c) == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	// Nothing is sent while replaying.
+	if _, err := notifyTargets(cli{backtest: true, alerts: rule, notify: listFlag{"https://example.com/h"}}, os.Getenv); err == nil {
+		t.Error("--notify taken with backtest")
+	}
+}
+
+func TestReportBacktest(t *testing.T) {
+	res := []engine.Backtest{
+		{Rule: "5xx>10%", Table: "alb_logs", From: "2026-12-14T10:00:00Z", To: "2026-12-14T12:59:46Z",
+			Checks: 176, EverySeconds: 60, Unknown: 4, UnknownWhy: "too few requests", Fired: 2, FiringSeconds: 1500,
+			Episodes: []engine.AlertEpisode{
+				{Start: "2026-12-14T11:32:00Z", End: "2026-12-14T11:44:00Z", Seconds: 720, Value: "5xx 13.3%", Peak: "5xx 33.3%", Flaps: 1},
+				{Start: "2026-12-14T12:47:00Z", Seconds: 780, Value: "5xx 11.0%", Peak: "5xx 11.0%"},
+			}},
+		{Rule: "p99>2s", Table: "alb_logs", From: "2026-12-13T23:00:00Z", To: "2026-12-15T01:00:00Z",
+			Checks: 1561, EverySeconds: 60, Worst: "p99 1.40 s", WorstAt: "2026-12-14T11:35:00Z", Note: "percentiles within 1%"},
+		{Rule: "stale>20m", Table: "alb_logs", From: "2026-12-14T23:50:00Z", To: "2026-12-15T00:30:00Z", Checks: 40, EverySeconds: 60, Fired: 1, FiringSeconds: 600,
+			Episodes: []engine.AlertEpisode{{Start: "2026-12-14T23:55:00Z", End: "2026-12-15T00:05:00Z", Seconds: 600, Value: "no logs for 20 min", Peak: "no logs for 20 min"}}},
+		{Rule: "5xx>2%", Table: "waf_logs", Error: "the logs replayed are shorter than its 5m window"},
+	}
+	var b strings.Builder
+	if err := reportBacktest(&b, res, 5*time.Minute, false); err != nil {
+		t.Fatal(err)
+	}
+	want := "5xx>10% on alb_logs: would have fired twice in 3 h of logs, for 25 min in all (14% of the time)\n" +
+		"  2026-12-14 11:32-11:44 UTC (12 min): 5xx 13.3%; at worst 5xx 33.3%; cleared and came back once\n" +
+		"  2026-12-14 12:47 UTC, still firing at the end (13 min): 5xx 11.0%\n" +
+		"  checked 176 times, once a minute; 2.3% of checks couldn't judge: too few requests\n" +
+		"p99>2s on alb_logs: would not have fired in 26 h of logs; at worst p99 1.40 s (2026-12-14 11:35 UTC)\n" +
+		"  checked 1,561 times, once a minute; percentiles within 1%\n" +
+		"stale>20m on alb_logs: would have fired once in 40 min of logs, for 10 min in all (25% of the time)\n" +
+		"  2026-12-14 23:55 UTC to 2026-12-15 00:05 UTC (10 min): no logs for 20 min\n" +
+		"  checked 40 times, once a minute\n" +
+		"5xx>2% on waf_logs: can't test: the logs replayed are shorter than its 5m window\n" +
+		"An alert is resolved once clear for 5m (--alert-quiet); back sooner, it is the same alert.\n"
+	if b.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
+	}
+
+	// Only the newest are listed, and the rest counted.
+	many := engine.Backtest{Rule: "5xx>1%", Table: "alb_logs", From: "2026-12-14T00:00:00Z", To: "2026-12-15T00:00:00Z", Checks: 1440, EverySeconds: 60, More: 5}
+	for i := range backtestListed + 3 {
+		s := time.Date(2026, 12, 14, i, 0, 0, 0, time.UTC)
+		many.Episodes = append(many.Episodes, engine.AlertEpisode{Start: s.Format(time.RFC3339), End: s.Add(time.Minute).Format(time.RFC3339), Seconds: 60, Value: "5xx 2%", Peak: "5xx 2%"})
+		many.Fired++
+	}
+	lines := backtestLines(many)
+	if len(lines) != backtestListed+3 || !strings.HasPrefix(lines[1], "  2026-12-14 03:00-03:01 UTC") || lines[len(lines)-2] != "  … and 8 earlier" {
+		t.Errorf("listed:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// JSON has it all; exit code 2 once nothing could be replayed.
+	b.Reset()
+	err := reportBacktest(&b, res[3:], 0, true)
+	var ce codeError
+	if !errors.As(err, &ce) || ce.code != 2 {
+		t.Errorf("all failed: %v", err)
+	}
+	var js struct {
+		QuietSeconds float64 `json:"quiet_seconds"`
+		Results      []engine.Backtest
+	}
+	if err := json.Unmarshal([]byte(b.String()), &js); err != nil || len(js.Results) != 1 || js.Results[0].Error == "" || js.QuietSeconds != 0 {
+		t.Errorf("json %v %s", err, b.String())
+	}
+	b.Reset()
+	if err := reportBacktest(&b, res, 0, false); err != nil || strings.Contains(b.String(), "--alert-quiet") {
+		t.Errorf("quiet 0: %v\n%s", err, b.String())
 	}
 }
 
@@ -525,6 +622,31 @@ func TestPrintFlags(t *testing.T) {
 	}
 	if !strings.Contains(out, "\n  --cache-max-age age\n") {
 		t.Errorf("--cache-max-age:\n%s", out)
+	}
+}
+
+func TestRedactAndCostFlags(t *testing.T) {
+	ok := cli{athenaPrice: engine.DefaultAthenaPrice}
+	for _, c := range []cli{
+		ok,
+		{redact: true, execute: "SELECT 1", athenaPrice: 5},
+		{redact: true, repl: true, athenaPrice: 5},
+		{redact: true, export: true, athenaPrice: 6.25},
+		{athenaPrice: 1000},
+	} {
+		if err := checkRedactAndCost(c); err != nil {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+	for _, c := range []cli{
+		{redact: true, athenaPrice: 5},
+		{redact: true, check: true, athenaPrice: 5},
+		{redact: true, suggest: true, athenaPrice: 5},
+		{athenaPrice: 0}, {athenaPrice: -1}, {athenaPrice: 1001}, {athenaPrice: math.NaN()}, {athenaPrice: math.Inf(1)},
+	} {
+		if err := checkRedactAndCost(c); err == nil {
+			t.Errorf("%+v: want an error", c)
+		}
 	}
 }
 

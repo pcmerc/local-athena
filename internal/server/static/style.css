@@ -306,6 +306,7 @@ select {
 .results { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .status { padding: 8px 12px; color: var(--muted); font-size: calc(12px * var(--ts)); flex: none; }
 .status b { color: var(--text); font-variant-numeric: tabular-nums; }
+.status .athena { border-bottom: 1px dotted var(--muted); cursor: help; }
 .token-banner {
   padding: 10px 16px; background: var(--danger-soft); color: var(--danger);
   font: calc(13px * var(--ts))/1.5 var(--sans); border-bottom: 1px solid var(--border);
@@ -481,7 +482,7 @@ select {
 .menu [role="menuitemradio"]:hover, .menu [role="menuitemradio"]:focus-visible,
 .menu [role="menuitem"]:hover, .menu [role="menuitem"]:focus-visible,
 .menu [role="menuitemcheckbox"]:hover, .menu [role="menuitemcheckbox"]:focus-visible { background: var(--accent-soft); outline: none; }
-.report-wrap, .events-wrap { position: relative; }
+.report-wrap, .events-wrap, .bt-wrap { position: relative; }
 
 /* Events: a popover with the range's events and a form to add one. */
 .pop {
@@ -510,6 +511,36 @@ select {
   background: var(--bg); color: var(--text);
 }
 .events-form .btn { justify-self: start; }
+.events-form textarea {
+  font: calc(12px * var(--ts)) var(--sans); padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); resize: vertical; min-height: calc(48px * var(--ts));
+}
+.events-form .ev-btns { display: flex; gap: 6px; }
+.events-list .note { display: block; white-space: pre-wrap; color: var(--text); font-size: calc(11.5px * var(--ts)); margin-top: 2px;
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.events-list .note.open { -webkit-line-clamp: unset; }
+.events-list li.editing { background: var(--bg-2, rgba(127, 127, 127, 0.08)); }
+/* Test an alert: a rule, the logs to replay it over, and when it fired. */
+.bt-pop { width: calc(420px * var(--ts)); }
+.bt-span { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: calc(12px * var(--ts)); }
+.bt-span label { display: inline-flex; align-items: center; gap: 4px; color: var(--text); font-size: inherit; }
+.bt-results:empty { display: none; }
+.bt-res { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 6px; font-size: calc(12px * var(--ts)); }
+.bt-res .bt-head { overflow-wrap: anywhere; }
+.bt-res .bt-head b { font-family: var(--mono); font-weight: 600; }
+.bt-res.fired .bt-head .bt-verdict { color: var(--danger); }
+.bt-res.quiet .bt-head .bt-verdict { color: var(--good); }
+.bt-res .bt-how, .bt-res .bt-more { color: var(--muted); font-size: calc(11.5px * var(--ts)); margin-top: 4px; }
+.bt-res .events-list { margin: 4px 0 0; max-height: calc(180px * var(--ts)); }
+.bt-res .events-list li { padding: 0; }
+.bt-res .bt-ep { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; padding: 4px 2px; color: var(--text); }
+.bt-res .bt-ep .val { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bt-res .bt-ep .len { color: var(--muted); white-space: nowrap; }
+.bt-res .bt-ep:hover .val, .bt-res .bt-ep:focus-visible .val { color: var(--accent); }
+.chart-svg .fired-span { fill: var(--danger); opacity: .1; pointer-events: none; }
+.legend .c-fired { background: var(--danger); opacity: .25; }
+#dash-tip .bt-tip { color: var(--danger); }
+#dash-tip .ev-note { color: var(--muted); white-space: pre-wrap; max-width: 320px; }
 .chart-svg .band { fill: var(--c-band); stroke: none; pointer-events: none; }
 .chart-svg .out-dot { fill: var(--danger); stroke: var(--panel); stroke-width: 1.5; pointer-events: none; }
 .lg i.c-band, .tip i.c-band { background: var(--c-band-swatch); }

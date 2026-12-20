@@ -582,5 +582,5 @@ func (e *Engine) markAlert(at time.Time, msg string) {
 	}
 	// If it can't be saved (no room, a read-only disk), the alert still
 	// shows on the terminal and in the page.
-	_, _ = e.AddEvent(at, label)
+	_, _ = e.AddEvent(EventInput{Time: at, Label: label})
 }

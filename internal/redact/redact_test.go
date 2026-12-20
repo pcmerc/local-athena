@@ -114,6 +114,11 @@ func TestText(t *testing.T) {
 		"Mozilla/5.0 (X11; Linux x86_64)":                                         Removed,
 		"3 targets in: +10.0.1.52:8080 -10.0.1.15:8080":                           "3 targets in: +" + r.Value(Addr, "10.0.1.52") + ":8080 -" + r.Value(Addr, "10.0.1.15") + ":8080",
 		"plain words stay":                                                        "plain words stay",
+		// AWS joins a log file's name with _, which doesn't hide its parts.
+		"123456789012_elasticloadbalancing_us-east-1_app.web_20261215T0000Z_10.0.0.10_f3af53d2.log.gz": acct + "_elasticloadbalancing_us-east-1_app.web_20261215T0000Z_" + r.Value(Addr, "10.0.0.10") + "_f3af53d2.log.gz",
+		// Longer runs of digits, and ones inside words, are no account.
+		"order 1234567890123 and x123456789012 and 123456789012y": "order 1234567890123 and x123456789012 and 123456789012y",
+		"a1.2.3.4 and 1234.5.6.7 and v10.0.0.1":                   "a1.2.3.4 and 1234.5.6.7 and v10.0.0.1",
 	} {
 		if got := r.Text(in); got != want {
 			t.Errorf("Text %q\n got %q\nwant %q", in, got, want)
@@ -135,6 +140,9 @@ func TestText(t *testing.T) {
 	}
 	if got := r.Value(Source, "s3://logs-bucket/AWSLogs/123456789012/elasticloadbalancing, /Users/alice/logs/alb"); got != "s3://logs-bucket/AWSLogs/{n}/elasticloadbalancing, …/alb" {
 		t.Errorf("Source: %q", got)
+	}
+	if got := r.Value(Source, "/Users/alice/logs/123456789012_elasticloadbalancing_us-east-1_app.web_20261215T0000Z_10.0.0.10_f3af53d2.log.gz"); strings.Contains(got, "123456789012") || strings.Contains(got, "10.0.0.10") || !strings.HasPrefix(got, "…/") {
+		t.Errorf("Source file: %q", got)
 	}
 }
 

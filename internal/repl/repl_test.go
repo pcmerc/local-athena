@@ -13,6 +13,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/queries"
+	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/sample"
 )
 
@@ -104,6 +105,45 @@ func TestDotCommands(t *testing.T) {
 	b, _ := os.ReadFile(file)
 	if !strings.HasPrefix(string(b), "elb_status_code,target_status_code,requests\n") {
 		t.Fatalf("file: %q", b)
+	}
+}
+
+func TestCost(t *testing.T) {
+	e := newEngine(t)
+	var out, errb bytes.Buffer
+	r := &REPL{Engine: e, Out: &out, Err: &errb}
+	script := "SELECT count(*) FROM alb_logs;\n.cost on\nSELECT count(*) FROM alb_logs;\nSELECT 1;\n.cost off\nSELECT 2;\n.cost maybe\n"
+	err := r.RunScript(context.Background(), strings.NewReader(script))
+	if err == nil || !strings.Contains(err.Error(), "usage: .cost on|off") {
+		t.Fatalf("err %v", err)
+	}
+	if n := strings.Count(errb.String(), "Athena: about $"); n != 1 || !strings.Contains(errb.String(), "of alb_logs") {
+		t.Fatalf("stderr: %s", errb.String())
+	}
+	if strings.Contains(out.String(), "Athena") {
+		t.Fatalf("stdout: %s", out.String())
+	}
+}
+
+func TestRedacted(t *testing.T) {
+	e := newEngine(t)
+	rd := redact.New(bytes.Repeat([]byte{5}, 32))
+	var ip string
+	if err := e.DB().QueryRow("SELECT client_ip FROM alb_logs ORDER BY time LIMIT 1").Scan(&ip); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"csv", "json", "table", "line"} {
+		var out, errb bytes.Buffer
+		r := &REPL{Engine: e, Out: &out, Err: &errb, Mode: mode, Redactor: rd}
+		q := "SELECT client_ip, user_agent, request_url, elb_status_code, time FROM alb_logs ORDER BY time LIMIT 1;"
+		if err := r.RunScript(context.Background(), strings.NewReader(q)); err != nil {
+			t.Fatal(err)
+		}
+		got := out.String()
+		if strings.Contains(got, ip) || !strings.Contains(got, rd.Value(redact.Client, ip)) || !strings.Contains(got, redact.Removed) ||
+			strings.Contains(got, "Mozilla") || !strings.Contains(got, "200") {
+			t.Errorf("%s:\n%s", mode, got)
+		}
 	}
 }
 

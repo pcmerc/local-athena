@@ -86,7 +86,7 @@ func TestEvents(t *testing.T) {
 	// the SQL view, hostile label and all.
 	hostile := "Paged x'); DROP TABLE alb_logs; -- <img src=x onerror=alert(1)>"
 	at := time.Date(2026, 12, 10, 10, 31, 30, 500, time.UTC)
-	ev, err := e.AddEvent(at, hostile)
+	ev, err := e.AddEvent(EventInput{Time: at, Label: hostile})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,10 +128,10 @@ func TestEvents(t *testing.T) {
 	}
 
 	// Events from a file can't be deleted; added ones can.
-	if err := e.DeleteEvent(""); !errors.Is(err, ErrNotFound) {
+	if err := e.DeleteEvent("", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete a file event: %v", err)
 	}
-	if err := e.DeleteEvent(ev.ID); err != nil {
+	if err := e.DeleteEvent(ev.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	if evs := e.Events(time.Time{}, time.Time{}, 0); len(evs) != 2 {
@@ -172,7 +172,7 @@ func TestEventsCorruptStore(t *testing.T) {
 	if info := e.Info().Events; info.Editable || !strings.Contains(info.Error, "can't read the saved events") {
 		t.Fatalf("info: %+v", info)
 	}
-	if _, err := e.AddEvent(time.Now(), "x"); err == nil {
+	if _, err := e.AddEvent(EventInput{Time: time.Now(), Label: "x"}); err == nil {
 		t.Fatal("added to a store it couldn't read")
 	}
 	if b, _ := os.ReadFile(store); string(b) != "{not json" {
@@ -180,7 +180,114 @@ func TestEventsCorruptStore(t *testing.T) {
 	}
 	// Without a place to save, events can't be added.
 	e2 := open(t, Options{Source: dir})
-	if _, err := e2.AddEvent(time.Now(), "x"); err == nil || e2.Info().Events.Editable {
+	if _, err := e2.AddEvent(EventInput{Time: time.Now(), Label: "x"}); err == nil || e2.Info().Events.Editable {
 		t.Fatal("added with nowhere to save")
+	}
+}
+
+func TestCleanEventNote(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                        "",
+		" \n\t \r\n":              "",
+		"one line":                "one line",
+		"\n\nfirst\r\nsecond  \n": "first\nsecond",
+		"a\n\n\n\nb":              "a\n\nb",
+		"tab\there":               "tab here",
+		"esc\x1b[31m red\u202e":   "esc[31m red",
+		"  indented\n    more":    "  indented\n    more",
+		"para\u2028sep":           "para\nsep",
+	} {
+		if got, err := CleanEventNote(in); err != nil || got != want {
+			t.Errorf("%q: %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, s := range []string{strings.Repeat("x", MaxEventNote+1), strings.Repeat("x\n", maxNoteLines+1), "bad \xff"} {
+		if _, err := CleanEventNote(s); !errors.Is(err, ErrEventNote) {
+			t.Errorf("%.20q: %v", s, err)
+		}
+	}
+	if got, err := CleanEventNote(strings.Repeat("é", MaxEventNote)); err != nil || len([]rune(got)) != MaxEventNote {
+		t.Errorf("%d characters: %v", MaxEventNote, err)
+	}
+}
+
+func TestEventNotes(t *testing.T) {
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "a.log.gz"), lineFull)
+	store := filepath.Join(t.TempDir(), "events.json")
+	e := open(t, Options{Source: dir, EventsPath: store})
+	ctx := context.Background()
+	if _, err := e.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 10, 10, 31, 0, 0, time.UTC)
+	note := "Errors rose on /checkout after the deploy.\n\nRolled back at 10:40; <script>alert(1)</script> stays text."
+	ev, err := e.AddEvent(EventInput{Time: at, Label: "Paged", Note: note + "\n\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Note != note || ev.Author != "" || ev.Edited != "" {
+		t.Fatalf("added: %+v", ev)
+	}
+	// A teammate's note says who wrote it.
+	mine, err := e.AddEvent(EventInput{Time: at.Add(time.Minute), Label: "Looked at the DB", Note: "Fine.", Author: " Dana\n"})
+	if err != nil || mine.Author != "Dana" {
+		t.Fatalf("teammate's: %+v, %v", mine, err)
+	}
+
+	// Editing changes the time, label and note, and says when.
+	ed, err := e.EditEvent(ev.ID, EventInput{Time: at.Add(2 * time.Minute), Label: "Paged (sev2)", Note: "Shorter."})
+	if err != nil || ed.Label != "Paged (sev2)" || ed.Note != "Shorter." || ed.Time != "2026-12-10T10:33:00Z" || ed.Edited == "" || ed.ID != ev.ID {
+		t.Fatalf("edited: %+v, %v", ed, err)
+	}
+	// The same again changes nothing.
+	if again, err := e.EditEvent(ev.ID, EventInput{Time: at.Add(2 * time.Minute), Label: "Paged (sev2)", Note: "Shorter."}); err != nil || again.Edited != ed.Edited {
+		t.Fatalf("unchanged: %+v, %v", again, err)
+	}
+	// Someone else's can't be changed by a teammate, only by its author
+	// and by whoever runs local-athena.
+	if _, err := e.EditEvent(ev.ID, EventInput{Time: at, Label: "x", Author: "Dana"}); !errors.Is(err, ErrNotYours) {
+		t.Fatalf("Dana edits the owner's: %v", err)
+	}
+	if err := e.DeleteEvent(ev.ID, "Dana"); !errors.Is(err, ErrNotYours) {
+		t.Fatalf("Dana deletes the owner's: %v", err)
+	}
+	if x, err := e.EditEvent(mine.ID, EventInput{Time: at.Add(time.Minute), Label: "Looked at the DB", Note: "Fine, really.", Author: "Dana"}); err != nil || x.Author != "Dana" {
+		t.Fatalf("Dana edits hers: %+v, %v", x, err)
+	}
+	if x, err := e.EditEvent(mine.ID, EventInput{Time: at.Add(time.Minute), Label: "Looked at the DB", Note: "Fine."}); err != nil || x.Author != "Dana" {
+		t.Fatalf("the owner edits Dana's: %+v, %v", x, err)
+	}
+	// Bad input changes nothing.
+	for _, in := range []EventInput{{Time: at, Label: ""}, {Time: at, Label: "x", Note: strings.Repeat("y", MaxEventNote+1)}, {Label: "x"}} {
+		if _, err := e.EditEvent(ev.ID, in); err == nil {
+			t.Errorf("%+v: no error", in)
+		}
+	}
+	if _, err := e.EditEvent("nope", EventInput{Time: at, Label: "x"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("no such event: %v", err)
+	}
+
+	// The SQL view has the notes and who wrote them.
+	r, err := e.Query(ctx, "SELECT label, note, coalesce(author, '-') FROM events ORDER BY time", 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Rows) != 2 || r.Rows[0][1] != "Fine." || r.Rows[0][2] != "Dana" || r.Rows[1][1] != "Shorter." || r.Rows[1][2] != "-" {
+		t.Fatalf("events view: %v", r.Rows)
+	}
+
+	// Notes come back after a restart, edits and authors with them.
+	e2 := open(t, Options{Source: dir, EventsPath: store})
+	evs := e2.Events(time.Time{}, time.Time{}, 0)
+	if len(evs) != 2 || evs[1].Note != "Shorter." || evs[1].Edited != ed.Edited || evs[0].Author != "Dana" {
+		t.Fatalf("reopened: %+v", evs)
+	}
+	// A note edited badly by hand is left out, not the others.
+	b, _ := os.ReadFile(store)
+	os.WriteFile(store, []byte(strings.Replace(string(b), `"note": "Shorter."`, `"note": "`+strings.Repeat("z", MaxEventNote+1)+`"`, 1)), 0o600)
+	e3 := open(t, Options{Source: dir, EventsPath: store})
+	if evs := e3.Events(time.Time{}, time.Time{}, 0); len(evs) != 1 || evs[0].Author != "Dana" {
+		t.Fatalf("bad note by hand: %+v", evs)
 	}
 }

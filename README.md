@@ -368,6 +368,62 @@ the usual flags (`--since`, `--cache-dir`, `--profile`…), imports what is
 new into the cache, and leaves no events behind. `stale>20m` checks against
 the clock: no new logs for 20 minutes.
 
+#### Testing a rule against the logs
+
+Before a rule pages anyone, see what it would have done. `local-athena
+backtest` replays rules over the logs as `--follow` would have checked them
+while the logs came in: each rule over its window up to that minute, with
+the same minimum of requests and the same quiet time (`--alert-quiet`). It
+says when each would have fired, for how long, and how often, or how close
+it came if it never did:
+
+```bash
+local-athena backtest ./logs --alert '5xx>2%,p95>800ms/10m,anomaly,suspects'
+```
+
+```text
+5xx>2% on alb_logs: would have fired 37 times in 8 days of logs, for 7.9 days in all (99% of the time)
+  2026-12-12 00:49-12:46 UTC (12 h): 5xx 3.5%; at worst 5xx 9.8%; cleared and came back 33 times
+  …
+  2026-12-15 15:46 UTC, still firing at the end (8.2 h): 5xx 3.0%; at worst 5xx 10.1%; cleared and came back 25 times
+  … and 17 earlier
+  checked 11,516 times, once a minute
+p95>800ms/10m on alb_logs: would have fired once in 8 days of logs, for 40 min in all (0.3% of the time)
+  2026-12-15 14:09-14:49 UTC (40 min): p95 899 ms; at worst p95 2.22 s
+  checked 11,511 times, once a minute; percentiles within 1%
+anomaly on alb_logs: would have fired once in 8 days of logs, for 25 min in all (0.2% of the time)
+  2026-12-15 14:20-14:45 UTC (25 min): 5xx 29.6% (normal up to 9.1%), p95 up to 2.07 s (normal up to 626 ms); at worst 5xx 30.3% (normal up to 10.1%), p95 up to 2.46 s (normal up to 566 ms)
+  checked 2,301 times, once every 5 min; 38% of checks couldn't judge: no normal range yet (it needs logs from 3 earlier days at those times); as each 5 minutes of logs closes
+suspects on alb_logs: would have fired once in 8 days of logs, for 30 min in all (0.3% of the time)
+  2026-12-15 03:15-03:45 UTC (30 min): 1 new suspicious client: 203.0.113.13 (nuclei user agent, 48 probes, 100% answered 4xx)
+  checked 768 times, once every 15 min; windows end to end, not overlapping
+An alert is resolved once clear for 5m (--alert-quiet); back sooner, it is the same alert.
+```
+
+Here a 2% threshold would have paged all week (the sample runs at about 3%
+5xx), while the p95 rule caught only the incident. Some details:
+
+- Every kind of rule can be tested: counts and percentiles, per route
+  (`/checkout p95>500ms`), `stale`, `anomaly`, `suspects`, and objectives:
+  `--slo 'availability=99.9%'` is tested as its fast and slow burn alerts.
+- Percentiles are worked out from a fine histogram, within 1% of the exact
+  figure. `anomaly` rules are checked as each 5 minutes of logs closes,
+  against the same normal ranges a live check reads. `suspects` is checked
+  once a window, the windows end to end. `stale` goes by the gaps between
+  log entries, up to the newest.
+- A minute with no logs at all leaves the rule as it was, as a live check
+  would; a check with too few requests doesn't count either way, and the
+  report says how many there were.
+- `--since` and `--until` pick the days to replay (at most the newest 366
+  days); the text lists the newest 20 times a rule fired, and `--format
+  json` has them all (up to 200), with when each started and ended, its
+  first and worst values, and how often it cleared and came back.
+- Nothing is sent and no events are added, so it takes no `--notify`. It
+  exits 2 if no rule could be tested.
+
+In the browser, **Test an alert** on the dashboard does the same: see
+[The browser UI](#the-browser-ui).
+
 #### Prometheus metrics
 
 With `--metrics`, the web UI also serves `/metrics` for Prometheus: what is
@@ -460,6 +516,8 @@ s3://your-bucket/prefix/`), put that location in the file where it says
   leaves the previous one as it was. A new `--to` folder is made `0700`.
 - `--to` can't be inside the logs folder, where the next run would read the
   export as more logs.
+- `--redact` writes a [redacted copy](#redacted-copies): addresses as labels,
+  paths as patterns, no user agents or query strings.
 
 ### Try it without AWS
 
@@ -696,6 +754,13 @@ It opens on the **Dashboard**, built for "what just happened?":
   someone was paged) as dashed lines with their labels, and list them in a
   chart's tooltip. **Shift+click** a chart to mark that minute, or open
   **Events** to add one at any time, or delete one.
+  - **Timeline notes:** an event you add can carry a note of what you saw
+    and what you tried, in as many lines as it takes (up to 4,000
+    characters). **Edit** (or **Add note**) changes an event's time, label
+    or note later, and the list says when it was edited. A chart's tooltip
+    shows the start of the note, and reports have it in full: the HTML in
+    the events table, the Markdown as a quote under each event. A redacted
+    report redacts notes as any text, so an address in one becomes a label.
   - Events you add are saved for this source under `--cache-dir/events/`
     (readable by you only), so they are there next time.
   - `--events deploys.csv` reads more from a CSV file, one per line (`time,label`),
@@ -714,8 +779,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   - **Copy link** carries the events in the range (up to 20), so whoever
     opens it sees them too, greyed until they **Save** them. Reports list
     them and show them on the charts.
-  - In SQL they are the `events` view (`time`, `label`, `source`), to line
-    them up with the logs.
+  - In SQL they are the `events` view (`time`, `label`, `source`, `note`,
+    `author`), to line them up with the logs.
   - **Deploys are found by themselves** in ALB and Classic ELB logs: new
     targets starting to take requests and old ones stopping, close
     together, show as green dotted lines ("Deploy? 3 targets in, 3 out",
@@ -809,6 +874,14 @@ It opens on the **Dashboard**, built for "what just happened?":
     and network too). The sample's WAF incident shows the botnet on
     `/login`: its user agent, its country and the rate rule that blocked
     it; the VPC one, the address running a port scan.
+- **Test an alert** replays a rule (as `--alert` or `--slo` takes it) over
+  the range on show, or all the logs, as
+  [`backtest`](#testing-a-rule-against-the-logs) does: when it would have
+  fired, for how long, and how close it came if it never did. The rules you
+  run with are suggested. Each time it would have fired is listed, and
+  shaded on the charts (and named in the tooltip); click one to zoom to it.
+  A rule reads every request of the table (or of its route), whatever the
+  filters on show. One test runs at a time, for at most 2 minutes.
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its
@@ -860,6 +933,27 @@ a label stands for, even by trying every IPv4 address. Delete the file to
 start over with new labels. Redaction replaces the values it knows the
 shape or column of; a name typed into free text, or in a path segment that
 looks like a word, stays, so give a report a last look before it goes out.
+
+From the terminal, `--redact` does the same to what `-e`, `--repl` and
+[`export`](#converting-to-parquet) write, by each column's name, with the
+same key: an address gets the label it gets in the browser.
+
+```bash
+local-athena ./logs --redact --format csv -e "SELECT client_ip, request_url, user_agent, elb_status_code FROM alb_logs" > share.csv
+local-athena export ./logs --redact --to ./parquet-redacted
+```
+
+```text
+client_ip,request_url,user_agent,elb_status_code
+client-78ab3ccc,https://shop.example.com:443/api/items/{n},(redacted),200
+```
+
+Numbers, times and days stay as they are. A redacted export keeps every
+column's type, so its `.athena.sql` still fits. Nested values such as a
+firewall event or CloudTrail's resources have their addresses and account
+IDs labelled inside them, and values left out whole are `NULL`, such as WAF's
+`httprequest` and CloudTrail's `useridentity`. Without the key, `--redact`
+writes nothing.
 
 The dashboard works for ALB, Classic Load Balancer, CloudFront, S3 access,
 Nginx/Apache and API Gateway logs, with each one's own columns and words:
@@ -1419,6 +1513,7 @@ table, column and function names. Dot commands:
 | `.limit N` | most rows shown (0 = all) |
 | `.output FILE` | write results to a file (`.output` alone to go back) |
 | `.timer on` | show query times |
+| `.cost on` | show what each query would cost on Athena (see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `.reload` | import new log files |
 
 ## The tables
@@ -1614,6 +1709,40 @@ ORDER BY hour;
 
 You can also create your own tables and views, and they persist in the cache.
 
+### What it would cost on Athena
+
+Next to each query's row count and time, the browser shows about what the
+same query would cost on Amazon Athena over the same files in S3: hover it for
+how that was worked out. In the terminal, `--athena-cost` (or `.cost on` at
+the prompt) prints it after each query:
+
+```console
+$ local-athena ./logs --athena-cost -e "SELECT count(*) FROM alb_logs WHERE time >= TIMESTAMP '2026-12-14 06:00'"
+...
+Athena: about $0.090, reading 18.4 GB in 2880 files of alb_logs; about $0.030 partitioned by day (2026-12-14 to 2026-12-15, 6.1 GB) (at $5 a TB)
+```
+
+How it is worked out:
+
+- **Athena bills the bytes a query reads:** $5 a TB in most regions (set
+  yours with `--athena-price`), rounded up to the MB, with 10 MB a query at
+  least.
+- **Every file of each table the query reads counts, whatever columns it
+  names.** AWS writes these logs as gzip text, which Athena can't read in
+  part. Which tables a query reads comes from DuckDB's plan of it, so views
+  and subqueries count the tables under them.
+- **The second figure is for a table partitioned by day**, with partition
+  projection on the `YYYY/MM/DD` folders: Athena reads only the days the
+  query's time filter covers. local-athena reads the filter from the plan.
+  With no time filter it gives what a day of logs costs, and it gives
+  nothing for a filter it can't read (one with an `OR`, say).
+- **Parquet files**, which VPC Flow Logs can be, cost less than this: Athena
+  reads only the columns a query names in them, and the estimate says so.
+
+It is a guide, not a bill. The sizes are those of the files local-athena
+read, which is what Athena counts: the compressed bytes in S3. There is no
+estimate with `--lazy`, or for a query that reads no log table.
+
 ## Flags
 
 Flags take one dash or two: `--follow` and `-follow` are the same.
@@ -1628,6 +1757,9 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--metrics`, `--metrics-token` | off | serve [Prometheus metrics](#prometheus-metrics) at `/metrics`, behind a bearer token from `env:NAME` or a file (else a new one, printed); the token opens nothing else |
 | `--ask` | off | web UI: a box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions, never log data (see [Asking Claude for a query](#asking-claude-for-a-query)) |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
+| `--redact` | off | redact what `-e`, `--repl` and `export` write, as the browser's [redacted copies](#redacted-copies) are |
+| `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
+| `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
@@ -1644,10 +1776,10 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--routes` | | a file of route patterns (`/users/{id}/orders`, one per line) or an OpenAPI description (JSON or YAML) to group the dashboard's paths by (see [Route rules](#route-rules)) |
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
-| `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
-| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once; up to `24h`) |
+| `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
-| `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow` and `check` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
+| `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
