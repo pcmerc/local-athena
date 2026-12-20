@@ -1,17 +1,26 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 // deployCmpFixture: 08:00 to 11:00. Targets .1 and .2 serve /a, /b and /a
 // each minute until 10:20; .3 and .4 start at 10:00, and .4 answers 500
 // on /b, .3 takes 400 ms on /a.
 func deployCmpFixture(t *testing.T) *Engine {
+	t.Helper()
+	return deployCmpFixtureRedacting(t, nil)
+}
+
+// deployCmpFixtureRedacting is deployCmpFixture with a Redactor (or none).
+func deployCmpFixtureRedacting(t *testing.T, rd *redact.Redactor) *Engine {
 	t.Helper()
 	dir := t.TempDir()
 	base := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
@@ -39,7 +48,7 @@ func deployCmpFixture(t *testing.T) *Engine {
 		}
 	}
 	writeGz(t, filepath.Join(dir, "2026/12/10/a.log.gz"), lines...)
-	e := open(t, Options{Source: dir, Table: "alb_logs", DBPath: filepath.Join(t.TempDir(), "d.duckdb")})
+	e := open(t, Options{Source: dir, Table: "alb_logs", DBPath: filepath.Join(t.TempDir(), "d.duckdb"), Redactor: rd})
 	if _, err := e.Load(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -170,5 +179,35 @@ func TestDeployCompare(t *testing.T) {
 		if err != nil || f.Verdict != "unknown" || f.NNew != 0 {
 			t.Errorf("group %q: %v %+v", hostile, err, f)
 		}
+	}
+}
+
+// A redacted link carries labels in place of a client's address and user
+// agent: the comparison counts their requests as it does the values'.
+func TestDeployCompareRedactedLink(t *testing.T) {
+	rd := redact.New(bytes.Repeat([]byte{7}, 32))
+	e := deployCmpFixtureRedacting(t, rd)
+	ctx := context.Background()
+	at := "2026-12-10T10:00:00Z"
+	plain, err := e.DeployCompare(ctx, DeployCompareRequest{At: at, Filter: DashboardFilter{ClientIP: "198.51.100.1", UserAgent: "app/1", Path: "/b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := DashboardFilter{ClientIP: rd.Value(redact.Client, "198.51.100.1"), UserAgent: rd.Value(redact.Agent, "app/1"), Path: "/b"}
+	if f.ClientIP == "198.51.100.1" || f.UserAgent == "app/1" {
+		t.Fatalf("not labels: %+v", f)
+	}
+	red, err := e.DeployCompare(ctx, DeployCompareRequest{At: at, Filter: f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"before", "after", "others"} {
+		p, r := side(plain, key), side(red, key)
+		if (p == nil) != (r == nil) || p != nil && (p.Requests != r.Requests || p.S5xx != r.S5xx) {
+			t.Errorf("%s: with values %+v, with labels %+v", key, p, r)
+		}
+	}
+	if red.Verdict != plain.Verdict || red.Headline != plain.Headline || side(red, "before").Requests != 60 {
+		t.Errorf("with labels: %s %q; with values: %s %q", red.Verdict, red.Headline, plain.Verdict, plain.Headline)
 	}
 }
