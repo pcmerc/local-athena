@@ -193,7 +193,7 @@ func rollupSeriesSQL(t string, spec *logformat.Dash, from, to time.Time) string 
 ), h AS (
   ` + rollupHist(t, rg, from, to) + `
 ), agg AS (
-  SELECT time_bucket({interval}, minute) AS bucket,
+  SELECT time_bucket({interval}, minute{shift}) AS bucket,
          CAST(sum(requests) AS BIGINT) AS requests,
          CAST(sum(s2xx) AS BIGINT) AS s2xx,
          CAST(sum(s3xx) AS BIGINT) AS s3xx,
@@ -203,7 +203,7 @@ func rollupSeriesSQL(t string, spec *logformat.Dash, from, to time.Time) string 
   FROM m
   GROUP BY 1
 ), hq AS (
-  SELECT time_bucket({interval}, minute) AS bucket, bin, sum(n) AS n
+  SELECT time_bucket({interval}, minute{shift}) AS bucket, bin, sum(n) AS n
   FROM h
   GROUP BY 1, 2
 ), pct AS (

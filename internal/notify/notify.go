@@ -1,17 +1,20 @@
-// Package notify sends alerts to webhooks: a Slack incoming webhook, or any
-// HTTPS URL as plain JSON.
+// Package notify sends alerts: to a Slack or Microsoft Teams webhook, any
+// HTTPS URL as plain JSON, PagerDuty, Opsgenie, or by email.
 //
-// A webhook URL is a secret (anyone who has it can post), so it is never
-// printed, logged or put in an error: only its kind and host are.
+// A webhook URL, a service's key and a mail password are secrets (anyone
+// who has one can post), so they are never printed, logged or put in an
+// error: only the kind and host are.
 package notify
 
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -20,34 +23,62 @@ import (
 	"time"
 )
 
-// Kind is the format a webhook is sent in.
+// Kind is where, and so in what form, alerts are sent.
 type Kind string
 
 const (
-	Slack Kind = "slack"
-	JSON  Kind = "json"
+	Slack     Kind = "slack"
+	JSON      Kind = "json"
+	Teams     Kind = "teams"
+	PagerDuty Kind = "pagerduty"
+	Opsgenie  Kind = "opsgenie"
+	Email     Kind = "email"
 )
+
+// TakesDigest is whether the daily digest goes there too: PagerDuty and
+// Opsgenie take alerts only, as a summary isn't an incident.
+func (k Kind) TakesDigest() bool { return k != PagerDuty && k != Opsgenie }
 
 // A Target is one place alerts are sent to.
 type Target struct {
 	Kind Kind
-	url  *url.URL
+	// url is where it is posted: the webhook, or the service's API.
+	url *url.URL
+	// key is PagerDuty's routing key or Opsgenie's API key.
+	key  string
+	mail *mailer
 	// Label names it without the secret part: "Slack (hooks.slack.com)".
 	Label string
 }
 
 const maxURL = 2048
 
-// Parse reads a --notify value: a URL, or env:NAME to read the URL from the
-// environment variable NAME, with slack: or json: in front to pick the
-// format. Without one, a Slack webhook host means Slack and anything else
-// means JSON.
+// prefixes pick the kind, in front of the rest of a --notify value.
+var prefixes = []struct {
+	p    string
+	kind Kind
+	eu   bool
+}{
+	{"pagerduty-eu:", PagerDuty, true}, {"opsgenie-eu:", Opsgenie, true},
+	{"pagerduty:", PagerDuty, false}, {"opsgenie:", Opsgenie, false},
+	{"slack:", Slack, false}, {"json:", JSON, false}, {"teams:", Teams, false}, {"email:", Email, false},
+}
+
+// Parse reads a --notify value: a webhook URL, with slack:, teams: or json:
+// in front to pick the format (without one, a Slack or Teams host picks
+// that and anything else means JSON); pagerduty: and a routing key;
+// opsgenie: and an API key (-eu after either for the EU service region);
+// or email: and the addresses to send to, through the mail server that
+// LOCAL_ATHENA_SMTP_HOST names. env:NAME in place of the URL, key or
+// addresses reads them from the environment variable NAME.
 func Parse(spec string, getenv func(string) string) (Target, error) {
 	spec = strings.TrimSpace(spec)
 	var kind Kind
-	for _, k := range []Kind{Slack, JSON} {
-		if p := string(k) + ":"; strings.HasPrefix(strings.ToLower(spec), p) && !strings.HasPrefix(strings.ToLower(spec), p+"//") {
-			kind, spec = k, strings.TrimSpace(spec[len(p):])
+	eu := false
+	for _, p := range prefixes {
+		if l := strings.ToLower(spec); strings.HasPrefix(l, p.p) && !strings.HasPrefix(l, p.p+"//") {
+			kind, eu, spec = p.kind, p.eu, strings.TrimSpace(spec[len(p.p):])
+			break
 		}
 	}
 	from := ""
@@ -56,13 +87,23 @@ func Parse(spec string, getenv func(string) string) (Target, error) {
 			return Target{}, fmt.Errorf("--notify env:%s: give the name of an environment variable", name)
 		}
 		from = " (from $" + name + ")"
-		spec = strings.TrimSpace(getenv(name))
+		if getenv != nil {
+			spec = strings.TrimSpace(getenv(name))
+		} else {
+			spec = ""
+		}
 		if spec == "" {
 			return Target{}, fmt.Errorf("--notify env:%s: $%s is not set", name, name)
 		}
 	}
 	// From here on the value may be the secret itself: errors say what is
 	// wrong with it without repeating it.
+	switch kind {
+	case PagerDuty, Opsgenie:
+		return parseKey(kind, eu, spec, from)
+	case Email:
+		return parseEmail(spec, from, getenv)
+	}
 	if len(spec) > maxURL {
 		return Target{}, fmt.Errorf("--notify%s: the URL is longer than %d characters", from, maxURL)
 	}
@@ -77,17 +118,28 @@ func Parse(spec string, getenv func(string) string) (Target, error) {
 	host := u.Hostname()
 	if kind == "" {
 		kind = JSON
-		if isSlackHost(host) {
+		switch {
+		case isSlackHost(host):
 			kind = Slack
+		case isTeamsHost(host):
+			kind = Teams
 		}
 	}
-	name := map[Kind]string{Slack: "Slack", JSON: "JSON"}[kind]
+	name := map[Kind]string{Slack: "Slack", JSON: "JSON", Teams: "Teams"}[kind]
 	return Target{Kind: kind, url: u, Label: name + " (" + host + ")"}, nil
 }
 
 func isSlackHost(h string) bool {
 	h = strings.ToLower(h)
 	return h == "hooks.slack.com" || h == "hooks.slack-gov.com"
+}
+
+// isTeamsHost: a Teams workflow's webhook (Power Automate), or an old
+// Office 365 connector's. A Logic App's (logic.azure.com) may be anything,
+// so it needs teams: in front.
+func isTeamsHost(h string) bool {
+	h = strings.ToLower(h)
+	return strings.HasSuffix(h, ".api.powerplatform.com") || strings.HasSuffix(h, ".webhook.office.com")
 }
 
 func envName(s string) bool {
@@ -205,6 +257,50 @@ func slackText(m Message) string {
 	return b.String()
 }
 
+// plain is m as plain text, for mail and Teams: a heading, then a line
+// each of what follows it. What came from the logs is in backticks, as in
+// the digest's lines.
+func (m Message) plain() (head string, rest []string) {
+	switch m.State {
+	case "digest":
+		if len(m.Lines) > 0 {
+			head = m.Lines[0]
+		}
+		for _, l := range m.Lines[min(1, len(m.Lines)):] {
+			if r, ok := strings.CutPrefix(l, "  "); ok {
+				l = "• " + r
+			}
+			rest = append(rest, l)
+		}
+	case "test":
+		head = "local-athena can send alerts here"
+		rest = []string{"This is a test of --notify. Alerts will come like this one: the rule, the table and the value; and when one ends, how long it lasted and the worst it got."}
+	case "resolved":
+		head = "Resolved " + m.Rule + " on " + m.Table
+		if m.Lasted > 0 {
+			head += " after " + lasted(m.Lasted)
+		}
+		l := "Now " + m.Value
+		if m.Detail != "" {
+			l += " (" + m.Detail + ")"
+		}
+		if m.Peak != "" && m.Peak != m.Value {
+			l += "; at worst " + m.Peak
+		}
+		rest = []string{l}
+	default:
+		head = "Alert " + m.Rule + " on " + m.Table
+		rest = []string{strings.TrimPrefix(m.Text, "Alert "+m.Rule+": ")}
+		if !m.Since.IsZero() {
+			rest = append(rest, "Since "+m.Since.UTC().Format("2006-01-02 15:04:05 UTC"))
+		}
+	}
+	if m.Source != "" {
+		rest = append(rest, "Logs: `"+strings.ReplaceAll(m.Source, "`", "'")+"`")
+	}
+	return head, rest
+}
+
 func lasted(d time.Duration) string {
 	switch {
 	case d < time.Minute:
@@ -228,6 +324,10 @@ type Options struct {
 	// PerMinute caps the messages sent to one target (default 10, with a
 	// burst of as many).
 	PerMinute int
+	// Dial connects to a mail server, and RootCAs is who its certificate
+	// may be from (tests give their own; the default is the system's).
+	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	RootCAs *x509.CertPool
 }
 
 const queueSize = 64
@@ -308,6 +408,9 @@ func (n *Notifier) Send(m Message) {
 	}
 	now := time.Now()
 	for _, w := range n.workers {
+		if m.State == "digest" && !w.t.Kind.TakesDigest() {
+			continue
+		}
 		w.mu.Lock()
 		w.tokens += now.Sub(w.last).Minutes() * float64(n.opts.PerMinute)
 		if full := float64(n.opts.PerMinute); w.tokens > full {
@@ -404,12 +507,33 @@ type errRetry struct {
 func (e errRetry) Error() string { return e.err.Error() }
 
 func (n *Notifier) deliver(ctx context.Context, t Target, m Message) error {
-	body, err := m.body(t.Kind)
+	if t.Kind == Email {
+		return n.retry(ctx, func() error { return n.sendMail(ctx, t, m) })
+	}
+	reqs, err := t.requests(m)
 	if err != nil {
 		return err
 	}
+	for _, r := range reqs {
+		if r.after > 0 {
+			select {
+			case <-ctx.Done():
+				return errors.New("stopped before it could be sent")
+			case <-time.After(r.after):
+			}
+		}
+		if err := n.retry(ctx, func() error { return n.post(ctx, t, r) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// retry tries send again after each backoff while it fails in a way worth
+// trying again.
+func (n *Notifier) retry(ctx context.Context, send func() error) error {
 	for try := 0; ; try++ {
-		err = n.post(ctx, t, body)
+		err := send()
 		var re errRetry
 		if err == nil || !errors.As(err, &re) || try >= len(n.opts.Backoff) {
 			if re.err != nil {
@@ -429,13 +553,16 @@ func (n *Notifier) deliver(ctx context.Context, t Target, m Message) error {
 	}
 }
 
-func (n *Notifier) post(ctx context.Context, t Target, body []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url.String(), bytes.NewReader(body))
+func (n *Notifier) post(ctx context.Context, t Target, r request) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url, bytes.NewReader(r.body))
 	if err != nil {
 		return errors.New("could not make the request")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", n.opts.UserAgent)
+	if r.auth != "" {
+		req.Header.Set("Authorization", r.auth)
+	}
 	resp, err := n.opts.Client.Do(req)
 	if err != nil {
 		// A *url.Error repeats the whole URL, secret and all: keep only why.
@@ -449,19 +576,50 @@ func (n *Notifier) post(ctx context.Context, t Target, body []byte) error {
 		return errRetry{err: fmt.Errorf("could not reach %s: %v", t.url.Hostname(), err)}
 	}
 	defer resp.Body.Close()
+	said, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	switch c := resp.StatusCode; {
-	case c >= 200 && c < 300:
+	c := resp.StatusCode
+	why := func() string {
+		if s := serverSays(said, t.secrets()...); s != "" {
+			return ": " + s
+		}
+		return ""
+	}
+	switch {
+	case c >= 200 && c < 300, c == http.StatusNotFound && r.missingOK:
 		return nil
 	case c >= 300 && c < 400:
 		return fmt.Errorf("HTTP %d: the webhook redirects elsewhere; give the address it redirects to", c)
 	case c == http.StatusTooManyRequests || c >= 500:
 		return errRetry{err: fmt.Errorf("HTTP %d from %s", c, t.url.Hostname()), after: retryAfter(resp.Header.Get("Retry-After"))}
+	case t.Kind == PagerDuty && c == http.StatusBadRequest:
+		return fmt.Errorf("HTTP 400: PagerDuty refused the event; check the routing key, the Integration Key of an Events API v2 integration%s", why())
+	case t.Kind == Opsgenie && (c == http.StatusUnauthorized || c == http.StatusForbidden):
+		return fmt.Errorf("HTTP %d: Opsgenie refused the key; it is the API key of an API integration, with create and update access (and opsgenie-eu: for the EU region)%s", c, why())
 	case c == http.StatusNotFound || c == http.StatusGone || c == http.StatusForbidden || c == http.StatusUnauthorized:
 		return fmt.Errorf("HTTP %d: the webhook was refused; check that the URL is right and still active", c)
 	default:
-		return fmt.Errorf("HTTP %d from %s", c, t.url.Hostname())
+		return fmt.Errorf("HTTP %d from %s%s", c, t.url.Hostname(), why())
 	}
+}
+
+// secrets are what a server's reply mustn't bring to the terminal: the key,
+// and the parts of the URL that may be one.
+func (t Target) secrets() []string {
+	out := []string{t.key}
+	if t.url != nil {
+		out = append(out, t.url.Path, t.url.RawQuery)
+		for _, p := range strings.Split(t.url.Path, "/") {
+			out = append(out, p)
+		}
+		for _, vs := range t.url.Query() {
+			out = append(out, vs...)
+		}
+		if p, ok := t.url.User.Password(); ok {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // retryAfter reads a Retry-After of seconds, up to a minute.

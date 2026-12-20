@@ -229,6 +229,33 @@ func TestRollupMatchesTable(t *testing.T) {
 		}
 	}
 
+	// Side by side reads the summaries too, and matches the table.
+	for _, req := range []DashboardRequest{
+		{From: "2026-12-11T00:00:00Z", To: "2026-12-12T00:00:00Z", Compare: "day", Side: "compare"},
+		{From: "2026-12-10T05:00:00Z", To: "2026-12-10T09:30:00Z", Compare: "2026-12-09T04:59:30Z", Side: "compare"},
+		{Last: 30 * 3600, Side: "group:" + group},
+	} {
+		s, err := summed.Dashboard(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := plain.Dashboard(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		what := fmt.Sprintf("%+v", req)
+		// Moved by a part of a minute, the summaries' minutes would
+		// straddle buckets: the table answers.
+		if summaries, want := strings.Contains(s.Panels["side_series"].SQL, rollupTable("alb_logs")), !strings.HasSuffix(req.Compare, ":30Z"); summaries != want {
+			t.Errorf("%s: side by side from the summaries %v, want %v", what, summaries, want)
+		}
+		if n := colSum(t, p.Panels["side_series"].Result, "requests"); n == 0 {
+			t.Errorf("%s: no requests beside", what)
+		}
+		sameResult(t, what+" side by side", s.Panels["side_series"].Result, p.Panels["side_series"].Result, map[string]float64{
+			"p50": 0.12, "p95": 0.12, "p99": math.Inf(1), "ph0": 1e-9, "ph1": 1e-9, "ph2": 1e-9}, 100)
+	}
+
 	// Short ranges and filters the summaries don't keep read the table.
 	for _, req := range []DashboardRequest{
 		{Last: 3600},

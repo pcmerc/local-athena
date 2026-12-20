@@ -465,6 +465,14 @@ select {
 .c-ph2 { fill: var(--c-ph2); stroke: var(--c-ph2); background: var(--c-ph2) !important; }
 .chart-svg .line.c-2xx, .chart-svg .line.c-4xx, .chart-svg .line.c-5xx,
 .chart-svg .line.c-p50, .chart-svg .line.c-p95, .chart-svg .line.c-p99 { fill: none; }
+/* Side by side: the other period's or group's line, dashed over the chart. */
+.chart-svg .line.side { stroke-width: 1.6; stroke-dasharray: 5 3; }
+.chart-svg .line.c-side { stroke: var(--text); opacity: .7; }
+.chart-svg .dot.side.c-side { fill: var(--text); opacity: .7; }
+.lg i.side-swatch, .tip i.side-swatch { background: none !important; width: 14px; height: 0; border-radius: 0; border-top: 2px dashed var(--text); opacity: .75; }
+.lg i.side-swatch.c-4xx { border-top-color: var(--c-4xx); opacity: 1; }
+.lg i.side-swatch.c-5xx { border-top-color: var(--c-5xx); opacity: 1; }
+.lg i.side-swatch.c-p95 { border-top-color: var(--c-p95); opacity: 1; }
 .chart-hint { color: var(--muted); font-size: calc(11.5px * var(--ts)); padding-top: 4px; }
 
 .text-size { position: relative; flex: none; }

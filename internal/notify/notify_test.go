@@ -105,8 +105,11 @@ func TestDigestBody(t *testing.T) {
 type hook struct {
 	mu     sync.Mutex
 	codes  []int
+	reply  string // the body sent with the first code
 	bodies []map[string]any
 	agents []string
+	paths  []string
+	auths  []string
 }
 
 func (h *hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +120,8 @@ func (h *hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(b, &v)
 	h.bodies = append(h.bodies, v)
 	h.agents = append(h.agents, r.UserAgent()+" "+r.Header.Get("Content-Type"))
+	h.paths = append(h.paths, r.URL.RequestURI())
+	h.auths = append(h.auths, r.Header.Get("Authorization"))
 	code := 200
 	if len(h.codes) > 0 {
 		code, h.codes = h.codes[0], h.codes[1:]
@@ -125,6 +130,10 @@ func (h *hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "https://elsewhere.example/")
 	}
 	w.WriteHeader(code)
+	if h.reply != "" {
+		_, _ = io.WriteString(w, h.reply)
+		h.reply = ""
+	}
 }
 
 func (h *hook) got() []map[string]any {

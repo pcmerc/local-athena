@@ -196,7 +196,7 @@ var columnRoles = map[string]Role{}
 func init() {
 	for role, cols := range map[Role][]string{
 		Client: {"client_ip", "client", "clientip", "c_ip", "request_ip", "remoteip", "remote_ip", "remote_addr", "srcaddr",
-			"pkt_srcaddr", "src_addr", "source_ip", "sourceipaddress", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
+			"pkt_srcaddr", "src_addr", "src_ip", "source_ip", "sourceipaddress", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
 		Target: {"target", "target_ip", "back_end", "backend", "backend_ip", "upstream_addr"},
 		Addr:   {"dest", "dstaddr", "pkt_dstaddr", "dst_addr", "dest_ip"},
 		Path: {"path", "top_path", "uri", "url", "request_url", "request_uri", "key", "redirect_url", "referrer", "referer",
@@ -207,8 +207,12 @@ func init() {
 			// The parts of a request a WAF rule matched, and what a call
 			// was given and gave back: anything at all.
 			"terminatingrulematchdetails", "nonterminatingmatchingrules", "requestparameters", "responseelements",
-			"additionaleventdata", "serviceeventdetails"},
-		Person: {"actor", "remote_user", "user", "caller", "username", "user_name"},
+			"additionaleventdata", "serviceeventdetails",
+			// A mutual-TLS client certificate's serial number names it.
+			"leaf_client_cert_serial_number"},
+		// And its subject, the client it was issued to: a label, the same
+		// for the same certificate.
+		Person: {"actor", "remote_user", "user", "caller", "username", "user_name", "leaf_client_cert_subject"},
 		Source: {"source_file"},
 	} {
 		for _, c := range cols {

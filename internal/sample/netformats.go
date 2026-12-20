@@ -48,14 +48,14 @@ func init() {
 		line: resolverLine,
 	}
 	// Flow logs and alert logs, in files of their own as AWS writes them.
-	layouts["netfw"] = layout{gzip: true,
-		path: func(r *rand.Rand, day, start time.Time, i int) string {
-			kind := []string{"flow", "alert"}[i%2]
+	layouts["netfw"] = layout{gzip: true, kinds: 2,
+		path: func(r *rand.Rand, day, start time.Time, k int) string {
+			kind := []string{"flow", "alert"}[k]
 			return filepath.Join("AWSLogs", account, "network-firewall", kind, start.Format("2006/01/02/15"),
 				fmt.Sprintf("%s_network-firewall_%s_%s_%08x.log.gz", account, kind, start.Format("200601021504"), r.Uint32()))
 		},
-		lineAt: func(i int) func(r *rand.Rand, ts time.Time, incident bool) string {
-			if i%2 == 1 {
+		lineAt: func(k int) func(r *rand.Rand, ts time.Time, incident bool) string {
+			if k == 1 {
 				return netfwAlertLine
 			}
 			return netfwFlowLine

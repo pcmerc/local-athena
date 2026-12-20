@@ -13,14 +13,15 @@ import (
 )
 
 // Boards are the dashboard of logs that aren't HTTP responses: what AWS WAF
-// decided about each request, and which network flows a VPC accepted or
-// rejected. They share the HTTP dashboard's time range, comparison,
+// decided about each request, which network flows a VPC accepted or
+// rejected, what Network Firewall's rules alerted on, and the DNS lookups
+// Route 53 Resolver answered. They share the HTTP dashboard's time range, comparison,
 // filters, links, events and pinned panels; their figures and panels are
 // their own.
 
 // boardSpec is what a board knows of its table.
 type boardSpec struct {
-	kind   string // the format's name: waf, vpc
+	kind   string // the format's name: waf, vpc, netfw, resolver
 	client string // the client's address
 	group  string // what the group picker lists
 	labels logformat.DashLabels
@@ -68,9 +69,35 @@ var boards = map[string]*boardSpec{
 		filters: map[string]string{
 			"action":    "action",
 			"dest":      "dstaddr",
-			"port":      "",
+			"port":      "dstport",
 			"protocol":  "coalesce(protocol_name, CAST(protocol AS VARCHAR))",
 			"interface": "interface_id",
+		},
+	},
+	"netfw": {
+		kind:   "netfw",
+		client: "src_ip",
+		group:  "firewall_name",
+		labels: logformat.DashLabels{Group: "Firewall", GroupAll: "All firewalls"},
+		filters: map[string]string{
+			"action":   "action",
+			"rule":     "", // a signature, or its ID
+			"host":     "coalesce(sni, http_host)",
+			"dest":     "dest_ip",
+			"port":     "dest_port",
+			"protocol": "proto",
+		},
+	},
+	"resolver": {
+		kind:   "resolver",
+		client: "srcaddr",
+		group:  "vpc_id",
+		labels: logformat.DashLabels{Group: "VPC", GroupAll: "All VPCs"},
+		filters: map[string]string{
+			"action": "firewall_rule_action",
+			"domain": "", // the name, and the names under it
+			"rcode":  "rcode",
+			"qtype":  "query_type",
 		},
 	},
 }
@@ -80,6 +107,7 @@ var boards = map[string]*boardSpec{
 var boardFilters = []struct{ key, what string }{
 	{"action", "action"}, {"rule", "rule"}, {"label", "label"}, {"host", "host"},
 	{"dest", "destination"}, {"port", "port"}, {"protocol", "protocol"}, {"interface", "network interface"},
+	{"domain", "domain"}, {"rcode", "response code"}, {"qtype", "record type"},
 }
 
 func (f DashboardFilter) boardValue(key string) string {
@@ -100,6 +128,12 @@ func (f DashboardFilter) boardValue(key string) string {
 		return f.Protocol
 	case "interface":
 		return f.Interface
+	case "domain":
+		return f.Domain
+	case "rcode":
+		return f.Rcode
+	case "qtype":
+		return f.QType
 	}
 	return ""
 }
@@ -169,15 +203,23 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 			return nil, fmt.Errorf("the %s filter is not for %s", bf.what, table)
 		}
 		switch bf.key {
-		case "action", "protocol":
+		case "action", "protocol", "rcode", "qtype":
 			w = append(w, "upper("+col+") = "+lit(strings.ToUpper(strings.TrimSpace(v))))
 		case "port":
 			n, err := strconv.Atoi(strings.TrimSpace(v))
 			if err != nil || n < 0 || n > 65535 {
 				return nil, fmt.Errorf("port filter %q: give a port number, 0 to 65535", v)
 			}
-			w = append(w, "dstport = "+strconv.Itoa(n))
+			w = append(w, col+" = "+strconv.Itoa(n))
+		case "domain":
+			// DNS names are case-blind, and the log's end in a dot.
+			d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(v)), ".")
+			w = append(w, "(domain = "+lit(d)+" OR ends_with(domain, "+lit("."+d)+"))")
 		case "rule":
+			if b.kind == "netfw" {
+				w = append(w, "(signature = "+lit(v)+" OR CAST(signature_id AS VARCHAR) = "+lit(strings.TrimSpace(v))+")")
+				continue
+			}
 			// The value is named four times: bound, it is bound four times.
 			w = append(w, fmt.Sprintf(`(terminatingruleid = %s
     OR coalesce(list_contains(json_extract_string(nonterminatingmatchingrules, '$[*].ruleId'), %s), false)
@@ -196,7 +238,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 func (f DashboardFilter) boardOnly() error {
 	for _, bf := range boardFilters {
 		if f.boardValue(bf.key) != "" {
-			return fmt.Errorf("the %s filter is for AWS WAF and VPC Flow Logs", bf.what)
+			return fmt.Errorf("the %s filter is for the boards of AWS WAF, VPC Flow Logs, Network Firewall and Route 53 Resolver logs", bf.what)
 		}
 	}
 	return nil
@@ -225,7 +267,7 @@ WHERE {prev_where}`,
   SELECT generate_series AS bucket
   FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval})
 ), agg AS (
-  SELECT time_bucket({interval}, time) AS bucket,
+  SELECT time_bucket({interval}, time{shift}) AS bucket,
          count(*) AS requests,
          count(*) FILTER (WHERE action = 'ALLOW' AND NOT {counted}) AS allowed,
          count(*) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE') AND {counted}) AS counted,
@@ -355,7 +397,7 @@ WHERE {prev_where}`,
   SELECT generate_series AS bucket
   FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval})
 ), agg AS (
-  SELECT time_bucket({interval}, time) AS bucket,
+  SELECT time_bucket({interval}, time{shift}) AS bucket,
          count(*) AS flows,
          count(*) FILTER (WHERE action = 'ACCEPT') AS accepted,
          count(*) FILTER (WHERE action = 'REJECT') AS rejected,
@@ -437,6 +479,20 @@ LIMIT 50`,
 
 // boardGeoQueries are the panels that need GeoIP, by kind.
 var boardGeoQueries = map[string]map[string]string{
+	"netfw": {
+		"countries": `SELECT coalesce(geo_country(src), '-') AS country, sum(n) AS events, sum(a) AS alerts,
+       sum(bl) AS blocked, count(*) AS sources
+FROM (
+  SELECT CAST(src_ip AS VARCHAR) AS src, count(*) AS n, count(*) FILTER (WHERE log_type = 'alert') AS a,
+         count(*) FILTER (WHERE action = 'blocked') AS bl
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1
+)
+GROUP BY 1
+ORDER BY alerts DESC, events DESC, country
+LIMIT 15`,
+	},
 	"vpc": {
 		"countries": `SELECT coalesce(geo_country(src), '-') AS country, sum(n) AS flows, sum(rej) AS rejected,
        count(*) AS sources
@@ -467,6 +523,10 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 		return nil, err
 	}
 	cmpTo := cmpFrom.Add(span)
+	side, err := e.side(sc, req.Side, cmpFrom, cmpTo)
+	if err != nil {
+		return nil, err
+	}
 	both := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(cmpFrom), tsLiteral(to))
 	if cmpTo != from {
 		both = fmt.Sprintf("(%s OR (time >= %s AND time < %s))", inRange, tsLiteral(cmpFrom), tsLiteral(cmpTo))
@@ -475,23 +535,37 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	// The latest panel shows what was turned away, unless an action is
 	// picked.
 	latest := ""
-	if req.Filter.Action == "" {
-		latest = map[string]string{"waf": "\n  AND action <> 'ALLOW'", "vpc": "\n  AND action = 'REJECT'"}[b.kind]
+	if req.Filter.Action == "" && req.Filter.Rcode == "" {
+		latest = map[string]string{
+			"waf": "\n  AND action <> 'ALLOW'", "vpc": "\n  AND action = 'REJECT'", "netfw": "\n  AND log_type = 'alert'",
+			"resolver": "\n  AND (rcode <> 'NOERROR' OR firewall_rule_action IS NOT NULL)",
+		}[b.kind]
 	}
 	// Two passes, so a filter value (filled last) is never read as a
 	// placeholder.
-	fields := strings.NewReplacer("{counted}", wafCounted, "{latest}", latest, "{path}", e.pathSQL(b.path))
-	fill := strings.NewReplacer(
-		"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
-		"{cur}", "("+inRange+")",
-		"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
-		"{from}", tsLiteral(from), "{to}", tsLiteral(to),
-	)
+	fields := strings.NewReplacer("{counted}", wafCounted, "{latest}", latest, "{path}", e.pathSQL(b.path), "{zone}", parentZone)
+	// fillFor fills in the rows: the range's, or side by side's.
+	fillFor := func(where, shift string) *strings.Replacer {
+		return strings.NewReplacer(
+			"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
+			"{cur}", "("+inRange+")",
+			"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
+			"{from}", tsLiteral(from), "{to}", tsLiteral(to),
+			"{shift}", shift,
+		)
+	}
+	fill := fillFor(where, "")
 	q := func(s string) string { return fill.Replace(fields.Replace(s)) }
-	src := map[string]map[string]string{"waf": wafQueries, "vpc": vpcQueries}[b.kind]
-	queries := make(map[string]string, len(src)+2)
+	src := map[string]map[string]string{"waf": wafQueries, "vpc": vpcQueries, "netfw": netfwQueries, "resolver": resolverQueries}[b.kind]
+	queries := make(map[string]string, len(src)+3)
 	for k, s := range src {
 		queries[k] = q(s)
+	}
+	// Side by side: the series for the other period or group, its times
+	// moved onto the range's buckets.
+	if side != nil {
+		sideFill := fillFor(side.where, side.shift)
+		queries["side_series"] = sideFill.Replace(fields.Replace(src["series"]))
 	}
 	if geo {
 		for k, s := range boardGeoQueries[b.kind] {
@@ -529,6 +603,9 @@ LIMIT 50`, "{group}", b.group))
 		Groups:        []string{},
 		Phases:        []string{},
 		Events:        e.Events(from, to, maxDashEvents),
+	}
+	if side != nil {
+		d.Side = side.info
 	}
 	if d.Traceable && sc.tbl.format.Trace.IDName != "" {
 		d.TraceIDColumn = sc.tbl.format.Trace.IDName
