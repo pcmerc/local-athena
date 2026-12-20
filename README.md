@@ -210,6 +210,23 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   open. Nothing is sent anywhere else unless you add `--notify` (below). In
   Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
 
+**One route.** Put a route before a rule, with a space, and it watches the
+requests to that route alone:
+
+```bash
+local-athena ./logs --follow --routes routes.txt --alert '/checkout p95>500ms,/login anomaly,/users/{id} 5xx>1%/15m'
+```
+
+The route is a path as the dashboard's Paths list shows it: one of your
+[`--routes`](#route-rules) patterns, a path they don't match, or without
+`--routes`, a path with numbers as `{n}` and UUIDs as `{uuid}`
+(`/orders/{n}`). One the dashboard never shows is refused at start, with
+what it shows instead (`/orders/7` is `/orders/{n}`). The window still ends
+at the table's newest log entry, and a rate or percentile still needs 20 of
+the route's requests in it. `stale` and `suspects` are about a whole table,
+so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
+(84 timed requests to /checkout in the newest 5 min of logs) in alb_logs`)
+
 #### Objectives and error budgets
 
 `--slo` sets service level objectives. The dashboard shows how much of each
@@ -225,11 +242,13 @@ local-athena ./logs --slo 'availability=99.9%,latency=p95<500ms/7d'
 | `availability=99.9%` | 99.9% of requests don't get a 5xx, over 30 days |
 | `latency=p95<500ms` | 95% of timed requests take under 500 ms (`latency=95%<500ms` says the same) |
 | `…/7d` | over 7 days instead (1d to 90d) |
+| `/checkout latency=p95<500ms` | the objective for the requests to one route alone, written as for [`--alert`](#alerts) |
 
 - The error budget is the bad requests the objective allows: 0.1% of them
   for 99.9%. The period ends at the newest log entry and covers what logs
   there are in it; the tile says when that is less than the whole period.
-  An objective is for the whole table: the dashboard's filters don't apply.
+  An objective is for the whole table, or for its route: the dashboard's
+  filters don't apply. Click a route's tile to see its requests.
 - The **burn rate** is how fast the budget goes: 1× spends it exactly over
   the period, 14.4× spends 2% of a 30-day budget in an hour. The tile shows
   it over the newest 5 minutes, 30 minutes, 1 hour and 6 hours.

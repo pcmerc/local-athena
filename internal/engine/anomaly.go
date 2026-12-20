@@ -86,7 +86,7 @@ type anomalyStats struct {
 
 // anomalyStats reads the newest window of t's logs in 5-minute buckets,
 // each with its normal range.
-func (e *Engine) anomalyStats(ctx context.Context, t *tableSet, window time.Duration) (anomalyStats, error) {
+func (e *Engine) anomalyStats(ctx context.Context, t *tableSet, window time.Duration, route string) (anomalyStats, error) {
 	var st anomalyStats
 	var minT, maxT *time.Time
 	if err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t.name).Scan(&minT, &maxT); err != nil || maxT == nil {
@@ -109,10 +109,10 @@ func (e *Engine) anomalyStats(ctx context.Context, t *tableSet, window time.Dura
          count(*) AS n, count(*) FILTER (WHERE {status} >= 500) AS n5,
          quantile_cont({lat}, 0.95) FILTER (WHERE {ok}) AS p95
   FROM {t}
-  WHERE time >= %[2]s AND time < %[3]s
+  WHERE time >= %[2]s AND time < %[3]s{route}
   GROUP BY 1`, k, tsLiteral(start.Add(-back)), tsLiteral(end.Add(-back))))
 	}
-	q := fill.Replace(`WITH buckets AS (
+	q := e.withRoute(spec, route, fill.Replace(`WITH buckets AS (
   SELECT generate_series AS bucket
   FROM generate_series({start}, {end} - INTERVAL '1 microsecond', {bucket})
 ), cur AS (
@@ -120,13 +120,13 @@ func (e *Engine) anomalyStats(ctx context.Context, t *tableSet, window time.Dura
          count(*) AS n, count(*) FILTER (WHERE {status} >= 500) AS n5,
          quantile_cont({lat}, 0.95) FILTER (WHERE {ok}) AS p95
   FROM {t}
-  WHERE time >= {start} AND time < {end}
+  WHERE time >= {start} AND time < {end}{route}
   GROUP BY 1
 ), hist AS (
-  ` + strings.Join(days, "\n  UNION ALL\n  ") + `
+  `+strings.Join(days, "\n  UNION ALL\n  ")+`
 ), grid AS (
   SELECT bucket, d.k
-  FROM buckets, range(1, ` + strconv.Itoa(baselineDays+1) + `) d(k)
+  FROM buckets, range(1, `+strconv.Itoa(baselineDays+1)+`) d(k)
   WHERE bucket - to_days(CAST(d.k AS INTEGER)) >= {data_from}
 ), g AS (
   SELECT grid.bucket, coalesce(h.n, 0) AS n,
@@ -140,7 +140,7 @@ func (e *Engine) anomalyStats(ctx context.Context, t *tableSet, window time.Dura
 SELECT bucket, coalesce(cur.n, 0), coalesce(cur.n5, 0), cur.p95,
        coalesce(band.days, 0), coalesce(req_lo, 0), coalesce(req_hi, 0), r5_hi, p95_hi
 FROM buckets LEFT JOIN cur USING (bucket) LEFT JOIN band USING (bucket)
-ORDER BY bucket`)
+ORDER BY bucket`))
 	rows, err := e.db.QueryContext(ctx, q)
 	if err != nil {
 		return st, err

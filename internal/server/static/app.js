@@ -2226,12 +2226,21 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           text: `${b.window} ${b.rate == null ? "–" : fmtRate(b.rate) + "×"}`,
         }));
       }
-      box.append(el("div", {
-        class: "slo " + cls,
-        title: `${s.target}% of ${what}, over the ${period} up to the newest log entry, for all of ${s.table} (filters don't apply). ` +
-          (left == null ? "" : `${fmtInt(s.bad)} bad of ${fmtInt(Math.floor(s.allowed))} allowed. `) + SLO_HELP[state],
+      // An objective for one route: a click shows only its requests.
+      const card = el("div", {
+        class: "slo " + cls + (s.route ? " route" : ""),
+        title: `${s.target}% of ${what}, over the ${period} up to the newest log entry, for ${s.route ? `the requests to ${s.route} in` : "all of"} ${s.table} (filters don't apply). ` +
+          (left == null ? "" : `${fmtInt(s.bad)} bad of ${fmtInt(Math.floor(s.allowed))} allowed. `) + SLO_HELP[state] +
+          (s.route ? " Click to see only the requests to this route." : ""),
       }, label, el("div", { class: "value", text: left == null ? "–" : left >= 1 ? `${Math.floor(left)}% of budget left` : left > 0 ? "Under 1% of budget left" : "Budget spent" }),
-      el("div", { class: "slo-bar" }, fill), el("div", { class: "sub", text: sub }), burns));
+      el("div", { class: "slo-bar" }, fill), el("div", { class: "sub", text: sub }), burns);
+      if (s.route) {
+        card.tabIndex = 0;
+        card.setAttribute("role", "button");
+        card.addEventListener("click", () => addFilter("path", s.route));
+        card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); addFilter("path", s.route); } });
+      }
+      box.append(card);
     }
   }
 

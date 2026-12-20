@@ -15,11 +15,13 @@ import (
 // An SLO is an objective for a table's requests over a rolling period that
 // ends at the newest log entry: "availability=99.9%" (99.9% of requests
 // don't get a 5xx, over 30 days) or "latency=p95<500ms/7d" (95% of timed
-// requests take under 500 ms, over 7 days).
+// requests take under 500 ms, over 7 days). With a route before it,
+// "/checkout latency=p95<500ms", it counts that route's requests alone.
 type SLO struct {
-	Text      string  `json:"slo"`  // as given, tidied: availability=99.9%/30d
-	Name      string  `json:"name"` // "availability 99.9%", "latency p95 < 500 ms"
-	Kind      string  `json:"kind"` // availability or latency
+	Text      string  `json:"slo"`             // as given, tidied: availability=99.9%/30d
+	Name      string  `json:"name"`            // "availability 99.9%", "latency p95 < 500 ms"
+	Route     string  `json:"route,omitempty"` // a path as the dashboard groups it; "" for every request
+	Kind      string  `json:"kind"`            // availability or latency
 	Target    float64 `json:"target"`
 	Threshold float64 `json:"threshold_seconds,omitempty"`
 	// PeriodDays is the rolling period, in days.
@@ -32,8 +34,25 @@ const defaultSLOPeriod = 30 * 24 * time.Hour
 var sloRe = regexp.MustCompile(`^\s*([A-Za-z]+)\s*=\s*(?:[pP]([0-9]+(?:\.[0-9]+)?)|([0-9]+(?:\.[0-9]+)?)\s*%)\s*(?:<\s*([0-9]*\.?[0-9]+)\s*(ms|s))?\s*(?:/\s*([0-9]+)\s*(d|h))?\s*$`)
 
 // ParseSLO reads an objective such as availability=99.9%,
-// availability=99.5%/7d or latency=p95<500ms (also latency=95%<500ms).
+// availability=99.5%/7d or latency=p95<500ms (also latency=95%<500ms). A
+// route may come first, with a space: /checkout latency=p95<500ms.
 func ParseSLO(s string) (SLO, error) {
+	route, rest, err := cutRoute(s, "slo")
+	if err != nil {
+		return SLO{}, err
+	}
+	if route == "" {
+		return parseSLO(s)
+	}
+	o, err := parseSLO(rest)
+	if err != nil {
+		return SLO{}, fmt.Errorf("%s: %w", route, err)
+	}
+	o.Route, o.Text, o.Name = route, route+" "+o.Text, route+" "+o.Name
+	return o, nil
+}
+
+func parseSLO(s string) (SLO, error) {
 	m := sloRe.FindStringSubmatch(s)
 	if m == nil {
 		return SLO{}, fmt.Errorf("slo %q: write it as availability=99.9%% or latency=p95<500ms, with /7d after it for a period other than 30 days", s)
@@ -170,11 +189,11 @@ func (e *Engine) sloStatus(ctx context.Context, t *tableSet, s SLO) (SLOStatus, 
 		in := fmt.Sprintf("time > hi - INTERVAL '%d seconds'", int(w/time.Second))
 		cols = append(cols, "count(*) FILTER (WHERE "+in+")", "count(*) FILTER (WHERE "+in+" AND "+bad+")")
 	}
-	q := fmt.Sprintf(`WITH newest AS (SELECT max(time) AS hi FROM %s)
+	q := e.withRoute(spec, s.Route, fmt.Sprintf(`WITH newest AS (SELECT max(time) AS hi FROM %s)
 SELECT %s
 FROM %s, newest
-WHERE time > hi - INTERVAL '%d seconds' AND time <= hi AND %s`,
-		t.name, strings.Join(cols, ",\n       "), t.name, int(s.Period/time.Second), eligible)
+WHERE time > hi - INTERVAL '%d seconds' AND time <= hi AND %s{route}`,
+		t.name, strings.Join(cols, ",\n       "), t.name, int(s.Period/time.Second), eligible))
 	var first, newest *time.Time
 	counts := make([]int64, 2*len(burnWindows))
 	dest := []any{&st.Requests, &st.Bad, &first, &newest}
@@ -253,7 +272,11 @@ func (r AlertRule) measureBurn(st SLOStatus) (v float64, text, detail string, ok
 	if r.slo.Kind == "latency" {
 		what = "slower than " + fmtSeconds(r.slo.Threshold)
 	}
-	detail = fmt.Sprintf("%d of %d requests %s in the newest %s of logs", lb.Bad, lb.Requests, what, fmtWindow(ba.Long))
+	reqs := "requests"
+	if r.slo.Route != "" {
+		reqs += " to " + r.slo.Route
+	}
+	detail = fmt.Sprintf("%d of %d %s %s in the newest %s of logs", lb.Bad, lb.Requests, reqs, what, fmtWindow(ba.Long))
 	if !ok {
 		return 0, "", detail, false
 	}

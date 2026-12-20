@@ -270,6 +270,9 @@ func Open(opts Options) (*Engine, error) {
 		}
 		opts.Format = f.Name
 	}
+	if err := checkRuleRoutes(opts.Alerts, opts.SLOs, opts.Routes); err != nil {
+		return nil, err
+	}
 	if opts.Redactor != nil && opts.Routes != nil {
 		// A redacted path a route matches is the route.
 		opts.Redactor = opts.Redactor.WithRoutes(opts.Routes.Match)
