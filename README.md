@@ -1180,6 +1180,65 @@ and a trace has a link of its own (`#trace&id=…`) to copy.
 CloudFront logs don't carry the ALB trace ID, so a request through CloudFront
 to an ALB isn't joined across the two.
 
+### Replaying a range as a load test
+
+**Load test** on the dashboard bar (HTTP logs) writes a script for
+[k6](https://k6.io) that sends the requests of the range on show, as
+filtered, again: the same paths and query strings, in the order they came,
+at the pace they came, with the user agents that sent them. You give the
+base URL they go to, such as a staging copy; each logged path goes after
+it. local-athena sends nothing: you download the script and run it with k6,
+from a machine that can reach the target. `local-athena replay` writes the
+same script from the command line.
+
+```bash
+local-athena replay ./logs --base https://staging.example.com --from 2026-12-10T14:00Z --to 2026-12-10T15:00Z > replay.js
+local-athena replay ./logs --base https://staging.example.com --last 15m --filter 'path=/api/search' > replay.js
+k6 run replay.js
+k6 run -e BASE_URL=https://other.example.com -e RATE=2 replay.js   # elsewhere, at twice the pace
+```
+
+- **The command's flags:** `--base` (required), the range as `--from` and
+  `--to` or `--last` (the last hour of the logs by default), `--filter
+  key=value` as the dashboard's filters (`path=/orders/{n}`, `status=5xx`,
+  `client_ip=…`, `source=…`; repeatable), `--tables` for the table,
+  `--methods`, `--drop-query`, `--max`, and `--out FILE` in place of stdout
+  (a new file is made `0600`).
+- **Pace:** the script keeps how many requests came in each 10 seconds of
+  the range (for ranges up to 15 minutes), each minute (up to 3 hours) or
+  each 5 minutes (up to 24 hours, the most a replay covers), and k6's
+  arrival-rate executor sends that many in each, however slow the target
+  answers. `RATE` scales it, from 0.01 to 100 times, and the requests keep
+  their order and mix.
+- **What is replayed:** GET and HEAD, unless you pick every method
+  (`--methods all`, or a list such as `GET,HEAD,OPTIONS`). Logs keep no
+  request bodies, cookies or other headers, so a POST goes without its
+  body, and the script says so. Redirects aren't followed, as a client's
+  next request is in the logs, and in the script. Requests whose URL can't
+  be sent again (ones the load balancer couldn't read, WebSockets, URLs over
+  8 KB) are left out and counted.
+- **Big ranges:** a script holds up to 20,000 requests (`--max`, up to
+  100,000). A range with more is sampled, every nth request, and still sent
+  at the full pace. A script whose data would pass 32 MB (long URLs) is
+  refused rather than cut short: hold fewer requests or leave out the query
+  strings.
+- **Checks:** the base URL must be `http` or `https` with a host, and no
+  user name, password, query or fragment, as the script is a file that gets
+  passed around. Put an `Authorization` header for a test account in the
+  script's `HEADERS` instead. When the base URL is the site the logs came
+  from, the script and the page warn that it puts the load on that site.
+  When the logs name several hosts, they all go to the base URL's host: set
+  a `Host` header, or replay one at a time with a filter.
+- **Figures:** each request is tagged with its path pattern, as the
+  dashboard groups them, so k6's results are per route. The script's header
+  has what the range recorded (requests, 5xx share, p95) to compare with.
+- **Safety:** every value from the logs is in the script as JSON data
+  (escaped, and kept to printable ASCII), never as code, so a hostile URL
+  or user agent can't change what the script does. The script holds the
+  logged paths, query strings and user agents: keep it as you keep the
+  logs, or leave the query strings out (`--drop-query`). A teammate needs
+  the right to run SQL to make one (see [Team mode](#team-mode)).
+
 ### Where clients are (GeoIP)
 
 With a GeoIP database, the dashboard adds **Countries** and **Networks**
@@ -1617,6 +1676,92 @@ it, so leave secrets out of it.
 
 `--ask` is for the web UI: `check`, `export`, `-e` and `--repl` refuse it.
 
+### Team mode
+
+`--team` serves the same web UI to a few people on your network, each with a
+link of their own and only the rights you give them. Your own page stays on
+`127.0.0.1` as before. The team gets a second address, served over HTTPS
+only, and every request there is written to an access log.
+
+```bash
+local-athena team add "Alice Ng"               # prints Alice's link, once
+local-athena team add Bob --can view           # Bob can look but not run SQL
+local-athena ./logs --team :8643               # every address of this computer, port 8643
+```
+
+At start, local-athena prints the team address and the certificate's
+SHA-256 fingerprint. Unless you give `--team-cert` and `--team-key` (from
+your own CA or `mkcert`, say), it makes a self-signed certificate. It keeps
+that certificate in the team folder, for this computer's names and
+addresses, valid for 397 days, and makes a new one a month before it runs
+out. Browsers warn about a self-signed certificate. **Have teammates check
+that the fingerprint their browser shows is the one printed** before they go
+on: that check is what keeps someone else on the network from standing in
+for you. A new certificate (the first run, a new address, or the old one
+running out) has a new fingerprint, which the start-up message points out.
+
+**Links.** `team add NAME` makes a person's link,
+`https://THIS-COMPUTER:8643/#token=…`, and shows it once. Send it to them
+privately: it is how local-athena knows who they are. Only a SHA-256 hash
+of it is kept, so a lost link can't be shown again: make a new one with
+`team link NAME`, and the old one stops working. The **Team** button in the
+top bar does the same from the page: add people, change their rights, make
+a new link, revoke one, and read the access log. Changes reach a running
+local-athena at once, and a revoked link stops working at its next request.
+
+```bash
+local-athena team list                         # who, their rights, when last seen
+local-athena team rights Bob --can sql,notes
+local-athena team link "Alice Ng"              # a new link; the old one stops working
+local-athena team revoke Bob
+local-athena team log --who Bob -n 100         # Bob's newest requests
+```
+
+**Rights.** Everyone on the team sees the dashboards, the boards, traces,
+copy as curl, redacted copies and the saved queries. `--can` adds some of
+these (`all`, the default, is the three; `view` is none):
+
+- **sql**: run their own SQL in the SQL view, and download the results.
+  It runs read-only, under the same fence as yours (no files but the logs,
+  no network, no settings), and tighter still: one `SELECT` (`WITH`, `FROM …`
+  and `VALUES` are fine), using only the table functions that read
+  (`read_csv`, `read_json`, `read_parquet`, `glob`, `range`, `unnest`,
+  `json_each`, the `duckdb_tables()` family and the like). Functions that
+  write, take a checkpoint, run other SQL (`query()`), read settings
+  (`current_setting`) or stall the server (`sleep_ms`) are refused, with a
+  message that says so. Each person can have two queries running at once,
+  each for up to 10 minutes, and they can stop only their own.
+- **notes**: add timeline notes to the charts, and change or delete their
+  own. Notes show who wrote them.
+- **queries**: save [queries](#saved-queries) that everyone on this
+  local-athena sees, and change or delete their own. They can't change or
+  delete yours or anyone else's. Their queries pass the read-only check when
+  saved.
+
+Some things are yours alone: reloading the logs, the [Ask box](#asking-claude-for-a-query),
+the team list and its log, and [`/metrics`](#prometheus-metrics). Your own
+link works only on `127.0.0.1`, and teammates' links only on the team
+address, so a link that leaks from one can't be used on the other.
+
+**The access log** is `access.log` in the team folder, one JSON line per
+request: the time, who, their IP address, the request, its status and how
+long it took, with the SQL a query ran (cut at 4 KB). The page's own
+progress and status polls are left out. It moves to `access.log.1` at
+10 MB. Wrong or missing links are logged too, and an address that sends 20
+in a minute is held off for the rest of that minute.
+
+**The team folder** (`--team-dir`, by default `local-athena/team` in your
+config folder) holds the list, the log and the self-signed certificate, as
+`0600` files in a `0700` folder, and is refused if others can change it, as
+[saved queries](#saved-queries) are. It must be outside the logs being
+served, so SQL can't read it. Teammates see the names of the logs' folders,
+as the `source_file` column holds each row's path.
+
+The team address checks the `Host` header as your own page does (this
+computer's names and addresses, plus `--allow-host`), and refuses plain
+HTTP. `--team 127.0.0.1:8643` keeps it on this computer, to try it out.
+`--team` is for the web UI: `check`, `export`, `-e` and `--repl` refuse it.
+
 ## The terminal
 
 ```bash
@@ -1909,6 +2054,9 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--no-browser` | | just print the URL |
 | `--metrics`, `--metrics-token` | off | serve [Prometheus metrics](#prometheus-metrics) at `/metrics`, behind a bearer token from `env:NAME` or a file (else a new one, printed); the token opens nothing else |
 | `--ask` | off | web UI: a box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions, never log data (see [Asking Claude for a query](#asking-claude-for-a-query)) |
+| `--team` | off | also serve the web UI at this address (`:8643`, `192.168.1.20:8643`), over HTTPS only, to the people on the team list, each with their own link and rights; every request there is logged (see [Team mode](#team-mode)) |
+| `--team-cert`, `--team-key` | a self-signed certificate | with `--team`, the certificate and key (PEM) to serve |
+| `--team-dir` | `local-athena/team` in your config folder | where the team list, its access log and the self-signed certificate are kept |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
 | `--redact` | off | redact what `-e`, `--repl` and `export` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |

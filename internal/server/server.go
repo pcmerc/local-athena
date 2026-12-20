@@ -24,6 +24,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
+	"github.com/pcmerc/local-athena/internal/team"
 )
 
 //go:embed static
@@ -53,10 +54,25 @@ type Server struct {
 	Version      string
 	// Asker, if set, turns questions into SQL with Claude (--ask).
 	Asker *ask.Asker
+	// Team, if set, is the team list (--team; see team.go), and TeamLog
+	// its access log.
+	Team    *team.Store
+	TeamLog *team.Log
 
 	bindHost string
 	http     *http.Server
 	listener net.Listener
+
+	teamListener net.Listener
+	teamCert     *team.Cert
+	teamHost     string
+	teamHTTP     *http.Server
+	badLinks     badLinkCounter
+	teamMu       sync.Mutex
+	teamRunning  map[string]int // queries running, by teammate
+	// savingQueries: a teammate's save or delete is checked against who
+	// saved the query, then done, with nothing in between.
+	savingQueries sync.Mutex
 	// backtesting: a rule is being tested against the logs; one at a time,
 	// since a test reads every minute of them.
 	backtesting sync.Mutex
@@ -112,8 +128,26 @@ func (s *Server) URL() string {
 // page takes it from there and removes it from the address bar.
 func (s *Server) OpenURL() string { return s.URL() + "#token=" + s.Token }
 
-// Serve handles requests until ctx is done.
+// Serve handles requests until ctx is done, on the team address too if
+// there is one.
 func (s *Server) Serve(ctx context.Context) error {
+	if s.teamListener == nil {
+		return s.serve(ctx)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make(chan error, 2)
+	go func() { errs <- s.serve(ctx) }()
+	go func() { errs <- s.serveTeam(ctx) }()
+	err := <-errs
+	cancel()
+	if err2 := <-errs; err == nil {
+		err = err2
+	}
+	return err
+}
+
+func (s *Server) serve(ctx context.Context) error {
 	s.http = &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -136,41 +170,58 @@ func (s *Server) Serve(ctx context.Context) error {
 	return err
 }
 
-// Handler returns the HTTP routes.
+// Handler returns the HTTP routes of the owner's address.
 func (s *Server) Handler() http.Handler {
+	mux := s.mux(true)
+	return s.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), reqKey{}, &reqInfo{})))
+	}))
+}
+
+// mux is the routes, each with what it needs of the caller (see team.go);
+// /metrics and the team's management only on the owner's address.
+func (s *Server) mux(owner bool) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /index.html", s.index)
 	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /style.css", s.asset("static/style.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /favicon.svg", s.asset("static/favicon.svg", "image/svg+xml"))
-	mux.HandleFunc("GET /api/info", s.api(s.info))
-	mux.HandleFunc("GET /api/schema", s.api(s.schema))
-	mux.HandleFunc("GET /api/progress", s.api(s.progress))
-	mux.HandleFunc("GET /api/status", s.api(s.status))
-	mux.HandleFunc("POST /api/query", s.api(s.query))
-	mux.HandleFunc("POST /api/cancel", s.api(s.cancel))
-	mux.HandleFunc("POST /api/reload", s.api(s.reload))
-	mux.HandleFunc("POST /api/dashboard", s.api(s.dashboard))
+	mux.HandleFunc("GET /api/info", s.api(anyone, s.info))
+	mux.HandleFunc("GET /api/schema", s.api(anyone, s.schema))
+	mux.HandleFunc("GET /api/progress", s.api(canSQL, s.progress))
+	mux.HandleFunc("GET /api/status", s.api(anyone, s.status))
+	mux.HandleFunc("POST /api/query", s.api(canSQL, s.query))
+	mux.HandleFunc("POST /api/cancel", s.api(canSQL, s.cancel))
+	mux.HandleFunc("POST /api/reload", s.api(ownerOnly, s.reload))
+	mux.HandleFunc("POST /api/dashboard", s.api(anyone, s.dashboard))
 	mux.HandleFunc("POST /api/dashboard/stream", s.dashboardStream)
-	mux.HandleFunc("POST /api/panels", s.api(s.panels))
-	mux.HandleFunc("POST /api/blocklist", s.api(s.blocklist))
-	mux.HandleFunc("POST /api/deploy-compare", s.api(s.deployCompare))
-	mux.HandleFunc("POST /api/explain", s.api(s.explain))
-	mux.HandleFunc("POST /api/routes/suggest", s.api(s.suggestRoutes))
-	mux.HandleFunc("POST /api/trace", s.api(s.trace))
-	mux.HandleFunc("POST /api/curl", s.api(s.curl))
-	mux.HandleFunc("POST /api/redact", s.api(s.redact))
-	mux.HandleFunc("POST /api/ask", s.api(s.ask))
-	mux.HandleFunc("POST /api/events", s.api(s.events))
-	mux.HandleFunc("POST /api/backtest", s.api(s.backtest))
+	mux.HandleFunc("POST /api/panels", s.api(anyone, s.panels))
+	mux.HandleFunc("POST /api/blocklist", s.api(anyone, s.blocklist))
+	mux.HandleFunc("POST /api/deploy-compare", s.api(anyone, s.deployCompare))
+	mux.HandleFunc("POST /api/explain", s.api(anyone, s.explain))
+	mux.HandleFunc("POST /api/routes/suggest", s.api(anyone, s.suggestRoutes))
+	mux.HandleFunc("POST /api/trace", s.api(anyone, s.trace))
+	mux.HandleFunc("POST /api/curl", s.api(anyone, s.curl))
+	mux.HandleFunc("POST /api/redact", s.api(anyone, s.redact))
+	// A replay script holds a range's paths and user agents in bulk: as SQL
+	// would, so it takes the right to run SQL.
+	mux.HandleFunc("POST /api/replay", s.api(canSQL, s.replay))
+	mux.HandleFunc("POST /api/ask", s.api(ownerOnly, s.ask))
+	mux.HandleFunc("POST /api/events", s.api(canNotes, s.events))
+	mux.HandleFunc("POST /api/backtest", s.api(anyone, s.backtest))
 	mux.HandleFunc("POST /api/export", s.export)
-	mux.HandleFunc("GET /api/queries", s.api(s.listQueries))
-	mux.HandleFunc("GET /api/queries/{name}", s.api(s.getQuery))
-	mux.HandleFunc("PUT /api/queries/{name}", s.api(s.saveQuery))
-	mux.HandleFunc("DELETE /api/queries/{name}", s.api(s.deleteQuery))
-	mux.HandleFunc("GET /metrics", s.metrics)
-	return s.guard(mux)
+	mux.HandleFunc("GET /api/queries", s.api(anyone, s.listQueries))
+	mux.HandleFunc("GET /api/queries/{name}", s.api(anyone, s.getQuery))
+	mux.HandleFunc("PUT /api/queries/{name}", s.api(canQueries, s.saveQuery))
+	mux.HandleFunc("DELETE /api/queries/{name}", s.api(canQueries, s.deleteQuery))
+	if owner {
+		mux.HandleFunc("GET /api/team", s.api(ownerOnly, s.teamInfo))
+		mux.HandleFunc("POST /api/team", s.api(ownerOnly, s.teamChange))
+		mux.HandleFunc("GET /api/team/log", s.api(ownerOnly, s.teamLog))
+		mux.HandleFunc("GET /metrics", s.metrics)
+	}
+	return mux
 }
 
 // hostAllowed reports whether a request's Host header names this server.
@@ -190,7 +241,7 @@ func (s *Server) hostAllowed(hostport string) bool {
 	if host == "" {
 		return false
 	}
-	if isLoopback(host) || net.ParseIP(host) != nil || host == s.bindHost {
+	if isLoopback(host) || net.ParseIP(host) != nil || host == s.bindHost || s.teamHostAllowed(host) {
 		return true
 	}
 	if hn, err := os.Hostname(); err == nil {
@@ -277,10 +328,12 @@ func (e *apiError) Error() string { return e.msg }
 
 func badRequest(msg string) error { return &apiError{http.StatusBadRequest, msg, "error"} }
 
-func (s *Server) api(fn func(*http.Request) (any, error)) http.HandlerFunc {
+// api answers with fn's result as JSON, once the caller's link is checked
+// and allows what n says.
+func (s *Server) api(n need, fn func(*http.Request) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.tokenOK(r.Header.Get(TokenHeader)) {
-			writeError(w, http.StatusForbidden, tokenMessage, "token")
+		if err := s.check(r, r.Header.Get(TokenHeader), n); err != nil {
+			writeErr(w, err)
 			return
 		}
 		out, err := fn(r)
@@ -290,6 +343,16 @@ func (s *Server) api(fn func(*http.Request) (any, error)) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// check checks the link a request came with (token), and that it allows
+// what n says.
+func (s *Server) check(r *http.Request, token string, n need) error {
+	c, err := s.identify(r, token)
+	if err != nil {
+		return err
+	}
+	return allow(c, n)
 }
 
 // writeErr answers with err, as errorReply puts it.
@@ -312,6 +375,8 @@ func errorReply(err error) (status int, msg, kind string) {
 		return http.StatusBadRequest, strings.TrimPrefix(err.Error(), engine.ErrExplainRange.Error()+": "), "explain_range"
 	case errors.Is(err, engine.ErrNoRedact):
 		return http.StatusServiceUnavailable, "Redacted copies are off: " + err.Error() + ".", "no_redact"
+	case errors.Is(err, engine.ErrNotSelect), errors.Is(err, engine.ErrNotAllowed):
+		return http.StatusBadRequest, "Your team link runs read-only SQL: " + err.Error() + ".", "read_only"
 	}
 	return http.StatusBadRequest, err.Error(), "sql"
 }
@@ -349,15 +414,35 @@ func (s *Server) info(r *http.Request) (any, error) {
 	type askInfo struct {
 		Model string `json:"model"`
 	}
+	type meInfo struct {
+		Name string   `json:"name"`
+		Can  []string `json:"can"`
+	}
+	type teamInfo struct {
+		URL         string `json:"url"`
+		Fingerprint string `json:"fingerprint"`
+	}
 	v := struct {
 		engine.Info
 		Ask *askInfo `json:"ask,omitempty"` // nil unless --ask
 		// Redact: reports, downloads, links and curl commands can be
 		// redacted (the key is there).
 		Redact bool `json:"redact"`
+		// Me: who a teammate is and what they can do; nil for the owner.
+		Me *meInfo `json:"me,omitempty"`
+		// Team: the team address, for the owner, in team mode.
+		Team *teamInfo `json:"team,omitempty"`
 	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil}
-	if s.Asker != nil {
+	c := callerOf(r)
+	if s.Asker != nil && c.Owner {
 		v.Ask = &askInfo{Model: s.Asker.Model()}
+	}
+	if !c.Owner {
+		// Where things are kept on this computer is no one else's business.
+		v.DBPath = ""
+		v.Me = &meInfo{Name: c.Person.Name, Can: c.Person.Can}
+	} else if s.teamListener != nil {
+		v.Team = &teamInfo{URL: s.TeamURL(), Fingerprint: s.teamCert.Fingerprint}
 	}
 	return v, nil
 }
@@ -419,7 +504,10 @@ func (s *Server) status(r *http.Request) (any, error) { return s.Engine.Status()
 func (s *Server) schema(r *http.Request) (any, error) { return s.Engine.Schema(r.Context()) }
 
 func (s *Server) progress(r *http.Request) (any, error) {
-	return s.Engine.Progress(r.URL.Query().Get("id")), nil
+	id := r.URL.Query().Get("id")
+	p := s.Engine.Progress(scopeID(callerOf(r), id))
+	p.QueryID = id
+	return p, nil
 }
 
 func (s *Server) query(r *http.Request) (any, error) {
@@ -439,11 +527,29 @@ func (s *Server) query(r *http.Request) (any, error) {
 		limit = 1000
 	}
 	limit = min(limit, maxLimit)
-	// The request's context: closing the tab or aborting the fetch stops the query.
-	res, err := s.Engine.Query(r.Context(), req.SQL, limit, req.QueryID)
+	c := callerOf(r)
+	logSQL(r, req.SQL)
+	done, err := s.startQuery(c)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
+	// The request's context: closing the tab or aborting the fetch stops the query.
+	qctx, qcancel := teamContext(r.Context(), c)
+	defer qcancel()
+	var res *engine.Result
+	if c.Owner {
+		res, err = s.Engine.Query(qctx, req.SQL, limit, req.QueryID)
+	} else {
+		res, err = s.Engine.QueryReadOnly(qctx, req.SQL, limit, scopeID(c, req.QueryID))
+	}
+	if err != nil {
+		if errors.Is(err, engine.ErrCancelled) && errors.Is(qctx.Err(), context.DeadlineExceeded) {
+			return nil, &apiError{http.StatusServiceUnavailable, fmt.Sprintf("the query took over %d minutes, the most a team link's can", int(teamQueryTimeout.Minutes())), "timeout"}
+		}
+		return nil, err
+	}
+	res.QueryID = req.QueryID
 	// What it would cost on Athena: a guide, so a failure leaves it out.
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
@@ -460,7 +566,7 @@ func (s *Server) cancel(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	return map[string]bool{"cancelled": s.Engine.Cancel(req.QueryID)}, nil
+	return map[string]bool{"cancelled": s.Engine.Cancel(scopeID(callerOf(r), req.QueryID))}, nil
 }
 
 func (s *Server) dashboard(r *http.Request) (any, error) {
@@ -482,8 +588,8 @@ func (s *Server) dashboard(r *http.Request) (any, error) {
 // "elapsed_ms": …}. An error before the first line is an error reply, as
 // from any API; after it, an {"error": …, "kind": …} line ends the stream.
 func (s *Server) dashboardStream(w http.ResponseWriter, r *http.Request) {
-	if !s.tokenOK(r.Header.Get(TokenHeader)) {
-		writeError(w, http.StatusForbidden, tokenMessage, "token")
+	if err := s.check(r, r.Header.Get(TokenHeader), anyone); err != nil {
+		writeErr(w, err)
 		return
 	}
 	started := time.Now()
@@ -680,6 +786,12 @@ func (s *Server) panels(r *http.Request) (any, error) {
 	}
 	if out != nil {
 		out.More += more
+		if s.Team != nil {
+			authors := s.Team.QueryAuthors(s.Queries.Dir())
+			for i := range out.Panels {
+				out.Panels[i].Author = authors[out.Panels[i].Name]
+			}
+		}
 	}
 	return out, err
 }
@@ -697,6 +809,33 @@ func (s *Server) trace(r *http.Request) (any, error) {
 }
 
 // curl builds a curl command that sends a logged request again.
+// replay writes a k6 script that sends a range's requests again; it sends
+// nothing itself.
+func (s *Server) replay(r *http.Request) (any, error) {
+	var req engine.ReplayRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c := callerOf(r)
+	done, err := s.startQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), c)
+	defer cancel()
+	out, err := s.Engine.Replay(ctx, req)
+	switch {
+	case errors.Is(err, engine.ErrNoDashboard):
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	case errors.Is(err, engine.ErrNoReplay), errors.Is(err, engine.ErrReplayEmpty):
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_replay"}
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil:
+		return nil, &apiError{http.StatusRequestTimeout, "making the script took too long: pick a shorter range", "timeout"}
+	}
+	return out, err
+}
+
 func (s *Server) curl(r *http.Request) (any, error) {
 	var req struct {
 		engine.TraceRequest
@@ -778,7 +917,7 @@ func (s *Server) events(r *http.Request) (any, error) {
 		if err != nil {
 			return nil, badRequest(err.Error())
 		}
-		in := engine.EventInput{Time: t, Label: req.Label, Note: req.Note}
+		in := engine.EventInput{Time: t, Label: req.Label, Note: req.Note, Author: callerOf(r).author()}
 		var ev engine.Event
 		if req.Action == "add" {
 			ev, err = s.Engine.AddEvent(in)
@@ -790,7 +929,7 @@ func (s *Server) events(r *http.Request) (any, error) {
 		}
 		return ev, nil
 	case "delete":
-		if err := s.Engine.DeleteEvent(req.ID, ""); err != nil {
+		if err := s.Engine.DeleteEvent(req.ID, callerOf(r).author()); err != nil {
 			return nil, refused(err)
 		}
 		return map[string]bool{"deleted": true}, nil
@@ -813,8 +952,9 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	if !s.tokenOK(r.PostForm.Get("token")) {
-		http.Error(w, tokenMessage, http.StatusForbidden)
+	if err := s.check(r, r.PostForm.Get("token"), canSQL); err != nil {
+		status, msg, _ := errorReply(err)
+		http.Error(w, msg, status)
 		return
 	}
 	query := r.PostForm.Get("sql")
@@ -822,16 +962,33 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Export failed: query is empty", http.StatusBadRequest)
 		return
 	}
+	c := callerOf(r)
+	logSQL(r, query)
+	done, err := s.startQuery(c)
+	if err != nil {
+		_, msg, _ := errorReply(err)
+		http.Error(w, msg, http.StatusTooManyRequests)
+		return
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), c)
+	defer cancel()
 	name := sanitizeFilename(r.PostForm.Get("filename"))
 	cw := &lazyWriter{w: w, start: func() {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	}}
+	redacted := r.PostForm.Get("redact") == "1"
 	export := s.Engine.ExportCSV
-	if r.PostForm.Get("redact") == "1" {
+	switch {
+	case !c.Owner:
+		export = func(ctx context.Context, query, id string, w io.Writer) error {
+			return s.Engine.ExportCSVReadOnly(ctx, query, id, w, redacted)
+		}
+	case redacted:
 		export = s.Engine.ExportRedactedCSV
 	}
-	err := export(r.Context(), query, "", cw)
+	err = export(ctx, query, "", cw)
 	if err != nil && !cw.started {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusBadRequest)
@@ -866,9 +1023,7 @@ func (l *lazyWriter) Write(p []byte) (int, error) {
 		l.start()
 	}
 	n, err := l.w.Write(p)
-	if f, ok := l.w.(http.Flusher); ok {
-		f.Flush()
-	}
+	_ = http.NewResponseController(l.w).Flush()
 	return n, err
 }
 
@@ -887,7 +1042,35 @@ func (s *Server) listQueries(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, queryError(err)
 	}
-	return savedList{Enabled: true, Dir: s.Queries.Dir(), Queries: qs}, nil
+	if s.Team != nil {
+		authors := s.Team.QueryAuthors(s.Queries.Dir())
+		for i := range qs {
+			qs[i].Author = authors[qs[i].Name]
+		}
+	}
+	out := savedList{Enabled: true, Dir: s.Queries.Dir(), Queries: qs}
+	if !callerOf(r).Owner {
+		out.Dir = "" // where it is on this computer
+	}
+	return out, nil
+}
+
+// queryAuthor is who on the team saved the query name: "" for the owner.
+func (s *Server) queryAuthor(name string) string {
+	if s.Team == nil || s.Queries == nil {
+		return ""
+	}
+	return s.Team.QueryAuthor(s.Queries.Dir(), name)
+}
+
+// notYourQuery is the refusal for a teammate's change to a saved query
+// someone else saved.
+func notYourQuery(author string) error {
+	whose := "the person running local-athena"
+	if author != "" {
+		whose = author
+	}
+	return &apiError{http.StatusForbidden, "that saved query is " + whose + "'s: you can change or delete only the ones you saved; save yours under another name", "forbidden"}
 }
 
 func (s *Server) savedStore() (*queries.Store, error) {
@@ -906,6 +1089,7 @@ func (s *Server) getQuery(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, queryError(err)
 	}
+	q.Author = s.queryAuthor(q.Name)
 	return q, nil
 }
 
@@ -921,10 +1105,43 @@ func (s *Server) saveQuery(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	q, err := st.Save(r.PathValue("name"), req.SQL, req.Replace)
+	name := r.PathValue("name")
+	if err := queries.ValidName(name); err != nil {
+		return nil, badRequest(err.Error())
+	}
+	c := callerOf(r)
+	if !c.Owner {
+		// The owner may open it in the SQL view, where SQL can do more.
+		if err := s.Engine.CheckReadOnly(r.Context(), req.SQL); err != nil {
+			return nil, badRequest("A query you save for everyone must be read-only SQL: " + err.Error() + ".")
+		}
+	}
+	s.savingQueries.Lock()
+	defer s.savingQueries.Unlock()
+	author := s.queryAuthor(name)
+	if !c.Owner {
+		_, err := st.Get(name)
+		switch {
+		case err == nil && !strings.EqualFold(author, c.Person.Name):
+			if !req.Replace {
+				return nil, queryError(queries.ErrExists)
+			}
+			return nil, notYourQuery(author)
+		case err != nil && !errors.Is(err, queries.ErrNotFound):
+			return nil, queryError(err)
+		}
+	}
+	q, err := st.Save(name, req.SQL, req.Replace)
 	if err != nil {
 		return nil, queryError(err)
 	}
+	// It is the caller's now: the owner's (no author), or the teammate's.
+	if s.Team != nil && !strings.EqualFold(author, c.author()) {
+		if err := s.Team.SetQueryAuthor(st.Dir(), name, c.author()); err != nil {
+			return nil, err
+		}
+	}
+	q.Author = c.author()
 	return q, nil
 }
 
@@ -933,8 +1150,24 @@ func (s *Server) deleteQuery(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := st.Delete(r.PathValue("name")); err != nil {
+	name := r.PathValue("name")
+	c := callerOf(r)
+	s.savingQueries.Lock()
+	defer s.savingQueries.Unlock()
+	author := s.queryAuthor(name)
+	if !c.Owner && !strings.EqualFold(author, c.Person.Name) {
+		if _, err := st.Get(name); err != nil {
+			return nil, queryError(err)
+		}
+		return nil, notYourQuery(author)
+	}
+	if err := st.Delete(name); err != nil {
 		return nil, queryError(err)
+	}
+	if author != "" {
+		if err := s.Team.SetQueryAuthor(st.Dir(), name, ""); err != nil {
+			return nil, err
+		}
 	}
 	return map[string]bool{"deleted": true}, nil
 }

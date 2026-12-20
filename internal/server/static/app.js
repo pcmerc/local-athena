@@ -55,10 +55,17 @@
     let data;
     try { data = await res.json(); } catch { data = { error: res.statusText } }
     if (!res.ok) {
-      if (data.kind === "token") $("token-banner").classList.remove("hidden");
+      if (data.kind === "token") tokenBanner(data.error);
       const e = new Error(data.error || res.statusText); e.kind = data.kind; throw e;
     }
     return data;
+  }
+  // tokenBanner says the page's link is missing or wrong, in the server's
+  // words: the owner's address and the team address say different things.
+  function tokenBanner(msg) {
+    const b = $("token-banner");
+    if (msg) b.textContent = msg.charAt(0).toUpperCase() + msg.slice(1) + ".";
+    b.classList.remove("hidden");
   }
   // apiStream posts body to path and hands onLine each line of the answer,
   // a JSON object, as it comes. An error reply throws as api's do.
@@ -68,7 +75,7 @@
     if (!res.ok) {
       let data;
       try { data = await res.json(); } catch { data = { error: res.statusText } }
-      if (data.kind === "token") $("token-banner").classList.remove("hidden");
+      if (data.kind === "token") tokenBanner(data.error);
       const e = new Error(data.error || res.statusText); e.kind = data.kind; throw e;
     }
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -236,8 +243,35 @@
 
   // ---------------------------------------------------------------- info
   let info = null;
+  // In team mode a teammate's page knows who they are (info.me) and shows
+  // only what their link allows; the server checks every request anyway.
+  const can = (right) => !info || !info.me || info.me.can.includes(right);
+  // mine: something with this author is the caller's to change: everything
+  // is the owner's; a teammate's own things are theirs.
+  const mine = (author) => !info || !info.me || author === info.me.name;
+  const RIGHTS = { sql: "run their own SQL", notes: "add timeline notes", queries: "save queries for everyone" };
+  function showMe() {
+    const me = $("me");
+    me.classList.toggle("hidden", !info.me);
+    $("team-btn").classList.toggle("hidden", !info.team);
+    $("reload").classList.toggle("hidden", !!info.me);
+    if (info.me) {
+      me.replaceChildren(el("b", { text: info.me.name }), " · team link");
+      const more = info.me.can.map((r) => RIGHTS[r]).filter(Boolean);
+      me.title = `You are signed in as ${info.me.name}, by your own team link. You can see the dashboards, boards, traces and saved queries` +
+        (more.length ? ", and " + more.join(", ") + "." : ".") + " What you do here is in the access log of whoever runs local-athena.";
+    }
+    const run = $("run");
+    if (!can("sql")) {
+      run.disabled = true;
+      run.title = "Your team link doesn't run SQL of your own; whoever runs local-athena can change that";
+      $("download").title = run.title;
+      $("status").textContent = "Your team link shows the dashboards, boards, traces and saved queries; running SQL of your own isn't part of it.";
+    }
+  }
   async function loadInfo() {
     info = await api("/api/info");
+    showMe();
     $("source").textContent = info.source;
     $("source").title = info.source + (info.db_path ? "\ncache: " + info.db_path : "\nno cache (in memory)") + "\nDuckDB " + info.duckdb_version;
     const s = info.stats;
@@ -562,7 +596,7 @@
   }
 
   async function runQuery() {
-    if (running) return;
+    if (running || !can("sql")) return;
     const sql = querySql();
     if (!sql) return;
     const id = newId();
@@ -601,7 +635,7 @@
   }
 
   function setBusy(b) {
-    $("run").disabled = b;
+    $("run").disabled = b || !can("sql");
     $("run").textContent = b ? "Running…" : "Run";
     $("cancel").classList.toggle("hidden", !b);
     const bar = $("progress");
@@ -974,7 +1008,7 @@
   }
   function renderSaved() {
     $("saved-tab").classList.toggle("hidden", !saved.enabled);
-    $("save").classList.toggle("hidden", !saved.enabled || !$("save-form").classList.contains("hidden"));
+    $("save").classList.toggle("hidden", !saved.enabled || !can("queries") || !$("save-form").classList.contains("hidden"));
     const box = $("saved");
     box.replaceChildren();
     if (savedErr) box.append(el("div", { class: "saved-error", role: "alert", text: savedErr }));
@@ -982,19 +1016,27 @@
     const qs = saved.queries.filter((q) => !f || q.name.toLowerCase().includes(f) || (q.description || "").toLowerCase().includes(f));
     for (const q of qs) {
       const when = new Date(q.modified).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-      box.append(el("div", { class: "saved-item" },
-        el("button", { class: "item", title: `Open ${q.name}\nSaved ${when}`, onclick: () => openSaved(q.name) },
+      const by = q.author ? " · by " + q.author : "";
+      // A teammate changes only the queries they saved.
+      const ours = mine(q.author) && can("queries");
+      const item = el("div", { class: "saved-item" },
+        el("button", { class: "item", title: `Open ${q.name}\nSaved ${when}${q.author ? " by " + q.author : ""}`, onclick: () => openSaved(q.name) },
           el("div", { class: "name", text: q.name }),
-          el("div", { class: "meta", text: q.description || "Saved " + when })),
+          el("div", { class: "meta", text: (q.description || "Saved " + when) + by })));
+      if (ours) item.append(
         el("button", { class: "saved-pin" + (q.panel ? " on" : ""), text: q.panel ? "★" : "☆", "aria-pressed": q.panel ? "true" : "false",
           title: q.panel ? `Pinned to the dashboard (as a ${q.panel}). Click to unpin.` : "Pin to the dashboard: it runs there over the range and filters on show",
           "aria-label": `Pin ${q.name} to the dashboard`, onclick: () => pinSaved(q.name, q.panel ? "" : "table") }),
         el("button", { class: "saved-del", text: "×", title: `Delete ${q.name}`, "aria-label": `Delete ${q.name}`,
-          onclick: () => deleteSaved(q.name) })));
+          onclick: () => deleteSaved(q.name) }));
+      else if (q.panel) item.append(el("span", { class: "saved-pin on", text: "★", title: `Pinned to the dashboard (as a ${q.panel})` }));
+      box.append(item);
     }
     const note = $("saved-note");
     note.replaceChildren();
-    if (!saved.queries.length) {
+    if (!saved.queries.length && !can("queries")) {
+      note.append("Nothing saved yet.");
+    } else if (!saved.queries.length) {
       note.append("Nothing saved yet. Write a query and press Save (Ctrl/⌘+S). A ", el("code", { text: "--" }),
         " comment on its first line shows here as what it is for. ☆ pins one to the dashboard.");
     } else if (!qs.length) {
@@ -1017,7 +1059,7 @@
     }
   }
   async function deleteSaved(name) {
-    if (!window.confirm(`Delete the saved query "${name}"?\n\nThis removes ${name}.sql from ${saved.dir}.`)) return;
+    if (!window.confirm(saved.dir ? `Delete the saved query "${name}"?\n\nThis removes ${name}.sql from ${saved.dir}.` : `Delete the saved query "${name}" for everyone?`)) return;
     try {
       await api(savedPath(name), undefined, undefined, "DELETE");
       savedErr = "";
@@ -1038,7 +1080,7 @@
       .slice(0, 64).replace(/[ .]+$/, "");
   }
   function openSaveForm() {
-    if (!saved.enabled || view !== "sql") return;
+    if (!saved.enabled || view !== "sql" || !can("queries")) return;
     if (!ed.value.trim()) { flash($("save"), "Nothing to save"); return; }
     $("save").classList.add("hidden");
     $("save-form").classList.remove("hidden");
@@ -1545,7 +1587,7 @@
   const evBtn = $("dash-events"), evPop = $("events-pop");
   // evEditing is the id of the event the form is changing, or null.
   let evEditing = null;
-  const evEditable = () => !!(info && info.events && info.events.editable);
+  const evEditable = () => !!(info && info.events && info.events.editable) && can("notes");
   function renderEvents() {
     const marks = currentMarks();
     evBtn.textContent = marks.length ? `Events (${marks.length})` : "Events";
@@ -1573,7 +1615,7 @@
         if (evEditable()) li.append(el("button", { type: "button", text: "Save", title: "Keep this event here",
           onclick: () => saveEvent(m.time, m.label, m).catch((e) => evNote(e.message)) }));
       } else if (m.source) li.append(el("span", { class: "src", text: m.source, title: "From --events " + m.source }));
-      else if (m.id && evEditable()) li.append(
+      else if (m.id && evEditable() && mine(m.author)) li.append(
         el("button", { type: "button", class: "edit", text: m.note ? "Edit" : "Add note", "aria-label": "Edit event: " + m.label,
           title: "Change this event's time, label or note", onclick: () => startEdit(m) }),
         el("button", { type: "button", class: "x", text: "×", "aria-label": "Delete event: " + m.label,
@@ -1585,7 +1627,7 @@
     $("ev-changes-wrap").classList.toggle("hidden", !dashData || dashData.changes == null);
     $("ev-changes").checked = showChanges;
     const ev = (info && info.events) || {};
-    $("events-form").classList.toggle("hidden", !ev.editable);
+    $("events-form").classList.toggle("hidden", !evEditable());
     const note = $("events-note");
     note.classList.toggle("error", !!ev.error);
     note.textContent = ev.error ? ev.error : ev.files && ev.files.length ? `Also read from ${ev.files.join(", ")}.` : "";
@@ -2326,6 +2368,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const d = dashData;
     const httpDash = !!d && (!d.kind || d.kind === "http");
     $("bt-wrap").classList.toggle("hidden", !httpDash);
+    $("dash-replay").classList.toggle("hidden", !httpDash || !can("sql"));
     if (!httpDash) closeBT(false);
     document.querySelectorAll("#dash-presets button").forEach((b) => {
       const last = +b.dataset.last;
@@ -3818,6 +3861,121 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         .map((m) => el("div", { class: "ev" + markClass(m) }, el("time", { text: hhmm(m.time) }), el("span", { text: m.label }))));
   }
 
+  // ----------------------------------------------------------------- team
+  // Team mode (--team), for whoever runs local-athena: who the UI is shared
+  // with, what each can do, their links and the access log. A link is shown
+  // once, when it is made; the server keeps only a hash of it.
+  const teamDlg = $("team-dlg");
+  $("team-close").addEventListener("click", () => teamDlg.close());
+  teamDlg.addEventListener("click", (e) => { if (e.target === teamDlg) teamDlg.close(); });
+  teamDlg.addEventListener("close", () => { $("team-body").replaceChildren(); }); // the link, if one is on show
+  $("team-btn").addEventListener("click", () => openTeam());
+  const RIGHT_LABELS = { sql: "Run SQL", notes: "Add notes", queries: "Save queries" };
+  const RIGHT_TITLES = {
+    sql: "Run their own SQL in the SQL view, and download it: read-only (one SELECT), under the same lockdown as yours",
+    notes: "Add timeline notes to the charts, and change or delete their own",
+    queries: "Save queries everyone sees, and change or delete their own",
+  };
+  const fmtDay = (t) => (t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
+  async function openTeam(made) {
+    const body = $("team-body");
+    if (!teamDlg.open) {
+      body.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
+      teamDlg.showModal();
+    }
+    let t, lg;
+    try {
+      [t, lg] = await Promise.all([api("/api/team"), api("/api/team/log?n=100")]);
+    } catch (e) {
+      body.replaceChildren(el("p", { class: "team-error", role: "alert", text: e.message }));
+      return;
+    }
+    const out = [];
+    out.push(el("p", { class: "team-addr" }, "Teammates open ", el("code", { text: t.url }),
+      " with the link you give each of them. It is HTTPS only; the certificate (" + (t.self_signed ? "self-signed" : "yours") +
+      ") has the SHA-256 fingerprint ", el("code", { text: t.fingerprint }),
+      t.self_signed ? ". Their browser warns about it once: have them check it shows this fingerprint before they go on." : "."));
+    if (made) {
+      const input = el("input", { type: "text", readonly: "", value: made.link, "aria-label": "Link for " + made.name, spellcheck: "false" });
+      const copy = el("button", { type: "button", class: "btn small", text: "Copy" });
+      copy.addEventListener("click", () => copyText(copy, made.link, "Copy this link:"));
+      out.push(el("div", { class: "team-link", role: "status" },
+        el("b", { text: `${made.name}'s link` }), " — shown this once. Send it to them privately: whoever has it is them.",
+        el("div", { class: "row" }, input, copy)));
+    }
+    const change = async (body, then) => {
+      try {
+        const r = await api("/api/team", body);
+        await openTeam(r.link ? { name: r.person.name, link: r.link } : null);
+        if (then) then();
+      } catch (e) {
+        alert(e.message);
+        openTeam();
+      }
+    };
+    const table = el("table", { class: "team-table" },
+      el("tr", {}, el("th", { text: "Name" }), el("th", { text: "Can" }), el("th", { text: "Added" }), el("th", { text: "Last seen" }), el("th", {})));
+    for (const p of t.people) {
+      const can = el("td", { class: "can" });
+      for (const r of t.rights) {
+        const box = el("input", { type: "checkbox" });
+        box.checked = p.can.includes(r);
+        box.disabled = !p.active;
+        box.addEventListener("change", () => {
+          const next = t.rights.filter((x) => (x === r ? box.checked : p.can.includes(x)));
+          change({ action: "rights", name: p.name, can: next });
+        });
+        can.append(el("label", { title: RIGHT_TITLES[r] }, box, " " + RIGHT_LABELS[r]));
+      }
+      const acts = el("td", { class: "acts" });
+      if (p.active) {
+        acts.append(
+          el("button", { type: "button", class: "btn ghost small", text: "New link", title: `Make ${p.name} a new link; the old one stops working`,
+            onclick: () => { if (confirm(`Make ${p.name} a new link? Their old one stops working.`)) change({ action: "link", name: p.name }); } }),
+          el("button", { type: "button", class: "btn ghost small", text: "Revoke", title: `${p.name}'s link stops working at once`,
+            onclick: () => { if (confirm(`Revoke ${p.name}'s link? It stops working at once.`)) change({ action: "revoke", name: p.name }); } }));
+      } else {
+        acts.append(el("span", { class: "muted", text: "revoked " + fmtDay(p.revoked) }));
+      }
+      table.append(el("tr", { class: p.active ? "" : "revoked" }, el("td", { text: p.name }), can,
+        el("td", { text: fmtDay(p.added) }), el("td", { text: p.last_seen ? fmtDay(p.last_seen) : "never" }), acts));
+    }
+    if (t.people.length) out.push(table);
+    else out.push(el("p", { class: "muted", text: "No one is on the team yet." }));
+
+    const name = el("input", { type: "text", maxlength: "40", placeholder: "Name, e.g. Ann Lee", "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
+    const boxes = t.rights.map((r) => {
+      const b = el("input", { type: "checkbox", value: r });
+      b.checked = true;
+      return b;
+    });
+    const add = el("form", { class: "team-add" }, name,
+      ...boxes.map((b) => el("label", { title: RIGHT_TITLES[b.value] }, b, " " + RIGHT_LABELS[b.value])),
+      el("button", { type: "submit", class: "btn small", text: "Add and make a link" }));
+    add.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!name.value.trim()) return name.focus();
+      change({ action: "add", name: name.value.trim(), can: boxes.filter((b) => b.checked).map((b) => b.value) });
+    });
+    out.push(add, el("p", { class: "muted", text: "Everyone can see the dashboards, boards, traces and saved queries. " +
+      "Reloading the logs, the Ask box and this list are yours alone. On the command line: local-athena team add|list|link|rights|revoke|log." }));
+
+    out.push(el("div", { class: "pop-title", text: "Access log (newest first)" }));
+    if (!lg.entries.length) out.push(el("p", { class: "muted", text: "No requests on the team address yet." }));
+    else {
+      const log = el("table", { class: "team-log" }, el("tr", {}, ...["Time", "Who", "From", "Request", "Status", "SQL or note"].map((h) => el("th", { text: h }))));
+      for (const e of lg.entries) {
+        const what = e.sql || e.note || "";
+        log.append(el("tr", { class: e.status >= 400 ? "bad" : "" },
+          el("td", { text: fmtDay(e.time) }), el("td", { text: e.who || "—" }), el("td", { text: e.ip }),
+          el("td", { text: e.method + " " + e.path }), el("td", { text: String(e.status) }),
+          el("td", { class: "sql", text: what.replace(/\s+/g, " "), title: what })));
+      }
+      out.push(el("div", { class: "team-log-wrap" }, log));
+    }
+    $("team-body").replaceChildren(...out);
+  }
+
   // ------------------------------------------------------------ blocklist
   // The suspicious clients of the range and filters on show, as files to
   // block them with. The server writes the files (it checks each address);
@@ -3920,6 +4078,73 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     body.replaceChildren(...out);
   }
 
+  // ------------------------------------------------------------ replay
+  // A k6 script that sends the range's requests (as filtered) again, to a
+  // base URL the person gives: the server writes it, the browser saves it,
+  // and nothing is sent until someone runs it with k6.
+  const replayDlg = $("replay-dlg");
+  $("replay-close").addEventListener("click", () => replayDlg.close());
+  replayDlg.addEventListener("click", (e) => { if (e.target === replayDlg) replayDlg.close(); }); // the backdrop
+  $("dash-replay").addEventListener("click", () => openReplay());
+
+  function openReplay() {
+    const d = dashData;
+    if (!d) return;
+    const filter = d.filter || dash.filter || {};
+    const fl = Object.entries(filter).filter(([, v]) => v).map(([k, v]) => `${filterLabel(k)} ${v}`).join(", ");
+    const base = el("input", { type: "url", id: "replay-base", required: "", maxlength: "2048", autocomplete: "url", spellcheck: "false",
+      placeholder: "https://staging.example.com", value: store.get("replayBase", "") });
+    const all = el("input", { type: "checkbox", id: "replay-all" });
+    const dropQ = el("input", { type: "checkbox", id: "replay-dropq" });
+    const go = el("button", { class: "btn small", type: "submit", text: "Make the script" });
+    const out = el("div", { "aria-live": "polite" });
+    const form = el("form", { class: "replay-form" },
+      el("label", {}, el("span", { text: "Send them to " }), el("span", { class: "muted", text: "(the base URL: each logged path goes after it)" }), base),
+      el("div", { class: "opts" },
+        el("label", { title: "Logs keep no request bodies, so a POST or PUT goes without its own: most will be refused, and some may change things" }, all, " Every method, not only GET and HEAD"),
+        el("label", {}, dropQ, " Leave out query strings")),
+      el("div", {}, go));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      go.disabled = true;
+      out.replaceChildren(el("p", { class: "muted", text: "Reading the requests…" }));
+      try {
+        const r = await api("/api/replay", { table: d.table, from: d.from, to: d.to, filter,
+          base: base.value, methods: all.checked ? ["*"] : [], drop_query: dropQ.checked });
+        store.set("replayBase", base.value.trim());
+        out.replaceChildren(...replayResult(r));
+      } catch (err) {
+        out.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(err.message) }));
+      } finally {
+        go.disabled = false;
+      }
+    });
+    $("replay-body").replaceChildren(
+      el("p", { text: `A script for k6 that sends the requests of ${rangeText(parseTs(d.from), parseTs(d.to))}${fl ? " (" + fl + ")" : ""} again: ` +
+        "in the order they came, at the pace they came, with the user agents that sent them. local-athena sends nothing: you run the script, against the host you choose." }),
+      form, out);
+    if (!replayDlg.open) replayDlg.showModal();
+    base.focus();
+  }
+
+  function replayResult(r) {
+    const n = r.requests;
+    const mins = Math.round(r.seconds / 60);
+    const parts = [el("p", { text: `${fmtInt(n)} ${n === 1 ? "request" : "requests"} from ${r.table}, a ${mins >= 1 ? mins + "-minute" : r.seconds + "-second"} test.` })];
+    const notes = r.notes.slice();
+    const live = notes.findIndex((x) => x.includes("the site these logs came from"));
+    if (live >= 0) parts.push(el("div", { class: "dlg-warn", role: "alert", text: notes.splice(live, 1)[0] }));
+    if (notes.length) parts.push(el("ul", { class: "replay-notes" }, ...notes.map((x) => el("li", { text: x }))));
+    const cmd = `k6 run ${r.file}\nk6 run -e RATE=2 ${r.file}    # twice the pace`;
+    const copy = el("button", { class: "btn ghost small", text: "Copy", title: "Copy the commands" });
+    copy.addEventListener("click", () => copyText(copy, cmd, "Copy the commands:"));
+    parts.push(el("ul", { class: "dlg-files" }, el("li", {},
+      el("button", { class: "btn small", text: "Download", title: `Save ${r.file}`, onclick: () => download(r.file, "text/javascript;charset=utf-8", r.script) }),
+      el("span", {}, el("code", { text: r.file }), el("br"), el("span", { class: "what", text: "Then run it with k6 (k6.io), from a machine that can reach the target:" })))),
+      el("div", { class: "dlg-cmds" }, el("pre", { text: cmd }), copy));
+    return parts;
+  }
+
   // ------------------------------------------------- pinned saved queries
   // A saved query with a "-- panel: table", "bar" or "line" line among the
   // comments it starts with shows above the panels, run by the server over
@@ -3981,11 +4206,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       onchange: (e) => pinSaved(p.name, e.target.value) }, ...PANEL_SHOWS.map((x) => el("option", { value: x, text: x })));
     if (!PANEL_SHOWS.includes(p.show)) sel.prepend(el("option", { value: p.show, text: p.show, disabled: "" }));
     sel.value = p.show;
-    card.append(el("div", { class: "panel-head" }, el("h3", { text: p.name, title: `The saved query ${p.name}, pinned to the dashboard` }),
-      el("span", { class: "panel-tools" }, sel,
-        el("button", { class: "btn ghost small", text: "Edit", title: "Open the saved query, placeholders and all, to change it", onclick: () => { setView("sql"); openSaved(p.name); } }),
+    // Only whoever saved it, with the right to save, can change how it shows
+    // or unpin it; anyone can open it in the SQL view.
+    const ours = mine(p.author) && can("queries");
+    const by = p.author ? ` (saved by ${p.author})` : "";
+    card.append(el("div", { class: "panel-head" }, el("h3", { text: p.name, title: `The saved query ${p.name}, pinned to the dashboard${by}` }),
+      el("span", { class: "panel-tools" }, ours ? sel : "",
+        ours ? el("button", { class: "btn ghost small", text: "Edit", title: "Open the saved query, placeholders and all, to change it", onclick: () => { setView("sql"); openSaved(p.name); } }) : "",
         el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open the query as it ran here, the placeholders filled in", onclick: () => { setView("sql"); openSql(p.sql, p.name, true); } }),
-        el("button", { class: "panel-unpin", text: "×", title: `Unpin ${p.name} from the dashboard (the saved query stays)`, "aria-label": `Unpin ${p.name}`, onclick: () => pinSaved(p.name, "") }))));
+        ours ? el("button", { class: "panel-unpin", text: "×", title: `Unpin ${p.name} from the dashboard (the saved query stays)`, "aria-label": `Unpin ${p.name}`, onclick: () => pinSaved(p.name, "") }) : "")));
     const hint = [p.description, shape.note, res && res.truncated ? `First ${fmtInt(res.limit)} rows` : ""].filter(Boolean).join(" · ");
     if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
     if (p.error) {

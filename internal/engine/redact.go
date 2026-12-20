@@ -35,7 +35,7 @@ func (e *Engine) ExportRedactedCSV(ctx context.Context, query, id string, w io.W
 	if e.opts.Redactor == nil {
 		return ErrNoRedact
 	}
-	return e.exportCSV(ctx, query, id, w, e.opts.Redactor)
+	return e.exportCSV(ctx, query, id, w, e.opts.Redactor, false)
 }
 
 // RedactCell is a query's value v, of type typ, in a redacted copy: a

@@ -36,6 +36,8 @@
   <button class="btn ghost small hidden" id="notify-btn" title="Show a desktop notification when an alert starts">Notify me</button>
   <button class="btn ghost small redact-btn hidden" id="redact-btn" aria-pressed="false"
     title="Redact what you share: reports, CSV downloads, copied links and curl commands get labels such as client-7f3a9c21 in place of IP addresses (the same address, the same label), no query strings or user agents, and paths as patterns. The screen stays as it is.">Redact</button>
+  <button class="btn ghost small hidden" id="team-btn" title="Who this UI is shared with in team mode: their links, rights and the access log">Team</button>
+  <span class="me hidden" id="me"></span>
   <button class="btn ghost" id="reload" title="Look for new log files and import them">Reload logs</button>
   </div>
 </header>
@@ -98,6 +100,8 @@
         <div class="pop-note" id="bt-note"></div>
       </div>
     </div>
+    <button class="btn ghost small hidden" id="dash-replay" aria-haspopup="dialog"
+      title="A k6 script that sends this range's requests again, at the same pace and mix, to a host you choose: local-athena sends nothing">Load test</button>
     <label class="dash-auto hidden" id="dash-auto-wrap"
       title="Reload the dashboard when new logs come in, for a range that ends at the newest log (Last 15m … All)"><input type="checkbox" id="dash-auto"> Auto-refresh</label>
     <div class="seg" id="dash-presets" role="group" aria-label="Time range">
@@ -273,6 +277,18 @@
   <div class="dlg-head"><h2 id="routes-title">Suggested routes</h2>
     <button class="dlg-close" id="routes-close" type="button" aria-label="Close" title="Close (Esc)">×</button></div>
   <div id="routes-body"></div>
+</dialog>
+
+<dialog class="dlg" id="replay-dlg" aria-labelledby="replay-title">
+  <div class="dlg-head"><h2 id="replay-title">Replay as a load test</h2>
+    <button class="dlg-close" id="replay-close" type="button" aria-label="Close" title="Close (Esc)">×</button></div>
+  <div id="replay-body"></div>
+</dialog>
+
+<dialog class="dlg wide" id="team-dlg" aria-labelledby="team-title">
+  <div class="dlg-head"><h2 id="team-title">Team</h2>
+    <button class="dlg-close" id="team-close" type="button" aria-label="Close" title="Close (Esc)">×</button></div>
+  <div id="team-body"></div>
 </dialog>
 
 <form id="export-form" method="post" action="/api/export" class="hidden">

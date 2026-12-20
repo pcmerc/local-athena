@@ -37,6 +37,9 @@ type CustomPanel struct {
 	SQL         string  `json:"sql"` // as run, the placeholders filled in
 	Result      *Result `json:"result,omitempty"`
 	Error       string  `json:"error,omitempty"`
+	// Author is the teammate who saved it, in team mode ("" for the
+	// person running local-athena); the server fills it in.
+	Author string `json:"author,omitempty"`
 }
 
 // CustomPanels is what /api/panels returns.

@@ -742,11 +742,12 @@ func CleanSQL(s string) string {
 }
 
 // ErrNotSelect is why a query that must only read was not run.
-var ErrNotSelect = errors.New("a pinned query runs only if it is one SELECT statement (WITH … SELECT, FROM … and VALUES are fine), so pinning a query can't change the data or write files")
+var ErrNotSelect = errors.New("only one SELECT statement runs here (WITH … SELECT, FROM … and VALUES are fine), so it can't change the data or write files")
 
 // run executes sql on its own connection and hands the rows to fn. With
-// selectOnly it first checks that sql is one SELECT statement, and runs
-// nothing otherwise.
+// selectOnly it first checks that sql is read-only SQL (readOnly: one
+// SELECT statement, calling only safe functions), and runs nothing
+// otherwise.
 func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn func(*sql.Rows) error) error {
 	query = CleanSQL(query)
 	if query == "" {
@@ -763,7 +764,7 @@ func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn 
 	}
 	defer conn.Close()
 	if selectOnly {
-		if err := onlySelect(conn, query); err != nil {
+		if err := readOnly(ctx, conn, query); err != nil {
 			return err
 		}
 	}
@@ -807,6 +808,15 @@ func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn 
 // onlySelect returns ErrNotSelect unless query is a single SELECT. It asks
 // DuckDB, which parses and binds the statement without running it.
 func onlySelect(conn *sql.Conn, query string) error {
+	if err := oneStatement(conn, query, false); err != nil {
+		return err
+	}
+	return oneStatement(conn, query, true)
+}
+
+// oneStatement returns ErrNotSelect unless query parses as one statement;
+// with bind, it also binds it, and checks that it is a SELECT.
+func oneStatement(conn *sql.Conn, query string, bind bool) error {
 	return conn.Raw(func(dc any) error {
 		return duckdb.WithNativeConnection(dc.(driver.Conn), func(c mapping.Connection) error {
 			var stmts mapping.ExtractedStatements
@@ -820,6 +830,9 @@ func onlySelect(conn *sql.Conn, query string) error {
 			}
 			if n != 1 {
 				return ErrNotSelect
+			}
+			if !bind {
+				return nil
 			}
 			var st mapping.PreparedStatement
 			state := mapping.PrepareExtractedStatement(c, stmts, 0, &st)
@@ -901,7 +914,11 @@ var ErrStop = errors.New("stop")
 
 // Stream runs sql and passes every row to fn.
 func (e *Engine) Stream(ctx context.Context, query, id string, fn RowFunc) error {
-	return e.run(ctx, query, id, false, func(rows *sql.Rows) error {
+	return e.stream(ctx, query, id, false, fn)
+}
+
+func (e *Engine) stream(ctx context.Context, query, id string, selectOnly bool, fn RowFunc) error {
+	return e.run(ctx, query, id, selectOnly, func(rows *sql.Rows) error {
 		cols, err := rows.ColumnTypes()
 		if err != nil {
 			return err
@@ -956,17 +973,18 @@ var plainNumber = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$`)
 // ExportCSV runs sql and writes every row to w as CSV, header first. Cells
 // go through FormulaSafe: the file is for spreadsheets.
 func (e *Engine) ExportCSV(ctx context.Context, query, id string, w io.Writer) error {
-	return e.exportCSV(ctx, query, id, w, nil)
+	return e.exportCSV(ctx, query, id, w, nil, false)
 }
 
-// exportCSV is ExportCSV, each value redacted with rd if it is not nil.
-func (e *Engine) exportCSV(ctx context.Context, query, id string, w io.Writer, rd *redact.Redactor) error {
+// exportCSV is ExportCSV, each value redacted with rd if it is not nil,
+// and only for read-only SQL with selectOnly.
+func (e *Engine) exportCSV(ctx context.Context, query, id string, w io.Writer, rd *redact.Redactor, selectOnly bool) error {
 	cw := csv.NewWriter(w)
 	n := 0
 	var types []string
 	var out []string
 	var roles []redact.Role
-	err := e.Stream(ctx, query, id, RowFunc{
+	err := e.stream(ctx, query, id, selectOnly, RowFunc{
 		Header: func(cols, t []string) error {
 			types, out, roles = t, make([]string, len(cols)), make([]redact.Role, len(cols))
 			for i, c := range cols {
