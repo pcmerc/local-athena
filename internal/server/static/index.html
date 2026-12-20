@@ -34,6 +34,8 @@
     </div>
   </div>
   <button class="btn ghost small hidden" id="notify-btn" title="Show a desktop notification when an alert starts">Notify me</button>
+  <button class="btn ghost small redact-btn hidden" id="redact-btn" aria-pressed="false"
+    title="Redact what you share: reports, CSV downloads, copied links and curl commands get labels such as client-7f3a9c21 in place of IP addresses (the same address, the same label), no query strings or user agents, and paths as patterns. The screen stays as it is.">Redact</button>
   <button class="btn ghost" id="reload" title="Look for new log files and import them">Reload logs</button>
   </div>
 </header>
@@ -43,14 +45,16 @@
   <div class="dash-bar">
     <select id="dash-table" class="hidden" aria-label="Log table" title="Which logs to chart"></select>
     <button class="btn ghost small" id="dash-back" disabled title="Back to the previous range and filters (Esc)">‹ Back</button>
-    <button class="btn ghost small" id="dash-link" title="Copy a link to this dashboard: the exact time range and filters on show">Copy link</button>
+    <button class="btn ghost small share" id="dash-link" title="Copy a link to this dashboard: the exact time range and filters on show">Copy link</button>
     <div class="report-wrap">
-      <button class="btn ghost small" id="dash-report" aria-haspopup="menu" aria-expanded="false" aria-controls="report-menu"
+      <button class="btn ghost small share" id="dash-report" aria-haspopup="menu" aria-expanded="false" aria-controls="report-menu"
         title="Save the dashboard as on show (figures, charts, tables) for a postmortem or a ticket">Report ▾</button>
       <div class="menu hidden" id="report-menu" role="menu" aria-label="Report">
         <button type="button" role="menuitem" tabindex="-1" data-act="html">Download HTML <span class="pct">with charts</span></button>
         <button type="button" role="menuitem" tabindex="-1" data-act="md">Download Markdown</button>
         <button type="button" role="menuitem" tabindex="-1" data-act="copy">Copy Markdown</button>
+        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-act="redact" class="redact-item hidden"
+          title="Labels in place of IP addresses, no query strings or user agents, paths as patterns, no SQL: for a ticket or someone outside">Redact <span class="pct">for sharing</span></button>
       </div>
     </div>
     <div class="events-wrap">
@@ -123,7 +127,7 @@
 <div class="dash hidden" id="view-trace">
   <div class="dash-bar">
     <button class="btn ghost small" id="trace-back" disabled title="Back to where you were (Esc)">‹ Back</button>
-    <button class="btn ghost small" id="trace-link" disabled title="Copy a link to this trace">Copy link</button>
+    <button class="btn ghost small share" id="trace-link" disabled title="Copy a link to this trace">Copy link</button>
     <form class="trace-find" id="trace-form" role="search">
       <input type="search" id="trace-id" maxlength="1024" spellcheck="false" autocomplete="off"
         aria-label="Trace or request ID" placeholder="Trace ID (Root=1-…), or a CloudFront, S3, API Gateway, WAF or web server request ID">
@@ -212,7 +216,7 @@
         <button data-mode="table" class="active">Table</button><button data-mode="chart" disabled title="Run a query that returns a number column to chart it">Chart</button>
       </div>
       <button class="btn ghost" id="copy" disabled title="Copy shown rows as tab-separated text">Copy</button>
-      <button class="btn ghost" id="download" disabled title="Run the query again and download every row as CSV">Download CSV</button>
+      <button class="btn ghost share" id="download" disabled title="Run the query again and download every row as CSV">Download CSV</button>
     </div>
     <div class="progress hidden" id="progress"><div class="bar" id="bar"></div></div>
     <section class="results" id="results">
@@ -239,7 +243,7 @@
 </dialog>
 
 <form id="export-form" method="post" action="/api/export" class="hidden">
-  <input type="hidden" name="token"><input type="hidden" name="sql"><input type="hidden" name="filename">
+  <input type="hidden" name="token"><input type="hidden" name="sql"><input type="hidden" name="filename"><input type="hidden" name="redact">
 </form>
 <script src="/app.js"></script>
 </body>

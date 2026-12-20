@@ -768,7 +768,40 @@ It opens on the **Dashboard**, built for "what just happened?":
   they sit in code spans, so a URL or an `@name` in one is not made a link
   or a mention once pasted into GitHub or Jira. A report holds
   what the dashboard shows, which can include client IPs and user agents:
-  check it before posting it anywhere public.
+  check it before posting it anywhere public, or [redact](#redacted-copies) it.
+
+#### Redacted copies
+
+**Redact** (top right, and in the **Report** menu) makes what you share
+from the browser safe to hand to someone outside: reports, **Download CSV**,
+**Copy link** and curl commands. The screen keeps showing the logs as they
+are; the buttons that share say *redacted* while it is on.
+
+- **IP addresses become labels**, such as `client-7f3a9c21`,
+  `target-1b2c3d4e:8080` or `ip-…`: the same address gets the same label
+  everywhere in a report and in every report, so you can still tell one
+  client from another. So do user names (`user-…`, CloudTrail's *who*),
+  e-mail addresses, AWS account IDs and access key IDs.
+- **Query strings and user agents are left out**, and so are cookies,
+  headers, WAF match details and CloudTrail's request parameters.
+- **Paths are patterns**: `/orders/{n}`, `/u/{uuid}/avatar`,
+  `/reset/{token}` (long hex, JWT-like or mixed-case-and-digits segments),
+  `{email}` and `{ip}`.
+- Reports leave out each panel's SQL (it holds the filters' values), and
+  folders on this computer show only their last name.
+- Copied curl commands keep the method, host and path pattern and tell you
+  to put the real values back before running one.
+- A **redacted link** carries the labels in its filters. It opens the same
+  dashboard here, where local-athena turns a label back into the address or
+  user agent it stands for; anywhere else the label matches nothing.
+
+The labels are an HMAC of the value with a key made the first time, kept
+as `redact.key` in the cache folder (readable by you only; local-athena
+refuses one others can read). Without the key nobody can tell which address
+a label stands for, even by trying every IPv4 address. Delete the file to
+start over with new labels. Redaction replaces the values it knows the
+shape or column of; a name typed into free text, or in a path segment that
+looks like a word, stays, so give a report a last look before it goes out.
 
 The dashboard works for ALB, Classic Load Balancer, CloudFront, S3 access,
 Nginx/Apache and API Gateway logs, with each one's own columns and words:
@@ -1060,7 +1093,11 @@ The **SQL** view:
   shown). In both, text that starts with `=`, `+`, `-`, `@`, a tab or a CR
   gets a `'` in front, so a spreadsheet shows it rather than running it as a
   formula (log fields are anyone's); numbers and a bare `-` stay as they
-  are. The CLI's `--format csv` writes values unchanged.
+  are. The CLI's `--format csv` writes values unchanged. With **Redact** on,
+  the download is [redacted](#redacted-copies) by column name: `client_ip`,
+  `remoteip`, `srcaddr` and the like become labels, `request_url` and `path`
+  patterns, `user_agent` and `query_string` are left out, and any other text
+  loses the addresses, e-mail addresses and account IDs in it.
 - **Chart** any result: a line over time when there's a time column, bars per
   value otherwise. Pick the X column and which number columns to plot; each
   tab remembers its choice.
@@ -1424,7 +1461,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `web`, `apigw`, `vpc`, `waf` or `cloudtrail` |
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
-| `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
+| `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history, the key for [redacted copies](#redacted-copies) |
 | `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
@@ -1518,7 +1555,8 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
 ```
 
 - Only cache databases (`db/`) and S3 downloads (`s3/`) are removed. GeoIP
-  databases, dashboard events, saved queries and the REPL history stay.
+  databases, dashboard events, saved queries, the REPL history and the
+  redaction key stay.
 - S3 downloads are judged file by file: a file goes only when no source
   that covers it (an `s3://` prefix it is under) has been used within the
   age, so a longer prefix you still use keeps its files.

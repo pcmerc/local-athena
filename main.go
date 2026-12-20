@@ -41,6 +41,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/notify"
 	"github.com/pcmerc/local-athena/internal/private"
 	"github.com/pcmerc/local-athena/internal/queries"
+	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/repl"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -644,6 +645,15 @@ func runMain(args []string, mode string) error {
 	}
 	if opts.IPRanges, err = openIPRanges(c.ipranges, c.cacheDir); err != nil {
 		return err
+	}
+	// The web UI's redacted copies are labelled with a key of this user's
+	// own, in the cache folder; made the first time.
+	if c.execute == "" && !c.repl && !c.check && !c.export {
+		rd, err := redact.Open(c.cacheDir)
+		if err != nil {
+			eprintf("Redacted reports, downloads and links are off: %v\n", err)
+		}
+		opts.Redactor = rd
 	}
 
 	// This run's cache is marked as used before anything unused is removed,

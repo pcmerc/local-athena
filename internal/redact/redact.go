@@ -1,0 +1,611 @@
+// Package redact makes copies of log values safe to share: reports,
+// downloads and links that leave this computer. Addresses become labels
+// such as client-7f3a9c21, the same for the same address everywhere and
+// every time, made with a key kept in the cache folder: without the key a
+// label says nothing about the address (an unkeyed hash of an IPv4 address
+// could be reversed by trying all four billion). Query strings and user
+// agents are left out, paths become patterns ({n}, {uuid}, {token}), and
+// e-mail addresses, AWS account IDs, IAM user and session names and access
+// key IDs in any text become labels too.
+//
+// Redaction is for what people see, not a promise: a value written into
+// free text that matches none of the above (a name in a path segment, say)
+// is kept.
+package redact
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+
+	"github.com/pcmerc/local-athena/internal/private"
+)
+
+// KeyFile is the key's file name in the cache folder.
+const KeyFile = "redact.key"
+
+// Removed stands in for a value left out whole.
+const Removed = "(redacted)"
+
+// Redactor redacts with one key.
+type Redactor struct {
+	key []byte
+}
+
+// New makes a Redactor with key, which should be 32 random bytes.
+func New(key []byte) *Redactor {
+	return &Redactor{key: append([]byte(nil), key...)}
+}
+
+// Open reads the key in dir, making one the first time. The file must be
+// this user's alone: someone who could read it could tell which address a
+// label stands for, by trying them; someone who could change it could make
+// labels that match another's.
+func Open(dir string) (*Redactor, error) {
+	p := filepath.Join(dir, KeyFile)
+	k, err := readKey(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = makeKey(dir, p); err == nil || errors.Is(err, fs.ErrExist) {
+			k, err = readKey(p)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the key for redacted copies: %w", err)
+	}
+	return New(k), nil
+}
+
+func readKey(p string) ([]byte, error) {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if err := private.CheckFileInfo(p, fi); err != nil {
+		return nil, err
+	}
+	// Windows has no such modes: its AppData is the user's own.
+	if perm := fi.Mode().Perm(); runtime.GOOS != "windows" && perm&0o077 != 0 {
+		return nil, fmt.Errorf("others can read %s (%v), and could tell which address a label stands for: run chmod 600 on it, or remove it to make a new key (labels change)", p, perm)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	k, err := hex.DecodeString(strings.TrimSpace(string(b)))
+	if err != nil || len(k) != 32 {
+		return nil, fmt.Errorf("%s is not a key local-athena made; remove it to make a new one (labels change)", p)
+	}
+	return k, nil
+}
+
+// makeKey writes a new key to p, never over one already there: written in
+// full to a file of its own first, then linked into place, so another
+// local-athena starting now reads either no key or the whole of one.
+func makeKey(dir, p string) error {
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		return err
+	}
+	text := []byte(hex.EncodeToString(k) + "\n")
+	f, err := os.CreateTemp(dir, ".redact-*.tmp") // 0600
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	_, err = f.Write(text)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Link(tmp, p); err == nil || errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	// No hard links here: write it in place, refusing one already there.
+	w, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(text)
+	if cerr := w.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// label is kind-<8 hex digits>, from the key and what (with its kind, so
+// that values of different kinds never share one by design).
+func (r *Redactor) label(prefix, kind, what string) string {
+	m := hmac.New(sha256.New, r.key)
+	m.Write([]byte(kind))
+	m.Write([]byte{0})
+	m.Write([]byte(what))
+	return prefix + "-" + hex.EncodeToString(m.Sum(nil)[:4])
+}
+
+// addrLabel labels an address: prefix-<hex>, the hex the same for the
+// same address whatever the prefix.
+func (r *Redactor) addrLabel(prefix string, a netip.Addr) string {
+	return r.label(prefix, "ip", a.Unmap().WithZone("").String())
+}
+
+// AgentLabel labels a user agent, for a filter in a link.
+func (r *Redactor) AgentLabel(ua string) string { return r.label("ua", "ua", ua) }
+
+// Role says how a value is redacted.
+type Role int
+
+const (
+	// Text is free text: addresses, e-mail addresses, account IDs and the
+	// like in it become labels, and URLs and paths lose their query.
+	Text Role = iota
+	// Client is a client's address (a port after it is dropped).
+	Client
+	// Target is a server's address, often with a port, which is kept.
+	Target
+	// Addr is any other address.
+	Addr
+	// Path is a URL or path: it becomes a pattern, without its query.
+	Path
+	// Remove leaves the value out: user agents, query strings, cookies,
+	// headers, user names.
+	Remove
+	// Agent is a user agent in a filter: it becomes a label, ua-<hex>, so a
+	// link can still say which one.
+	Agent
+	// Person is who made a call or request: a user name becomes a label,
+	// user-<hex>; a role keeps its name and its session gets a label.
+	Person
+	// Source is where logs came from: an s3:// location keeps its bucket,
+	// a folder on this computer only its last name.
+	Source
+	// Keep keeps the value as it is.
+	Keep
+)
+
+// columnRoles are the roles of the columns the log tables and the
+// dashboard's panels have; any other column is Text.
+var columnRoles = map[string]Role{}
+
+func init() {
+	for role, cols := range map[Role][]string{
+		Client: {"client_ip", "client", "clientip", "c_ip", "request_ip", "remoteip", "remote_ip", "remote_addr", "srcaddr",
+			"pkt_srcaddr", "src_addr", "source_ip", "sourceipaddress", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
+		Target: {"target", "target_ip", "back_end", "backend", "backend_ip", "upstream_addr"},
+		Addr:   {"dest", "dstaddr", "pkt_dstaddr", "dst_addr", "dest_ip"},
+		Path: {"path", "top_path", "uri", "url", "request_url", "request_uri", "key", "redirect_url", "referrer", "referer",
+			"transformed_uri", "route", "cs_uri_stem"},
+		Remove: {"user_agent", "useragent", "cs_user_agent", "http_user_agent", "query", "query_string", "cs_uri_query", "args",
+			"cookie", "cs_cookie", "useridentity", "httprequest", "requestheadersinserted", "headers", "authorization",
+			"ja3fingerprint", "ja4fingerprint", "fields", "record", "extra", "bucketowner",
+			// The parts of a request a WAF rule matched, and what a call
+			// was given and gave back: anything at all.
+			"terminatingrulematchdetails", "nonterminatingmatchingrules", "requestparameters", "responseelements",
+			"additionaleventdata", "serviceeventdetails"},
+		Person: {"actor", "remote_user", "user", "caller", "username", "user_name"},
+		Source: {"source_file"},
+	} {
+		for _, c := range cols {
+			columnRoles[c] = role
+		}
+	}
+}
+
+// ColumnRole is the role of the values in a column named name.
+func ColumnRole(name string) Role {
+	if r, ok := columnRoles[strings.ToLower(strings.TrimSpace(name))]; ok {
+		return r
+	}
+	return Text
+}
+
+// FilterRole is the role of a dashboard filter's value, by its key: the
+// filters a link carries.
+func FilterRole(key string) Role {
+	switch key {
+	case "client_ip":
+		return Client
+	case "target":
+		return Target
+	case "dest":
+		return Addr
+	case "path":
+		return Path
+	case "user_agent":
+		return Agent
+	}
+	return Text
+}
+
+// Value redacts v as role says.
+func (r *Redactor) Value(role Role, v string) string { return r.value(role, v, nil) }
+
+// seen maps an address to the prefix it was labelled with as a client,
+// target or address, so that in free text it gets the same label.
+type seen map[netip.Addr]string
+
+func (r *Redactor) value(role Role, v string, s seen) string {
+	if v == "" || v == "-" {
+		return v
+	}
+	switch role {
+	case Keep:
+		return v
+	case Remove:
+		return Removed
+	case Agent:
+		return r.AgentLabel(v)
+	case Path:
+		return r.path(v, s)
+	case Person:
+		return r.person(v, s)
+	case Source:
+		parts := strings.Split(v, ", ")
+		for i, p := range parts {
+			parts[i] = r.source(p, s)
+		}
+		return strings.Join(parts, ", ")
+	case Client, Target, Addr:
+		prefix := map[Role]string{Client: "client", Target: "target", Addr: "ip"}[role]
+		if a, port, ok := splitAddr(v); ok {
+			if s != nil {
+				s[a.Unmap()] = prefix
+			}
+			if port != "" && role != Client {
+				return r.addrLabel(prefix, a) + ":" + port
+			}
+			return r.addrLabel(prefix, a)
+		}
+		return r.text(v, s, prefix)
+	}
+	return r.text(v, s, "")
+}
+
+// splitAddr reads v as an address, with or without a port.
+func splitAddr(v string) (netip.Addr, string, bool) {
+	v = strings.TrimSpace(v)
+	if a, err := netip.ParseAddr(v); err == nil {
+		return a, "", true
+	}
+	if h, p, err := net.SplitHostPort(v); err == nil {
+		if a, err := netip.ParseAddr(h); err == nil {
+			return a, p, true
+		}
+	}
+	return netip.Addr{}, "", false
+}
+
+// Item is one value to redact in a batch: Column names its column, or
+// Filter its dashboard filter; with neither it is free text.
+type Item struct {
+	Column string `json:"col,omitempty"`
+	Filter string `json:"filter,omitempty"`
+	Value  string `json:"value"`
+}
+
+// Batch redacts items, all from one report: an address labelled as a
+// client or target is labelled the same in the free text.
+func (r *Redactor) Batch(items []Item) []string {
+	out := make([]string, len(items))
+	s := seen{}
+	role := func(it Item) Role {
+		if it.Filter != "" {
+			return FilterRole(it.Filter)
+		}
+		if it.Column != "" {
+			return ColumnRole(it.Column)
+		}
+		return Text
+	}
+	for pass := 0; pass < 2; pass++ {
+		for i, it := range items {
+			ro := role(it)
+			if (ro == Text) == (pass == 1) {
+				out[i] = r.value(ro, it.Value, s)
+			}
+		}
+	}
+	return out
+}
+
+var (
+	uuidRe  = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	digitRe = regexp.MustCompile(`^[0-9]+$`)
+	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
+	// Tokens, such as a session or reset token, a JWT or a hash: hex, or a
+	// mix of upper and lower case and digits, as words seldom are.
+	hexRe  = regexp.MustCompile(`^[0-9a-fA-F]{24,}$`)
+	b64Re  = regexp.MustCompile(`^[A-Za-z0-9_~+=%-]{24,}$`)
+	jwtRe  = regexp.MustCompile(`^eyJ[A-Za-z0-9_=-]{10,}(\.[A-Za-z0-9_=-]*){0,2}$`)
+	digits = regexp.MustCompile(`[0-9]`)
+	upper  = regexp.MustCompile(`[A-Z]`)
+	lower  = regexp.MustCompile(`[a-z]`)
+)
+
+// isToken reports whether a path segment looks like a secret or an id.
+func isToken(seg string) bool {
+	switch {
+	case hexRe.MatchString(seg), jwtRe.MatchString(seg):
+		return true
+	case b64Re.MatchString(seg):
+		return len(digits.FindAllStringIndex(seg, 3)) == 3 && upper.MatchString(seg) && lower.MatchString(seg)
+	}
+	return false
+}
+
+// segment is one path segment as a pattern, if it is an id.
+func segment(seg string) string {
+	switch {
+	case seg == "":
+		return seg
+	case digitRe.MatchString(seg):
+		return "{n}"
+	case uuidRe.MatchString(seg):
+		return "{uuid}"
+	}
+	plain := seg
+	if u, err := url.PathUnescape(seg); err == nil {
+		plain = u
+	}
+	switch {
+	case emailRe.MatchString(plain):
+		return "{email}"
+	case isAddr(plain):
+		return "{ip}"
+	case isToken(seg):
+		return "{token}"
+	}
+	return seg
+}
+
+func isAddr(s string) bool {
+	_, _, ok := splitAddr(s)
+	return ok
+}
+
+// path makes a path or URL a pattern without its query or fragment.
+func (r *Redactor) path(v string, s seen) string {
+	v = strings.TrimSpace(v)
+	if strings.ContainsAny(v, " \t") {
+		// A request line ("GET https://… HTTP/1.1"), or text.
+		return r.text(v, s, "")
+	}
+	if i := strings.Index(v, "://"); i > 0 {
+		return r.url(v, s)
+	}
+	return foldPath(v)
+}
+
+// foldPath folds the ids in a bare path, without its query or fragment.
+func foldPath(p string) string {
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	segs := strings.Split(p, "/")
+	for i, seg := range segs {
+		segs[i] = segment(seg)
+	}
+	return strings.Join(segs, "/")
+}
+
+// url redacts a URL: scheme, host (an address as a label) and the path as
+// a pattern; no user name, password, query or fragment.
+func (r *Redactor) url(v string, s seen) string {
+	scheme, rest, _ := strings.Cut(v, "://")
+	host, p := rest, ""
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		host, p = rest[:i], rest[i:]
+	}
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		host = host[at+1:] // user:password@
+	}
+	if a, port, ok := splitAddr(strings.Trim(host, "[]")); ok {
+		host = r.addrLabel(s.prefix(a, "ip"), a)
+		if port != "" {
+			host += ":" + port
+		}
+	} else if h, port, err := net.SplitHostPort(host); err == nil {
+		if a, err := netip.ParseAddr(h); err == nil {
+			host = r.addrLabel(s.prefix(a, "ip"), a) + ":" + port
+		}
+	}
+	return scheme + "://" + host + foldPath(p)
+}
+
+// person labels who made a call: alice, Admin/alice (a role and its
+// session), root, or a service (elasticloadbalancing.amazonaws.com).
+func (r *Redactor) person(v string, s seen) string {
+	switch {
+	case v == "root", strings.HasSuffix(v, ".amazonaws.com"):
+		return v
+	case strings.Contains(v, "arn:"):
+		return r.text(v, s, "")
+	}
+	if role, session, ok := strings.Cut(v, "/"); ok {
+		if i := strings.LastIndex(session, "/"); i >= 0 {
+			role, session = role+"/"+session[:i], session[i+1:]
+		}
+		return r.text(role, s, "") + "/" + r.label("session", "session", session)
+	}
+	return r.label("user", "user", v)
+}
+
+// source redacts one source: a URL as any, a folder or file here as its
+// last name (the rest can name the user: /Users/alice/…).
+func (r *Redactor) source(v string, s seen) string {
+	if strings.Contains(v, "://") {
+		return r.url(v, s)
+	}
+	t := strings.TrimRight(v, `/\`)
+	if i := strings.LastIndexAny(t, `/\`); i >= 0 {
+		return "…/" + r.text(t[i+1:], s, "")
+	}
+	return r.text(v, s, "")
+}
+
+func (s seen) prefix(a netip.Addr, def string) string {
+	if p, ok := s[a.Unmap()]; ok {
+		return p
+	}
+	return def
+}
+
+var (
+	urlRe = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]{1,15}://[^\s"'<>]+`)
+	// A path in text, from a slash at the start or after a space, quote,
+	// bracket, = or comma.
+	textPathRe = regexp.MustCompile(`(^|[\s"'(\[=,])(/[^\s"'<>,)\]]*)`)
+	arnRe      = regexp.MustCompile(`\barn:(aws[a-z-]*):([a-z0-9-]*):([a-z0-9-]*):([0-9]{12})?:([^\s"',]+)`)
+	accountRe  = regexp.MustCompile(`\b[0-9]{12}\b`)
+	accessRe   = regexp.MustCompile(`\b(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA|AGPA)[A-Z0-9]{16}\b`)
+	ipv4Re     = regexp.MustCompile(`\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b`)
+	ipv6Re     = regexp.MustCompile(`(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3})?(?:%[0-9a-z]+)?`)
+)
+
+// Text redacts free text.
+func (r *Redactor) Text(v string) string { return r.text(v, nil, "") }
+
+// text redacts free text; ipPrefix, if given, labels the addresses in it
+// not labelled elsewhere in the batch (the client in a list of them).
+func (r *Redactor) text(v string, s seen, ipPrefix string) string {
+	if ipPrefix == "" {
+		ipPrefix = "ip"
+	}
+	if strings.HasPrefix(v, "Mozilla/") {
+		return Removed // a user agent, whatever the column's name
+	}
+	if strings.Contains(v, "://") {
+		v = urlRe.ReplaceAllStringFunc(v, func(u string) string { return r.url(u, s) })
+	}
+	if strings.Contains(v, "/") {
+		v = textPathRe.ReplaceAllStringFunc(v, func(m string) string {
+			i := strings.IndexByte(m, '/')
+			return m[:i] + foldPath(m[i:])
+		})
+	}
+	if strings.Contains(v, "@") {
+		v = emailRe.ReplaceAllStringFunc(v, func(e string) string { return r.label("email", "email", strings.ToLower(e)) })
+	}
+	if strings.Contains(v, "arn:") {
+		v = arnRe.ReplaceAllStringFunc(v, func(a string) string {
+			m := arnRe.FindStringSubmatch(a)
+			acct := m[4]
+			if acct != "" {
+				acct = r.label("account", "account", acct)
+			}
+			return "arn:" + m[1] + ":" + m[2] + ":" + m[3] + ":" + acct + ":" + r.arnResource(m[2], m[5])
+		})
+	}
+	if digitRun(v, 12) {
+		v = accountRe.ReplaceAllStringFunc(v, func(a string) string { return r.label("account", "account", a) })
+	}
+	if len(v) >= 20 && strings.Contains(v, "A") {
+		v = accessRe.ReplaceAllStringFunc(v, func(k string) string { return r.label("key", "key", k) })
+	}
+	addr := func(a netip.Addr) string { return r.addrLabel(s.prefix(a, ipPrefix), a) }
+	if strings.Count(v, ":") >= 2 {
+		v = replaceAddrs(ipv6Re, v, true, addr)
+	}
+	if strings.Count(v, ".") >= 3 {
+		v = replaceAddrs(ipv4Re, v, false, addr)
+	}
+	return v
+}
+
+// arnResource labels the people in an IAM or STS ARN's resource: a user's
+// name, a role session's name (often an e-mail address or a user name).
+func (r *Redactor) arnResource(service, res string) string {
+	if service != "iam" && service != "sts" {
+		return res
+	}
+	parts := strings.Split(res, "/")
+	switch {
+	case parts[0] == "user" && len(parts) >= 2:
+		last := len(parts) - 1
+		parts[last] = r.label("user", "user", parts[last])
+	case parts[0] == "assumed-role" && len(parts) >= 3:
+		last := len(parts) - 1
+		parts[last] = r.label("session", "session", parts[last])
+	}
+	return strings.Join(parts, "/")
+}
+
+// digitRun reports whether v has n digits in a row.
+func digitRun(v string, n int) bool {
+	run := 0
+	for i := 0; i < len(v); i++ {
+		if v[i] >= '0' && v[i] <= '9' {
+			if run++; run >= n {
+				return true
+			}
+		} else {
+			run = 0
+		}
+	}
+	return false
+}
+
+// replaceAddrs replaces the addresses re finds in v: only whole words, so
+// not a version number's part (Firefox/1.2.3.4.5) nor std::vector's. A
+// port after an IPv4 address stays.
+func replaceAddrs(re *regexp.Regexp, v string, v6 bool, label func(netip.Addr) string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range re.FindAllStringIndex(v, -1) {
+		i, j := m[0], m[1]
+		if i > 0 && (wordChar(v[i-1]) || v[i-1] == '.' || v6 && v[i-1] == ':') {
+			continue
+		}
+		if j < len(v) && (wordChar(v[j]) || (v[j] == '.' || v6 && v[j] == ':') && j+1 < len(v) && wordChar(v[j+1])) {
+			continue
+		}
+		a, err := netip.ParseAddr(v[i:j])
+		if err != nil {
+			continue
+		}
+		b.WriteString(v[last:i])
+		b.WriteString(label(a))
+		last = j
+	}
+	if last == 0 {
+		return v
+	}
+	b.WriteString(v[last:])
+	return b.String()
+}
+
+func wordChar(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+}
+
+// LabelRe matches the labels Value makes for addresses and user agents, so
+// a filter in a link can be told from a value: client-7f3a9c21, ua-…,
+// target-…:8080, ip-….
+var LabelRe = regexp.MustCompile(`^(client|target|ip|ua)-[0-9a-f]{8}(:[0-9]{1,5})?$`)
+
+// Matches reports whether v, a value in a column of the given role, has
+// the label l: so a link's label can be turned back into the value, here,
+// with this key.
+func (r *Redactor) Matches(role Role, v, l string) bool {
+	if v == "" || v == "-" {
+		return false
+	}
+	return r.Value(role, v) == l
+}

@@ -22,6 +22,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/ask"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/queries"
+	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 //go:embed static
@@ -153,6 +154,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/deploy-compare", s.api(s.deployCompare))
 	mux.HandleFunc("POST /api/trace", s.api(s.trace))
 	mux.HandleFunc("POST /api/curl", s.api(s.curl))
+	mux.HandleFunc("POST /api/redact", s.api(s.redact))
 	mux.HandleFunc("POST /api/ask", s.api(s.ask))
 	mux.HandleFunc("POST /api/events", s.api(s.events))
 	mux.HandleFunc("POST /api/export", s.export)
@@ -297,6 +299,10 @@ func errorReply(err error) (status int, msg, kind string) {
 		return ae.status, ae.msg, ae.kind
 	case errors.Is(err, engine.ErrCancelled):
 		return http.StatusBadRequest, "Query cancelled", "cancelled"
+	case errors.Is(err, engine.ErrUnknownLabel):
+		return http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), engine.ErrUnknownLabel.Error()+": "), "unknown_label"
+	case errors.Is(err, engine.ErrNoRedact):
+		return http.StatusServiceUnavailable, "Redacted copies are off: " + err.Error() + ".", "no_redact"
 	}
 	return http.StatusBadRequest, err.Error(), "sql"
 }
@@ -337,7 +343,10 @@ func (s *Server) info(r *http.Request) (any, error) {
 	v := struct {
 		engine.Info
 		Ask *askInfo `json:"ask,omitempty"` // nil unless --ask
-	}{Info: s.Engine.Info()}
+		// Redact: reports, downloads, links and curl commands can be
+		// redacted (the key is there).
+		Redact bool `json:"redact"`
+	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil}
 	if s.Asker != nil {
 		v.Ask = &askInfo{Model: s.Asker.Model()}
 	}
@@ -589,11 +598,20 @@ func (s *Server) trace(r *http.Request) (any, error) {
 
 // curl builds a curl command that sends a logged request again.
 func (s *Server) curl(r *http.Request) (any, error) {
-	var req engine.TraceRequest
+	var req struct {
+		engine.TraceRequest
+		Redact bool `json:"redact"`
+	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	c, err := s.Engine.Curl(r.Context(), req)
+	var c *engine.Curl
+	var err error
+	if req.Redact {
+		c, err = s.Engine.RedactedCurl(r.Context(), req.TraceRequest)
+	} else {
+		c, err = s.Engine.Curl(r.Context(), req.TraceRequest)
+	}
 	switch {
 	case errors.Is(err, engine.ErrNotFound):
 		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs.", "not_found"}
@@ -601,6 +619,30 @@ func (s *Server) curl(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusUnprocessableEntity, "These logs don't record enough of the request to send it again.", "no_curl"}
 	}
 	return c, err
+}
+
+// maxRedactItems is the most values one redact call takes.
+const maxRedactItems = 100000
+
+// redact redacts the values of a report, a link or a curl command before
+// they leave this computer: {"items":[{"col":"client_ip","value":…},
+// {"filter":"user_agent","value":…}, {"value":"free text"}]} gives
+// {"values":[…]} in the same order. The key stays here.
+func (s *Server) redact(r *http.Request) (any, error) {
+	rd := s.Engine.Redactor()
+	if rd == nil {
+		return nil, engine.ErrNoRedact
+	}
+	var req struct {
+		Items []redact.Item `json:"items"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if len(req.Items) > maxRedactItems {
+		return nil, badRequest(fmt.Sprintf("too many values to redact at once: at most %d", maxRedactItems))
+	}
+	return map[string][]string{"values": rd.Batch(req.Items)}, nil
 }
 
 // events adds ({"action":"add","time":…,"label":…}) or deletes
@@ -665,7 +707,11 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	}}
-	err := s.Engine.ExportCSV(r.Context(), query, "", cw)
+	export := s.Engine.ExportCSV
+	if r.PostForm.Get("redact") == "1" {
+		export = s.Engine.ExportRedactedCSV
+	}
+	err := export(r.Context(), query, "", cw)
 	if err != nil && !cw.started {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusBadRequest)

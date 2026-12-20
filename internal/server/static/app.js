@@ -96,6 +96,141 @@
     }
   }
 
+  // ----------------------------------------------------------- redaction
+  // Redact (in the top bar, and in the Report menu): what leaves this
+  // computer (reports, CSV downloads, copied links and curl commands) has
+  // labels such as client-7f3a9c21 in place of addresses, the same label
+  // for the same address, no query strings or user agents, and paths as
+  // patterns ({n}, {uuid}). The server redacts, with a key that stays in its
+  // cache folder; the screen shows the logs as they are. A copy that can't
+  // be redacted is not made.
+  let redactOn = false;
+  const REDACTED_NOTE = "IP addresses are labels (client-…, target-…, ip-…: the same address, the same label), and so are user names, " +
+    "e-mail addresses and AWS account IDs; query strings and user agents are left out, paths are patterns ({n}, {uuid}, {token}), and so is the SQL.";
+  function showRedact() {
+    const ok = !!(info && info.redact);
+    $("redact-btn").classList.toggle("hidden", !ok);
+    $("report-menu").querySelector('[data-act="redact"]').classList.toggle("hidden", !ok);
+    setRedact(ok && store.get("redact", false) === true, false);
+  }
+  function setRedact(on, save = true) {
+    redactOn = !!on && !!(info && info.redact);
+    if (save) store.set("redact", redactOn);
+    document.body.classList.toggle("redacting", redactOn);
+    $("redact-btn").setAttribute("aria-pressed", String(redactOn));
+    $("report-menu").querySelector('[data-act="redact"]').setAttribute("aria-checked", String(redactOn));
+    if (save && dashData && view === "dashboard") renderCharts();
+  }
+  $("redact-btn").addEventListener("click", () => setRedact(!redactOn));
+  // redactItems has the server redact items, in order: {col, value} for a
+  // column's value, {filter, value} for a filter's, {value} for free text.
+  // It throws if it can't.
+  async function redactItems(items) {
+    if (!items.length) return [];
+    const out = await api("/api/redact", { items });
+    if (!out || !Array.isArray(out.values) || out.values.length !== items.length || out.values.some((v) => typeof v !== "string")) {
+      throw new Error("redaction failed");
+    }
+    return out.values;
+  }
+  const cap = (s, n) => [...String(s)].slice(0, n).join("");
+  // A dashboard link with its filters and events' labels redacted. A
+  // client's, target's or user agent's label opens the same dashboard here,
+  // where the key is.
+  async function redactedLink(s, marks) {
+    const keys = LINK_FILTERS.filter((k) => s.filter[k]);
+    const vals = await redactItems([...keys.map((k) => ({ filter: k, value: String(s.filter[k]) })), ...marks.map((m) => ({ value: m.label }))]);
+    const filter = {};
+    keys.forEach((k, i) => (filter[k] = vals[i]));
+    return dashLink({ ...s, filter }, marks.map((m, i) => ({ ...m, label: cap(vals[keys.length + i], 200) })));
+  }
+  // redactAs marks a chart's text as standing for value, of a column like
+  // col, cut to max characters: a redacted copy redacts the whole value,
+  // not the part that fits, and cuts it again.
+  function redactAs(node, col, value, max) {
+    node.dataset.redactValue = value;
+    if (col) node.dataset.redactCol = col;
+    if (max) node.dataset.redactMax = String(max);
+  }
+  // redactReport redacts a report (reportData's) in place, in one call to
+  // the server, so that an address has the same label all through it.
+  async function redactReport(r) {
+    const items = [], put = [], finish = [];
+    const add = (item, set) => { items.push({ ...item, value: String(item.value) }); put.push(set); };
+    const text = (v, set) => { if (v) add({ value: v }, set); };
+    if (r.source) add({ col: "source_file", value: r.source }, (v) => (r.source = v));
+    const filter = {};
+    for (const f of r.filters) add({ filter: f[2], value: f[3] }, (v) => { filter[f[2]] = v; f[1] = filterValue(f[2], v); f[3] = v; });
+    const marks = r.linkMarks.map((m) => ({ time: m.time, label: m.label }));
+    marks.forEach((m) => text(m.label, (v) => (m.label = cap(v, 200))));
+    for (const ev of r.events) {
+      const m = ev.mark;
+      if (m.deploy) {
+        const d = { ...m.deploy, added: [...(m.deploy.added || [])], removed: [...(m.deploy.removed || [])] };
+        d.added.forEach((t, i) => add({ col: "target", value: t }, (v) => (d.added[i] = v)));
+        d.removed.forEach((t, i) => add({ col: "target", value: t }, (v) => (d.removed[i] = v)));
+        finish.push(() => (ev.label = `${m.label} (${deployDetail(d)})`));
+      } else if (m.change) {
+        const c = { ...m.change };
+        if (c.actor) add({ col: "actor", value: c.actor }, (v) => (c.actor = v));
+        text(c.target, (v) => (c.target = v));
+        text(c.account, (v) => (c.account = v));
+        finish.push(() => (ev.label = `${m.label} (${changeDetail(c)})`));
+      } else {
+        text(ev.label, (v) => (ev.label = v));
+        if (m.source && ev.source) add({ col: "source_file", value: ev.source }, (v) => (ev.source = v));
+      }
+    }
+    text(r.peak, (v) => (r.peak = v));
+    for (const k of [...r.kpis, ...r.slos]) for (const f of Object.keys(k)) text(k[f], (v) => (k[f] = v));
+    for (const p of r.panels) {
+      if (p.id === "pinned") {
+        text(p.title, (v) => (p.title = v));
+        text(p.hint, (v) => (p.hint = v));
+      }
+      text(p.empty, (v) => (p.empty = v));
+      const raw = p.raw.map((row) => [...row]);
+      // What changed: a value is a client, a path… as its filter says.
+      const fk = p.id === "changes" ? p.columns.indexOf("filter_key") : -1;
+      raw.forEach((row) => p.cols.forEach((c) => {
+        const v = row[c.i];
+        if (v == null || typeof v === "number" || typeof v === "boolean") return;
+        const col = fk >= 0 && c.name === "value" ? String(row[fk] || "") : c.name;
+        add({ col, value: typeof v === "object" ? JSON.stringify(v) : v }, (x) => (row[c.i] = x));
+      }));
+      finish.push(() => { p.raw = raw; p.rows = raw.map((row) => p.cols.map((c) => p.cell(row[c.i], c.i))); });
+    }
+    for (const root of [r.nodes.kpis, r.nodes.slos, ...r.nodes.charts, ...r.panels.map((p) => p.figure).filter(Boolean)]) scrubNode(root, add);
+    const vals = await redactItems(items);
+    vals.forEach((v, i) => put[i](v));
+    finish.forEach((f) => f());
+    r.link = location.origin + location.pathname + dashLink({ ...r.linkState, filter }, marks);
+    r.redacted = true;
+  }
+  // scrubNode has every text and tooltip in a copy of the page redacted as
+  // free text, or as redactAs said, and drops its data- attributes.
+  function scrubNode(root, add) {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+      const node = t;
+      if (!node.data.trim()) continue;
+      const host = node.parentElement;
+      if (host && host.dataset.redactValue != null) {
+        const max = +host.dataset.redactMax || 0;
+        add({ col: host.dataset.redactCol || "", value: host.dataset.redactValue },
+          (v) => (node.data = visible(max && [...v].length > max ? [...v].slice(0, max - 1).join("") + "…" : v)));
+      } else {
+        add({ value: node.data }, (v) => (node.data = v));
+      }
+    }
+    for (const n of [root, ...root.querySelectorAll("*")]) {
+      for (const a of [...n.attributes]) {
+        if (a.name.startsWith("data-")) n.removeAttribute(a.name);
+        else if (a.name === "title" || a.name === "aria-label" || a.name === "alt") add({ value: a.value }, (v) => n.setAttribute(a.name, v));
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- info
   let info = null;
   async function loadInfo() {
@@ -106,6 +241,7 @@
     showFollow({ follow: info.follow, max_time: s.max_time, alerts: info.alerts, alert_history: lastStatus && lastStatus.alert_history });
     showNotifyButton();
     showAsk();
+    showRedact();
     const stats = $("stats");
     stats.replaceChildren();
     const add = (label, value, cls, title) => stats.append(el("span", { class: cls || "", title: title || "" }, el("b", { text: value }), " " + label));
@@ -614,6 +750,7 @@
     f.elements.sql.value = shown.res.sql;
     const name = (tabs[active].title || "results").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-|-$/g, "") || "results";
     f.elements.filename.value = name + ".csv";
+    f.elements.redact.value = redactOn ? "1" : "";
     f.submit();
   });
 
@@ -1298,7 +1435,13 @@
   $("dash-link").addEventListener("click", async () => {
     const d = dashData && !dashCtrl ? dashData : null;
     const s = d ? { ...dash, table: d.table, last: 0, from: parseTs(d.from).toISOString(), to: parseTs(d.to).toISOString() } : dash;
-    const url = location.origin + location.pathname + dashLink(s, d ? currentMarks().filter((m) => !m.detected) : linkMarks);
+    const marks = d ? currentMarks().filter((m) => !m.detected) : linkMarks;
+    let url;
+    try {
+      url = location.origin + location.pathname + (redactOn ? await redactedLink(s, marks) : dashLink(s, marks));
+    } catch (err) {
+      return flash($("dash-link"), "Not redacted: not copied");
+    }
     try {
       await navigator.clipboard.writeText(url);
       flash($("dash-link"), "Link copied");
@@ -1322,16 +1465,16 @@
     const fromLink = linkMarks.filter((m) => m.time >= from && m.time < to && !have.has(key(m)));
     // Target changes read from the logs: worked out again wherever the
     // dashboard opens, so links and saved events leave them out.
-    const detected = showDeploys ? (dashData.deploys || []).map((d) => ({ time: parseTs(d.time), label: d.label, detected: true, detail: deployDetail(d) })) : [];
+    const detected = showDeploys ? (dashData.deploys || []).map((d) => ({ time: parseTs(d.time), label: d.label, detected: true, detail: deployDetail(d), deploy: d })) : [];
     // Calls in CloudTrail that changed something (--cloudtrail-marks).
-    const changes = showChanges ? (dashData.changes || []).map((c) => ({ time: parseTs(c.time), label: c.label, detected: true, cloudtrail: true, detail: changeDetail(c) })) : [];
+    const changes = showChanges ? (dashData.changes || []).map((c) => ({ time: parseTs(c.time), label: c.label, detected: true, cloudtrail: true, detail: changeDetail(c), change: c })) : [];
     return [...saved, ...fromLink, ...detected, ...changes].sort((a, b) => a.time - b.time);
   }
   let showDeploys = store.get("deploys", true) !== false;
   let showChanges = store.get("changes", true) !== false;
   // How a mark is drawn: found in the logs, a CloudTrail change, or from a link.
   const markClass = (m) => m.cloudtrail ? " detected infra" : m.detected ? " detected" : m.link ? " link" : "";
-  const changeDetail = (c) => [c.actor && "by " + c.actor, c.target, c.region, c.account && "account " + c.account].filter(Boolean).join(" · ");
+  const changeDetail = (c) => [c.actor && "by " + c.actor, c.target, c.region, c.account && (/^account-/.test(c.account) ? c.account : "account " + c.account)].filter(Boolean).join(" · ");
   function deployDetail(d) {
     const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
     return [d.n_added ? `${L().target}s in: ${list(d.added, d.n_added)}` : "", d.n_removed ? `out: ${list(d.removed, d.n_removed)}` : ""]
@@ -1452,7 +1595,7 @@
   // and no network, or Markdown to paste. Every value from the logs goes in
   // as text: textContent for the page, backslash escapes for Markdown.
   const repBtn = $("dash-report"), repMenu = $("report-menu");
-  const repItems = () => [...repMenu.querySelectorAll('[role="menuitem"]')];
+  const repItems = () => [...repMenu.querySelectorAll('[role^="menuitem"]')].filter((b) => !b.classList.contains("hidden"));
   function openReportMenu() {
     repMenu.classList.remove("hidden");
     repBtn.setAttribute("aria-expanded", "true");
@@ -1485,11 +1628,20 @@
   });
   document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".report-wrap")) closeReportMenu(false); });
   repMenu.addEventListener("click", async (e) => {
-    const b = e.target.closest('[role="menuitem"]');
+    const b = e.target.closest('[role^="menuitem"]');
     if (!b) return;
+    if (b.dataset.act === "redact") return setRedact(!redactOn); // the menu stays open
     closeReportMenu(true);
     if (!dashData || dashCtrl) return flash(repBtn, "Still loading");
     const r = reportData();
+    if (redactOn) {
+      try {
+        await redactReport(r);
+      } catch {
+        // Nothing unredacted goes out in its place.
+        return flash(repBtn, "Not redacted: not saved");
+      }
+    }
     const name = reportName(r);
     if (b.dataset.act === "html") download(name + ".html", "text/html;charset=utf-8", reportHTML(r));
     else if (b.dataset.act === "md") download(name + ".md", "text/markdown;charset=utf-8", reportMarkdown(r));
@@ -1523,8 +1675,19 @@
   function reportData() {
     const d = dashData;
     const from = parseTs(d.from), to = parseTs(d.to), span = (to - from) / 1000;
-    const link = location.origin + location.pathname +
-      dashLink({ ...dash, table: d.table, last: 0, from: from.toISOString(), to: to.toISOString(), filter: { ...d.filter } }, currentMarks().filter((m) => !m.detected));
+    const linkState = { ...dash, table: d.table, last: 0, from: from.toISOString(), to: to.toISOString(), filter: { ...d.filter } };
+    const linkMarks = currentMarks().filter((m) => !m.detected);
+    const link = location.origin + location.pathname + dashLink(linkState, linkMarks);
+    // Copies of the tiles and charts as on show, less the parts that only
+    // work with a pointer.
+    const charts = [];
+    for (const f of $("dash-charts").querySelectorAll("figure.chart")) {
+      if (f.classList.contains("hidden")) continue;
+      const c = f.cloneNode(true);
+      c.querySelectorAll(".guide, .selection, .hit").forEach((n) => n.remove());
+      charts.push(c);
+    }
+    const nodes = { kpis: $("dash-kpis").cloneNode(true), slos: $("dash-slos").cloneNode(true), charts };
     const kpis = [...$("dash-kpis").querySelectorAll(".kpi")].map((k) => ({
       label: k.querySelector(".label").textContent, value: k.querySelector(".value").textContent,
       sub: k.querySelector(".sub").textContent, delta: (k.querySelector(".delta") || {}).textContent || "",
@@ -1539,7 +1702,7 @@
       const panel = d.panels[p.id], failed = d.panel_errors && d.panel_errors[p.id];
       if (failed != null && !panel && !p.trace) {
         panels.push({ id: p.id, wide: !!p.wide, title: typeof p.title === "function" ? p.title() : p.title, hint: "",
-          empty: "This list failed: " + sentence(failed), cols: [], rows: [], bars: -1, raw: [], sql: "" });
+          empty: "This list failed: " + sentence(failed), cols: [], rows: [], bars: -1, raw: [], sql: "", columns: [], cell: panelCell });
         continue;
       }
       if (!panel || p.trace) continue; // single requests: open them in the trace view
@@ -1553,7 +1716,7 @@
         hint: withNote(staticHint(typeof p.hint === "function" ? p.hint() : p.hint), panel.approx && LIST_APPROX_NOTE),
         empty: p.empty ? staticHint(p.empty()) : "Nothing in this range.",
         cols, rows: res.rows.map((r) => cols.map((c) => cell(r[c.i], c.i))),
-        bars: res.columns.indexOf("requests"), raw: res.rows, sql: panel.sql,
+        bars: res.columns.indexOf("requests"), raw: res.rows, sql: panel.sql, columns: res.columns, cell,
       });
     }
     // Pinned queries, if they ran for this dashboard: as tables, a line's
@@ -1570,16 +1733,17 @@
         empty: p.error ? "Failed: " + p.error : "Nothing in this range.",
         cols, rows: res.rows.map((r) => cols.map((c) => panelCell(r[c.i]))),
         bars: shape.show === "bar" && shape.chart ? res.columns.indexOf(shape.chart.y[0]) : -1,
-        raw: res.rows, sql: p.sql, figure: fig ? fig.cloneNode(true) : null,
+        raw: res.rows, sql: p.sql, figure: fig ? fig.cloneNode(true) : null, columns: res.columns, cell: panelCell,
       });
     });
     return {
       table: d.table, source: info ? info.source : "", from, to, span,
       prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
       bucket: fmtBucket(d.bucket_seconds),
-      filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), filterValue(k, d.filter[k])]),
-      peak: $("dash-peak").textContent, link, kpis, slos, panels, generated: new Date(), approx: !!d.approx,
-      events: currentMarks().map((m) => ({ when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
+      // [label, value for people, key, value]
+      filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), filterValue(k, d.filter[k]), k, d.filter[k]]),
+      peak: $("dash-peak").textContent, link, linkState, linkMarks, nodes, kpis, slos, panels, generated: new Date(), approx: !!d.approx,
+      events: currentMarks().map((m) => ({ mark: m, when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
   }
@@ -1617,6 +1781,7 @@
       el("span", { class: "k", text: k + ":" }), " ", el("span", { class: "v", text: v }))) : ["none"]));
     row("Dashboard", el("a", { href: r.link, text: "Open in local-athena" }), " (while it runs, with these logs)");
     row("Generated", isoMin(r.generated) + " UTC by local-athena");
+    if (r.redacted) row("Redacted", REDACTED_NOTE);
     if (r.approx) row("≈", "Percentiles read from per-minute summaries, within a few percent; the counts are exact");
     body.append(el("h1", { text: r.title }), dl);
 
@@ -1626,16 +1791,9 @@
       body.append(el("h2", { text: "Events" }), el("section", { class: "panel" }, el("div", { class: "mini-wrap" },
         el("table", { class: "mini" }, el("thead", {}, el("tr", {}, el("th", { text: "time" }), el("th", { text: "what happened" }), el("th", { text: "source" }))), tb))));
     }
-    body.append(el("h2", { text: "Figures" }), $("dash-kpis").cloneNode(true));
-    if (r.slos.length) body.append(el("h2", { text: "Objectives" }), $("dash-slos").cloneNode(true));
-    const charts = el("div", { class: "charts" });
-    for (const f of $("dash-charts").querySelectorAll("figure.chart")) {
-      if (f.classList.contains("hidden")) continue;
-      const c = f.cloneNode(true);
-      c.querySelectorAll(".guide, .selection, .hit").forEach((n) => n.remove());
-      charts.append(c);
-    }
-    body.append(el("h2", { text: "Charts" }), charts);
+    body.append(el("h2", { text: "Figures" }), r.nodes.kpis);
+    if (r.slos.length) body.append(el("h2", { text: "Objectives" }), r.nodes.slos);
+    body.append(el("h2", { text: "Charts" }), el("div", { class: "charts" }, ...r.nodes.charts));
 
     body.append(el("h2", { text: "Panels" }));
     const grid = el("div", { class: "dash-panels" });
@@ -1661,7 +1819,8 @@
         table.append(tb);
         card.append(el("div", { class: "mini-wrap" }, table));
       }
-      card.append(el("details", { class: "report-sql" }, el("summary", { text: "SQL" }), el("pre", { text: p.sql })));
+      // The SQL has the filters' values in it.
+      if (!r.redacted) card.append(el("details", { class: "report-sql" }, el("summary", { text: "SQL" }), el("pre", { text: p.sql })));
       grid.append(card);
     }
     body.append(grid);
@@ -1723,6 +1882,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       `- **Filters:** ${r.filters.length ? r.filters.map(([k, v]) => `${mdEsc(k)}: \`${mdCode(v)}\``).join(", ") : "none"}`,
       `- **Dashboard:** <${r.link}> (while local\\-athena runs, with these logs)`,
       `- **Generated:** ${mdEsc(isoMin(r.generated) + " UTC by local-athena")}`);
+    if (r.redacted) out.push(`- **Redacted:** ${mdEsc(REDACTED_NOTE)}`);
     if (r.approx) out.push("- **≈:** percentiles read from per\\-minute summaries, within a few percent; the counts are exact");
     out.push("");
     if (r.events.length) out.push("## Events", "", mdTable(["Time (UTC)", "What happened", "Source"], r.events.map((e) => [e.when, e.label, e.source])), "");
@@ -1734,7 +1894,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       out.push(`## ${mdEsc(p.title)}`, "");
       if (p.hint) out.push(mdEsc(p.hint), "");
       out.push(p.rows.length ? mdTable(p.cols.map((c) => c.name), p.rows, p.cols.map((c) => c.numeric), p.cols.map((c) => !c.numeric)) : `_${mdEsc(p.empty)}_`, "");
-      out.push("<details><summary>SQL</summary>", "", mdFence(p.sql), "", "</details>", "");
+      if (!r.redacted) out.push("<details><summary>SQL</summary>", "", mdFence(p.sql), "", "</details>", "");
     }
     return out.join("\n");
   }
@@ -2091,7 +2251,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const step = dashData.heat_seconds * 1000, n = Math.max(1, Math.ceil((to - from) / step));
     const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
     const rowH = Math.round(18 * ts), T = 4, B = Math.round(20 * ts), R = 10;
-    const Lw = Math.min(260, Math.round(8 + 7 * ts * Math.max(...targets.map((t) => Math.min(t.length, 32)))));
+    // A redacted report shows labels (target-7f3a9c21:8080), longer than most addresses.
+    const Lw = Math.min(260, Math.round(8 + 7 * ts * Math.max(...targets.map((t) => Math.min(redactOn ? Math.max(t.length, 21) : t.length, 32)))));
     const W = Math.max(320, plot.clientWidth), H = T + rowH * targets.length + B;
     const cw = (W - Lw - R) / n;
     const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "chart-svg heat-svg" });
@@ -2100,6 +2261,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const y = T + ri * rowH;
       const label = svgEl("text", { x: Lw - 6, y: y + rowH * 0.7, "text-anchor": "end", class: "heat-label" });
       label.textContent = visible(tg.length > 32 ? tg.slice(0, 31) + "…" : tg);
+      redactAs(label, "target", tg, 32);
       label.addEventListener("click", () => addFilter("target", tg));
       label.append(svgEl("title"));
       label.lastChild.textContent = visible(`${tg}: click to see only this ${L().target.toLowerCase()}`);
@@ -2435,6 +2597,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (chars < 4) return;
       const t = svgEl("text", { x: mx + 4, y: T + 14 * ts, class: "mark-label" });
       t.textContent = visible([...m.label].length > chars ? [...m.label].slice(0, chars - 1).join("") + "…" : m.label);
+      redactAs(t, "", m.label, chars);
       svg.append(t);
     });
     const guide = svgEl("rect", { class: "guide hidden", y: T, height: ph });
@@ -3322,7 +3485,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // what came from the logs.
   async function copyCurl(btn, t) {
     try {
-      const c = await api("/api/curl", t);
+      const c = await api("/api/curl", { ...t, redact: redactOn });
       await copyText(btn, c.command, "Copy this command:");
     } catch (err) {
       flash(btn, err.message && err.message.length < 60 ? err.message : "No curl for this one");
@@ -3384,8 +3547,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       text: `Says it is ${d.fake_bot}, but its address isn't one its company publishes for its crawlers: someone else using the name.` }));
     req.append(dl);
     if (d.curl) {
-      const copy = el("button", { class: "btn ghost small curl-btn", text: "Copy as curl", title: "Copy a curl command that sends this request again (bash, zsh and other POSIX shells)",
-        onclick: () => copyText(copy, d.curl.command, "Copy this command:") });
+      const copy = el("button", { class: "btn ghost small curl-btn share", text: "Copy as curl", title: "Copy a curl command that sends this request again (bash, zsh and other POSIX shells)",
+        onclick: () => redactOn ? copyCurl(copy, traceOf(d)) : copyText(copy, d.curl.command, "Copy this command:") });
       req.querySelector(".panel-head").insertBefore(copy, req.querySelector(".panel-head button"));
       req.append(el("div", { class: "curl" }, el("pre", { text: d.curl.command }),
         ...(d.curl.notes || []).map((n) => el("div", { class: "panel-hint", text: n }))));
@@ -3441,10 +3604,23 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     openTrace({ id });
   });
   $("trace-back").addEventListener("click", () => { if (history.state && history.state.la) history.back(); });
+  // The request a trace is about, as a link or the curl call names it.
+  const traceOf = (d) => ({ table: d.table, id: d.id_name ? d.id : "", time: d.time, client: d.client });
   $("trace-link").addEventListener("click", async () => {
     const d = traceData;
     if (!d) return;
-    const url = location.origin + location.pathname + traceLink({ table: d.table, id: d.id_name ? d.id : "", time: d.time, client: d.client });
+    const t = traceOf(d);
+    if (redactOn) {
+      try {
+        // An ID finds the request by itself; else the client's label does,
+        // here.
+        if (t.id && t.id !== "-") t.client = "";
+        else if (t.client) t.client = (await redactItems([{ filter: "client_ip", value: t.client }]))[0];
+      } catch {
+        return flash($("trace-link"), "Not redacted: not copied");
+      }
+    }
+    const url = location.origin + location.pathname + traceLink(t);
     try {
       await navigator.clipboard.writeText(url);
       flash($("trace-link"), "Link copied");

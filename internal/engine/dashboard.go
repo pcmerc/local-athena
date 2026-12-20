@@ -619,13 +619,17 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	if err := req.Filter.check(); err != nil {
 		return nil, err
 	}
+	f, err := e.unlabel(ctx, t, spec, board, from, to, req.Filter)
+	if err != nil {
+		return nil, err
+	}
 	var conds []string
 	if board != nil {
-		if conds, err = board.where(req.Filter, t, e.opts.GeoIP != nil); err == nil {
-			conds, err = e.sourceCond(conds, req.Filter.Source, quote)
+		if conds, err = board.where(f, t, e.opts.GeoIP != nil); err == nil {
+			conds, err = e.sourceCond(conds, f.Source, quote)
 		}
 	} else {
-		conds, err = e.httpConds(spec, t, req.Filter, quote)
+		conds, err = e.httpConds(spec, t, f, quote)
 	}
 	if err != nil {
 		return nil, err

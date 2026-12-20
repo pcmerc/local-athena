@@ -472,12 +472,13 @@ select {
   box-shadow: 0 6px 20px rgba(0,0,0,.18); padding: 4px;
 }
 .menu .menu-title { color: var(--muted); font-size: calc(11px * var(--ts)); font-weight: 600; padding: 4px 8px 6px; }
-.menu [role="menuitemradio"], .menu [role="menuitem"] {
+.menu [role="menuitemradio"], .menu [role="menuitem"], .menu [role="menuitemcheckbox"] {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px;
   background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
 }
 .menu [role="menuitemradio"]:hover, .menu [role="menuitemradio"]:focus-visible,
-.menu [role="menuitem"]:hover, .menu [role="menuitem"]:focus-visible { background: var(--accent-soft); outline: none; }
+.menu [role="menuitem"]:hover, .menu [role="menuitem"]:focus-visible,
+.menu [role="menuitemcheckbox"]:hover, .menu [role="menuitemcheckbox"]:focus-visible { background: var(--accent-soft); outline: none; }
 .report-wrap, .events-wrap { position: relative; }
 
 /* Events: a popover with the range's events and a form to add one. */
@@ -532,6 +533,13 @@ select {
 .report-wrap .menu { left: 0; right: auto; min-width: calc(210px * var(--ts)); }
 .menu [role="menuitemradio"]::before { content: ""; width: 1em; text-align: center; color: var(--accent); font-weight: 700; }
 .menu [role="menuitemradio"][aria-checked="true"]::before { content: "✓"; }
+.menu [role="menuitemcheckbox"] { border-top: 1px solid var(--border); }
+.menu [role="menuitemcheckbox"]::before { content: ""; width: 1em; text-align: center; color: var(--accent); font-weight: 700; }
+.menu [role="menuitemcheckbox"][aria-checked="true"]::before { content: "✓"; }
+/* Redact: on, it says so on every button that shares. */
+.redact-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.redact-btn[aria-pressed="true"]::before { content: "✓ "; }
+body.redacting .share::after { content: " · redacted"; font-weight: 400; opacity: .8; }
 .menu .pct { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 .tip {

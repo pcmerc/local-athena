@@ -1,0 +1,229 @@
+package redact
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func testRedactor() *Redactor { return New(bytes.Repeat([]byte{7}, 32)) }
+
+var labelRe = regexp.MustCompile(`^[a-z]+-[0-9a-f]{8}$`)
+
+func TestLabels(t *testing.T) {
+	r := testRedactor()
+	c := r.Value(Client, "203.0.113.9")
+	if !strings.HasPrefix(c, "client-") || !labelRe.MatchString(c) {
+		t.Fatalf("client label %q", c)
+	}
+	// The same address, the same hex, whatever it is labelled as; a port
+	// after a client goes, after a target stays.
+	hex := strings.TrimPrefix(c, "client-")
+	for _, x := range []struct {
+		role Role
+		in   string
+		want string
+	}{
+		{Client, "203.0.113.9:51234", "client-" + hex},
+		{Client, "::ffff:203.0.113.9", "client-" + hex},
+		{Target, "203.0.113.9:8080", "target-" + hex + ":8080"},
+		{Addr, "203.0.113.9", "ip-" + hex},
+		{Text, "from 203.0.113.9.", "from ip-" + hex + "."},
+		{Text, "203.0.113.9:443 refused", "ip-" + hex + ":443 refused"},
+	} {
+		if got := r.Value(x.role, x.in); got != x.want {
+			t.Errorf("Value(%v, %q) = %q, want %q", x.role, x.in, got, x.want)
+		}
+	}
+	if r.Value(Client, "203.0.113.10") == c {
+		t.Error("two addresses, one label")
+	}
+	// Another key, other labels.
+	if New(bytes.Repeat([]byte{8}, 32)).Value(Client, "203.0.113.9") == c {
+		t.Error("the label does not depend on the key")
+	}
+	// Empty and "-" stay.
+	for _, ro := range []Role{Client, Target, Path, Remove, Agent, Text} {
+		for _, v := range []string{"", "-"} {
+			if got := r.Value(ro, v); got != v {
+				t.Errorf("Value(%v, %q) = %q", ro, v, got)
+			}
+		}
+	}
+	// A client that isn't an address: a list of them (X-Forwarded-For).
+	if got := r.Value(Client, "198.51.100.7, 10.0.0.1"); !regexp.MustCompile(`^client-[0-9a-f]{8}, client-[0-9a-f]{8}$`).MatchString(got) {
+		t.Errorf("forwarded list: %q", got)
+	}
+	if ua := r.Value(Agent, "curl/8.7.1"); !strings.HasPrefix(ua, "ua-") || !labelRe.MatchString(ua) {
+		t.Errorf("agent label %q", ua)
+	}
+	for _, l := range []string{c, r.Value(Target, "10.0.1.5:8080"), r.Value(Addr, "10.0.1.5"), r.Value(Agent, "x")} {
+		if !LabelRe.MatchString(l) {
+			t.Errorf("LabelRe misses %q", l)
+		}
+	}
+	if !r.Matches(Client, "203.0.113.9", c) || r.Matches(Client, "203.0.113.10", c) || r.Matches(Client, "-", "-") {
+		t.Error("Matches")
+	}
+}
+
+func TestPaths(t *testing.T) {
+	r := testRedactor()
+	ip := r.Value(Addr, "192.0.2.1")
+	for in, want := range map[string]string{
+		"/api/orders/123?token=abc#x":                           "/api/orders/{n}",
+		"/u/550e8400-e29b-41d4-a716-446655440000/avatar":        "/u/{uuid}/avatar",
+		"/reset/aB3dE5gH7jK9mN1pQ3sT5vX7z":                      "/reset/{token}",
+		"/files/5f2b8c9d0e1f2a3b4c5d6e7f8a9b0c1d":               "/files/{token}",
+		"/verify/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig":      "/verify/{token}",
+		"/users/alice%40example.com/settings":                   "/users/{email}/settings",
+		"/how-to-configure-load-balancers-2024":                 "/how-to-configure-load-balancers-2024",
+		"/static/app.4f3a9b2c.js":                               "/static/app.4f3a9b2c.js",
+		"/api/items/{n}":                                        "/api/items/{n}",
+		"https://user:pw@shop.example.com:443/cart/42?coupon=X": "https://shop.example.com:443/cart/{n}",
+		"http://192.0.2.1/admin?x=1":                            "http://" + ip + "/admin",
+		"GET https://shop.example.com/p/9?q=1 HTTP/1.1":         "GET https://shop.example.com/p/{n} HTTP/1.1",
+		"/ping/192.0.2.1":                                       "/ping/{ip}",
+	} {
+		if got := r.Value(Path, in); got != want {
+			t.Errorf("Path %q = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestText(t *testing.T) {
+	r := testRedactor()
+	acct := r.Text("123456789012")
+	if !strings.HasPrefix(acct, "account-") {
+		t.Fatalf("account %q", acct)
+	}
+	for in, want := range map[string]string{
+		"nuclei user agent · 48 probes, such as /.env, /admin?debug=1 · 100% answered 4xx": "nuclei user agent · 48 probes, such as /.env, /admin · 100% answered 4xx",
+		"rollback, paged bob@example.com":                                         "rollback, paged " + r.label("email", "email", "bob@example.com"),
+		"arn:aws:iam::123456789012:user/alice":                                    "arn:aws:iam::" + acct + ":user/" + r.label("user", "user", "alice"),
+		"arn:aws:sts::123456789012:assumed-role/Admin/eve":                        "arn:aws:sts::" + acct + ":assumed-role/Admin/" + r.label("session", "session", "eve"),
+		"arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/web/abc": "arn:aws:elasticloadbalancing:us-east-1:" + acct + ":targetgroup/web/abc",
+		"key AKIAIOSFODNN7EXAMPLE used":                                           "key " + r.label("key", "key", "AKIAIOSFODNN7EXAMPLE") + " used",
+		"std::vector and 12:34:56 and aa:bb:cc:dd:ee:ff":                          "std::vector and 12:34:56 and aa:bb:cc:dd:ee:ff",
+		"Firefox/1.2.3.4.5 and Chrome/126.0.6478.126":                             "Firefox/1.2.3.4.5 and Chrome/126.0.6478.126",
+		"Mozilla/5.0 (X11; Linux x86_64)":                                         Removed,
+		"3 targets in: +10.0.1.52:8080 -10.0.1.15:8080":                           "3 targets in: +" + r.Value(Addr, "10.0.1.52") + ":8080 -" + r.Value(Addr, "10.0.1.15") + ":8080",
+		"plain words stay":                                                        "plain words stay",
+	} {
+		if got := r.Text(in); got != want {
+			t.Errorf("Text %q\n got %q\nwant %q", in, got, want)
+		}
+	}
+	if got := r.Text("from 2001:db8::1 and [2001:db8::2]:443"); strings.Contains(got, "2001:db8") || strings.Count(got, "ip-") != 2 {
+		t.Errorf("IPv6: %q", got)
+	}
+	for in, want := range map[string]string{
+		"alice":                                r.label("user", "user", "alice"),
+		"Admin/eve":                            "Admin/" + r.label("session", "session", "eve"),
+		"root":                                 "root",
+		"ecs.amazonaws.com":                    "ecs.amazonaws.com",
+		"arn:aws:iam::123456789012:user/alice": "arn:aws:iam::" + acct + ":user/" + r.label("user", "user", "alice"),
+	} {
+		if got := r.Value(Person, in); got != want {
+			t.Errorf("Person %q = %q, want %q", in, got, want)
+		}
+	}
+	if got := r.Value(Source, "s3://logs-bucket/AWSLogs/123456789012/elasticloadbalancing, /Users/alice/logs/alb"); got != "s3://logs-bucket/AWSLogs/{n}/elasticloadbalancing, …/alb" {
+		t.Errorf("Source: %q", got)
+	}
+}
+
+func TestColumnsAndBatch(t *testing.T) {
+	for col, want := range map[string]Role{
+		"client_ip": Client, "REMOTEIP": Client, "srcaddr": Client, "target": Target, "back_end": Target, "dstaddr": Addr,
+		"request_url": Path, "top_path": Path, "user_agent": Remove, "query_string": Remove, "cookie": Remove,
+		"httprequest": Remove, "status": Text, "requests": Text, "source_file": Source, "actor": Person,
+	} {
+		if got := ColumnRole(col); got != want {
+			t.Errorf("ColumnRole(%q) = %v, want %v", col, got, want)
+		}
+	}
+	r := testRedactor()
+	out := r.Batch([]Item{
+		{Value: "deploy: +10.0.1.52:8080"}, // free text first: still labelled as the target below
+		{Column: "target", Value: "10.0.1.52:8080"},
+		{Column: "client_ip", Value: "198.51.100.7"},
+		{Value: "198.51.100.7 scanned"},
+		{Column: "user_agent", Value: "curl/8.7.1"},
+		{Filter: "user_agent", Value: "curl/8.7.1"},
+		{Filter: "path", Value: "/orders/7?x=1"},
+		{Column: "status", Value: "502"},
+	})
+	tl := r.Value(Target, "10.0.1.52:8080")
+	cl := r.Value(Client, "198.51.100.7")
+	want := []string{"deploy: +" + tl, tl, cl, cl + " scanned", Removed, r.AgentLabel("curl/8.7.1"), "/orders/{n}", "502"}
+	for i := range want {
+		if out[i] != want[i] {
+			t.Errorf("batch %d = %q, want %q", i, out[i], want[i])
+		}
+	}
+}
+
+func TestOpen(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Several at once, as two local-athenas starting: one key.
+	var wg sync.WaitGroup
+	labels := make([]string, 8)
+	errs := make([]error, 8)
+	for i := range labels {
+		wg.Go(func() {
+			r, err := Open(dir)
+			errs[i] = err
+			if err == nil {
+				labels[i] = r.Value(Client, "192.0.2.1")
+			}
+		})
+	}
+	wg.Wait()
+	for i := range labels {
+		if errs[i] != nil || labels[i] != labels[0] {
+			t.Fatalf("open %d: %v, %q vs %q", i, errs[i], labels[i], labels[0])
+		}
+	}
+	p := filepath.Join(dir, KeyFile)
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Errorf("key mode %v", fi.Mode().Perm())
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".redact-*")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	r, err := Open(dir)
+	if err != nil || r.Value(Client, "192.0.2.1") != labels[0] {
+		t.Fatalf("reopen: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		// Anyone can read it: refused.
+		os.Chmod(p, 0o644)
+		if _, err := Open(dir); err == nil {
+			t.Error("a key others can read was used")
+		}
+		os.Chmod(p, 0o666)
+		if _, err := Open(dir); err == nil {
+			t.Error("a key others can change was used")
+		}
+		os.Chmod(p, 0o600)
+	}
+	if err := os.WriteFile(p, []byte("short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), "remove it") {
+		t.Errorf("a damaged key: %v", err)
+	}
+}
