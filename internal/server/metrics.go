@@ -153,7 +153,7 @@ func writeMetrics(b *bytes.Buffer, m engine.Metrics, version string) {
 		for _, a := range m.Alerts {
 			p.sample("local_athena_alert_firing", boolFloat(a.Firing), "rule", a.Rule, "table", a.Table, "metric", a.Metric)
 		}
-		p.family("local_athena_alert_value", "gauge", "An --alert rule's last measured value: percent for 5xx and 4xx, seconds for p50, p95, p99 and stale, a count for requests, a rate for burn. Missing while there is too little to measure.")
+		p.family("local_athena_alert_value", "gauge", "An --alert rule's last measured value: percent for 5xx and 4xx, seconds for p50, p95, p99 and stale, a count for requests, a rate for burn, for anomaly how many times the normal range's edge (0 within it). Missing while there is too little to measure.")
 		for _, a := range m.Alerts {
 			if a.HasValue {
 				p.sample("local_athena_alert_value", a.Value, "rule", a.Rule, "table", a.Table, "metric", a.Metric)

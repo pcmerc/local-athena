@@ -40,11 +40,13 @@ type FollowMetrics struct {
 // AlertMetrics is one alert rule on one table.
 type AlertMetrics struct {
 	Rule, Table string
-	Metric      string // 5xx, 4xx, p50, p95, p99, requests, stale or burn
+	Metric      string // 5xx, 4xx, p50, p95, p99, requests, stale, burn, suspects or anomaly
 	Firing      bool
 	// Value is the last measured value, if there was enough to measure
 	// (HasValue): a percent for 5xx and 4xx, seconds for p50, p95, p99 and
-	// stale, a count for requests, a rate for burn.
+	// stale, a count for requests, a rate for burn; for anomaly, how many
+	// times the normal range's edge the worst figure out of it is (0 while
+	// none is).
 	Value    float64
 	HasValue bool
 	Failed   bool // the last check could not measure it

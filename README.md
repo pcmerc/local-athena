@@ -156,6 +156,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `requests<100/10m` | fewer than 100 requests came in during the newest 10 minutes (or `requests>…` for a surge) |
 | `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
 | `suspects` | a new scanner, prober or fake crawler turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
+| `anomaly` | for 15 minutes, the 5xx rate or p95 stays above its normal range, or requests below it (`anomaly/30m` for 30 minutes) |
+| `anomaly:5xx` | the 5xx rate alone stays above its normal range (also `anomaly:p95`; `anomaly:requests` both ways, drops and spikes) |
 
 - A window other than 5 minutes goes after a slash: `5xx>1%/15m` (1m to 24h).
   It ends at the newest log entry, not at the clock, since logs arrive late.
@@ -179,6 +181,18 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   finds more while it fires. A client counts as new again after a day
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
+- `anomaly` needs no threshold: it compares the newest logs with the
+  [normal range](#the-browser-ui) the charts shade, the same time of day on
+  each of the previous 7 days. It looks at the newest whole 5-minute
+  buckets up to the newest log entry (three for 15 minutes; give how long in
+  5-minute steps, `/5m` to `/24h`), and fires when a figure is outside the
+  range the bad way in every one of them, by the margin the charts mark a
+  bucket out with. A spike in traffic alone doesn't fire the bare rule:
+  campaigns, crawlers and retries make plenty. With logs from fewer than 3
+  earlier days at that time there is no normal range yet, and it stays
+  quiet. (`Alert anomaly: 5xx 6.1% (normal up to 0.4%), outside the normal
+  range for 15 min (the newest 15 min of logs, to 10:45 UTC, against the
+  same time on the previous 7 days) in alb_logs`)
 - When an alert starts, and when it is resolved:
   - the terminal prints a line (`Alert 5xx>2%: 5xx 6.1%, over 2% (31 of 509 requests in the newest 5m of logs) in alb_logs`);
   - an [event marker](#the-browser-ui) is added at that time, so the chart
@@ -372,7 +386,7 @@ scrape_configs:
 | `local_athena_files_unknown`, `local_athena_files_skipped` | files left out: no known format, or unreadable |
 | `local_athena_data_changes_total`, `local_athena_data_changed_time_seconds` | loads that changed the data, and when the last one did |
 | `local_athena_follow_last_check_time_seconds`, `local_athena_follow_failures`, `local_athena_follow_interval_seconds` | with `--follow`: the last check for new logs, and checks in a row that failed |
-| `local_athena_alert_firing`, `local_athena_alert_value`, `local_athena_alert_fired_total`, `local_athena_alert_check_failed` | with `--alert` (and `--slo` burn rates), per `rule`, `table` and `metric`: firing or not, the last value (percent for 5xx and 4xx, seconds for latency and `stale`, a count for `requests`), how often it fired |
+| `local_athena_alert_firing`, `local_athena_alert_value`, `local_athena_alert_fired_total`, `local_athena_alert_check_failed` | with `--alert` (and `--slo` burn rates), per `rule`, `table` and `metric`: firing or not, the last value (percent for 5xx and 4xx, seconds for latency and `stale`, a count for `requests`, for `anomaly` how many times the normal range's edge, 0 within it), how often it fired |
 | `local_athena_queries_total`, `local_athena_query_failures_total`, `local_athena_query_seconds_total` | SQL run from the UI, pinned panels and the terminal |
 | `local_athena_info`, `local_athena_start_time_seconds` | versions (labels), and when it started |
 
@@ -1415,7 +1429,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
-| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow` and `check` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |

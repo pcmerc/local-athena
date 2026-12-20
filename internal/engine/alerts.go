@@ -15,13 +15,15 @@ import (
 // "requests<100/10m", or "stale>20m" (no new log entry for 20 minutes).
 type AlertRule struct {
 	Text      string        `json:"rule"`
-	Metric    string        `json:"metric"` // 5xx, 4xx, p50, p95, p99, requests, stale, burn or suspects
+	Metric    string        `json:"metric"` // 5xx, 4xx, p50, p95, p99, requests, stale, burn, suspects or anomaly
 	Above     bool          `json:"above"`  // > rather than <
 	Threshold float64       `json:"threshold"`
 	Window    time.Duration `json:"-"`
 	// For a burn rule (BurnRules): the objective, and which burn alert.
 	slo  *SLO
 	burn int
+	// For an anomaly rule: what it watches, "" for the bad ways.
+	anomaly string
 }
 
 const (
@@ -34,15 +36,19 @@ const (
 var alertRe = regexp.MustCompile(`^\s*([A-Za-z0-9]+)\s*([<>])\s*([0-9]*\.?[0-9]+)\s*(%|ms|s|m|h)?\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 // ParseAlertRule reads a rule such as 5xx>2%, p95>800ms/10m,
-// requests<100/10m or stale>20m, or suspects (each new scanner, prober or
-// fake crawler in the newest 15 minutes of logs) or suspects/1h.
+// requests<100/10m or stale>20m; suspects (each new scanner, prober or
+// fake crawler in the newest 15 minutes of logs) or suspects/1h; or
+// anomaly (outside the normal range for 15 minutes), anomaly:p95/30m.
 func ParseAlertRule(s string) (AlertRule, error) {
 	if r, ok, err := parseSuspectsRule(s); ok {
 		return r, err
 	}
+	if r, ok, err := parseAnomalyRule(s); ok {
+		return r, err
+	}
 	m := alertRe.FindStringSubmatch(s)
 	if m == nil {
-		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, stale>20m or suspects", s)
+		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, stale>20m, suspects or anomaly", s)
 	}
 	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
 	v, err := strconv.ParseFloat(m[3], 64)
@@ -83,7 +89,7 @@ func ParseAlertRule(s string) (AlertRule, error) {
 		r.Text = "stale>" + m[3] + unit
 		return r, nil
 	default:
-		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests and stale (and suspects, on its own, for new scanners)")
+		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests and stale (and, on their own, suspects for new scanners and anomaly for figures outside the normal range)")
 	}
 	r.Threshold = v
 	if m[5] != "" {
@@ -320,6 +326,8 @@ func (r AlertRule) threshold() string {
 		return strconv.FormatFloat(r.Threshold, 'f', -1, 64) + "x"
 	case "suspects":
 		return "none new"
+	case "anomaly":
+		return "the normal range"
 	}
 	return fmtSeconds(r.Threshold)
 }
@@ -352,6 +360,8 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	}
 	sloCache := map[sloKey]SLOStatus{}
 	sloErrs := map[sloKey]error{}
+	anomalyCache := map[key]anomalyStats{}
+	anomalyErrs := map[key]error{}
 	var changes []AlertChange
 	e.alertMu.Lock()
 	e.alertTables = names
@@ -372,7 +382,20 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				newest       time.Time
 				measureErr   error
 			)
-			if r.slo != nil {
+			if r.Metric == "anomaly" {
+				k := key{t, r.Window}
+				st, seen := anomalyCache[k]
+				if !seen {
+					var err error
+					if st, err = e.anomalyStats(ctx, t, r.Window); err != nil {
+						anomalyErrs[k] = err
+					}
+					anomalyCache[k] = st
+				}
+				measureErr = anomalyErrs[k]
+				v, text, detail, ok = r.measureAnomaly(st)
+				newest = st.newest
+			} else if r.slo != nil {
 				k := sloKey{t, r.slo}
 				st, seen := sloCache[k]
 				if !seen {
@@ -480,7 +503,10 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 					change.Lasted = now.Sub(st.since)
 				}
 				msg := fmt.Sprintf("Alert %s: %s, over %s (%s) in %s", r.Text, text, r.threshold(), detail, t.name)
-				if !r.Above {
+				switch {
+				case r.Metric == "anomaly":
+					msg = fmt.Sprintf("Alert %s: %s, outside the normal range for %s (%s) in %s", r.Text, text, fmtWindow(r.Window), detail, t.name)
+				case !r.Above:
 					msg = fmt.Sprintf("Alert %s: %s, under %s (%s) in %s", r.Text, text, r.threshold(), detail, t.name)
 				}
 				if !firing {
