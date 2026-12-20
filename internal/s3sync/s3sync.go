@@ -107,6 +107,11 @@ type Options struct {
 	URI      URI
 	CacheDir string // files land in CacheDir/<bucket>/<key>
 	Dates    engine.DateRange
+	// Keep, if set, downloads only the keys from the days a --keep of that
+	// much reads (engine.KeepFrom), counted back from the newest key's day.
+	// With no start date, it first lists only those days back from today,
+	// and the whole prefix if they hold nothing (logs that stopped).
+	Keep time.Duration
 
 	Profile  string // AWS shared-config profile
 	Region   string // bucket region; detected when empty
@@ -304,13 +309,27 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 	}
 
 	var todo []object
+	var newest time.Time // the newest day a listed key is from
 	refuse := func(key string, err error) {
 		res.Refused++
 		if res.Refused <= maxReported {
 			o.logf("Skipping s3://%s/%q: the key %v", o.URI.Bucket, key, err)
 		}
 	}
-	for _, prefix := range listPrefixes(o.URI, o.Dates, time.Now()) {
+	now := time.Now()
+	prefixes := listPrefixes(o.URI, o.Dates, now)
+	var guessed time.Time // the first day listed, when it is a guess
+	if o.Keep > 0 && o.Dates.Since.IsZero() {
+		// Most likely the logs run to today: list only the days a keep
+		// counted from now reads.
+		d := o.Dates
+		d.Since = engine.KeepFrom(now, now, o.Keep)
+		if p := listPrefixes(o.URI, d, now); len(p) > 1 {
+			prefixes, guessed = p, d.Since
+		}
+	}
+list:
+	for _, prefix := range prefixes {
 		p := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{
 			Bucket: aws.String(o.URI.Bucket),
 			Prefix: aws.String(prefix),
@@ -351,6 +370,9 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 					continue
 				}
 				prog.Listed++
+				if day, ok := engine.PathDate(strings.TrimPrefix(key, o.URI.DirPrefix())); ok && day.After(newest) {
+					newest = day
+				}
 				if st, err := root.Stat(rel); err == nil && st.Mode().IsRegular() && st.Size() == size {
 					continue // log files never change once written
 				}
@@ -360,6 +382,38 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 			}
 			report()
 		}
+	}
+	if !guessed.IsZero() {
+		// The logs stopped before today: the keep counts back from the
+		// newest, so list the days before the guess it reads too, or (with
+		// nothing found) the whole prefix.
+		d := o.Dates
+		d.Since, d.Until = engine.KeepFrom(newest, now, o.Keep), guessed.AddDate(0, 0, -1)
+		switch {
+		case prog.Listed == 0:
+			prefixes = []string{o.URI.Prefix}
+		case d.Since.Before(guessed):
+			prefixes = listPrefixes(o.URI, d, now)
+		default:
+			prefixes = nil
+		}
+		guessed = time.Time{}
+		if len(prefixes) > 0 {
+			goto list
+		}
+	}
+	if o.Keep > 0 && !newest.IsZero() {
+		from := engine.KeepFrom(newest, now, o.Keep)
+		kept := todo[:0]
+		for _, obj := range todo {
+			if day, ok := engine.PathDate(strings.TrimPrefix(obj.key, o.URI.DirPrefix())); ok && day.Before(from) {
+				prog.ToDownload--
+				prog.BytesToDownload -= obj.size
+				continue
+			}
+			kept = append(kept, obj)
+		}
+		todo = kept
 	}
 	prog.Listing = false
 	res.Listed = prog.Listed

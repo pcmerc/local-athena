@@ -637,6 +637,12 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 
 /* --------------------------------------------------------- before/after */
 .deploy-cmp { padding-bottom: 8px; }
+/* Explain a stretch: like the before and after box. */
+.explain { padding-bottom: 8px; }
+.explain .panel-head .panel-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.explain .cmp-grid { margin-bottom: 8px; }
+/* The menu after a drag across a chart, at the pointer. */
+.sel-menu { position: fixed; right: auto; top: auto; z-index: 30; min-width: calc(150px * var(--ts)); }
 .deploy-cmp .panel-head .panel-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .deploy-cmp .panel-head select { font: inherit; font-size: calc(12px * var(--ts)); }
 .cmp-at { color: var(--muted); font: calc(11.5px * var(--ts)) var(--mono); }

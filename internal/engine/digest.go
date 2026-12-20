@@ -106,7 +106,7 @@ func (e *Engine) digestTable(ctx context.Context, t *tableSet, from, to time.Tim
 	spec := t.format.Dash
 	prev := from.Add(-to.Sub(from))
 	fill := strings.NewReplacer("{t}", t.name, "{status}", spec.Status, "{lat}", spec.Latency,
-		"{ok}", "("+spec.Latency+") >= 0", "{path}", pathPattern(spec.Path),
+		"{ok}", "("+spec.Latency+") >= 0", "{path}", e.pathSQL(spec.Path),
 		"{prev}", tsLiteral(prev), "{from}", tsLiteral(from), "{to}", tsLiteral(to))
 	var lo, hi *time.Time
 	if err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t.name).Scan(&lo, &hi); err != nil {

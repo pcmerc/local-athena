@@ -78,7 +78,7 @@ func TestTLSPanels(t *testing.T) {
 			t.Errorf("tls=%q accepted", v)
 		}
 	}
-	if _, err := (DashboardFilter{TLS: "TLSv1"}).where(&logformat.Dash{Status: "s"}, "x", false, quote); err == nil {
+	if _, err := (DashboardFilter{TLS: "TLSv1"}).where(&logformat.Dash{Status: "s"}, "x", false, false, quote); err == nil {
 		t.Error("TLS filter on logs without TLS accepted")
 	}
 }

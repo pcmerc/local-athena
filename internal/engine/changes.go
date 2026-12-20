@@ -33,8 +33,10 @@ type changeDim struct {
 // to be its baseline; below that, the whole range's rate before is.
 const minPrev = 20
 
-// changesSQL is the panel's query, with the dashboard's placeholders.
-func changesSQL(spec *logformat.Dash, f DashboardFilter, geo, sources bool) string {
+// changesSQL is the panel's query, with the dashboard's placeholders. With
+// shares, request counts are shown as shares of all requests: for periods
+// of different lengths, as a spike against the rest of the range.
+func changesSQL(spec *logformat.Dash, f DashboardFilter, geo, sources, shares bool) string {
 	dims := []changeDim{
 		{key: "path", label: "Path", expr: "{path}", rates: true, slow: true},
 		{key: "target", label: spec.Labels.Target, expr: "CAST({target} AS VARCHAR)", rates: true, slow: true},
@@ -185,8 +187,8 @@ changes AS (
   -- Status codes are measured against all errors of their class.
   SELECT filter_key, value,
          CASE filter_key WHEN 'status' THEN 'responses' ELSE 'requests' END AS change,
-         format('{:,}', v.pn) AS before,
-         format('{:,}', v.n) AS now,
+         ` + countCol("v.pn", "whole.pn", shares) + ` AS before,
+         ` + countCol("v.n", "whole.n", shares) + ` AS now,
          CASE WHEN v.pn = 0 THEN 'new'
               WHEN v.n = 0 THEN 'stopped'
               WHEN v.n > e.expected THEN format('{:.1f}× as many', v.n / e.expected)
@@ -206,4 +208,14 @@ FROM changes, whole
 WHERE whole.n > 0 AND whole.pn > 0 AND score >= 0.05
 ORDER BY score DESC, what, value
 LIMIT 15`
+}
+
+// countCol is SQL showing n requests out of all: the count, or with
+// shares, its share of all.
+func countCol(n, all string, shares bool) string {
+	if !shares {
+		return "format('{:,}', " + n + ")"
+	}
+	return "CASE WHEN " + n + " = 0 THEN '0%' WHEN 100.0 * " + n + " / " + all + " < 0.1 THEN '<0.1%' " +
+		"ELSE format('{:.1f}%', 100.0 * " + n + " / " + all + ") END"
 }

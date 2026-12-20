@@ -142,7 +142,7 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 	var cteArgs sqlArgs
 	if spec.Backend != "" {
 		ntSQL := func(lit func(string) string) (string, error) {
-			tconds, err := DashboardFilter{Group: req.Filter.Group}.where(spec, t, false, lit)
+			tconds, err := DashboardFilter{Group: req.Filter.Group}.where(spec, t, false, e.opts.Routes != nil, lit)
 			if err != nil {
 				return "", err
 			}
@@ -195,7 +195,7 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 	}
 	fields := strings.NewReplacer(
 		"{status}", spec.Status, "{lat}", spec.Latency, "{ok}", "("+spec.Latency+") >= 0",
-		"{path}", pathPattern(spec.Path), "{backend}", spec.Backend,
+		"{path}", e.pathSQL(spec.Path), "{backend}", spec.Backend,
 		"{target_col}", snake(spec.Labels.Target),
 	)
 	fill := strings.NewReplacer("{t}", t, "{where}", where, "{side}", side, "{at}", tsLiteral(at), "{cte}", cte, "{is_new}", isNew)

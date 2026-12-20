@@ -19,7 +19,7 @@ func TestFollow(t *testing.T) {
 			src := filepath.Join(dir, "logs")
 			writeGz(t, filepath.Join(src, "2018/07/02/a.log.gz"), lineFull)
 			var fail atomic.Bool
-			o := Options{Source: src, Refresh: func(context.Context) error {
+			o := Options{Source: src, Refresh: func(context.Context, DateRange) error {
 				if fail.Load() {
 					return errors.New("access denied")
 				}

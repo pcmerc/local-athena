@@ -303,3 +303,58 @@ func TestCheckEndpoint(t *testing.T) {
 		}
 	}
 }
+
+// With Keep, only the days a --keep of that much reads are downloaded,
+// counted back from the newest key: listed day by day from today first,
+// then the days before if the logs stopped earlier, or the whole prefix if
+// those days hold nothing.
+func TestSyncKeep(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "none"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "none"))
+	base := "AWSLogs/1/elasticloadbalancing/us-east-1/"
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	key := func(ago int) string { return base + today.AddDate(0, 0, -ago).Format("2006/01/02") + "/f.log.gz" }
+	keep := 72 * time.Hour
+	for _, c := range []struct {
+		name           string
+		first, last    int // days ago of the oldest and newest logs
+		lists          int
+		newest, oldest int // days ago of what is downloaded
+	}{
+		// to today: 5 days listed, from the cut's day less one
+		{"to today", 10, 0, 5, 0, 4},
+		// stopped 2 days ago: the 2 days before the guess are listed too
+		{"stopped lately", 10, 2, 7, 2, 6},
+		// stopped 10 days ago: nothing in the guess, so all of it
+		{"stopped long ago", 20, 10, 6, 10, 14},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &fakeS3{bucket: "logs", objects: map[string]string{}}
+			for ago := c.last; ago <= c.first; ago++ {
+				fake.objects[key(ago)] = fmt.Sprint(ago)
+			}
+			srv := httptest.NewServer(fake)
+			defer srv.Close()
+			u, _ := ParseURI("s3://logs/" + base)
+			res, err := Sync(context.Background(), Options{URI: u, CacheDir: t.TempDir(), Endpoint: srv.URL, Keep: keep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.lists) != c.lists {
+				t.Errorf("%d listings, want %d: %v", len(fake.lists), c.lists, fake.lists)
+			}
+			if want := c.oldest - c.newest + 1; res.Downloaded != want {
+				t.Errorf("downloaded %d, want %d", res.Downloaded, want)
+			}
+			for ago := c.last; ago <= c.first; ago++ {
+				_, err := os.Stat(filepath.Join(res.LocalDir, filepath.FromSlash(strings.TrimPrefix(key(ago), base))))
+				if got, want := err == nil, ago >= c.newest && ago <= c.oldest; got != want {
+					t.Errorf("%d days ago: downloaded %v, want %v", ago, got, want)
+				}
+			}
+		})
+	}
+}

@@ -107,7 +107,7 @@ func (f DashboardFilter) boardValue(key string) string {
 
 // where is the board's filters as conditions on table. Every value goes
 // into the SQL as a quoted string or a number read here.
-func (b *boardSpec) where(f DashboardFilter, table string, geo bool) ([]string, error) {
+func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool) ([]string, error) {
 	var w []string
 	if b.base != "" {
 		w = append(w, b.base)
@@ -131,7 +131,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo bool) ([]string, 
 		}
 	}
 	if f.Path != "" {
-		w = append(w, pathPattern(b.path)+" = "+alb.SQLString(f.Path))
+		w = append(w, groupPath(b.path, routed)+" = "+alb.SQLString(f.Path))
 	}
 	if f.UserAgent != "" {
 		w = append(w, "coalesce("+b.ua+", '') = "+alb.SQLString(f.UserAgent))
@@ -480,7 +480,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	// Two passes, so a filter value (filled last) is never read as a
 	// placeholder.
-	fields := strings.NewReplacer("{counted}", wafCounted, "{latest}", latest, "{path}", pathPattern(b.path))
+	fields := strings.NewReplacer("{counted}", wafCounted, "{latest}", latest, "{path}", e.pathSQL(b.path))
 	fill := strings.NewReplacer(
 		"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
 		"{cur}", "("+inRange+")",
@@ -502,7 +502,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 FROM {t}
 WHERE {in_range} AND {group} IS NOT NULL
 GROUP BY 1
-ORDER BY requests DESC
+ORDER BY requests DESC, grp
 LIMIT 50`, "{group}", b.group))
 
 	d := &Dashboard{

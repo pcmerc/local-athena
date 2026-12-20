@@ -36,7 +36,7 @@ func openSources(opts Options) ([]*source, error) {
 		if !st.IsDir() {
 			root = filepath.Dir(abs)
 		}
-		s := &source{path: abs, dir: st.IsDir(), root: strings.TrimSuffix(filepath.ToSlash(root), "/")}
+		s := &source{path: abs, dir: st.IsDir(), root: strings.TrimSuffix(filepath.ToSlash(root), "/"), mirror: g.Mirror}
 		s.real = abs
 		if r, err := filepath.EvalSymlinks(abs); err == nil {
 			s.real = r
@@ -51,6 +51,7 @@ func openSources(opts Options) ([]*source, error) {
 			if prev.label != s.label {
 				return nil, fmt.Errorf("%s is given twice, as %s and as %s", abs, prev.label, s.label)
 			}
+			prev.mirror = prev.mirror && g.Mirror
 			if len(prev.prefixes) > 0 && g.NamePrefix != "" {
 				prev.prefixes = append(prev.prefixes, g.NamePrefix)
 			} else {

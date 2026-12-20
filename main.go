@@ -43,6 +43,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/repl"
+	"github.com/pcmerc/local-athena/internal/routes"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sample"
 	"github.com/pcmerc/local-athena/internal/server"
@@ -131,6 +132,7 @@ type cli struct {
 	until     string
 	cacheDir  string
 	cacheAge  string
+	keep      string
 	rollups   string
 	geoip     string
 	ipranges  string
@@ -145,6 +147,7 @@ type cli struct {
 	tablesOnly  string
 	followEvery time.Duration
 	events      string
+	routes      string
 	ctMarks     string
 	alerts      alertFlags
 	alertQuiet  time.Duration
@@ -189,6 +192,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
+	fs.StringVar(&c.keep, "keep", "", "keep only this much of the logs, counted back from the newest: an `age` such as 14d or 36h. Older rows leave the cache and its summaries, and older S3 downloads are deleted and not fetched again; files in your own folders are never touched")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
@@ -204,6 +208,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
 	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
+	fs.StringVar(&c.routes, "routes", "", "group the dashboard's paths by your app's routes: a `file` of patterns, one per line, such as /users/{id}/orders ({id} is one segment, a * at the end the rest), or an OpenAPI description (JSON or YAML); paths no route matches keep {n} and {uuid}")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
@@ -449,6 +454,13 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return fmt.Errorf("--cache-max-age: %w", err)
 	}
+	keep, err := parseKeep(c.keep)
+	if err != nil {
+		return fmt.Errorf("--keep: %w", err)
+	}
+	if keep > 0 && c.lazy {
+		return errors.New("--keep trims the imported tables, and --lazy imports nothing: use --since to read fewer days")
+	}
 	rollupRows, err := parseRollups(c.rollups)
 	if err != nil {
 		return err
@@ -512,6 +524,7 @@ func runMain(args []string, mode string) error {
 		Lazy:        c.lazy,
 		Rebuild:     c.rebuild,
 		Dates:       dates,
+		Keep:        keep,
 		Threads:     c.threads,
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
@@ -529,7 +542,7 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return err
 	}
-	var syncs []func(context.Context) error
+	var syncs []func(context.Context, engine.DateRange) error
 	var s3Dirs, labels []string
 	for _, src := range srcs {
 		if !s3sync.IsS3(src) {
@@ -554,7 +567,7 @@ func runMain(args []string, mode string) error {
 			}
 		}
 		so := s3sync.Options{
-			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates,
+			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates, Keep: keep,
 			Profile: c.profile, Region: c.region, Endpoint: c.s3Endpoint, AllowHTTP: c.s3AllowHTTP,
 			Progress: syncProgress(interactive),
 			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
@@ -567,15 +580,18 @@ func runMain(args []string, mode string) error {
 			Path:       dir,
 			Label:      "s3://" + u.Bucket + "/" + u.DirPrefix(),
 			NamePrefix: strings.TrimPrefix(u.Prefix, u.DirPrefix()),
+			Mirror:     true, // downloads: --keep deletes the old ones
 		})
 		s3Dirs = append(s3Dirs, dir)
 		labels = append(labels, u.String())
-		syncs = append(syncs, func(ctx context.Context) error {
+		syncs = append(syncs, func(ctx context.Context, dates engine.DateRange) error {
+			// dates is --since and --until, narrowed by --keep.
 			o, quiet := so, following.Load()
+			o.Dates = dates
 			if quiet {
 				// New logs land in today's folder (yesterday's, just after
 				// midnight UTC), so only those are listed again.
-				o.Dates = recentDates(so.Dates, time.Now())
+				o.Dates = recentDates(dates, time.Now())
 				o.Progress = nil
 			} else {
 				eprintf("Checking %s for new logs…\n", u)
@@ -591,9 +607,9 @@ func runMain(args []string, mode string) error {
 		})
 	}
 	if len(syncs) > 0 {
-		opts.Refresh = func(ctx context.Context) error {
+		opts.Refresh = func(ctx context.Context, dates engine.DateRange) error {
 			for _, sync := range syncs {
-				if err := sync(ctx); err != nil {
+				if err := sync(ctx, dates); err != nil {
 					return err
 				}
 			}
@@ -628,6 +644,17 @@ func runMain(args []string, mode string) error {
 		}
 		eprintf("%s from %s\n", plural(len(evs), "event"), p)
 		opts.EventFiles = append(opts.EventFiles, p)
+	}
+	if c.routes != "" {
+		rs, err := routes.Load(c.routes)
+		if err != nil {
+			return fmt.Errorf("--routes: %w", err)
+		}
+		eprintf("%s from %s (%s)\n", plural(rs.Len(), "route"), c.routes, rs.Kind())
+		for _, w := range rs.Warnings() {
+			eprintf("--routes: %s\n", w)
+		}
+		opts.Routes = rs
 	}
 	opts.Progress = func(p engine.LoadProgress) {
 		if !following.Load() { // a --follow check prints one line when it is done
@@ -814,7 +841,7 @@ func runMain(args []string, mode string) error {
 				sendDigest(ctx, e, notifier, from, to, notifySource)
 			})
 		}
-		go e.Follow(ctx, c.followEvery, followReport(e.Stats()))
+		go e.Follow(ctx, c.followEvery, followReport(e.Stats(), keep))
 	}
 	if !c.noBrowser {
 		defer openBrowser(url, c.cacheDir)()
@@ -1064,6 +1091,42 @@ func parseCacheAge(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("at least %s, or off", humanDuration(cache.MinAge))
 	}
 	return d, nil
+}
+
+// parseKeep reads --keep: an age of an hour or more, or off (0).
+func parseKeep(s string) (time.Duration, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "off" || s == "0" || s == "" {
+		return 0, nil
+	}
+	d, err := parseAge(s)
+	if err != nil {
+		return 0, err
+	}
+	if d < time.Hour {
+		return 0, errors.New("at least 1h, or off")
+	}
+	return d, nil
+}
+
+// keptLine says what --keep did on a load, or "" if it did nothing.
+func keptLine(st engine.LoadStats, keep time.Duration) string {
+	if st.KeptFrom == "" {
+		return ""
+	}
+	from := strings.TrimSuffix(st.KeptFrom, ":00")
+	var did []string
+	if st.RowsDropped > 0 {
+		did = append(did, humanInt(st.RowsDropped)+" older rows dropped")
+	}
+	if st.CopiesDeleted > 0 {
+		did = append(did, fmt.Sprintf("%s deleted (%s)", plural(st.CopiesDeleted, "older S3 download"), s3sync.HumanBytes(st.CopyBytesDeleted)))
+	}
+	line := fmt.Sprintf("Keeping %s (--keep): logs from %s UTC on", humanDuration(keep), from)
+	if len(did) > 0 {
+		line += "; " + strings.Join(did, ", ")
+	}
+	return line
 }
 
 // parseAge reads an age such as 30d, 36h or 1h30m.
@@ -1326,7 +1389,7 @@ func recentDates(d engine.DateRange, now time.Time) engine.DateRange {
 
 // followReport prints what each --follow check found: new files, and a
 // failure once (not every minute while it lasts), then when it is over.
-func followReport(last engine.LoadStats) func(engine.LoadStats, error) {
+func followReport(last engine.LoadStats, keep time.Duration) func(engine.LoadStats, error) {
 	var failing string
 	// What the terminal calls new logs: more or fewer rows or files, or a
 	// newer entry. The generation also moves for event markers, which aren't.
@@ -1344,6 +1407,9 @@ func followReport(last engine.LoadStats) func(engine.LoadStats, error) {
 		if failing != "" {
 			eprintf("%s checking for new logs works again\n", at)
 			failing = ""
+		}
+		if st.RowsDropped > 0 || st.CopiesDeleted > 0 {
+			eprintf("%s %s\n", at, keptLine(st, keep))
 		}
 		if logs(st) == seen {
 			return // nothing new (--lazy maps every file on each check)
@@ -1577,7 +1643,10 @@ func printStats(st engine.LoadStats, o engine.Options) {
 	eprintf("%d rows from %d files", st.Rows, st.FilesTotal)
 	if !o.Lazy && o.DBPath != "" {
 		eprintf(" (%d new", st.FilesLoadedNow)
-		if st.FilesRemoved > 0 {
+		switch {
+		case st.FilesRemoved > 0 && o.Keep > 0:
+			eprintf(", %d gone or older than --keep", st.FilesRemoved)
+		case st.FilesRemoved > 0:
 			eprintf(", %d gone", st.FilesRemoved)
 		}
 		eprint(")")
@@ -1586,6 +1655,9 @@ func printStats(st engine.LoadStats, o engine.Options) {
 		eprintf(", %v to %v UTC", st.MinTime, st.MaxTime)
 	}
 	eprintf(" in %.1fs\n", st.Seconds)
+	if line := keptLine(st, o.Keep); line != "" {
+		eprintln(line)
+	}
 	if len(st.Tables) > 1 {
 		for _, t := range st.Tables {
 			eprintf("  %-16s %10d rows from %s (%s)\n", t.Table, t.Rows, plural(t.Files, "file"), t.Title)

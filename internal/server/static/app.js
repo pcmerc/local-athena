@@ -279,6 +279,13 @@
       info.functions.forEach((f, i) => { if (i) fns.append(", "); fns.append(el("code", { text: f })); });
       fns.append(". Everything else is DuckDB SQL.");
     }
+    const rt = info.routes;
+    if (rt && Array.isArray(rt.functions) && rt.functions.length) {
+      const g = el("div", { class: "geo-note" }, "Paths, as the dashboard groups them: ");
+      rt.functions.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + "(path)", title: f.doc })); });
+      g.append(rt.count ? ` (by your ${rt.count === 1 ? "route" : fmtInt(rt.count) + " routes"}, then {n} and {uuid}).` : " ({n} and {uuid}; --routes adds your app's routes).");
+      fns.append(g);
+    }
     const ua = info.user_agents;
     if (ua && Array.isArray(ua.functions) && ua.functions.length) {
       const u = el("div", { class: "geo-note" }, "User agents, read on this machine: ");
@@ -1294,10 +1301,16 @@
   };
   // deploy: a moment to compare before and after (an ISO time, or ""),
   // over dwin minutes either side (0 for the default).
-  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "", deploy: "", dwin: 0 };
+  // xfrom, xto: the stretch Explain is open for.
+  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "", deploy: "", dwin: 0, xfrom: "", xto: "" };
   const CMP_WINDOWS = [15, 30, 60, 120, 360, 1440];
   const cleanDeploy = (v) => LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
   const cleanDwin = (v) => CMP_WINDOWS.includes(Number(v)) ? Number(v) : 0;
+  // A stretch to explain: two times, the first before the second; or none.
+  const cleanStretch = (a, b) => {
+    const f = cleanDeploy(String(a || "")), t = cleanDeploy(String(b || ""));
+    return f && t && new Date(f) < new Date(t) ? [f, t] : ["", ""];
+  };
   // compare: "" (the period just before), "day", "week", or an ISO time.
   const COMPARE_NAMED = ["day", "week"];
   const cleanCompare = (v) => COMPARE_NAMED.includes(v) ? v : LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
@@ -1326,6 +1339,7 @@
     for (const k of LINK_FILTERS) if (s.filter[k]) parts.push(k + "=" + linkEnc(s.filter[k]));
     if (s.compare) parts.push("compare=" + (COMPARE_NAMED.includes(s.compare) ? s.compare : linkTime(s.compare)));
     if (s.deploy) parts.push("deploy=" + linkTime(s.deploy), ...(s.dwin ? ["dwin=" + s.dwin] : []));
+    if (s.xfrom && s.xto) parts.push("xfrom=" + linkTime(s.xfrom), "xto=" + linkTime(s.xto));
     for (const m of marks.slice(-LINK_MARKS)) parts.push("mark=" + linkEnc(linkTime(m.time) + "~" + m.label));
     return "#" + parts.join("&");
   }
@@ -1368,6 +1382,7 @@
     s.compare = cleanCompare(get("compare"));
     s.deploy = cleanDeploy(get("deploy"));
     s.dwin = s.deploy ? cleanDwin(get("dwin")) : 0;
+    [s.xfrom, s.xto] = cleanStretch(get("xfrom"), get("xto"));
     return { view: "dashboard", dash: s, marks: readMarks(p) };
   }
 
@@ -1395,6 +1410,7 @@
   dash.compare = cleanCompare(String(dash.compare || ""));
   dash.deploy = cleanDeploy(String(dash.deploy || ""));
   dash.dwin = dash.deploy ? cleanDwin(dash.dwin) : 0;
+  [dash.xfrom, dash.xto] = cleanStretch(dash.xfrom, dash.xto);
   if (dash.filter.elb) { dash.filter.group = dash.filter.elb; delete dash.filter.elb; } // saved by older versions
   if (startLink && startLink.dash) store.set("dash", dash);
   // Events that came in a link and are not saved here: shown on the charts
@@ -2098,7 +2114,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("board-charts").classList.toggle("hidden", !board);
     repBtn.disabled = board;
     repBtn.title = board ? "Reports cover HTTP logs: pick an HTTP table" : "Save what is on show as a report";
-    if (board) { loadCompare(); return renderBoard(); }
+    if (board) { loadCompare(); loadExplain(); return renderBoard(); }
     renderDashControls();
     $("lat-title").textContent = L().latency_chart;
     const from = parseTs(d.from), to = parseTs(d.to);
@@ -2110,6 +2126,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     renderPanels();
     renderEvents();
     loadCompare();
+    loadExplain();
   }
 
   // The line above the figures: the range, its buckets and how long it
@@ -2481,7 +2498,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // dashboard and query results. series: [{ label, cls, values }].
   // kind: "line", "bar" (grouped) or "stack". label(i): the x label of point i.
   // Callbacks get point indexes: onHover(i, event) (i = -1 on leave),
-  // onSelect(a, b) after a drag, onClick(i).
+  // onSelect(a, b, event) after a drag, onClick(i).
   // marks: events to draw, [{pos (in buckets from the left), label, link}];
   // markLabels: write their labels (on one chart of a stack is enough).
   // band: a normal range drawn behind, { lo: [], hi: [], out: [{ v, dir } | null] }.
@@ -2640,7 +2657,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           const a = Math.min(dragFrom, idx(e2)), b = Math.max(dragFrom, idx(e2));
           dragFrom = -1;
           if (chart.onDrag) chart.onDrag(-1);
-          if (b > a && onSelect) onSelect(a, b);
+          if (b > a && onSelect) onSelect(a, b, e2);
           else if (b === a && onClick) onClick(a);
         };
         document.addEventListener("mouseup", up);
@@ -2716,7 +2733,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       series: series.map((s) => ({ ...s, values: pts.map((p) => p[s.key]) })),
       label: (i) => dashData.bucket_seconds >= 86400 ? dayStr(pts[i].t) : multiDay ? fmtWhen(pts[i].t, true) : hhmm(pts[i].t),
       onHover: (i, ev) => setHover(i, ev),
-      onSelect: (a, b) => zoomTo(pts[a].t, new Date(pts[b].t.getTime() + charts.bucketMs)),
+      onSelect: (a, b, ev) => {
+        const from = pts[a].t, to = new Date(Math.min(pts[b].t.getTime() + charts.bucketMs, parseTs(dashData.to).getTime()));
+        // HTTP logs: explain the stretch, or zoom in on it. Boards zoom.
+        if (dashData.kind && dashData.kind !== "http") zoomTo(from, to);
+        else openSelMenu(from, to, ev, a, b);
+      },
       onClick: (i) => zoomAround(i),
       onMark: (i) => openEvents(pts[i].t),
       marks, markLabels, band,
@@ -2760,17 +2782,23 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   // ---- tables
+  // How paths are grouped: by --routes, if given, and else (and for the
+  // paths no route matches) numbers and UUIDs as {n} and {uuid}.
+  function pathsHint() {
+    const r = info && info.routes;
+    return r && r.count ? `Paths are grouped by your ${r.count === 1 ? "route" : fmtInt(r.count) + " routes"} (from the ${r.kind}, --routes); in the others, numbers and UUIDs are {n} and {uuid}` :
+      "Numbers and UUIDs in paths are grouped as {n} and {uuid}";
+  }
   const PANELS = [
     // Each row says which filter it is (the hidden filter_key column).
     { id: "changes", title: "What changed", rowKey: "filter_key", wide: true,
       hint: () => `Compared with ${compareName(dashData, true)} (pick another next to the time range): error and slow rates that rose above both their own before and everything else's now, and request counts far off the usual. Click a row to filter by it.` + normalSummary(),
       empty: () => num(rowsOf(dashData.panels.totals.result)[0].prev_requests) ?
-        `Nothing stands out against ${compareName(dashData, true)}.` + (dashData.compare === "previous" ? " To look at a spike, drag across a chart to zoom in on it; it is then compared with the minutes just before it." : "") :
+        `Nothing stands out against ${compareName(dashData, true)}.` + " To look at a spike, drag across it on a chart and pick Explain this: it is compared with the rest of the range." :
         `There are no logs in ${compareName(dashData, true)} to compare this range with.` },
     { id: "errors", title: "Errors by status and reason", key: "status",
       hint: "Click a row to see only that status code" },
-    { id: "paths", title: "Paths with the most errors", key: "path",
-      hint: "Numbers and UUIDs in paths are grouped as {n} and {uuid}" },
+    { id: "paths", title: "Paths with the most errors", key: "path", hint: () => pathsHint() },
     { id: "targets", title: () => L().targets, key: "target", hint: () => L().targets_hint },
     { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
     { id: "time_paths", title: "Where the time goes, by path", key: "path", wide: true,
@@ -2904,6 +2932,164 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return card;
   }
 
+
+  // ------------------------------------------------------------ explain
+  // Dragging across a chart picks a stretch of time, and a small menu asks
+  // what to do with it: Explain this compares it with the rest of the
+  // range, by the measure What changed uses (so a five-minute spike gets
+  // hours of baseline); Zoom in shows only it. dash.xfrom/xto keep the
+  // explanation open across filters, reloads and in links.
+  let selPick = null; // the stretch the menu is open for
+  const selMenu = $("sel-menu");
+  const selItems = () => [...selMenu.querySelectorAll('[role="menuitem"]')];
+  function openSelMenu(from, to, ev, a, b) {
+    selPick = { from, to };
+    for (const c of charts) c.showSelection(a, b);
+    selMenu.classList.remove("hidden");
+    const r = selMenu.getBoundingClientRect();
+    let left = ev.clientX + 8, top = ev.clientY + 8;
+    if (left + r.width > innerWidth - 8) left = Math.max(8, ev.clientX - r.width - 8);
+    if (top + r.height > innerHeight - 8) top = Math.max(8, ev.clientY - r.height - 8);
+    selMenu.style.left = left + "px";
+    selMenu.style.top = top + "px";
+    selItems()[0].focus();
+  }
+  function closeSelMenu() {
+    if (selMenu.classList.contains("hidden")) return;
+    selMenu.classList.add("hidden");
+    selPick = null;
+    for (const c of charts) c.showSelection(-1);
+  }
+  selMenu.addEventListener("keydown", (e) => {
+    const items = selItems(), i = items.indexOf(document.activeElement);
+    switch (e.key) {
+      case "ArrowDown": case "ArrowRight": e.preventDefault(); items[(i + 1) % items.length].focus(); return;
+      case "ArrowUp": case "ArrowLeft": e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); return;
+      case "Escape": e.preventDefault(); e.stopPropagation(); closeSelMenu(); return;
+      case "Tab": closeSelMenu(); return;
+    }
+  });
+  document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#sel-menu")) closeSelMenu(); });
+  addEventListener("scroll", closeSelMenu, { passive: true });
+  selMenu.addEventListener("click", (e) => {
+    const b = e.target.closest('[role="menuitem"]');
+    if (!b || !selPick) return;
+    const { from, to } = selPick;
+    closeSelMenu();
+    if (b.dataset.act === "zoom") return zoomTo(from, to);
+    dash.xfrom = from.toISOString();
+    dash.xto = to.toISOString();
+    saveDash();
+    loadExplain();
+    $("explain").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
+
+  let xCtrl = null, xKey = "", xData = null;
+  function closeExplain() {
+    if (xCtrl) xCtrl.abort();
+    dash.xfrom = dash.xto = "";
+    xKey = "";
+    xData = null;
+    saveDash();
+    $("explain").classList.add("hidden");
+  }
+  // The dashboard's own range, as drawn: the stretch is compared with the
+  // rest of it, whatever newer logs came in since.
+  const xRange = () => ({ table: dashData.table, last: 0, from: parseTs(dashData.from).toISOString(), to: parseTs(dashData.to).toISOString(), filter: dash.filter });
+  async function loadExplain() {
+    const box = $("explain");
+    if (!dash.xfrom || !dashData || (dashData.kind && dashData.kind !== "http")) { box.classList.add("hidden"); return; }
+    // A range that no longer holds the stretch, or holds only it (zoomed
+    // in on it): there is nothing left to explain it against.
+    const rf = parseTs(dashData.from).getTime(), rt = parseTs(dashData.to).getTime();
+    const xf = new Date(dash.xfrom).getTime(), xt = new Date(dash.xto).getTime();
+    if (xt <= rf || xf >= rt || (xf <= rf && xt >= rt)) { closeExplain(); return; }
+    box.classList.remove("hidden");
+    const req = { ...xRange(), sel_from: dash.xfrom, sel_to: dash.xto };
+    const key = JSON.stringify(req);
+    if (key === xKey && xData) return renderExplain(xData);
+    if (xCtrl) xCtrl.abort();
+    const ctrl = xCtrl = new AbortController();
+    xKey = key;
+    xData = null;
+    box.setAttribute("aria-busy", "true");
+    box.replaceChildren(xHead(), el("div", { class: "panel-empty", text: "Comparing the stretch with the rest of the range…" }));
+    let d;
+    try {
+      d = await api("/api/explain", req, ctrl.signal);
+    } catch (e) {
+      if (ctrl !== xCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      xKey = "";
+      box.setAttribute("aria-busy", "false");
+      box.replaceChildren(xHead(), el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    } finally {
+      if (ctrl === xCtrl) xCtrl = null;
+    }
+    xData = d;
+    renderExplain(d);
+  }
+  function xHead(d) {
+    const from = new Date(dash.xfrom), to = new Date(dash.xto);
+    const sameDay = dayStr(from) === dayStr(new Date(to - 1));
+    const span = `${fmtWhen(from, true)} – ${sameDay ? hhmm(to) : fmtWhen(to, true)} UTC`;
+    return el("div", { class: "panel-head" },
+      el("h3", { text: "Explain " + span }),
+      el("span", { class: "panel-tools" },
+        el("button", { type: "button", class: "btn ghost small", text: "Zoom in", title: "Show only this stretch",
+          onclick: () => zoomTo(new Date(dash.xfrom), new Date(dash.xto)) }),
+        ...(d && d.sql ? [el("button", { type: "button", class: "btn ghost small", text: "Open in SQL", title: "Open this comparison's query in the SQL editor",
+          onclick: () => { setView("sql"); openSql(d.sql, "Explain " + span, true); } })] : []),
+        el("button", { type: "button", class: "dlg-close", text: "×", "aria-label": "Close the explanation", title: "Close", onclick: closeExplain })));
+  }
+  function renderExplain(d) {
+    const box = $("explain");
+    box.setAttribute("aria-busy", "false");
+    const s = d.selected, r = d.rest;
+    const pct = (v) => fmtPct(v);
+    const worse = (a, b, k = 1.5) => a != null && b != null && a > k * b && a - b > 0.1 ? " bad" : "";
+    const rows = [
+      ["Requests", (f) => fmtInt(f.requests), () => ""],
+      ["Per minute", (f) => f.per_min >= 100 ? fmtInt(Math.round(f.per_min)) : f.per_min.toFixed(1), () => ""],
+      ["5xx", (f) => pct(f.r5), (f) => f === s ? worse(s.r5, r.r5) : ""],
+      ["4xx", (f) => pct(f.r4), (f) => f === s ? worse(s.r4, r.r4) : ""],
+      ["p95 " + L().latency, (f) => fmtSec(f.p95), (f) => f === s ? worse(s.p95, r.p95, 1.3) : ""],
+    ];
+    const sides = [["This stretch", s], ["Rest of the range", r]];
+    const grid = el("table", { class: "mini cmp-grid" },
+      el("thead", {}, el("tr", {}, el("th"), ...sides.map(([n]) => el("th", { class: "n", text: n })))),
+      el("tbody", {}, ...rows.map(([label, f, cls]) => el("tr", { class: "static" }, el("th", { text: label }),
+        ...sides.map(([, x]) => el("td", { class: "n" + cls(x), text: f(x) }))))));
+    const rangeSpan = `${fmtWhen(parseTs(d.range_from), true)} – ${fmtWhen(parseTs(d.range_to), true)} UTC`;
+    const parts = [xHead(d),
+      el("div", { class: "panel-hint", text: `Against the rest of the range on show (${rangeSpan}), with the same filters: error and slow rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the requests far off the usual. Click a row to filter by it.` }),
+      el("div", { class: "mini-wrap" }, grid)];
+    const res = d.result;
+    if (!res || !res.rows.length) {
+      parts.push(el("div", { class: "panel-empty", text: !s.requests ? "There are no requests in this stretch." : "Nothing stands out in this stretch against the rest of the range." }));
+    } else {
+      const c = (n) => res.columns.indexOf(n);
+      const show = [["what", "What"], ["value", "Value"], ["change", "Change"], ["before", "Rest of the range"], ["now", "This stretch"], ["impact", "Impact"]];
+      const body = el("tbody");
+      for (const row of res.rows) {
+        const key = String(row[c("filter_key")]), value = row[c("value")] == null ? "" : String(row[c("value")]);
+        const known = LINK_FILTERS.includes(key);
+        const active = dash.filter[key] === value;
+        body.append(el("tr", { class: active ? "active" : known ? "" : "static",
+          title: active ? "Already filtered by this" : known ? `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}` : "",
+          onclick: () => { if (!active && known) addFilter(key, value); } },
+          ...show.map(([k]) => {
+            const v = row[c(k)], t = v == null ? "–" : String(v);
+            const td = el("td", { class: k === "before" || k === "now" ? "n" : "", text: t === "" ? "(empty)" : t });
+            if (t.length > 60) td.title = visible(t);
+            return td;
+          })));
+      }
+      parts.push(el("div", { class: "mini-wrap" }, el("table", { class: "mini" },
+        el("thead", {}, el("tr", {}, ...show.map(([k, n]) => el("th", { class: k === "before" || k === "now" ? "n" : "", text: n })))), body)));
+    }
+    box.replaceChildren(...parts);
+  }
 
   // ------------------------------------------------------- before/after
   // How requests went either side of a deploy or event: before against
@@ -3068,7 +3254,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "count_rules", title: "What COUNT rules would block", key: "rule", wide: true,
         hint: "Rules in COUNT mode (in the web ACL or a rule group) and the requests they matched. let_through: requests nothing else stopped, which the rule would block if you set it to Block. Click one to see those requests.",
         empty: () => "No request matched a rule in COUNT mode in this range." },
-      { id: "paths", title: "Paths", key: "path", hint: "The paths blocked most; numbers and UUIDs are grouped as {n} and {uuid}" },
+      { id: "paths", title: "Paths", key: "path", hint: () => "The paths blocked most. " + pathsHint() },
       { id: "countries", title: "Countries", key: "country", hint: "Where the requests came from, as the WAF saw it" },
       { id: "clients", title: "Top clients", key: "client_ip", wide: true, wrap: "user_agent",
         hint: "The clients blocked most, then the busiest. Click one to see only its requests." },
