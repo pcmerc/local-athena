@@ -951,7 +951,7 @@ ORDER BY requests DESC`),
 FROM {t}
 WHERE {in_range} AND {group} IS NOT NULL
 GROUP BY 1
-ORDER BY requests DESC
+ORDER BY requests DESC, grp
 LIMIT 50`),
 	}
 

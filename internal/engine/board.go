@@ -502,7 +502,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 FROM {t}
 WHERE {in_range} AND {group} IS NOT NULL
 GROUP BY 1
-ORDER BY requests DESC
+ORDER BY requests DESC, grp
 LIMIT 50`, "{group}", b.group))
 
 	d := &Dashboard{
