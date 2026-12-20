@@ -147,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/cancel", s.api(s.cancel))
 	mux.HandleFunc("POST /api/reload", s.api(s.reload))
 	mux.HandleFunc("POST /api/dashboard", s.api(s.dashboard))
+	mux.HandleFunc("POST /api/dashboard/stream", s.dashboardStream)
 	mux.HandleFunc("POST /api/panels", s.api(s.panels))
 	mux.HandleFunc("POST /api/blocklist", s.api(s.blocklist))
 	mux.HandleFunc("POST /api/deploy-compare", s.api(s.deployCompare))
@@ -275,19 +276,29 @@ func (s *Server) api(fn func(*http.Request) (any, error)) http.HandlerFunc {
 		}
 		out, err := fn(r)
 		if err != nil {
-			var ae *apiError
-			switch {
-			case errors.As(err, &ae):
-				writeError(w, ae.status, ae.msg, ae.kind)
-			case errors.Is(err, engine.ErrCancelled):
-				writeError(w, http.StatusBadRequest, "Query cancelled", "cancelled")
-			default:
-				writeError(w, http.StatusBadRequest, err.Error(), "sql")
-			}
+			writeErr(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// writeErr answers with err, as errorReply puts it.
+func writeErr(w http.ResponseWriter, err error) {
+	status, msg, kind := errorReply(err)
+	writeError(w, status, msg, kind)
+}
+
+// errorReply is err as an API's reply: its status, message and kind.
+func errorReply(err error) (status int, msg, kind string) {
+	var ae *apiError
+	switch {
+	case errors.As(err, &ae):
+		return ae.status, ae.msg, ae.kind
+	case errors.Is(err, engine.ErrCancelled):
+		return http.StatusBadRequest, "Query cancelled", "cancelled"
+	}
+	return http.StatusBadRequest, err.Error(), "sql"
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -435,6 +446,57 @@ func (s *Server) dashboard(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return d, err
+}
+
+// dashboardStream is the dashboard as it comes, one JSON object a line
+// (NDJSON): {"dashboard": …} with the figures and charts; then
+// {"panel": name, …} for each list as it is done; then {"done": true,
+// "elapsed_ms": …}. An error before the first line is an error reply, as
+// from any API; after it, an {"error": …, "kind": …} line ends the stream.
+func (s *Server) dashboardStream(w http.ResponseWriter, r *http.Request) {
+	if !s.tokenOK(r.Header.Get(TokenHeader)) {
+		writeError(w, http.StatusForbidden, tokenMessage, "token")
+		return
+	}
+	started := time.Now()
+	var req engine.DashboardRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	rc := http.NewResponseController(w)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	var sent bool
+	var wrote error // the page went away
+	send := func(v any) error {
+		if wrote = enc.Encode(v); wrote == nil {
+			if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				wrote = err
+			}
+		}
+		return wrote
+	}
+	// The request's context: a newer range from the UI aborts this one.
+	err := s.Engine.DashboardStream(r.Context(), req, func(d *engine.Dashboard) error {
+		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		sent = true
+		return send(map[string]any{"dashboard": d})
+	}, func(p engine.PanelUpdate) error { return send(p) })
+	switch {
+	case !sent:
+		if errors.Is(err, engine.ErrNoDashboard) {
+			err = &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+		}
+		writeErr(w, err)
+	case wrote != nil:
+	case err != nil:
+		_, msg, kind := errorReply(err)
+		_ = send(map[string]string{"error": msg, "kind": kind})
+	default:
+		_ = send(map[string]any{"done": true, "elapsed_ms": float64(time.Since(started).Microseconds()) / 1000})
+	}
 }
 
 // panels runs the saved queries pinned to the dashboard over its table,

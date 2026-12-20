@@ -255,6 +255,81 @@ func TestDashboardAPI(t *testing.T) {
 	}
 }
 
+// streamLines posts body to the dashboard stream and reads its lines.
+func streamLines(t *testing.T, ts *httptest.Server, token, body string) (int, string, []map[string]any) {
+	t.Helper()
+	req, _ := http.NewRequest("POST", ts.URL+"/api/dashboard/stream", strings.NewReader(body))
+	if token != "" {
+		req.Header.Set(TokenHeader, token)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var lines []map[string]any
+	dec := json.NewDecoder(res.Body)
+	for {
+		var m map[string]any
+		if err := dec.Decode(&m); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, m)
+	}
+	return res.StatusCode, res.Header.Get("Content-Type"), lines
+}
+
+func TestDashboardStreamAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, _, _ := streamLines(t, ts, "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	if code, _, _ := streamLines(t, ts, "nope", `{}`); code != 403 {
+		t.Fatalf("wrong token: %d", code)
+	}
+	code, ctype, lines := streamLines(t, ts, s.Token, `{"last":-1}`)
+	if code != 200 || ctype != "application/x-ndjson; charset=utf-8" || len(lines) < 3 {
+		t.Fatalf("stream: %d %s, %d lines", code, ctype, len(lines))
+	}
+	d := lines[0]["dashboard"].(map[string]any)
+	panels := d["panels"].(map[string]any)
+	if panels["totals"] == nil || panels["series"] == nil {
+		t.Fatalf("first line: %v", lines[0])
+	}
+	pending := map[string]bool{}
+	for _, p := range d["pending"].([]any) {
+		pending[p.(string)] = true
+	}
+	for _, m := range lines[1 : len(lines)-1] {
+		name, _ := m["panel"].(string)
+		if !pending[name] || m["result"] == nil || m["error"] != nil {
+			t.Errorf("line %v", m)
+		}
+		delete(pending, name)
+	}
+	if len(pending) > 0 {
+		t.Errorf("never sent: %v", pending)
+	}
+	if last := lines[len(lines)-1]; last["done"] != true || last["elapsed_ms"].(float64) <= 0 {
+		t.Errorf("last line: %v", last)
+	}
+	// Errors before the first line are replies like any API's.
+	code, _, lines = streamLines(t, ts, s.Token, `{"from":"yesterday","to":"today"}`)
+	if code != 400 || len(lines) != 1 || !strings.Contains(lines[0]["error"].(string), "yesterday") {
+		t.Errorf("bad time: %d %v", code, lines)
+	}
+	code, _, lines = streamLines(t, ts, s.Token, `{"table":"nope"}`)
+	if code != 400 || len(lines) != 1 || !strings.Contains(lines[0]["error"].(string), "cannot chart") {
+		t.Errorf("bad table: %d %v", code, lines)
+	}
+	code, _, _ = streamLines(t, ts, s.Token, `{"last":`)
+	if code != 400 {
+		t.Errorf("bad JSON: %d", code)
+	}
+}
+
 func TestTraceAPI(t *testing.T) {
 	s, ts := setup(t)
 	if code, _ := do(t, ts, "POST", "/api/trace", "", `{"id":"x"}`); code != 403 {

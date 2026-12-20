@@ -60,6 +60,41 @@
     }
     return data;
   }
+  // apiStream posts body to path and hands onLine each line of the answer,
+  // a JSON object, as it comes. An error reply throws as api's do.
+  async function apiStream(path, body, signal, onLine) {
+    const res = await fetch(path, { method: "POST", signal, body: JSON.stringify(body),
+      headers: { "X-Local-Athena-Token": TOKEN, "Content-Type": "application/json" } });
+    if (!res.ok) {
+      let data;
+      try { data = await res.json(); } catch { data = { error: res.statusText } }
+      if (data.kind === "token") $("token-banner").classList.remove("hidden");
+      const e = new Error(data.error || res.statusText); e.kind = data.kind; throw e;
+    }
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    const lines = (last) => {
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (line.trim()) onLine(JSON.parse(line));
+      }
+      if (last && buf.trim()) onLine(JSON.parse(buf));
+    };
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        lines(false);
+      }
+      buf += dec.decode();
+      lines(true);
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+  }
 
   // ---------------------------------------------------------------- info
   let info = null;
@@ -1501,7 +1536,12 @@
     }));
     const panels = [];
     for (const p of PANELS) {
-      const panel = d.panels[p.id];
+      const panel = d.panels[p.id], failed = d.panel_errors && d.panel_errors[p.id];
+      if (failed != null && !panel && !p.trace) {
+        panels.push({ id: p.id, wide: !!p.wide, title: typeof p.title === "function" ? p.title() : p.title, hint: "",
+          empty: "This list failed: " + sentence(failed), cols: [], rows: [], bars: -1, raw: [], sql: "" });
+        continue;
+      }
       if (!panel || p.trace) continue; // single requests: open them in the trace view
       const res = panel.result;
       const hide = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
@@ -1779,11 +1819,31 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (!quiet) $("dash-status").textContent = "Loading…";
     renderDashControls();
     try {
-      const d = await api("/api/dashboard", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter, compare: dash.compare }, ctrl.signal);
+      // The figures and charts come first, then each list as it is done.
+      let d = null, done = false;
+      await apiStream("/api/dashboard/stream", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter, compare: dash.compare }, ctrl.signal, (m) => {
+        if (ctrl !== dashCtrl) return;
+        if (m.dashboard) {
+          d = dashData = m.dashboard;
+          d.pending = d.pending || [];
+          d.panel_errors = {};
+          $("dash-error").classList.add("hidden");
+          renderDashboard();
+        } else if (m.panel && d) {
+          if (m.error) d.panel_errors[m.panel] = m.error;
+          else d.panels[m.panel] = { sql: m.sql, result: m.result };
+          d.pending = d.pending.filter((x) => x !== m.panel);
+          renderPanel(m.panel);
+        } else if (m.done && d) {
+          done = true;
+          d.elapsed_ms = m.elapsed_ms;
+          if (!d.kind || d.kind === "http") renderDashStatus();
+        } else if (m.error) {
+          const e = new Error(m.error); e.kind = m.kind; throw e;
+        }
+      });
       if (ctrl !== dashCtrl) return;
-      dashData = d;
-      $("dash-error").classList.add("hidden");
-      renderDashboard();
+      if (!d || !done) throw new Error("The dashboard stopped before it finished loading. Try again.");
       // The range as the dashboard settled it, so new logs in between leave
       // the panels on the same minutes as the charts.
       loadCustomPanels({ table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter });
@@ -1882,15 +1942,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("lat-title").textContent = L().latency_chart;
     const from = parseTs(d.from), to = parseTs(d.to);
     const tot = rowsOf(d.panels.totals.result)[0];
-    $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}` +
-      (d.compare_note ? " · " + d.compare_note : "") + (d.approx ? " · ≈ percentiles from per-minute summaries" : "");
-    $("dash-status").title = d.approx ? APPROX_NOTE : "";
+    renderDashStatus();
     renderKpis(tot, (to - from) / 1000);
     renderSlos();
     renderCharts();
     renderPanels();
     renderEvents();
     loadCompare();
+  }
+
+  // The line above the figures: the range, its buckets and how long it
+  // took, or that the lists are still coming.
+  function renderDashStatus() {
+    const d = dashData, from = parseTs(d.from), to = parseTs(d.to);
+    const left = (d.pending || []).length;
+    $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ` +
+      (left ? `charts in ${fmtMs(d.elapsed_ms)}, ${left} ${left === 1 ? "list" : "lists"} to come` : fmtMs(d.elapsed_ms)) +
+      (d.compare_note ? " · " + d.compare_note : "") + (d.approx ? " · ≈ percentiles from per-minute summaries" : "");
+    $("dash-status").title = d.approx ? APPROX_NOTE : "";
   }
 
   const rate = (n, of) => (of ? (100 * n) / of : null);
@@ -2569,73 +2638,99 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // "30 min", "day", "3 days": the range's length, after "the previous".
   const spanOf = () => fmtSpan((parseTs(dashData.to) - parseTs(dashData.from)) / 1000).replace(/^1 day$/, "day");
 
+  let shownPanels = PANELS; // the list renderPanels last drew
   function renderPanels(list = PANELS) {
+    shownPanels = list;
     const box = $("dash-panels");
     box.replaceChildren();
     for (const p of list) {
-      const panel = dashData.panels[p.id];
-      if (!panel) continue;
-      const res = panel.result;
-      const title = typeof p.title === "function" ? p.title() : p.title;
-      const hint = typeof p.hint === "function" ? p.hint() : p.hint;
-      const head = el("div", { class: "panel-head" }, el("h3", { text: title }),
-        el("span", { class: "panel-tools" },
-          ...(p.action && res.rows.length ? [el("button", { class: "btn ghost small", text: p.action.text, title: p.action.title, onclick: p.action.onclick })] : []),
-          el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
-            onclick: () => { setView("sql"); openSql(panel.sql, title, true); } })));
-      const card = el("section", { class: p.trace || p.wide || p.latest ? "panel wide" : "panel" }, head);
-      if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
-      if (!res.rows.length) {
-        card.append(el("div", { class: "panel-empty", text: p.empty ? p.empty() : "Nothing in this range." }));
-        box.append(card);
-        continue;
-      }
-      const numeric = res.types.map((t) => NUMERIC.test(t));
-      const reqCol = res.columns.indexOf(p.bar || "requests");
-      const maxReq = Math.max(...res.rows.map((r) => Number(r[reqCol]) || 0));
-      // Every panel lists what it filters by first, except one whose rows
-      // name their own filter: its value is in "value".
-      const keyIdx = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
-      const keyCol = p.rowKey ? res.columns.indexOf("value") : 0;
-      // sub: a column shown as a second line under the row's value.
-      const subIdx = p.sub ? res.columns.indexOf(p.sub) : -1;
-      const shown = res.columns.map((_, i) => i !== keyIdx && i !== subIdx);
-      const tips = p.tips ? p.tips() : null;
-      const table = el("table", { class: "mini" });
-      table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c })] : []),
-        ...(p.curl ? [el("th", { class: "act" })] : []))));
-      const body = el("tbody");
-      for (const r of res.rows) {
-        const value = r[keyCol];
-        const key = p.rowKey ? String(r[keyIdx]) : p.key;
-        const known = !p.rowKey || LINK_FILTERS.includes(key);
-        const active = !p.trace && dash.filter[key] === String(value);
-        const doc = tips && tips[String(value)] ? `${value}: ${tips[String(value)]}. ` : "";
-        const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
-          p.static ? el("tr", { class: "static" }) :
-          el("tr", { class: active ? "active" : "", title: doc + (active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`),
-            onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
-        r.forEach((v, i) => {
-          if (!shown[i]) return;
-          // Port numbers are names, not amounts: no thousands separators.
-          const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !/port$/.test(res.columns[i]) ? fmtInt(v) : String(v)) : String(v);
-          const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
-          if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
-          if (t.length > 60) td.title = visible(t);
-          if (i === keyCol && subIdx >= 0 && r[subIdx] != null && r[subIdx] !== "") td.append(el("div", { class: "sub", text: String(r[subIdx]) }));
-          tr.append(td);
-        });
-        if (p.curl) {
-          const b = el("button", { class: "btn ghost tiny", text: "curl", title: "Copy a curl command that sends this request again" });
-          b.addEventListener("click", (e) => { e.stopPropagation(); copyCurl(b, requestOf(res, r)); });
-          tr.append(el("td", { class: "act" }, b));
-        }
-        body.append(tr);
-      }
-      table.append(body);
-      card.append(el("div", { class: "mini-wrap" }, table));
-      box.append(card);
+      const card = panelCard(p);
+      if (card) box.append(card);
     }
+  }
+  // renderPanel draws one panel again, as it comes in.
+  function renderPanel(id) {
+    const p = shownPanels.find((x) => x.id === id);
+    const old = $("dash-panels").querySelector(`[data-panel="${CSS.escape(id)}"]`);
+    const card = p && panelCard(p);
+    if (old && card) old.replaceWith(card);
+    else if (old) old.remove();
+    if (!(dashData.pending || []).length) renderDashStatus();
+  }
+  // panelCard is p's card: its rows, why it failed, or that it is on its
+  // way. null: the dashboard has no such panel.
+  function panelCard(p) {
+    const panel = dashData.panels[p.id];
+    const title = typeof p.title === "function" ? p.title() : p.title;
+    const hint = typeof p.hint === "function" ? p.hint() : p.hint;
+    const cls = p.trace || p.wide || p.latest ? "panel wide" : "panel";
+    const failed = dashData.panel_errors && dashData.panel_errors[p.id];
+    if (!panel) {
+      if (failed == null && !(dashData.pending || []).includes(p.id)) return null;
+      const card = el("section", { class: cls + (failed == null ? " loading" : ""), "data-panel": p.id, "aria-busy": failed == null ? "true" : "false" },
+        el("div", { class: "panel-head" }, el("h3", { text: title })));
+      if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
+      card.append(failed == null ? el("div", { class: "panel-empty", text: "Loading…" }) :
+        el("div", { class: "panel-error", role: "alert", text: "This list failed: " + sentence(failed) }));
+      return card;
+    }
+    const res = panel.result;
+    const head = el("div", { class: "panel-head" }, el("h3", { text: title }),
+      el("span", { class: "panel-tools" },
+        ...(p.action && res.rows.length ? [el("button", { class: "btn ghost small", text: p.action.text, title: p.action.title, onclick: p.action.onclick })] : []),
+        el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
+          onclick: () => { setView("sql"); openSql(panel.sql, title, true); } })));
+    const card = el("section", { class: cls, "data-panel": p.id }, head);
+    if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
+    if (!res.rows.length) {
+      card.append(el("div", { class: "panel-empty", text: p.empty ? p.empty() : "Nothing in this range." }));
+      return card;
+    }
+    const numeric = res.types.map((t) => NUMERIC.test(t));
+    const reqCol = res.columns.indexOf(p.bar || "requests");
+    const maxReq = Math.max(...res.rows.map((r) => Number(r[reqCol]) || 0));
+    // Every panel lists what it filters by first, except one whose rows
+    // name their own filter: its value is in "value".
+    const keyIdx = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
+    const keyCol = p.rowKey ? res.columns.indexOf("value") : 0;
+    // sub: a column shown as a second line under the row's value.
+    const subIdx = p.sub ? res.columns.indexOf(p.sub) : -1;
+    const shown = res.columns.map((_, i) => i !== keyIdx && i !== subIdx);
+    const tips = p.tips ? p.tips() : null;
+    const table = el("table", { class: "mini" });
+    table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c })] : []),
+      ...(p.curl ? [el("th", { class: "act" })] : []))));
+    const body = el("tbody");
+    for (const r of res.rows) {
+      const value = r[keyCol];
+      const key = p.rowKey ? String(r[keyIdx]) : p.key;
+      const known = !p.rowKey || LINK_FILTERS.includes(key);
+      const active = !p.trace && dash.filter[key] === String(value);
+      const doc = tips && tips[String(value)] ? `${value}: ${tips[String(value)]}. ` : "";
+      const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
+        p.static ? el("tr", { class: "static" }) :
+        el("tr", { class: active ? "active" : "", title: doc + (active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`),
+          onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
+      r.forEach((v, i) => {
+        if (!shown[i]) return;
+        // Port numbers are names, not amounts: no thousands separators.
+        const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !/port$/.test(res.columns[i]) ? fmtInt(v) : String(v)) : String(v);
+        const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
+        if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
+        if (t.length > 60) td.title = visible(t);
+        if (i === keyCol && subIdx >= 0 && r[subIdx] != null && r[subIdx] !== "") td.append(el("div", { class: "sub", text: String(r[subIdx]) }));
+        tr.append(td);
+      });
+      if (p.curl) {
+        const b = el("button", { class: "btn ghost tiny", text: "curl", title: "Copy a curl command that sends this request again" });
+        b.addEventListener("click", (e) => { e.stopPropagation(); copyCurl(b, requestOf(res, r)); });
+        tr.append(el("td", { class: "act" }, b));
+      }
+      body.append(tr);
+    }
+    table.append(body);
+    card.append(el("div", { class: "mini-wrap" }, table));
+    return card;
   }
 
 

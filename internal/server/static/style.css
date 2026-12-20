@@ -551,6 +551,10 @@ select {
 .panel-head .btn.small { margin: 0 0 0 auto; }
 .panel-hint { color: var(--muted); font-size: calc(11.5px * var(--ts)); padding: 2px 12px 0; }
 .panel-empty { color: var(--muted); padding: 18px 12px; }
+.panel.loading { min-height: calc(150px * var(--ts)); }
+.panel.loading .panel-empty { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .panel.loading .panel-empty { animation: none; } }
 .mini-wrap { overflow-x: auto; padding: 6px 0 4px; }
 .mini { border-collapse: collapse; width: 100%; font: calc(12px * var(--ts))/1.4 var(--mono); }
 .mini th {
