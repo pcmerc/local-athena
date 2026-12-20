@@ -41,7 +41,9 @@
   <button class="btn ghost" id="reload" title="Look for new log files and import them">Reload logs</button>
   </div>
 </header>
-<div class="token-banner hidden" id="token-banner" role="alert">This page needs the link local-athena printed when it started, which ends in <code>#token=</code>. Open that link (local-athena makes a new one each time it starts).</div>
+<div class="token-banner hidden" id="token-banner" role="alert">This page needs the link local-athena printed when it started, which ends in <code>#token=</code>. Open that link (local-athena makes a new one each time it starts, unless it runs with <code>--keep-token</code>).</div>
+<div class="conn-banner hidden" id="conn-banner" role="status"><span class="conn-msg"><span id="conn-text"></span><span id="conn-wait" aria-hidden="true"></span></span>
+  <button class="btn small" id="conn-retry" type="button">Try now</button></div>
 
 <div class="dash hidden" id="view-dashboard">
   <div class="dash-bar">

@@ -105,7 +105,7 @@ func (s *Server) identify(r *http.Request, token string) (caller, error) {
 					fmt.Sprintf("this is %s's team link: it works on the team address (%s), not on this one", p.Name, s.TeamURL()), "token"}
 			}
 		}
-		return caller{}, &apiError{http.StatusForbidden, tokenMessage, "token"}
+		return caller{}, &apiError{http.StatusForbidden, s.tokenMessage(), "token"}
 	}
 	ip := clientIP(r)
 	if s.badLinks.held(ip, time.Now()) {

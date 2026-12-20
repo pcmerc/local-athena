@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/ask"
@@ -39,9 +40,14 @@ const (
 
 // Server is the HTTP front end.
 type Server struct {
-	Engine  *engine.Engine
-	Token   string
-	Verbose bool
+	Engine *engine.Engine
+	// Token is the owner's link token as the server starts; SetToken
+	// changes it while it runs.
+	Token string
+	// TokenKept: the token is kept from run to run (--keep-token), which
+	// the message for a bad link says.
+	TokenKept bool
+	Verbose   bool
 	// AllowedHosts are extra names the UI may be reached by (the Host
 	// header), on top of localhost, IP addresses, the bind address and this
 	// machine's hostname. "*" allows any name.
@@ -59,6 +65,7 @@ type Server struct {
 	Team    *team.Store
 	TeamLog *team.Log
 
+	token    atomic.Pointer[string] // set by SetToken, in place of Token
 	bindHost string
 	http     *http.Server
 	listener net.Listener
@@ -126,7 +133,18 @@ func (s *Server) URL() string {
 // OpenURL is the link to open the UI with: URL plus the token, after the
 // "#" so that it never reaches a server, a log or a Referer header. The
 // page takes it from there and removes it from the address bar.
-func (s *Server) OpenURL() string { return s.URL() + "#token=" + s.Token }
+func (s *Server) OpenURL() string { return s.URL() + "#token=" + s.currentToken() }
+
+// SetToken makes t the owner's token from now on: the one before it stops
+// working at once.
+func (s *Server) SetToken(t string) { s.token.Store(&t) }
+
+func (s *Server) currentToken() string {
+	if t := s.token.Load(); t != nil {
+		return *t
+	}
+	return s.Token
+}
 
 // Serve handles requests until ctx is done, on the team address too if
 // there is one.
@@ -288,7 +306,8 @@ func (s *Server) guard(next http.Handler) http.Handler {
 }
 
 func (s *Server) tokenOK(t string) bool {
-	return t != "" && subtle.ConstantTimeCompare([]byte(t), []byte(s.Token)) == 1
+	cur := s.currentToken()
+	return t != "" && cur != "" && subtle.ConstantTimeCompare([]byte(t), []byte(cur)) == 1
 }
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
@@ -316,7 +335,13 @@ func (s *Server) asset(name, ctype string) http.HandlerFunc {
 	}
 }
 
-const tokenMessage = "missing or bad token: open the link local-athena printed when it started (it ends in #token=…)"
+// tokenMessage is what a page with a missing or bad owner's link is told.
+func (s *Server) tokenMessage() string {
+	if s.TokenKept {
+		return "missing or bad token: open the link local-athena printed (it ends in #token=…). With --keep-token it stays the same from run to run, until local-athena token reset makes a new one"
+	}
+	return "missing or bad token: open the link local-athena printed when it started (it ends in #token=…). It makes a new one each time it starts; with --keep-token it keeps one from run to run"
+}
 
 type apiError struct {
 	status int

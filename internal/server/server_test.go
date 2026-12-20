@@ -101,6 +101,32 @@ func TestOpenURL(t *testing.T) {
 	}
 }
 
+// A token changed while the server runs (a kept token's reset) works at
+// once, and the one before it stops working.
+func TestSetToken(t *testing.T) {
+	s, ts := setup(t)
+	old := s.Token
+	if code, _ := do(t, ts, "GET", "/api/status", old, ""); code != 200 {
+		t.Fatalf("before: %d", code)
+	}
+	code, out := do(t, ts, "GET", "/api/status", "wrong", "")
+	if msg, _ := out["error"].(string); code != 403 || !strings.Contains(msg, "with --keep-token it keeps one") {
+		t.Fatalf("not kept: %d %v", code, out)
+	}
+	s.TokenKept = true
+	s.SetToken("a-new-token-of-thirty-two-chars-x")
+	if code, _ := do(t, ts, "GET", "/api/status", "a-new-token-of-thirty-two-chars-x", ""); code != 200 {
+		t.Fatalf("new token: %d", code)
+	}
+	code, out = do(t, ts, "GET", "/api/status", old, "")
+	if msg, _ := out["error"].(string); code != 403 || out["kind"] != "token" || !strings.Contains(msg, "until local-athena token reset makes a new one") {
+		t.Fatalf("old token: %d %v", code, out)
+	}
+	if s.currentToken() != "a-new-token-of-thirty-two-chars-x" {
+		t.Errorf("current token %q", s.currentToken()) // what OpenURL puts in the link
+	}
+}
+
 func TestAPIAuth(t *testing.T) {
 	_, ts := setup(t)
 	if code, _ := do(t, ts, "GET", "/api/info", "", ""); code != 403 {
