@@ -1,0 +1,241 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/pcmerc/local-athena/internal/alb"
+)
+
+// Explaining a stretch of a board (AWS WAF, VPC Flow Logs): as on the HTTP
+// dashboard, the stretch against the rest of the range with the same
+// filters, but by the board's own measure: what was turned away (blocked
+// requests, rejected flows) in place of errors, and the board's own
+// dimensions (rules, hosts, ports, interfaces…) in place of targets.
+
+// boardBad is what a board counts as turned away, and its name.
+var boardBad = map[string]struct{ sql, name, unit string }{
+	"waf": {"action = 'BLOCK'", "blocked", "requests"},
+	"vpc": {"action = 'REJECT'", "rejected", "flows"},
+}
+
+// boardDims are what a board's explanation looks at the change in. A dim
+// with rates also has its turned-away rate compared; the rest (the action,
+// the rule that decided) only change in number.
+var boardDims = map[string][]changeDim{
+	"waf": {
+		{key: "action", label: "Action", expr: "action"},
+		{key: "rule", label: "Rule", expr: "terminatingruleid"},
+		{key: "client_ip", label: "Client", expr: "CAST(client_ip AS VARCHAR)", rates: true},
+		{key: "country", label: "Country", expr: "coalesce(country, '-')", rates: true},
+		{key: "path", label: "Path", expr: "{path}", rates: true},
+		{key: "host", label: "Host", expr: "host", rates: true},
+		{key: "user_agent", label: "User agent", expr: "coalesce(user_agent, '')", rates: true},
+		{key: "group", label: "Web ACL", expr: "{group}", rates: true},
+	},
+	"vpc": {
+		{key: "action", label: "Action", expr: "action"},
+		{key: "client_ip", label: "Source", expr: "CAST(srcaddr AS VARCHAR)", rates: true},
+		{key: "dest", label: "Destination", expr: "CAST(dstaddr AS VARCHAR)", rates: true},
+		{key: "port", label: "Port", expr: "CAST(dstport AS VARCHAR)", rates: true},
+		{key: "protocol", label: "Protocol", expr: "coalesce(protocol_name, CAST(protocol AS VARCHAR))", rates: true},
+		{key: "interface", label: "Network interface", expr: "interface_id", rates: true},
+		{key: "group", label: "Flow log", expr: "{group}", rates: true},
+	},
+}
+
+// boardFiltered says which of a board's dims f filters by already: every
+// row has the same value of those.
+func boardFiltered(f DashboardFilter) map[string]bool {
+	return map[string]bool{
+		"action": f.Action != "", "rule": f.Rule != "", "client_ip": f.ClientIP != "", "country": f.Country != "",
+		"path": f.Path != "", "host": f.Host != "", "user_agent": f.UserAgent != "", "group": f.Group != "",
+		"dest": f.Dest != "", "port": f.Port != "", "protocol": f.Protocol != "", "interface": f.Interface != "",
+		"asn": f.ASN != "", "source": f.Source != "",
+	}
+}
+
+// explainBoard compares the stretch [sf, st) of a board's range with the
+// rest of it.
+func (e *Engine) explainBoard(ctx context.Context, sc *dashScope, req ExplainRequest, sf, st, started time.Time) (*Explanation, error) {
+	b, t := sc.board, sc.tbl.name
+	bad := boardBad[b.kind]
+	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
+	sel := fmt.Sprintf("(time >= %s AND time < %s)", tsLiteral(sf), tsLiteral(st))
+	// A board's filters are quoted (or numbers read in Go) in its
+	// conditions; they are filled last, so a value is never read as a
+	// placeholder.
+	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
+	fields := strings.NewReplacer("{path}", e.pathSQL(b.path), "{group}", b.group, "{bad}", bad.sql)
+	fill := strings.NewReplacer("{t}", t, "{prev_where}", where, "{cur}", sel)
+	q := func(s string) string { return fill.Replace(fields.Replace(s)) }
+
+	x := &Explanation{Kind: b.kind, Table: t, Unit: bad.unit, BadName: bad.name,
+		From: FormatTime(sf, "TIMESTAMP"), To: FormatTime(st, "TIMESTAMP"),
+		RangeFrom: FormatTime(sc.from, "TIMESTAMP"), RangeTo: FormatTime(sc.to, "TIMESTAMP")}
+	var n, bn, nb, bnb int64
+	err := e.db.QueryRowContext(ctx, q(`SELECT
+  count(*) FILTER (WHERE {cur}), count(*) FILTER (WHERE NOT {cur}),
+  count(*) FILTER (WHERE {cur} AND {bad}), count(*) FILTER (WHERE NOT {cur} AND {bad})
+FROM {t}
+WHERE {prev_where}`)).Scan(&n, &bn, &nb, &bnb)
+	if err != nil {
+		return nil, explainErr(ctx, err)
+	}
+	selMin := st.Sub(sf).Minutes()
+	restMin := sc.to.Sub(sc.from).Minutes() - selMin
+	x.Selected = boardFigures(n, nb, selMin)
+	x.Rest = boardFigures(bn, bnb, restMin)
+
+	if c := boardChangesSQL(b.kind, req.Filter, e.opts.GeoIP != nil, len(e.origins()) > 1); c != "" && n > 0 && bn > 0 {
+		x.SQL = q(c)
+		if x.Result, err = e.Query(ctx, x.SQL, 100, ""); err != nil {
+			return nil, explainErr(ctx, err)
+		}
+	}
+	x.Elapsed = float64(time.Since(started).Microseconds()) / 1000
+	return x, nil
+}
+
+// boardFigures are a period's requests (or flows), their rate per minute
+// and the share of them turned away.
+func boardFigures(n, bad int64, minutes float64) ExplainFigures {
+	f := ExplainFigures{Requests: n}
+	if minutes > 0 {
+		f.PerMin = float64(n) / minutes
+	}
+	if n > 0 {
+		r := 100 * float64(bad) / float64(n)
+		f.Bad = &r
+	}
+	return f
+}
+
+// boardChangesSQL is the board's explanation query, with the placeholders
+// of explainBoard: {cur} the stretch, {prev_where} the whole range, and
+// {bad} what was turned away. Its columns are the what changed panel's.
+func boardChangesSQL(kind string, f DashboardFilter, geo, sources bool) string {
+	bad := boardBad[kind]
+	dims := append([]changeDim(nil), boardDims[kind]...)
+	if geo {
+		if kind == "vpc" {
+			dims = append(dims, changeDim{key: "country", label: "Country", rates: true})
+		}
+		dims = append(dims, changeDim{key: "asn", label: "Network", rates: true})
+	}
+	if sources {
+		dims = append(dims, changeDim{key: "source", label: "Source", expr: "log_source(source_file)", rates: true})
+	}
+	set := boardFiltered(f)
+	var cols, sets, keys, values, rates, labels []string
+	for _, d := range dims {
+		col := "d_" + d.key
+		if d.expr != "" {
+			cols = append(cols, d.expr+" AS "+col)
+		}
+		labels = append(labels, fmt.Sprintf("WHEN %s THEN %s", alb.SQLString(d.key), alb.SQLString(d.label)))
+		if set[d.key] {
+			continue
+		}
+		sets = append(sets, "("+col+")")
+		keys = append(keys, fmt.Sprintf("WHEN grouping(%s) = 0 THEN %s", col, alb.SQLString(d.key)))
+		values = append(values, fmt.Sprintf("WHEN grouping(%s) = 0 THEN %s", col, col))
+		if d.rates {
+			rates = append(rates, alb.SQLString(d.key))
+		}
+	}
+	if len(sets) == 0 {
+		return ""
+	}
+	rated := "false"
+	if len(rates) > 0 {
+		rated = "v.filter_key IN (" + strings.Join(rates, ", ") + ")"
+	}
+	// Each client's place, worked out once.
+	lookups, join := "", ""
+	if geo {
+		country := ""
+		if kind == "vpc" {
+			country = "coalesce(geo_country(ip), '-') AS d_country, "
+		}
+		lookups = `,
+located AS (
+  SELECT ip, ` + country + `coalesce('AS' || geo_asn(ip), '-') AS d_asn
+  FROM (SELECT DISTINCT d_client_ip AS ip FROM logrows)
+)`
+		join = " LEFT JOIN located ON located.ip = logrows.d_client_ip"
+	}
+	minN := fmt.Sprint(minPrev)
+	return `WITH logrows AS (
+  SELECT {cur} AS cur, coalesce({bad}, false) AS bad,
+         ` + strings.Join(cols, ",\n         ") + `
+  FROM {t}
+  WHERE {prev_where}
+)` + lookups + `,
+base AS (SELECT * FROM logrows` + join + `),
+g AS MATERIALIZED (
+  SELECT CASE ` + strings.Join(keys, " ") + ` END AS filter_key,
+         CASE ` + strings.Join(values, " ") + ` END AS value,
+         count(*) FILTER (WHERE cur) AS n,
+         count(*) FILTER (WHERE NOT cur) AS pn,
+         count(*) FILTER (WHERE cur AND bad) AS nb,
+         count(*) FILTER (WHERE NOT cur AND bad) AS pnb
+  FROM base
+  GROUP BY GROUPING SETS (` + strings.Join(sets, ", ") + `, ())
+),
+whole AS (SELECT n, pn, nb, pnb FROM g WHERE filter_key IS NULL),
+v AS (
+  SELECT g.* FROM g, whole
+  WHERE g.filter_key IS NOT NULL AND g.value IS NOT NULL AND whole.n > 0 AND whole.pn > 0
+    AND NOT (g.n = whole.n AND g.pn = whole.pn)
+),
+-- How much each dimension grew as a rule, as on the HTTP dashboard.
+growth AS (
+  SELECT filter_key, median(n / pn) AS growth
+  FROM v
+  WHERE pn >= ` + minN + ` AND filter_key <> 'action'
+  GROUP BY 1
+  HAVING count(*) >= 3
+),
+-- Turned away beyond what the value's own rate in the rest of the range
+-- (or the whole range's, for values seldom seen there) would explain, and
+-- beyond everything's rate in the stretch.
+rated AS (
+  SELECT v.filter_key, v.value, v.nb AS x, v.pnb AS px, v.n, v.pn, whole.n AS wn, whole.nb AS wx,
+         v.nb - v.n * greatest(CASE WHEN v.pn >= ` + minN + ` THEN v.pnb / v.pn ELSE whole.pnb / whole.pn END, whole.nb / whole.n) AS excess
+  FROM v, whole
+  WHERE ` + rated + `
+),
+changes AS (
+  SELECT filter_key, value, ` + alb.SQLString(bad.name+" rate") + ` AS change,
+         CASE WHEN pn = 0 THEN 'new' ELSE format('{:.1f}%', 100.0 * px / pn) END AS before,
+         format('{:.1f}%', 100.0 * x / n) AS now,
+         format(` + alb.SQLString("{:.0f}% of "+bad.name) + `, 100.0 * excess / wx) AS impact,
+         excess / wx AS score
+  FROM rated
+  WHERE x >= 5 AND excess >= 5 AND x >= 1.5 * (x - excess) AND x * wn >= 2 * wx * n
+  UNION ALL
+  -- More or fewer than in the rest of the range, the usual growth aside,
+  -- as shares: the two periods differ in length.
+  SELECT filter_key, value, ` + alb.SQLString(bad.unit) + ` AS change,
+         ` + countCol("v.pn", "whole.pn", true) + ` AS before,
+         ` + countCol("v.n", "whole.n", true) + ` AS now,
+         CASE WHEN v.pn = 0 THEN 'new'
+              WHEN v.n = 0 THEN 'stopped'
+              WHEN v.n > e.expected THEN format('{:.1f}× as many', v.n / e.expected)
+              ELSE format('{:.0f}% fewer', 100 - 100.0 * v.n / e.expected) END AS impact,
+         abs(v.n - e.expected) / whole.n AS score
+  FROM v CROSS JOIN whole LEFT JOIN growth USING (filter_key),
+       LATERAL (SELECT v.pn * coalesce(growth.growth, whole.n / whole.pn) AS expected) AS e
+  WHERE abs(v.n - e.expected) >= greatest(20, 0.01 * whole.n)
+    AND (v.n >= 2 * e.expected OR (v.n <= 0.5 * e.expected AND v.pn >= ` + minN + `))
+)
+SELECT CASE filter_key ` + strings.Join(labels, " ") + ` END AS what,
+       value, change, before, now, impact, filter_key
+FROM changes, whole
+WHERE whole.n > 0 AND whole.pn > 0 AND score >= 0.05
+ORDER BY score DESC, what, value
+LIMIT 15`
+}

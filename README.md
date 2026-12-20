@@ -800,12 +800,20 @@ It opens on the **Dashboard**, built for "what just happened?":
     holds the stretch, or holds nothing else.
   - The sample's last-day incident (about 14:05 to 14:35 UTC) shows one
     target answering with 502s and 504s.
-  - It needs HTTP logs: on the [WAF and VPC Flow Logs
-    boards](#waf-and-vpc-flow-logs-boards) a drag zooms in.
+  - On the [WAF and VPC Flow Logs boards](#waf-and-vpc-flow-logs-boards)
+    it goes by what was turned away: requests blocked (WAF) or flows
+    rejected (VPC) in place of errors, and the board's own dimensions. For
+    WAF: action, the rule that decided, client, country, path, host, user
+    agent and web ACL; for VPC: source, destination, port, protocol,
+    network interface, action and flow log (with a GeoIP database, country
+    and network too). The sample's WAF incident shows the botnet on
+    `/login`: its user agent, its country and the rate rule that blocked
+    it; the VPC one, the address running a port scan.
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its
-  SQL.
+  SQL. An explanation open on the page goes first, with its figures for
+  the stretch and the rest of the range.
   - **Download HTML** is one file that opens in any browser, offline: the
     charts are drawn in it (SVG), and it has no script and loads nothing
     (its own Content-Security-Policy says so).

@@ -26,6 +26,12 @@ type ExplainRequest struct {
 // Explanation is what stands out in the stretch against the rest of the
 // range.
 type Explanation struct {
+	// Kind is the dashboard's: http, or a board's (waf, vpc). A board's
+	// figures count Unit (requests, flows) and those turned away, BadName
+	// (blocked, rejected), in place of errors and latency.
+	Kind      string `json:"kind"`
+	Unit      string `json:"unit,omitempty"`
+	BadName   string `json:"bad_name,omitempty"`
 	Table     string `json:"table"`
 	From      string `json:"from"` // the stretch
 	To        string `json:"to"`
@@ -43,12 +49,14 @@ type Explanation struct {
 
 // ExplainFigures are a period's requests, their rate per minute, 5xx and
 // 4xx rates (%) and p95 (seconds); nil where there is nothing to measure.
+// On a board, Bad is the share turned away (%) instead.
 type ExplainFigures struct {
 	Requests int64    `json:"requests"`
 	PerMin   float64  `json:"per_min"`
 	R5       *float64 `json:"r5"`
 	R4       *float64 `json:"r4"`
 	P95      *float64 `json:"p95"`
+	Bad      *float64 `json:"bad,omitempty"`
 }
 
 // ErrExplainRange is a stretch Explain can't compare with the rest.
@@ -60,9 +68,6 @@ func (e *Engine) Explain(ctx context.Context, req ExplainRequest) (*Explanation,
 	sc, err := e.scope(ctx, req.DashboardRequest)
 	if err != nil {
 		return nil, err
-	}
-	if sc.board != nil {
-		return nil, fmt.Errorf("%w: a spike can be explained on the dashboard of HTTP logs", ErrExplainRange)
 	}
 	sf, err := parseDashTime(req.SelFrom)
 	if err != nil {
@@ -83,6 +88,9 @@ func (e *Engine) Explain(ctx context.Context, req ExplainRequest) (*Explanation,
 		return nil, fmt.Errorf("%w: pick a stretch of time inside the range", ErrExplainRange)
 	case !sf.After(sc.from) && !st.Before(sc.to):
 		return nil, fmt.Errorf("%w: the stretch is the whole range, which leaves nothing to compare it with; widen the range first", ErrExplainRange)
+	}
+	if sc.board != nil {
+		return e.explainBoard(ctx, sc, req, sf, st, started)
 	}
 	t, spec := sc.tbl.name, sc.spec
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
@@ -107,7 +115,7 @@ func (e *Engine) Explain(ctx context.Context, req ExplainRequest) (*Explanation,
 	}
 	q := func(s string) string { return fill(where).Replace(fields.Replace(s)) }
 
-	x := &Explanation{Table: t, From: FormatTime(sf, "TIMESTAMP"), To: FormatTime(st, "TIMESTAMP"),
+	x := &Explanation{Kind: "http", Table: t, From: FormatTime(sf, "TIMESTAMP"), To: FormatTime(st, "TIMESTAMP"),
 		RangeFrom: FormatTime(sc.from, "TIMESTAMP"), RangeTo: FormatTime(sc.to, "TIMESTAMP")}
 	var n, bn, n5, bn5, n4, bn4 int64
 	var p95, bp95 sql.NullFloat64

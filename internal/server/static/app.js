@@ -190,8 +190,9 @@
       }
       text(p.empty, (v) => (p.empty = v));
       const raw = p.raw.map((row) => [...row]);
-      // What changed: a value is a client, a path… as its filter says.
-      const fk = p.id === "changes" ? p.columns.indexOf("filter_key") : -1;
+      // What changed (and an explanation): a value is a client, a path… as
+      // its filter says.
+      const fk = p.id === "changes" || p.id === "explain" ? p.columns.indexOf("filter_key") : -1;
       raw.forEach((row) => p.cols.forEach((c) => {
         const v = row[c.i];
         if (v == null || typeof v === "number" || typeof v === "boolean") return;
@@ -1714,6 +1715,9 @@
       burn: [...k.querySelectorAll(".burn")].map((b) => b.textContent).join(", "),
     }));
     const panels = [];
+    // The explanation on show, first: it is what the report is about.
+    const xp = explainPanel();
+    if (xp) panels.push(xp);
     for (const p of PANELS) {
       const panel = d.panels[p.id], failed = d.panel_errors && d.panel_errors[p.id];
       if (failed != null && !panel && !p.trace) {
@@ -1761,6 +1765,27 @@
       peak: $("dash-peak").textContent, link, linkState, linkMarks, nodes, kpis, slos, panels, generated: new Date(), approx: !!d.approx,
       events: currentMarks().map((m) => ({ mark: m, when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
+    };
+  }
+  // explainPanel is the explanation on show as a report's panel: the
+  // stretch's figures against the rest of the range's, then what stands
+  // out, as on the page. null when none is open.
+  function explainPanel() {
+    const box = $("explain");
+    if (!xData || !dash.xfrom || box.classList.contains("hidden")) return null;
+    const d = xData, res = d.result || { columns: [], types: [], rows: [] };
+    const hide = res.columns.indexOf("filter_key");
+    const names = { before: "rest of the range", now: "this stretch" };
+    const cols = res.columns.map((c, i) => ({ name: names[c] || c, i, numeric: false })).filter((c) => c.i !== hide);
+    const grid = box.querySelector(".cmp-grid");
+    const figRows = grid ? [...grid.querySelectorAll("tbody tr")].map((tr) => [...tr.children].map((c) => c.textContent)) : [];
+    return {
+      id: "explain", wide: true, title: box.querySelector("h3").textContent,
+      hint: staticHint((box.querySelector(".panel-hint") || {}).textContent || ""),
+      empty: (box.querySelector(".panel-empty") || {}).textContent || "Nothing stands out in this stretch against the rest of the range.",
+      cols, rows: res.rows.map((r) => cols.map((c) => panelCell(r[c.i]))), bars: -1, raw: res.rows, sql: d.sql || "",
+      columns: res.columns, cell: panelCell, figRows,
+      figure: grid ? el("div", { class: "mini-wrap" }, grid.cloneNode(true)) : null,
     };
   }
   const reportName = (r) => ["incident", r.table, r.from.toISOString().slice(0, 16), r.to.toISOString().slice(0, 16)]
@@ -1836,7 +1861,7 @@
         card.append(el("div", { class: "mini-wrap" }, table));
       }
       // The SQL has the filters' values in it.
-      if (!r.redacted) card.append(el("details", { class: "report-sql" }, el("summary", { text: "SQL" }), el("pre", { text: p.sql })));
+      if (!r.redacted && p.sql) card.append(el("details", { class: "report-sql" }, el("summary", { text: "SQL" }), el("pre", { text: p.sql })));
       grid.append(card);
     }
     body.append(grid);
@@ -1909,8 +1934,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     for (const p of r.panels) {
       out.push(`## ${mdEsc(p.title)}`, "");
       if (p.hint) out.push(mdEsc(p.hint), "");
+      if (p.figRows && p.figRows.length) out.push(mdTable(["", "This stretch", "Rest of the range"], p.figRows, [false, true, true]), "");
       out.push(p.rows.length ? mdTable(p.cols.map((c) => c.name), p.rows, p.cols.map((c) => c.numeric), p.cols.map((c) => !c.numeric)) : `_${mdEsc(p.empty)}_`, "");
-      if (!r.redacted) out.push("<details><summary>SQL</summary>", "", mdFence(p.sql), "", "</details>", "");
+      if (!r.redacted && p.sql) out.push("<details><summary>SQL</summary>", "", mdFence(p.sql), "", "</details>", "");
     }
     return out.join("\n");
   }
@@ -2744,9 +2770,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       onHover: (i, ev) => setHover(i, ev),
       onSelect: (a, b, ev) => {
         const from = pts[a].t, to = new Date(Math.min(pts[b].t.getTime() + charts.bucketMs, parseTs(dashData.to).getTime()));
-        // HTTP logs: explain the stretch, or zoom in on it. Boards zoom.
-        if (dashData.kind && dashData.kind !== "http") zoomTo(from, to);
-        else openSelMenu(from, to, ev, a, b);
+        // Explain the stretch, or zoom in on it.
+        openSelMenu(from, to, ev, a, b);
       },
       onClick: (i) => zoomAround(i),
       onMark: (i) => openEvents(pts[i].t),
@@ -3008,7 +3033,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const xRange = () => ({ table: dashData.table, last: 0, from: parseTs(dashData.from).toISOString(), to: parseTs(dashData.to).toISOString(), filter: dash.filter });
   async function loadExplain() {
     const box = $("explain");
-    if (!dash.xfrom || !dashData || (dashData.kind && dashData.kind !== "http")) { box.classList.add("hidden"); return; }
+    if (!dash.xfrom || !dashData) { box.classList.add("hidden"); return; }
     // A range that no longer holds the stretch, or holds only it (zoomed
     // in on it): there is nothing left to explain it against.
     const rf = parseTs(dashData.from).getTime(), rt = parseTs(dashData.to).getTime();
@@ -3058,9 +3083,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const s = d.selected, r = d.rest;
     const pct = (v) => fmtPct(v);
     const worse = (a, b, k = 1.5) => a != null && b != null && a > k * b && a - b > 0.1 ? " bad" : "";
-    const rows = [
-      ["Requests", (f) => fmtInt(f.requests), () => ""],
-      ["Per minute", (f) => f.per_min >= 100 ? fmtInt(Math.round(f.per_min)) : f.per_min.toFixed(1), () => ""],
+    // A board counts flows or requests, and what was turned away.
+    const board = d.kind && d.kind !== "http";
+    const unit = board ? d.unit : "requests";
+    const perMin = ["Per minute", (f) => f.per_min >= 100 ? fmtInt(Math.round(f.per_min)) : f.per_min.toFixed(1), () => ""];
+    const rows = board ? [
+      [unit[0].toUpperCase() + unit.slice(1), (f) => fmtInt(f.requests), () => ""], perMin,
+      [d.bad_name[0].toUpperCase() + d.bad_name.slice(1), (f) => pct(f.bad), (f) => f === s ? worse(s.bad, r.bad) : ""],
+    ] : [
+      ["Requests", (f) => fmtInt(f.requests), () => ""], perMin,
       ["5xx", (f) => pct(f.r5), (f) => f === s ? worse(s.r5, r.r5) : ""],
       ["4xx", (f) => pct(f.r4), (f) => f === s ? worse(s.r4, r.r4) : ""],
       ["p95 " + L().latency, (f) => fmtSec(f.p95), (f) => f === s ? worse(s.p95, r.p95, 1.3) : ""],
@@ -3072,11 +3103,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         ...sides.map(([, x]) => el("td", { class: "n" + cls(x), text: f(x) }))))));
     const rangeSpan = `${fmtWhen(parseTs(d.range_from), true)} – ${fmtWhen(parseTs(d.range_to), true)} UTC`;
     const parts = [xHead(d),
-      el("div", { class: "panel-hint", text: `Against the rest of the range on show (${rangeSpan}), with the same filters: error and slow rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the requests far off the usual. Click a row to filter by it.` }),
+      el("div", { class: "panel-hint", text: board ?
+        `Against the rest of the range on show (${rangeSpan}), with the same filters: ${d.bad_name} rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the ${unit} far off the usual. Click a row to filter by it.` :
+        `Against the rest of the range on show (${rangeSpan}), with the same filters: error and slow rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the requests far off the usual. Click a row to filter by it.` }),
       el("div", { class: "mini-wrap" }, grid)];
     const res = d.result;
     if (!res || !res.rows.length) {
-      parts.push(el("div", { class: "panel-empty", text: !s.requests ? "There are no requests in this stretch." : "Nothing stands out in this stretch against the rest of the range." }));
+      parts.push(el("div", { class: "panel-empty", text: !s.requests ? `There are no ${unit} in this stretch.` : "Nothing stands out in this stretch against the rest of the range." }));
     } else {
       const c = (n) => res.columns.indexOf(n);
       const show = [["what", "What"], ["value", "Value"], ["change", "Change"], ["before", "Rest of the range"], ["now", "This stretch"], ["impact", "Impact"]];
