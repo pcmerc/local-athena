@@ -62,6 +62,16 @@ func TestAthenaCost(t *testing.T) {
 	if c.Cost != athenaDollars(albAll, DefaultAthenaPrice) || c.Cost < 10.0/1024/1024*5 {
 		t.Errorf("cost %v", c.Cost)
 	}
+	// Planned as DuckDB prints it back: comments and DuckDB's own syntax
+	// (FROM first, QUALIFY) keep their estimate.
+	for _, q := range []string{
+		"-- status codes\nSELECT elb_status_code FROM alb_logs; -- all of them",
+		"FROM alb_logs SELECT client_ip, row_number() OVER (PARTITION BY client_ip ORDER BY time) AS n QUALIFY n = 1",
+	} {
+		if c2, err := e.AthenaCost(ctx, q); err != nil || c2 == nil || c2.Bytes != albAll || strings.Join(c2.Tables, ",") != "alb_logs" {
+			t.Errorf("%q: %+v %v", q, c2, err)
+		}
+	}
 
 	// One day, by a time filter DuckDB pushes into the scan.
 	ts := func(t time.Time) string { return t.Format("2006-01-02 15:04:05") }

@@ -89,9 +89,15 @@ func (e *Engine) AthenaCost(ctx context.Context, query string) (*AthenaCost, err
 	if err := onlySelect(conn, query); err != nil {
 		return nil, nil
 	}
-	// One SELECT, so EXPLAIN in front of it is one statement too.
+	// EXPLAIN plans DuckDB's own printing of the statement it parsed, from
+	// the text as a bound value: one SELECT, with nothing of what was typed
+	// (comments, a semicolon) taken as SQL. Its plan is the same.
+	var printed string
+	if err := conn.QueryRowContext(ctx, "SELECT json_deserialize_sql(json_serialize_sql(?))", query).Scan(&printed); err != nil {
+		return nil, nil // not something DuckDB can print back: no estimate
+	}
 	var key, plan string
-	if err := conn.QueryRowContext(ctx, "EXPLAIN (FORMAT JSON) "+query).Scan(&key, &plan); err != nil {
+	if err := conn.QueryRowContext(ctx, "EXPLAIN (FORMAT JSON) "+printed).Scan(&key, &plan); err != nil {
 		return nil, err
 	}
 	scans, empty, err := planScans(plan)
