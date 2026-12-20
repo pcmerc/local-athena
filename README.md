@@ -1389,6 +1389,9 @@ You can also create your own tables and views, and they persist in the cache.
 
 ## Flags
 
+Flags take one dash or two: `--follow` and `-follow` are the same.
+`local-athena --help` lists them all.
+
 | Flag | Default | |
 |---|---|---|
 | `--since`, `--until` | | only files from these UTC days (`2026-12-01`, or `7d` for the last 7 days), judged by the `YYYY/MM/DD` folders |
