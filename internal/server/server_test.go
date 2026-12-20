@@ -170,6 +170,13 @@ func TestQueryFlow(t *testing.T) {
 	if code != 200 || out["rows"].([]any)[0].([]any)[0].(float64) != 200 {
 		t.Fatalf("query: %d %v", code, out)
 	}
+	// What it would cost on Athena comes with it: the files of alb_logs.
+	if a, ok := out["athena"].(map[string]any); !ok || a["files"].(float64) != 2 || a["cost"].(float64) <= 0 || a["price"].(float64) != engine.DefaultAthenaPrice {
+		t.Fatalf("athena: %v", out["athena"])
+	}
+	if _, out = do(t, ts, "POST", "/api/query", s.Token, `{"sql":"SELECT 42"}`); out["athena"] != nil {
+		t.Fatalf("athena for no table: %v", out["athena"])
+	}
 	code, out = do(t, ts, "POST", "/api/query", s.Token, `{"sql":"SELEC 1"}`)
 	if code != 400 || out["kind"] != "sql" {
 		t.Fatalf("bad sql: %d %v", code, out)
@@ -394,6 +401,22 @@ func TestEventsAPI(t *testing.T) {
 			t.Errorf("%s: %d %v", body, code, out)
 		}
 	}
+	// A timeline note: added with the event, edited later.
+	id := ev["id"].(string)
+	code, ed := do(t, ts, "POST", "/api/events", s.Token, `{"action":"edit","id":"`+id+`","time":"2026-12-15T14:06Z","label":"Deploy v2","note":"Saw 5xx on /pay.\r\nRolled back."}`)
+	if code != 200 || ed["note"] != "Saw 5xx on /pay.\nRolled back." || ed["time"] != "2026-12-15T14:06:00Z" || ed["edited"] == nil || ed["id"] != id {
+		t.Fatalf("edit: %d %v", code, ed)
+	}
+	for body, want := range map[string]int{
+		`{"action":"edit","id":"nope","time":"2026-12-15T14:06Z","label":"x"}`:                                                  404,
+		`{"action":"edit","id":"` + id + `","time":"2026-12-15T14:06Z","label":""}`:                                             400,
+		`{"action":"edit","id":"` + id + `","time":"2026-12-15T14:06Z","label":"x","note":"` + strings.Repeat("n", 4001) + `"}`: 400,
+		`{"action":"add","time":"2026-12-15T14:06Z","label":"x","note":"` + strings.Repeat("n\n", 101) + `"}`:                   400,
+	} {
+		if code, out := do(t, ts, "POST", "/api/events", s.Token, body); code != want {
+			t.Errorf("%.80s: %d %v, want %d", body, code, out, want)
+		}
+	}
 	if code, out := do(t, ts, "POST", "/api/events", s.Token, `{"action":"delete","id":"nope"}`); code != 404 {
 		t.Fatalf("delete unknown: %d %v", code, out)
 	}
@@ -542,5 +565,52 @@ func TestDeployCompareAPI(t *testing.T) {
 		if code, out := do(t, ts, "POST", "/api/deploy-compare", s.Token, body); code != 400 {
 			t.Errorf("%s: %d %v", body, code, out)
 		}
+	}
+}
+
+func TestBacktestAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, _ := do(t, ts, "POST", "/api/backtest", "", `{"rule":"5xx>2%"}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	// About 8 requests an hour: under 1000 from the first check to the last.
+	code, out := do(t, ts, "POST", "/api/backtest", s.Token, `{"rule":"requests<1000/1h"}`)
+	res, _ := out["results"].([]any)
+	if code != 200 || len(res) != 1 {
+		t.Fatalf("backtest: %d %v", code, out)
+	}
+	r := res[0].(map[string]any)
+	eps, _ := r["episodes"].([]any)
+	if r["rule"] != "requests<1000/1h" || r["table"] != "alb_logs" || r["fired"] != 1.0 || len(eps) != 1 || r["checks"].(float64) < 60 {
+		t.Fatalf("result: %v", r)
+	}
+	if ep := eps[0].(map[string]any); ep["end"] != nil || ep["start"] == "" {
+		t.Errorf("episode: %v", ep)
+	}
+	// An objective: its fast and slow burns, over the stretch asked for.
+	code, out = do(t, ts, "POST", "/api/backtest", s.Token, `{"rule":"availability=99%","from":"2026-12-15T12:00:00Z","to":"2026-12-15T18:00:00Z","table":"alb_logs"}`)
+	if res, _ := out["results"].([]any); code != 200 || len(res) != 2 || res[0].(map[string]any)["from"] != "2026-12-15T12:00:00Z" {
+		t.Fatalf("objective: %d %v", code, out)
+	}
+	for _, c := range []struct {
+		body string
+		code int
+	}{
+		{`{"rule":"5xx>"}`, 400},
+		{`{"rule":""}`, 400},
+		{`{"rule":"5xx>2%","from":"yesterday"}`, 400},
+		{`{"rule":"5xx>2%","table":"nope"}`, 400},
+		{`{"rule":"5xx>2%","from":"2026-12-15T12:00:00Z","to":"2026-12-15T11:00:00Z"}`, 400},
+	} {
+		if code, out := do(t, ts, "POST", "/api/backtest", s.Token, c.body); code != c.code {
+			t.Errorf("%s: %d %v, want %d", c.body, code, out, c.code)
+		}
+	}
+	// One test at a time.
+	s.backtesting.Lock()
+	code, out = do(t, ts, "POST", "/api/backtest", s.Token, `{"rule":"5xx>2%"}`)
+	s.backtesting.Unlock()
+	if code != 429 {
+		t.Errorf("while busy: %d %v", code, out)
 	}
 }

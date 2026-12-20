@@ -21,6 +21,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/plainfile"
 	"github.com/pcmerc/local-athena/internal/queries"
+	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/termsafe"
 )
 
@@ -32,6 +33,8 @@ type REPL struct {
 	Mode        string    // output format; default table
 	Limit       int       // max rows printed; 0 = all
 	Timer       bool
+	Cost        bool             // print what each query would cost on Athena
+	Redactor    *redact.Redactor // redacts every value printed, if set (see Printer)
 	HistoryPath string
 	Queries     *queries.Store // saved queries; nil when off
 
@@ -98,7 +101,7 @@ func (r *REPL) Exec(ctx context.Context, stmt string) error {
 	}()
 
 	started := time.Now()
-	p := &Printer{W: r.out, Mode: r.Mode, Width: r.width(), Terminal: r.terminal()}
+	p := &Printer{W: r.out, Mode: r.Mode, Width: r.width(), Terminal: r.terminal(), Redactor: r.Redactor}
 	res, err := p.Print(qctx, r.Engine, stmt, r.Limit)
 	if err != nil {
 		if errors.Is(err, engine.ErrCancelled) {
@@ -120,6 +123,12 @@ func (r *REPL) Exec(ctx context.Context, stmt string) error {
 	}
 	if r.Timer {
 		fmt.Fprintf(r.Err, "Run time: %.3f s\n", time.Since(started).Seconds())
+	}
+	if r.Cost {
+		// A guide: an estimate that fails is left out.
+		if c, err := r.Engine.AthenaCost(ctx, stmt); err == nil && c != nil {
+			fmt.Fprintln(r.Err, engine.FormatAthenaCost(c))
+		}
 	}
 	r.last = stmt
 	return nil
@@ -168,6 +177,7 @@ const help = `SQL statements end with ;  Ctrl+C cancels a running query, Ctrl+D 
 .limit [N]              Show at most N rows (0 = all)
 .output [FILE]          Send results to FILE; .output alone goes back to the screen
 .timer on|off           Show how long each query takes
+.cost on|off            Show what each query would cost on Athena
 .reload                 Import new log files
 .quit                   Exit`
 
@@ -327,6 +337,15 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 			r.Timer = false
 		default:
 			return errors.New("usage: .timer on|off")
+		}
+	case ".cost":
+		switch arg(0) {
+		case "on":
+			r.Cost = true
+		case "off":
+			r.Cost = false
+		default:
+			return errors.New("usage: .cost on|off")
 		}
 	case ".output", ".o":
 		if r.outFile != nil {

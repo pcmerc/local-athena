@@ -70,9 +70,32 @@
         <form class="events-form" id="events-form">
           <label><span>Time <span class="muted">(UTC)</span></span><input type="datetime-local" id="ev-time" step="60" required></label>
           <label>What happened<input type="text" id="ev-label" maxlength="200" required autocomplete="off" placeholder="Deploy v1.4.2"></label>
-          <button class="btn small" type="submit">Add event</button>
+          <label><span>Note <span class="muted">(optional: what you saw, what you tried)</span></span><textarea id="ev-note" rows="3" maxlength="4000"
+            placeholder="5xx on /checkout from 14:02; rolled back at 14:09"></textarea></label>
+          <div class="ev-btns"><button class="btn small" type="submit" id="ev-submit">Add event</button>
+            <button class="btn ghost small hidden" type="button" id="ev-cancel">Cancel</button></div>
         </form>
         <div class="pop-note" id="events-note"></div>
+      </div>
+    </div>
+    <div class="bt-wrap hidden" id="bt-wrap">
+      <button class="btn ghost small" id="dash-backtest" aria-expanded="false" aria-controls="bt-pop"
+        title="Replay an alert rule over these logs: when it would have fired, and for how long">Test an alert</button>
+      <div class="pop bt-pop hidden" id="bt-pop" role="dialog" aria-label="Test an alert against the logs">
+        <div class="pop-title">Test an alert against the logs</div>
+        <form class="events-form" id="bt-form">
+          <label><span>Rule <span class="muted">(as --alert or --slo takes it)</span></span>
+            <input type="text" id="bt-rule" maxlength="300" required autocomplete="off" spellcheck="false" list="bt-rules" placeholder="5xx>2%"></label>
+          <datalist id="bt-rules"></datalist>
+          <div class="bt-span" role="radiogroup" aria-label="Logs to replay">
+            <label><input type="radio" name="bt-span" value="shown" checked> The range on show</label>
+            <label><input type="radio" name="bt-span" value="all"> All the logs</label>
+          </div>
+          <div class="ev-btns"><button class="btn small" type="submit" id="bt-submit">Test</button>
+            <button class="btn ghost small hidden" type="button" id="bt-clear" title="Clear the results and the shading on the charts">Clear</button></div>
+        </form>
+        <div class="bt-results" id="bt-results" aria-live="polite"></div>
+        <div class="pop-note" id="bt-note"></div>
       </div>
     </div>
     <label class="dash-auto hidden" id="dash-auto-wrap"

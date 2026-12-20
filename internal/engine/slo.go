@@ -210,12 +210,7 @@ WHERE time > hi - INTERVAL '%d seconds' AND time <= hi AND %s{route}`,
 	}
 	budget := 1 - s.Target/100
 	for i, w := range burnWindows {
-		b := Burn{Window: fmtWindow(w), Seconds: int(w / time.Second), Requests: counts[2*i], Bad: counts[2*i+1]}
-		if b.Requests >= minAlertRequests {
-			r := float64(b.Bad) / float64(b.Requests) / budget
-			b.Rate = &r
-		}
-		st.Burn = append(st.Burn, b)
+		st.Burn = append(st.Burn, newBurn(w, counts[2*i], counts[2*i+1], budget))
 	}
 	if st.Requests == 0 {
 		return st, nil
@@ -238,6 +233,18 @@ WHERE time > hi - INTERVAL '%d seconds' AND time <= hi AND %s{route}`,
 		}
 	}
 	return st, nil
+}
+
+// newBurn is the burn rate over a window that held requests, bad of them,
+// against an error budget (a fraction of requests); no rate with too few
+// requests to say.
+func newBurn(w time.Duration, requests, bad int64, budget float64) Burn {
+	b := Burn{Window: fmtWindow(w), Seconds: int(w / time.Second), Requests: requests, Bad: bad}
+	if requests >= minAlertRequests {
+		r := float64(bad) / float64(requests) / budget
+		b.Rate = &r
+	}
+	return b
 }
 
 // burnPair is the long and short window burn rates of burn alert i.

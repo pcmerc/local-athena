@@ -38,6 +38,16 @@ func (e *Engine) ExportRedactedCSV(ctx context.Context, query, id string, w io.W
 	return e.exportCSV(ctx, query, id, w, e.opts.Redactor)
 }
 
+// RedactCell is a query's value v, of type typ, in a redacted copy: a
+// number, a time or the like as it is, and anything else as text,
+// redacted as role says (ColumnRole of its column's name).
+func RedactCell(rd *redact.Redactor, role redact.Role, v any, typ string) any {
+	if v == nil || plainValue(v) {
+		return v
+	}
+	return rd.Value(role, TextValue(v, typ))
+}
+
 // plainValue reports whether v, a value from a query, says nothing a
 // person could be told by: a number, a time, a truth value, an interval.
 func plainValue(v any) bool {

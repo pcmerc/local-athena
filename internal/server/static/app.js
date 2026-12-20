@@ -178,7 +178,9 @@
         finish.push(() => (ev.label = `${m.label} (${changeDetail(c)})`));
       } else {
         text(ev.label, (v) => (ev.label = v));
+        text(ev.note, (v) => (ev.note = v));
         if (m.source && ev.source) add({ col: "source_file", value: ev.source }, (v) => (ev.source = v));
+        else if (m.author) add({ col: "actor", value: m.author }, (v) => (ev.source = "by " + v));
       }
     }
     text(r.peak, (v) => (r.peak = v));
@@ -641,6 +643,7 @@
     if (!d.columns.length) { status.append("Done in ", el("b", { text: fmtMs(d.elapsed_ms) }), "."); return; }
     status.append(el("b", { text: fmtInt(d.rows.length) }), d.rows.length === 1 ? " row" : " rows",
       d.truncated ? ` (first ${fmtInt(d.limit)}; Download CSV gets them all)` : "", " · ", el("b", { text: fmtMs(d.elapsed_ms) }));
+    if (d.athena) status.append(" · ", athenaCost(d.athena));
     $("copy").disabled = false;
     $("download").disabled = false;
     shown = { res, order: d.rows.map((_, i) => i), sortCol: -1, sortDir: 0, rendered: 0 };
@@ -655,6 +658,28 @@
     renderMore();
     $("grid-wrap").scrollTop = 0;
     setResultMode((tabs[active] && tabs[active].mode) || "table");
+  }
+
+  // Dollars with two significant digits past the cents under $1, as the
+  // command line writes them.
+  function fmtDollars(d) {
+    if (d >= 1 || d === 0) return `$${d.toFixed(2)}`;
+    return `$${d.toFixed(Math.max(2, Math.min(8, -Math.floor(Math.log10(d)) + 1)))}`;
+  }
+
+  // What the query would cost on Athena, and how that was worked out.
+  function athenaCost(c) {
+    const cost = c.day_cost > 0 ? c.day_cost : c.cost;
+    const lines = [`Athena would read ${fmtBytes(c.bytes)} in ${fmtInt(c.files)} ${c.files === 1 ? "file" : "files"} of ${c.tables.join(", ")}: about ${fmtDollars(c.cost)}.`];
+    if (c.day_cost > 0) {
+      const days = c.day_from ? (c.day_to !== c.day_from ? `${c.day_from} to ${c.day_to}` : c.day_from) : "none of the days the logs hold";
+      lines.push(`Partitioned by day, it reads only the days the query's time filter covers (${days}, ${fmtBytes(c.day_bytes)}): about ${fmtDollars(c.day_cost)}.`);
+    } else if (c.per_day > 0 && c.per_day < c.cost) {
+      lines.push(`Partitioned by day, each day of logs costs about ${fmtDollars(c.per_day)}; a time filter on the query reads only its days.`);
+    }
+    if (c.columnar) lines.push("Some files are Parquet, of which Athena reads only the columns named: it costs less than this.");
+    lines.push(`At $${c.price} a TB scanned, rounded up to the MB, 10 MB a query at least. Gzip text can't be read in part, so every column counts.`);
+    return el("span", { class: "athena", tabindex: "0", title: lines.join("\n") }, "on Athena ≈ ", el("b", { text: fmtDollars(cost) }));
   }
 
   function fmtMs(ms) { return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`; }
@@ -1476,7 +1501,8 @@
   function currentMarks() {
     if (!dashData) return [];
     const from = parseTs(dashData.from), to = parseTs(dashData.to);
-    const saved = (dashData.events || []).map((e) => ({ time: parseTs(e.time), label: e.label, id: e.id, source: e.source }));
+    const saved = (dashData.events || []).map((e) => ({ time: parseTs(e.time), label: e.label, id: e.id, source: e.source,
+      note: e.note || "", author: e.author || "", edited: e.edited || "" }));
     const key = (m) => m.time.getTime() + "~" + m.label;
     const have = new Set(saved.map(key));
     const fromLink = linkMarks.filter((m) => m.time >= from && m.time < to && !have.has(key(m)));
@@ -1510,6 +1536,8 @@
     renderCharts();
   });
   const evBtn = $("dash-events"), evPop = $("events-pop");
+  // evEditing is the id of the event the form is changing, or null.
+  let evEditing = null;
   const evEditable = () => !!(info && info.events && info.events.editable);
   function renderEvents() {
     const marks = currentMarks();
@@ -1518,7 +1546,15 @@
     list.replaceChildren();
     if (!marks.length) list.append(el("li", { class: "none", text: "None yet." }));
     for (const m of marks) {
-      const li = el("li", {}, el("time", { datetime: m.time.toISOString(), text: fmtWhen(m.time) }), el("span", { class: "what", text: m.label }));
+      const what = el("span", { class: "what" }, m.label);
+      if (m.note) {
+        const n = el("span", { class: "note", text: m.note, title: "Click to show it all" });
+        n.addEventListener("click", () => n.classList.toggle("open"));
+        what.append(n);
+      }
+      const meta = [m.author && "by " + m.author, m.edited && "edited " + fmtWhen(parseTs(m.edited))].filter(Boolean).join(" · ");
+      if (meta) what.append(el("span", { class: "sub", text: meta }));
+      const li = el("li", { class: m.id && m.id === evEditing ? "editing" : "" }, el("time", { datetime: m.time.toISOString(), text: fmtWhen(m.time) }), what);
       if (dashData && dashData.kind === "http") li.append(el("button", { type: "button", class: "cmp-open", text: "Before/after",
         title: "Compare the requests before and after this", onclick: () => { closeEvents(false); openCompare(m.time, m.label); } }));
       if (m.detected) {
@@ -1530,8 +1566,11 @@
         if (evEditable()) li.append(el("button", { type: "button", text: "Save", title: "Keep this event here",
           onclick: () => saveEvent(m.time, m.label, m).catch((e) => evNote(e.message)) }));
       } else if (m.source) li.append(el("span", { class: "src", text: m.source, title: "From --events " + m.source }));
-      else if (m.id && evEditable()) li.append(el("button", { type: "button", class: "x", text: "×", "aria-label": "Delete event: " + m.label,
-        title: "Delete this event", onclick: () => deleteEvent(m) }));
+      else if (m.id && evEditable()) li.append(
+        el("button", { type: "button", class: "edit", text: m.note ? "Edit" : "Add note", "aria-label": "Edit event: " + m.label,
+          title: "Change this event's time, label or note", onclick: () => startEdit(m) }),
+        el("button", { type: "button", class: "x", text: "×", "aria-label": "Delete event: " + m.label,
+          title: "Delete this event", onclick: () => deleteEvent(m) }));
       list.append(li);
     }
     $("ev-deploys-wrap").classList.toggle("hidden", !dashData || dashData.deploys == null);
@@ -1553,8 +1592,29 @@
     evBtn.setAttribute("aria-expanded", "true");
     (evEditable() ? $("ev-label") : evPop.querySelector("button") || evBtn).focus();
   }
+  function startEdit(m) {
+    evEditing = m.id;
+    $("ev-time").value = toLocalInput(m.time);
+    $("ev-label").value = m.label;
+    $("ev-note").value = m.note || "";
+    $("ev-submit").textContent = "Save changes";
+    $("ev-cancel").classList.remove("hidden");
+    evNote("", false);
+    renderEvents();
+    $("ev-note").focus();
+  }
+  function stopEdit() {
+    if (evEditing == null) return;
+    evEditing = null;
+    $("ev-label").value = $("ev-note").value = "";
+    $("ev-submit").textContent = "Add event";
+    $("ev-cancel").classList.add("hidden");
+    renderEvents();
+  }
+  $("ev-cancel").addEventListener("click", () => { stopEdit(); $("ev-label").focus(); });
   function closeEvents(focusButton) {
     if (evPop.classList.contains("hidden")) return;
+    stopEdit();
     evPop.classList.add("hidden");
     evBtn.setAttribute("aria-expanded", "false");
     if (focusButton) evBtn.focus();
@@ -1568,8 +1628,8 @@
     if (!e.target.closest(".events-wrap") && !(e.shiftKey && e.target.closest(".chart-svg"))) closeEvents(false);
   });
   const evNote = (text, error = true) => { $("events-note").classList.toggle("error", error); $("events-note").textContent = text; };
-  async function saveEvent(time, label, fromLink) {
-    const ev = await api("/api/events", { action: "add", time: time.toISOString(), label });
+  async function saveEvent(time, label, fromLink, note = "") {
+    const ev = await api("/api/events", { action: "add", time: time.toISOString(), label, note });
     if (fromLink) {
       linkMarks = linkMarks.filter((m) => m !== fromLink);
       writeLink();
@@ -1589,22 +1649,187 @@
       if (e.kind !== "not_found") return evNote(e.message);
     }
     dashData.events = (dashData.events || []).filter((e) => e.id !== m.id);
+    if (evEditing === m.id) stopEdit();
     renderCharts();
     renderEvents();
     evBtn.focus();
   }
+  // updateEvent saves an edit, and puts the event back where it now is.
+  async function updateEvent(id, time, label, note) {
+    const ev = await api("/api/events", { action: "edit", id, time: time.toISOString(), label, note });
+    const from = parseTs(dashData.from), to = parseTs(dashData.to), t = parseTs(ev.time);
+    dashData.events = (dashData.events || []).filter((e) => e.id !== id);
+    if (t >= from && t < to) dashData.events.push(ev);
+    renderCharts();
+    return ev;
+  }
   $("events-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const t = $("ev-time").value, label = cleanLabel($("ev-label").value);
+    const t = $("ev-time").value, label = cleanLabel($("ev-label").value), note = $("ev-note").value;
     if (!t || !label) return;
+    const when = new Date(t + (t.length === 16 ? ":00Z" : "Z"));
     try {
-      await saveEvent(new Date(t + (t.length === 16 ? ":00Z" : "Z")), label);
-      $("ev-label").value = "";
+      if (evEditing != null) {
+        const id = evEditing;
+        await updateEvent(id, when, label, note);
+        stopEdit();
+        if (!currentMarks().some((m) => m.id === id)) evNote("Saved. It is now outside the range on show.", false);
+        return;
+      }
+      await saveEvent(when, label, null, note);
+      $("ev-label").value = $("ev-note").value = "";
       if (!currentMarks().some((m) => m.label === label)) evNote("Saved. It is outside the range on show.", false);
     } catch (err) {
       evNote(err.message);
     }
   });
+
+  // ------------------------------------------------------ test an alert
+  // Test an alert replays a rule over the logs (POST /api/backtest): when
+  // it would have fired and for how long, checked as the live check would
+  // have, so a threshold can be tuned before it pages anyone. Each time it
+  // fired is shaded on the charts; a click on one zooms to it.
+  const btBtn = $("dash-backtest"), btPop = $("bt-pop");
+  // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
+  let btShown = null, btBusy = false;
+  const BT_EXAMPLES = ["5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "stale>20m",
+    "anomaly", "suspects", "availability=99.9%", "latency=p95<500ms"];
+  const btNote = (text, error = true) => { $("bt-note").classList.toggle("error", error); $("bt-note").textContent = text; };
+  function btSpans(t0, bucketMs) {
+    if (!btShown || !dashData || btShown.table !== dashData.table) return [];
+    return btShown.spans.map((s) => ({ a: (s.from.getTime() - t0) / bucketMs, b: (s.to.getTime() - t0) / bucketMs }));
+  }
+  function btFiring(from, to) {
+    if (!btShown || !dashData || btShown.table !== dashData.table) return false;
+    return btShown.spans.some((s) => s.from < to && s.to > from);
+  }
+  function openBT() {
+    if (!dashData) return;
+    closeEvents(false);
+    const dl = $("bt-rules"), seen = new Set();
+    dl.replaceChildren();
+    for (const r of [...((info && info.rules) || []), ...BT_EXAMPLES]) {
+      if (seen.has(r)) continue;
+      seen.add(r);
+      dl.append(el("option", { value: r }));
+    }
+    const filters = Object.keys(dash.filter).filter((k) => k !== "source");
+    if (!btBusy && !$("bt-results").childElementCount) btNote(filters.length ? "A rule reads every request (or its route's), not the filters on show." : "", false);
+    btPop.classList.remove("hidden");
+    btBtn.setAttribute("aria-expanded", "true");
+    $("bt-rule").focus();
+  }
+  function closeBT(focusButton) {
+    if (btPop.classList.contains("hidden")) return;
+    btPop.classList.add("hidden");
+    btBtn.setAttribute("aria-expanded", "false");
+    if (focusButton) btBtn.focus();
+  }
+  btBtn.addEventListener("click", () => (btPop.classList.contains("hidden") ? openBT() : closeBT(false)));
+  btPop.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeBT(true); }
+  });
+  document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".bt-wrap")) closeBT(false); });
+  $("bt-clear").addEventListener("click", () => {
+    btShown = null;
+    $("bt-results").replaceChildren();
+    $("bt-clear").classList.add("hidden");
+    btNote("", false);
+    if (dashData && view === "dashboard") renderCharts();
+    $("bt-rule").focus();
+  });
+  $("bt-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const rule = $("bt-rule").value.trim();
+    if (btBusy || !dashData || !rule) return;
+    const all = btPop.querySelector('input[name="bt-span"]:checked').value === "all";
+    const body = { rule, table: dashData.table };
+    if (!all) {
+      body.from = parseTs(dashData.from).toISOString();
+      body.to = parseTs(dashData.to).toISOString();
+    }
+    const table = dashData.table, submit = $("bt-submit");
+    btBusy = true;
+    submit.disabled = true;
+    submit.textContent = "Testing…";
+    btNote("", false);
+    try {
+      const r = await api("/api/backtest", body);
+      renderBT(r, table, rule);
+    } catch (err) {
+      btNote(err.kind === "busy" ? "Another test is running. Try again once it's done." : err.message);
+    } finally {
+      btBusy = false;
+      submit.disabled = false;
+      submit.textContent = "Test";
+      // The button had the focus, and lost it while disabled.
+      if (!btPop.classList.contains("hidden") && (!document.activeElement || document.activeElement === document.body)) submit.focus();
+    }
+  });
+  // btLen is a length in seconds: 40 s, 12 min, 5.5 h.
+  const btLen = (s) => s < 60 ? `${Math.round(s)} s` : fmtSpan(s);
+  const btTimes = (n) => n === 1 ? "once" : n === 2 ? "twice" : fmtInt(n) + " times";
+  const btEvery = (s) => s === 60 ? "once a minute" : s === 3600 ? "once an hour" : "once every " + btLen(s);
+  // btWhen: 14:05 – 14:40 UTC, with the day where they differ from the range's.
+  function btWhen(from, to) {
+    if (!to) return fmtWhen(from) + " UTC, still firing at the end";
+    return dayStr(from) === dayStr(to) ? `${fmtWhen(from)} – ${hhmm(to)} UTC` : `${fmtWhen(from)} – ${fmtWhen(to)} UTC`;
+  }
+  function renderBT(r, table, rule) {
+    const box = $("bt-results");
+    box.replaceChildren();
+    const res = r.results || [];
+    const spans = [];
+    for (const b of res) {
+      const div = el("div", { class: "bt-res" });
+      const head = el("div", { class: "bt-head" }, el("b", { text: b.rule }), b.table !== table ? " on " + b.table : "", ": ");
+      div.append(head);
+      if (b.error) {
+        head.append(el("span", { class: "bt-verdict", text: "can't test: " + b.error }));
+        box.append(div);
+        continue;
+      }
+      const from = parseTs(b.from), to = parseTs(b.to), span = (to - from) / 1000;
+      const of = ` in ${btLen(span)} of logs`;
+      if (!b.fired) {
+        div.classList.add("quiet");
+        head.append(el("span", { class: "bt-verdict", text: "would not have fired" }), of);
+        if (b.worst) head.append(`; at worst ${b.worst} (${fmtWhen(parseTs(b.worst_at))} UTC)`);
+      } else {
+        div.classList.add("fired");
+        head.append(el("span", { class: "bt-verdict", text: "would have fired " + btTimes(b.fired) }), of,
+          `, for ${btLen(b.firing_seconds)} in all` + (span > 0 ? ` (${fmtPct(100 * b.firing_seconds / span)} of the time)` : ""));
+        if (b.again) head.append(`, and ${btTimes(b.again)} more while firing`);
+        const list = el("ul", { class: "events-list" });
+        for (const ep of b.episodes || []) {
+          const a = parseTs(ep.start), z = ep.end ? parseTs(ep.end) : to;
+          spans.push({ from: a, to: z });
+          const val = ep.value + (ep.peak && ep.peak !== ep.value ? "; at worst " + ep.peak : "") +
+            (ep.flaps ? `; cleared and came back ${btTimes(ep.flaps)}` : "");
+          list.append(el("li", {}, el("button", { type: "button", class: "bt-ep", title: "Zoom the dashboard to this",
+            onclick: () => {
+              // A little either side, to see it start and end.
+              const pad = Math.max(10 * 60000, (z - a) / 2);
+              zoomTo(new Date(a.getTime() - pad), new Date(z.getTime() + pad));
+            } },
+          el("time", { datetime: a.toISOString(), text: btWhen(a, ep.end ? z : null) }),
+          el("span", { class: "val", text: val }), el("span", { class: "len", text: btLen(ep.seconds) }))));
+        }
+        div.append(list);
+        if (b.more) div.append(el("div", { class: "bt-more", text: `… and ${fmtInt(b.more)} earlier, not listed` }));
+      }
+      let how = `Checked ${fmtInt(b.checks)} times, ${btEvery(b.every_seconds)}`;
+      if (b.unknown && b.checks) how += `; ${fmtPct(100 * b.unknown / b.checks)} of checks couldn't judge: ${b.unknown_why || "too few requests"}`;
+      if (b.note) how += "; " + b.note;
+      div.append(el("div", { class: "bt-how", text: how + "." }));
+      box.append(div);
+    }
+    if (!res.length) box.append(el("div", { class: "bt-res", text: "Nothing to test." }));
+    btShown = spans.length ? { table, rule, spans } : null;
+    $("bt-clear").classList.toggle("hidden", !res.length);
+    btNote(r.quiet_seconds ? `An alert is resolved once clear for ${btLen(r.quiet_seconds)} (--alert-quiet); back sooner, it is the same alert.` : "", false);
+    if (dashData && view === "dashboard") renderCharts();
+  }
 
   // ------------------------------------------------------ incident report
   // Report saves the dashboard as on show, for a postmortem or a ticket:
@@ -1763,7 +1988,8 @@
       // [label, value for people, key, value]
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), filterValue(k, d.filter[k]), k, d.filter[k]]),
       peak: $("dash-peak").textContent, link, linkState, linkMarks, nodes, kpis, slos, panels, generated: new Date(), approx: !!d.approx,
-      events: currentMarks().map((m) => ({ mark: m, when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
+      events: currentMarks().map((m) => ({ mark: m, when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, note: m.note || "",
+        source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || (m.author ? "by " + m.author : "") })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
   }
@@ -1827,10 +2053,12 @@
     body.append(el("h1", { text: r.title }), dl);
 
     if (r.events.length) {
-      const tb = el("tbody");
-      for (const ev of r.events) tb.append(el("tr", {}, el("td", { text: ev.when + " UTC" }), el("td", { class: "wrap", text: ev.label }), el("td", { text: ev.source })));
+      const tb = el("tbody"), notes = r.events.some((ev) => ev.note);
+      for (const ev of r.events) tb.append(el("tr", {}, el("td", { text: ev.when + " UTC" }), el("td", { class: "wrap", text: ev.label }),
+        ...(notes ? [el("td", { class: "wrap note", text: ev.note })] : []), el("td", { text: ev.source })));
       body.append(el("h2", { text: "Events" }), el("section", { class: "panel" }, el("div", { class: "mini-wrap" },
-        el("table", { class: "mini" }, el("thead", {}, el("tr", {}, el("th", { text: "time" }), el("th", { text: "what happened" }), el("th", { text: "source" }))), tb))));
+        el("table", { class: "mini" }, el("thead", {}, el("tr", {}, el("th", { text: "time" }), el("th", { text: "what happened" }),
+          ...(notes ? [el("th", { text: "note" })] : []), el("th", { text: "source" }))), tb))));
     }
     body.append(el("h2", { text: "Figures" }), r.nodes.kpis);
     if (r.slos.length) body.append(el("h2", { text: "Objectives" }), r.nodes.slos);
@@ -1885,6 +2113,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 .report .chart-svg { width: 100%; height: auto; }
 .report .kpi .sub { white-space: normal; }
 .report .mini td { white-space: normal; overflow-wrap: anywhere; }
+.report .mini td.note { white-space: pre-wrap; min-width: 16em; }
 .report .mini tbody tr { cursor: default; }
 .report .mini tbody tr:hover td { background: none; }
 .report .panel.wide .mini-wrap { max-height: none; }
@@ -1901,6 +2130,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // make emphasis, code, links, HTML, entities, math or a table cell's end
   // anywhere in a line. (Line-start marks such as # never come first here.)
   const mdEsc = (s) => visible(String(s)).replace(/[\r\n\t]+/g, " ").replace(/[\\`*_[\]<>|~&$]/g, "\\$&");
+  // A line of text on a line of its own: mdEsc's, and a mark that would
+  // start a heading, a quote, a list or a rule at its start escaped too
+  // (and no indent, which would make it code).
+  const mdLine = (s) => mdEsc(String(s).trimStart()).replace(/^([#>+=-])/, "\\$1").replace(/^(\d+)([.)])/, "$1\\$2");
   function mdFence(text) {
     const run = Math.max(0, ...(String(text).match(/`+/g) || []).map((m) => m.length));
     const f = "`".repeat(Math.max(3, run + 1));
@@ -1927,6 +2160,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (r.approx) out.push("- **≈:** percentiles read from per\\-minute summaries, within a few percent; the counts are exact");
     out.push("");
     if (r.events.length) out.push("## Events", "", mdTable(["Time (UTC)", "What happened", "Source"], r.events.map((e) => [e.when, e.label, e.source])), "");
+    // Timeline notes, each as a quote under its event.
+    const noted = r.events.filter((e) => e.note);
+    if (noted.length) {
+      out.push("## Notes", "");
+      for (const e of noted) {
+        out.push(`**${mdEsc(e.when)} UTC, ${mdEsc(e.label)}**` + (e.source ? ` (${mdEsc(e.source)})` : ""), "");
+        out.push(...e.note.split("\n").map((l) => (l.trim() ? "> " + mdLine(l) : ">")), "");
+      }
+    }
     out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
     if (r.peak) out.push(`Error rate, ${mdEsc(r.peak)}`, "");
     out.push("The charts are in the HTML report.", "");
@@ -2072,6 +2314,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function renderDashControls() {
     $("dash-back").disabled = !dashHistory.length;
     const d = dashData;
+    const httpDash = !!d && (!d.kind || d.kind === "http");
+    $("bt-wrap").classList.toggle("hidden", !httpDash);
+    if (!httpDash) closeBT(false);
     document.querySelectorAll("#dash-presets button").forEach((b) => {
       const last = +b.dataset.last;
       b.classList.toggle("active", dash.last === last);
@@ -2537,7 +2782,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // marks: events to draw, [{pos (in buckets from the left), label, link}];
   // markLabels: write their labels (on one chart of a stack is enough).
   // band: a normal range drawn behind, { lo: [], hi: [], out: [{ v, dir } | null] }.
-  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick, onMark, marks = [], markLabels = false, band = null }) {
+  // spans: stretches shaded behind, [{ a, b }] in buckets from the left.
+  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick, onMark, marks = [], markLabels = false, band = null, spans = [] }) {
     plot.replaceChildren();
     // Room for the axis labels grows with the text size.
     const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
@@ -2575,6 +2821,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       svg.append(t);
     }
     const base = y(Math.max(sc.min, 0));
+    for (const s of spans) {
+      const a = Math.max(0, s.a), b = Math.min(n, s.b);
+      if (b > a) svg.append(svgEl("rect", { x: x(a), y: T, width: Math.max(1, (b - a) * bw), height: ph, class: "fired-span" }));
+    }
     if (band) {
       // One shape per run of buckets that have a range, stepped like the bars.
       let top = [], bottom = [];
@@ -2726,17 +2976,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const t0 = pts.length ? pts[0].t.getTime() : 0;
     const marks = currentMarks().map((m) => ({ ...m, pos: (m.time.getTime() - t0) / bucketMs }))
       .filter((m) => m.pos >= 0 && m.pos < pts.length);
+    const spans = btSpans(t0, bucketMs).filter((s) => s.b > 0 && s.a < pts.length);
     const bands = {
       requests: normalBand(pts, "reqLo", "reqHi", "requests", "requests"),
       errors: normalBand(pts, "r5Lo", "r5Hi", "r5", "r5"),
       latency: normalBand(pts, "p95Lo", "p95Hi", "p95", "p95"),
     };
-    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true, band: bands.requests }));
-    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks, band: bands.errors }));
-    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks, band: bands.latency }));
+    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true, band: bands.requests, spans }));
+    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks, band: bands.errors, spans }));
+    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks, band: bands.latency, spans }));
     const phases = phaseSeries();
     $("chart-phases").classList.toggle("hidden", !phases.length);
-    if (phases.length) charts.push(drawChart($("chart-phases"), pts, phases, { stacked: true, fmt: fmtSec, marks }));
+    if (phases.length) charts.push(drawChart($("chart-phases"), pts, phases, { stacked: true, fmt: fmtSec, marks, spans }));
     $("phase-share").textContent = phases.length ? phaseShare(pts) : "";
     renderHeat(marks);
     renderLatHeat(marks);
@@ -2751,6 +3002,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           el("i", { class: "c-band" }), bandName[id]));
       }
       if (id === "latency" && dashData.approx) lg.append(el("span", { class: "lg muted", title: APPROX_NOTE, text: "≈ from per-minute summaries" }));
+      if (id === "errors" && spans.length) lg.append(el("span", { class: "lg", title: "When the rule tested (Test an alert) would have been firing" },
+        el("i", { class: "c-fired" }), "would have fired: " + btShown.rule));
     }
     let peak = -1;
     pts.forEach((p, i) => { if (p.s5xx > 0 && (peak < 0 || p.r5 > pts[peak].r5)) peak = i; });
@@ -2760,7 +3013,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     charts.bucketMs = bucketMs;
   }
 
-  function drawChart(fig, pts, series, { stacked = false, fmt, marks, markLabels, band }) {
+  function drawChart(fig, pts, series, { stacked = false, fmt, marks, markLabels, band, spans }) {
     const n = pts.length;
     const multiDay = n && dayStr(pts[0].t) !== dayStr(pts[n - 1].t);
     const chart = plotChart(fig.querySelector(".plot"), {
@@ -2775,7 +3028,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       },
       onClick: (i) => zoomAround(i),
       onMark: (i) => openEvents(pts[i].t),
-      marks, markLabels, band,
+      marks, markLabels, band, spans,
     });
     chart.onDrag = (a, b) => { for (const c of charts) c.showSelection(a, b); };
     return chart;
@@ -2798,8 +3051,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const p = charts.pts[i];
     const end = new Date(p.t.getTime() + charts.bucketMs);
     if (dashData.kind && dashData.kind !== "http") return boardTip(ev, p, end);
+    const fired = btFiring(p.t, end);
     showTip(ev,
       el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
+      ...(fired ? [el("div", { class: "bt-tip", text: "Would have fired: " + btShown.rule })] : []),
       tipRow("", "Requests", fmtInt(p.requests)),
       ...STATUS_SERIES.filter((s) => p[s.key]).map((s) => tipRow(s.cls, s.label, fmtInt(p[s.key]))),
       ...(p.own5 ? [tipRow("c-5xx", "5xx " + L().own_5xx, fmtInt(p.own5))] : []),
@@ -2812,7 +3067,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...phaseSeries().filter((s) => p[s.key] != null).map((s) => tipRow(s.cls, s.label + " (avg)", fmtSec(p[s.key]))),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
         .map((m) => el("div", { class: "ev" + markClass(m) }, el("time", { text: hhmm(m.time) }),
-          el("span", { text: m.label + (m.detail ? ` (${m.detail.length > 160 ? m.detail.slice(0, 160) + "…" : m.detail})` : "") }))));
+          el("span", { text: m.label + (m.detail ? ` (${m.detail.length > 160 ? m.detail.slice(0, 160) + "…" : m.detail})` : "") },
+            ...(m.note ? [el("div", { class: "ev-note", text: [...m.note].length > 200 ? [...m.note].slice(0, 199).join("") + "…" : m.note })] : [])))));
   }
 
   // ---- tables

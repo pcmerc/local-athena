@@ -17,6 +17,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/ask"
@@ -56,6 +57,9 @@ type Server struct {
 	bindHost string
 	http     *http.Server
 	listener net.Listener
+	// backtesting: a rule is being tested against the logs; one at a time,
+	// since a test reads every minute of them.
+	backtesting sync.Mutex
 }
 
 // New creates a server with a fresh random token.
@@ -159,6 +163,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/redact", s.api(s.redact))
 	mux.HandleFunc("POST /api/ask", s.api(s.ask))
 	mux.HandleFunc("POST /api/events", s.api(s.events))
+	mux.HandleFunc("POST /api/backtest", s.api(s.backtest))
 	mux.HandleFunc("POST /api/export", s.export)
 	mux.HandleFunc("GET /api/queries", s.api(s.listQueries))
 	mux.HandleFunc("GET /api/queries/{name}", s.api(s.getQuery))
@@ -435,7 +440,17 @@ func (s *Server) query(r *http.Request) (any, error) {
 	}
 	limit = min(limit, maxLimit)
 	// The request's context: closing the tab or aborting the fetch stops the query.
-	return s.Engine.Query(r.Context(), req.SQL, limit, req.QueryID)
+	res, err := s.Engine.Query(r.Context(), req.SQL, limit, req.QueryID)
+	if err != nil {
+		return nil, err
+	}
+	// What it would cost on Athena: a guide, so a failure leaves it out.
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	if c, err := s.Engine.AthenaCost(ctx, req.SQL); err == nil {
+		res.Athena = c
+	}
+	return res, nil
 }
 
 func (s *Server) cancel(r *http.Request) (any, error) {
@@ -553,6 +568,61 @@ func (s *Server) explain(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return x, err
+}
+
+// backtestTimeout bounds a test of a rule against the logs.
+const backtestTimeout = 2 * time.Minute
+
+// backtest tests an alert rule, or an objective's burn alerts, against the
+// logs: when it would have fired, for how long, and how often.
+func (s *Server) backtest(r *http.Request) (any, error) {
+	var req struct {
+		Rule  string `json:"rule"`
+		Table string `json:"table"`
+		// From and To: the stretch to replay (RFC 3339); empty for all.
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	rules, err := s.Engine.ParseBacktestRule(req.Rule)
+	if err != nil {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "rule"}
+	}
+	o := engine.BacktestOptions{Table: req.Table}
+	for _, f := range []struct {
+		in  string
+		out *time.Time
+	}{{req.From, &o.From}, {req.To, &o.To}} {
+		if f.in == "" {
+			continue
+		}
+		if *f.out, err = time.Parse(time.RFC3339Nano, f.in); err != nil {
+			return nil, badRequest(fmt.Sprintf("cannot read the time %q", f.in))
+		}
+	}
+	if !s.backtesting.TryLock() {
+		return nil, &apiError{http.StatusTooManyRequests, "another test of a rule is running; try again once it's done", "busy"}
+	}
+	defer s.backtesting.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), backtestTimeout)
+	defer cancel()
+	res, err := s.Engine.Backtest(ctx, rules, o)
+	switch {
+	case errors.Is(err, engine.ErrBacktestTable):
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	case errors.Is(err, engine.ErrBacktestRange):
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "range"}
+	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return nil, &apiError{http.StatusServiceUnavailable, "the test took over 2 minutes: try it on a shorter stretch of logs", "timeout"}
+	case err != nil:
+		return nil, err
+	}
+	return struct {
+		Results      []engine.Backtest `json:"results"`
+		QuietSeconds float64           `json:"quiet_seconds"`
+	}{res, s.Engine.AlertQuiet().Seconds()}, nil
 }
 
 // suggestRoutes drafts a routes file from the paths on the dashboard.
@@ -675,37 +745,57 @@ func (s *Server) redact(r *http.Request) (any, error) {
 	return map[string][]string{"values": rd.Batch(req.Items)}, nil
 }
 
-// events adds ({"action":"add","time":…,"label":…}) or deletes
-// ({"action":"delete","id":…}) an event marked on the charts.
+// events adds ({"action":"add","time":…,"label":…,"note":…}), edits
+// ({"action":"edit","id":…,"time":…,"label":…,"note":…}) or deletes
+// ({"action":"delete","id":…}) an event marked on the charts, with its
+// timeline note.
 func (s *Server) events(r *http.Request) (any, error) {
 	var req struct {
 		Action string `json:"action"`
 		Time   string `json:"time"`
 		Label  string `json:"label"`
+		Note   string `json:"note"`
 		ID     string `json:"id"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
+	notFound := &apiError{http.StatusNotFound, "No such event; it may have been deleted already.", "not_found"}
+	refused := func(err error) error {
+		switch {
+		case errors.Is(err, engine.ErrEventLabel), errors.Is(err, engine.ErrEventTime), errors.Is(err, engine.ErrEventNote):
+			return badRequest(err.Error())
+		case errors.Is(err, engine.ErrNotFound):
+			return notFound
+		case errors.Is(err, engine.ErrNotYours):
+			return &apiError{http.StatusForbidden, "That event is someone else's: " + err.Error() + ".", "forbidden"}
+		}
+		return err
+	}
 	switch req.Action {
-	case "add":
+	case "add", "edit":
 		t, err := engine.ParseEventTime(req.Time)
 		if err != nil {
 			return nil, badRequest(err.Error())
 		}
-		ev, err := s.Engine.AddEvent(t, req.Label)
-		if errors.Is(err, engine.ErrEventLabel) || errors.Is(err, engine.ErrEventTime) {
-			return nil, badRequest(err.Error())
+		in := engine.EventInput{Time: t, Label: req.Label, Note: req.Note}
+		var ev engine.Event
+		if req.Action == "add" {
+			ev, err = s.Engine.AddEvent(in)
+		} else {
+			ev, err = s.Engine.EditEvent(req.ID, in)
 		}
-		return ev, err
+		if err != nil {
+			return nil, refused(err)
+		}
+		return ev, nil
 	case "delete":
-		err := s.Engine.DeleteEvent(req.ID)
-		if errors.Is(err, engine.ErrNotFound) {
-			return nil, &apiError{http.StatusNotFound, "No such event; it may have been deleted already.", "not_found"}
+		if err := s.Engine.DeleteEvent(req.ID, ""); err != nil {
+			return nil, refused(err)
 		}
-		return map[string]bool{"deleted": err == nil}, err
+		return map[string]bool{"deleted": true}, nil
 	}
-	return nil, badRequest(`action must be "add" or "delete"`)
+	return nil, badRequest(`action must be "add", "edit" or "delete"`)
 }
 
 func (s *Server) reload(r *http.Request) (any, error) {
