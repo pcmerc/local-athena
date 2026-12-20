@@ -98,7 +98,7 @@ func TestReplayCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	for _, want := range []string{"k6 run load.js", `"https://staging.example.com"`, `executor: "ramping-arrival-rate"`, "Filtered as the dashboard was: status=200", `const STEP = "1m";`} {
+	for _, want := range []string{"k6 run load.js", `const DEFAULT_BASE_URL = "https://staging.example.com";`, `executor: "ramping-arrival-rate"`, "Filtered as the dashboard was: status=200", `const STEP = "1m";`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the script lacks %q", want)
 		}

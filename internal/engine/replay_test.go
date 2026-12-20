@@ -144,6 +144,11 @@ func TestReplay(t *testing.T) {
 	replayData(t, s, "AGENTS", &agents)
 	replayData(t, s, "ROUTES", &routes)
 	replayData(t, s, "PACE", &pace)
+	// Every value in the script is a constant's whole value, as JSON.
+	for _, name := range []string{"DEFAULT_BASE_URL", "STEP", "HOLD", "EVERY", "PRE_VUS", "MAX_VUS"} {
+		var v any
+		replayData(t, s, name, &v)
+	}
 	if len(reqs) != 61 || len(pace) != 60 || pace[0] != 5 || pace[1] != 1 || pace[3] != 1 {
 		t.Fatalf("%d requests, pace %v", len(reqs), pace)
 	}
@@ -178,8 +183,8 @@ func TestReplay(t *testing.T) {
 	if !contains(agents, "\u003c/script\u003e\u003cscript\u003ealert(1)\u003c/script\u003e") || !contains(agents, "evil???`${globalThis.x}`\\") {
 		t.Errorf("agents %q", agents)
 	}
-	for _, want := range []string{`const BASE_URL = (__ENV.BASE_URL || "https://staging.example.com")`, `executor: "ramping-arrival-rate"`,
-		`const STEP = "10s";`, `const hold = "9s";`, "const EVERY = 1;", "redirects: 0", "Recorded: 62 requests, 1.61% answered 5xx"} {
+	for _, want := range []string{`const DEFAULT_BASE_URL = "https://staging.example.com";`, `const BASE_URL = (__ENV.BASE_URL || DEFAULT_BASE_URL)`,
+		`executor: "ramping-arrival-rate"`, `const STEP = "10s";`, `const HOLD = "9s";`, "const EVERY = 1;", "redirects: 0", "Recorded: 62 requests, 1.61% answered 5xx"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("script lacks %q", want)
 		}
@@ -222,6 +227,25 @@ func TestReplay(t *testing.T) {
 	}
 	if r.Recorded != 62 || !strings.Contains(strings.Join(r.Notes, " "), "POST requests go without a body") || strings.Join(r.Methods, ",") != "GET,POST" {
 		t.Errorf("POST: %+v", r)
+	}
+
+	// A filter's value goes in as a parameter, never as SQL: a quote in it
+	// matches nothing rather than ending a string.
+	for _, ua := range []string{"curl/8.1' OR '1'='1", `curl/8.1" OR 1=1 --`} {
+		_, err = e.Replay(ctx, ReplayRequest{DashboardRequest: DashboardRequest{From: win.From, To: win.To, Filter: DashboardFilter{UserAgent: ua}},
+			Base: "https://staging.example.com"})
+		if !errors.Is(err, ErrReplayEmpty) {
+			t.Errorf("user agent %q: %v", ua, err)
+		}
+	}
+	r, err = e.Replay(ctx, ReplayRequest{DashboardRequest: DashboardRequest{From: win.From, To: win.To, Filter: DashboardFilter{UserAgent: "curl/8.1"}},
+		Base: "https://staging.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayData(t, r.Script, "AGENTS", &agents)
+	if r.Requests == 0 || len(agents) != 1 || agents[0] != "curl/8.1" {
+		t.Errorf("curl only: %d requests, agents %q", r.Requests, agents)
 	}
 
 	// Sampled: every 7th, at the full pace.

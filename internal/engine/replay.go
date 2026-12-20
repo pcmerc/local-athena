@@ -268,11 +268,17 @@ func (e *Engine) Replay(ctx context.Context, req ReplayRequest) (*Replay, error)
 	}
 	t := sc.tbl.name
 	method := "upper(trim(CAST(" + tr.Method + " AS VARCHAR)))"
-	where := append([]string{"time >= " + tsLiteral(sc.from), "time < " + tsLiteral(sc.to)}, sc.conds...)
-	w := strings.Join(where, " AND ")
+	// The range, the filters and the methods go in as query parameters,
+	// never as SQL: w is the rows, and args its values, in order.
+	args := sqlArgs{sc.from, sc.to}
+	conds, err := e.httpConds(sc.spec, t, sc.filter, args.bind)
+	if err != nil {
+		return nil, err
+	}
+	w := strings.Join(append([]string{"time >= ? AND time < ?"}, conds...), " AND ")
 
 	// What is there, by method: what is kept, and what is left out.
-	rows, err := e.db.QueryContext(ctx, fmt.Sprintf("SELECT coalesce(%s, ''), count(*) FROM %s WHERE %s GROUP BY 1 ORDER BY 2 DESC, 1", method, t, w))
+	rows, err := e.db.QueryContext(ctx, fmt.Sprintf("SELECT coalesce(%s, ''), count(*) FROM %s WHERE %s GROUP BY 1 ORDER BY 2 DESC, 1", method, t, w), args...)
 	if err != nil {
 		return nil, e.replayErr(ctx, err)
 	}
@@ -321,7 +327,7 @@ func (e *Engine) Replay(ctx context.Context, req ReplayRequest) (*Replay, error)
 	if methods != nil {
 		var in []string
 		for _, m := range methods {
-			in = append(in, quote(m))
+			in = append(in, args.bind(m))
 		}
 		w += " AND " + method + " IN (" + strings.Join(in, ", ") + ")"
 	} else {
@@ -334,7 +340,7 @@ func (e *Engine) Replay(ctx context.Context, req ReplayRequest) (*Replay, error)
 	pace := make([]int64, nb)
 	fromMS := sc.from.UnixMilli()
 	q := fmt.Sprintf("SELECT CAST(floor((epoch_ms(time) - %d) / %d) AS BIGINT) AS b, count(*) FROM %s WHERE %s GROUP BY 1", fromMS, bucket.Milliseconds(), t, w)
-	rows, err = e.db.QueryContext(ctx, q)
+	rows, err = e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, e.replayErr(ctx, err)
 	}
@@ -362,7 +368,7 @@ func (e *Engine) Replay(ctx context.Context, req ReplayRequest) (*Replay, error)
 		lat95 = fmt.Sprintf("quantile_cont(%s, 0.95) FILTER (WHERE %s >= 0)", spec.Latency, spec.Latency)
 	}
 	statsQ := fmt.Sprintf("SELECT count(*) FILTER (WHERE %s BETWEEN 500 AND 599), %s FROM %s WHERE %s", spec.Status, lat95, t, w)
-	if err := e.db.QueryRowContext(ctx, statsQ).Scan(&errs5, &p95); err != nil {
+	if err := e.db.QueryRowContext(ctx, statsQ, args...).Scan(&errs5, &p95); err != nil {
 		return nil, e.replayErr(ctx, err)
 	}
 
@@ -379,7 +385,7 @@ func (e *Engine) Replay(ctx context.Context, req ReplayRequest) (*Replay, error)
   SELECT m, u, a, g, row_number() OVER (ORDER BY time, u, a, m) AS rn FROM r
 )
 SELECT m, u, a, g FROM n WHERE (rn - 1) %% %d = 0 ORDER BY rn LIMIT %d`, method, tr.URL, agent, route, t, w, step, limit)
-	rows, err = e.db.QueryContext(ctx, q)
+	rows, err = e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, e.replayErr(ctx, err)
 	}
@@ -690,13 +696,6 @@ func k6Duration(d time.Duration) string {
 // JSON data, never in the code: Go's JSON escapes <, >, & and the line
 // separators, so it reads the same as a JavaScript literal.
 func replayScript(s replaySummary, notes, agents, routes []string, reqs []replayReq, pace []int64, pre, maxVUs int) string {
-	js := func(v any) string {
-		b, err := json.Marshal(v)
-		if err != nil {
-			panic(err) // strings, ints and slices of them always marshal
-		}
-		return string(b)
-	}
 	var b strings.Builder
 	line := func(f string, a ...any) { b.WriteString(jsComment(fmt.Sprintf(f, a...)) + "\n") }
 	para := func(text string) {
@@ -743,11 +742,26 @@ func replayScript(s replaySummary, notes, agents, routes []string, reqs []replay
 			line("// %s", l)
 		}
 	}
+	// The code is fixed text. What came from the logs, or from whoever made
+	// the script, goes in only as a constant's whole value, written as JSON
+	// on its own: never inside a string, or beside one.
+	constant := func(name string, v any) {
+		j, err := json.Marshal(v)
+		if err != nil {
+			panic(err) // strings, ints and slices of them always marshal
+		}
+		b.WriteString("const " + name + " = ")
+		b.Write(j)
+		b.WriteString(";\n")
+	}
 	b.WriteString(`
 import http from "k6/http";
 import exec from "k6/execution";
 
-const BASE_URL = (__ENV.BASE_URL || ` + js(s.base) + `).replace(/\/+$/, "");
+// Where the requests go unless -e BASE_URL says otherwise.
+`)
+	constant("DEFAULT_BASE_URL", s.base)
+	b.WriteString(`const BASE_URL = (__ENV.BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, "");
 const RATE = Number(__ENV.RATE || 1);
 if (!(RATE > 0 && RATE <= 100)) throw new Error("RATE is a number above 0, up to 100");
 
@@ -755,24 +769,25 @@ if (!(RATE > 0 && RATE <= 100)) throw new Error("RATE is a number above 0, up to
 // Authorization header for a test account, or a Host when it routes by host.
 const HEADERS = {};
 
-// How many requests came in each ` + fmtDur(s.bucket) + ` of the range, in order.
-const PACE = ` + js(pace) + `;
-const STEP = "` + k6Duration(s.bucket) + `";
-// The script holds every EVERY-th request of the range: each stands in for
-// EVERY of them.
-const EVERY = ` + strconv.Itoa(s.step) + `;
-// Virtual users k6 starts with, and the most it may add when responses are slow.
-const PRE_VUS = ` + strconv.Itoa(pre) + `;
-const MAX_VUS = ` + strconv.Itoa(maxVUs) + `;
-
-const AGENTS = ` + js(agents) + `;
-// Each request's path as k6 groups its figures: the dashboard's pattern.
-const ROUTES = ` + js(routes) + `;
-// [path, user agent (-1: k6's own), route, method if not GET]
-const REQUESTS = ` + js(reqs) + `;
-
+`)
+	line("// How many requests came in each %s of the range, in order.", fmtDur(s.bucket))
+	constant("PACE", pace)
+	b.WriteString("// How long each of those steps is, and how long a step's pace holds after\n// the second that reaches it.\n")
+	constant("STEP", k6Duration(s.bucket))
+	constant("HOLD", k6Duration(s.bucket-time.Second))
+	b.WriteString("// The script holds every EVERY-th request of the range: each stands in for\n// EVERY of them.\n")
+	constant("EVERY", s.step)
+	b.WriteString("// Virtual users k6 starts with, and the most it may add when responses are slow.\n")
+	constant("PRE_VUS", pre)
+	constant("MAX_VUS", maxVUs)
+	b.WriteString("\n")
+	constant("AGENTS", agents)
+	b.WriteString("// Each request's path as k6 groups its figures: the dashboard's pattern.\n")
+	constant("ROUTES", routes)
+	b.WriteString("// [path, user agent (-1: k6's own), route, method if not GET]\n")
+	constant("REQUESTS", reqs)
+	b.WriteString(`
 const per = (n) => Math.round(n * RATE);
-const hold = "` + k6Duration(s.bucket-time.Second) + `";
 
 export const options = {
   discardResponseBodies: true,
@@ -784,7 +799,7 @@ export const options = {
       preAllocatedVUs: Math.ceil(PRE_VUS * Math.max(RATE, 1)),
       maxVUs: Math.ceil(MAX_VUS * Math.max(RATE, 1)),
       // Each step of the range: a second to reach its pace, then that pace.
-      stages: PACE.flatMap((n) => [{ target: per(n), duration: "1s" }, { target: per(n), duration: hold }]),
+      stages: PACE.flatMap((n) => [{ target: per(n), duration: "1s" }, { target: per(n), duration: HOLD }]),
     },
   },
 };
