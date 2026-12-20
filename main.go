@@ -65,7 +65,7 @@ Usage:
   local-athena backtest <source> --alert RULE [flags] replay alert rules over the logs: when each would have fired, how often
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
-  local-athena notify-test <webhook | env:NAME>...    send a test message to --notify webhooks
+  local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download                      fetch crawler and cloud IP ranges, to spot fake crawlers
   local-athena cache [prune]                          list what is cached, or remove what has not been used
@@ -74,7 +74,7 @@ Usage:
 Opens a SQL editor in your browser. The first run parses every log file
 into a cache; later runs import only new files. Each file's format is
 worked out from its name or first lines, and each format gets its own
-table: alb_logs, nlb_logs, elb_logs, cloudfront_logs,
+table: alb_logs, alb_connection_logs, nlb_logs, elb_logs, cloudfront_logs,
 cloudfront_realtime_logs, s3_access_logs, web_logs, apigw_logs,
 vpc_flow_logs, waf_logs, network_firewall_logs, resolver_query_logs and
 cloudtrail_logs. CloudTrail calls that change
@@ -266,7 +266,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
 	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), suspects (each new scanner, prober or fake crawler in the newest 15 minutes) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; repeat it or separate rules with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
-	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
+	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack or Teams webhook, or any other HTTPS URL as JSON (slack:, teams: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
 	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
 	fs.StringVar(&c.routes, "routes", "", "group the dashboard's paths by your app's routes: a `file` of patterns, one per line, such as /users/{id}/orders ({id} is one segment, a * at the end the rest), or an OpenAPI description (JSON or YAML); paths no route matches keep {n} and {uuid}")
@@ -948,18 +948,7 @@ func runMain(args []string, mode string) error {
 			eprintf("Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
 		}
 		if len(targets) > 0 {
-			var names []string
-			for _, t := range targets {
-				names = append(names, t.Label)
-			}
-			what := "alerts"
-			switch {
-			case digest != nil && len(c.alerts) == 0:
-				what = "the daily digest"
-			case digest != nil:
-				what = "alerts and the daily digest"
-			}
-			eprintf("Sending %s to %s.\n", what, strings.Join(names, ", "))
+			eprintf("%s\n", sendingTo(targets, len(c.alerts) > 0, digest != nil))
 		}
 		if digest != nil {
 			eprintf("Daily digest at %s, next on %s.\n", digest, digest.next(time.Now()).Format("Mon 2 Jan 15:04 MST"))
@@ -1472,14 +1461,43 @@ func notifyTargets(c cli, getenv func(string) string) ([]notify.Target, error) {
 		return nil, errors.New("--notify sends alerts: give the rules with --alert or --slo (and --follow), or ask for a daily summary with --digest")
 	}
 	var out []notify.Target
+	digests := false
 	for _, spec := range c.notify {
 		t, err := notify.Parse(spec, getenv)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, t)
+		digests = digests || t.Kind.TakesDigest()
+	}
+	if c.digest != "" && !digests {
+		return nil, errors.New("--digest: PagerDuty and Opsgenie take alerts only (a summary isn't an incident); add a Slack, Teams, email or JSON destination for it")
 	}
 	return out, nil
+}
+
+// sendingTo says where alerts and the digest go, for the terminal.
+func sendingTo(targets []notify.Target, alerts, digest bool) string {
+	var all, alertsOnly []string
+	for _, t := range targets {
+		if digest && !t.Kind.TakesDigest() {
+			alertsOnly = append(alertsOnly, t.Label)
+			continue
+		}
+		all = append(all, t.Label)
+	}
+	what := "alerts"
+	switch {
+	case digest && !alerts:
+		what = "the daily digest"
+	case digest:
+		what = "alerts and the daily digest"
+	}
+	out := fmt.Sprintf("Sending %s to %s", what, strings.Join(all, ", "))
+	if len(alertsOnly) > 0 && alerts {
+		out += "; alerts only to " + strings.Join(alertsOnly, ", ")
+	}
+	return out + "."
 }
 
 // alertMessage is an alert change as a notification.
@@ -1492,12 +1510,21 @@ func alertMessage(a engine.AlertChange, source string, now time.Time) notify.Mes
 	return m
 }
 
-// runNotifyTest sends a test message to each webhook given, or to the ones
-// LOCAL_ATHENA_NOTIFY names, and says which got there.
+// runNotifyTest sends a test message to each destination given, or to the
+// one LOCAL_ATHENA_NOTIFY names, and says which got there.
 func runNotifyTest(args []string) error {
 	fs := flag.NewFlagSet("local-athena notify-test", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "Usage: local-athena notify-test <webhook | env:NAME>...\n\nSends a test message to each webhook, as --notify would send an alert.\nWith none given, uses LOCAL_ATHENA_NOTIFY.\n")
+		fmt.Fprint(fs.Output(), `Usage: local-athena notify-test <destination>...
+
+Sends a test message to each destination, as --notify would send an alert:
+a webhook URL (slack:, teams: or json: in front to pick the format),
+pagerduty:KEY, opsgenie:KEY, or email:ADDRESS, and env:NAME in place of
+the URL or key. With none given, uses LOCAL_ATHENA_NOTIFY.
+
+PagerDuty gets a change event, which shows on the service and pages no
+one. Opsgenie gets a P5 alert, closed again a few seconds later.
+`)
 	}
 	pos, err := parseArgs(fs, args)
 	if err != nil {
@@ -1510,7 +1537,7 @@ func runNotifyTest(args []string) error {
 	}
 	if len(pos) == 0 {
 		fs.Usage()
-		return errors.New("give a webhook URL, or env:NAME for one in an environment variable")
+		return errors.New("give a destination: a webhook URL, pagerduty:KEY, opsgenie:KEY or email:ADDRESS, or env:NAME for a URL or key in an environment variable")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -1526,7 +1553,14 @@ func runNotifyTest(args []string) error {
 			eprintf("%s: %v\n", t.Label, err)
 			continue
 		}
-		eprintf("%s: sent\n", t.Label)
+		switch t.Kind {
+		case notify.PagerDuty:
+			eprintf("%s: sent a change event (it shows on the service's page, and pages no one)\n", t.Label)
+		case notify.Opsgenie:
+			eprintf("%s: sent a P5 alert, \"local-athena test of --notify\", and closed it\n", t.Label)
+		default:
+			eprintf("%s: sent\n", t.Label)
+		}
 	}
 	if failed > 0 {
 		return codeError{1, nil}
@@ -1637,7 +1671,7 @@ func checkFollow(c cli, dates engine.DateRange, now time.Time) error {
 	case c.digest != "" && !c.follow:
 		return errors.New("--digest needs --follow: the digest sums up the logs as they come in")
 	case c.digest != "" && len(c.notify) == 0:
-		return errors.New("--digest sends the summary to webhooks: give one with --notify")
+		return errors.New("--digest sends the summary somewhere: give a Slack, Teams, email or JSON destination with --notify")
 	case c.followEvery < 10*time.Second:
 		return fmt.Errorf("--follow-every %s is too often: give 10s or more", c.followEvery)
 	case c.alertQuiet < 0 || c.alertQuiet > 24*time.Hour:

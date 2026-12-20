@@ -22,7 +22,8 @@ var ALB = func() *Format {
 
 		byParquetNames: alb.LooksLikeParquetLog,
 		byName: func(b string) bool {
-			return strings.Contains(b, "_elasticloadbalancing_") && strings.Contains(b, "_app.")
+			// Connection logs are named like access logs, with conn_log. in front.
+			return strings.Contains(b, "_elasticloadbalancing_") && strings.Contains(b, "_app.") && !isConnLog(b)
 		},
 		byLines: anyLine(regexp.MustCompile(`^(http|https|h2|grpcs|ws|wss) \d{4}-\d\d-\d\dT\S+ app/`)),
 		Samples: albSamples,

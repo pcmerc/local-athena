@@ -104,6 +104,21 @@ one of them, "What changed" can point at one, and the samples gain
 SELECT log_source(source_file) AS source, count(*) FROM alb_logs GROUP BY 1;
 ```
 
+An Application Load Balancer's access logs and its
+[connection logs](#alb-connection-logs) usually sit side by side, under
+prefixes of their own; give both, each down to the region folder, and they
+go to `alb_logs` and `alb_connection_logs`:
+
+```bash
+local-athena s3://my-alb-logs/access-logs/AWSLogs/123456789012/elasticloadbalancing/us-west-2/ \
+             s3://my-alb-logs/connection-logs/AWSLogs/123456789012/elasticloadbalancing/us-west-2/ \
+             --since 7d
+```
+
+A prefix that goes on to a month (`…/us-west-2/2026/12/`) works too, but
+then each sync lists the whole month; one that stops at the region folder
+lists only the days `--since` asks for.
+
 Each `s3://` location is synced on its own. A source inside another (a
 folder and one of its subfolders, or `s3://b/AWSLogs/` and
 `s3://b/AWSLogs/111111111111/`) is refused, since its files would be read
@@ -207,7 +222,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
     Browsers allow these on `localhost` only (or HTTPS), not over plain HTTP
     on another address.
 - The checks run in the local-athena process: the browser doesn't need to be
-  open. Nothing is sent anywhere else unless you add `--notify` (below). In
+  open. Nothing is sent anywhere else unless you add `--notify` (below), to
+  Slack, Teams, PagerDuty, Opsgenie, email or a webhook. In
   Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
 
 **One route.** Put a route before a rule, with a space, and it watches the
@@ -264,9 +280,9 @@ local-athena ./logs --slo 'availability=99.9%,latency=p95<500ms/7d'
 - Each burn rate needs 20 requests in both of its windows to judge; with
   fewer, the alert stays as it was.
 
-#### Sending alerts to Slack or a webhook
+#### Sending alerts: Slack, Teams, PagerDuty, Opsgenie, email or a webhook
 
-`--notify` also posts each alert, and its end, to a webhook:
+`--notify` also sends each alert, and its end, somewhere:
 
 ```bash
 export SLACK_HOOK='https://hooks.slack.com/services/…'   # or keep it in a secrets manager
@@ -274,10 +290,18 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,stal
 local-athena notify-test env:SLACK_HOOK                   # check it works first
 ```
 
-- A Slack [incoming webhook](https://api.slack.com/messaging/webhooks) gets
-  a readable message: the rule, the table, the value against the threshold,
-  and for the end how long it lasted and the worst it got. Any other URL
-  gets JSON:
+| `--notify` | Goes to |
+| --- | --- |
+| `https://hooks.slack.com/…` | a Slack [incoming webhook](https://api.slack.com/messaging/webhooks): a readable message with the rule, the table, the value against the threshold, and for the end how long it lasted and the worst it got |
+| `teams:https://…` | a Microsoft Teams channel, through the Teams workflow *Post to a channel when a webhook request is received*: the same as a card. `teams:` can be left out for a workflow address on `*.api.powerplatform.com` |
+| `pagerduty:KEY` | PagerDuty: an alert triggers an incident, and its end resolves it. The key is the *Integration Key* of an Events API v2 integration on the service |
+| `opsgenie:KEY` | Opsgenie: an alert opens an alert (P3), and its end closes it. The key is that of an Opsgenie *API* integration |
+| `email:ops@example.com,…` | email, through your mail server (below): one when an alert starts, and a reply to it when it ends |
+| any other `https://` URL | JSON (below) |
+
+- `pagerduty-eu:` and `opsgenie-eu:` are for accounts in the EU service
+  region.
+- Other URLs get JSON:
 
   ```json
   {"type": "alert", "state": "resolved", "rule": "5xx>2%", "table": "alb_logs",
@@ -291,27 +315,62 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
   `digest` for the [daily digest](#daily-digest)). Put
   `slack:` or `json:` in front of the URL to pick the format yourself (for a
   Slack-compatible service, or JSON to a Slack workflow).
-- A webhook URL is a password: anyone who has it can post. `env:NAME` reads
-  it from an environment variable, so it stays out of your shell history and
-  the process list (`LOCAL_ATHENA_NOTIFY` works too). local-athena never
-  prints it: the terminal says `Slack (hooks.slack.com)`, and errors name
-  only the host.
+- A webhook URL, a PagerDuty or Opsgenie key, and a mail password are
+  passwords: anyone who has one can post. `env:NAME` in place of the URL or
+  key reads it from an environment variable, so it stays out of your shell
+  history and the process list (`LOCAL_ATHENA_NOTIFY` works too):
+  `--notify pagerduty:env:PD_KEY`. local-athena never prints them: the
+  terminal says `Slack (hooks.slack.com)` or `PagerDuty
+  (events.pagerduty.com)`, and errors name only the host.
+- An alert is the same PagerDuty incident and Opsgenie alert for as long as
+  it lasts, and after a restart: they are keyed by the logs, the table and
+  the rule. If local-athena stops while one is firing, it stays open there
+  until someone resolves it.
 - Only `https://` URLs are accepted, and redirects aren't followed (a
   redirect would send the alert somewhere you didn't name). The proxy
   settings in `HTTPS_PROXY` apply.
-- Sending happens in the background, so a slow webhook doesn't hold up the
-  checks. A failed send is tried again 3 times over about 40 seconds (longer
-  if the server asks with `Retry-After`), then the terminal says it wasn't
-  sent. At most 10 messages a minute go to each webhook; past that, the
-  terminal says so and they resume once the minute allows.
-- Repeat `--notify` for more than one webhook. It needs `--follow`, and
+- Teams gets the text as written: nothing from the logs becomes a link or
+  formatting in the card. Slack's text is escaped the same way.
+- Sending happens in the background, so a slow destination doesn't hold up
+  the checks. A failed send is tried again 3 times over about 40 seconds
+  (longer if the server asks with `Retry-After`), then the terminal says it
+  wasn't sent. At most 10 messages a minute go to each destination; past
+  that, the terminal says so and they resume once the minute allows.
+- Repeat `--notify` for more than one destination. It needs `--follow`, and
   `--alert`, `--slo` or `--digest`; `check` doesn't send anything, its exit
   code is for your script.
+- `notify-test` sends each destination a test message. For PagerDuty that
+  is a change event, which shows on the service and pages no one; for
+  Opsgenie, a P5 alert named `local-athena test of --notify`, closed a few
+  seconds later.
+
+**Email.** The mail server is set in the environment, the password with it;
+the command line names only who it goes to:
+
+```bash
+export LOCAL_ATHENA_SMTP_HOST=smtp.example.com:587     # 465 for TLS from the start
+export LOCAL_ATHENA_SMTP_USER=alerts@example.com
+export LOCAL_ATHENA_SMTP_PASSWORD='…'
+export LOCAL_ATHENA_SMTP_FROM='local-athena <alerts@example.com>'   # defaults to the user
+local-athena ./logs --follow --alert '5xx>2%' --notify email:ops@example.com,oncall@example.com
+```
+
+- Mail goes only over TLS: from the start on port 465, and on any other
+  port after STARTTLS, which the server must offer; the server's
+  certificate must be one the system trusts (`SSL_CERT_FILE` adds your
+  own). Nothing is sent, the password least of all, when it isn't. Only a
+  mail server on this machine (`localhost`) is used without TLS, as nothing
+  leaves the machine then.
+- The mail is plain text, up to 20 addresses (a mailing list can take
+  more). The subject says what happened (`[local-athena] Alert 5xx>2% on
+  alb_logs: 5xx 3.4%`); the mail for its end answers the first, so mail
+  programs put them together. It is marked as sent by a program, so
+  out-of-office replies leave it be.
+- It connects to the mail server directly: `HTTPS_PROXY` doesn't apply.
 
 #### Daily digest
 
-`--digest` sends the webhooks a summary of the last day, each day at a time
-you pick:
+`--digest` sends a summary of the last day, each day at a time you pick:
 
 ```bash
 local-athena s3://my-bucket/AWSLogs/... --since 2d --follow --digest '09:00 Europe/Berlin' --notify env:SLACK_HOOK
@@ -339,10 +398,12 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   yesterday to that time today, 23 or 25 hours when the clocks change. A
   machine that slept through it sends one digest when it wakes, for the
   latest day.
-- It needs `--follow` and `--notify`, and goes to the same webhooks as the
-  alerts (it may be the only thing sent there). The terminal prints it too.
-  Slack gets it as a message; JSON webhooks get `"type": "digest"`, the text
-  in `message`, and the figures in `digest`.
+- It needs `--follow` and `--notify`, and goes to the same destinations as
+  the alerts (it may be the only thing sent there), except PagerDuty and
+  Opsgenie, which take alerts only: a summary isn't an incident. The
+  terminal prints it too. Slack and Teams get it as a message, email as a
+  mail; JSON webhooks get `"type": "digest"`, the text in `message`, and
+  the figures in `digest`.
 - Like alerts, it carries no request from the logs: counts, names, and
   addresses only, with paths in backticks (where Slack makes no links or
   mentions of them). In Docker, `LOCAL_ATHENA_DIGEST='09:00 Europe/Berlin'`.
@@ -526,14 +587,18 @@ local-athena sample ./demo-logs --days 3 --rows 50000
 local-athena ./demo-logs
 ```
 
-That writes ALB logs. `--log-format cloudfront` (or `nlb`, `elb`, `s3`,
+That writes ALB logs. `--log-format cloudfront` (or `alb-conn`, `nlb`, `elb`, `s3`,
 `vpc`, `waf`, `cloudtrail`, `web`, `apigw`, `cloudfront-realtime`,
 `resolver`, `netfw`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow,
 and the CloudTrail logs hold a daily deploy and a security group change just
-before the incident, marked on the charts.
+before the incident, marked on the charts. The ALB connection logs have the
+connections the requests came on (under the same `conn_trace_id`), a
+partner on a mutual-TLS listener whose client certificate runs out at 11:00
+on the last day, after which every call fails (`ClientCertExpired`), and a
+scanner trying the same listener with a self-signed one.
 During the incident the WAF logs also show a botnet on the login page and
 the VPC Flow Logs a port scan from 198.51.100.66, an instance at 10.0.3.99
 sends data out over DNS (long, never-seen names under `exfil.example.net` in
@@ -654,6 +719,18 @@ It opens on the **Dashboard**, built for "what just happened?":
   the range. The two never overlap: a day earlier can't be compared with a
   week-long range, so that falls back to the period just before and says so.
   Links and the incident report keep the choice.
+- **side by side**, next to it, puts a second, dashed line on the charts:
+  **the period compared with**, moved onto the same times, so this afternoon
+  and the same hours yesterday (or last week) share one axis; or **another
+  load balancer** (bucket, distribution, API, host; on the boards, web ACL,
+  flow log, firewall or VPC) over the same range and filters. The request
+  chart gets the other's total, the error rate chart its 5xx rate and the
+  response time chart its p95; on the WAF, VPC, Network Firewall and
+  Resolver boards, the total and each line. Hovering a bucket shows both.
+  Pick the load balancer to look at in the picker beside it, and the one to
+  compare it with here: with **All load balancers** picked, it is all of
+  them beside one. Links keep the choice (`side=compare` or
+  `side=group:<name>`).
 - Charts of requests by status, error rate and p50/p95/p99 response time,
   with the worst bucket called out. **Where the time goes** splits the
   average request into its parts, as the logs time them: the load balancer
@@ -865,15 +942,21 @@ It opens on the **Dashboard**, built for "what just happened?":
     holds the stretch, or holds nothing else.
   - The sample's last-day incident (about 14:05 to 14:35 UTC) shows one
     target answering with 502s and 504s.
-  - On the [WAF and VPC Flow Logs boards](#waf-and-vpc-flow-logs-boards)
-    it goes by what was turned away: requests blocked (WAF) or flows
-    rejected (VPC) in place of errors, and the board's own dimensions. For
-    WAF: action, the rule that decided, client, country, path, host, user
-    agent and web ACL; for VPC: source, destination, port, protocol,
-    network interface, action and flow log (with a GeoIP database, country
-    and network too). The sample's WAF incident shows the botnet on
-    `/login`: its user agent, its country and the rate rule that blocked
-    it; the VPC one, the address running a port scan.
+  - On the [WAF, VPC Flow Logs, Network Firewall and Resolver boards](#waf-vpc-flow-logs-network-firewall-and-resolver-boards)
+    it goes by what was turned away or failed: requests blocked (WAF),
+    flows rejected (VPC), events blocked (Network Firewall) or lookups that
+    failed or DNS Firewall blocked (Resolver) in place of errors, and the
+    board's own dimensions. For WAF: action, the rule that decided, client,
+    country, path, host, user agent and web ACL; for VPC: source,
+    destination, port, protocol, network interface, action and flow log;
+    for Network Firewall: action, signature, source, destination, port,
+    protocol, server name and firewall; for Resolver: response code, DNS
+    Firewall action, zone, client, record type and VPC (with a GeoIP
+    database, country and network too). The sample's WAF incident shows the
+    botnet on `/login`: its user agent, its country and the rate rule that
+    blocked it; the VPC one, the address running a port scan; the Network
+    Firewall one, the instance calling home; the Resolver one, the same
+    instance's lookups under `exfil.example.net`.
 - **Test an alert** replays a rule (as `--alert` or `--slo` takes it) over
   the range on show, or all the logs, as
   [`backtest`](#testing-a-rule-against-the-logs) does: when it would have
@@ -965,10 +1048,12 @@ between them. AWS WAF and VPC Flow Logs get boards of their own in the same
 picker (below). NLB and CloudTrail logs are SQL only, with their own sample
 queries.
 
-### WAF and VPC Flow Logs boards
+### WAF, VPC Flow Logs, Network Firewall and Resolver boards
 
-Pick `waf_logs` or `vpc_flow_logs` at the top left for a board of what the
-WAF decided or what the network let through. The time range, **vs**,
+Pick `waf_logs`, `vpc_flow_logs`, `network_firewall_logs` or
+`resolver_query_logs` at the top left for a board of what the WAF decided,
+what the network let through, what the firewall's rules caught, or what
+your VPCs looked up in DNS. The time range, **vs**,
 filters, links, events, CloudTrail changes and your pinned panels work as on
 the HTTP dashboard. Click a row in any panel to filter by it.
 
@@ -1005,11 +1090,51 @@ The **VPC Flow Logs** board:
   where the sources are.
 - **Latest rejected flows**, or of the action you pick.
 
+The **Network Firewall** board reads alert and flow logs together (TLS logs
+count as events):
+
+- Figures: events, the alerts raised and by how many rules, how many were
+  blocked, the sources raising alerts, and the traffic in the flow logs.
+- Events over time (flows, alerts let through, blocked), and the bytes.
+- **Alerts by signature**: each rule that raised alerts, what it did, how
+  many sources tripped it and where they went most.
+- **Top sources** (alerts first, then traffic), **destinations** with the
+  name asked for, **server names** (TLS SNI or HTTP Host), **destination
+  ports** and, with GeoIP, where the sources are.
+- **Latest alerts**, or every event of the action you pick.
+
+The **Resolver** board, for Route 53 Resolver query logs:
+
+- Figures: lookups and clients, the NXDOMAIN and SERVFAIL rates (marked
+  past 20% and 5%), the names looked up, and what DNS Firewall blocked or
+  flagged.
+- Lookups over time by the answer they got (answered, NXDOMAIN, SERVFAIL,
+  other failures, blocked by DNS Firewall), and the failure rates: an error
+  spike shows as a jump in either line.
+- **Possible data in DNS (tunneling)**: zones with many long,
+  random-looking names under them, each asked for once, which is how data
+  is sent out in DNS lookups and how some malware finds its servers. `bits`
+  is how random the names are, per character: about 3 for words, near 4 for
+  hex, more for base32 and base64. Zones with at least 20 such names,
+  averaging 20 characters and 3.5 bits, are marked *data in DNS?*.
+  Reverse lookups (`in-addr.arpa`, `ip6.arpa`) are left out.
+- **Failing lookups** by zone (a flood of made-up names, each failing once,
+  is one row), with the name failing most and the client asking most.
+- **Top domains**, **top clients** (failed and blocked lookups first, with
+  the instance), **response codes**, **record types** and **DNS Firewall**.
+- **Latest failed and blocked lookups**, or every lookup of the response
+  code you pick.
+
 Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
-`CHALLENGE`; `ACCEPT`, `REJECT`), **rule**, **label** and **host** (WAF);
-**dest**, **port**, **protocol** (`TCP`, `UDP`, …) and **interface** (VPC).
-Records with no flow in them (`NODATA`, `SKIPDATA`) aren't counted. The
-group picker lists web ACLs, or flow logs by the ID in their file names.
+`CHALLENGE`; `ACCEPT`, `REJECT`; `allowed`, `blocked`; DNS Firewall's
+`BLOCK`, `ALERT`), **rule**, **label** and **host** (WAF, and **rule** and
+**host** on Network Firewall too, where rule is a signature or its ID);
+**dest**, **port** and **protocol** (`TCP`, `UDP`, …) on VPC and Network
+Firewall, and **interface** (VPC); **domain** (the name and every name
+under it: `example.com` takes in `www.example.com`), **rcode** (`NXDOMAIN`,
+`SERVFAIL`, …) and **qtype** (`A`, `TXT`, …) on Resolver. Records with no
+flow in them (`NODATA`, `SKIPDATA`) aren't counted. The group picker lists
+web ACLs, flow logs by the ID in their file names, firewalls, or VPCs.
 
 `local-athena sample` stages a 30-minute outage at 14:05 UTC on its last day
 (one target failing, the rest slowing down) to try this on.
@@ -1525,6 +1650,7 @@ mostly run unchanged:
 | Logs | Table | Notes |
 |---|---|---|
 | Application Load Balancer | `alb_logs` | columns below; text or Parquet |
+| Application Load Balancer connection logs | `alb_connection_logs` | a row per connection: `client_ip`, `listener_port`, `tls_protocol`, `tls_cipher`, `tls_handshake_latency` (seconds), the mutual-TLS client certificate's `leaf_client_cert_subject`, `…_serial_number` and validity (`…_not_before`, `…_not_after`), `tls_verify_status` and `tls_verify_error`, and `conn_trace_id`, which `alb_logs` has too (see [below](#alb-connection-logs)) |
 | Network Load Balancer (TLS listeners) | `nlb_logs` | `tls_handshake_time_ms`, `tls_protocol_version`, `alpn_*`, … |
 | Classic Load Balancer | `elb_logs` | `elb_name`, `request_ip`, `backend_ip`, `elb_response_code`, … |
 | CloudFront standard logs | `cloudfront_logs` | the `#Fields:` header decides the columns, so logs v1 and v2 (with fields picked and reordered) both read; `date`, `location`, `request_ip`, `status`, `uri`, `time_taken`, `x_edge_result_type`, … |
@@ -1546,7 +1672,8 @@ tables sidebar in the UI and `.schema` in the terminal describe every
 column.
 
 The kind of each file is worked out from its name where AWS's naming is clear
-(`…_elasticloadbalancing_…_app.…` for ALB, `E2ABCDEF.2026-12-01-10.abc123.gz`
+(`…_elasticloadbalancing_…_app.…` for ALB, `conn_log.…` for its connection
+logs, `E2ABCDEF.2026-12-01-10.abc123.gz`
 for CloudFront, and so on) and otherwise from its first lines. Files that
 look like none of them are left out with a note. `--log-format` reads every
 file as one kind instead, for logs you renamed or exported yourself:
@@ -1557,7 +1684,7 @@ local-athena ./exports --log-format cloudfront
 
 (It's `--log-format` because `--format` is the terminal's output format.)
 With a single kind of log, `--table` renames its table. The names it takes
-are `alb`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`,
+are `alb`, `alb-conn` (ALB connection logs), `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`,
 `apigw`, `vpc`, `waf`, `netfw` (Network Firewall), `resolver` (Route 53
 Resolver) and `cloudtrail`.
 
@@ -1580,6 +1707,32 @@ another number of fields go to `cloudfront_realtime_logs_unparsed`, and the
 load says so. A field AWS added after these that local-athena doesn't know
 yet gets a column of its own, named after it (`r-host` is `r_host`). A
 configuration without `timestamp` is refused, since no row would have a time.
+
+### ALB connection logs
+
+With connection logging on, an Application Load Balancer writes a line for
+each connection a client opens, under a prefix of its own, in files named
+like the access logs with `conn_log.` in front. They show what the access
+logs can't: the TLS handshakes that failed, so never got as far as a
+request, how long each handshake took, and with mutual TLS, the client's
+certificate and why it was turned away. `elb` comes from the file's name, as
+`alb_logs.elb` has it, and `conn_trace_id` joins a connection to the
+requests that came on it:
+
+```sql
+SELECT a.request_url, a.elb_status_code, c.tls_protocol, c.tls_handshake_latency
+FROM alb_logs a JOIN alb_connection_logs c USING (conn_trace_id)
+LIMIT 20;
+
+-- Why clients were turned away, and who
+SELECT tls_verify_error, client_ip, leaf_client_cert_subject, count(*) AS connections
+FROM alb_connection_logs
+WHERE tls_verify_status LIKE 'Failed%'
+GROUP BY ALL ORDER BY connections DESC;
+```
+
+The samples also chart TLS versions, slow handshakes per listener, clients
+still on TLS 1.0 and 1.1, and client certificates by how soon they expire.
 
 ### Web server and API Gateway logs
 
@@ -1780,7 +1933,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
-| `--notify` | | with `--alert` or `--digest`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
+| `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack or Teams webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-pagerduty-opsgenie-email-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses; `off` to disable |

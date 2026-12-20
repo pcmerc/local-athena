@@ -89,6 +89,10 @@ type albHit struct {
 	at                        time.Time
 	client, verb, path, agent string
 	root                      string // X-Ray root of the trace ID
+	// And the connection it came on, for the connection logs.
+	port                  int
+	scheme, proto, cipher string
+	connID                string
 }
 
 // albLine is line, and the request it logs.
@@ -195,19 +199,24 @@ func albLine(r *rand.Rand, ts time.Time, incident bool) (string, albHit) {
 		return agent
 	}
 	newRoot := func() string { root = fmt.Sprintf("1-%08x-%024x", ts.Unix(), r.Uint64()); return root }
+	var cport int
+	var connID string
+	clientAddr := func() string { cport = 1024 + r.Intn(64512); return fmt.Sprintf("%s:%d", client, cport) }
+	newConn := func() string { connID = fmt.Sprintf("TID_%016x", r.Uint64()); return connID }
 	fields := []string{
 		typ, ts.UTC().Format(tsLayout), lb,
-		fmt.Sprintf("%s:%d", client, 1024+r.Intn(64512)), tgtField,
+		clientAddr(), tgtField,
 		reqS, targetS, respS, elbCode, tgtCode,
 		fmt.Sprint(100 + r.Intn(1900)), fmt.Sprint(200 + r.Intn(49800)),
 		fmt.Sprintf(`"%s %s://shop.example.com:%d%s HTTP/1.1"`, p.verb, scheme, port, p.path),
 		`"` + pickAgent() + `"`, cipher, proto, targetGroup,
 		`"Root=` + newRoot() + `"`, domain, certF, fmt.Sprint(r.Intn(3)),
 		created.UTC().Format(tsLayout), `"forward"`, `"-"`, `"` + errReason + `"`,
-		`"` + tgtField + `"`, `"` + tgtCode + `"`, `"-"`, `"-"`, fmt.Sprintf("TID_%016x", r.Uint64()),
+		`"` + tgtField + `"`, `"` + tgtCode + `"`, `"-"`, `"-"`, newConn(),
 		`"-"`, `"-"`, `"-"`,
 	}
-	return strings.Join(fields, " "), albHit{at: created, client: client, verb: p.verb, path: p.path, agent: agent, root: root}
+	return strings.Join(fields, " "), albHit{at: created, client: client, verb: p.verb, path: p.path, agent: agent, root: root,
+		port: cport, scheme: scheme, proto: proto, cipher: cipher, connID: connID}
 }
 
 // Options control Write.
@@ -255,6 +264,10 @@ func Write(dir string, o Options) ([]string, error) {
 	// does. Its own random numbers keep the other logs as they were.
 	link := slices.Contains(formats, "alb") && slices.Contains(formats, "waf")
 	lr := rand.New(rand.NewSource(o.Seed + 1))
+	// With both, the connection logs have the connections the access logs'
+	// requests came on, under the same conn_trace_id.
+	connLink := slices.Contains(formats, "alb") && slices.Contains(formats, "alb-conn")
+	cr := rand.New(rand.NewSource(o.Seed + 4))
 	perFile := max(1, o.Rows/(o.Days*o.FilesPerDay))
 	var written []string
 	for _, format := range formats {
@@ -268,9 +281,20 @@ func Write(dir string, o Options) ([]string, error) {
 			}
 			continue
 		}
+		if format == "alb-conn" {
+			if connLink {
+				continue // written with the access logs
+			}
+			ps, err := writeConnStandalone(dir, cr, o, perFile)
+			written = append(written, ps...)
+			if err != nil {
+				return written, err
+			}
+			continue
+		}
 		lay := layouts[format]
 		var hits []albHit
-		if format == "alb" && link {
+		if format == "alb" && (link || connLink) {
 			lay.line = func(r *rand.Rand, ts time.Time, incident bool) string {
 				s, h := albLine(r, ts, incident)
 				hits = append(hits, h)
@@ -287,27 +311,47 @@ func Write(dir string, o Options) ([]string, error) {
 					stamps[j] = start.Add(time.Duration(r.Int63n(int64(span))))
 				}
 				sortTimes(stamps)
-				path := filepath.Join(dir, lay.path(r, day, start, i))
 				var inc [2]time.Time
 				if d == o.Days-1 {
 					inc = [2]time.Time{day.Add(incidentStart), day.Add(incidentStart + incidentLen)}
 				}
-				fl := lay
 				if lay.lineAt != nil {
-					fl.line = lay.lineAt(i)
+					// A file of each kind, with every kinds'th line.
+					for k := 0; k < lay.kinds; k++ {
+						var ks []time.Time
+						for j := k; j < len(stamps); j += lay.kinds {
+							ks = append(ks, stamps[j])
+						}
+						fl := lay
+						fl.line = lay.lineAt(k)
+						p := filepath.Join(dir, lay.path(r, day, start, k))
+						if err := writeFile(p, fl, r, ks, inc); err != nil {
+							return written, err
+						}
+						written = append(written, p)
+					}
+					continue
 				}
-				if err := writeFile(path, fl, r, stamps, inc); err != nil {
+				path := filepath.Join(dir, lay.path(r, day, start, i))
+				if err := writeFile(path, lay, r, stamps, inc); err != nil {
 					return written, err
 				}
 				written = append(written, path)
-				if len(hits) > 0 {
+				if len(hits) > 0 && link {
 					p, err := writeWAFAllows(dir, lr, day, start, i, hits)
 					if err != nil {
 						return written, err
 					}
 					written = append(written, p)
-					hits = hits[:0]
 				}
+				if len(hits) > 0 && connLink {
+					p, err := writeConnLogs(dir, cr, day, start, span, i, hits, o.End)
+					if err != nil {
+						return written, err
+					}
+					written = append(written, p)
+				}
+				hits = hits[:0]
 			}
 			if format == "alb" && o.Scanners && d == o.Days-1 {
 				// Their own random numbers, so the other logs stay as they were.

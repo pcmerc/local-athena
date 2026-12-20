@@ -32,15 +32,19 @@ type DashboardFilter struct {
 	// may be left out): 0.5-1, or 10- for 10 s and slower.
 	Latency string `json:"latency,omitempty"`
 
-	// The boards' own: AWS WAF and VPC Flow Logs.
-	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT
-	Rule      string `json:"rule,omitempty"`      // WAF: the rule that decided, or a COUNT rule that matched
+	// The boards' own: AWS WAF, VPC Flow Logs, Network Firewall and Route 53
+	// Resolver.
+	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT; firewall: blocked, allowed; Resolver: DNS Firewall's BLOCK, ALERT
+	Rule      string `json:"rule,omitempty"`      // WAF: the rule that decided, or a COUNT rule that matched; firewall: a signature, or its ID
 	Label     string `json:"label,omitempty"`     // WAF: a label a rule added
-	Host      string `json:"host,omitempty"`      // WAF: the Host header
-	Dest      string `json:"dest,omitempty"`      // VPC: the destination address
-	Port      string `json:"port,omitempty"`      // VPC: the destination port
-	Protocol  string `json:"protocol,omitempty"`  // VPC: TCP, UDP, ICMP, …
+	Host      string `json:"host,omitempty"`      // WAF: the Host header; firewall: the TLS SNI or HTTP Host
+	Dest      string `json:"dest,omitempty"`      // VPC, firewall: the destination address
+	Port      string `json:"port,omitempty"`      // VPC, firewall: the destination port
+	Protocol  string `json:"protocol,omitempty"`  // VPC, firewall: TCP, UDP, ICMP, …
 	Interface string `json:"interface,omitempty"` // VPC: the network interface
+	Domain    string `json:"domain,omitempty"`    // Resolver: a name looked up, and the names under it
+	Rcode     string `json:"rcode,omitempty"`     // Resolver: NOERROR, NXDOMAIN, SERVFAIL, …
+	QType     string `json:"qtype,omitempty"`     // Resolver: A, AAAA, TXT, …
 }
 
 // LatencyEdges split response times, in seconds, into the latency
@@ -125,6 +129,76 @@ type DashboardRequest struct {
 	// the one just before; "day" or "week", the same hours a day or a week
 	// earlier; or a time, the period starting then.
 	Compare string `json:"compare,omitempty"`
+	// Side puts a second line on the charts, beside the range's: "compare",
+	// the period the range is compared with, moved onto the range; or
+	// "group:NAME", the same range and filters on another load balancer
+	// (bucket, distribution, web ACL, firewall, VPC…). "" for none.
+	Side string `json:"side,omitempty"`
+}
+
+// SideInfo says what the side_series panel holds: Mode "compare", the
+// period [From, To), moved onto the range; or Mode "group", Group over
+// the range.
+type SideInfo struct {
+	Mode  string `json:"mode"`
+	Group string `json:"group,omitempty"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+}
+
+// sideScope is the rows side by side charts beside the range's.
+type sideScope struct {
+	info     *SideInfo
+	from, to time.Time // the side's own period
+	where    string    // its rows: the period and the filters
+	conds    []string
+	filter   DashboardFilter
+	// offset is how far a row's time moves to land on the range's charts;
+	// shift, that as SQL to add to it.
+	offset time.Duration
+	shift  string
+}
+
+// side works out req.Side for the scope; nil when it is off. cmpFrom and
+// cmpTo are the period the range is compared with.
+func (e *Engine) side(sc *dashScope, side string, cmpFrom, cmpTo time.Time) (*sideScope, error) {
+	side = strings.TrimSpace(side)
+	if side == "" {
+		return nil, nil
+	}
+	period := func(from, to time.Time, conds []string) string {
+		return strings.Join(append([]string{fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))}, conds...), "\n  AND ")
+	}
+	if side == "compare" {
+		return &sideScope{
+			info: &SideInfo{Mode: "compare", From: cmpFrom.Format(time.RFC3339), To: cmpTo.Format(time.RFC3339)},
+			from: cmpFrom, to: cmpTo, where: period(cmpFrom, cmpTo, sc.conds), conds: sc.conds, filter: sc.filter,
+			offset: sc.from.Sub(cmpFrom), shift: fmt.Sprintf(" + to_microseconds(%d)", sc.from.Sub(cmpFrom).Microseconds()),
+		}, nil
+	}
+	name, ok := strings.CutPrefix(side, "group:")
+	if !ok {
+		return nil, errors.New(`side by side: pick "compare" or "group:" and a name`)
+	}
+	if name == "" {
+		return nil, errors.New("side by side: name the one to chart beside the range")
+	}
+	if err := checkText("side by side", name); err != nil {
+		return nil, err
+	}
+	if name == sc.filter.Group {
+		return nil, errors.New("side by side: that is the one the charts already show; pick another")
+	}
+	f := sc.filter
+	f.Group = name
+	conds, err := e.filterConds(sc.spec, sc.board, sc.tbl.name, f, quote)
+	if err != nil {
+		return nil, err
+	}
+	return &sideScope{
+		info: &SideInfo{Mode: "group", Group: name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339)},
+		from: sc.from, to: sc.to, where: period(sc.from, sc.to, conds), conds: conds, filter: f,
+	}, nil
 }
 
 // compareOffsets are the named comparisons, as how far back they look.
@@ -230,6 +304,8 @@ type Dashboard struct {
 	ElapsedMS     float64 `json:"elapsed_ms"`
 	// Pending: in a stream, the list panels still to come.
 	Pending []string `json:"pending,omitempty"`
+	// Side: what the side_series panel holds, when side by side is on.
+	Side *SideInfo `json:"side,omitempty"`
 }
 
 // The TLS panels. oldTLS: versions browsers and AWS's current policies no
@@ -421,6 +497,7 @@ func (f DashboardFilter) check() error {
 		{"source", f.Source}, {"response-time", f.Latency},
 		{"action", f.Action}, {"rule", f.Rule}, {"label", f.Label}, {"host", f.Host}, {"destination", f.Dest},
 		{"port", f.Port}, {"protocol", f.Protocol}, {"network interface", f.Interface},
+		{"domain", f.Domain}, {"response code", f.Rcode}, {"record type", f.QType},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err
@@ -624,18 +701,24 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	if err != nil {
 		return nil, err
 	}
-	var conds []string
-	if board != nil {
-		if conds, err = board.where(f, t, e.opts.GeoIP != nil, e.opts.Routes != nil, quote); err == nil {
-			conds, err = e.sourceCond(conds, f.Source, quote)
-		}
-	} else {
-		conds, err = e.httpConds(spec, t, f, quote)
-	}
+	conds, err := e.filterConds(spec, board, t, f, quote)
 	if err != nil {
 		return nil, err
 	}
 	return &dashScope{tbl: tbl, spec: spec, board: board, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, filter: f, charted: charted}, nil
+}
+
+// filterConds is f as conditions on table t, a board's (board) or HTTP
+// logs' (spec), each value written by lit.
+func (e *Engine) filterConds(spec *logformat.Dash, board *boardSpec, t string, f DashboardFilter, lit func(string) string) ([]string, error) {
+	if board == nil {
+		return e.httpConds(spec, t, f, lit)
+	}
+	conds, err := board.where(f, t, e.opts.GeoIP != nil, e.opts.Routes != nil, lit)
+	if err != nil {
+		return nil, err
+	}
+	return e.sourceCond(conds, f.Source, lit)
 }
 
 // httpConds is f as conditions on HTTP logs' table t, each value written
@@ -704,6 +787,33 @@ func (e *Engine) DashboardStream(ctx context.Context, req DashboardRequest, firs
 	return err
 }
 
+// httpSeriesSQL is the charts' series: per bucket of the range, the
+// requests by status and the response-time percentiles. {shift} moves
+// the rows' times onto the range, for side by side.
+const httpSeriesSQL = `WITH buckets AS (
+  SELECT generate_series AS bucket
+  FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval})
+), agg AS (
+  SELECT time_bucket({interval}, time{shift}) AS bucket,
+         count(*) AS requests,
+         count(*) FILTER (WHERE {status} < 300) AS s2xx,
+         count(*) FILTER (WHERE {status} BETWEEN 300 AND 399) AS s3xx,
+         count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS s4xx,
+         count(*) FILTER (WHERE {status} >= 500) AS s5xx,
+         count(*) FILTER (WHERE {own}) AS own_5xx,
+         quantile_cont({lat}, 0.50) FILTER (WHERE {ok}) AS p50,
+         quantile_cont({lat}, 0.95) FILTER (WHERE {ok}) AS p95,
+         quantile_cont({lat}, 0.99) FILTER (WHERE {ok}) AS p99{phase_aggs}
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1
+)
+SELECT bucket, coalesce(requests, 0) AS requests, coalesce(s2xx, 0) AS s2xx,
+       coalesce(s3xx, 0) AS s3xx, coalesce(s4xx, 0) AS s4xx, coalesce(s5xx, 0) AS s5xx,
+       coalesce(own_5xx, 0) AS own_5xx, p50, p95, p99{phase_cols}
+FROM buckets LEFT JOIN agg USING (bucket)
+ORDER BY bucket`
+
 // dashboard is Dashboard, or with stream, DashboardStream.
 func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *dashStream) (*Dashboard, error) {
 	started := time.Now()
@@ -740,6 +850,10 @@ func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *da
 		return nil, err
 	}
 	cmpTo := cmpFrom.Add(span)
+	side, err := e.side(sc, req.Side, cmpFrom, cmpTo)
+	if err != nil {
+		return nil, err
+	}
 	both := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(cmpFrom), tsLiteral(to))
 	if cmpTo != from {
 		both = fmt.Sprintf("(%s OR (time >= %s AND time < %s))", inRange, tsLiteral(cmpFrom), tsLiteral(cmpTo))
@@ -785,17 +899,22 @@ func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *da
 	// placeholder.
 	parts := strings.NewReplacer("{target_cols}", targetCols, "{target_order}", targetOrder, "{error_cols}", errorCols,
 		"{phase_aggs}", strings.Join(phaseAggs, ""), "{phase_cols}", strings.Join(phaseCols, ""))
-	fill := strings.NewReplacer(
-		"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
-		"{cur}", "("+inRange+")",
-		"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
-		"{heat_interval}", fmt.Sprintf("INTERVAL '%d seconds'", heatBucket),
-		"{from}", tsLiteral(from), "{to}", tsLiteral(to),
-		"{conds}", condsSQL(conds),
-		"{data_from}", tsLiteral(dataFrom), "{data_to}", tsLiteral(dataTo),
-		"{heat_from}", tsLiteral(heatFrom),
-		"{rconds}", condsSQL(rollupConds(req.Filter)), "{prev_only}", prevOnly,
-	)
+	// fillFor fills in the rows: the range's, or side by side's.
+	fillFor := func(where string, conds []string, f DashboardFilter, shift string) *strings.Replacer {
+		return strings.NewReplacer(
+			"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
+			"{cur}", "("+inRange+")",
+			"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
+			"{heat_interval}", fmt.Sprintf("INTERVAL '%d seconds'", heatBucket),
+			"{from}", tsLiteral(from), "{to}", tsLiteral(to),
+			"{conds}", condsSQL(conds),
+			"{data_from}", tsLiteral(dataFrom), "{data_to}", tsLiteral(dataTo),
+			"{heat_from}", tsLiteral(heatFrom),
+			"{rconds}", condsSQL(rollupConds(f)), "{prev_only}", prevOnly,
+			"{shift}", shift,
+		)
+	}
+	fill := fillFor(where, conds, req.Filter, "")
 	fields := strings.NewReplacer(
 		"{status}", spec.Status, "{upstream}", spec.Upstream, "{own}", own,
 		"{lat}", spec.Latency, "{ok}", "("+spec.Latency+") >= 0",
@@ -825,29 +944,7 @@ func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *da
 FROM {t}
 WHERE {prev_where}`),
 
-		"series": q(`WITH buckets AS (
-  SELECT generate_series AS bucket
-  FROM generate_series(time_bucket({interval}, {from}), {to} - INTERVAL '1 microsecond', {interval})
-), agg AS (
-  SELECT time_bucket({interval}, time) AS bucket,
-         count(*) AS requests,
-         count(*) FILTER (WHERE {status} < 300) AS s2xx,
-         count(*) FILTER (WHERE {status} BETWEEN 300 AND 399) AS s3xx,
-         count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS s4xx,
-         count(*) FILTER (WHERE {status} >= 500) AS s5xx,
-         count(*) FILTER (WHERE {own}) AS own_5xx,
-         quantile_cont({lat}, 0.50) FILTER (WHERE {ok}) AS p50,
-         quantile_cont({lat}, 0.95) FILTER (WHERE {ok}) AS p95,
-         quantile_cont({lat}, 0.99) FILTER (WHERE {ok}) AS p99{phase_aggs}
-  FROM {t}
-  WHERE {where}
-  GROUP BY 1
-)
-SELECT bucket, coalesce(requests, 0) AS requests, coalesce(s2xx, 0) AS s2xx,
-       coalesce(s3xx, 0) AS s3xx, coalesce(s4xx, 0) AS s4xx, coalesce(s5xx, 0) AS s5xx,
-       coalesce(own_5xx, 0) AS own_5xx, p50, p95, p99{phase_cols}
-FROM buckets LEFT JOIN agg USING (bucket)
-ORDER BY bucket`),
+		"series": q(httpSeriesSQL),
 
 		"errors": q(`SELECT {status} AS status,{error_cols}
        count(*) AS requests,
@@ -1096,6 +1193,19 @@ LIMIT 10`)
 			}
 		}
 	}
+	// Side by side: the same series for the other period or group, its
+	// times moved onto the range's buckets.
+	if side != nil {
+		sideFill := fillFor(side.where, side.conds, side.filter, side.shift)
+		sq := func(s string) string { return sideFill.Replace(fields.Replace(parts.Replace(s))) }
+		// The summaries' minutes land on whole buckets only when they move
+		// by whole minutes.
+		if useRollup && side.offset%time.Minute == 0 {
+			queries["side_series"] = sq(rollupSeriesSQL(t, spec, side.from, side.to))
+		} else {
+			queries["side_series"] = sq(httpSeriesSQL)
+		}
+	}
 	if spec.TLSProtocol != "" {
 		tq := strings.NewReplacer("{tls_proto}", tlsExpr(spec.TLSProtocol), "{tls_cipher}", tlsExpr(spec.TLSCipher))
 		queries["tls"] = q(tq.Replace(tlsSQL))
@@ -1156,6 +1266,9 @@ LIMIT 50`)
 		Groups:        []string{},
 		Phases:        phaseNames,
 		Events:        e.Events(from, to, maxDashEvents),
+	}
+	if side != nil {
+		d.Side = side.info
 	}
 	// The lists, in the page's order; the rest are the figures and charts.
 	var core, lists []dashQuery

@@ -253,7 +253,7 @@
     noDashboard = tables.length > 0 && !tables.some((t) => t.dashboard);
     const db = document.querySelector('.view-btn[data-view="dashboard"]');
     db.disabled = noDashboard;
-    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway), AWS WAF and VPC Flow Logs. These logs are for SQL." : "";
+    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway), AWS WAF, VPC Flow Logs, Network Firewall and Route 53 Resolver logs. These logs are for SQL." : "";
     noTrace = tables.length > 0 && !tables.some((t) => t.traceable);
     const tb = document.querySelector('.view-btn[data-view="trace"]');
     tb.disabled = noTrace;
@@ -1314,7 +1314,8 @@
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
   const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source", latency: "Response time",
-    action: "Action", rule: "Rule", label: "Label", host: "Host", dest: "Destination", port: "Port", protocol: "Protocol", interface: "Interface" };
+    action: "Action", rule: "Rule", label: "Label", host: "Host", dest: "Destination", port: "Port", protocol: "Protocol", interface: "Interface",
+    domain: "Domain", rcode: "Response code", qtype: "Record type" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
@@ -1328,7 +1329,9 @@
   // deploy: a moment to compare before and after (an ISO time, or ""),
   // over dwin minutes either side (0 for the default).
   // xfrom, xto: the stretch Explain is open for.
-  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "", deploy: "", dwin: 0, xfrom: "", xto: "" };
+  // side: side by side, a second line on the charts: "compare" (the period
+  // compared with), "group:<name>" (another load balancer…), or "".
+  const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "", side: "", deploy: "", dwin: 0, xfrom: "", xto: "" };
   const CMP_WINDOWS = [15, 30, 60, 120, 360, 1440];
   const cleanDeploy = (v) => LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
   const cleanDwin = (v) => CMP_WINDOWS.includes(Number(v)) ? Number(v) : 0;
@@ -1340,6 +1343,8 @@
   // compare: "" (the period just before), "day", "week", or an ISO time.
   const COMPARE_NAMED = ["day", "week"];
   const cleanCompare = (v) => COMPARE_NAMED.includes(v) ? v : LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
+  // side: "compare", or "group:" and a name of plain text.
+  const cleanSide = (v) => v === "compare" || /^group:[^\p{Cc}]{1,1000}$/u.test(v) ? v : "";
 
   // The address bar carries the view, so a reload, a bookmark or a link
   // pasted to someone else opens the same dashboard:
@@ -1347,7 +1352,7 @@
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "tls", "source", "latency",
-    "action", "rule", "label", "host", "dest", "port", "protocol", "interface"];
+    "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -1364,6 +1369,7 @@
     else if (s.from && s.to) parts.push("from=" + linkTime(s.from), "to=" + linkTime(s.to));
     for (const k of LINK_FILTERS) if (s.filter[k]) parts.push(k + "=" + linkEnc(s.filter[k]));
     if (s.compare) parts.push("compare=" + (COMPARE_NAMED.includes(s.compare) ? s.compare : linkTime(s.compare)));
+    if (s.side) parts.push("side=" + linkEnc(s.side));
     if (s.deploy) parts.push("deploy=" + linkTime(s.deploy), ...(s.dwin ? ["dwin=" + s.dwin] : []));
     if (s.xfrom && s.xto) parts.push("xfrom=" + linkTime(s.xfrom), "xto=" + linkTime(s.xto));
     for (const m of marks.slice(-LINK_MARKS)) parts.push("mark=" + linkEnc(linkTime(m.time) + "~" + m.label));
@@ -1406,6 +1412,7 @@
     }
     for (const k of LINK_FILTERS) { const v = get(k); if (v) s.filter[k] = v; }
     s.compare = cleanCompare(get("compare"));
+    s.side = cleanSide(get("side"));
     s.deploy = cleanDeploy(get("deploy"));
     s.dwin = s.deploy ? cleanDwin(get("dwin")) : 0;
     [s.xfrom, s.xto] = cleanStretch(get("xfrom"), get("xto"));
@@ -2231,13 +2238,16 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $(id).addEventListener("change", (e) => {
       const filter = { ...dash.filter };
       if (e.target.value) filter[key] = e.target.value; else delete filter[key];
-      setDash({ ...dash, filter });
+      // Side by side with itself is no comparison.
+      const side = key === "group" && dash.side === "group:" + e.target.value ? "" : dash.side;
+      setDash({ ...dash, filter, side });
     });
   }
+  $("dash-side").addEventListener("change", (e) => setDash({ ...dash, side: cleanSide(e.target.value) }));
   // Another table: its columns mean other things, so its filters go (but
   // for the source, which every table has).
   $("dash-table").addEventListener("change", (e) => setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare,
-    filter: dash.filter.source ? { source: dash.filter.source } : {}, table: e.target.value }));
+    side: dash.side === "compare" ? "compare" : "", filter: dash.filter.source ? { source: dash.filter.source } : {}, table: e.target.value }));
   $("dash-compare").addEventListener("change", (e) => {
     const v = e.target.value;
     if (v !== "custom") return setDash({ ...dash, compare: v === "previous" ? "" : v });
@@ -2266,7 +2276,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     try {
       // The figures and charts come first, then each list as it is done.
       let d = null, done = false;
-      await apiStream("/api/dashboard/stream", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter, compare: dash.compare }, ctrl.signal, (m) => {
+      await apiStream("/api/dashboard/stream", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter, compare: dash.compare, side: dash.side }, ctrl.signal, (m) => {
         if (ctrl !== dashCtrl) return;
         if (m.dashboard) {
           d = dashData = m.dashboard;
@@ -2367,6 +2377,20 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("dash-compare-from").classList.toggle("hidden", !custom || (d && d.compare !== "custom"));
     if (d && d.compare === "custom") $("dash-compare-from").value = toLocalInput(parseTs(d.compare_from));
     csel.title = d ? `Compared with ${fmtWhen(parseTs(d.compare_from))} – ${fmtWhen(parseTs(d.compare_to), true)} UTC` + (d.compare_note ? "\n" + d.compare_note : "") : "";
+    // Side by side: the period compared with, or another of the groups.
+    // Groups only when there are two: with one, all of them is that one.
+    const side = $("dash-side"), others = groups.length < 2 ? [] : groups.filter((x) => x !== (dash.filter.group || ""));
+    if (dash.side.startsWith("group:") && !others.includes(dash.side.slice(6))) others.unshift(dash.side.slice(6));
+    side.replaceChildren(el("option", { value: "", text: "off" }), el("option", { value: "compare", text: "the period compared with" }),
+      ...(others.length ? [el("optgroup", { label: L().group }, ...others.map((x) => el("option", { value: "group:" + x, text: x })))] : []));
+    side.value = dash.side;
+  }
+  // What side by side draws, for legends and tooltips; "" when it's off.
+  function sideName(d = dashData) {
+    const s = d && d.side;
+    if (!s) return "";
+    if (s.mode === "group") return s.group;
+    return `${fmtWhen(parseTs(s.from))} – ${fmtWhen(parseTs(s.to), dayStr(parseTs(s.from)) !== dayStr(parseTs(s.to)))}`;
   }
   // How the figures name the period they are compared with.
   function compareName(d = dashData, long = false) {
@@ -2707,15 +2731,29 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       base.set(parseTs(r.bucket).getTime(), { days: num(r.days), reqLo: num(r.req_lo), reqMid: num(r.req_mid), reqHi: num(r.req_hi),
         r5Lo: num(r.r5_lo), r5Hi: num(r.r5_hi), p95Lo: num(r.p95_lo), p95Hi: num(r.p95_hi) });
     }
+    const side = sideRows((r) => {
+      const req = num(r.requests);
+      return { requests: req, s5xx: num(r.s5xx), r5: req ? (100 * num(r.s5xx)) / req : null, p95: num(r.p95) };
+    });
     return rowsOf(dashData.panels.series.result).map((r) => {
       const req = num(r.requests), t = parseTs(r.bucket);
       const p = { t, requests: req, s2xx: num(r.s2xx), s3xx: num(r.s3xx), s4xx: num(r.s4xx), s5xx: num(r.s5xx),
         own5: num(r.own_5xx), r5: req ? (100 * num(r.s5xx)) / req : null, r4: req ? (100 * num(r.s4xx)) / req : null,
-        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99), ph0: num(r.ph0), ph1: num(r.ph1), ph2: num(r.ph2), base: base.get(t.getTime()) || null };
+        p50: num(r.p50), p95: num(r.p95), p99: num(r.p99), ph0: num(r.ph0), ph1: num(r.ph1), ph2: num(r.ph2), base: base.get(t.getTime()) || null,
+        side: side.get(t.getTime()) || null };
       p.out = outsideNormal(p);
       return p;
     });
   }
+  // Side by side's buckets by the time of the range's they are drawn on,
+  // each made into a point by pick; empty when it's off.
+  function sideRows(pick) {
+    const out = new Map(), sp = dashData.side && dashData.panels.side_series;
+    for (const r of sp ? rowsOf(sp.result) : []) out.set(parseTs(r.bucket).getTime(), pick(r));
+    return out;
+  }
+  // The values side by side draws on a chart: a dashed line of key.
+  const sideLine = (pts, key, cls) => pts.some((p) => p.side) ? [{ cls, values: pts.map((p) => p.side ? p.side[key] : null) }] : [];
 
   // Where a bucket is outside its normal range: past it by more than chance
   // would put it. With a range from a few days, one more day lands past the
@@ -2783,7 +2821,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // markLabels: write their labels (on one chart of a stack is enough).
   // band: a normal range drawn behind, { lo: [], hi: [], out: [{ v, dir } | null] }.
   // spans: stretches shaded behind, [{ a, b }] in buckets from the left.
-  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick, onMark, marks = [], markLabels = false, band = null, spans = [] }) {
+  // overlay: dashed lines over the chart, [{ cls, values }] (side by side).
+  function plotChart(plot, { n, series, kind = "line", label, fmtY = String, height = 150, onHover, onSelect, onClick, onMark, marks = [], markLabels = false, band = null, spans = [], overlay = [] }) {
     plot.replaceChildren();
     // Room for the axis labels grows with the text size.
     const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
@@ -2796,6 +2835,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (kind === "stack") hi = Math.max(hi, series.reduce((a, s) => a + (s.values[i] || 0), 0));
       else for (const s of series) { const v = s.values[i]; if (v != null) { hi = Math.max(hi, v); lo = Math.min(lo, v); } }
       if (band && band.hi[i] != null) hi = Math.max(hi, band.hi[i]);
+      for (const o of overlay) if (o.values[i] != null) hi = Math.max(hi, o.values[i]);
     }
     const sc = niceScale(lo, hi);
     const y = (v) => T + ph - ((v - sc.min) / (sc.max - sc.min)) * ph;
@@ -2864,22 +2904,25 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           svg.append(svgEl("rect", { x: x(i) + gap / 2 + k * sw, y: Math.min(yv, base), width: sw, height: Math.max(0.5, Math.abs(base - yv)), class: s.cls }));
         });
       }
-    } else {
-      for (const s of series) {
-        let d = "", pen = false;
-        const lone = [];
-        for (let i = 0; i < n; i++) {
-          const v = s.values[i];
-          if (v == null) { pen = false; continue; }
-          const px = x(i) + bw / 2, py = y(v);
-          if (!pen && (i + 1 >= n || s.values[i + 1] == null)) lone.push([px, py]);
-          d += (pen ? "L" : "M") + px.toFixed(1) + " " + py.toFixed(1);
-          pen = true;
-        }
-        if (d) svg.append(svgEl("path", { d, class: "line " + s.cls }));
-        for (const [px, py] of lone) svg.append(svgEl("circle", { cx: px, cy: py, r: 2.2, class: "dot " + s.cls }));
-      }
     }
+    // A line through the buckets' middles, broken where a value is missing;
+    // a value alone is a dot.
+    const drawLine = (values, cls) => {
+      let d = "", pen = false;
+      const lone = [];
+      for (let i = 0; i < n; i++) {
+        const v = values[i];
+        if (v == null) { pen = false; continue; }
+        const px = x(i) + bw / 2, py = y(v);
+        if (!pen && (i + 1 >= n || values[i + 1] == null)) lone.push([px, py]);
+        d += (pen ? "L" : "M") + px.toFixed(1) + " " + py.toFixed(1);
+        pen = true;
+      }
+      if (d) svg.append(svgEl("path", { d, class: "line " + cls }));
+      for (const [px, py] of lone) svg.append(svgEl("circle", { cx: px, cy: py, r: 2.2, class: "dot " + cls }));
+    };
+    if (kind !== "stack" && kind !== "bar") for (const s of series) drawLine(s.values, s.cls);
+    for (const o of overlay) drawLine(o.values, "side " + o.cls);
     if (band) {
       for (let i = 0; i < n; i++) {
         const o = band.out[i];
@@ -2982,9 +3025,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       errors: normalBand(pts, "r5Lo", "r5Hi", "r5", "r5"),
       latency: normalBand(pts, "p95Lo", "p95Hi", "p95", "p95"),
     };
-    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true, band: bands.requests, spans }));
-    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks, band: bands.errors, spans }));
-    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks, band: bands.latency, spans }));
+    // Side by side: its requests, 5xx rate and p95, dashed.
+    const overlays = { requests: sideLine(pts, "requests", "c-side"), errors: sideLine(pts, "r5", "c-5xx"), latency: sideLine(pts, "p95", "c-p95") };
+    charts.push(drawChart($("chart-requests"), pts, STATUS_SERIES, { stacked: true, fmt: fmtCompact, marks, markLabels: true, band: bands.requests, spans, overlay: overlays.requests }));
+    charts.push(drawChart($("chart-errors"), pts, ERROR_SERIES, { fmt: (v) => fmtPct(v), marks, band: bands.errors, spans, overlay: overlays.errors }));
+    charts.push(drawChart($("chart-latency"), pts, LAT_SERIES, { fmt: fmtSec, marks, band: bands.latency, spans, overlay: overlays.latency }));
     const phases = phaseSeries();
     $("chart-phases").classList.toggle("hidden", !phases.length);
     if (phases.length) charts.push(drawChart($("chart-phases"), pts, phases, { stacked: true, fmt: fmtSec, marks, spans }));
@@ -3001,6 +3046,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         lg.append(el("span", { class: "lg", title: `The lowest to highest at the same time of day over the previous ${days} days of logs. A dot marks a ${fmtBucketShort(dashData.bucket_seconds)} well outside it.` + approx },
           el("i", { class: "c-band" }), bandName[id]));
       }
+      if (overlays[id] && overlays[id].length) lg.append(sideLegend({ requests: "requests", errors: "5xx %", latency: "p95" }[id], overlays[id][0].cls));
       if (id === "latency" && dashData.approx) lg.append(el("span", { class: "lg muted", title: APPROX_NOTE, text: "≈ from per-minute summaries" }));
       if (id === "errors" && spans.length) lg.append(el("span", { class: "lg", title: "When the rule tested (Test an alert) would have been firing" },
         el("i", { class: "c-fired" }), "would have fired: " + btShown.rule));
@@ -3013,7 +3059,22 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     charts.bucketMs = bucketMs;
   }
 
-  function drawChart(fig, pts, series, { stacked = false, fmt, marks, markLabels, band, spans }) {
+  // The legend's entry for side by side's dashed line of what, in its
+  // colour (cls) when it is one series'.
+  function sideLegend(what, cls = "") {
+    const d = dashData, name = sideName(d);
+    const title = d.side.mode === "group" ? `Dashed: ${what} for ${name}, over the same range and filters` :
+      `Dashed: ${what} from ${name} UTC (${compareName(d)}), moved onto the same times`;
+    return el("span", { class: "lg side-lg", title }, el("i", { class: "side-swatch " + cls }), `${what}: ${d.side.mode === "group" ? name : compareName(d)}`);
+  }
+  // The tooltip's rows for side by side's bucket.
+  function sideTip(p, rows) {
+    if (!p.side) return [];
+    const d = dashData, at = d.side.mode === "compare" ? new Date(p.t.getTime() - (parseTs(d.from) - parseTs(d.side.from))) : null;
+    return [el("div", { class: "tip-sub", text: d.side.mode === "group" ? `Beside: ${sideName(d)}` : `Beside: ${fmtWhen(at)} UTC (${compareName(d)})` }),
+      ...rows.map(([label, v]) => tipRow("side-swatch", label, v))];
+  }
+  function drawChart(fig, pts, series, { stacked = false, fmt, marks, markLabels, band, spans, overlay }) {
     const n = pts.length;
     const multiDay = n && dayStr(pts[0].t) !== dayStr(pts[n - 1].t);
     const chart = plotChart(fig.querySelector(".plot"), {
@@ -3028,7 +3089,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       },
       onClick: (i) => zoomAround(i),
       onMark: (i) => openEvents(pts[i].t),
-      marks, markLabels, band, spans,
+      marks, markLabels, band, spans, overlay,
     });
     chart.onDrag = (a, b) => { for (const c of charts) c.showSelection(a, b); };
     return chart;
@@ -3065,6 +3126,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         ...(p.base.r5Hi != null ? [tipRow("c-band" + (p.out.r5 ? " out" : ""), "5xx rate", `${fmtPct(p.base.r5Lo)} – ${fmtPct(p.base.r5Hi)}`)] : []),
         ...(p.base.p95Hi != null ? [tipRow("c-band" + (p.out.p95 ? " out" : ""), "p95", `${approxSec(p.base.p95Lo, dashData.approx_band)} – ${fmtSec(p.base.p95Hi)}`)] : [])] : []),
       ...phaseSeries().filter((s) => p[s.key] != null).map((s) => tipRow(s.cls, s.label + " (avg)", fmtSec(p[s.key]))),
+      ...sideTip(p, p.side ? [["Requests", fmtInt(p.side.requests)], ["5xx rate", fmtPct(p.side.r5)], ["p95", approxSec(p.side.p95, dashData.approx)]] : []),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
         .map((m) => el("div", { class: "ev" + markClass(m) }, el("time", { text: hhmm(m.time) }),
           el("span", { text: m.label + (m.detail ? ` (${m.detail.length > 160 ? m.detail.slice(0, 160) + "…" : m.detail})` : "") },
@@ -3179,9 +3241,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const reqCol = res.columns.indexOf(p.bar || "requests");
     const maxReq = Math.max(...res.rows.map((r) => Number(r[reqCol]) || 0));
     // Every panel lists what it filters by first, except one whose rows
-    // name their own filter: its value is in "value".
+    // name their own filter (its value is in "value") and a list of the
+    // latest entries, which starts with the time: valueCol names its column.
     const keyIdx = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
-    const keyCol = p.rowKey ? res.columns.indexOf("value") : 0;
+    const keyCol = p.rowKey ? res.columns.indexOf("value") : p.valueCol ? Math.max(0, res.columns.indexOf(p.valueCol)) : 0;
     // sub: a column shown as a second line under the row's value.
     const subIdx = p.sub ? res.columns.indexOf(p.sub) : -1;
     const shown = res.columns.map((_, i) => i !== keyIdx && i !== subIdx);
@@ -3203,8 +3266,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
       r.forEach((v, i) => {
         if (!shown[i]) return;
-        // Port numbers are names, not amounts: no thousands separators.
-        const t = (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !/port$/.test(res.columns[i]) ? fmtInt(v) : String(v)) : String(v));
+        // Port numbers and IDs are names, not amounts: no thousands separators.
+        const t = (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !/(port|sid|_id)$/.test(res.columns[i]) ? fmtInt(v) : String(v)) : String(v));
         const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
         if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
         if (t.length > 60) td.title = visible(t);
@@ -3528,8 +3591,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   // ------------------------------------------------------------ boards
-  // AWS WAF and VPC Flow Logs: their own figures, charts and panels, on the
-  // dashboard's range, filters and events.
+  // AWS WAF, VPC Flow Logs, Network Firewall and Route 53 Resolver logs:
+  // their own figures, charts and panels, on the dashboard's range, filters
+  // and events. worst is the series the peak note under the charts names.
   const BOARD_SERIES = {
     waf: {
       stack: [{ key: "allowed", label: "allowed", cls: "c-2xx" }, { key: "counted", label: "matched a COUNT rule", cls: "c-4xx" },
@@ -3537,12 +3601,31 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       stackTitle: "Requests", stackSub: "by what the WAF did",
       line: [{ key: "rBlocked", label: "blocked %", cls: "c-5xx" }, { key: "rCounted", label: "COUNT-rule matches %", cls: "c-4xx" }],
       lineTitle: "Block rate", lineFmt: (v) => fmtPct(v),
+      worst: "blocked", none: "nothing blocked", most: "most blocked",
     },
     vpc: {
       stack: [{ key: "accepted", label: "accepted", cls: "c-2xx" }, { key: "rejected", label: "rejected", cls: "c-5xx" }],
       stackTitle: "Flows", stackSub: "accepted and rejected",
       line: [{ key: "bytes", label: "bytes accepted", cls: "c-p95" }],
       lineTitle: "Traffic", lineFmt: (v) => fmtBytes(v),
+      worst: "rejected", none: "nothing rejected", most: "most rejected",
+    },
+    netfw: {
+      stack: [{ key: "flows", label: "flows", cls: "c-2xx" }, { key: "alerted", label: "alerts let through", cls: "c-4xx" },
+        { key: "blocked", label: "blocked", cls: "c-5xx" }],
+      stackTitle: "Events", stackSub: "flows, and the alerts rules raised",
+      line: [{ key: "bytes", label: "bytes in flows", cls: "c-p95" }],
+      lineTitle: "Traffic", lineFmt: (v) => fmtBytes(v),
+      worst: "blocked", none: "nothing blocked", most: "most blocked",
+    },
+    resolver: {
+      stack: [{ key: "answered", label: "answered", cls: "c-2xx" }, { key: "nxdomain", label: "NXDOMAIN", cls: "c-4xx" },
+        { key: "servfail", label: "SERVFAIL", cls: "c-5xx" }, { key: "other", label: "other failures", cls: "c-p99" },
+        { key: "blocked", label: "blocked by DNS Firewall", cls: "c-p95" }],
+      stackTitle: "Lookups", stackSub: "by the answer they got",
+      line: [{ key: "rNx", label: "NXDOMAIN %", cls: "c-4xx" }, { key: "rServ", label: "SERVFAIL %", cls: "c-5xx" }],
+      lineTitle: "Failure rate", lineFmt: (v) => fmtPct(v),
+      worst: "nxdomain", none: "no NXDOMAIN", most: "most NXDOMAIN",
     },
   };
   const latestTitle = (what, all) => () => dash.filter.action ? `Latest ${all}` : `Latest ${what}`;
@@ -3571,20 +3654,63 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "interfaces", title: "Network interfaces", key: "interface", bar: "flows" },
       { id: "talkers", title: "Top talkers", key: "client_ip", bar: "mb", wide: true, hint: "Accepted traffic by source and destination, most bytes first" },
       { id: "countries", title: "Countries", key: "country", bar: "flows", hint: () => geoHint("Where the sources are, by GeoIP; - is private or unknown") },
-      { id: "requests", title: latestTitle("rejected flows", "flows"), key: "client_ip", latest: true,
+      { id: "requests", title: latestTitle("rejected flows", "flows"), key: "client_ip", valueCol: "client_ip", latest: true,
         hint: "Newest first, with the range and filters above (pick an action to see others). Click a row to see only that source." },
+    ],
+    netfw: [
+      { id: "signatures", title: "Alerts by signature", key: "rule", wide: true, bar: "alerts",
+        hint: "The rules that raised alerts, what they did (blocked, or let through and alerted), and where to most often. Click one to see only its alerts.",
+        empty: () => "No rule raised an alert in this range." },
+      { id: "sources", title: "Top sources", key: "client_ip", wide: true, bar: "alerts",
+        hint: "The addresses blocked most, then with the most alerts, then the most traffic: an instance calling out to somewhere it shouldn't is near the top. Click one to see only its traffic." },
+      { id: "dests", title: "Destinations", key: "dest", bar: "alerts", hint: "Where traffic went, with the name it asked for (TLS SNI or HTTP Host)" },
+      { id: "names", title: "Server names", key: "host", bar: "events", hint: "The TLS SNI or HTTP Host of the traffic, the alerts first" },
+      { id: "ports", title: "Destination ports", key: "port", bar: "events" },
+      { id: "countries", title: "Countries", key: "country", bar: "events", hint: () => geoHint("Where the sources are, by GeoIP; - is private or unknown") },
+      { id: "requests", title: latestTitle("alerts", "events"), key: "client_ip", valueCol: "client_ip", latest: true,
+        hint: "Newest first, with the range and filters above (pick an action to see flows as well). Click a row to see only that source." },
+    ],
+    resolver: [
+      { id: "tunneling", title: "Possible data in DNS (tunneling)", key: "domain", wide: true, bar: "names", wrap: "longest",
+        hint: "Zones with many long, random-looking names under them, each asked for once: how data is sent out in DNS lookups, and how some malware finds its servers. bits: how random the names are, per character (about 3 for words, near 4 for hex, more for base32 and base64). Click one to see only its lookups.",
+        empty: () => "No zone has many long, random-looking names under it in this range." },
+      { id: "failing", title: "Failing lookups", key: "domain", wide: true, bar: "failed",
+        hint: "Zones whose lookups failed most (NXDOMAIN: no such name; SERVFAIL: the zone's servers didn't answer), with the name failing most. Click one to see only its lookups.",
+        empty: () => "Every lookup was answered in this range." },
+      { id: "domains", title: "Top domains", key: "domain", bar: "queries", hint: "The names looked up most. Clicking one shows it and the names under it." },
+      { id: "clients", title: "Top clients", key: "client_ip", wide: true, bar: "queries",
+        hint: "The addresses with the most failed or blocked lookups, then the busiest, with the instance where the logs name one. Click one to see only its lookups." },
+      { id: "rcodes", title: "Response codes", key: "rcode", bar: "queries" },
+      { id: "types", title: "Record types", key: "qtype", bar: "queries", hint: "Many TXT lookups to one zone are another sign of data in DNS" },
+      { id: "firewall", title: "DNS Firewall", key: "domain", bar: "queries", wide: true,
+        hint: "Lookups a DNS Firewall rule blocked or flagged, by name",
+        empty: () => "DNS Firewall blocked or flagged nothing in this range (or it isn't on for this VPC)." },
+      { id: "requests", title: latestTitle("failed and blocked lookups", "lookups"), key: "client_ip", valueCol: "client_ip", latest: true,
+        hint: "Newest first, with the range and filters above (pick a response code to see others). Click a row to see only that client." },
     ],
   };
 
   function boardPoints() {
-    return rowsOf(dashData.panels.series.result).map((r) => {
-      const p = { t: parseTs(r.bucket) };
+    const spec = BOARD_SERIES[dashData.kind];
+    const point = (r) => {
+      const p = {};
       for (const [k, v] of Object.entries(r)) if (k !== "bucket") p[k] = num(v);
       if (dashData.kind === "waf") {
         p.rBlocked = rate(p.blocked, p.requests);
         p.rCounted = rate(p.counted, p.requests);
       }
+      if (dashData.kind === "resolver") {
+        p.rNx = rate(p.nxdomain, p.queries);
+        p.rServ = rate(p.servfail, p.queries);
+      }
+      p.total = spec.stack.reduce((a, x) => a + (p[x.key] || 0), 0); // the stack's height
+
       return p;
+    };
+    const side = sideRows(point);
+    return rowsOf(dashData.panels.series.result).map((r) => {
+      const t = parseTs(r.bucket);
+      return { ...point(r), t, side: side.get(t.getTime()) || null };
     });
   }
 
@@ -3611,21 +3737,26 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("board-a-title").textContent = spec.stackTitle;
     $("board-a-sub").textContent = spec.stackSub;
     $("board-b-title").textContent = spec.lineTitle;
-    charts.push(drawChart($("chart-board-a"), pts, spec.stack, { stacked: true, fmt: fmtCompact, marks, markLabels: true }));
-    charts.push(drawChart($("chart-board-b"), pts, spec.line, { fmt: spec.lineFmt, marks }));
-    for (const [id, series] of [["board-a", spec.stack], ["board-b", spec.line]]) {
-      document.querySelector(`.legend[data-for="${id}"]`).replaceChildren(...series.map((x) => el("span", { class: "lg" }, el("i", { class: x.cls }), x.label)));
+    // Side by side: the total, and each line, dashed.
+    const overA = sideLine(pts, "total", "c-side"), overB = spec.line.flatMap((x) => sideLine(pts, x.key, x.cls));
+    charts.push(drawChart($("chart-board-a"), pts, spec.stack, { stacked: true, fmt: fmtCompact, marks, markLabels: true, overlay: overA }));
+    charts.push(drawChart($("chart-board-b"), pts, spec.line, { fmt: spec.lineFmt, marks, overlay: overB }));
+    for (const [id, series, over, what] of [["board-a", spec.stack, overA, spec.stackTitle.toLowerCase()], ["board-b", spec.line, overB, spec.line.map((x) => x.label).join(", ")]]) {
+      const lg = document.querySelector(`.legend[data-for="${id}"]`);
+      lg.replaceChildren(...series.map((x) => el("span", { class: "lg" }, el("i", { class: x.cls }), x.label)));
+      if (over.length) lg.append(sideLegend(what, over.length === 1 ? over[0].cls : ""));
     }
-    const worst = d.kind === "waf" ? "blocked" : "rejected";
+    const worst = spec.worst;
     let peak = -1;
     pts.forEach((p, i) => { if (p[worst] > 0 && (peak < 0 || p[worst] > pts[peak][worst])) peak = i; });
-    $("board-peak").textContent = peak < 0 ? `nothing ${worst}` : `most ${worst}: ${fmtInt(pts[peak][worst])} at ${fmtWhen(pts[peak].t, true)}`;
+    $("board-peak").textContent = peak < 0 ? spec.none : `${spec.most}: ${fmtInt(pts[peak][worst])} at ${fmtWhen(pts[peak].t, true)}`;
     charts.pts = pts;
     charts.bucketMs = bucketMs;
   }
 
   function renderBoardKpis(t, seconds) {
     const share = (n, of) => fmtPct(rate(n, of));
+    const many = (n, one, more) => `${fmtInt(n)} ${n === 1 ? one : more}`;
     if (dashData.kind === "waf") {
       const req = num(t.requests), prev = num(t.prev_requests);
       const { delta, tile } = kpiKit($("dash-kpis"), prev);
@@ -3635,6 +3766,28 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       tile("Blocked clients", fmtCompact(num(t.blocked_clients)), `of ${fmtInt(num(t.clients))} clients`, delta(num(t.blocked_clients), num(t.prev_blocked_clients), "rel", 0));
       tile("CAPTCHA or challenge", fmtCompact(num(t.challenged)), `${share(num(t.challenged), req)} of requests`, delta(num(t.challenged), num(t.prev_challenged), "rel", 0));
       tile("COUNT-rule matches", fmtCompact(num(t.counted)), "let through: a rule in COUNT would block them", delta(num(t.counted), num(t.prev_counted), "rel", 0));
+      return;
+    }
+    if (dashData.kind === "netfw") {
+      const ev = num(t.events), prev = num(t.prev_events);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      tile("Events", fmtCompact(ev), `${many(num(t.flows), "flow", "flows")} · ${many(num(t.sources), "source", "sources")}`, delta(ev, prev, "rel", 0));
+      tile("Alerts", fmtCompact(num(t.alerts)), many(num(t.signatures), "rule", "rules"), delta(num(t.alerts), num(t.prev_alerts), "rel", 0));
+      tile("Blocked", fmtCompact(num(t.blocked)), `${share(num(t.blocked), num(t.alerts))} of alerts`, delta(num(t.blocked), num(t.prev_blocked), "rel", 0));
+      tile("Sources raising alerts", fmtCompact(num(t.alert_sources)), `of ${many(num(t.sources), "source", "sources")}`, delta(num(t.alert_sources), num(t.prev_alert_sources), "rel", 0));
+      tile("Traffic", fmtBytes(t.bytes), "in the flow logs", delta(num(t.bytes), num(t.prev_bytes), "rel", 0));
+      return;
+    }
+    if (dashData.kind === "resolver") {
+      const q = num(t.queries), prev = num(t.prev_queries);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const rn = rate(num(t.nxdomain), q), pn = rate(num(t.prev_nxdomain), prev);
+      const rs = rate(num(t.servfail), q), ps = rate(num(t.prev_servfail), prev);
+      tile("Lookups", fmtCompact(q), `${(q / seconds).toFixed(q / seconds < 10 ? 2 : 0)} per second · ${many(num(t.clients), "client", "clients")}`, delta(q, prev, "rel", 0));
+      tile("NXDOMAIN", fmtPct(rn), `${many(num(t.nxdomain), "lookup", "lookups")} · ${many(num(t.nxdomain_clients), "client", "clients")}`, delta(rn, pn, "pts", 0), rn >= 20 ? "alert" : "");
+      tile("SERVFAIL", fmtPct(rs), `${many(num(t.servfail), "lookup", "lookups")} · ${many(num(t.other_failed), "other failure", "other failures")}`, delta(rs, ps, "pts", 0), rs >= 5 ? "alert" : "");
+      tile("Names", fmtCompact(num(t.domains)), "looked up", delta(num(t.domains), num(t.prev_domains), "rel", 0));
+      tile("DNS Firewall", fmtCompact(num(t.blocked)), `blocked · ${fmtInt(num(t.alerted))} flagged`, delta(num(t.blocked), num(t.prev_blocked), "rel", 0));
       return;
     }
     const flows = num(t.flows), prev = num(t.prev_flows);
@@ -3648,14 +3801,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   function boardTip(ev, p, end) {
     const spec = BOARD_SERIES[dashData.kind];
-    const total = dashData.kind === "waf" ? ["Requests", fmtInt(p.requests)] : ["Flows", fmtInt(p.flows)];
+    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"] }[dashData.kind] || ["", ""];
+    const total = [label, p[key] || 0];
     showTip(ev,
       el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
-      tipRow("", ...total),
+      tipRow("", total[0], fmtInt(total[1])),
       ...spec.stack.filter((x) => p[x.key]).map((x) => tipRow(x.cls, x.label, fmtInt(p[x.key]))),
       ...spec.line.map((x) => tipRow(x.cls, x.label, spec.lineFmt(p[x.key]))),
       ...(p.blocked_clients ? [tipRow("", "clients blocked", fmtInt(p.blocked_clients))] : []),
       ...(p.rejected_sources ? [tipRow("", "sources rejected", fmtInt(p.rejected_sources))] : []),
+      ...(p.alert_sources ? [tipRow("", "sources raising alerts", fmtInt(p.alert_sources))] : []),
+      ...(p.nxdomain_clients ? [tipRow("", "clients getting NXDOMAIN", fmtInt(p.nxdomain_clients))] : []),
+      ...sideTip(p, p.side ? [[label, fmtInt(p.side[key] || 0)], ...spec.stack.filter((x) => p.side[x.key]).map((x) => [x.label, fmtInt(p.side[x.key])]),
+        ...spec.line.map((x) => [x.label, spec.lineFmt(p.side[x.key])])] : []),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
         .map((m) => el("div", { class: "ev" + markClass(m) }, el("time", { text: hhmm(m.time) }), el("span", { text: m.label }))));
   }

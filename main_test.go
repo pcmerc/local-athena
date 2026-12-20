@@ -356,6 +356,29 @@ func TestNotifyTargets(t *testing.T) {
 	if l.Set("  ") == nil {
 		t.Error("empty --notify accepted")
 	}
+
+	// PagerDuty and Opsgenie take alerts, not the digest.
+	env["PD"] = "0123456789abcdef0123456789abcdef"
+	if _, err := notifyTargets(cli{follow: true, alerts: rules, digest: "09:00", notify: listFlag{"pagerduty:env:PD"}}, getenv); err == nil ||
+		!strings.Contains(err.Error(), "alerts only") {
+		t.Errorf("digest to PagerDuty alone: %v", err)
+	}
+	ts, err = notifyTargets(cli{follow: true, alerts: rules, digest: "09:00", notify: listFlag{"pagerduty:env:PD", "env:HOOK"}}, getenv)
+	if err != nil || len(ts) != 2 {
+		t.Fatalf("%+v %v", ts, err)
+	}
+	for _, c := range []struct {
+		alerts, digest bool
+		want           string
+	}{
+		{true, true, "Sending alerts and the daily digest to Slack (hooks.slack.com); alerts only to PagerDuty (events.pagerduty.com)."},
+		{true, false, "Sending alerts to PagerDuty (events.pagerduty.com), Slack (hooks.slack.com)."},
+		{false, true, "Sending the daily digest to Slack (hooks.slack.com)."},
+	} {
+		if got := sendingTo(ts, c.alerts, c.digest); got != c.want {
+			t.Errorf("%v %v: %q, want %q", c.alerts, c.digest, got, c.want)
+		}
+	}
 }
 
 func TestAlertMessage(t *testing.T) {

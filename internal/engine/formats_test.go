@@ -22,6 +22,12 @@ var (
 		`2015-05-13T23:39:43.945958Z my-loadbalancer 192.168.131.39:2817 - -1 -1 -1 503 - 0 0 "GET https://www.example.com:443/x?y=1 HTTP/1.1" "Mozilla \"q\"" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2`,
 		`2014-02-15T23:39:43.945958Z old-lb 10.1.1.1:1 10.0.0.1:80 0.1 0.2 0.3 404 404 1 2 "GET http://x/ HTTP/1.1"`,
 	}
+	connLines = []string{
+		`2026-12-01T00:00:21.123456Z 203.0.113.1 39196 443 TLSv1.2 ECDHE-RSA-AES128-GCM-SHA256 0.004 - - - Success TID_1234567890abcdef`,
+		`2026-12-01T00:00:22.000000Z 2001:db8::2 39197 8443 TLSv1.3 TLS_AES_128_GCM_SHA256 - "CN=partner gateway,O=Example \"Partner\",C=US" NotBefore=2025-12-01T00:00:00Z;NotAfter=2026-11-30T12:00:00Z 0123ABCD Failed:ClientCertExpired TID_2`,
+		`2026-12-01T00:00:23Z 198.51.100.7 50000 80 - - - - - - -`,
+		`2026-12-01T00:00:24Z not a connection`,
+	}
 	nlbLines = []string{
 		`tls 2.0 2018-12-20T02:59:40 net/my-network-loadbalancer/c6e77e28c25b2234 g3d4b5e8bb8464cd 72.21.218.154:51341 172.100.100.185:443 5 2 98 246 - arn:aws:acm:us-east-2:671290407336:certificate/2a108f19-aded-46b0-8493-c63eb1ef4a99 - ECDHE-RSA-AES128-SHA tlsv12 - my-network-loadbalancer-c6e77e28c25b2234.elb.us-east-2.amazonaws.com h2 h2 "h2","http/1.1" 2020-04-01T08:51:42`,
 		`tls 1.0 2018-12-20T02:59:40 net/my-network-loadbalancer/c6e77e28c25b2234 g3d4b5e8bb8464cd 72.21.218.154:51341 172.100.100.185:443 5 2 98 246 - arn:aws:acm:us-east-2:671290407336:certificate/2a108f19-aded-46b0-8493-c63eb1ef4a99 - ECDHE-RSA-AES128-SHA tlsv12 - my-network-loadbalancer-c6e77e28c25b2234.elb.us-east-2.amazonaws.com`,
@@ -126,6 +132,7 @@ func writeEveryFormat(t *testing.T, dir string) {
 	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_a.log.gz"), lineFull, lineOld)
 	writePlain(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_my-loadbalancer_20261201T0000Z_10.0.0.1_b.log"), elbLines...)
 	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_net.my-nlb.c6e7_20261201T0000Z_c.log.gz"), nlbLines...)
+	writeGz(t, filepath.Join(dir, "connection-logs/AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/conn_log.1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_d.log.gz"), connLines...)
 	writePlain(t, filepath.Join(dir, "s3-logs/2026-12-01-00-00-38-E568B2907131C0C0"), s3Lines...)
 	writeGz(t, filepath.Join(dir, "cf/E2EXAMPLE123.2026-12-01-21.a1b2c3d4.gz"), cloudFrontLines...)
 	writeGz(t, filepath.Join(dir, "cf/E2EXAMPLE123.2026-12-01-22.b1b2c3d4.gz"), cloudFrontV2Lines...)
@@ -167,7 +174,7 @@ func TestEveryFormat(t *testing.T) {
 				counts[ts.Table] = fmt.Sprintf("%d/%d", ts.Rows, ts.UnparsedRows)
 			}
 			want := map[string]string{
-				"alb_logs": "2/0", "nlb_logs": "2/0", "elb_logs": "4/0", "cloudfront_logs": "5/2",
+				"alb_logs": "2/0", "alb_connection_logs": "3/1", "nlb_logs": "2/0", "elb_logs": "4/0", "cloudfront_logs": "5/2",
 				"s3_access_logs": "3/0", "vpc_flow_logs": "7/2", "waf_logs": "2/2", "cloudtrail_logs": "7/1",
 				"web_logs": "6/1", "apigw_logs": "7/1",
 			}
@@ -191,6 +198,16 @@ func TestEveryFormat(t *testing.T) {
 				{`SELECT backend_ip, backend_port, backend_processing_time, user_agent, ssl_protocol FROM elb_logs WHERE elb_response_code = 503`,
 					`NULL|NULL|-1|Mozilla "q"|TLSv1.2`},
 				{`SELECT elb_name, user_agent FROM elb_logs WHERE elb_response_code = 404`, "old-lb|NULL"},
+				// ALB connection logs: TLS, a failed mutual TLS, plain TCP.
+				{`SELECT time, elb, client_ip, client_port, listener_port, tls_protocol, tls_handshake_latency, tls_verify_status, tls_verify_error, conn_trace_id, extra
+				  FROM alb_connection_logs WHERE listener_port = 443`,
+					"2026-12-01 00:00:21.123456|app/web/50dc|203.0.113.1|39196|443|TLSv1.2|0.004|Success|NULL|TID_1234567890abcdef|NULL"},
+				{`SELECT client_ip, tls_handshake_latency, leaf_client_cert_subject, leaf_client_cert_not_before, leaf_client_cert_not_after, leaf_client_cert_serial_number, tls_verify_error, conn_trace_id
+				  FROM alb_connection_logs WHERE listener_port = 8443`,
+					`2001:db8::2|NULL|CN=partner gateway,O=Example "Partner",C=US|2025-12-01 00:00:00|2026-11-30 12:00:00|0123ABCD|ClientCertExpired|TID_2`},
+				{`SELECT tls_protocol, tls_cipher, tls_verify_status, leaf_client_cert_subject, leaf_client_cert_not_after, conn_trace_id FROM alb_connection_logs WHERE listener_port = 80`,
+					"NULL|NULL|NULL|NULL|NULL|NULL"},
+				{`SELECT line FROM alb_connection_logs_unparsed`, "2026-12-01T00:00:24Z not a connection"},
 				// NLB, current and older lines.
 				{`SELECT time, client_ip, client_port, target_ip, target_port, tcp_connection_time_ms, tls_protocol_version, domain_name, alpn_client_preference_list, tls_connection_creation_time FROM nlb_logs WHERE version = '2.0'`,
 					`2018-12-20 02:59:40|72.21.218.154|51341|172.100.100.185|443|5|tlsv12|my-network-loadbalancer-c6e77e28c25b2234.elb.us-east-2.amazonaws.com|"h2","http/1.1"|2020-04-01 08:51:42`},
@@ -331,16 +348,17 @@ func TestCacheUpgradeKeepsALB(t *testing.T) {
 
 func TestDetect(t *testing.T) {
 	for name, want := range map[string]string{
-		"123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq62m3.log.gz": "alb",
-		"123_elasticloadbalancing_us-east-1_net.my-nlb.c6e77e28c25b2234_20261201T2045Z_1a2b.log.gz":              "nlb",
-		"123_elasticloadbalancing_us-west-2_my-loadbalancer_20140215T2340Z_172.160.001.192_20sg8hgm.log":         "elb",
-		"E2EXAMPLE123.2019-11-14-20.f0d49c9b.gz":                                                                 "cloudfront",
-		"2019-02-06-00-00-38-E568B2907131C0C0":                                                                   "s3",
-		"123_vpcflowlogs_us-east-1_fl-1234abcd_20180620T1620Z_fe123456.log.gz":                                   "vpc",
-		"123_waflogs_us-east-1_my-acl_20200624T1950Z_1a2b3c4d.log.gz":                                            "waf",
-		"111122223333_CloudTrail_us-east-1_20261201T1035Z_aBcD.json.gz":                                          "cloudtrail",
-		"111122223333_CloudTrail-Insight_us-east-1_20261201T1035Z_aBcD.json.gz":                                  "cloudtrail",
-		"111122223333_CloudTrail-Digest_us-east-1_t_us-east-1_20261201T110000Z.json.gz":                          "",
+		"123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq62m3.log.gz":      "alb",
+		"conn_log.123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq.log.gz": "alb-conn",
+		"123_elasticloadbalancing_us-east-1_net.my-nlb.c6e77e28c25b2234_20261201T2045Z_1a2b.log.gz":                   "nlb",
+		"123_elasticloadbalancing_us-west-2_my-loadbalancer_20140215T2340Z_172.160.001.192_20sg8hgm.log":              "elb",
+		"E2EXAMPLE123.2019-11-14-20.f0d49c9b.gz":                                        "cloudfront",
+		"2019-02-06-00-00-38-E568B2907131C0C0":                                          "s3",
+		"123_vpcflowlogs_us-east-1_fl-1234abcd_20180620T1620Z_fe123456.log.gz":          "vpc",
+		"123_waflogs_us-east-1_my-acl_20200624T1950Z_1a2b3c4d.log.gz":                   "waf",
+		"111122223333_CloudTrail_us-east-1_20261201T1035Z_aBcD.json.gz":                 "cloudtrail",
+		"111122223333_CloudTrail-Insight_us-east-1_20261201T1035Z_aBcD.json.gz":         "cloudtrail",
+		"111122223333_CloudTrail-Digest_us-east-1_t_us-east-1_20261201T110000Z.json.gz": "",
 		"random.log.gz": "",
 	} {
 		got := ""
@@ -355,7 +373,7 @@ func TestDetect(t *testing.T) {
 		lines []string
 		want  string
 	}{
-		{[]string{lineFull}, "alb"}, {elbLines, "elb"}, {nlbLines, "nlb"}, {s3Lines, "s3"},
+		{[]string{lineFull}, "alb"}, {connLines, "alb-conn"}, {connLines[2:], "alb-conn"}, {elbLines, "elb"}, {nlbLines, "nlb"}, {s3Lines, "s3"},
 		{cloudFrontLines, "cloudfront"}, {vpcLines, "vpc"}, {vpcCustomLines, "vpc"}, {wafLines, "waf"},
 		{cloudTrailLines, "cloudtrail"}, {cloudTrailOther, "cloudtrail"}, {cloudTrailDigest, ""},
 		{webLines, "web"}, {webLines[3:], "web"}, {apigwLines, "apigw"}, {apigwExport, "apigw"}, {apigwRecords, "apigw"},
@@ -512,13 +530,19 @@ func TestSampleEveryFormat(t *testing.T) {
 			t.Fatalf("%s: %v", ts.Table, err)
 		}
 		tot := d.Panels["totals"].Result
-		// The boards' incidents: a botnet the WAF blocks, a port scan.
+		// The boards' incidents: a botnet the WAF blocks, a port scan, an
+		// instance's calls home the firewall blocks, and the same instance
+		// sending data out in DNS lookups.
 		bad, all := "s5xx", "requests"
 		switch d.Kind {
 		case "waf":
 			bad = "blocked"
 		case "vpc":
 			bad, all = "rejected", "flows"
+		case "netfw":
+			bad, all = "blocked", "events"
+		case "resolver":
+			bad, all = "nxdomain", "queries"
 		}
 		if n, of := col(t, tot, 0, bad), col(t, tot, 0, all); n == "0" || of == "0" {
 			t.Errorf("%s: no incident in the dashboard: %s %s of %s", ts.Table, n, bad, of)

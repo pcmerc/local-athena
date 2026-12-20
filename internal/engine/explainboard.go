@@ -17,8 +17,10 @@ import (
 
 // boardBad is what a board counts as turned away, and its name.
 var boardBad = map[string]struct{ sql, name, unit string }{
-	"waf": {"action = 'BLOCK'", "blocked", "requests"},
-	"vpc": {"action = 'REJECT'", "rejected", "flows"},
+	"waf":      {"action = 'BLOCK'", "blocked", "requests"},
+	"vpc":      {"action = 'REJECT'", "rejected", "flows"},
+	"netfw":    {"action = 'blocked'", "blocked", "events"},
+	"resolver": {"(rcode <> 'NOERROR' OR firewall_rule_action = 'BLOCK')", "failed", "queries"},
 }
 
 // boardDims are what a board's explanation looks at the change in. A dim
@@ -44,6 +46,27 @@ var boardDims = map[string][]changeDim{
 		{key: "interface", label: "Network interface", expr: "interface_id", rates: true},
 		{key: "group", label: "Flow log", expr: "{group}", rates: true},
 	},
+	"netfw": {
+		{key: "action", label: "Action", expr: "action"},
+		{key: "rule", label: "Signature", expr: "coalesce(signature, CAST(signature_id AS VARCHAR))"},
+		{key: "client_ip", label: "Source", expr: "CAST(src_ip AS VARCHAR)", rates: true},
+		{key: "dest", label: "Destination", expr: "CAST(dest_ip AS VARCHAR)", rates: true},
+		{key: "port", label: "Port", expr: "CAST(dest_port AS VARCHAR)", rates: true},
+		{key: "protocol", label: "Protocol", expr: "proto", rates: true},
+		{key: "host", label: "Server name", expr: "coalesce(sni, http_host)", rates: true},
+		{key: "group", label: "Firewall", expr: "{group}", rates: true},
+	},
+	// A domain is the zone a name is in, so that a flood of names asked
+	// for once each (data sent out over DNS, a malware's random names)
+	// shows as the one zone they are under.
+	"resolver": {
+		{key: "rcode", label: "Response code", expr: "rcode"},
+		{key: "action", label: "DNS Firewall", expr: "firewall_rule_action"},
+		{key: "domain", label: "Domain", expr: "{zone}", rates: true},
+		{key: "client_ip", label: "Client", expr: "CAST(srcaddr AS VARCHAR)", rates: true},
+		{key: "qtype", label: "Record type", expr: "query_type", rates: true},
+		{key: "group", label: "VPC", expr: "{group}", rates: true},
+	},
 }
 
 // boardFiltered says which of a board's dims f filters by already: every
@@ -54,6 +77,7 @@ func boardFiltered(f DashboardFilter) map[string]bool {
 		"path": f.Path != "", "host": f.Host != "", "user_agent": f.UserAgent != "", "group": f.Group != "",
 		"dest": f.Dest != "", "port": f.Port != "", "protocol": f.Protocol != "", "interface": f.Interface != "",
 		"asn": f.ASN != "", "source": f.Source != "",
+		"domain": f.Domain != "", "rcode": f.Rcode != "", "qtype": f.QType != "",
 	}
 }
 
@@ -77,7 +101,7 @@ func (e *Engine) explainBoard(ctx context.Context, sc *dashScope, req ExplainReq
 		return nil, err
 	}
 	whereBound := strings.Join(append([]string{inRange}, bound...), "\n  AND ")
-	fields := strings.NewReplacer("{path}", e.pathSQL(b.path), "{group}", b.group, "{bad}", bad.sql)
+	fields := strings.NewReplacer("{path}", e.pathSQL(b.path), "{group}", b.group, "{bad}", bad.sql, "{zone}", parentZone)
 	// Filled last, so a filter's value is never read as a placeholder.
 	fill := func(where string) *strings.Replacer {
 		return strings.NewReplacer("{t}", t, "{prev_where}", where, "{cur}", sel)
@@ -131,8 +155,10 @@ func boardFigures(n, bad int64, minutes float64) ExplainFigures {
 func boardChangesSQL(kind string, f DashboardFilter, geo, sources bool) string {
 	bad := boardBad[kind]
 	dims := append([]changeDim(nil), boardDims[kind]...)
+	// WAF has the country in its logs; the others' sources get GeoIP's.
+	geoCountry := kind == "vpc" || kind == "netfw"
 	if geo {
-		if kind == "vpc" {
+		if geoCountry {
 			dims = append(dims, changeDim{key: "country", label: "Country", rates: true})
 		}
 		dims = append(dims, changeDim{key: "asn", label: "Network", rates: true})
@@ -169,7 +195,7 @@ func boardChangesSQL(kind string, f DashboardFilter, geo, sources bool) string {
 	lookups, join := "", ""
 	if geo {
 		country := ""
-		if kind == "vpc" {
+		if geoCountry {
 			country = "coalesce(geo_country(ip), '-') AS d_country, "
 		}
 		lookups = `,
