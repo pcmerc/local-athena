@@ -148,6 +148,8 @@ v AS (
 -- How much each dimension grew as a rule: the median of its values' growth,
 -- so that one newcomer (a scanner) doesn't make everything else look like
 -- it dropped. Status codes, few and all of interest, go by the whole.
+-- A median of 0 (most values absent from a short stretch) says nothing of
+-- the rest: they go by the whole.
 growth AS (
   SELECT filter_key, median(n / pn) AS growth
   FROM v
@@ -195,7 +197,7 @@ changes AS (
               ELSE format('{:.0f}% fewer', 100 - 100.0 * v.n / e.expected) END AS impact,
          abs(v.n - e.expected) / e.base AS score
   FROM v CROSS JOIN whole LEFT JOIN growth USING (filter_key),
-       LATERAL (SELECT v.pn * coalesce(growth.growth, whole.n / whole.pn) AS expected,
+       LATERAL (SELECT v.pn * coalesce(NULLIF(growth.growth, 0), whole.n / whole.pn) AS expected,
                        CASE WHEN v.filter_key <> 'status' THEN whole.n
                             WHEN TRY_CAST(v.value AS INTEGER) >= 500 THEN greatest(whole.n5, whole.pn5)
                             ELSE greatest(whole.n4, whole.pn4) END AS base) AS e

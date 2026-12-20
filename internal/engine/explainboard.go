@@ -191,7 +191,8 @@ v AS (
   WHERE g.filter_key IS NOT NULL AND g.value IS NOT NULL AND whole.n > 0 AND whole.pn > 0
     AND NOT (g.n = whole.n AND g.pn = whole.pn)
 ),
--- How much each dimension grew as a rule, as on the HTTP dashboard.
+-- How much each dimension grew as a rule, as on the HTTP dashboard (a
+-- median of 0 goes by the whole).
 growth AS (
   SELECT filter_key, median(n / pn) AS growth
   FROM v
@@ -228,7 +229,7 @@ changes AS (
               ELSE format('{:.0f}% fewer', 100 - 100.0 * v.n / e.expected) END AS impact,
          abs(v.n - e.expected) / whole.n AS score
   FROM v CROSS JOIN whole LEFT JOIN growth USING (filter_key),
-       LATERAL (SELECT v.pn * coalesce(growth.growth, whole.n / whole.pn) AS expected) AS e
+       LATERAL (SELECT v.pn * coalesce(NULLIF(growth.growth, 0), whole.n / whole.pn) AS expected) AS e
   WHERE abs(v.n - e.expected) >= greatest(20, 0.01 * whole.n)
     AND (v.n >= 2 * e.expected OR (v.n <= 0.5 * e.expected AND v.pn >= ` + minN + `))
 )

@@ -54,6 +54,11 @@ func TestExplainBoards(t *testing.T) {
 			for i := range x.Result.Rows {
 				got = append(got, col(t, x.Result, i, "what")+"="+col(t, x.Result, i, "value")+" "+col(t, x.Result, i, "change"))
 			}
+			for i := range x.Result.Rows {
+				if imp := col(t, x.Result, i, "impact"); strings.Contains(imp, "inf") || strings.Contains(imp, "nan") {
+					t.Errorf("row %d: %s", i, imp)
+				}
+			}
 			if lead := got[0]; lead != tc.first[0]+"="+tc.first[1]+" "+tc.first[2] {
 				t.Errorf("leads with %s; rows %q", lead, got)
 			}

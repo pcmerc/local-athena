@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,13 @@ func TestExplain(t *testing.T) {
 	cols := map[string]int{}
 	for i, c := range x.Result.Columns {
 		cols[c] = i
+	}
+	// A stretch most targets are absent from expects no fewer of the
+	// rest than the whole grew by: never infinitely many.
+	for _, r := range rows {
+		if imp := strings.ToLower(fmt.Sprint(r[cols["impact"]])); strings.Contains(imp, "inf") || strings.Contains(imp, "nan") {
+			t.Errorf("row %v", r)
+		}
 	}
 	first := rows[0]
 	if first[cols["filter_key"]] != "target" || first[cols["change"]] != "5xx rate" {
