@@ -121,14 +121,14 @@ func rollupFields(spec *logformat.Dash) *strings.Replacer {
 
 // hourlyFields fills a format's columns into the hourly summaries' SQL,
 // as the dashboard's queries write them.
-func hourlyFields(spec *logformat.Dash) *strings.Replacer {
+func (e *Engine) hourlyFields(spec *logformat.Dash) *strings.Replacer {
 	own := "false"
 	if spec.Upstream != "" {
 		own = fmt.Sprintf("%s >= 500 AND %s IS NULL", spec.Status, spec.Upstream)
 	}
 	return strings.NewReplacer("{status}", spec.Status, "{own}", own, "{lat}", spec.Latency,
 		"{ok}", "("+spec.Latency+") >= 0", "{upstream}", spec.Upstream,
-		"{group}", spec.Group, "{path}", pathPattern(spec.Path), "{target}", spec.Target)
+		"{group}", spec.Group, "{path}", e.pathSQL(spec.Path), "{target}", spec.Target)
 }
 
 // hourlyDims are what the hourly summaries are kept by: each one's name,
@@ -162,8 +162,8 @@ func hourlyAggs(spec *logformat.Dash) string {
 // hourlySQL is the SELECT that sums table t's rows matching where into
 // hourly rows per path and per target, and the one that sums them into
 // their histograms.
-func hourlySQL(t string, spec *logformat.Dash, where string) (main, hist string) {
-	f := hourlyFields(spec)
+func (e *Engine) hourlySQL(t string, spec *logformat.Dash, where string) (main, hist string) {
+	f := e.hourlyFields(spec)
 	var m, h []string
 	for _, d := range hourlyDims {
 		m = append(m, `SELECT time_bucket(INTERVAL 1 HOUR, time) AS hour, {group} AS grp, log_source(source_file) AS src,
@@ -216,9 +216,10 @@ GROUP BY ALL`)
 }
 
 // rollupSignature names what a table's summaries were built from: their
-// version, the table's layout and the sources (log_source's names).
+// version, the table's layout, the sources (log_source's names) and the
+// routes paths are grouped by.
 func (e *Engine) rollupSignature(t *tableSet) string {
-	h := sha256.Sum256([]byte(rollupVersion + "\x00" + t.format.Layout() + "\x00" + e.logSourceMacro()))
+	h := sha256.Sum256([]byte(rollupVersion + "\x00" + t.format.Layout() + "\x00" + e.logSourceMacro() + "\x00" + e.opts.Routes.Signature()))
 	return hex.EncodeToString(h[:12])
 }
 
@@ -393,7 +394,7 @@ FROM n`, table, rollupTable(table), hourlyTable(table))
 // transaction, so a query reads the old ones or the new.
 func (e *Engine) buildRollup(ctx context.Context, t *tableSet, sig string) error {
 	main, hist := rollupSQL(t.name, t.format.Dash, "true")
-	hmain, hhist := hourlySQL(t.name, t.format.Dash, "true")
+	hmain, hhist := e.hourlySQL(t.name, t.format.Dash, "true")
 	tx, err := e.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -440,7 +441,7 @@ func (e *Engine) updateRollup(ctx context.Context, t *tableSet, changed []timeSp
 	if e.tableExists(ctx, tx, hourlyTable(t.name)) {
 		for _, s := range unitSpans(changed, time.Hour) {
 			in := fmt.Sprintf("hour >= %s AND hour < %s", tsLiteral(s[0]), tsLiteral(s[1]))
-			main, hist := hourlySQL(t.name, t.format.Dash, fmt.Sprintf("time >= %s AND time < %s", tsLiteral(s[0]), tsLiteral(s[1])))
+			main, hist := e.hourlySQL(t.name, t.format.Dash, fmt.Sprintf("time >= %s AND time < %s", tsLiteral(s[0]), tsLiteral(s[1])))
 			for _, q := range []string{
 				"DELETE FROM " + hourlyTable(t.name) + " WHERE " + in,
 				"INSERT INTO " + hourlyTable(t.name) + " BY NAME " + main,

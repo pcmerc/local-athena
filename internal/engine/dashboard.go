@@ -454,7 +454,7 @@ func (a *sqlArgs) bind(v string) string {
 
 // where turns f into conditions on table, each value written by lit:
 // quote, or a sqlArgs' bind.
-func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool, lit func(string) string) ([]string, error) {
+func (f DashboardFilter) where(d *logformat.Dash, table string, geo, routed bool, lit func(string) string) ([]string, error) {
 	if err := f.boardOnly(); err != nil {
 		return nil, err
 	}
@@ -476,7 +476,7 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo bool, lit fu
 		w = append(w, d.Group+" = "+lit(f.Group))
 	}
 	if f.Path != "" {
-		w = append(w, pathPattern(d.Path)+" = "+lit(f.Path))
+		w = append(w, groupPath(d.Path, routed)+" = "+lit(f.Path))
 	}
 	if f.Target != "" {
 		w = append(w, d.Target+" = "+lit(f.Target))
@@ -625,7 +625,7 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	}
 	var conds []string
 	if board != nil {
-		if conds, err = board.where(f, t, e.opts.GeoIP != nil); err == nil {
+		if conds, err = board.where(f, t, e.opts.GeoIP != nil, e.opts.Routes != nil); err == nil {
 			conds, err = e.sourceCond(conds, f.Source, quote)
 		}
 	} else {
@@ -641,7 +641,7 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 // by lit. The scope's are quoted; SQL that runs here alone can bind them
 // instead.
 func (e *Engine) httpConds(spec *logformat.Dash, t string, f DashboardFilter, lit func(string) string) ([]string, error) {
-	conds, err := f.where(spec, t, e.opts.GeoIP != nil, lit)
+	conds, err := f.where(spec, t, e.opts.GeoIP != nil, e.opts.Routes != nil, lit)
 	if err != nil {
 		return nil, err
 	}
@@ -798,7 +798,7 @@ func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *da
 	fields := strings.NewReplacer(
 		"{status}", spec.Status, "{upstream}", spec.Upstream, "{own}", own,
 		"{lat}", spec.Latency, "{ok}", "("+spec.Latency+") >= 0",
-		"{path}", pathPattern(spec.Path), "{target}", spec.Target, "{target_col}", targetCol,
+		"{path}", e.pathSQL(spec.Path), "{target}", spec.Target, "{target_col}", targetCol,
 		"{client}", spec.Client, "{ua}", spec.UserAgent, "{bytes}", spec.Bytes,
 		"{group}", spec.Group, "{detail}", spec.Detail, "{raw_path}", spec.Path,
 	)

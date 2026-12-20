@@ -349,7 +349,7 @@ func TestRollupUpkeep(t *testing.T) {
 		}
 		// And hour by hour, path by path and target by target.
 		for _, d := range hourlyDims {
-			key := hourlyFields(e.tables[0].format.Dash).Replace(d[1])
+			key := e.hourlyFields(e.tables[0].format.Dash).Replace(d[1])
 			row := one(t, e, fmt.Sprintf(`SELECT
   (SELECT count(*) FROM (
      SELECT hour, key, l.n, r.n FROM (SELECT hour, key, sum(requests) AS n FROM _local_athena_hourly_alb_logs WHERE dim = '%[1]s' GROUP BY 1, 2) l

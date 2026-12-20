@@ -41,7 +41,16 @@ const Removed = "(redacted)"
 
 // Redactor redacts with one key.
 type Redactor struct {
-	key []byte
+	key   []byte
+	route func(string) (string, bool)
+}
+
+// WithRoutes is r writing a path that route matches as its route, such as
+// /users/{id}/orders, rather than folding its ids.
+func (r *Redactor) WithRoutes(route func(string) (string, bool)) *Redactor {
+	c := *r
+	c.route = route
+	return &c
 }
 
 // New makes a Redactor with key, which should be 32 random bytes.
@@ -390,13 +399,18 @@ func (r *Redactor) path(v string, s seen) string {
 	if i := strings.Index(v, "://"); i > 0 {
 		return r.url(v, s)
 	}
-	return foldPath(v)
+	return r.foldPath(v)
 }
 
 // foldPath folds the ids in a bare path, without its query or fragment.
-func foldPath(p string) string {
+func (r *Redactor) foldPath(p string) string {
 	if i := strings.IndexAny(p, "?#"); i >= 0 {
 		p = p[:i]
+	}
+	if r.route != nil {
+		if rt, ok := r.route(p); ok {
+			return rt
+		}
 	}
 	segs := strings.Split(p, "/")
 	for i, seg := range segs {
@@ -426,7 +440,7 @@ func (r *Redactor) url(v string, s seen) string {
 			host = r.addrLabel(s.prefix(a, "ip"), a) + ":" + port
 		}
 	}
-	return scheme + "://" + host + foldPath(p)
+	return scheme + "://" + host + r.foldPath(p)
 }
 
 // person labels who made a call: alice, Admin/alice (a role and its
@@ -497,7 +511,7 @@ func (r *Redactor) text(v string, s seen, ipPrefix string) string {
 	if strings.Contains(v, "/") {
 		v = textPathRe.ReplaceAllStringFunc(v, func(m string) string {
 			i := strings.IndexByte(m, '/')
-			return m[:i] + foldPath(m[i:])
+			return m[:i] + r.foldPath(m[i:])
 		})
 	}
 	if strings.Contains(v, "@") {

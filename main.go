@@ -43,6 +43,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/repl"
+	"github.com/pcmerc/local-athena/internal/routes"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sample"
 	"github.com/pcmerc/local-athena/internal/server"
@@ -145,6 +146,7 @@ type cli struct {
 	tablesOnly  string
 	followEvery time.Duration
 	events      string
+	routes      string
 	ctMarks     string
 	alerts      alertFlags
 	alertQuiet  time.Duration
@@ -204,6 +206,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
 	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
+	fs.StringVar(&c.routes, "routes", "", "group the dashboard's paths by your app's routes: a `file` of patterns, one per line, such as /users/{id}/orders ({id} is one segment, a * at the end the rest), or an OpenAPI description (JSON or YAML); paths no route matches keep {n} and {uuid}")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
@@ -628,6 +631,17 @@ func runMain(args []string, mode string) error {
 		}
 		eprintf("%s from %s\n", plural(len(evs), "event"), p)
 		opts.EventFiles = append(opts.EventFiles, p)
+	}
+	if c.routes != "" {
+		rs, err := routes.Load(c.routes)
+		if err != nil {
+			return fmt.Errorf("--routes: %w", err)
+		}
+		eprintf("%s from %s (%s)\n", plural(rs.Len(), "route"), c.routes, rs.Kind())
+		for _, w := range rs.Warnings() {
+			eprintf("--routes: %s\n", w)
+		}
+		opts.Routes = rs
 	}
 	opts.Progress = func(p engine.LoadProgress) {
 		if !following.Load() { // a --follow check prints one line when it is done

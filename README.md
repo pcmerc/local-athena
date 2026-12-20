@@ -620,7 +620,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   path. Click a row to filter by it. Over a long range a short spike can be
   lost; drag across it on a chart to compare it with the minutes before.
 - Tables of errors by status and reason, paths with the most errors and the
-  slowest paths (numbers and UUIDs grouped, so `/orders/{n}`), targets,
+  slowest paths (numbers and UUIDs grouped, so `/orders/{n}`, or by your
+  app's own [routes](#route-rules)), targets,
   clients and user agents (each with its kind, software and operating
   system). Click a row to filter the whole dashboard by it;
   **Open in SQL** takes the panel's query to the editor.
@@ -786,7 +787,8 @@ are; the buttons that share say *redacted* while it is on.
   headers, WAF match details and CloudTrail's request parameters.
 - **Paths are patterns**: `/orders/{n}`, `/u/{uuid}/avatar`,
   `/reset/{token}` (long hex, JWT-like or mixed-case-and-digits segments),
-  `{email}` and `{ip}`.
+  `{email}` and `{ip}`. A path one of your [routes](#route-rules) matches
+  is the route, such as `/users/{id}/orders`.
 - Reports leave out each panel's SQL (it holds the filters' values), and
   folders on this computer show only their last name.
 - Copied curl commands keep the method, host and path pattern and tell you
@@ -1107,6 +1109,61 @@ The **SQL** view:
 - **Ask Claude** (with `--ask`): a question in plain English becomes a query
   in the editor, for you to read and run. See
   [Asking Claude for a query](#asking-claude-for-a-query).
+
+### Route rules
+
+The dashboard groups paths so that `/orders/123` and `/orders/456` count as
+one, `/orders/{n}`: numbers become `{n}` and UUIDs `{uuid}`. `--routes`
+groups them the way your app names them instead, so `/users/alice/orders`
+and `/users/bob/orders` are `/users/{id}/orders`, and `/static/js/app.js`
+is `/static/*`:
+
+    local-athena ./logs --routes routes.txt
+    local-athena ./logs --routes openapi.yaml
+
+A routes file has one pattern per line (`#` starts a comment):
+
+    # routes.txt
+    /users/me
+    /users/{id}
+    /users/{id}/orders
+    /files/{name}.{format}
+    /static/*
+
+- `{name}` is any one segment (`123`, `alice`); `report.{format}` is a
+  segment of that shape.
+- `*` is any one segment, and as the last one, the rest of the path, one
+  segment or more.
+- Anything else is the segment as it is; case matters, a trailing slash
+  doesn't.
+- When several routes match, the most specific wins: at each segment, one
+  written out (`/users/me`) before one with `{name}` in it, then `{name}`
+  or `*`, then a trailing `*`. The order in the file doesn't matter.
+
+An **OpenAPI description** (3.x or Swagger 2, JSON or YAML) works too: its
+paths are the routes, under the path of each server URL (or `basePath`), so
+`/pets/{petId}` with a server `https://api.example.com/v1` is
+`/v1/pets/{petId}`. Only the paths and servers are read, and YAML must be
+in block style, as tools write it.
+
+Paths no route matches keep `{n}` and `{uuid}`. The routes apply wherever
+the dashboard groups paths: its lists, the path filter (a route in a link,
+such as `path=/users/{id}/orders`, shows the requests it matches), **What
+changed**, the deploy comparison, the WAF board, the daily digest,
+[redacted copies](#redacted-copies) and the hourly
+[summaries](#big-tables-summaries), which are built again when the routes
+change. In SQL, `route_path(path)` groups a path the same way, with or
+without `--routes`:
+
+```sql
+SELECT route_path(url_extract_path(request_url)) AS route, count(*) AS requests,
+       round(100.0 * count(*) FILTER (WHERE elb_status_code >= 500) / count(*), 2) AS pct_5xx
+FROM alb_logs GROUP BY 1 ORDER BY 2 DESC
+```
+
+The file is read once at start (at most 4 MiB and 10,000 routes). A line
+that can't be read stops the start with its line number; a pattern that
+matches the same paths as one before it is left out with a note.
 
 ### Saved queries
 
@@ -1464,6 +1521,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history, the key for [redacted copies](#redacted-copies) |
 | `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
+| `--routes` | | a file of route patterns (`/users/{id}/orders`, one per line) or an OpenAPI description (JSON or YAML) to group the dashboard's paths by (see [Route rules](#route-rules)) |
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
 | `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
@@ -1495,8 +1553,10 @@ summaries of it in the cache:
 
 - per minute: requests by status, bytes, how long each part of a request
   took, and a histogram of response times;
-- per hour, for each path (as the dashboard groups them, `{n}` and `{uuid}`)
-  and each target: the same counts and times, and a histogram.
+- per hour, for each path (as the dashboard groups them: by
+  [route](#route-rules), or `{n}` and `{uuid}`) and each target: the same
+  counts and times, and a histogram. They are built again when the routes
+  change.
 
 The first run past that size builds them (about 2 seconds for 6 million rows
 on 4 cores); after that each import sums again only the minutes and hours its

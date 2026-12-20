@@ -279,6 +279,13 @@
       info.functions.forEach((f, i) => { if (i) fns.append(", "); fns.append(el("code", { text: f })); });
       fns.append(". Everything else is DuckDB SQL.");
     }
+    const rt = info.routes;
+    if (rt && Array.isArray(rt.functions) && rt.functions.length) {
+      const g = el("div", { class: "geo-note" }, "Paths, as the dashboard groups them: ");
+      rt.functions.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + "(path)", title: f.doc })); });
+      g.append(rt.count ? ` (by your ${rt.count === 1 ? "route" : fmtInt(rt.count) + " routes"}, then {n} and {uuid}).` : " ({n} and {uuid}; --routes adds your app's routes).");
+      fns.append(g);
+    }
     const ua = info.user_agents;
     if (ua && Array.isArray(ua.functions) && ua.functions.length) {
       const u = el("div", { class: "geo-note" }, "User agents, read on this machine: ");
@@ -2760,6 +2767,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   // ---- tables
+  // How paths are grouped: by --routes, if given, and else (and for the
+  // paths no route matches) numbers and UUIDs as {n} and {uuid}.
+  function pathsHint() {
+    const r = info && info.routes;
+    return r && r.count ? `Paths are grouped by your ${r.count === 1 ? "route" : fmtInt(r.count) + " routes"} (from the ${r.kind}, --routes); in the others, numbers and UUIDs are {n} and {uuid}` :
+      "Numbers and UUIDs in paths are grouped as {n} and {uuid}";
+  }
   const PANELS = [
     // Each row says which filter it is (the hidden filter_key column).
     { id: "changes", title: "What changed", rowKey: "filter_key", wide: true,
@@ -2769,8 +2783,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         `There are no logs in ${compareName(dashData, true)} to compare this range with.` },
     { id: "errors", title: "Errors by status and reason", key: "status",
       hint: "Click a row to see only that status code" },
-    { id: "paths", title: "Paths with the most errors", key: "path",
-      hint: "Numbers and UUIDs in paths are grouped as {n} and {uuid}" },
+    { id: "paths", title: "Paths with the most errors", key: "path", hint: () => pathsHint() },
     { id: "targets", title: () => L().targets, key: "target", hint: () => L().targets_hint },
     { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
     { id: "time_paths", title: "Where the time goes, by path", key: "path", wide: true,
@@ -3068,7 +3081,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "count_rules", title: "What COUNT rules would block", key: "rule", wide: true,
         hint: "Rules in COUNT mode (in the web ACL or a rule group) and the requests they matched. let_through: requests nothing else stopped, which the rule would block if you set it to Block. Click one to see those requests.",
         empty: () => "No request matched a rule in COUNT mode in this range." },
-      { id: "paths", title: "Paths", key: "path", hint: "The paths blocked most; numbers and UUIDs are grouped as {n} and {uuid}" },
+      { id: "paths", title: "Paths", key: "path", hint: () => "The paths blocked most. " + pathsHint() },
       { id: "countries", title: "Countries", key: "country", hint: "Where the requests came from, as the WAF saw it" },
       { id: "clients", title: "Top clients", key: "client_ip", wide: true, wrap: "user_agent",
         hint: "The clients blocked most, then the busiest. Click one to see only its requests." },

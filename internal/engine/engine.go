@@ -29,6 +29,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/redact"
+	"github.com/pcmerc/local-athena/internal/routes"
 )
 
 // ErrCancelled is returned by a query stopped with Cancel.
@@ -82,6 +83,8 @@ type Options struct {
 	// IPRanges, if set, tells real crawlers from ones that only say so and
 	// labels cloud addresses (ip_crawler, ip_cloud, fake_bot).
 	IPRanges *ipranges.Set
+	// Routes, if set, group paths the way the app names them (--routes).
+	Routes *routes.Set
 	// Refresh, if set, runs at the start of every Load (an S3 sync, say).
 	Refresh func(context.Context) error
 	// Progress, if set, is told how an import is going.
@@ -242,6 +245,10 @@ func Open(opts Options) (*Engine, error) {
 		}
 		opts.Format = f.Name
 	}
+	if opts.Redactor != nil && opts.Routes != nil {
+		// A redacted path a route matches is the route.
+		opts.Redactor = opts.Redactor.WithRoutes(opts.Routes.Match)
+	}
 	if opts.Lazy {
 		opts.DBPath = ""
 	}
@@ -308,6 +315,10 @@ func Open(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	if err := e.registerUA(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
+	if err := e.registerRoutes(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
 	}
@@ -586,6 +597,7 @@ type Info struct {
 	GeoIP         *GeoInfo      `json:"geoip,omitempty"`     // nil without a database
 	IPRanges      *RangesInfo   `json:"ip_ranges,omitempty"` // nil without the lists
 	UserAgents    UAInfo        `json:"user_agents"`
+	Routes        RoutesInfo    `json:"routes"`
 	Follow        *FollowStatus `json:"follow,omitempty"` // nil unless following
 	Events        EventsInfo    `json:"events"`
 	Alerts        []Alert       `json:"alerts,omitempty"`
@@ -609,6 +621,7 @@ func (e *Engine) Info() Info {
 		GeoIP:             geo,
 		IPRanges:          e.rangesInfo(),
 		UserAgents:        uaInfo(),
+		Routes:            e.routesInfo(),
 		Source:            e.sourcesText(),
 		Sources:           e.SourceList(),
 		Table:             e.Table(),
