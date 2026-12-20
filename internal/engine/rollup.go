@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,10 +24,17 @@ import (
 // of fine bands, ten to each of the latency heatmap's, so the heatmap is
 // exact too, but p50/p95/p99 read from it are within a few percent.
 //
+// Next to them, hourly summaries of each path (as the dashboard groups
+// paths) and target hold the dashboard lists' counts, the parts of a
+// request's time and a response-time histogram, for its lists of paths,
+// slowest paths, where the time goes and targets. A table whose paths are
+// so many that these would be big (a quarter of its rows) goes without.
+//
 // They are built once a table holds RollupRows rows, and kept up to date
 // as files come and go: each import or removal marks the minutes it
-// touched, which are summed again from the table. A check that they add
-// up to the table's rows, after every load, rebuilds them if not.
+// touched, whose minutes and hours are summed again from the table. A
+// check that they add up to the table's rows, after every load, rebuilds
+// them if not.
 
 // DefaultRollupRows is how many rows a table needs before it gets
 // per-minute summaries.
@@ -34,13 +42,20 @@ const DefaultRollupRows = 5_000_000
 
 // rollupVersion changes when what the summaries hold changes; a cached
 // one of another version is built again.
-const rollupVersion = "1"
+const rollupVersion = "2"
 
 // latencyBinsTable holds each histogram band's bounds, for the queries.
 const latencyBinsTable = "_local_athena_latency_bins"
 
 func rollupTable(t string) string   { return "_local_athena_rollup_" + t }
 func rollhistTable(t string) string { return "_local_athena_rollhist_" + t }
+func hourlyTable(t string) string   { return "_local_athena_hourly_" + t }
+func hourhistTable(t string) string { return "_local_athena_hourhist_" + t }
+
+// hourlyMaxShare: hourly summaries bigger than 1/hourlyMaxShare of the
+// table's rows are dropped, as reading them would save little (0: kept
+// however big, for tests of small tables).
+var hourlyMaxShare = 4
 
 // subBins is how many histogram bands each latency heatmap band is split
 // into: a band's ends are at most 3x apart, so each of these is at most
@@ -104,6 +119,71 @@ func rollupFields(spec *logformat.Dash) *strings.Replacer {
 		"{group}", spec.Group, "{bytes}", spec.Bytes)
 }
 
+// hourlyFields fills a format's columns into the hourly summaries' SQL,
+// as the dashboard's queries write them.
+func hourlyFields(spec *logformat.Dash) *strings.Replacer {
+	own := "false"
+	if spec.Upstream != "" {
+		own = fmt.Sprintf("%s >= 500 AND %s IS NULL", spec.Status, spec.Upstream)
+	}
+	return strings.NewReplacer("{status}", spec.Status, "{own}", own, "{lat}", spec.Latency,
+		"{ok}", "("+spec.Latency+") >= 0", "{upstream}", spec.Upstream,
+		"{group}", spec.Group, "{path}", pathPattern(spec.Path), "{target}", spec.Target)
+}
+
+// hourlyDims are what the hourly summaries are kept by: each one's name,
+// in their dim column, and its SQL, filled by hourlyFields.
+var hourlyDims = [][2]string{{"path", "{path}"}, {"target", "{target}"}}
+
+// hourlyAggs are the hourly sums, over a format's rows: counts as the
+// lists count them (up_5xx: the target's 5xx), and the parts of a
+// request's time as rollupAggs sums them.
+func hourlyAggs(spec *logformat.Dash) string {
+	up5 := "false"
+	if spec.Upstream != "" {
+		up5 = "{upstream} >= 500"
+	}
+	s := `count(*) AS requests,
+       count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS s4xx,
+       count(*) FILTER (WHERE {status} >= 500) AS s5xx,
+       count(*) FILTER (WHERE ` + up5 + `) AS up_5xx,
+       count(*) FILTER (WHERE {own}) AS own_5xx,
+       count(*) FILTER (WHERE {ok}) AS ok_n`
+	if len(spec.Phases) > 0 {
+		ok := phasesOK(spec)
+		s += fmt.Sprintf(",\n       count(*) FILTER (WHERE %s) AS ph_n", ok)
+		for i, ph := range spec.Phases {
+			s += fmt.Sprintf(",\n       sum(%s) FILTER (WHERE %s) AS ph%d", ph.SQL, ok, i)
+		}
+	}
+	return s
+}
+
+// hourlySQL is the SELECT that sums table t's rows matching where into
+// hourly rows per path and per target, and the one that sums them into
+// their histograms.
+func hourlySQL(t string, spec *logformat.Dash, where string) (main, hist string) {
+	f := hourlyFields(spec)
+	var m, h []string
+	for _, d := range hourlyDims {
+		m = append(m, `SELECT time_bucket(INTERVAL 1 HOUR, time) AS hour, {group} AS grp, log_source(source_file) AS src,
+       '`+d[0]+`' AS dim, `+d[1]+` AS key,
+       `+hourlyAggs(spec)+`
+FROM `+t+`
+WHERE time IS NOT NULL AND `+where+`
+GROUP BY ALL`)
+		h = append(h, `SELECT hour, grp, src, '`+d[0]+`' AS dim, key, `+latencyBinSQL("x")+` AS bin, count(*) AS n
+FROM (
+  SELECT time_bucket(INTERVAL 1 HOUR, time) AS hour, {group} AS grp, log_source(source_file) AS src,
+         `+d[1]+` AS key, ({lat}) AS x
+  FROM `+t+`
+  WHERE time IS NOT NULL AND {ok} AND `+where+`
+)
+GROUP BY ALL`)
+	}
+	return f.Replace(strings.Join(m, "\nUNION ALL BY NAME\n")), f.Replace(strings.Join(h, "\nUNION ALL\n"))
+}
+
 // phasesOK is SQL that is true when every part of a request's time was
 // measured, as the series' averages count them.
 func phasesOK(spec *logformat.Dash) string {
@@ -163,16 +243,27 @@ func (e *Engine) hasRollup(table string) bool {
 	return e.rollups[table]
 }
 
-func (e *Engine) setRollup(table string, ready bool) {
+// hasHourly says whether table's hourly summaries are ready to read.
+func (e *Engine) hasHourly(table string) bool {
+	e.statsMu.RLock()
+	defer e.statsMu.RUnlock()
+	return e.hourlies[table]
+}
+
+// setRollup notes whether table's summaries are ready, and its hourly ones.
+func (e *Engine) setRollup(table string, ready, hourly bool) {
 	e.statsMu.Lock()
 	defer e.statsMu.Unlock()
 	if e.rollups == nil {
-		e.rollups = map[string]bool{}
+		e.rollups, e.hourlies = map[string]bool{}, map[string]bool{}
 	}
+	delete(e.rollups, table)
+	delete(e.hourlies, table)
 	if ready {
 		e.rollups[table] = true
-	} else {
-		delete(e.rollups, table)
+		if hourly {
+			e.hourlies[table] = true
+		}
 	}
 }
 
@@ -192,10 +283,12 @@ func (e *Engine) rollupsKept(ctx context.Context, t *tableSet) bool {
 
 // dropRollups removes table's summaries.
 func (e *Engine) dropRollups(ctx context.Context, table string) error {
-	e.setRollup(table, false)
+	e.setRollup(table, false, false)
 	return e.exec(ctx,
 		"DROP TABLE IF EXISTS "+rollupTable(table),
 		"DROP TABLE IF EXISTS "+rollhistTable(table),
+		"DROP TABLE IF EXISTS "+hourlyTable(table),
+		"DROP TABLE IF EXISTS "+hourhistTable(table),
 		"DELETE FROM "+metaTable+" WHERE key = "+logformat.SQLString(rollupKey(table)))
 }
 
@@ -213,11 +306,16 @@ func (t *tableSet) markChanged(min, max sql.NullTime) {
 
 // minuteSpans turns changed stretches into whole minutes to sum again,
 // [from, to), merging those that touch.
-func minuteSpans(spans []timeSpan) [][2]time.Time {
+func minuteSpans(spans []timeSpan) [][2]time.Time { return unitSpans(spans, time.Minute) }
+
+// unitSpans turns changed stretches into whole units (minutes, hours) to
+// sum again, [from, to), merging those that touch.
+func unitSpans(spans []timeSpan, unit time.Duration) [][2]time.Time {
 	var out [][2]time.Time
+	spans = slices.Clone(spans)
 	sort.Slice(spans, func(i, j int) bool { return spans[i].min.Before(spans[j].min) })
 	for _, s := range spans {
-		from, to := s.min.Truncate(time.Minute), s.max.Truncate(time.Minute).Add(time.Minute)
+		from, to := s.min.Truncate(unit), s.max.Truncate(unit).Add(unit)
 		if n := len(out); n > 0 && !from.After(out[n-1][1]) {
 			if to.After(out[n-1][1]) {
 				out[n-1][1] = to
@@ -240,10 +338,10 @@ func (e *Engine) syncRollup(ctx context.Context, t *tableSet, rows int64) (built
 	min := e.rollupMinRows()
 	exists := e.tableExists(ctx, e.db, rollupTable(t.name)) && e.tableExists(ctx, e.db, rollhistTable(t.name))
 	if min < 0 || rows < min {
-		if exists || e.tableExists(ctx, e.db, rollupTable(t.name)) {
+		if exists || e.tableExists(ctx, e.db, rollupTable(t.name)) || e.tableExists(ctx, e.db, hourlyTable(t.name)) {
 			return false, e.dropRollups(ctx, t.name)
 		}
-		e.setRollup(t.name, false)
+		e.setRollup(t.name, false, false)
 		return false, nil
 	}
 	sig := e.rollupSignature(t)
@@ -256,14 +354,13 @@ func (e *Engine) syncRollup(ctx context.Context, t *tableSet, rows int64) (built
 		}
 		built = true
 	case len(t.changed) > 0:
-		if err := e.updateRollup(ctx, t, minuteSpans(t.changed)); err != nil {
+		if err := e.updateRollup(ctx, t, t.changed); err != nil {
 			return false, err
 		}
 	}
 	// They must add up to the table: if a change slipped by, build again.
-	var ok bool
-	if err := e.db.QueryRowContext(ctx, fmt.Sprintf(
-		"SELECT (SELECT coalesce(sum(requests), 0) FROM %s) = (SELECT count(time) FROM %s)", rollupTable(t.name), t.name)).Scan(&ok); err != nil {
+	ok, err := e.rollupAddsUp(ctx, t.name)
+	if err != nil {
 		return built, err
 	}
 	if !ok {
@@ -272,14 +369,31 @@ func (e *Engine) syncRollup(ctx context.Context, t *tableSet, rows int64) (built
 		}
 		built = true
 	}
-	e.setRollup(t.name, true)
+	e.setRollup(t.name, true, e.tableExists(ctx, e.db, hourlyTable(t.name)))
 	return built, nil
+}
+
+// rollupAddsUp says whether table's summaries, the hourly ones too if it
+// has them, count each of its rows once.
+func (e *Engine) rollupAddsUp(ctx context.Context, table string) (bool, error) {
+	q := fmt.Sprintf("SELECT (SELECT coalesce(sum(requests), 0) FROM %s) = (SELECT count(time) FROM %s)", rollupTable(table), table)
+	if e.tableExists(ctx, e.db, hourlyTable(table)) {
+		q = fmt.Sprintf(`WITH n AS (SELECT count(time) AS n FROM %[1]s)
+SELECT (SELECT coalesce(sum(requests), 0) FROM %[2]s) = n
+   AND (SELECT coalesce(sum(requests), 0) FROM %[3]s WHERE dim = 'path') = n
+   AND (SELECT coalesce(sum(requests), 0) FROM %[3]s WHERE dim = 'target') = n
+FROM n`, table, rollupTable(table), hourlyTable(table))
+	}
+	var ok bool
+	err := e.db.QueryRowContext(ctx, q).Scan(&ok)
+	return ok, err
 }
 
 // buildRollup sums the whole table, replacing any summaries in one
 // transaction, so a query reads the old ones or the new.
 func (e *Engine) buildRollup(ctx context.Context, t *tableSet, sig string) error {
 	main, hist := rollupSQL(t.name, t.format.Dash, "true")
+	hmain, hhist := hourlySQL(t.name, t.format.Dash, "true")
 	tx, err := e.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -289,24 +403,57 @@ func (e *Engine) buildRollup(ctx context.Context, t *tableSet, sig string) error
 		latencyBinsSQL(),
 		"CREATE OR REPLACE TABLE " + rollupTable(t.name) + " AS SELECT * FROM (" + main + ") ORDER BY minute",
 		"CREATE OR REPLACE TABLE " + rollhistTable(t.name) + " AS SELECT * FROM (" + hist + ") ORDER BY minute",
+		"CREATE OR REPLACE TABLE " + hourlyTable(t.name) + " AS SELECT * FROM (" + hmain + ") ORDER BY hour",
+		"CREATE OR REPLACE TABLE " + hourhistTable(t.name) + " AS SELECT * FROM (" + hhist + ") ORDER BY hour",
 		"INSERT OR REPLACE INTO " + metaTable + " VALUES (" + logformat.SQLString(rollupKey(t.name)) + ", " + logformat.SQLString(sig) + ")",
 	} {
 		if _, err := tx.ExecContext(ctx, s); err != nil {
 			return fmt.Errorf("building per-minute summaries of %s: %w", t.name, err)
 		}
 	}
+	// Paths so many that the hourly summaries are big: none.
+	var big bool
+	if hourlyMaxShare > 0 {
+		if err := tx.QueryRowContext(ctx, fmt.Sprintf("SELECT (SELECT count(*) FROM %s) + (SELECT count(*) FROM %s) > (SELECT count(*) FROM %s) / %d",
+			hourlyTable(t.name), hourhistTable(t.name), t.name, hourlyMaxShare)).Scan(&big); err != nil {
+			return err
+		}
+	}
+	if big {
+		for _, s := range []string{"DROP TABLE " + hourlyTable(t.name), "DROP TABLE " + hourhistTable(t.name)} {
+			if _, err := tx.ExecContext(ctx, s); err != nil {
+				return err
+			}
+		}
+	}
 	return tx.Commit()
 }
 
-// updateRollup sums the given minutes of the table again, in one
-// transaction.
-func (e *Engine) updateRollup(ctx context.Context, t *tableSet, spans [][2]time.Time) error {
+// updateRollup sums the minutes, and hours, the changed stretches touch
+// again, in one transaction.
+func (e *Engine) updateRollup(ctx context.Context, t *tableSet, changed []timeSpan) error {
 	tx, err := e.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, s := range spans {
+	if e.tableExists(ctx, tx, hourlyTable(t.name)) {
+		for _, s := range unitSpans(changed, time.Hour) {
+			in := fmt.Sprintf("hour >= %s AND hour < %s", tsLiteral(s[0]), tsLiteral(s[1]))
+			main, hist := hourlySQL(t.name, t.format.Dash, fmt.Sprintf("time >= %s AND time < %s", tsLiteral(s[0]), tsLiteral(s[1])))
+			for _, q := range []string{
+				"DELETE FROM " + hourlyTable(t.name) + " WHERE " + in,
+				"INSERT INTO " + hourlyTable(t.name) + " BY NAME " + main,
+				"DELETE FROM " + hourhistTable(t.name) + " WHERE " + in,
+				"INSERT INTO " + hourhistTable(t.name) + " BY NAME " + hist,
+			} {
+				if _, err := tx.ExecContext(ctx, q); err != nil {
+					return fmt.Errorf("updating hourly summaries of %s: %w", t.name, err)
+				}
+			}
+		}
+	}
+	for _, s := range minuteSpans(changed) {
 		in := fmt.Sprintf("minute >= %s AND minute < %s", tsLiteral(s[0]), tsLiteral(s[1]))
 		main, hist := rollupSQL(t.name, t.format.Dash, fmt.Sprintf("time >= %s AND time < %s", tsLiteral(s[0]), tsLiteral(s[1])))
 		for _, q := range []string{

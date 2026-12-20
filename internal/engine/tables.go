@@ -595,7 +595,7 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 			busy = busy || f.format == t.format.Name
 		}
 		if busy {
-			e.setRollup(t.name, false)
+			e.setRollup(t.name, false, false)
 		}
 	}
 	if len(stale) > 0 {

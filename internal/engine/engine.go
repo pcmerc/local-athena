@@ -185,8 +185,9 @@ type Engine struct {
 	statsMu sync.RWMutex // guards stats, tables, generation, changedAt and rollups
 	stats   LoadStats
 	tables  []*tableSet
-	// rollups: the tables whose per-minute summaries are up to date.
-	rollups map[string]bool
+	// rollups: the tables whose per-minute summaries are up to date;
+	// hourlies, those whose hourly summaries of paths and targets are.
+	rollups, hourlies map[string]bool
 	// generation counts the loads that changed the data; changedAt is the
 	// last such load's time.
 	generation uint64

@@ -1546,12 +1546,13 @@
       const res = panel.result;
       const hide = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
       const cols = res.columns.map((c, i) => ({ name: c, i, numeric: NUMERIC.test(res.types[i]) })).filter((c) => c.i !== hide);
-      const cell = (v) => v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v) || "(empty)";
+      const approx = approxCols(panel);
+      const cell = (v, i) => (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v) || "(empty)");
       panels.push({
         id: p.id, wide: !!p.wide, title: typeof p.title === "function" ? p.title() : p.title,
-        hint: staticHint(typeof p.hint === "function" ? p.hint() : p.hint),
+        hint: withNote(staticHint(typeof p.hint === "function" ? p.hint() : p.hint), panel.approx && LIST_APPROX_NOTE),
         empty: p.empty ? staticHint(p.empty()) : "Nothing in this range.",
-        cols, rows: res.rows.map((r) => cols.map((c) => cell(r[c.i]))),
+        cols, rows: res.rows.map((r) => cols.map((c) => cell(r[c.i], c.i))),
         bars: res.columns.indexOf("requests"), raw: res.rows, sql: panel.sql,
       });
     }
@@ -1831,7 +1832,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           renderDashboard();
         } else if (m.panel && d) {
           if (m.error) d.panel_errors[m.panel] = m.error;
-          else d.panels[m.panel] = { sql: m.sql, result: m.result };
+          else d.panels[m.panel] = { sql: m.sql, result: m.result, approx: !!m.approx };
           d.pending = d.pending.filter((x) => x !== m.panel);
           renderPanel(m.panel);
         } else if (m.done && d) {
@@ -1990,6 +1991,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // tables) are within a few percent, and say so with a ≈.
   const APPROX_NOTE = "Within a few percent: read from per-minute summaries of the logs, as the range is long. The counts are exact.";
   const approxSec = (v, on) => (on && v != null ? "≈ " : "") + fmtSec(v);
+  // A list's percentiles read from hourly summaries: its p50_s, p95_s and
+  // p99_s columns, marked ≈.
+  const LIST_APPROX_NOTE = "≈ within a few percent: read from hourly summaries of the logs, as the range is long. The counts are exact.";
+  // withNote is a hint, as a sentence, and then note, if any.
+  const withNote = (hint, note) => !note ? hint || "" : !hint ? note : hint.replace(/([^.!?])$/, "$1.") + " " + note;
+  const approxCols = (panel) => panel.result.columns.map((c) => !!panel.approx && /^p\d\d_s$/.test(c));
 
   function renderKpis(t, seconds) {
     const req = num(t.requests), prevReq = num(t.prev_requests);
@@ -2681,7 +2688,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
           onclick: () => { setView("sql"); openSql(panel.sql, title, true); } })));
     const card = el("section", { class: cls, "data-panel": p.id }, head);
-    if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
+    if (hint || panel.approx) card.append(el("div", { class: "panel-hint", text: withNote(hint, panel.approx && LIST_APPROX_NOTE) }));
     if (!res.rows.length) {
       card.append(el("div", { class: "panel-empty", text: p.empty ? p.empty() : "Nothing in this range." }));
       return card;
@@ -2696,9 +2703,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // sub: a column shown as a second line under the row's value.
     const subIdx = p.sub ? res.columns.indexOf(p.sub) : -1;
     const shown = res.columns.map((_, i) => i !== keyIdx && i !== subIdx);
+    const approx = approxCols(panel);
     const tips = p.tips ? p.tips() : null;
     const table = el("table", { class: "mini" });
-    table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c })] : []),
+    table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c, ...(approx[i] ? { title: LIST_APPROX_NOTE } : {}) })] : []),
       ...(p.curl ? [el("th", { class: "act" })] : []))));
     const body = el("tbody");
     for (const r of res.rows) {
@@ -2714,7 +2722,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       r.forEach((v, i) => {
         if (!shown[i]) return;
         // Port numbers are names, not amounts: no thousands separators.
-        const t = v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !/port$/.test(res.columns[i]) ? fmtInt(v) : String(v)) : String(v);
+        const t = (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !/port$/.test(res.columns[i]) ? fmtInt(v) : String(v)) : String(v));
         const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
         if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
         if (t.length > 60) td.title = visible(t);

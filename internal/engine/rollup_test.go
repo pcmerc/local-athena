@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,10 +66,19 @@ func TestSplitMinutes(t *testing.T) {
 	}
 }
 
+// bigHourly keeps hourly summaries for the rest of a test, however big
+// they are next to its small tables.
+func bigHourly(t *testing.T) {
+	old := hourlyMaxShare
+	hourlyMaxShare = 0
+	t.Cleanup(func() { hourlyMaxShare = old })
+}
+
 // rollupPair loads the same logs twice: with summaries for every table,
 // and with none.
 func rollupPair(t *testing.T, dir string) (summed, plain *Engine) {
 	t.Helper()
+	bigHourly(t)
 	summed = open(t, Options{Source: dir, DBPath: filepath.Join(t.TempDir(), "s.duckdb"), RollupRows: 1})
 	plain = open(t, Options{Source: dir, DBPath: filepath.Join(t.TempDir(), "p.duckdb"), RollupRows: -1})
 	for _, e := range []*Engine{summed, plain} {
@@ -196,6 +206,23 @@ func TestRollupMatchesTable(t *testing.T) {
 			sameResult(t, what+" baseline", s.Panels["baseline"].Result, b.Result, map[string]float64{
 				"r5_lo": 1e-9, "r5_hi": 1e-9, "p95_lo": 0.12, "p95_hi": 0.12}, 0)
 		}
+		// The lists from hourly summaries: counts exact, percentiles close.
+		for _, name := range []string{"paths", "targets", "time_paths", "slow_paths"} {
+			sp, pp := s.Panels[name], p.Panels[name]
+			if want := name != "time_paths"; sp.Approx != want || pp.Approx {
+				t.Errorf("%s %s: approx %v and %v", what, name, sp.Approx, pp.Approx)
+			}
+			if !strings.Contains(sp.SQL, "_local_athena_hourly_") {
+				t.Errorf("%s %s: not read from hourly summaries", what, name)
+			}
+		}
+		sameResult(t, what+" paths", s.Panels["paths"].Result, p.Panels["paths"].Result, map[string]float64{"p95_s": 0.08}, 200)
+		sameResult(t, what+" targets", s.Panels["targets"].Result, p.Panels["targets"].Result, map[string]float64{"p95_s": 0.08}, 200)
+		sameResult(t, what+" time_paths", s.Panels["time_paths"].Result, p.Panels["time_paths"].Result, map[string]float64{
+			"seconds": 1e-3, "share %": 1e-3, "avg_ms": 0.02, "lb_request_ms": 0.02, "target_ms": 0.02, "lb_response_ms": 0.02}, 0)
+		// The slowest paths are ordered by an approximate p95, so close
+		// ones may swap: the same paths, mostly, with close percentiles.
+		sameSlowPaths(t, what, s.Panels["slow_paths"].Result, p.Panels["slow_paths"].Result)
 		if t.Failed() {
 			t.Logf("%s:\n%s", what, s.Panels["totals"].SQL)
 			return
@@ -221,6 +248,73 @@ func TestRollupMatchesTable(t *testing.T) {
 	}
 }
 
+// sameSlowPaths checks the slowest paths from hourly summaries against
+// the table's: mostly the same, with the same counts and close times.
+func sameSlowPaths(t *testing.T, what string, got, want *Result) {
+	t.Helper()
+	if fmt.Sprint(got.Columns) != fmt.Sprint(want.Columns) {
+		t.Fatalf("%s slow paths: columns %v, want %v", what, got.Columns, want.Columns)
+	}
+	rows := map[string][]any{}
+	for _, r := range want.Rows {
+		rows[r[0].(string)] = r
+	}
+	same := 0
+	for _, r := range got.Rows {
+		w, ok := rows[r[0].(string)]
+		if !ok {
+			continue
+		}
+		same++
+		if fmt.Sprint(r[1]) != fmt.Sprint(w[1]) {
+			t.Errorf("%s slow path %v: %v requests, want %v", what, r[0], r[1], w[1])
+		}
+		if n, _ := num(w[1]); n < 200 {
+			continue
+		}
+		for j := 2; j < len(r); j++ {
+			g, _ := num(r[j])
+			x, _ := num(w[j])
+			if math.Abs(g-x) > 0.12*math.Max(x, 0.002) {
+				t.Errorf("%s slow path %v %s = %v, want %v", what, r[0], got.Columns[j], r[j], w[j])
+			}
+		}
+	}
+	if len(got.Rows) != len(want.Rows) || same < len(want.Rows)-2 {
+		t.Errorf("%s slow paths: %d rows, %d of them the table's %d", what, len(got.Rows), same, len(want.Rows))
+	}
+}
+
+// Hourly summaries of paths so many that they are about as big as the
+// table are dropped; the per-minute ones stay, and the lists read the
+// table.
+func TestHourlyTooBig(t *testing.T) {
+	dir := t.TempDir()
+	start := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	var lines []string
+	for i := 0; i < 600; i++ {
+		lines = append(lines, albLine(start.Add(time.Duration(i)*time.Minute), 200, "10.0.0.1:80", "/page-"+strconv.FormatInt(int64(i)*7919+1000, 36)+"x", 0.1))
+	}
+	writeGz(t, filepath.Join(dir, "AWSLogs/123456789012/elasticloadbalancing/us-east-1/2026/12/10/a.log.gz"), lines...)
+	e := open(t, Options{Source: dir, DBPath: filepath.Join(t.TempDir(), "c.duckdb"), RollupRows: 1})
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !e.hasRollup("alb_logs") || e.hasHourly("alb_logs") || e.tableExists(context.Background(), e.db, hourlyTable("alb_logs")) {
+		t.Fatalf("rollup %v, hourly %v", e.hasRollup("alb_logs"), e.hasHourly("alb_logs"))
+	}
+	d, err := e.Dashboard(context.Background(), DashboardRequest{Last: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Approx || d.Panels["paths"].Approx || strings.Contains(d.Panels["paths"].SQL, "_local_athena_hourly_") {
+		t.Errorf("approx %v; paths approx %v", d.Approx, d.Panels["paths"].Approx)
+	}
+	if got := col(t, d.Panels["paths"].Result, 0, "requests"); got != "1" {
+		t.Errorf("paths: %v", d.Panels["paths"].Result.Rows[0])
+	}
+}
+
 func TestRollupUpkeep(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := sample.Write(dir, sample.Options{Days: 3, Rows: 6000}); err != nil {
@@ -228,6 +322,7 @@ func TestRollupUpkeep(t *testing.T) {
 	}
 	ctx := context.Background()
 	db := filepath.Join(t.TempDir(), "c.duckdb")
+	bigHourly(t)
 	e := open(t, Options{Source: dir, DBPath: db, RollupRows: 1})
 	st, err := e.Load(ctx)
 	if err != nil {
@@ -252,7 +347,24 @@ func TestRollupUpkeep(t *testing.T) {
 		if row[0].(int64) != 0 || row[1].(int64) != 0 {
 			t.Errorf("%s: %v minutes' counts and %v minutes' histograms differ from the table's", when, row[0], row[1])
 		}
-		if !e.hasRollup("alb_logs") {
+		// And hour by hour, path by path and target by target.
+		for _, d := range hourlyDims {
+			key := hourlyFields(e.tables[0].format.Dash).Replace(d[1])
+			row := one(t, e, fmt.Sprintf(`SELECT
+  (SELECT count(*) FROM (
+     SELECT hour, key, l.n, r.n FROM (SELECT hour, key, sum(requests) AS n FROM _local_athena_hourly_alb_logs WHERE dim = '%[1]s' GROUP BY 1, 2) l
+     FULL JOIN (SELECT time_bucket(INTERVAL 1 HOUR, time) AS hour, %[2]s AS key, count(*) AS n FROM alb_logs GROUP BY 1, 2) r USING (hour, key)
+     WHERE l.n IS DISTINCT FROM r.n)),
+  (SELECT count(*) FROM (
+     SELECT hour, key, l.n, r.n FROM (SELECT hour, key, sum(n) AS n FROM _local_athena_hourhist_alb_logs WHERE dim = '%[1]s' GROUP BY 1, 2) l
+     FULL JOIN (SELECT time_bucket(INTERVAL 1 HOUR, time) AS hour, %[2]s AS key, count(*) AS n FROM alb_logs
+                WHERE target_processing_time >= 0 GROUP BY 1, 2) r USING (hour, key)
+     WHERE l.n IS DISTINCT FROM r.n))`, d[0], key))
+			if row[0].(int64) != 0 || row[1].(int64) != 0 {
+				t.Errorf("%s: %v hours' %s counts and %v histograms differ from the table's", when, row[0], d[0], row[1])
+			}
+		}
+		if !e.hasRollup("alb_logs") || !e.hasHourly("alb_logs") {
 			t.Errorf("%s: summaries not ready", when)
 		}
 	}
@@ -292,6 +404,17 @@ func TestRollupUpkeep(t *testing.T) {
 	if n := one(t, e, `SELECT count(*) FROM _local_athena_rollup_alb_logs WHERE grp = 'app/lb-a/1'`)[0]; fmt.Sprint(n) != "0" {
 		t.Errorf("the removed file's minutes are still summed: %v", n)
 	}
+	if n := one(t, e, `SELECT count(*) FROM _local_athena_hourly_alb_logs WHERE key = '/late' OR key = '10.9.9.9:80'`)[0]; fmt.Sprint(n) != "0" {
+		t.Errorf("the removed file's hours are still summed: %v", n)
+	}
+	// Hourly summaries that don't add up are built again too.
+	if err := e.exec(ctx, "DELETE FROM _local_athena_hourly_alb_logs WHERE hour IN (SELECT max(hour) FROM _local_athena_hourly_alb_logs)"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = e.Load(ctx); err != nil || fmt.Sprint(st.RollupsBuilt) != "[alb_logs]" {
+		t.Errorf("missing hours: built %v, %v", st.RollupsBuilt, err)
+	}
+	check("rebuilt hourly")
 
 	// Summaries that don't add up, or of another version, are built again.
 	if err := e.exec(ctx, "DELETE FROM _local_athena_rollup_alb_logs WHERE minute IN (SELECT min(minute) FROM _local_athena_rollup_alb_logs)"); err != nil {

@@ -189,7 +189,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
-	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
+	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
 	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
@@ -1582,7 +1582,7 @@ func printStats(st engine.LoadStats, o engine.Options) {
 		}
 	}
 	if len(st.RollupsBuilt) > 0 {
-		eprintf("Summed %s by the minute in %.1fs: the dashboard reads these summaries for ranges over 3 hours.\n",
+		eprintf("Summed %s by the minute, and by the hour per path and target, in %.1fs: the dashboard reads these summaries for ranges over 3 hours.\n",
 			strings.Join(st.RollupsBuilt, ", "), st.RollupSeconds)
 	}
 	for _, t := range st.Tables {

@@ -166,6 +166,9 @@ func comparison(compare string, from, to time.Time) (mode string, start time.Tim
 type DashboardPanel struct {
 	SQL    string  `json:"sql"`
 	Result *Result `json:"result"`
+	// Approx: its percentiles were read from hourly summaries, so are
+	// within a few percent; its counts are exact.
+	Approx bool `json:"approx,omitempty"`
 }
 
 // Dashboard is everything the incident view draws.
@@ -664,6 +667,7 @@ type PanelUpdate struct {
 	Name   string  `json:"panel"`
 	SQL    string  `json:"sql,omitempty"`
 	Result *Result `json:"result,omitempty"`
+	Approx bool    `json:"approx,omitempty"`
 	Error  string  `json:"error,omitempty"`
 }
 
@@ -860,7 +864,7 @@ LIMIT 10`),
 FROM {t}
 WHERE {where}
 GROUP BY 1
-ORDER BY "5xx" DESC, "4xx" DESC, requests DESC
+ORDER BY "5xx" DESC, "4xx" DESC, requests DESC, path
 LIMIT 10`),
 
 		"slow_paths": q(`SELECT {path} AS path,
@@ -873,7 +877,7 @@ WHERE {where}
   AND {ok}
 GROUP BY 1
 HAVING count(*) >= 5
-ORDER BY p95_s DESC
+ORDER BY p95_s DESC, path
 LIMIT 10`),
 
 		"targets": q(`SELECT {target} AS {target_col},
@@ -883,7 +887,7 @@ LIMIT 10`),
 FROM {t}
 WHERE {where}
 GROUP BY 1
-ORDER BY {target_order}, requests DESC
+ORDER BY {target_order}, requests DESC, {target_col}
 LIMIT 10`),
 
 		// Each user agent read once (ua-parser's rules, bundled).
@@ -1060,7 +1064,7 @@ SELECT path, count(*) AS requests,
        ` + strings.Join(phaseAvgs, ",\n       ") + `
 FROM r
 GROUP BY 1
-ORDER BY seconds DESC
+ORDER BY seconds DESC, path
 LIMIT 10`)
 	}
 	// The normal range: what the previous days looked like at the same time
@@ -1074,10 +1078,18 @@ LIMIT 10`)
 			queries["baseline"] = q(baselineSQL)
 		}
 	}
+	// approx: the lists whose percentiles come from hourly summaries.
+	approx := map[string]bool{}
 	if useRollup {
 		queries["totals"] = q(rollupTotalsSQL(t, spec, from, to, cmpFrom, cmpTo))
 		queries["series"] = q(rollupSeriesSQL(t, spec, from, to))
 		queries["latency_heat"] = q(rollupLatencyHeatSQL(t, from, to))
+		if e.hasHourly(t) {
+			for name, sql := range hourlyLists(t, spec, from, to) {
+				queries[name] = q(sql)
+				approx[name] = name != "time_paths"
+			}
+		}
 	}
 	if spec.TLSProtocol != "" {
 		tq := strings.NewReplacer("{tls_proto}", tlsExpr(spec.TLSProtocol), "{tls_cipher}", tlsExpr(spec.TLSCipher))
@@ -1199,7 +1211,7 @@ LIMIT 50`)
 	for _, q := range core {
 		wg.Go(func() {
 			res, err := e.Query(ctx, q.sql, 10000, "")
-			set(q.name, err, func() { d.Panels[q.name] = &DashboardPanel{SQL: q.sql + ";", Result: res} })
+			set(q.name, err, func() { d.Panels[q.name] = &DashboardPanel{SQL: q.sql + ";", Result: res, Approx: approx[q.name]} })
 		})
 	}
 	wg.Wait()
@@ -1233,7 +1245,7 @@ LIMIT 50`)
 		case err != nil:
 			return stream.late(PanelUpdate{Name: name, Error: err.Error()})
 		}
-		return stream.late(PanelUpdate{Name: name, SQL: p.SQL, Result: p.Result})
+		return stream.late(PanelUpdate{Name: name, SQL: p.SQL, Result: p.Result, Approx: approx[name]})
 	})
 	return d, err
 }

@@ -1406,7 +1406,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
 | `--rebuild` | | throw the cache away and import everything again |
-| `--rollups` | `auto` | per-minute summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-per-minute-summaries)) |
+| `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
 | `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `web`, `apigw`, `vpc`, `waf` or `cloudtrail` |
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
@@ -1437,34 +1437,49 @@ table, so the table always matches what is on disk. The cache is a regular
 DuckDB database, so you can open it with the `duckdb` CLI as well. Only one
 process can have it open for writing at a time.
 
-### Big tables: per-minute summaries
+### Big tables: summaries
 
 Once an HTTP log table reaches 5 million rows, local-athena also keeps
-per-minute summaries of it in the cache: requests by status, bytes, how long
-each part of a request took, and a histogram of response times. The first run
-past that size builds them (under a second for 6 million rows on 4 cores);
-after that each import sums again only the minutes its new or removed files
-touch.
+summaries of it in the cache:
+
+- per minute: requests by status, bytes, how long each part of a request
+  took, and a histogram of response times;
+- per hour, for each path (as the dashboard groups them, `{n}` and `{uuid}`)
+  and each target: the same counts and times, and a histogram.
+
+The first run past that size builds them (about 2 seconds for 6 million rows
+on 4 cores); after that each import sums again only the minutes and hours its
+new or removed files touch. A table with so many different paths that the
+hourly summaries would hold a quarter as many rows as the table goes without
+them.
 
 The dashboard reads them for ranges over 3 hours, with no filter or only the
 group and source pickers:
 
 - Counts, error rates, bytes and the latency heatmap stay exact.
-- p50, p95 and p99 come from the histogram, within a few percent, and show a
-  ≈ (the status line says so too, and so does a saved report).
+- The totals, the charts and the lists of paths, slowest paths, where the time
+  goes and targets read them. Their p50, p95 and p99 come from the histograms,
+  within a few percent, and show a ≈ (the status line, the lists' notes and a
+  saved report say so too).
 - The normal range on the charts reads them at any range, its p95 with a ≈ in
   the tooltip.
 - Shorter ranges, and any other filter, read the table as before.
 
-They speed up the figures and charts, not the top-10 lists (paths, clients,
-suspicious clients, what changed, TLS), which still read the table: on 6
-million ALB rows over 30 days and 4 cores, the totals went from 0.7 s to
-0.2 s, but the whole dashboard only from about 9.7 s to 8.7 s.
+The lists that count distinct clients (user agents, kinds of client, TLS),
+and those of clients, suspicious clients and what changed, still read the
+table: a sum per hour can't say how many different clients there were. On 6
+million ALB rows over 30 days and 4 cores, the paths list went from 0.5 s to
+0.14 s, the slowest paths from 0.6 s to 0.04 s and where the time goes from
+0.4 s to 0.01 s.
+
+The dashboard draws its figures and charts as soon as they are in, under a
+second there, and fills in each list as it is done; the whole dashboard took
+about 8.5 s instead of 10.5 s.
 
 `--rollups on` keeps them for tables of any size, and `--rollups off` for
 none (it drops any already kept). They live in internal tables
-(`_local_athena_rollup_*`) that the schema doesn't list, and `--lazy` never
-builds them.
+(`_local_athena_rollup_*`, `_local_athena_hourly_*`) that the schema doesn't
+list, and `--lazy` never builds them.
 
 ### Cleaning up the cache
 

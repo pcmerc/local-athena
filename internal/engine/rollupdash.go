@@ -40,11 +40,17 @@ func rollupConds(f DashboardFilter) []string {
 // splitMinutes splits [from, to) into the whole minutes inside it, if
 // any, and the cut ones at its ends.
 func splitMinutes(from, to time.Time) (whole [2]time.Time, ok bool, cut [][2]time.Time) {
-	a := from.Truncate(time.Minute)
+	return splitUnits(from, to, time.Minute)
+}
+
+// splitUnits splits [from, to) into the whole units (minutes, hours)
+// inside it, if any, and the cut ones at its ends.
+func splitUnits(from, to time.Time, unit time.Duration) (whole [2]time.Time, ok bool, cut [][2]time.Time) {
+	a := from.Truncate(unit)
 	if a.Before(from) {
-		a = a.Add(time.Minute)
+		a = a.Add(unit)
 	}
-	b := to.Truncate(time.Minute)
+	b := to.Truncate(unit)
 	if !a.Before(b) {
 		return whole, false, [][2]time.Time{{from, to}}
 	}
@@ -315,4 +321,173 @@ func rollupBaselineHist(t string, from, to time.Time) string {
   FROM (SELECT bucket, k, sum(requests) AS requests, sum(s5xx) AS s5xx FROM mm GROUP BY 1, 2)
   LEFT JOIN pct USING (bucket, k)
 )`
+}
+
+// The lists of paths, slowest paths, where the time goes and targets,
+// over hourly summaries: the whole hours of the range from them, its cut
+// hours at the ends from the table. Counts and times are exact; p50, p95
+// and p99 are read from the histogram, within a few percent.
+
+// hourlySums is SQL for one dimension's sums over [from, to), as (key,
+// requests, …).
+func hourlySums(t string, spec *logformat.Dash, dim, key string, from, to time.Time) string {
+	whole, ok, cut := splitUnits(from, to, time.Hour)
+	var parts []string
+	if ok {
+		parts = append(parts, fmt.Sprintf(`SELECT key, * EXCLUDE (hour, grp, src, dim, key)
+    FROM %s
+    WHERE dim = '%s' AND hour >= %s AND hour < %s AND {rconds}`, hourlyTable(t), dim, tsLiteral(whole[0]), tsLiteral(whole[1])))
+	}
+	if rows := cutRows(cut); rows != "" {
+		parts = append(parts, fmt.Sprintf(`SELECT %s AS key,
+           %s
+    FROM {t}
+    WHERE (%s) AND {conds}
+    GROUP BY 1`, key, hourlyAggs(spec), rows))
+	}
+	if len(parts) == 0 {
+		parts = []string{"SELECT key, * EXCLUDE (hour, grp, src, dim, key) FROM " + hourlyTable(t) + " WHERE false"}
+	}
+	return strings.Join(parts, "\n    UNION ALL BY NAME\n    ")
+}
+
+// hourlyHist is SQL for one dimension's response-time histogram over
+// [from, to), as (key, bin, n), for the keys in keys (SQL that lists them).
+func hourlyHist(t, dim, key, keys string, from, to time.Time) string {
+	whole, ok, cut := splitUnits(from, to, time.Hour)
+	var parts []string
+	if ok {
+		parts = append(parts, fmt.Sprintf(`SELECT key, bin, n
+    FROM %s
+    WHERE dim = '%s' AND hour >= %s AND hour < %s AND {rconds} AND key IN (%s)`, hourhistTable(t), dim, tsLiteral(whole[0]), tsLiteral(whole[1]), keys))
+	}
+	if rows := cutRows(cut); rows != "" {
+		parts = append(parts, fmt.Sprintf(`SELECT key, %s AS bin, 1 AS n
+    FROM (
+      SELECT %s AS key, ({lat}) AS x
+      FROM {t}
+      WHERE (%s) AND {ok} AND {conds}
+    )
+    WHERE key IN (%s)`, latencyBinSQL("x"), key, rows, keys))
+	}
+	if len(parts) == 0 {
+		parts = []string{"SELECT key, bin, n FROM " + hourhistTable(t) + " WHERE false"}
+	}
+	return `SELECT key, bin, sum(n) AS n
+  FROM (
+    ` + strings.Join(parts, "\n    UNION ALL\n    ") + `
+  )
+  GROUP BY 1, 2`
+}
+
+// cutRows is SQL for the table's rows in the cut stretches.
+func cutRows(cut [][2]time.Time) string {
+	var r []string
+	for _, c := range cut {
+		r = append(r, fmt.Sprintf("(time >= %s AND time < %s)", tsLiteral(c[0]), tsLiteral(c[1])))
+	}
+	return strings.Join(r, " OR ")
+}
+
+// hourlyLists are the lists' SQL over hourly summaries, with the
+// dashboard's placeholders.
+func hourlyLists(t string, spec *logformat.Dash, from, to time.Time) map[string]string {
+	out := map[string]string{}
+	paths := hourlySums(t, spec, "path", "{path}", from, to)
+
+	out["paths"] = `WITH s AS (
+  ` + paths + `
+), top AS (
+  SELECT key, sum(requests) AS requests, sum(s5xx) AS s5, sum(s4xx) AS s4
+  FROM s
+  GROUP BY 1
+  ORDER BY s5 DESC, s4 DESC, requests DESC, key
+  LIMIT 10
+), hq AS (
+  ` + hourlyHist(t, "path", "{path}", "SELECT key FROM top", from, to) + `
+), pct AS (
+  ` + rollupPct("hq", "key") + `
+)
+SELECT key AS path,
+       CAST(requests AS BIGINT) AS requests,
+       CAST(s5 AS BIGINT) AS "5xx",
+       CAST(s4 AS BIGINT) AS "4xx",
+       round(100.0 * s5 / requests, 2) AS "5xx %",
+       round(p95, 3) AS p95_s
+FROM top LEFT JOIN pct USING (key)
+ORDER BY s5 DESC, s4 DESC, requests DESC, key`
+
+	out["slow_paths"] = `WITH s AS (
+  ` + paths + `
+), n AS (
+  SELECT key, sum(ok_n) AS requests
+  FROM s
+  GROUP BY 1
+  HAVING sum(ok_n) >= 5
+), hq AS (
+  ` + hourlyHist(t, "path", "{path}", "SELECT key FROM n", from, to) + `
+), pct AS (
+  ` + rollupPct("hq", "key") + `
+)
+SELECT key AS path,
+       CAST(requests AS BIGINT) AS requests,
+       round(p50, 3) AS p50_s,
+       round(p95, 3) AS p95_s,
+       round(p99, 3) AS p99_s
+FROM n JOIN pct USING (key)
+ORDER BY p95_s DESC, key
+LIMIT 10`
+
+	if len(spec.Phases) > 0 {
+		var sums, total, avgs []string
+		for i, ph := range spec.Phases {
+			sums = append(sums, fmt.Sprintf("sum(ph%[1]d) AS ph%[1]d", i))
+			total = append(total, fmt.Sprintf("ph%d", i))
+			avgs = append(avgs, fmt.Sprintf("round(1000 * ph%d / requests) AS %s_ms", i, ph.Col))
+		}
+		all := "(" + strings.Join(total, " + ") + ")"
+		out["time_paths"] = `WITH s AS (
+  ` + paths + `
+), p AS (
+  SELECT key, sum(ph_n) AS requests, ` + strings.Join(sums, ", ") + `
+  FROM s
+  GROUP BY 1
+  HAVING sum(ph_n) > 0
+)
+SELECT key AS path, CAST(requests AS BIGINT) AS requests,
+       round(` + all + `, 1) AS seconds,
+       round(100.0 * ` + all + ` / sum(` + all + `) OVER (), 1) AS "share %",
+       round(1000 * ` + all + ` / requests) AS avg_ms,
+       ` + strings.Join(avgs, ",\n       ") + `
+FROM p
+ORDER BY seconds DESC, key
+LIMIT 10`
+	}
+
+	cols, order := `CAST(s5 AS BIGINT) AS "5xx",
+       CAST(s4 AS BIGINT) AS "4xx"`, "s5 DESC"
+	if spec.Upstream != "" {
+		cols, order = `CAST(u5 AS BIGINT) AS {target_col}_5xx,
+       CAST(o5 AS BIGINT) AS lb_5xx`, "u5 + o5 DESC"
+	}
+	out["targets"] = `WITH s AS (
+  ` + hourlySums(t, spec, "target", "{target}", from, to) + `
+), top AS (
+  SELECT key, sum(requests) AS requests, sum(s5xx) AS s5, sum(s4xx) AS s4, sum(up_5xx) AS u5, sum(own_5xx) AS o5
+  FROM s
+  GROUP BY 1
+  ORDER BY ` + order + `, requests DESC, key
+  LIMIT 10
+), hq AS (
+  ` + hourlyHist(t, "target", "{target}", "SELECT key FROM top", from, to) + `
+), pct AS (
+  ` + rollupPct("hq", "key") + `
+)
+SELECT key AS {target_col},
+       CAST(requests AS BIGINT) AS requests,
+       ` + cols + `,
+       round(p95, 3) AS p95_s
+FROM top LEFT JOIN pct USING (key)
+ORDER BY ` + order + `, requests DESC, key`
+	return out
 }
