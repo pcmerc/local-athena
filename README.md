@@ -2,10 +2,11 @@
 
 Query AWS logs with SQL on your own machine: point it at a folder (or an
 `s3://` prefix) and a SQL editor opens in your browser. It reads Application,
-Network and Classic Load Balancer access logs, CloudFront standard logs, S3
-server access logs, API Gateway access logs, VPC Flow Logs, AWS WAF logs and
-CloudTrail logs, and Nginx and Apache access logs too, and works out which is
-which by itself. It works like Athena, without the Glue table, partitions or per-query
+Network and Classic Load Balancer access logs, CloudFront standard and
+real-time logs, S3 server access logs, API Gateway access logs, VPC Flow Logs,
+AWS WAF, AWS Network Firewall, Route 53 Resolver query logs and CloudTrail
+logs, and Nginx and Apache access logs too, and works out which is which by
+itself. It works like Athena, without the Glue table, partitions or per-query
 bill.
 
 ```bash
@@ -209,6 +210,23 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   open. Nothing is sent anywhere else unless you add `--notify` (below). In
   Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
 
+**One route.** Put a route before a rule, with a space, and it watches the
+requests to that route alone:
+
+```bash
+local-athena ./logs --follow --routes routes.txt --alert '/checkout p95>500ms,/login anomaly,/users/{id} 5xx>1%/15m'
+```
+
+The route is a path as the dashboard's Paths list shows it: one of your
+[`--routes`](#route-rules) patterns, a path they don't match, or without
+`--routes`, a path with numbers as `{n}` and UUIDs as `{uuid}`
+(`/orders/{n}`). One the dashboard never shows is refused at start, with
+what it shows instead (`/orders/7` is `/orders/{n}`). The window still ends
+at the table's newest log entry, and a rate or percentile still needs 20 of
+the route's requests in it. `stale` and `suspects` are about a whole table,
+so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
+(84 timed requests to /checkout in the newest 5 min of logs) in alb_logs`)
+
 #### Objectives and error budgets
 
 `--slo` sets service level objectives. The dashboard shows how much of each
@@ -224,11 +242,13 @@ local-athena ./logs --slo 'availability=99.9%,latency=p95<500ms/7d'
 | `availability=99.9%` | 99.9% of requests don't get a 5xx, over 30 days |
 | `latency=p95<500ms` | 95% of timed requests take under 500 ms (`latency=95%<500ms` says the same) |
 | `…/7d` | over 7 days instead (1d to 90d) |
+| `/checkout latency=p95<500ms` | the objective for the requests to one route alone, written as for [`--alert`](#alerts) |
 
 - The error budget is the bad requests the objective allows: 0.1% of them
   for 99.9%. The period ends at the newest log entry and covers what logs
   there are in it; the tile says when that is less than the whole period.
-  An objective is for the whole table: the dashboard's filters don't apply.
+  An objective is for the whole table, or for its route: the dashboard's
+  filters don't apply. Click a route's tile to see its requests.
 - The **burn rate** is how fast the budget goes: 1× spends it exactly over
   the period, 14.4× spends 2% of a 30-day budget in an hour. The tile shows
   it over the newest 5 minutes, 30 minutes, 1 hour and 6 hours.
@@ -449,14 +469,18 @@ local-athena ./demo-logs
 ```
 
 That writes ALB logs. `--log-format cloudfront` (or `nlb`, `elb`, `s3`,
-`vpc`, `waf`, `cloudtrail`, `web`, `apigw`) writes another kind, and `--log-format all` writes every kind
+`vpc`, `waf`, `cloudtrail`, `web`, `apigw`, `cloudfront-realtime`,
+`resolver`, `netfw`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow,
 and the CloudTrail logs hold a daily deploy and a security group change just
 before the incident, marked on the charts.
 During the incident the WAF logs also show a botnet on the login page and
-the VPC Flow Logs a port scan from 198.51.100.66, and every day a Bot
+the VPC Flow Logs a port scan from 198.51.100.66, an instance at 10.0.3.99
+sends data out over DNS (long, never-seen names under `exfil.example.net` in
+the Resolver logs, for the *Possible DNS tunneling* query) while the Network
+Firewall blocks its calls home, and every day a Bot
 Control rule in COUNT mode flags HTTP libraries, for the WAF board's *What
 COUNT rules would block*.
 When there are ALB logs, their last day also has a few suspicious clients
@@ -776,12 +800,20 @@ It opens on the **Dashboard**, built for "what just happened?":
     holds the stretch, or holds nothing else.
   - The sample's last-day incident (about 14:05 to 14:35 UTC) shows one
     target answering with 502s and 504s.
-  - It needs HTTP logs: on the [WAF and VPC Flow Logs
-    boards](#waf-and-vpc-flow-logs-boards) a drag zooms in.
+  - On the [WAF and VPC Flow Logs boards](#waf-and-vpc-flow-logs-boards)
+    it goes by what was turned away: requests blocked (WAF) or flows
+    rejected (VPC) in place of errors, and the board's own dimensions. For
+    WAF: action, the rule that decided, client, country, path, host, user
+    agent and web ACL; for VPC: source, destination, port, protocol,
+    network interface, action and flow log (with a GeoIP database, country
+    and network too). The sample's WAF incident shows the botnet on
+    `/login`: its user agent, its country and the rate rule that blocked
+    it; the VPC one, the address running a port scan.
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its
-  SQL.
+  SQL. An explanation open on the page goes first, with its figures for
+  the stretch and the rest of the range.
   - **Download HTML** is one file that opens in any browser, offline: the
     charts are drawn in it (SVG), and it has no script and loads nothing
     (its own Content-Security-Policy says so).
@@ -1189,6 +1221,43 @@ The file is read once at start (at most 4 MiB and 10,000 routes). A line
 that can't be read stops the start with its line number; a pattern that
 matches the same paths as one before it is left out with a note.
 
+#### Drafting routes from the logs
+
+No routes file yet? Let local-athena draft one from the paths it has seen,
+and read it through:
+
+```bash
+local-athena routes ./logs > routes.txt
+local-athena routes ./logs --routes routes.txt > more-routes.txt   # only what the routes don't cover yet
+```
+
+or click **Suggest routes…** on the dashboard's Paths list, for the paths
+in its table and range. The parts of paths that vary become a `{name}`:
+numbers, UUIDs, hashes, tokens and prefixed IDs (`cus_9s6XKzkN`) under
+`/users` become `{user_id}`; dates `{date}`; email addresses `{email}`; and
+where one place has 25 or more different segments, nearly all of them rare,
+they are `{slug}` (or `{file}`, when they look like file names). A path
+written out beside such a pattern is kept when it is used often
+(`/users/me` beside `/users/{user_id}`); paths that never vary need no
+route and are left out.
+
+    # Routes drafted by local-athena from alb_logs:
+    # 48,210 distinct paths, 3,904,117 requests.
+    ...
+    /api/v1/items/{item_id}             # 812,331 requests, 9,720 paths
+    /users/me                           # 201,554 requests, 1 path
+    /users/{user_id}                    # 99,870 requests, 30,118 paths
+    /users/{user_id}/orders/{order_id}  # 8,412 requests, 7,999 paths
+
+Requests answered 404 are left out, so a scanner's probes of paths that
+aren't there don't become routes, and the top segment is never folded. The
+draft holds only patterns and counts: no path, ID, token or address from
+the logs is copied into it. It is made from the 200,000 busiest distinct
+paths, and holds at most 2,000 routes. Paths with characters a route can't
+have (spaces, `{`, `}`, `#`) are skipped. `routes` reads the logs as
+local-athena always does, so `--since`, `--until` and `--log-format` work
+with it, and `--tables` picks the tables to read.
+
 ### Saved queries
 
 Saved queries are plain `.sql` files, one per query, in a folder: by default
@@ -1364,11 +1433,14 @@ mostly run unchanged:
 | Network Load Balancer (TLS listeners) | `nlb_logs` | `tls_handshake_time_ms`, `tls_protocol_version`, `alpn_*`, … |
 | Classic Load Balancer | `elb_logs` | `elb_name`, `request_ip`, `backend_ip`, `elb_response_code`, … |
 | CloudFront standard logs | `cloudfront_logs` | the `#Fields:` header decides the columns, so logs v1 and v2 (with fields picked and reordered) both read; `date`, `location`, `request_ip`, `status`, `uri`, `time_taken`, `x_edge_result_type`, … |
+| CloudFront real-time logs | `cloudfront_realtime_logs` | as Firehose writes them to S3 from the logs' Kinesis stream; the same columns as `cloudfront_logs` (and the same dashboard), plus `cache_behavior_path_pattern`, `origin_fbl` and `origin_lbl` (seconds to the origin's first and last byte), `c_country`, `asn`, the CMCD fields, … (see [below](#cloudfront-real-time-logs)) |
 | S3 server access logs | `s3_access_logs` | `bucket_name`, `operation`, `key`, `httpstatus`, `errorcode`, `totaltime` (ms), … |
 | Nginx and Apache access logs | `web_logs` | the same columns whatever the layout, `NULL` where it doesn't log that: `client_ip`, `method`, `url`, `path`, `query`, `status`, `bytes_sent`, `referrer`, `user_agent`, `request_time` and `upstream_time` (seconds), `upstream_addr`, `upstream_status`, `host`, `request_id`, and `fields` for the rest (see [below](#web-server-and-api-gateway-logs)) |
 | API Gateway access logs | `apigw_logs` | JSON, by the field names AWS's examples use: `request_id`, `client_ip`, `method`, `path`, `route`, `status`, `response_latency_ms`, `integration_latency_ms`, `integration_status`, `error_message`, `domain_name`, `stage`, …, and the whole entry as `record` (`record->>'yourField'`) |
 | VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, plus `protocol_name` and `end_time` |
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
+| AWS Network Firewall | `network_firewall_logs` | alert, flow and TLS logs in one table, `log_type` telling them apart; `firewall_name`, `event_timestamp`, and `event` as a struct as in Athena's `anf_logs` (`event.alert.signature`, `event.netflow.bytes`), plus shortcuts `src_ip`, `dest_ip`, `dest_port`, `proto`, `app_proto`, `action` (`allowed`, `blocked`), `signature_id`, `signature`, `sni`, `packets`, `bytes`, and the whole event as JSON in `event_json` |
+| Route 53 Resolver query logs | `resolver_query_logs` | Athena's `r53_rlogs` columns: `query_name`, `query_type`, `rcode`, `answers` (`answers[1].rdata`), `srcaddr`, `srcids` as a struct (`srcids.instance`), the DNS Firewall's `firewall_rule_action`, …, plus shortcuts `domain` (lower case, no trailing dot), `instance` and `answer_count` |
 | AWS CloudTrail | `cloudtrail_logs` | one row per event in each file's `Records`: `eventtime`, `eventsource`, `eventname`, `useridentity` as a struct (`useridentity.arn`), `requestparameters` and `responseelements` as JSON (`requestparameters->>'groupId'`), `errorcode`, `readonly`, `resources`, plus shortcuts `service` (`ec2`, `iam`, …) and `actor` (the user, role and session, or service); digest files are skipped |
 
 Every table also has `time` (a UTC `TIMESTAMP`) and `day` (a `DATE`, so you
@@ -1389,7 +1461,30 @@ local-athena ./exports --log-format cloudfront
 ```
 
 (It's `--log-format` because `--format` is the terminal's output format.)
-With a single kind of log, `--table` renames its table.
+With a single kind of log, `--table` renames its table. The names it takes
+are `alb`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`,
+`apigw`, `vpc`, `waf`, `netfw` (Network Firewall), `resolver` (Route 53
+Resolver) and `cloudtrail`.
+
+### CloudFront real-time logs
+
+Real-time logs go to a Kinesis data stream; with Amazon Data Firehose
+writing that stream to S3, point local-athena at the bucket like any other
+logs. Each line holds only the fields the real-time log configuration takes,
+always in AWS's order, and no header says which. Name them with
+`--cloudfront-realtime-fields`, copied from what
+`aws cloudfront get-realtime-log-config --name …` lists:
+
+```bash
+local-athena s3://my-bucket/cf-realtime/ \
+  --cloudfront-realtime-fields timestamp,c-ip,time-to-first-byte,sc-status,sc-bytes,cs-method,cs-uri-stem,x-edge-location,time-taken,x-edge-result-type,cs-user-agent
+```
+
+Without it, a line must hold all 43 fields AWS first offered. Lines with
+another number of fields go to `cloudfront_realtime_logs_unparsed`, and the
+load says so. A field AWS added after these that local-athena doesn't know
+yet gets a column of its own, named after it (`r-host` is `r_host`). A
+configuration without `timestamp` is refused, since no row would have a time.
 
 ### Web server and API Gateway logs
 
@@ -1542,8 +1637,9 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `web`, `apigw`, `vpc`, `waf` or `cloudtrail` |
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
+| `--cloudfront-realtime-fields` | all 43 | the fields your CloudFront real-time log configuration takes, as `aws cloudfront get-realtime-log-config` lists them (see [CloudFront real-time logs](#cloudfront-real-time-logs)) |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history, the key for [redacted copies](#redacted-copies) |
-| `--keep` | | keep only this much of the logs, counted back from the newest (`14d`, `36h`…; at least `1h`): older rows leave the cache, older S3 downloads are deleted and not fetched again, and your own files are never touched; see [Keeping only recent logs](#keeping-only-recent-logs) |
+| `--keep` | | keep only this much of the logs, counted back from the newest: an age (`14d`, `36h`…; at least `1h`), a size (`20GB`…; at least `100MB`: the cache file and the S3 downloads), or both (`14d,20GB`, whichever keeps less). Older rows leave the cache, older S3 downloads are deleted and not fetched again, and your own files are never touched; see [Keeping only recent logs](#keeping-only-recent-logs) |
 | `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--routes` | | a file of route patterns (`/users/{id}/orders`, one per line) or an OpenAPI description (JSON or YAML) to group the dashboard's paths by (see [Route rules](#route-rules)) |
@@ -1664,15 +1760,18 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
 
 `--cache-max-age` removes a source's cache when no run has used it for a
 while. A source you do use (a bucket you follow, say) keeps growing
-instead: `--keep` caps it by age.
+instead: `--keep` caps it by age, by size, or both.
 
 ```bash
 local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --follow --keep 14d
 local-athena ./logs --keep 36h
+local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --follow --keep 20GB
+local-athena ./logs --keep 14d,20GB
 ```
 
 ```text
 Keeping 14 days (--keep): logs from 2026-12-06 14:00 UTC on; 1,234,567 older rows dropped, 340 older S3 downloads deleted (120.5 MB)
+Keeping at most 20 GB (--keep): logs from 2026-12-09 03:00 UTC on, about 19.8 GB; 2,345,678 older rows dropped, 96 older S3 downloads deleted (1.9 GB)
 ```
 
 - The 14 days count back from the newest log, or from now if that is
@@ -1698,8 +1797,26 @@ Keeping 14 days (--keep): logs from 2026-12-06 14:00 UTC on; 1,234,567 older row
   on disk are imported again (and the S3 days downloaded again) on the
   next run. S3 downloads are shared by every run on the cache folder, so a
   run without `--keep` on the same prefix downloads them again too.
-- It needs imported tables, so not with `--lazy`. With `--no-cache` it
-  caps memory the same way.
+- **By size.** `--keep 20GB` keeps the newest logs that fit in 20 GB:
+  the cache database's used space and the S3 downloads, counted back
+  from the newest hour, and cut at the earliest hour that fits. The
+  database's space is shared out over its rows by hour, so the figure is
+  an estimate ("about"); it is measured again when new logs come in, and
+  may cut a little more then. The newest hour always stays, even if it
+  alone takes more (the line says so). Sizes count in 1024s, as `du -h`
+  does (`GB` and `GiB` are the same), from `100MB` up; `KB`, `MB`, `GB`
+  and `TB` are understood, with decimals (`1.5TB`).
+- **Both.** `--keep 14d,20GB` keeps at most 14 days and at most 20 GB:
+  whichever cut is later wins.
+- On the S3 side a size limit downloads only the newest days whose files
+  fit in it together (the downloads count towards the limit, so more could
+  not be kept), and a first run with no age lists the whole prefix to find
+  them.
+- A larger size, like a longer age, imports again the files still on
+  disk and downloads again from S3 what it now covers.
+- It needs imported tables, so not with `--lazy`. With `--no-cache` an age
+  caps memory the same way; a size then counts the S3 downloads only, as
+  there is no database file.
 
 ## Development
 

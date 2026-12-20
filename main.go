@@ -54,7 +54,8 @@ import (
 var version = "dev"
 
 const usage = `local-athena: query AWS logs with SQL, locally: load balancer (ALB,
-NLB, Classic), CloudFront, S3 server access, API Gateway, VPC Flow Logs, WAF and
+NLB, Classic), CloudFront (standard and real-time), S3 server access, API
+Gateway, VPC Flow Logs, WAF, Network Firewall, Route 53 Resolver and
 CloudTrail, and Nginx and Apache access logs.
 
 Usage:
@@ -62,6 +63,7 @@ Usage:
   local-athena sample <folder> [--log-format F|all]   write demo logs
   local-athena check <source> --alert RULE [flags]    check alert rules (or --slo burn rates) once; exit 1 if any fires
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
+  local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
   local-athena notify-test <webhook | env:NAME>...    send a test message to --notify webhooks
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download                      fetch crawler and cloud IP ranges, to spot fake crawlers
@@ -71,8 +73,10 @@ Usage:
 Opens a SQL editor in your browser. The first run parses every log file
 into a cache; later runs import only new files. Each file's format is
 worked out from its name or first lines, and each format gets its own
-table: alb_logs, nlb_logs, elb_logs, cloudfront_logs, s3_access_logs,
-vpc_flow_logs, waf_logs and cloudtrail_logs. CloudTrail calls that change
+table: alb_logs, nlb_logs, elb_logs, cloudfront_logs,
+cloudfront_realtime_logs, s3_access_logs, web_logs, apigw_logs,
+vpc_flow_logs, waf_logs, network_firewall_logs, resolver_query_logs and
+cloudtrail_logs. CloudTrail calls that change
 infrastructure are marked on the dashboard's charts (--cloudtrail-marks). Give several sources and they are read
 together: one table per format, with source_file (and log_source(source_file),
 a short name) saying which source a row came from.
@@ -112,6 +116,31 @@ Examples:
 Flags:
 `
 
+const routesUsage = `Usage: local-athena routes <folder | file | s3://bucket/prefix/>... [flags] > routes.txt
+
+Drafts a --routes file from the request paths in the HTTP logs: the parts
+of a path that vary (IDs, UUIDs, hashes, tokens, dates, email addresses,
+and slugs or file names when there are many of them) become a {name}, so
+/users/7/orders and /users/8/orders are /users/{user_id}/orders. Paths
+written out beside a pattern that would take them (/users/me beside
+/users/{user_id}) are kept. Requests answered 404 are left out, and so are
+paths already matched by --routes, if given: the draft is what to add.
+
+The draft goes to stdout and holds only patterns, with how many requests
+and paths each covers: no path from the logs is copied into it. Read it
+through before you use it; then: local-athena --routes routes.txt ./logs
+
+It reads the logs as local-athena always does, through the same cache, so
+--since, --until and --log-format work here too.
+
+Examples:
+  local-athena routes ./logs > routes.txt
+  local-athena routes s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --tables alb_logs > routes.txt
+  local-athena routes ./logs --routes routes.txt > more-routes.txt
+
+Flags:
+`
+
 type cli struct {
 	port      int
 	host      string
@@ -121,26 +150,28 @@ type cli struct {
 	format    string
 	limit     int
 
-	dbPath    string
-	noCache   bool
-	lazy      bool
-	rebuild   bool
-	table     string
-	logFormat string
-	webFormat string
-	since     string
-	until     string
-	cacheDir  string
-	cacheAge  string
-	keep      string
-	rollups   string
-	geoip     string
-	ipranges  string
-	queries   string
+	dbPath     string
+	noCache    bool
+	lazy       bool
+	rebuild    bool
+	table      string
+	logFormat  string
+	webFormat  string
+	cfRealtime string
+	since      string
+	until      string
+	cacheDir   string
+	cacheAge   string
+	keep       string
+	rollups    string
+	geoip      string
+	ipranges   string
+	queries    string
 
 	follow      bool
 	check       bool // the check command: the --alert rules once, then exit
 	export      bool // the export command: write the tables as Parquet, then exit
+	suggest     bool // the routes command: draft a routes file, then exit
 	exportTo    string
 	overwrite   bool
 	compression string
@@ -188,11 +219,12 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.rebuild, "rebuild", false, "throw away the cache and import every file again")
 	fs.StringVar(&c.logFormat, "log-format", "", "read every file as this kind of log instead of detecting it: "+strings.Join(logformat.Names(), ", "))
 	fs.StringVar(&c.webFormat, "web-log-format", "", "how web server logs are laid out: your nginx `log_format` or Apache LogFormat (as in the config file, quotes and all), or "+strings.Join(logformat.WebPresets(), ", ")+" (default: combined and common, as found)")
+	fs.StringVar(&c.cfRealtime, "cloudfront-realtime-fields", "", "the `fields` your CloudFront real-time log configuration takes, comma-separated, as aws cloudfront get-realtime-log-config lists them (the order the lines hold them in); without it, lines must hold all 43")
 	fs.StringVar(&c.table, "table", "", "name of the table of parsed logs, when there is one kind (default: alb_logs, cloudfront_logs, ...)")
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
-	fs.StringVar(&c.keep, "keep", "", "keep only this much of the logs, counted back from the newest: an `age` such as 14d or 36h. Older rows leave the cache and its summaries, and older S3 downloads are deleted and not fetched again; files in your own folders are never touched")
+	fs.StringVar(&c.keep, "keep", "", "keep only the logs within this `limit`, counted back from the newest: an age such as 14d or 36h, a size such as 20GB (the cache file and the S3 downloads; at least 100MB), or both, as 14d,20GB (whichever keeps less). Older rows leave the cache and its summaries, and older S3 downloads are deleted and not fetched again; files in your own folders are never touched")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
@@ -203,8 +235,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), suspects (each new scanner, prober or fake crawler in the newest 15 minutes) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); repeat it or separate rules with commas")
-	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), suspects (each new scanner, prober or fake crawler in the newest 15 minutes) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; repeat it or separate rules with commas")
+	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
 	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
@@ -358,6 +390,8 @@ func run(args []string) error {
 			return runCheck(args[1:])
 		case "export":
 			return runMain(args[1:], "export")
+		case "routes":
+			return runMain(args[1:], "routes")
 		case "cache":
 			return runCache(args[1:])
 		case "notify-test":
@@ -374,10 +408,10 @@ func run(args []string) error {
 	return runMain(args, "")
 }
 
-// runMain runs local-athena in mode: "" (the UI or the terminal), "check" or
-// "export".
+// runMain runs local-athena in mode: "" (the UI or the terminal), "check",
+// "export" or "routes".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", export: mode == "export"}
+	c := cli{check: mode == "check", export: mode == "export", suggest: mode == "routes"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -391,6 +425,14 @@ func runMain(args []string, mode string) error {
 			printFlags(fs)
 		}
 		c.exportFlags(fs)
+	}
+	if c.suggest {
+		fs.Init("local-athena routes", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), routesUsage)
+			printFlags(fs)
+		}
+		fs.StringVar(&c.tablesOnly, "tables", "", "only the paths of these `tables`, comma-separated (default: every table of HTTP logs)")
 	}
 	if err := flagsFromEnv(fs, os.Getenv); err != nil {
 		return err
@@ -427,6 +469,9 @@ func runMain(args []string, mode string) error {
 	if err := logformat.ConfigureWeb(c.webFormat); err != nil {
 		return err
 	}
+	if err := logformat.ConfigureCloudFrontRealtime(c.cfRealtime); err != nil {
+		return err
+	}
 	targets, err := notifyTargets(c, os.Getenv)
 	if err != nil {
 		return err
@@ -458,7 +503,7 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return fmt.Errorf("--keep: %w", err)
 	}
-	if keep > 0 && c.lazy {
+	if keep.on() && c.lazy {
 		return errors.New("--keep trims the imported tables, and --lazy imports nothing: use --since to read fewer days")
 	}
 	rollupRows, err := parseRollups(c.rollups)
@@ -488,6 +533,10 @@ func runMain(args []string, mode string) error {
 		}
 	case c.check:
 		if err := checkCheck(c); err != nil {
+			return err
+		}
+	case c.suggest:
+		if err := checkSuggest(c); err != nil {
 			return err
 		}
 	case c.follow || len(c.alerts) > 0 || c.digest != "":
@@ -524,7 +573,8 @@ func runMain(args []string, mode string) error {
 		Lazy:        c.lazy,
 		Rebuild:     c.rebuild,
 		Dates:       dates,
-		Keep:        keep,
+		Keep:        keep.Age,
+		KeepBytes:   keep.Bytes,
 		Threads:     c.threads,
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
@@ -567,7 +617,7 @@ func runMain(args []string, mode string) error {
 			}
 		}
 		so := s3sync.Options{
-			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates, Keep: keep,
+			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates, Keep: keep.Age, KeepBytes: keep.Bytes,
 			Profile: c.profile, Region: c.region, Endpoint: c.s3Endpoint, AllowHTTP: c.s3AllowHTTP,
 			Progress: syncProgress(interactive),
 			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
@@ -630,7 +680,7 @@ func runMain(args []string, mode string) error {
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
 	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(srcs)+".json")
-	if c.check || c.export {
+	if c.check || c.export || c.suggest {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
 	}
@@ -675,7 +725,7 @@ func runMain(args []string, mode string) error {
 	}
 	// The web UI's redacted copies are labelled with a key of this user's
 	// own, in the cache folder; made the first time.
-	if c.execute == "" && !c.repl && !c.check && !c.export {
+	if c.execute == "" && !c.repl && !c.check && !c.export && !c.suggest {
 		rd, err := redact.Open(c.cacheDir)
 		if err != nil {
 			eprintf("Redacted reports, downloads and links are off: %v\n", err)
@@ -717,6 +767,9 @@ func runMain(args []string, mode string) error {
 	printStats(st, opts)
 	if c.export {
 		return runExport(ctx, os.Stdout, e, c)
+	}
+	if c.suggest {
+		return runSuggest(ctx, os.Stdout, e, c)
 	}
 	if c.check {
 		slos, err := e.SLOs(ctx, "")
@@ -882,6 +935,46 @@ func checkExport(c cli) error {
 		return errors.New("export writes the files once and exits: leave out --follow, -e and --repl")
 	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0 || c.digest != "":
 		return errors.New("export doesn't watch anything: leave out --alert, --slo, --notify and --digest")
+	}
+	return nil
+}
+
+func checkSuggest(c cli) error {
+	switch {
+	case c.follow || c.execute != "" || c.repl:
+		return errors.New("routes writes the draft once and exits: leave out --follow, -e and --repl")
+	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0 || c.digest != "":
+		return errors.New("routes doesn't watch anything: leave out --alert, --slo, --notify and --digest")
+	}
+	return nil
+}
+
+// runSuggest writes the drafted routes file to w, and what it is to stderr.
+func runSuggest(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
+	var tables []string
+	for _, t := range strings.Split(c.tablesOnly, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			tables = append(tables, t)
+		}
+	}
+	d, err := e.SuggestRoutes(ctx, tables)
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, d.Text); err != nil {
+		return err
+	}
+	st := d.Stats
+	msg := fmt.Sprintf("%s from %s distinct paths", plural(len(d.Suggestions), "route"), humanInt(int64(st.Paths)))
+	if st.Covered > 0 {
+		msg += fmt.Sprintf(" (%s already covered by --routes)", humanInt(int64(st.Covered)))
+	}
+	if st.Skipped > 0 {
+		msg += fmt.Sprintf("; %s skipped, being too long or holding characters a route can't", plural(st.Skipped, "path"))
+	}
+	eprintln(msg + ".")
+	if term.IsTerminal(int(os.Stdout.Fd())) && len(d.Suggestions) > 0 {
+		eprintln("Save it to a file (local-athena routes ... > routes.txt), read it through, then run with --routes routes.txt.")
 	}
 	return nil
 }
@@ -1093,25 +1186,111 @@ func parseCacheAge(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// parseKeep reads --keep: an age of an hour or more, or off (0).
-func parseKeep(s string) (time.Duration, error) {
+// keepSpec is --keep: an age, a size, or both (whichever keeps less).
+type keepSpec struct {
+	Age   time.Duration
+	Bytes int64
+}
+
+func (k keepSpec) on() bool { return k.Age > 0 || k.Bytes > 0 }
+
+// String says what is kept: "14 days", "at most 20 GB", or both.
+func (k keepSpec) String() string {
+	var parts []string
+	if k.Age > 0 {
+		parts = append(parts, humanDuration(k.Age))
+	}
+	if k.Bytes > 0 {
+		parts = append(parts, "at most "+humanSize(k.Bytes))
+	}
+	return strings.Join(parts, ", ")
+}
+
+const (
+	minKeepBytes = 100 << 20 // below this, the cache file's own room is much of it
+	maxKeepBytes = 1 << 50
+)
+
+// parseKeep reads --keep: an age of an hour or more, a size of 100MB or
+// more, both with a comma between them, or off.
+func parseKeep(s string) (keepSpec, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if s == "off" || s == "0" || s == "" {
-		return 0, nil
+		return keepSpec{}, nil
 	}
-	d, err := parseAge(s)
-	if err != nil {
-		return 0, err
+	var k keepSpec
+	parts := strings.Split(s, ",")
+	if len(parts) > 2 {
+		return keepSpec{}, fmt.Errorf("%q: an age, a size, or one of each, as 14d,20GB", s)
 	}
-	if d < time.Hour {
-		return 0, errors.New("at least 1h, or off")
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if strings.HasSuffix(p, "b") {
+			n, err := parseSize(p)
+			switch {
+			case err != nil:
+				return keepSpec{}, err
+			case k.Bytes > 0:
+				return keepSpec{}, errors.New("one size, not two")
+			case n < minKeepBytes:
+				return keepSpec{}, fmt.Errorf("%q: at least 100MB, as the cache file's own room is a few MB", p)
+			}
+			k.Bytes = n
+			continue
+		}
+		d, err := parseAge(p)
+		switch {
+		case err != nil:
+			return keepSpec{}, fmt.Errorf("%q is not an age such as 14d or 36h, or a size such as 20GB", p)
+		case k.Age > 0:
+			return keepSpec{}, errors.New("one age, not two")
+		case d < time.Hour:
+			return keepSpec{}, errors.New("at least 1h, or off")
+		}
+		k.Age = d
 	}
-	return d, nil
+	return k, nil
+}
+
+// parseSize reads a size such as 20GB, 1.5TB or 500 MiB. KB, MB, GB and
+// TB count in 1024s, as du -h and local-athena's own messages do, and are
+// the same as KiB, MiB, GiB and TiB.
+func parseSize(s string) (int64, error) {
+	bad := fmt.Errorf("%q is not a size such as 20GB or 500MB", s)
+	num, unit := s, ""
+	for i, r := range s {
+		if (r < '0' || r > '9') && r != '.' {
+			num, unit = s[:i], strings.TrimSpace(s[i:])
+			break
+		}
+	}
+	mult := map[string]float64{"kb": 1 << 10, "kib": 1 << 10, "mb": 1 << 20, "mib": 1 << 20, "gb": 1 << 30, "gib": 1 << 30, "tb": 1 << 40, "tib": 1 << 40}[unit]
+	n, err := strconv.ParseFloat(num, 64)
+	if mult == 0 || err != nil || n < 0 || strings.Count(num, ".") > 1 {
+		return 0, bad
+	}
+	b := n * mult
+	if b > maxKeepBytes {
+		return 0, fmt.Errorf("%q: at most 1024TB", s)
+	}
+	return int64(b), nil
+}
+
+// humanSize is HumanBytes, without the .0 of a whole number.
+func humanSize(n int64) string {
+	h := s3sync.HumanBytes(n)
+	if strings.Contains(h, ".0 ") {
+		h = strings.Replace(h, ".0 ", " ", 1)
+	}
+	return h
 }
 
 // keptLine says what --keep did on a load, or "" if it did nothing.
-func keptLine(st engine.LoadStats, keep time.Duration) string {
+func keptLine(st engine.LoadStats, keep keepSpec) string {
 	if st.KeptFrom == "" {
+		if keep.Bytes > 0 && st.KeptBytes > 0 {
+			return fmt.Sprintf("Keeping %s (--keep): all of the logs fit, about %s", keep, humanSize(st.KeptBytes))
+		}
 		return ""
 	}
 	from := strings.TrimSuffix(st.KeptFrom, ":00")
@@ -1122,9 +1301,15 @@ func keptLine(st engine.LoadStats, keep time.Duration) string {
 	if st.CopiesDeleted > 0 {
 		did = append(did, fmt.Sprintf("%s deleted (%s)", plural(st.CopiesDeleted, "older S3 download"), s3sync.HumanBytes(st.CopyBytesDeleted)))
 	}
-	line := fmt.Sprintf("Keeping %s (--keep): logs from %s UTC on", humanDuration(keep), from)
+	line := fmt.Sprintf("Keeping %s (--keep): logs from %s UTC on", keep, from)
+	if keep.Bytes > 0 && st.KeptBytes > 0 {
+		line += ", about " + humanSize(st.KeptBytes)
+	}
 	if len(did) > 0 {
 		line += "; " + strings.Join(did, ", ")
+	}
+	if st.KeepOver {
+		line += fmt.Sprintf("; the newest hour alone takes more than %s, and is kept", humanSize(keep.Bytes))
 	}
 	return line
 }
@@ -1389,7 +1574,7 @@ func recentDates(d engine.DateRange, now time.Time) engine.DateRange {
 
 // followReport prints what each --follow check found: new files, and a
 // failure once (not every minute while it lasts), then when it is over.
-func followReport(last engine.LoadStats, keep time.Duration) func(engine.LoadStats, error) {
+func followReport(last engine.LoadStats, keep keepSpec) func(engine.LoadStats, error) {
 	var failing string
 	// What the terminal calls new logs: more or fewer rows or files, or a
 	// newer entry. The generation also moves for event markers, which aren't.
@@ -1465,8 +1650,8 @@ func parseRollups(s string) (int64, error) {
 
 // checkAsk refuses --ask where there is no web UI to ask from.
 func checkAsk(c cli) error {
-	if c.ask && (c.check || c.export || c.execute != "" || c.repl) {
-		return errors.New("--ask is for the web UI's Ask box: leave it out with check, export, -e and --repl")
+	if c.ask && (c.check || c.export || c.suggest || c.execute != "" || c.repl) {
+		return errors.New("--ask is for the web UI's Ask box: leave it out with check, export, routes, -e and --repl")
 	}
 	return nil
 }
@@ -1644,7 +1829,7 @@ func printStats(st engine.LoadStats, o engine.Options) {
 	if !o.Lazy && o.DBPath != "" {
 		eprintf(" (%d new", st.FilesLoadedNow)
 		switch {
-		case st.FilesRemoved > 0 && o.Keep > 0:
+		case st.FilesRemoved > 0 && (o.Keep > 0 || o.KeepBytes > 0):
 			eprintf(", %d gone or older than --keep", st.FilesRemoved)
 		case st.FilesRemoved > 0:
 			eprintf(", %d gone", st.FilesRemoved)
@@ -1655,12 +1840,16 @@ func printStats(st engine.LoadStats, o engine.Options) {
 		eprintf(", %v to %v UTC", st.MinTime, st.MaxTime)
 	}
 	eprintf(" in %.1fs\n", st.Seconds)
-	if line := keptLine(st, o.Keep); line != "" {
+	if line := keptLine(st, keepSpec{o.Keep, o.KeepBytes}); line != "" {
 		eprintln(line)
 	}
 	if len(st.Tables) > 1 {
+		w := 16
 		for _, t := range st.Tables {
-			eprintf("  %-16s %10d rows from %s (%s)\n", t.Table, t.Rows, plural(t.Files, "file"), t.Title)
+			w = max(w, len(t.Table))
+		}
+		for _, t := range st.Tables {
+			eprintf("  %-*s %10d rows from %s (%s)\n", w, t.Table, t.Rows, plural(t.Files, "file"), t.Title)
 		}
 	}
 	if len(st.RollupsBuilt) > 0 {
@@ -1674,6 +1863,15 @@ func printStats(st engine.LoadStats, o engine.Options) {
 				plural(int(t.UnparsedRows), "line"), t.Title, t.ErrorsTable, humanInt(engine.MaxUnparsedKept))
 		case t.UnparsedRows > 0:
 			eprintf("note: %s did not parse as %s entries; see table %s\n", plural(int(t.UnparsedRows), "line"), t.Title, t.ErrorsTable)
+		}
+		if t.UnparsedRows > 0 && t.Format == logformat.CloudFrontRealtime.Name {
+			// A line has only the fields its configuration takes, and no
+			// header says which.
+			if logformat.CloudFrontRealtimeFields() == "" {
+				eprintln("  A real-time log configuration that doesn't take every field writes shorter lines: name its fields with --cloudfront-realtime-fields, as aws cloudfront get-realtime-log-config lists them.")
+			} else {
+				eprintln("  Their number of fields isn't what --cloudfront-realtime-fields names: check it against aws cloudfront get-realtime-log-config.")
+			}
 		}
 	}
 	if st.FilesUnknown > 0 {

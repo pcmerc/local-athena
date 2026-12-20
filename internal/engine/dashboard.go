@@ -626,7 +626,7 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	}
 	var conds []string
 	if board != nil {
-		if conds, err = board.where(f, t, e.opts.GeoIP != nil, e.opts.Routes != nil); err == nil {
+		if conds, err = board.where(f, t, e.opts.GeoIP != nil, e.opts.Routes != nil, quote); err == nil {
 			conds, err = e.sourceCond(conds, f.Source, quote)
 		}
 	} else {

@@ -112,7 +112,7 @@ func (f *Format) Docs() map[string]string {
 }
 
 // All lists the formats, in the order their tables are listed.
-var All = []*Format{ALB, NLB, ELB, CloudFront, S3, Web, APIGateway, VPC, WAF, CloudTrail}
+var All = []*Format{ALB, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, VPC, WAF, NetworkFirewall, Resolver, CloudTrail}
 
 // ByName finds a format by its short name or an alias.
 func ByName(name string) *Format {
@@ -130,6 +130,12 @@ func ByName(name string) *Format {
 		name = "web"
 	case "apigateway", "api-gateway", "api":
 		name = "apigw"
+	case "realtime", "cf-realtime", "cloudfront-rt", "cloudfront_realtime":
+		name = "cloudfront-realtime"
+	case "network-firewall", "networkfirewall", "nfw", "anf":
+		name = "netfw"
+	case "route53", "route53-resolver", "r53", "dns", "resolver-query":
+		name = "resolver"
 	}
 	for _, f := range All {
 		if f.Name == name {

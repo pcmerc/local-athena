@@ -113,7 +113,7 @@
       <figure class="chart hidden" id="chart-heat"><figcaption><b id="heat-title">5xx by target</b> over time
         <span class="legend heat-legend"><span class="lg"><i class="heat-none"></i>no requests</span><span class="lg"><i class="heat-ok"></i>no 5xx</span><span class="lg"><i class="heat-scale"></i>5xx rate, to 25%+</span></span><span class="peak" id="heat-note"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart hidden" id="chart-phases"><figcaption><b>Where the time goes</b> average per request <span class="legend" data-for="phases"></span><span class="peak" id="phase-share"></span></figcaption><div class="plot"></div></figure>
-      <div class="chart-hint">Drag across a chart to zoom in · click a bar to look closer · Shift+click to mark an event · click a row below to filter, or a request to trace it</div>
+      <div class="chart-hint">Drag across a chart to explain or zoom in · click a bar to look closer · Shift+click to mark an event · click a row below to filter, or a request to trace it</div>
     </div>
     <div class="charts hidden" id="board-charts">
       <figure class="chart" id="chart-board-a"><figcaption><b id="board-a-title">Requests</b> <span id="board-a-sub"></span> <span class="legend" data-for="board-a"></span><span class="peak" id="board-peak"></span></figcaption><div class="plot"></div></figure>
@@ -241,6 +241,12 @@
   <div class="dlg-head"><h2 id="block-title">Block the suspicious clients</h2>
     <button class="dlg-close" id="block-close" type="button" aria-label="Close" title="Close (Esc)">×</button></div>
   <div id="block-body"></div>
+</dialog>
+
+<dialog class="dlg" id="routes-dlg" aria-labelledby="routes-title">
+  <div class="dlg-head"><h2 id="routes-title">Suggested routes</h2>
+    <button class="dlg-close" id="routes-close" type="button" aria-label="Close" title="Close (Esc)">×</button></div>
+  <div id="routes-body"></div>
 </dialog>
 
 <form id="export-form" method="post" action="/api/export" class="hidden">

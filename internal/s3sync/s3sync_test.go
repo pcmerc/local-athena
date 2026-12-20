@@ -358,3 +358,75 @@ func TestSyncKeep(t *testing.T) {
 		})
 	}
 }
+
+// With KeepBytes, only the newest days whose keys fit in it together are
+// downloaded, counting the copies already here; with Keep too, both
+// narrow the days.
+func TestSyncKeepBytes(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "none"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "none"))
+	base := "AWSLogs/1/elasticloadbalancing/us-east-1/"
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	key := func(ago int) string { return base + today.AddDate(0, 0, -ago).Format("2006/01/02") + "/f.log.gz" }
+	for _, c := range []struct {
+		name     string
+		limit    int64
+		keep     time.Duration
+		have     int // days ago of a copy already here
+		got      []int
+		download int
+	}{
+		// 100 bytes a day: the newest 3 days fit in 350.
+		{name: "three days", limit: 350, have: -1, got: []int{0, 1, 2}, download: 3},
+		{name: "exactly three", limit: 300, have: -1, got: []int{0, 1, 2}, download: 3},
+		// The newest day, however small the limit.
+		{name: "too small", limit: 1, have: -1, got: []int{0}, download: 1},
+		// A copy already here counts as one of the days that fit.
+		{name: "one here", limit: 350, have: 1, got: []int{0, 1, 2}, download: 2},
+		// Keep reads 3 days back and the day before: 5 days. The size
+		// leaves 3.
+		{name: "with an age", limit: 350, keep: 72 * time.Hour, have: -1, got: []int{0, 1, 2}, download: 3},
+		{name: "age first", limit: 10000, keep: 24 * time.Hour, have: -1, got: []int{0, 1, 2}, download: 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &fakeS3{bucket: "logs", objects: map[string]string{}}
+			for ago := 0; ago < 10; ago++ {
+				fake.objects[key(ago)] = strings.Repeat("x", 100)
+			}
+			srv := httptest.NewServer(fake)
+			defer srv.Close()
+			u, _ := ParseURI("s3://logs/" + base)
+			cache := t.TempDir()
+			local := LocalDir(cache, u)
+			if c.have >= 0 {
+				p := filepath.Join(local, filepath.FromSlash(strings.TrimPrefix(key(c.have), base)))
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(strings.Repeat("x", 100)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := Sync(context.Background(), Options{URI: u, CacheDir: cache, Endpoint: srv.URL, KeepBytes: c.limit, Keep: c.keep})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Downloaded != c.download {
+				t.Errorf("downloaded %d, want %d", res.Downloaded, c.download)
+			}
+			want := map[int]bool{}
+			for _, ago := range c.got {
+				want[ago] = true
+			}
+			for ago := 0; ago < 10; ago++ {
+				_, err := os.Stat(filepath.Join(local, filepath.FromSlash(strings.TrimPrefix(key(ago), base))))
+				if got := err == nil; got != want[ago] {
+					t.Errorf("%d days ago: here %v, want %v", ago, got, want[ago])
+				}
+			}
+		})
+	}
+}

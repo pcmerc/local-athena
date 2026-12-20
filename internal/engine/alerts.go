@@ -13,10 +13,13 @@ import (
 // AlertRule is a condition on the newest logs, checked after every load:
 // "5xx>2%" (the 5xx rate over the newest 5 minutes of logs), "p95>800ms/10m",
 // "requests<100/10m", or "stale>20m" (no new log entry for 20 minutes).
+// With a route before it, "/checkout p95>500ms", it is measured on that
+// route's requests alone.
 type AlertRule struct {
 	Text      string        `json:"rule"`
-	Metric    string        `json:"metric"` // 5xx, 4xx, p50, p95, p99, requests, stale, burn, suspects or anomaly
-	Above     bool          `json:"above"`  // > rather than <
+	Route     string        `json:"route,omitempty"` // a path as the dashboard groups it; "" for every request
+	Metric    string        `json:"metric"`          // 5xx, 4xx, p50, p95, p99, requests, stale, burn, suspects or anomaly
+	Above     bool          `json:"above"`           // > rather than <
 	Threshold float64       `json:"threshold"`
 	Window    time.Duration `json:"-"`
 	// For a burn rule (BurnRules): the objective, and which burn alert.
@@ -38,8 +41,31 @@ var alertRe = regexp.MustCompile(`^\s*([A-Za-z0-9]+)\s*([<>])\s*([0-9]*\.?[0-9]+
 // ParseAlertRule reads a rule such as 5xx>2%, p95>800ms/10m,
 // requests<100/10m or stale>20m; suspects (each new scanner, prober or
 // fake crawler in the newest 15 minutes of logs) or suspects/1h; or
-// anomaly (outside the normal range for 15 minutes), anomaly:p95/30m.
+// anomaly (outside the normal range for 15 minutes), anomaly:p95/30m. A
+// route may come first, with a space: /checkout p95>500ms.
 func ParseAlertRule(s string) (AlertRule, error) {
+	route, rest, err := cutRoute(s, "alert")
+	if err != nil || route == "" {
+		if err != nil {
+			return AlertRule{}, err
+		}
+		return parseAlertRule(s)
+	}
+	r, err := parseAlertRule(rest)
+	if err != nil {
+		return AlertRule{}, fmt.Errorf("%s: %w", route, err)
+	}
+	switch r.Metric {
+	case "stale":
+		return AlertRule{}, fmt.Errorf("alert %q: stale watches the newest log entry of a whole table; leave the route out", strings.TrimSpace(s))
+	case "suspects":
+		return AlertRule{}, fmt.Errorf("alert %q: suspects watches every client of a table; leave the route out", strings.TrimSpace(s))
+	}
+	r.Route, r.Text = route, route+" "+r.Text
+	return r, nil
+}
+
+func parseAlertRule(s string) (AlertRule, error) {
 	if r, ok, err := parseSuspectsRule(s); ok {
 		return r, err
 	}
@@ -223,9 +249,9 @@ type windowStats struct {
 	newest                   time.Time
 }
 
-func (e *Engine) windowStats(ctx context.Context, t *tableSet, window time.Duration) (windowStats, error) {
+func (e *Engine) windowStats(ctx context.Context, t *tableSet, window time.Duration, route string) (windowStats, error) {
 	spec := t.format.Dash
-	q := strings.NewReplacer("{t}", t.name, "{status}", spec.Status, "{lat}", spec.Latency, "{ok}", "("+spec.Latency+") >= 0",
+	q := e.withRoute(spec, route, strings.NewReplacer("{t}", t.name, "{status}", spec.Status, "{lat}", spec.Latency, "{ok}", "("+spec.Latency+") >= 0",
 		"{secs}", strconv.Itoa(int(window/time.Second))).Replace(`WITH newest AS (SELECT max(time) AS hi FROM {t})
 SELECT count(*),
        count(*) FILTER (WHERE {status} >= 500),
@@ -236,7 +262,7 @@ SELECT count(*),
        quantile_cont({lat}, 0.99) FILTER (WHERE {ok}),
        any_value(hi)
 FROM {t}, newest
-WHERE time > hi - INTERVAL '{secs} seconds' AND time <= hi`)
+WHERE time > hi - INTERVAL '{secs} seconds' AND time <= hi{route}`))
 	var w windowStats
 	var newest *time.Time
 	err := e.db.QueryRowContext(ctx, q).Scan(&w.requests, &w.s5xx, &w.s4xx, &w.ok, &w.p50, &w.p95, &w.p99, &newest)
@@ -257,6 +283,10 @@ func fmtWindow(d time.Duration) string {
 // too little in the window to say.
 func (r AlertRule) measure(w windowStats, now time.Time) (v float64, text, detail string, ok bool) {
 	win := fmtWindow(r.Window)
+	reqs, timed := "requests", "timed requests"
+	if r.Route != "" {
+		reqs, timed = "requests to "+r.Route, "timed requests to "+r.Route
+	}
 	switch r.Metric {
 	case "stale":
 		if w.newest.IsZero() {
@@ -265,13 +295,17 @@ func (r AlertRule) measure(w windowStats, now time.Time) (v float64, text, detai
 		age := now.Sub(w.newest)
 		return float64(age), "no new logs for " + fmtAge(age), "newest log entry at " + w.newest.Format("2006-01-02 15:04:05") + " UTC", true
 	case "requests":
-		return float64(w.requests), strconv.FormatInt(w.requests, 10) + " requests", "in the newest " + win + " of logs", true
+		detail = "in the newest " + win + " of logs"
+		if r.Route != "" {
+			detail = "to " + r.Route + " " + detail
+		}
+		return float64(w.requests), strconv.FormatInt(w.requests, 10) + " requests", detail, true
 	case "5xx", "4xx":
 		n := w.s5xx
 		if r.Metric == "4xx" {
 			n = w.s4xx
 		}
-		detail = fmt.Sprintf("%d of %d requests in the newest %s of logs", n, w.requests, win)
+		detail = fmt.Sprintf("%d of %d %s in the newest %s of logs", n, w.requests, reqs, win)
 		if w.requests < minAlertRequests {
 			return 0, "", detail, false
 		}
@@ -279,7 +313,7 @@ func (r AlertRule) measure(w windowStats, now time.Time) (v float64, text, detai
 		return v, fmt.Sprintf("%s %.1f%%", r.Metric, v), detail, true
 	default: // p50, p95, p99
 		p := map[string]*float64{"p50": w.p50, "p95": w.p95, "p99": w.p99}[r.Metric]
-		detail = fmt.Sprintf("%d timed requests in the newest %s of logs", w.ok, win)
+		detail = fmt.Sprintf("%d %s in the newest %s of logs", w.ok, timed, win)
 		if w.ok < minAlertRequests || p == nil {
 			return 0, "", detail, false
 		}
@@ -349,8 +383,9 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 		}
 	}
 	type key struct {
-		t *tableSet
-		w time.Duration
+		t     *tableSet
+		w     time.Duration
+		route string
 	}
 	cache := map[key]windowStats{}
 	errs := map[key]error{}
@@ -383,11 +418,11 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				measureErr   error
 			)
 			if r.Metric == "anomaly" {
-				k := key{t, r.Window}
+				k := key{t, r.Window, r.Route}
 				st, seen := anomalyCache[k]
 				if !seen {
 					var err error
-					if st, err = e.anomalyStats(ctx, t, r.Window); err != nil {
+					if st, err = e.anomalyStats(ctx, t, r.Window, r.Route); err != nil {
 						anomalyErrs[k] = err
 					}
 					anomalyCache[k] = st
@@ -409,14 +444,14 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				v, text, detail, ok = r.measureBurn(st)
 				newest = st.at
 			} else {
-				k := key{t, r.Window}
+				k := key{t, r.Window, r.Route}
 				if r.Metric == "stale" {
 					k.w = time.Minute // any window: only the newest time is used
 				}
 				w, seen := cache[k]
 				if !seen && errs[k] == nil {
 					var err error
-					if w, err = e.windowStats(ctx, t, k.w); err != nil {
+					if w, err = e.windowStats(ctx, t, k.w, r.Route); err != nil {
 						errs[k] = err
 					}
 					cache[k] = w

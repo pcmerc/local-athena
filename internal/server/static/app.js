@@ -190,8 +190,9 @@
       }
       text(p.empty, (v) => (p.empty = v));
       const raw = p.raw.map((row) => [...row]);
-      // What changed: a value is a client, a path… as its filter says.
-      const fk = p.id === "changes" ? p.columns.indexOf("filter_key") : -1;
+      // What changed (and an explanation): a value is a client, a path… as
+      // its filter says.
+      const fk = p.id === "changes" || p.id === "explain" ? p.columns.indexOf("filter_key") : -1;
       raw.forEach((row) => p.cols.forEach((c) => {
         const v = row[c.i];
         if (v == null || typeof v === "number" || typeof v === "boolean") return;
@@ -1714,6 +1715,9 @@
       burn: [...k.querySelectorAll(".burn")].map((b) => b.textContent).join(", "),
     }));
     const panels = [];
+    // The explanation on show, first: it is what the report is about.
+    const xp = explainPanel();
+    if (xp) panels.push(xp);
     for (const p of PANELS) {
       const panel = d.panels[p.id], failed = d.panel_errors && d.panel_errors[p.id];
       if (failed != null && !panel && !p.trace) {
@@ -1761,6 +1765,27 @@
       peak: $("dash-peak").textContent, link, linkState, linkMarks, nodes, kpis, slos, panels, generated: new Date(), approx: !!d.approx,
       events: currentMarks().map((m) => ({ mark: m, when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || "" })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
+    };
+  }
+  // explainPanel is the explanation on show as a report's panel: the
+  // stretch's figures against the rest of the range's, then what stands
+  // out, as on the page. null when none is open.
+  function explainPanel() {
+    const box = $("explain");
+    if (!xData || !dash.xfrom || box.classList.contains("hidden")) return null;
+    const d = xData, res = d.result || { columns: [], types: [], rows: [] };
+    const hide = res.columns.indexOf("filter_key");
+    const names = { before: "rest of the range", now: "this stretch" };
+    const cols = res.columns.map((c, i) => ({ name: names[c] || c, i, numeric: false })).filter((c) => c.i !== hide);
+    const grid = box.querySelector(".cmp-grid");
+    const figRows = grid ? [...grid.querySelectorAll("tbody tr")].map((tr) => [...tr.children].map((c) => c.textContent)) : [];
+    return {
+      id: "explain", wide: true, title: box.querySelector("h3").textContent,
+      hint: staticHint((box.querySelector(".panel-hint") || {}).textContent || ""),
+      empty: (box.querySelector(".panel-empty") || {}).textContent || "Nothing stands out in this stretch against the rest of the range.",
+      cols, rows: res.rows.map((r) => cols.map((c) => panelCell(r[c.i]))), bars: -1, raw: res.rows, sql: d.sql || "",
+      columns: res.columns, cell: panelCell, figRows,
+      figure: grid ? el("div", { class: "mini-wrap" }, grid.cloneNode(true)) : null,
     };
   }
   const reportName = (r) => ["incident", r.table, r.from.toISOString().slice(0, 16), r.to.toISOString().slice(0, 16)]
@@ -1836,7 +1861,7 @@
         card.append(el("div", { class: "mini-wrap" }, table));
       }
       // The SQL has the filters' values in it.
-      if (!r.redacted) card.append(el("details", { class: "report-sql" }, el("summary", { text: "SQL" }), el("pre", { text: p.sql })));
+      if (!r.redacted && p.sql) card.append(el("details", { class: "report-sql" }, el("summary", { text: "SQL" }), el("pre", { text: p.sql })));
       grid.append(card);
     }
     body.append(grid);
@@ -1909,8 +1934,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     for (const p of r.panels) {
       out.push(`## ${mdEsc(p.title)}`, "");
       if (p.hint) out.push(mdEsc(p.hint), "");
+      if (p.figRows && p.figRows.length) out.push(mdTable(["", "This stretch", "Rest of the range"], p.figRows, [false, true, true]), "");
       out.push(p.rows.length ? mdTable(p.cols.map((c) => c.name), p.rows, p.cols.map((c) => c.numeric), p.cols.map((c) => !c.numeric)) : `_${mdEsc(p.empty)}_`, "");
-      if (!r.redacted) out.push("<details><summary>SQL</summary>", "", mdFence(p.sql), "", "</details>", "");
+      if (!r.redacted && p.sql) out.push("<details><summary>SQL</summary>", "", mdFence(p.sql), "", "</details>", "");
     }
     return out.join("\n");
   }
@@ -2226,12 +2252,21 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           text: `${b.window} ${b.rate == null ? "–" : fmtRate(b.rate) + "×"}`,
         }));
       }
-      box.append(el("div", {
-        class: "slo " + cls,
-        title: `${s.target}% of ${what}, over the ${period} up to the newest log entry, for all of ${s.table} (filters don't apply). ` +
-          (left == null ? "" : `${fmtInt(s.bad)} bad of ${fmtInt(Math.floor(s.allowed))} allowed. `) + SLO_HELP[state],
+      // An objective for one route: a click shows only its requests.
+      const card = el("div", {
+        class: "slo " + cls + (s.route ? " route" : ""),
+        title: `${s.target}% of ${what}, over the ${period} up to the newest log entry, for ${s.route ? `the requests to ${s.route} in` : "all of"} ${s.table} (filters don't apply). ` +
+          (left == null ? "" : `${fmtInt(s.bad)} bad of ${fmtInt(Math.floor(s.allowed))} allowed. `) + SLO_HELP[state] +
+          (s.route ? " Click to see only the requests to this route." : ""),
       }, label, el("div", { class: "value", text: left == null ? "–" : left >= 1 ? `${Math.floor(left)}% of budget left` : left > 0 ? "Under 1% of budget left" : "Budget spent" }),
-      el("div", { class: "slo-bar" }, fill), el("div", { class: "sub", text: sub }), burns));
+      el("div", { class: "slo-bar" }, fill), el("div", { class: "sub", text: sub }), burns);
+      if (s.route) {
+        card.tabIndex = 0;
+        card.setAttribute("role", "button");
+        card.addEventListener("click", () => addFilter("path", s.route));
+        card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); addFilter("path", s.route); } });
+      }
+      box.append(card);
     }
   }
 
@@ -2735,9 +2770,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       onHover: (i, ev) => setHover(i, ev),
       onSelect: (a, b, ev) => {
         const from = pts[a].t, to = new Date(Math.min(pts[b].t.getTime() + charts.bucketMs, parseTs(dashData.to).getTime()));
-        // HTTP logs: explain the stretch, or zoom in on it. Boards zoom.
-        if (dashData.kind && dashData.kind !== "http") zoomTo(from, to);
-        else openSelMenu(from, to, ev, a, b);
+        // Explain the stretch, or zoom in on it.
+        openSelMenu(from, to, ev, a, b);
       },
       onClick: (i) => zoomAround(i),
       onMark: (i) => openEvents(pts[i].t),
@@ -2798,7 +2832,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         `There are no logs in ${compareName(dashData, true)} to compare this range with.` },
     { id: "errors", title: "Errors by status and reason", key: "status",
       hint: "Click a row to see only that status code" },
-    { id: "paths", title: "Paths with the most errors", key: "path", hint: () => pathsHint() },
+    { id: "paths", title: "Paths with the most errors", key: "path", hint: () => pathsHint(),
+      action: { text: "Suggest routes…", title: "Draft a --routes file from the paths in this range: the IDs, tokens and slugs in them become {name}s", onclick: () => openRouteDraft() } },
     { id: "targets", title: () => L().targets, key: "target", hint: () => L().targets_hint },
     { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
     { id: "time_paths", title: "Where the time goes, by path", key: "path", wide: true,
@@ -2998,7 +3033,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const xRange = () => ({ table: dashData.table, last: 0, from: parseTs(dashData.from).toISOString(), to: parseTs(dashData.to).toISOString(), filter: dash.filter });
   async function loadExplain() {
     const box = $("explain");
-    if (!dash.xfrom || !dashData || (dashData.kind && dashData.kind !== "http")) { box.classList.add("hidden"); return; }
+    if (!dash.xfrom || !dashData) { box.classList.add("hidden"); return; }
     // A range that no longer holds the stretch, or holds only it (zoomed
     // in on it): there is nothing left to explain it against.
     const rf = parseTs(dashData.from).getTime(), rt = parseTs(dashData.to).getTime();
@@ -3048,9 +3083,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const s = d.selected, r = d.rest;
     const pct = (v) => fmtPct(v);
     const worse = (a, b, k = 1.5) => a != null && b != null && a > k * b && a - b > 0.1 ? " bad" : "";
-    const rows = [
-      ["Requests", (f) => fmtInt(f.requests), () => ""],
-      ["Per minute", (f) => f.per_min >= 100 ? fmtInt(Math.round(f.per_min)) : f.per_min.toFixed(1), () => ""],
+    // A board counts flows or requests, and what was turned away.
+    const board = d.kind && d.kind !== "http";
+    const unit = board ? d.unit : "requests";
+    const perMin = ["Per minute", (f) => f.per_min >= 100 ? fmtInt(Math.round(f.per_min)) : f.per_min.toFixed(1), () => ""];
+    const rows = board ? [
+      [unit[0].toUpperCase() + unit.slice(1), (f) => fmtInt(f.requests), () => ""], perMin,
+      [d.bad_name[0].toUpperCase() + d.bad_name.slice(1), (f) => pct(f.bad), (f) => f === s ? worse(s.bad, r.bad) : ""],
+    ] : [
+      ["Requests", (f) => fmtInt(f.requests), () => ""], perMin,
       ["5xx", (f) => pct(f.r5), (f) => f === s ? worse(s.r5, r.r5) : ""],
       ["4xx", (f) => pct(f.r4), (f) => f === s ? worse(s.r4, r.r4) : ""],
       ["p95 " + L().latency, (f) => fmtSec(f.p95), (f) => f === s ? worse(s.p95, r.p95, 1.3) : ""],
@@ -3062,11 +3103,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         ...sides.map(([, x]) => el("td", { class: "n" + cls(x), text: f(x) }))))));
     const rangeSpan = `${fmtWhen(parseTs(d.range_from), true)} – ${fmtWhen(parseTs(d.range_to), true)} UTC`;
     const parts = [xHead(d),
-      el("div", { class: "panel-hint", text: `Against the rest of the range on show (${rangeSpan}), with the same filters: error and slow rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the requests far off the usual. Click a row to filter by it.` }),
+      el("div", { class: "panel-hint", text: board ?
+        `Against the rest of the range on show (${rangeSpan}), with the same filters: ${d.bad_name} rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the ${unit} far off the usual. Click a row to filter by it.` :
+        `Against the rest of the range on show (${rangeSpan}), with the same filters: error and slow rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the requests far off the usual. Click a row to filter by it.` }),
       el("div", { class: "mini-wrap" }, grid)];
     const res = d.result;
     if (!res || !res.rows.length) {
-      parts.push(el("div", { class: "panel-empty", text: !s.requests ? "There are no requests in this stretch." : "Nothing stands out in this stretch against the rest of the range." }));
+      parts.push(el("div", { class: "panel-empty", text: !s.requests ? `There are no ${unit} in this stretch.` : "Nothing stands out in this stretch against the rest of the range." }));
     } else {
       const c = (n) => res.columns.indexOf(n);
       const show = [["what", "What"], ["value", "Value"], ["change", "Change"], ["before", "Rest of the range"], ["now", "This stretch"], ["impact", "Impact"]];
@@ -3419,6 +3462,46 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       });
       out.push(el("p", { text: "Then, where you saved them:" }), el("div", { class: "dlg-cmds" }, el("pre", { text }), copy),
         el("p", { class: "muted", text: "The IP set JSON is for load balancers (REGIONAL): for CloudFront, change Scope to CLOUDFRONT and add --region us-east-1." }));
+    }
+    body.replaceChildren(...out);
+  }
+
+  // ------------------------------------------------------ suggested routes
+  // A draft --routes file from the paths in the dashboard's table and range
+  // (and source): the server folds the parts that vary into {name}s. It
+  // holds only patterns, so nothing from the logs is in it.
+  const routesDlg = $("routes-dlg");
+  $("routes-close").addEventListener("click", () => routesDlg.close());
+  routesDlg.addEventListener("click", (e) => { if (e.target === routesDlg) routesDlg.close(); }); // the backdrop
+
+  async function openRouteDraft() {
+    const body = $("routes-body");
+    body.replaceChildren(el("p", { class: "muted", text: "Reading the paths…" }));
+    if (!routesDlg.open) routesDlg.showModal();
+    const d = dashData;
+    const source = (d.filter || dash.filter).source || "";
+    let r;
+    try {
+      r = await api("/api/routes/suggest", { table: d.table, from: d.from, to: d.to, filter: source ? { source } : {} });
+    } catch (e) {
+      body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    const st = r.stats, n = r.suggestions.length;
+    const where = `${r.tables.join(", ")}, ${rangeText(parseTs(r.from), parseTs(r.to))}${source ? ", source " + source : ""}`;
+    const out = [el("p", { text: `${fmtInt(n)} ${n === 1 ? "route" : "routes"} from the ${fmtInt(st.paths)} distinct ${st.paths === 1 ? "path" : "paths"} in ${where}. Requests answered 404 are left out, so a scanner's probes don't become routes.` })];
+    if (st.covered) out.push(el("p", { text: `${fmtInt(st.covered)} of the paths are covered by your --routes already and are left out: add these to them.` }));
+    if (r.capped) out.push(el("p", { text: `There were more paths than a draft is made from: it is made from the ${fmtInt(st.paths)} with most requests.` }));
+    if (!n) {
+      out.push(el("p", { class: "muted", text: "No path here has a part that varies (an ID, a token, a slug), so there is nothing to group. Widen the range for more paths." }));
+    } else {
+      out.push(el("div", { class: "dlg-warn", text: "A draft: read it through before you use it. Rename a {name} to what it is, and write a segment out where a pattern lumps different things together." }));
+      const copy = el("button", { class: "btn ghost small", text: "Copy", title: "Copy the draft" });
+      copy.addEventListener("click", () => copyText(copy, r.text, "Copy the draft:"));
+      out.push(el("div", { class: "dlg-cmds" }, el("pre", { class: "routes-draft", text: r.text }), copy),
+        el("ul", { class: "dlg-files" }, el("li", {},
+          el("button", { class: "btn small", text: "Download", title: "Save routes.txt", onclick: () => download("routes.txt", "text/plain;charset=utf-8", r.text) }),
+          el("span", {}, el("code", { text: "routes.txt" }), el("br"), el("span", { class: "what", text: "Then: local-athena --routes routes.txt …, and the dashboard groups paths by these routes." })))));
     }
     body.replaceChildren(...out);
   }

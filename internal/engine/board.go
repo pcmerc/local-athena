@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
@@ -106,8 +105,9 @@ func (f DashboardFilter) boardValue(key string) string {
 }
 
 // where is the board's filters as conditions on table. Every value goes
-// into the SQL as a quoted string or a number read here.
-func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool) ([]string, error) {
+// into the SQL through lit (quote, or a sqlArgs' bind), each time it is
+// named and in the order the SQL names it, or as a number read here.
+func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit func(string) string) ([]string, error) {
 	var w []string
 	if b.base != "" {
 		w = append(w, b.base)
@@ -120,10 +120,10 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool) ([]
 		}
 	}
 	if f.Group != "" {
-		w = append(w, b.group+" = "+alb.SQLString(f.Group))
+		w = append(w, b.group+" = "+lit(f.Group))
 	}
 	if f.ClientIP != "" {
-		w = append(w, "CAST("+b.client+" AS VARCHAR) = "+alb.SQLString(f.ClientIP))
+		w = append(w, "CAST("+b.client+" AS VARCHAR) = "+lit(f.ClientIP))
 	}
 	for _, x := range []struct{ what, v, col string }{{"path", f.Path, b.path}, {"user agent", f.UserAgent, b.ua}, {"kind-of-client", f.UAKind, b.ua}} {
 		if x.v != "" && x.col == "" {
@@ -131,20 +131,20 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool) ([]
 		}
 	}
 	if f.Path != "" {
-		w = append(w, groupPath(b.path, routed)+" = "+alb.SQLString(f.Path))
+		w = append(w, groupPath(b.path, routed)+" = "+lit(f.Path))
 	}
 	if f.UserAgent != "" {
-		w = append(w, "coalesce("+b.ua+", '') = "+alb.SQLString(f.UserAgent))
+		w = append(w, "coalesce("+b.ua+", '') = "+lit(f.UserAgent))
 	}
 	if f.UAKind != "" {
-		c, err := uaKindWhere(table, b.ua, f.UAKind, quote)
+		c, err := uaKindWhere(table, b.ua, f.UAKind, lit)
 		if err != nil {
 			return nil, err
 		}
 		w = append(w, c)
 	}
 	if f.Country != "" && b.country != "" {
-		w = append(w, "coalesce("+b.country+", '-') = "+alb.SQLString(f.Country))
+		w = append(w, "coalesce("+b.country+", '-') = "+lit(f.Country))
 	}
 	for _, g := range []struct{ fn, v string }{{"geo_country", f.Country}, {"geo_asn", f.ASN}} {
 		if g.v == "" || g.fn == "geo_country" && b.country != "" {
@@ -153,7 +153,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool) ([]
 		if !geo {
 			return nil, ErrNoGeoIP
 		}
-		c, err := geoWhere(table, b.client, g.fn, g.v, quote)
+		c, err := geoWhere(table, b.client, g.fn, g.v, lit)
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +170,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool) ([]
 		}
 		switch bf.key {
 		case "action", "protocol":
-			w = append(w, "upper("+col+") = "+alb.SQLString(strings.ToUpper(strings.TrimSpace(v))))
+			w = append(w, "upper("+col+") = "+lit(strings.ToUpper(strings.TrimSpace(v))))
 		case "port":
 			n, err := strconv.Atoi(strings.TrimSpace(v))
 			if err != nil || n < 0 || n > 65535 {
@@ -178,15 +178,15 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool) ([]
 			}
 			w = append(w, "dstport = "+strconv.Itoa(n))
 		case "rule":
-			s := alb.SQLString(v)
-			w = append(w, fmt.Sprintf(`(terminatingruleid = %[1]s
-    OR coalesce(list_contains(json_extract_string(nonterminatingmatchingrules, '$[*].ruleId'), %[1]s), false)
-    OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].nonTerminatingMatchingRules[*].ruleId'), %[1]s), false)
-    OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].terminatingRule.ruleId'), %[1]s), false))`, s))
+			// The value is named four times: bound, it is bound four times.
+			w = append(w, fmt.Sprintf(`(terminatingruleid = %s
+    OR coalesce(list_contains(json_extract_string(nonterminatingmatchingrules, '$[*].ruleId'), %s), false)
+    OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].nonTerminatingMatchingRules[*].ruleId'), %s), false)
+    OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].terminatingRule.ruleId'), %s), false))`, lit(v), lit(v), lit(v), lit(v)))
 		case "label":
-			w = append(w, "coalesce(list_contains(list_transform(labels, lambda l: l.name), "+alb.SQLString(v)+"), false)")
+			w = append(w, "coalesce(list_contains(list_transform(labels, lambda l: l.name), "+lit(v)+"), false)")
 		default:
-			w = append(w, col+" = "+alb.SQLString(v))
+			w = append(w, col+" = "+lit(v))
 		}
 	}
 	return w, nil

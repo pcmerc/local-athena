@@ -529,21 +529,43 @@ func TestPrintFlags(t *testing.T) {
 }
 
 func TestKeepFlag(t *testing.T) {
-	for in, want := range map[string]time.Duration{"": 0, "off": 0, "0": 0, "14d": 14 * 24 * time.Hour, "36h": 36 * time.Hour, "1h": time.Hour} {
+	const day = 24 * time.Hour
+	for in, want := range map[string]keepSpec{
+		"": {}, "off": {}, "0": {},
+		"14d": {Age: 14 * day}, "36h": {Age: 36 * time.Hour}, "1h": {Age: time.Hour},
+		"20GB": {Bytes: 20 << 30}, "20gib": {Bytes: 20 << 30}, "500 MB": {Bytes: 500 << 20},
+		"1.5TB": {Bytes: 3 << 39}, "100MB": {Bytes: 100 << 20}, "102400KB": {Bytes: 100 << 20},
+		"14d,20GB": {Age: 14 * day, Bytes: 20 << 30}, " 20GB , 14d ": {Age: 14 * day, Bytes: 20 << 30},
+	} {
 		if got, err := parseKeep(in); err != nil || got != want {
-			t.Errorf("parseKeep(%q) = %v, %v; want %v", in, got, err, want)
+			t.Errorf("parseKeep(%q) = %+v, %v; want %+v", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"30m", "-1d", "x", "1.5d"} {
+	for _, in := range []string{
+		"30m", "-1d", "x", "1.5d", "20G", "20B", "99MB", "-1GB", "1.2.3GB", "GB", "1e3GB",
+		"2000TB", "14d,7d", "1GB,2GB", "14d,20GB,1h", "14d,", "20GB,off",
+	} {
 		if got, err := parseKeep(in); err == nil {
-			t.Errorf("parseKeep(%q) = %v, want an error", in, got)
+			t.Errorf("parseKeep(%q) = %+v, want an error", in, got)
 		}
 	}
 	st := engine.LoadStats{KeptFrom: "2026-12-06 14:00:00", RowsDropped: 1234567, CopiesDeleted: 3, CopyBytesDeleted: 5 << 20}
-	if got, want := keptLine(st, 14*24*time.Hour), "Keeping 14 days (--keep): logs from 2026-12-06 14:00 UTC on; 1,234,567 older rows dropped, 3 older S3 downloads deleted (5.0 MB)"; got != want {
+	if got, want := keptLine(st, keepSpec{Age: 14 * day}), "Keeping 14 days (--keep): logs from 2026-12-06 14:00 UTC on; 1,234,567 older rows dropped, 3 older S3 downloads deleted (5.0 MB)"; got != want {
 		t.Errorf("keptLine:\n got %q\nwant %q", got, want)
 	}
-	if got := keptLine(engine.LoadStats{}, time.Hour); got != "" {
+	st.KeptBytes = 19<<30 + 600<<20
+	if got, want := keptLine(st, keepSpec{Age: 14 * day, Bytes: 20 << 30}), "Keeping 14 days, at most 20 GB (--keep): logs from 2026-12-06 14:00 UTC on, about 19.6 GB; 1,234,567 older rows dropped, 3 older S3 downloads deleted (5.0 MB)"; got != want {
+		t.Errorf("keptLine with a size:\n got %q\nwant %q", got, want)
+	}
+	over := engine.LoadStats{KeptFrom: "2026-12-06 14:00:00", KeptBytes: 30 << 30, KeepOver: true}
+	if got, want := keptLine(over, keepSpec{Bytes: 20 << 30}), "Keeping at most 20 GB (--keep): logs from 2026-12-06 14:00 UTC on, about 30 GB; the newest hour alone takes more than 20 GB, and is kept"; got != want {
+		t.Errorf("keptLine over:\n got %q\nwant %q", got, want)
+	}
+	fits := engine.LoadStats{KeptBytes: 3 << 30}
+	if got, want := keptLine(fits, keepSpec{Bytes: 20 << 30}), "Keeping at most 20 GB (--keep): all of the logs fit, about 3 GB"; got != want {
+		t.Errorf("keptLine, all fit:\n got %q\nwant %q", got, want)
+	}
+	if got := keptLine(engine.LoadStats{}, keepSpec{Age: time.Hour}); got != "" {
 		t.Errorf("keptLine without --keep: %q", got)
 	}
 }

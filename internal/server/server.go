@@ -153,6 +153,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/blocklist", s.api(s.blocklist))
 	mux.HandleFunc("POST /api/deploy-compare", s.api(s.deployCompare))
 	mux.HandleFunc("POST /api/explain", s.api(s.explain))
+	mux.HandleFunc("POST /api/routes/suggest", s.api(s.suggestRoutes))
 	mux.HandleFunc("POST /api/trace", s.api(s.trace))
 	mux.HandleFunc("POST /api/curl", s.api(s.curl))
 	mux.HandleFunc("POST /api/redact", s.api(s.redact))
@@ -552,6 +553,19 @@ func (s *Server) explain(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return x, err
+}
+
+// suggestRoutes drafts a routes file from the paths on the dashboard.
+func (s *Server) suggestRoutes(r *http.Request) (any, error) {
+	var req engine.DashboardRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	d, err := s.Engine.SuggestRoutesFor(r.Context(), req)
+	if errors.Is(err, engine.ErrNoDashboard) || errors.Is(err, engine.ErrNoHTTPLogs) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	return d, err
 }
 
 func (s *Server) panels(r *http.Request) (any, error) {
