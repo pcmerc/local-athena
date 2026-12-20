@@ -47,6 +47,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sample"
 	"github.com/pcmerc/local-athena/internal/server"
+	"github.com/pcmerc/local-athena/internal/team"
 	"github.com/pcmerc/local-athena/internal/termsafe"
 )
 
@@ -65,10 +66,12 @@ Usage:
   local-athena backtest <source> --alert RULE [flags] replay alert rules over the logs: when each would have fired, how often
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
+  local-athena replay <source> --base URL > replay.js  a k6 load test that sends a range's requests again
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download                      fetch crawler and cloud IP ranges, to spot fake crawlers
   local-athena cache [prune]                          list what is cached, or remove what has not been used
+  local-athena team add|list|link|rights|revoke|log   who the web UI is shared with in team mode (--team)
   local-athena version
 
 Opens a SQL editor in your browser. The first run parses every log file
@@ -192,24 +195,30 @@ type cli struct {
 	ipranges   string
 	queries    string
 
-	follow      bool
-	check       bool // the check command: the --alert rules once, then exit
-	backtest    bool // the backtest command: replay the --alert rules over the logs, then exit
-	export      bool // the export command: write the tables as Parquet, then exit
-	suggest     bool // the routes command: draft a routes file, then exit
-	exportTo    string
-	overwrite   bool
-	compression string
-	tablesOnly  string
-	followEvery time.Duration
-	events      string
-	routes      string
-	ctMarks     string
-	alerts      alertFlags
-	alertQuiet  time.Duration
-	notify      listFlag
-	slos        sloFlags
-	digest      string
+	follow    bool
+	check     bool // the check command: the --alert rules once, then exit
+	backtest  bool // the backtest command: replay the --alert rules over the logs, then exit
+	export    bool // the export command: write the tables as Parquet, then exit
+	suggest   bool // the routes command: draft a routes file, then exit
+	replay    bool // the replay command: write a k6 script, then exit
+	exportTo  string
+	overwrite bool
+
+	replayBase, replayFrom, replayTo, replayLast, replayMethods, replayOut string
+	replayDropQuery                                                        bool
+	replayMax                                                              int
+	replayFilter                                                           listFlag
+	compression                                                            string
+	tablesOnly                                                             string
+	followEvery                                                            time.Duration
+	events                                                                 string
+	routes                                                                 string
+	ctMarks                                                                string
+	alerts                                                                 alertFlags
+	alertQuiet                                                             time.Duration
+	notify                                                                 listFlag
+	slos                                                                   sloFlags
+	digest                                                                 string
 
 	profile     string
 	region      string
@@ -229,6 +238,11 @@ type cli struct {
 	athenaCost  bool
 	athenaPrice float64
 	redact      bool
+
+	teamAddr string
+	teamCert string
+	teamKey  string
+	teamDir  string
 }
 
 func (c *cli) flags(fs *flag.FlagSet) {
@@ -285,6 +299,10 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl or export: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, and user agents, query strings and cookies are left out")
 	fs.Float64Var(&c.athenaPrice, "athena-price", engine.DefaultAthenaPrice, "Athena's `price` in dollars a TB scanned, for the cost estimates (it differs in some regions)")
 	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or the sign-in that \"ant auth login\" saved")
+	fs.StringVar(&c.teamAddr, "team", "", "team mode: also serve the web UI at this `address` (such as :8643, or 192.168.1.20:8643), over HTTPS only, to the people on the team list (local-athena team add NAME), each with a link of their own and the rights you gave them; every request there goes to an access log")
+	fs.StringVar(&c.teamCert, "team-cert", "", "with --team: the certificate `file` (PEM) to serve, from your CA or mkcert, say, with --team-key (default: a self-signed one kept in --team-dir, whose fingerprint is printed for teammates to check)")
+	fs.StringVar(&c.teamKey, "team-key", "", "with --team-cert: its private key `file` (PEM)")
+	fs.StringVar(&c.teamDir, "team-dir", team.DefaultDir(), "`folder` the team list, its access log and the self-signed certificate are kept in")
 	fs.BoolVar(&c.verbose, "v", false, "log each HTTP request")
 	fs.BoolVar(&c.showVersion, "version", false, "print the version and exit")
 }
@@ -426,6 +444,8 @@ func run(args []string) error {
 			return runMain(args[1:], "export")
 		case "routes":
 			return runMain(args[1:], "routes")
+		case "replay":
+			return runMain(args[1:], "replay")
 		case "cache":
 			return runCache(args[1:])
 		case "notify-test":
@@ -434,6 +454,8 @@ func run(args []string) error {
 			return runGeoIP(args[1:])
 		case "ipranges":
 			return runIPRanges(args[1:])
+		case "team":
+			return runTeam(args[1:], os.Stdout)
 		case "version":
 			fmt.Println("local-athena", version)
 			return nil
@@ -454,9 +476,9 @@ func runBacktestCommand(args []string) error {
 }
 
 // runMain runs local-athena in mode: "" (the UI or the terminal), "check",
-// "backtest", "export" or "routes".
+// "backtest", "export", "routes" or "replay".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes"}
+	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", replay: mode == "replay"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -485,6 +507,14 @@ func runMain(args []string, mode string) error {
 			printFlags(fs)
 		}
 		fs.StringVar(&c.tablesOnly, "tables", "", "only the paths of these `tables`, comma-separated (default: every table of HTTP logs)")
+	}
+	if c.replay {
+		fs.Init("local-athena replay", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), replayUsage)
+			printFlags(fs)
+		}
+		c.replayFlags(fs)
 	}
 	if err := flagsFromEnv(fs, os.Getenv); err != nil {
 		return err
@@ -529,6 +559,9 @@ func runMain(args []string, mode string) error {
 		return err
 	}
 	if err := checkAsk(c); err != nil {
+		return err
+	}
+	if err := checkTeam(c); err != nil {
 		return err
 	}
 	var digest *digestAt
@@ -596,6 +629,10 @@ func runMain(args []string, mode string) error {
 		}
 	case c.suggest:
 		if err := checkSuggest(c); err != nil {
+			return err
+		}
+	case c.replay:
+		if err := checkReplay(c); err != nil {
 			return err
 		}
 	case c.follow || len(c.alerts) > 0 || c.digest != "":
@@ -740,7 +777,7 @@ func runMain(args []string, mode string) error {
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
 	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(srcs)+".json")
-	if c.check || c.backtest || c.export || c.suggest {
+	if c.check || c.backtest || c.export || c.suggest || c.replay {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
 	}
@@ -785,7 +822,7 @@ func runMain(args []string, mode string) error {
 	}
 	// The web UI's redacted copies are labelled with a key of this user's
 	// own, in the cache folder; made the first time.
-	if c.execute == "" && !c.repl && !c.check && !c.backtest && !c.export && !c.suggest {
+	if c.execute == "" && !c.repl && !c.check && !c.backtest && !c.export && !c.suggest && !c.replay {
 		rd, err := redact.Open(c.cacheDir)
 		if err != nil {
 			eprintf("Redacted reports, downloads and links are off: %v\n", err)
@@ -837,6 +874,9 @@ func runMain(args []string, mode string) error {
 	}
 	if c.suggest {
 		return runSuggest(ctx, os.Stdout, e, c)
+	}
+	if c.replay {
+		return runReplay(ctx, os.Stdout, e, c)
 	}
 	if c.backtest {
 		return runBacktest(ctx, os.Stdout, e, c)
@@ -892,6 +932,13 @@ func runMain(args []string, mode string) error {
 			srv.AllowedHosts = append(srv.AllowedHosts, h)
 		}
 	}
+	var teamSetup *teamStart
+	if c.teamAddr != "" {
+		if teamSetup, err = startTeam(c, srv, opts.Sources); err != nil {
+			return err
+		}
+		defer teamSetup.close()
+	}
 	// From here on SQL can read only the logs being served: the web API
 	// answers anything that holds the token, not only what was typed here.
 	if err := e.Sandbox(ctx); err != nil {
@@ -899,6 +946,11 @@ func runMain(args []string, mode string) error {
 	}
 	if err := srv.Listen(c.host, c.port); err != nil {
 		return err
+	}
+	if teamSetup != nil {
+		if err := teamSetup.listen(c.teamAddr); err != nil {
+			return err
+		}
 	}
 	url := srv.OpenURL()
 	eprintf("\nlocal-athena is running at %s\nOpen that link (the token after # is what lets the page query); press Ctrl+C to stop.\n", url)
@@ -909,6 +961,9 @@ func runMain(args []string, mode string) error {
 		eprintln("(In a container: the URL assumes the port is published as is, e.g. -p 127.0.0.1:8642:8642.)")
 	case !isLoopbackHost(c.host):
 		eprintln("warning: listening beyond this machine over plain HTTP; anyone who can see the traffic can take the token from it and query your logs")
+	}
+	if teamSetup != nil {
+		teamSetup.report()
 	}
 	switch {
 	case metricsMade:
@@ -1768,10 +1823,28 @@ func parseRollups(s string) (int64, error) {
 	return 0, fmt.Errorf("--rollups %q: give auto, on or off", s)
 }
 
+// checkTeam checks the team flags: --team is for the web UI, and a
+// certificate comes with its key.
+func checkTeam(c cli) error {
+	if c.teamAddr == "" {
+		if c.teamCert != "" || c.teamKey != "" {
+			return errors.New("--team-cert and --team-key are for --team")
+		}
+		return nil
+	}
+	if c.check || c.backtest || c.export || c.suggest || c.replay || c.execute != "" || c.repl {
+		return errors.New("--team shares the web UI: leave it out with check, backtest, export, routes, replay, -e and --repl")
+	}
+	if (c.teamCert == "") != (c.teamKey == "") {
+		return errors.New("--team-cert and --team-key go together: the certificate and its key")
+	}
+	return nil
+}
+
 // checkAsk refuses --ask where there is no web UI to ask from.
 func checkAsk(c cli) error {
-	if c.ask && (c.check || c.backtest || c.export || c.suggest || c.execute != "" || c.repl) {
-		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, -e and --repl")
+	if c.ask && (c.check || c.backtest || c.export || c.suggest || c.replay || c.execute != "" || c.repl) {
+		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, replay, -e and --repl")
 	}
 	return nil
 }

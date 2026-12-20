@@ -1,0 +1,617 @@
+// Package team keeps the people a local-athena web UI is shared with in
+// team mode (--team): each has a link of their own, with a token in it,
+// and the rights the person running local-athena gave them.
+//
+// Only a SHA-256 hash of each token is kept, so the folder never holds a
+// working link: a link is shown once, when it is made, and a lost one is
+// replaced, not looked up. Revoking someone deletes their hash, and a
+// running local-athena sees the change at their next request. The folder
+// is this user's alone (0700, files 0600), as private.CheckDir checks.
+package team
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/pcmerc/local-athena/internal/private"
+)
+
+// The rights a person can be given, on top of seeing the dashboards,
+// boards, traces and saved queries, which everyone on the team can.
+const (
+	// SQL: run their own read-only SQL in the SQL view, and download it.
+	SQL = "sql"
+	// Notes: add timeline notes, and change or delete their own.
+	Notes = "notes"
+	// Queries: save queries everyone sees, and change or delete their own.
+	Queries = "queries"
+)
+
+// Rights are the rights there are, in the order they are shown.
+var Rights = []string{SQL, Notes, Queries}
+
+const (
+	// MaxName is the longest name, in characters.
+	MaxName = 40
+	// MaxPeople is the most people a team has, revoked ones included.
+	MaxPeople = 200
+
+	peopleFile = "people.json"
+	lockFile   = "people.lock"
+	addrFile   = "address"
+)
+
+var (
+	// ErrNotFound is for a name no one on the team has.
+	ErrNotFound = errors.New("no one on the team has that name")
+	// ErrExists is for adding a name someone already has.
+	ErrExists = errors.New("someone on the team already has that name")
+)
+
+// Person is someone the UI is shared with.
+type Person struct {
+	Name string   `json:"name"`
+	Can  []string `json:"can"`
+	// Hash is the hex SHA-256 of their link's token; "" once revoked.
+	Hash    string    `json:"hash,omitempty"`
+	Added   time.Time `json:"added"`
+	Linked  time.Time `json:"linked"` // when their current link was made
+	Revoked time.Time `json:"revoked,omitzero"`
+}
+
+// Has reports whether p was given right.
+func (p Person) Has(right string) bool {
+	for _, c := range p.Can {
+		if c == right {
+			return true
+		}
+	}
+	return false
+}
+
+// Active reports whether p's link works.
+func (p Person) Active() bool { return p.Hash != "" && p.Revoked.IsZero() }
+
+// ParseRights reads rights as written on the command line: some of sql,
+// notes and queries, comma-separated; "all" for all of them; or "view"
+// for none (seeing only).
+func ParseRights(s string) ([]string, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	switch s {
+	case "all":
+		return append([]string(nil), Rights...), nil
+	case "view", "none", "":
+		return []string{}, nil
+	}
+	seen := map[string]bool{}
+	for _, p := range strings.Split(s, ",") {
+		p = strings.TrimSpace(p)
+		if p == "view" {
+			continue
+		}
+		if !valid(p) {
+			return nil, fmt.Errorf("%q is not a right: give some of %s (comma-separated), all, or view for none", p, strings.Join(Rights, ", "))
+		}
+		seen[p] = true
+	}
+	return ordered(seen), nil
+}
+
+// CleanRights is rights in order, with each once; it fails on one that is
+// not a right.
+func CleanRights(rights []string) ([]string, error) {
+	seen := map[string]bool{}
+	for _, r := range rights {
+		if !valid(r) {
+			return nil, fmt.Errorf("%q is not a right (%s)", r, strings.Join(Rights, ", "))
+		}
+		seen[r] = true
+	}
+	return ordered(seen), nil
+}
+
+func valid(r string) bool {
+	for _, x := range Rights {
+		if r == x {
+			return true
+		}
+	}
+	return false
+}
+
+func ordered(seen map[string]bool) []string {
+	out := []string{}
+	for _, r := range Rights {
+		if seen[r] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// CheckName reports why name cannot be a person's name, or nil: at most
+// MaxName letters, digits, spaces and . _ - @ ', starting with a letter or
+// digit. It is shown to others, on notes and saved queries.
+func CheckName(name string) error {
+	if strings.TrimSpace(name) != name || name == "" {
+		return errors.New("a name can't be empty or start or end with a space")
+	}
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > MaxName {
+		return fmt.Errorf("a name is at most %d characters", MaxName)
+	}
+	for i, r := range name {
+		ok := unicode.IsLetter(r) || unicode.IsDigit(r)
+		if i > 0 && strings.ContainsRune(" ._-@'", r) {
+			ok = true
+		}
+		if !ok {
+			return errors.New("a name holds only letters, digits, spaces and . _ - @ ', and starts with a letter or digit")
+		}
+	}
+	if strings.Contains(name, "  ") {
+		return errors.New("a name has no double spaces")
+	}
+	return nil
+}
+
+// data is what the folder's people.json holds.
+type data struct {
+	People []Person `json:"people"`
+	// Shared: for each saved queries folder, the queries teammates saved
+	// there, by name, and who saved each. The rest are the owner's.
+	Shared map[string]map[string]string `json:"shared,omitempty"`
+}
+
+// Store is a team's folder.
+type Store struct {
+	dir string
+
+	mu    sync.Mutex
+	d     data
+	mtime time.Time
+	size  int64
+	// readAt: when people.json was last read. A file read within a couple
+	// of seconds of its last change is read again next time, as a change
+	// in the same tick of a coarse clock leaves the time as it was.
+	readAt time.Time
+	// hashes: the active people's token hashes, as bytes.
+	hashes [][]byte
+}
+
+// DefaultDir is the per-user team folder, local-athena/team under the
+// user's config folder, or "" if there is none.
+func DefaultDir() string {
+	d, err := os.UserConfigDir()
+	if err != nil || d == "" {
+		return ""
+	}
+	return filepath.Join(d, "local-athena", "team")
+}
+
+// Open opens the team folder dir, making it if it isn't there, and checks
+// that it is this user's alone.
+func Open(dir string) (*Store, error) {
+	if dir == "" {
+		return nil, errors.New("there is no folder to keep the team in: pass --team-dir")
+	}
+	dir = filepath.Clean(dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("cannot make the team folder: %w", err)
+	}
+	if err := private.CheckDir(dir); err != nil {
+		return nil, fmt.Errorf("the team folder is not safe to use: %w", err)
+	}
+	s := &Store{dir: dir}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reload(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Dir is the team folder.
+func (s *Store) Dir() string { return s.dir }
+
+// reload reads people.json again if it changed. s.mu is held.
+func (s *Store) reload() error {
+	name := filepath.Join(s.dir, peopleFile)
+	fi, err := os.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		s.d, s.mtime, s.size, s.hashes = data{}, time.Time{}, 0, nil
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.ModTime().Equal(s.mtime) && fi.Size() == s.size && s.readAt.Sub(s.mtime) > 2*time.Second {
+		return nil
+	}
+	readAt := time.Now()
+	d, err := read(name, fi)
+	if err != nil {
+		return err
+	}
+	s.d, s.mtime, s.size, s.readAt = d, fi.ModTime(), fi.Size(), readAt
+	s.hashes = s.hashes[:0]
+	for _, p := range d.People {
+		if h, err := hex.DecodeString(p.Hash); err == nil && p.Active() && len(h) == sha256.Size {
+			s.hashes = append(s.hashes, h)
+		}
+	}
+	return nil
+}
+
+func read(name string, fi fs.FileInfo) (data, error) {
+	var d data
+	if err := private.CheckFileInfo(name, fi); err != nil {
+		return d, fmt.Errorf("the team list is not safe to use: %w", err)
+	}
+	if fi.Size() > 4<<20 {
+		return d, fmt.Errorf("%s is too large to be a team list", name)
+	}
+	b, err := os.ReadFile(name)
+	if err != nil {
+		return d, err
+	}
+	if err := json.Unmarshal(b, &d); err != nil {
+		return d, fmt.Errorf("cannot read %s: %w", name, err)
+	}
+	return d, nil
+}
+
+// People lists everyone on the team, revoked people included, by name.
+func (s *Store) People() ([]Person, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reload(); err != nil {
+		return nil, err
+	}
+	out := append([]Person(nil), s.d.People...)
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	return out, nil
+}
+
+// Lookup returns the person whose link has token, if their link works.
+// Every active hash is compared, in constant time, so how long it takes
+// says nothing about which, if any, matched.
+func (s *Store) Lookup(token string) (Person, bool) {
+	if token == "" {
+		return Person{}, false
+	}
+	sum := sha256.Sum256([]byte(token))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reload(); err != nil {
+		return Person{}, false
+	}
+	found := -1
+	for i, h := range s.hashes {
+		if subtle.ConstantTimeCompare(sum[:], h) == 1 {
+			found = i
+		}
+	}
+	if found < 0 {
+		return Person{}, false
+	}
+	want := hex.EncodeToString(s.hashes[found])
+	for _, p := range s.d.People {
+		if p.Hash == want && p.Active() {
+			return p, true
+		}
+	}
+	return Person{}, false
+}
+
+// Get returns the person called name (in any case).
+func (s *Store) Get(name string) (Person, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reload(); err != nil {
+		return Person{}, err
+	}
+	if i := find(s.d.People, name); i >= 0 {
+		return s.d.People[i], nil
+	}
+	return Person{}, ErrNotFound
+}
+
+func find(people []Person, name string) int {
+	for i, p := range people {
+		if strings.EqualFold(p.Name, name) {
+			return i
+		}
+	}
+	return -1
+}
+
+// newToken makes a link's token and its hash.
+func newToken() (token, hash string) {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	token = base64.RawURLEncoding.EncodeToString(b)
+	sum := sha256.Sum256([]byte(token))
+	return token, hex.EncodeToString(sum[:])
+}
+
+// Add puts name on the team with rights, and returns their link's token.
+// Someone revoked can be added again, with a new link.
+func (s *Store) Add(name string, rights []string) (Person, string, error) {
+	if err := CheckName(name); err != nil {
+		return Person{}, "", err
+	}
+	rights, err := CleanRights(rights)
+	if err != nil {
+		return Person{}, "", err
+	}
+	token, hash := newToken()
+	var out Person
+	err = s.edit(func(d *data) error {
+		now := time.Now().UTC().Truncate(time.Second)
+		p := Person{Name: name, Can: rights, Hash: hash, Added: now, Linked: now}
+		if i := find(d.People, name); i >= 0 {
+			if d.People[i].Active() {
+				return ErrExists
+			}
+			d.People[i] = p
+		} else {
+			if len(d.People) >= MaxPeople {
+				return fmt.Errorf("the team has %d people already, the most it can; remove someone revoked from %s first", MaxPeople, peopleFile)
+			}
+			d.People = append(d.People, p)
+		}
+		out = p
+		return nil
+	})
+	if err != nil {
+		return Person{}, "", err
+	}
+	return out, token, nil
+}
+
+// NewLink gives name a new link; their old one stops working.
+func (s *Store) NewLink(name string) (Person, string, error) {
+	token, hash := newToken()
+	var out Person
+	err := s.edit(func(d *data) error {
+		i := find(d.People, name)
+		if i < 0 {
+			return ErrNotFound
+		}
+		if !d.People[i].Active() {
+			return fmt.Errorf("%s was revoked; add them again to give them a link", d.People[i].Name)
+		}
+		d.People[i].Hash = hash
+		d.People[i].Linked = time.Now().UTC().Truncate(time.Second)
+		out = d.People[i]
+		return nil
+	})
+	if err != nil {
+		return Person{}, "", err
+	}
+	return out, token, nil
+}
+
+// SetRights changes what name can do.
+func (s *Store) SetRights(name string, rights []string) (Person, error) {
+	rights, err := CleanRights(rights)
+	if err != nil {
+		return Person{}, err
+	}
+	var out Person
+	err = s.edit(func(d *data) error {
+		i := find(d.People, name)
+		if i < 0 {
+			return ErrNotFound
+		}
+		d.People[i].Can = rights
+		out = d.People[i]
+		return nil
+	})
+	return out, err
+}
+
+// Revoke stops name's link from working. They stay on the list, so the
+// access log still says who they were.
+func (s *Store) Revoke(name string) (Person, error) {
+	var out Person
+	err := s.edit(func(d *data) error {
+		i := find(d.People, name)
+		if i < 0 {
+			return ErrNotFound
+		}
+		if d.People[i].Revoked.IsZero() {
+			d.People[i].Revoked = time.Now().UTC().Truncate(time.Second)
+		}
+		d.People[i].Hash = ""
+		out = d.People[i]
+		return nil
+	})
+	return out, err
+}
+
+// QueryAuthor is who on the team saved the query name in the saved
+// queries folder dir, or "" for the owner.
+func (s *Store) QueryAuthor(dir, name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reload(); err != nil {
+		return ""
+	}
+	return s.d.Shared[folderKey(dir)][name]
+}
+
+// QueryAuthors are the queries teammates saved in dir, and who saved each.
+func (s *Store) QueryAuthors(dir string) map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]string{}
+	if err := s.reload(); err != nil {
+		return out
+	}
+	for k, v := range s.d.Shared[folderKey(dir)] {
+		out[k] = v
+	}
+	return out
+}
+
+// SetQueryAuthor records that author saved the query name in dir; "" makes
+// it the owner's.
+func (s *Store) SetQueryAuthor(dir, name, author string) error {
+	key := folderKey(dir)
+	return s.edit(func(d *data) error {
+		if author == "" {
+			if m := d.Shared[key]; m != nil {
+				delete(m, name)
+				if len(m) == 0 {
+					delete(d.Shared, key)
+				}
+			}
+			return nil
+		}
+		if d.Shared == nil {
+			d.Shared = map[string]map[string]string{}
+		}
+		if d.Shared[key] == nil {
+			d.Shared[key] = map[string]string{}
+		}
+		d.Shared[key][name] = author
+		return nil
+	})
+}
+
+func folderKey(dir string) string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return filepath.Clean(dir)
+}
+
+// SaveAddress records the address the team UI is served at, for links
+// made on the command line.
+func (s *Store) SaveAddress(url string) error {
+	return writeFile(filepath.Join(s.dir, addrFile), []byte(url+"\n"))
+}
+
+// Address is the address the team UI was last served at, or "".
+func (s *Store) Address() string {
+	name := filepath.Join(s.dir, addrFile)
+	if err := private.CheckFile(name); err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(name)
+	if err != nil || len(b) > 1024 {
+		return ""
+	}
+	a := strings.TrimSpace(string(b))
+	if !strings.HasPrefix(a, "https://") || strings.ContainsAny(a, " \t\r\n#") {
+		return ""
+	}
+	return a
+}
+
+// edit changes people.json under the folder's lock, from what is on disk
+// now, and writes it back whole.
+func (s *Store) edit(fn func(*data) error) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reload(); err != nil {
+		return err
+	}
+	d := data{People: append([]Person(nil), s.d.People...), Shared: map[string]map[string]string{}}
+	for k, v := range s.d.Shared {
+		m := map[string]string{}
+		for n, a := range v {
+			m[n] = a
+		}
+		d.Shared[k] = m
+	}
+	if err := fn(&d); err != nil {
+		return err
+	}
+	if len(d.Shared) == 0 {
+		d.Shared = nil
+	}
+	b, err := json.MarshalIndent(d, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeFile(filepath.Join(s.dir, peopleFile), append(b, '\n')); err != nil {
+		return err
+	}
+	s.mtime, s.size = time.Time{}, -1 // read it back
+	return s.reload()
+}
+
+// lock takes the folder's lock file, so that the command line and a
+// running local-athena don't write at once. One left by a crash is taken
+// over after a while.
+func (s *Store) lock() (func(), error) {
+	name := filepath.Join(s.dir, lockFile)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			f.Close()
+			return func() { os.Remove(name) }, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		if fi, err := os.Lstat(name); err == nil && time.Since(fi.ModTime()) > 30*time.Second {
+			os.Remove(name)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("the team list is being changed elsewhere (%s is there); try again", name)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// writeFile writes b to name, 0600, by way of a new file renamed over it,
+// so it is never half written.
+func writeFile(name string, b []byte) error {
+	rb := make([]byte, 8)
+	_, _ = rand.Read(rb)
+	tmp := filepath.Join(filepath.Dir(name), "."+filepath.Base(name)+"-"+hex.EncodeToString(rb)+".tmp")
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, name)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("cannot save %s: %w", name, err)
+	}
+	return nil
+}

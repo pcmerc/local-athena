@@ -1,0 +1,123 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/team"
+)
+
+func TestTeamCommand(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "team")
+	run := func(args ...string) (string, error) {
+		var b bytes.Buffer
+		err := runTeam(append(args, "--team-dir", dir), &b)
+		return b.String(), err
+	}
+	out, err := run("add", "Ann Lee", "--can", "sql,notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := regexp.MustCompile(`#token=([A-Za-z0-9_-]{43})`).FindStringSubmatch(out)
+	if tok == nil || !strings.Contains(out, "THIS-COMPUTER") || !strings.Contains(out, "run their own SQL and add timeline notes") {
+		t.Fatalf("add:\n%s", out)
+	}
+	store, err := team.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := store.Lookup(tok[1]); !ok || p.Name != "Ann Lee" {
+		t.Fatalf("the printed link does not work: %+v", p)
+	}
+	// Once local-athena has served the team address, links use it.
+	if err := store.SaveAddress("https://10.1.2.3:8643/"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = run("add", "bob"); err != nil || !strings.Contains(out, "https://10.1.2.3:8643/#token=") || !strings.Contains(out, "save queries for everyone") {
+		t.Fatalf("add bob: %v\n%s", err, out)
+	}
+	if _, err := run("add", "BOB"); err == nil || !strings.Contains(err.Error(), "team link") {
+		t.Errorf("add twice: %v", err)
+	}
+	if out, err = run("rights", "bob", "--can", "view"); err != nil || !strings.Contains(out, "(and nothing more)") {
+		t.Errorf("rights: %v %s", err, out)
+	}
+	if out, err = run("link", "Ann Lee"); err != nil || !strings.Contains(out, "old one no longer works") {
+		t.Errorf("link: %v %s", err, out)
+	}
+	if _, ok := store.Lookup(tok[1]); ok {
+		t.Error("the old link still works")
+	}
+	if out, err = run("revoke", "bob"); err != nil || !strings.Contains(out, "Revoked bob") {
+		t.Errorf("revoke: %v %s", err, out)
+	}
+	log, _ := team.OpenLog(dir)
+	log.Write(team.Entry{Time: time.Now().Add(-5 * time.Minute), Who: "Ann Lee", IP: "10.0.0.2", Method: "POST", Path: "/api/query\x1b[2J", Status: 200, SQL: "SELECT 1\n-- \x1b]0;x\x07"})
+	log.Close()
+	out, err = run("list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 || !strings.Contains(lines[1], "Ann Lee") || !strings.Contains(lines[1], "sql,notes") || !strings.Contains(lines[1], "5 min ago") ||
+		!strings.Contains(lines[2], "revoked") || !strings.Contains(lines[2], "never") {
+		t.Errorf("list:\n%s", out)
+	}
+	out, err = run("log", "--who", "ann lee")
+	if err != nil || strings.ContainsAny(out, "\x1b\x07") || !strings.Contains(out, "SELECT 1") {
+		t.Errorf("log: %v %q", err, out)
+	}
+	for _, args := range [][]string{{}, {"add"}, {"add", "a", "b"}, {"list", "x"}, {"rights", "bob"}, {"revoke", "bob", "--can", "sql"}, {"promote", "bob"}, {"add", "x", "--can", "root"}, {"link", "nobody"}} {
+		if _, err := run(args...); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+}
+
+func TestCheckTeam(t *testing.T) {
+	for _, c := range []struct {
+		c  cli
+		ok bool
+	}{
+		{cli{}, true},
+		{cli{teamAddr: ":8643"}, true},
+		{cli{teamAddr: ":8643", teamCert: "c.pem", teamKey: "k.pem"}, true},
+		{cli{teamAddr: ":8643", teamCert: "c.pem"}, false},
+		{cli{teamCert: "c.pem", teamKey: "k.pem"}, false},
+		{cli{teamAddr: ":8643", repl: true}, false},
+		{cli{teamAddr: ":8643", execute: "SELECT 1"}, false},
+		{cli{teamAddr: ":8643", check: true}, false},
+	} {
+		if err := checkTeam(c.c); (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c.c, err)
+		}
+	}
+}
+
+func TestOutsideSources(t *testing.T) {
+	logs := t.TempDir()
+	srcs := []engine.Source{{Path: logs}}
+	for _, inside := range []string{logs, filepath.Join(logs, "team"), filepath.Join(logs, "a", "b")} {
+		if err := outsideSources(inside, srcs); err == nil {
+			t.Errorf("%s: allowed", inside)
+		}
+	}
+	for _, outside := range []string{t.TempDir(), logs + "-team", filepath.Dir(logs)} {
+		if err := outsideSources(outside, srcs); err != nil {
+			t.Errorf("%s: %v", outside, err)
+		}
+	}
+	// Through a link to the folder.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(logs, link); err == nil {
+		if err := outsideSources(filepath.Join(link, "team"), srcs); err == nil {
+			t.Error("a path through a link into the logs was allowed")
+		}
+	}
+}

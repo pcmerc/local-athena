@@ -61,6 +61,9 @@ type Query struct {
 	SQL      string    `json:"sql,omitempty"`
 	Modified time.Time `json:"modified"`
 	Size     int64     `json:"size"`
+	// Author is who on the team saved it, in team mode; "" for the
+	// person running local-athena. The store leaves it to its caller.
+	Author string `json:"author,omitempty"`
 }
 
 // Store is a folder of saved queries. The folder is made on the first save.
