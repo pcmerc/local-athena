@@ -486,3 +486,44 @@ func TestParseRollups(t *testing.T) {
 		t.Error("5m taken")
 	}
 }
+
+func TestPrintFlags(t *testing.T) {
+	fs := flag.NewFlagSet("x", flag.ContinueOnError)
+	fs.Bool("follow", false, "keep checking")
+	fs.Bool("v", false, "log requests")
+	fs.String("e", "", "run SQL")
+	fs.String("cache-max-age", "30d", "remove what is older than an `age`")
+	var b strings.Builder
+	fs.SetOutput(&b)
+	printFlags(fs)
+	want := "  --cache-max-age age\n    \tremove what is older than an age (default \"30d\")\n" +
+		"  -e string\n    \trun SQL\n" +
+		"  --follow\n    \tkeep checking\n" +
+		"  -v\tlog requests\n"
+	if b.String() != want {
+		t.Errorf("got:\n%s\nwant:\n%s", b.String(), want)
+	}
+
+	// The real flags: two dashes before every long name, and none that
+	// takes no value shows one.
+	fs = flag.NewFlagSet("local-athena", flag.ContinueOnError)
+	var c cli
+	c.flags(fs)
+	b.Reset()
+	fs.SetOutput(&b)
+	printFlags(fs)
+	out := b.String()
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "  -") && !strings.HasPrefix(line, "  --") && !strings.HasPrefix(line, "  -e ") && !strings.HasPrefix(line, "  -v\t") {
+			t.Errorf("one dash: %q", line)
+		}
+	}
+	for _, f := range []string{"ask", "follow", "lazy", "rebuild"} {
+		if !strings.Contains(out, "\n  --"+f+"\n") {
+			t.Errorf("--%s shows a value:\n%s", f, out)
+		}
+	}
+	if !strings.Contains(out, "\n  --cache-max-age age\n") {
+		t.Errorf("--cache-max-age:\n%s", out)
+	}
+}

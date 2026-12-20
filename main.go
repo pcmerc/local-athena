@@ -83,7 +83,8 @@ Examples:
   local-athena ./exports --log-format cloudfront
   local-athena s3://prod-logs/AWSLogs/111111111111/ s3://prod-logs/AWSLogs/222222222222/ --since 1d
 
-Every flag can also come from the environment as LOCAL_ATHENA_<FLAG>
+Flags take one dash or two (--follow and -follow are the same). Every flag
+can also come from the environment as LOCAL_ATHENA_<FLAG>
 (e.g. LOCAL_ATHENA_PORT=9000, LOCAL_ATHENA_NO_BROWSER=true), and the source
 from LOCAL_ATHENA_SOURCE. Flags on the command line win.
 
@@ -187,7 +188,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
-	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this `long` (e.g. 30d or 12h; off keeps everything)")
+	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
 	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
@@ -213,7 +214,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.memoryLimit, "memory-limit", "", "DuckDB memory limit, e.g. 8GB (default: 80% of RAM)")
 	fs.BoolVar(&c.metrics, "metrics", false, "serve Prometheus metrics at /metrics (web UI only), behind a bearer token of their own that reads nothing else")
 	fs.StringVar(&c.metricsToken, "metrics-token", "", "where /metrics' bearer `token` comes from: env:NAME or a file holding it (default: a new one each run, printed at start); turns on --metrics")
-	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or what `ant auth login` saved")
+	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or the sign-in that \"ant auth login\" saved")
 	fs.BoolVar(&c.verbose, "v", false, "log each HTTP request")
 	fs.BoolVar(&c.showVersion, "version", false, "print the version and exit")
 }
@@ -374,14 +375,14 @@ func runMain(args []string, mode string) error {
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
-		fs.PrintDefaults()
+		printFlags(fs)
 	}
 	c.flags(fs)
 	if c.export {
 		fs.Init("local-athena export", flag.ContinueOnError)
 		fs.Usage = func() {
 			fmt.Fprint(fs.Output(), exportUsage)
-			fs.PrintDefaults()
+			printFlags(fs)
 		}
 		c.exportFlags(fs)
 	}
@@ -926,7 +927,7 @@ func runCache(args []string) error {
 	fs := flag.NewFlagSet("local-athena cache", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), cacheUsage)
-		fs.PrintDefaults()
+		printFlags(fs)
 	}
 	cacheDir := fs.String("cache-dir", defaultCacheDir(), "the cache folder local-athena runs with")
 	maxAge := fs.String("cache-max-age", "30d", "what local-athena removes at start, as the main command takes it")
@@ -1354,6 +1355,25 @@ func shortDuration(d time.Duration) string {
 	return s
 }
 
+// printFlags prints fs's flags as PrintDefaults does, with two dashes
+// before each name longer than a letter, as the README writes them (Go's
+// flag package takes one dash or two alike; its help shows one).
+func printFlags(fs *flag.FlagSet) {
+	var b strings.Builder
+	out := fs.Output()
+	fs.SetOutput(&b)
+	fs.PrintDefaults()
+	fs.SetOutput(out)
+	for _, line := range strings.SplitAfter(b.String(), "\n") {
+		// A flag's line starts "  -name"; its description goes on lines
+		// starting "    \t", or after a tab for a one-letter flag.
+		if len(line) > 4 && strings.HasPrefix(line, "  -") && !strings.ContainsRune(" \t\n", rune(line[4])) {
+			line = "  --" + line[3:]
+		}
+		fmt.Fprint(out, line)
+	}
+}
+
 // parseRollups reads --rollups as engine.Options.RollupRows.
 func parseRollups(s string) (int64, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
@@ -1695,7 +1715,7 @@ func runSample(args []string) error {
 	format := fs.String("log-format", "alb", "kind of log: "+strings.Join(sample.Formats, ", ")+", or all")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "Usage: local-athena sample <folder> [--days N] [--rows N] [--log-format alb|...|all]\n\nWrites synthetic AWS logs laid out the way S3 stores them, with an incident on the last day.")
-		fs.PrintDefaults()
+		printFlags(fs)
 	}
 	pos, err := parseArgs(fs, args)
 	if err != nil {
@@ -1770,7 +1790,7 @@ func runGeoIP(args []string) error {
 	cacheDir := fs.String("cache-dir", defaultCacheDir(), "the cache folder local-athena runs with")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), geoipUsage)
-		fs.PrintDefaults()
+		printFlags(fs)
 	}
 	if err := flagsFromEnv(fs, os.Getenv); err != nil {
 		return err
@@ -1859,7 +1879,7 @@ func runIPRanges(args []string) error {
 	cacheDir := fs.String("cache-dir", defaultCacheDir(), "the cache folder local-athena runs with")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), iprangesUsage)
-		fs.PrintDefaults()
+		printFlags(fs)
 	}
 	if err := flagsFromEnv(fs, os.Getenv); err != nil {
 		return err
