@@ -78,6 +78,9 @@ type layout struct {
 	header []string
 	path   func(r *rand.Rand, day, start time.Time, i int) string
 	line   func(r *rand.Rand, ts time.Time, incident bool) string
+	// lineAt, if set, is line for the day's file i: for logs of several
+	// kinds, each in files of its own.
+	lineAt func(i int) func(r *rand.Rand, ts time.Time, incident bool) string
 }
 
 func dayDirs(prefix string, day time.Time) string {

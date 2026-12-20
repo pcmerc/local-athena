@@ -54,7 +54,8 @@ import (
 var version = "dev"
 
 const usage = `local-athena: query AWS logs with SQL, locally: load balancer (ALB,
-NLB, Classic), CloudFront, S3 server access, API Gateway, VPC Flow Logs, WAF and
+NLB, Classic), CloudFront (standard and real-time), S3 server access, API
+Gateway, VPC Flow Logs, WAF, Network Firewall, Route 53 Resolver and
 CloudTrail, and Nginx and Apache access logs.
 
 Usage:
@@ -71,8 +72,10 @@ Usage:
 Opens a SQL editor in your browser. The first run parses every log file
 into a cache; later runs import only new files. Each file's format is
 worked out from its name or first lines, and each format gets its own
-table: alb_logs, nlb_logs, elb_logs, cloudfront_logs, s3_access_logs,
-vpc_flow_logs, waf_logs and cloudtrail_logs. CloudTrail calls that change
+table: alb_logs, nlb_logs, elb_logs, cloudfront_logs,
+cloudfront_realtime_logs, s3_access_logs, web_logs, apigw_logs,
+vpc_flow_logs, waf_logs, network_firewall_logs, resolver_query_logs and
+cloudtrail_logs. CloudTrail calls that change
 infrastructure are marked on the dashboard's charts (--cloudtrail-marks). Give several sources and they are read
 together: one table per format, with source_file (and log_source(source_file),
 a short name) saying which source a row came from.
@@ -121,22 +124,23 @@ type cli struct {
 	format    string
 	limit     int
 
-	dbPath    string
-	noCache   bool
-	lazy      bool
-	rebuild   bool
-	table     string
-	logFormat string
-	webFormat string
-	since     string
-	until     string
-	cacheDir  string
-	cacheAge  string
-	keep      string
-	rollups   string
-	geoip     string
-	ipranges  string
-	queries   string
+	dbPath     string
+	noCache    bool
+	lazy       bool
+	rebuild    bool
+	table      string
+	logFormat  string
+	webFormat  string
+	cfRealtime string
+	since      string
+	until      string
+	cacheDir   string
+	cacheAge   string
+	keep       string
+	rollups    string
+	geoip      string
+	ipranges   string
+	queries    string
 
 	follow      bool
 	check       bool // the check command: the --alert rules once, then exit
@@ -188,6 +192,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.rebuild, "rebuild", false, "throw away the cache and import every file again")
 	fs.StringVar(&c.logFormat, "log-format", "", "read every file as this kind of log instead of detecting it: "+strings.Join(logformat.Names(), ", "))
 	fs.StringVar(&c.webFormat, "web-log-format", "", "how web server logs are laid out: your nginx `log_format` or Apache LogFormat (as in the config file, quotes and all), or "+strings.Join(logformat.WebPresets(), ", ")+" (default: combined and common, as found)")
+	fs.StringVar(&c.cfRealtime, "cloudfront-realtime-fields", "", "the `fields` your CloudFront real-time log configuration takes, comma-separated, as aws cloudfront get-realtime-log-config lists them (the order the lines hold them in); without it, lines must hold all 43")
 	fs.StringVar(&c.table, "table", "", "name of the table of parsed logs, when there is one kind (default: alb_logs, cloudfront_logs, ...)")
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
@@ -425,6 +430,9 @@ func runMain(args []string, mode string) error {
 		return err
 	}
 	if err := logformat.ConfigureWeb(c.webFormat); err != nil {
+		return err
+	}
+	if err := logformat.ConfigureCloudFrontRealtime(c.cfRealtime); err != nil {
 		return err
 	}
 	targets, err := notifyTargets(c, os.Getenv)
@@ -1659,8 +1667,12 @@ func printStats(st engine.LoadStats, o engine.Options) {
 		eprintln(line)
 	}
 	if len(st.Tables) > 1 {
+		w := 16
 		for _, t := range st.Tables {
-			eprintf("  %-16s %10d rows from %s (%s)\n", t.Table, t.Rows, plural(t.Files, "file"), t.Title)
+			w = max(w, len(t.Table))
+		}
+		for _, t := range st.Tables {
+			eprintf("  %-*s %10d rows from %s (%s)\n", w, t.Table, t.Rows, plural(t.Files, "file"), t.Title)
 		}
 	}
 	if len(st.RollupsBuilt) > 0 {
@@ -1674,6 +1686,15 @@ func printStats(st engine.LoadStats, o engine.Options) {
 				plural(int(t.UnparsedRows), "line"), t.Title, t.ErrorsTable, humanInt(engine.MaxUnparsedKept))
 		case t.UnparsedRows > 0:
 			eprintf("note: %s did not parse as %s entries; see table %s\n", plural(int(t.UnparsedRows), "line"), t.Title, t.ErrorsTable)
+		}
+		if t.UnparsedRows > 0 && t.Format == logformat.CloudFrontRealtime.Name {
+			// A line has only the fields its configuration takes, and no
+			// header says which.
+			if logformat.CloudFrontRealtimeFields() == "" {
+				eprintln("  A real-time log configuration that doesn't take every field writes shorter lines: name its fields with --cloudfront-realtime-fields, as aws cloudfront get-realtime-log-config lists them.")
+			} else {
+				eprintln("  Their number of fields isn't what --cloudfront-realtime-fields names: check it against aws cloudfront get-realtime-log-config.")
+			}
 		}
 	}
 	if st.FilesUnknown > 0 {

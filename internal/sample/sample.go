@@ -292,7 +292,11 @@ func Write(dir string, o Options) ([]string, error) {
 				if d == o.Days-1 {
 					inc = [2]time.Time{day.Add(incidentStart), day.Add(incidentStart + incidentLen)}
 				}
-				if err := writeFile(path, lay, r, stamps, inc); err != nil {
+				fl := lay
+				if lay.lineAt != nil {
+					fl.line = lay.lineAt(i)
+				}
+				if err := writeFile(path, fl, r, stamps, inc); err != nil {
 					return written, err
 				}
 				written = append(written, path)
