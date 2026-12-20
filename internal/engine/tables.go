@@ -241,8 +241,9 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	defer e.loadMu.Unlock()
 	started := time.Now()
 
+	dates := e.keepDates(ctx)
 	if e.opts.Refresh != nil {
-		if err := e.opts.Refresh(ctx); err != nil {
+		if err := e.opts.Refresh(ctx, dates); err != nil {
 			return LoadStats{}, err
 		}
 	}
@@ -250,7 +251,7 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	var files []string
 	seen := map[string]bool{}
 	for _, src := range e.sources {
-		found, err := findLogFiles(src.path, e.opts.Dates, stats.skip)
+		found, err := findLogFiles(src.path, dates, stats.skip)
 		if err != nil {
 			return LoadStats{}, err
 		}
@@ -292,8 +293,13 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 				return stats, err
 			}
 		}
-	} else if err := e.loadTables(ctx, tables, groups, &stats); err != nil {
-		return stats, err
+	} else {
+		if err := e.loadTables(ctx, tables, groups, &stats); err != nil {
+			return stats, err
+		}
+		if err := e.trim(ctx, tables, &stats); err != nil {
+			return stats, err
+		}
 	}
 
 	for _, t := range tables {
@@ -532,6 +538,10 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 			return err
 		}
 		t.rollupKept = e.rollupsKept(ctx, t)
+	}
+	// A longer --keep than last time, or none: the files it cut go again.
+	if err := e.untrim(ctx, byFormat); err != nil {
+		return err
 	}
 
 	seen := map[string]fileInfo{}

@@ -527,3 +527,23 @@ func TestPrintFlags(t *testing.T) {
 		t.Errorf("--cache-max-age:\n%s", out)
 	}
 }
+
+func TestKeepFlag(t *testing.T) {
+	for in, want := range map[string]time.Duration{"": 0, "off": 0, "0": 0, "14d": 14 * 24 * time.Hour, "36h": 36 * time.Hour, "1h": time.Hour} {
+		if got, err := parseKeep(in); err != nil || got != want {
+			t.Errorf("parseKeep(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"30m", "-1d", "x", "1.5d"} {
+		if got, err := parseKeep(in); err == nil {
+			t.Errorf("parseKeep(%q) = %v, want an error", in, got)
+		}
+	}
+	st := engine.LoadStats{KeptFrom: "2026-12-06 14:00:00", RowsDropped: 1234567, CopiesDeleted: 3, CopyBytesDeleted: 5 << 20}
+	if got, want := keptLine(st, 14*24*time.Hour), "Keeping 14 days (--keep): logs from 2026-12-06 14:00 UTC on; 1,234,567 older rows dropped, 3 older S3 downloads deleted (5.0 MB)"; got != want {
+		t.Errorf("keptLine:\n got %q\nwant %q", got, want)
+	}
+	if got := keptLine(engine.LoadStats{}, time.Hour); got != "" {
+		t.Errorf("keptLine without --keep: %q", got)
+	}
+}

@@ -1543,6 +1543,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history, the key for [redacted copies](#redacted-copies) |
+| `--keep` | | keep only this much of the logs, counted back from the newest (`14d`, `36h`…; at least `1h`): older rows leave the cache, older S3 downloads are deleted and not fetched again, and your own files are never touched; see [Keeping only recent logs](#keeping-only-recent-logs) |
 | `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--routes` | | a file of route patterns (`/users/{id}/orders`, one per line) or an OpenAPI description (JSON or YAML) to group the dashboard's paths by (see [Route rules](#route-rules)) |
@@ -1658,6 +1659,47 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
   cache databases you would read, or point `s3/` at your files for the
   cleanup to remove. With no home folder, the default is
   `local-athena-<uid>` in the temp folder, under the same rule.
+
+### Keeping only recent logs
+
+`--cache-max-age` removes a source's cache when no run has used it for a
+while. A source you do use (a bucket you follow, say) keeps growing
+instead: `--keep` caps it by age.
+
+```bash
+local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --follow --keep 14d
+local-athena ./logs --keep 36h
+```
+
+```text
+Keeping 14 days (--keep): logs from 2026-12-06 14:00 UTC on; 1,234,567 older rows dropped, 340 older S3 downloads deleted (120.5 MB)
+```
+
+- The 14 days count back from the newest log, or from now if that is
+  earlier, so a folder of last year's logs keeps its last 14 days rather
+  than nothing. The cut falls on a whole hour, and moves with the logs:
+  while following, each hour that passes drops another.
+- Older rows leave the tables, and the per-minute and hourly
+  [summaries](#big-tables-summaries) with them, in one go, so the dashboard
+  never sees one without the other. The database file does not shrink,
+  but the space is used again for new logs.
+- S3 downloads from days before the cut (and the day before that, for
+  files that run past midnight) are deleted, and those days are not listed
+  or downloaded again. A first run downloads only the days near the newest
+  log, so a bucket with years of logs isn't downloaded to be thrown away;
+  with a prefix that ends at a region (`…/elasticloadbalancing/us-east-1/`)
+  it lists only those days too, and further back only if the logs stopped
+  before then.
+- Files in your own folders are never deleted or changed. Their older rows
+  leave the cache, and the cache remembers the files, so they are not
+  imported again. After the first run, files from days before the cut are
+  not read at all.
+- A longer `--keep`, or none, brings the older rows back: the files still
+  on disk are imported again (and the S3 days downloaded again) on the
+  next run. S3 downloads are shared by every run on the cache folder, so a
+  run without `--keep` on the same prefix downloads them again too.
+- It needs imported tables, so not with `--lazy`. With `--no-cache` it
+  caps memory the same way.
 
 ## Development
 

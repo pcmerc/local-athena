@@ -66,6 +66,11 @@ type Options struct {
 	Rebuild bool
 	// Dates limits which files are read, by their YYYY/MM/DD folders.
 	Dates DateRange
+	// Keep, if set, keeps only that much of the logs: every Load drops
+	// rows older than the newest log less Keep (or now less Keep, if that
+	// is earlier) from the tables and their summaries, and deletes the old
+	// files of Mirror sources. See keep.go. Not with Lazy.
+	Keep time.Duration
 	// Threads and MemoryLimit tune DuckDB; zero values keep its defaults.
 	Threads     int
 	MemoryLimit string
@@ -85,8 +90,9 @@ type Options struct {
 	IPRanges *ipranges.Set
 	// Routes, if set, group paths the way the app names them (--routes).
 	Routes *routes.Set
-	// Refresh, if set, runs at the start of every Load (an S3 sync, say).
-	Refresh func(context.Context) error
+	// Refresh, if set, runs at the start of every Load (an S3 sync, say),
+	// given the days of files the load reads: Dates, narrowed by Keep.
+	Refresh func(context.Context, DateRange) error
 	// Progress, if set, is told how an import is going.
 	Progress func(LoadProgress)
 	// EventFiles are CSV files of events to mark on the charts (time,
@@ -128,6 +134,10 @@ type Source struct {
 	// NamePrefix keeps only files whose path under the folder starts with
 	// it (slash-separated).
 	NamePrefix string
+	// Mirror says the folder holds copies local-athena downloaded (from
+	// S3), which Options.Keep may delete once they are old. The files of a
+	// folder that is not a Mirror are never touched.
+	Mirror bool
 }
 
 // source is a Source as the engine uses it.
@@ -139,6 +149,7 @@ type source struct {
 	label    string   // what root becomes in source_file
 	prefixes []string // NamePrefixes; none means every file
 	name     string   // short name, for log_source and the dashboard filter
+	mirror   bool     // Source.Mirror
 }
 
 // LoadProgress reports import progress.
@@ -175,6 +186,13 @@ type LoadStats struct {
 	// Skipped lists at most the first 20; FilesSkipped counts them all.
 	FilesSkipped int           `json:"files_skipped,omitempty"`
 	Skipped      []SkippedFile `json:"skipped,omitempty"`
+	// With Options.Keep: where the tables were cut (rows before it were
+	// dropped), how many rows this load dropped, and how many downloaded
+	// copies it deleted, of how many bytes.
+	KeptFrom         string `json:"kept_from,omitempty"`
+	RowsDropped      int64  `json:"rows_dropped,omitempty"`
+	CopiesDeleted    int    `json:"copies_deleted,omitempty"`
+	CopyBytesDeleted int64  `json:"copy_bytes_deleted,omitempty"`
 }
 
 // Engine owns the DuckDB database.
@@ -199,6 +217,13 @@ type Engine struct {
 	// last such load's time.
 	generation uint64
 	changedAt  time.Time
+
+	// Where Options.Keep last cut the tables, and the newest log it
+	// counted from (keep.go); keepRead: read from the meta table;
+	// keepSwept: the first day kept when the downloads were last looked
+	// through. Load's.
+	keepRead                       bool
+	keepNewest, keepCut, keepSwept time.Time
 
 	followMu sync.Mutex
 	follow   *FollowStatus
