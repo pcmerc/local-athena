@@ -71,6 +71,11 @@ type Options struct {
 	// is earlier) from the tables and their summaries, and deletes the old
 	// files of Mirror sources. See keep.go. Not with Lazy.
 	Keep time.Duration
+	// KeepBytes, if set, keeps only as much of the logs as fits in that
+	// many bytes: the cache file's used space and the downloaded copies,
+	// cut at the earliest hour that fits (the newest hour always stays).
+	// With Keep too, the later of the two cuts wins. See keep.go.
+	KeepBytes int64
 	// Threads and MemoryLimit tune DuckDB; zero values keep its defaults.
 	Threads     int
 	MemoryLimit string
@@ -193,6 +198,11 @@ type LoadStats struct {
 	RowsDropped      int64  `json:"rows_dropped,omitempty"`
 	CopiesDeleted    int    `json:"copies_deleted,omitempty"`
 	CopyBytesDeleted int64  `json:"copy_bytes_deleted,omitempty"`
+	// With Options.KeepBytes: about how much the kept logs take (the
+	// cache file's share and the copies), and whether the newest hour
+	// alone takes more than the limit (it is kept all the same).
+	KeptBytes int64 `json:"kept_bytes,omitempty"`
+	KeepOver  bool  `json:"keep_over,omitempty"`
 }
 
 // Engine owns the DuckDB database.
@@ -221,9 +231,15 @@ type Engine struct {
 	// Where Options.Keep last cut the tables, and the newest log it
 	// counted from (keep.go); keepRead: read from the meta table;
 	// keepSwept: the first day kept when the downloads were last looked
-	// through. Load's.
+	// through; keepSize and keepSizeCut: the size limit then, and where it
+	// alone cut; keepSized: this process measured the sizes since the
+	// data last changed, giving keepSizeCut, keptBytes and keepOver.
+	// Load's.
 	keepRead                       bool
 	keepNewest, keepCut, keepSwept time.Time
+	keepSize, keptBytes            int64
+	keepSizeCut                    time.Time
+	keepSized, keepOver            bool
 
 	followMu sync.Mutex
 	follow   *FollowStatus

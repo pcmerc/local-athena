@@ -224,7 +224,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
-	fs.StringVar(&c.keep, "keep", "", "keep only this much of the logs, counted back from the newest: an `age` such as 14d or 36h. Older rows leave the cache and its summaries, and older S3 downloads are deleted and not fetched again; files in your own folders are never touched")
+	fs.StringVar(&c.keep, "keep", "", "keep only the logs within this `limit`, counted back from the newest: an age such as 14d or 36h, a size such as 20GB (the cache file and the S3 downloads; at least 100MB), or both, as 14d,20GB (whichever keeps less). Older rows leave the cache and its summaries, and older S3 downloads are deleted and not fetched again; files in your own folders are never touched")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
@@ -503,7 +503,7 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return fmt.Errorf("--keep: %w", err)
 	}
-	if keep > 0 && c.lazy {
+	if keep.on() && c.lazy {
 		return errors.New("--keep trims the imported tables, and --lazy imports nothing: use --since to read fewer days")
 	}
 	rollupRows, err := parseRollups(c.rollups)
@@ -573,7 +573,8 @@ func runMain(args []string, mode string) error {
 		Lazy:        c.lazy,
 		Rebuild:     c.rebuild,
 		Dates:       dates,
-		Keep:        keep,
+		Keep:        keep.Age,
+		KeepBytes:   keep.Bytes,
 		Threads:     c.threads,
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
@@ -616,7 +617,7 @@ func runMain(args []string, mode string) error {
 			}
 		}
 		so := s3sync.Options{
-			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates, Keep: keep,
+			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates, Keep: keep.Age, KeepBytes: keep.Bytes,
 			Profile: c.profile, Region: c.region, Endpoint: c.s3Endpoint, AllowHTTP: c.s3AllowHTTP,
 			Progress: syncProgress(interactive),
 			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
@@ -1185,25 +1186,111 @@ func parseCacheAge(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// parseKeep reads --keep: an age of an hour or more, or off (0).
-func parseKeep(s string) (time.Duration, error) {
+// keepSpec is --keep: an age, a size, or both (whichever keeps less).
+type keepSpec struct {
+	Age   time.Duration
+	Bytes int64
+}
+
+func (k keepSpec) on() bool { return k.Age > 0 || k.Bytes > 0 }
+
+// String says what is kept: "14 days", "at most 20 GB", or both.
+func (k keepSpec) String() string {
+	var parts []string
+	if k.Age > 0 {
+		parts = append(parts, humanDuration(k.Age))
+	}
+	if k.Bytes > 0 {
+		parts = append(parts, "at most "+humanSize(k.Bytes))
+	}
+	return strings.Join(parts, ", ")
+}
+
+const (
+	minKeepBytes = 100 << 20 // below this, the cache file's own room is much of it
+	maxKeepBytes = 1 << 50
+)
+
+// parseKeep reads --keep: an age of an hour or more, a size of 100MB or
+// more, both with a comma between them, or off.
+func parseKeep(s string) (keepSpec, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if s == "off" || s == "0" || s == "" {
-		return 0, nil
+		return keepSpec{}, nil
 	}
-	d, err := parseAge(s)
-	if err != nil {
-		return 0, err
+	var k keepSpec
+	parts := strings.Split(s, ",")
+	if len(parts) > 2 {
+		return keepSpec{}, fmt.Errorf("%q: an age, a size, or one of each, as 14d,20GB", s)
 	}
-	if d < time.Hour {
-		return 0, errors.New("at least 1h, or off")
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if strings.HasSuffix(p, "b") {
+			n, err := parseSize(p)
+			switch {
+			case err != nil:
+				return keepSpec{}, err
+			case k.Bytes > 0:
+				return keepSpec{}, errors.New("one size, not two")
+			case n < minKeepBytes:
+				return keepSpec{}, fmt.Errorf("%q: at least 100MB, as the cache file's own room is a few MB", p)
+			}
+			k.Bytes = n
+			continue
+		}
+		d, err := parseAge(p)
+		switch {
+		case err != nil:
+			return keepSpec{}, fmt.Errorf("%q is not an age such as 14d or 36h, or a size such as 20GB", p)
+		case k.Age > 0:
+			return keepSpec{}, errors.New("one age, not two")
+		case d < time.Hour:
+			return keepSpec{}, errors.New("at least 1h, or off")
+		}
+		k.Age = d
 	}
-	return d, nil
+	return k, nil
+}
+
+// parseSize reads a size such as 20GB, 1.5TB or 500 MiB. KB, MB, GB and
+// TB count in 1024s, as du -h and local-athena's own messages do, and are
+// the same as KiB, MiB, GiB and TiB.
+func parseSize(s string) (int64, error) {
+	bad := fmt.Errorf("%q is not a size such as 20GB or 500MB", s)
+	num, unit := s, ""
+	for i, r := range s {
+		if (r < '0' || r > '9') && r != '.' {
+			num, unit = s[:i], strings.TrimSpace(s[i:])
+			break
+		}
+	}
+	mult := map[string]float64{"kb": 1 << 10, "kib": 1 << 10, "mb": 1 << 20, "mib": 1 << 20, "gb": 1 << 30, "gib": 1 << 30, "tb": 1 << 40, "tib": 1 << 40}[unit]
+	n, err := strconv.ParseFloat(num, 64)
+	if mult == 0 || err != nil || n < 0 || strings.Count(num, ".") > 1 {
+		return 0, bad
+	}
+	b := n * mult
+	if b > maxKeepBytes {
+		return 0, fmt.Errorf("%q: at most 1024TB", s)
+	}
+	return int64(b), nil
+}
+
+// humanSize is HumanBytes, without the .0 of a whole number.
+func humanSize(n int64) string {
+	h := s3sync.HumanBytes(n)
+	if strings.Contains(h, ".0 ") {
+		h = strings.Replace(h, ".0 ", " ", 1)
+	}
+	return h
 }
 
 // keptLine says what --keep did on a load, or "" if it did nothing.
-func keptLine(st engine.LoadStats, keep time.Duration) string {
+func keptLine(st engine.LoadStats, keep keepSpec) string {
 	if st.KeptFrom == "" {
+		if keep.Bytes > 0 && st.KeptBytes > 0 {
+			return fmt.Sprintf("Keeping %s (--keep): all of the logs fit, about %s", keep, humanSize(st.KeptBytes))
+		}
 		return ""
 	}
 	from := strings.TrimSuffix(st.KeptFrom, ":00")
@@ -1214,9 +1301,15 @@ func keptLine(st engine.LoadStats, keep time.Duration) string {
 	if st.CopiesDeleted > 0 {
 		did = append(did, fmt.Sprintf("%s deleted (%s)", plural(st.CopiesDeleted, "older S3 download"), s3sync.HumanBytes(st.CopyBytesDeleted)))
 	}
-	line := fmt.Sprintf("Keeping %s (--keep): logs from %s UTC on", humanDuration(keep), from)
+	line := fmt.Sprintf("Keeping %s (--keep): logs from %s UTC on", keep, from)
+	if keep.Bytes > 0 && st.KeptBytes > 0 {
+		line += ", about " + humanSize(st.KeptBytes)
+	}
 	if len(did) > 0 {
 		line += "; " + strings.Join(did, ", ")
+	}
+	if st.KeepOver {
+		line += fmt.Sprintf("; the newest hour alone takes more than %s, and is kept", humanSize(keep.Bytes))
 	}
 	return line
 }
@@ -1481,7 +1574,7 @@ func recentDates(d engine.DateRange, now time.Time) engine.DateRange {
 
 // followReport prints what each --follow check found: new files, and a
 // failure once (not every minute while it lasts), then when it is over.
-func followReport(last engine.LoadStats, keep time.Duration) func(engine.LoadStats, error) {
+func followReport(last engine.LoadStats, keep keepSpec) func(engine.LoadStats, error) {
 	var failing string
 	// What the terminal calls new logs: more or fewer rows or files, or a
 	// newer entry. The generation also moves for event markers, which aren't.
@@ -1736,7 +1829,7 @@ func printStats(st engine.LoadStats, o engine.Options) {
 	if !o.Lazy && o.DBPath != "" {
 		eprintf(" (%d new", st.FilesLoadedNow)
 		switch {
-		case st.FilesRemoved > 0 && o.Keep > 0:
+		case st.FilesRemoved > 0 && (o.Keep > 0 || o.KeepBytes > 0):
 			eprintf(", %d gone or older than --keep", st.FilesRemoved)
 		case st.FilesRemoved > 0:
 			eprintf(", %d gone", st.FilesRemoved)
@@ -1747,7 +1840,7 @@ func printStats(st engine.LoadStats, o engine.Options) {
 		eprintf(", %v to %v UTC", st.MinTime, st.MaxTime)
 	}
 	eprintf(" in %.1fs\n", st.Seconds)
-	if line := keptLine(st, o.Keep); line != "" {
+	if line := keptLine(st, keepSpec{o.Keep, o.KeepBytes}); line != "" {
 		eprintln(line)
 	}
 	if len(st.Tables) > 1 {

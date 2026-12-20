@@ -1639,7 +1639,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cloudfront-realtime-fields` | all 43 | the fields your CloudFront real-time log configuration takes, as `aws cloudfront get-realtime-log-config` lists them (see [CloudFront real-time logs](#cloudfront-real-time-logs)) |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history, the key for [redacted copies](#redacted-copies) |
-| `--keep` | | keep only this much of the logs, counted back from the newest (`14d`, `36h`…; at least `1h`): older rows leave the cache, older S3 downloads are deleted and not fetched again, and your own files are never touched; see [Keeping only recent logs](#keeping-only-recent-logs) |
+| `--keep` | | keep only this much of the logs, counted back from the newest: an age (`14d`, `36h`…; at least `1h`), a size (`20GB`…; at least `100MB`: the cache file and the S3 downloads), or both (`14d,20GB`, whichever keeps less). Older rows leave the cache, older S3 downloads are deleted and not fetched again, and your own files are never touched; see [Keeping only recent logs](#keeping-only-recent-logs) |
 | `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--routes` | | a file of route patterns (`/users/{id}/orders`, one per line) or an OpenAPI description (JSON or YAML) to group the dashboard's paths by (see [Route rules](#route-rules)) |
@@ -1760,15 +1760,18 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
 
 `--cache-max-age` removes a source's cache when no run has used it for a
 while. A source you do use (a bucket you follow, say) keeps growing
-instead: `--keep` caps it by age.
+instead: `--keep` caps it by age, by size, or both.
 
 ```bash
 local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --follow --keep 14d
 local-athena ./logs --keep 36h
+local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --follow --keep 20GB
+local-athena ./logs --keep 14d,20GB
 ```
 
 ```text
 Keeping 14 days (--keep): logs from 2026-12-06 14:00 UTC on; 1,234,567 older rows dropped, 340 older S3 downloads deleted (120.5 MB)
+Keeping at most 20 GB (--keep): logs from 2026-12-09 03:00 UTC on, about 19.8 GB; 2,345,678 older rows dropped, 96 older S3 downloads deleted (1.9 GB)
 ```
 
 - The 14 days count back from the newest log, or from now if that is
@@ -1794,8 +1797,26 @@ Keeping 14 days (--keep): logs from 2026-12-06 14:00 UTC on; 1,234,567 older row
   on disk are imported again (and the S3 days downloaded again) on the
   next run. S3 downloads are shared by every run on the cache folder, so a
   run without `--keep` on the same prefix downloads them again too.
-- It needs imported tables, so not with `--lazy`. With `--no-cache` it
-  caps memory the same way.
+- **By size.** `--keep 20GB` keeps the newest logs that fit in 20 GB:
+  the cache database's used space and the S3 downloads, counted back
+  from the newest hour, and cut at the earliest hour that fits. The
+  database's space is shared out over its rows by hour, so the figure is
+  an estimate ("about"); it is measured again when new logs come in, and
+  may cut a little more then. The newest hour always stays, even if it
+  alone takes more (the line says so). Sizes count in 1024s, as `du -h`
+  does (`GB` and `GiB` are the same), from `100MB` up; `KB`, `MB`, `GB`
+  and `TB` are understood, with decimals (`1.5TB`).
+- **Both.** `--keep 14d,20GB` keeps at most 14 days and at most 20 GB:
+  whichever cut is later wins.
+- On the S3 side a size limit downloads only the newest days whose files
+  fit in it together (the downloads count towards the limit, so more could
+  not be kept), and a first run with no age lists the whole prefix to find
+  them.
+- A larger size, like a longer age, imports again the files still on
+  disk and downloads again from S3 what it now covers.
+- It needs imported tables, so not with `--lazy`. With `--no-cache` an age
+  caps memory the same way; a size then counts the S3 downloads only, as
+  there is no database file.
 
 ## Development
 

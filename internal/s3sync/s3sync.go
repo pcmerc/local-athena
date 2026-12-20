@@ -112,6 +112,11 @@ type Options struct {
 	// With no start date, it first lists only those days back from today,
 	// and the whole prefix if they hold nothing (logs that stopped).
 	Keep time.Duration
+	// KeepBytes, if set, downloads only the newest days whose keys take
+	// no more than that many bytes together (engine.KeepDays): a size
+	// limit of --keep keeps no more of them, since the copies count
+	// towards it. With Keep too, both narrow the days.
+	KeepBytes int64
 
 	Profile  string // AWS shared-config profile
 	Region   string // bucket region; detected when empty
@@ -309,7 +314,8 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 	}
 
 	var todo []object
-	var newest time.Time // the newest day a listed key is from
+	var newest time.Time           // the newest day a listed key is from
+	byDay := map[time.Time]int64{} // the bytes of the listed keys of each day
 	refuse := func(key string, err error) {
 		res.Refused++
 		if res.Refused <= maxReported {
@@ -370,8 +376,11 @@ list:
 					continue
 				}
 				prog.Listed++
-				if day, ok := engine.PathDate(strings.TrimPrefix(key, o.URI.DirPrefix())); ok && day.After(newest) {
-					newest = day
+				if day, ok := engine.PathDate(strings.TrimPrefix(key, o.URI.DirPrefix())); ok {
+					if day.After(newest) {
+						newest = day
+					}
+					byDay[day] += size
 				}
 				if st, err := root.Stat(rel); err == nil && st.Mode().IsRegular() && st.Size() == size {
 					continue // log files never change once written
@@ -402,8 +411,16 @@ list:
 			goto list
 		}
 	}
+	var from time.Time // keys from days before it are not downloaded
 	if o.Keep > 0 && !newest.IsZero() {
-		from := engine.KeepFrom(newest, now, o.Keep)
+		from = engine.KeepFrom(newest, now, o.Keep)
+	}
+	if o.KeepBytes > 0 {
+		if f := engine.KeepDays(byDay, o.KeepBytes); f.After(from) {
+			from = f
+		}
+	}
+	if !from.IsZero() {
 		kept := todo[:0]
 		for _, obj := range todo {
 			if day, ok := engine.PathDate(strings.TrimPrefix(obj.key, o.URI.DirPrefix())); ok && day.Before(from) {
