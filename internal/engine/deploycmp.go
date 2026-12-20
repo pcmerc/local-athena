@@ -129,7 +129,9 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 	// run here bind them as parameters (whereArgs, ntArgs).
 	where := strings.Join(append([]string{span}, sc.conds...), "\n  AND ")
 	var whereArgs, ntArgs sqlArgs
-	bound, err := e.httpConds(spec, t, f, whereArgs.bind)
+	// sc.filter, not f: a redacted link's labels turned back into values,
+	// as in sc.conds, so both kinds of query count the same requests.
+	bound, err := e.httpConds(spec, t, sc.filter, whereArgs.bind)
 	if err != nil {
 		return nil, err
 	}
