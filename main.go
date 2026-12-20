@@ -41,6 +41,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/notify"
 	"github.com/pcmerc/local-athena/internal/private"
 	"github.com/pcmerc/local-athena/internal/queries"
+	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/repl"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -189,7 +190,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
-	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
+	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
 	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
@@ -198,7 +199,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes) or suspects (each new scanner, prober or fake crawler in the newest 15 minutes); repeat it or separate rules with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), suspects (each new scanner, prober or fake crawler in the newest 15 minutes) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); repeat it or separate rules with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this HTTPS `webhook`: a Slack incoming webhook, or any other URL as JSON (slack: or json: in front picks); env:NAME reads the URL from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
@@ -644,6 +645,15 @@ func runMain(args []string, mode string) error {
 	}
 	if opts.IPRanges, err = openIPRanges(c.ipranges, c.cacheDir); err != nil {
 		return err
+	}
+	// The web UI's redacted copies are labelled with a key of this user's
+	// own, in the cache folder; made the first time.
+	if c.execute == "" && !c.repl && !c.check && !c.export {
+		rd, err := redact.Open(c.cacheDir)
+		if err != nil {
+			eprintf("Redacted reports, downloads and links are off: %v\n", err)
+		}
+		opts.Redactor = rd
 	}
 
 	// This run's cache is marked as used before anything unused is removed,
@@ -1582,7 +1592,7 @@ func printStats(st engine.LoadStats, o engine.Options) {
 		}
 	}
 	if len(st.RollupsBuilt) > 0 {
-		eprintf("Summed %s by the minute in %.1fs: the dashboard reads these summaries for ranges over 3 hours.\n",
+		eprintf("Summed %s by the minute, and by the hour per path and target, in %.1fs: the dashboard reads these summaries for ranges over 3 hours.\n",
 			strings.Join(st.RollupsBuilt, ", "), st.RollupSeconds)
 	}
 	for _, t := range st.Tables {

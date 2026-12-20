@@ -156,6 +156,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `requests<100/10m` | fewer than 100 requests came in during the newest 10 minutes (or `requests>…` for a surge) |
 | `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
 | `suspects` | a new scanner, prober or fake crawler turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
+| `anomaly` | for 15 minutes, the 5xx rate or p95 stays above its normal range, or requests below it (`anomaly/30m` for 30 minutes) |
+| `anomaly:5xx` | the 5xx rate alone stays above its normal range (also `anomaly:p95`; `anomaly:requests` both ways, drops and spikes) |
 
 - A window other than 5 minutes goes after a slash: `5xx>1%/15m` (1m to 24h).
   It ends at the newest log entry, not at the clock, since logs arrive late.
@@ -179,6 +181,18 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   finds more while it fires. A client counts as new again after a day
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
+- `anomaly` needs no threshold: it compares the newest logs with the
+  [normal range](#the-browser-ui) the charts shade, the same time of day on
+  each of the previous 7 days. It looks at the newest whole 5-minute
+  buckets up to the newest log entry (three for 15 minutes; give how long in
+  5-minute steps, `/5m` to `/24h`), and fires when a figure is outside the
+  range the bad way in every one of them, by the margin the charts mark a
+  bucket out with. A spike in traffic alone doesn't fire the bare rule:
+  campaigns, crawlers and retries make plenty. With logs from fewer than 3
+  earlier days at that time there is no normal range yet, and it stays
+  quiet. (`Alert anomaly: 5xx 6.1% (normal up to 0.4%), outside the normal
+  range for 15 min (the newest 15 min of logs, to 10:45 UTC, against the
+  same time on the previous 7 days) in alb_logs`)
 - When an alert starts, and when it is resolved:
   - the terminal prints a line (`Alert 5xx>2%: 5xx 6.1%, over 2% (31 of 509 requests in the newest 5m of logs) in alb_logs`);
   - an [event marker](#the-browser-ui) is added at that time, so the chart
@@ -372,7 +386,7 @@ scrape_configs:
 | `local_athena_files_unknown`, `local_athena_files_skipped` | files left out: no known format, or unreadable |
 | `local_athena_data_changes_total`, `local_athena_data_changed_time_seconds` | loads that changed the data, and when the last one did |
 | `local_athena_follow_last_check_time_seconds`, `local_athena_follow_failures`, `local_athena_follow_interval_seconds` | with `--follow`: the last check for new logs, and checks in a row that failed |
-| `local_athena_alert_firing`, `local_athena_alert_value`, `local_athena_alert_fired_total`, `local_athena_alert_check_failed` | with `--alert` (and `--slo` burn rates), per `rule`, `table` and `metric`: firing or not, the last value (percent for 5xx and 4xx, seconds for latency and `stale`, a count for `requests`), how often it fired |
+| `local_athena_alert_firing`, `local_athena_alert_value`, `local_athena_alert_fired_total`, `local_athena_alert_check_failed` | with `--alert` (and `--slo` burn rates), per `rule`, `table` and `metric`: firing or not, the last value (percent for 5xx and 4xx, seconds for latency and `stale`, a count for `requests`, for `anomaly` how many times the normal range's edge, 0 within it), how often it fired |
 | `local_athena_queries_total`, `local_athena_query_failures_total`, `local_athena_query_seconds_total` | SQL run from the UI, pinned panels and the terminal |
 | `local_athena_info`, `local_athena_start_time_seconds` | versions (labels), and when it started |
 
@@ -754,7 +768,40 @@ It opens on the **Dashboard**, built for "what just happened?":
   they sit in code spans, so a URL or an `@name` in one is not made a link
   or a mention once pasted into GitHub or Jira. A report holds
   what the dashboard shows, which can include client IPs and user agents:
-  check it before posting it anywhere public.
+  check it before posting it anywhere public, or [redact](#redacted-copies) it.
+
+#### Redacted copies
+
+**Redact** (top right, and in the **Report** menu) makes what you share
+from the browser safe to hand to someone outside: reports, **Download CSV**,
+**Copy link** and curl commands. The screen keeps showing the logs as they
+are; the buttons that share say *redacted* while it is on.
+
+- **IP addresses become labels**, such as `client-7f3a9c21`,
+  `target-1b2c3d4e:8080` or `ip-…`: the same address gets the same label
+  everywhere in a report and in every report, so you can still tell one
+  client from another. So do user names (`user-…`, CloudTrail's *who*),
+  e-mail addresses, AWS account IDs and access key IDs.
+- **Query strings and user agents are left out**, and so are cookies,
+  headers, WAF match details and CloudTrail's request parameters.
+- **Paths are patterns**: `/orders/{n}`, `/u/{uuid}/avatar`,
+  `/reset/{token}` (long hex, JWT-like or mixed-case-and-digits segments),
+  `{email}` and `{ip}`.
+- Reports leave out each panel's SQL (it holds the filters' values), and
+  folders on this computer show only their last name.
+- Copied curl commands keep the method, host and path pattern and tell you
+  to put the real values back before running one.
+- A **redacted link** carries the labels in its filters. It opens the same
+  dashboard here, where local-athena turns a label back into the address or
+  user agent it stands for; anywhere else the label matches nothing.
+
+The labels are an HMAC of the value with a key made the first time, kept
+as `redact.key` in the cache folder (readable by you only; local-athena
+refuses one others can read). Without the key nobody can tell which address
+a label stands for, even by trying every IPv4 address. Delete the file to
+start over with new labels. Redaction replaces the values it knows the
+shape or column of; a name typed into free text, or in a path segment that
+looks like a word, stays, so give a report a last look before it goes out.
 
 The dashboard works for ALB, Classic Load Balancer, CloudFront, S3 access,
 Nginx/Apache and API Gateway logs, with each one's own columns and words:
@@ -1046,7 +1093,11 @@ The **SQL** view:
   shown). In both, text that starts with `=`, `+`, `-`, `@`, a tab or a CR
   gets a `'` in front, so a spreadsheet shows it rather than running it as a
   formula (log fields are anyone's); numbers and a bare `-` stay as they
-  are. The CLI's `--format csv` writes values unchanged.
+  are. The CLI's `--format csv` writes values unchanged. With **Redact** on,
+  the download is [redacted](#redacted-copies) by column name: `client_ip`,
+  `remoteip`, `srcaddr` and the like become labels, `request_url` and `path`
+  patterns, `user_agent` and `query_string` are left out, and any other text
+  loses the addresses, e-mail addresses and account IDs in it.
 - **Chart** any result: a line over time when there's a time column, bars per
   value otherwise. Pick the X column and which number columns to plot; each
   tab remembers its choice.
@@ -1406,16 +1457,16 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
 | `--rebuild` | | throw the cache away and import everything again |
-| `--rollups` | `auto` | per-minute summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-per-minute-summaries)) |
+| `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
 | `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `web`, `apigw`, `vpc`, `waf` or `cloudtrail` |
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
-| `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history |
+| `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history, the key for [redacted copies](#redacted-copies) |
 | `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once) |
-| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--alert` | | with `--follow` or `check`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow` and `check` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also post alerts to this HTTPS webhook: Slack, or JSON to any other URL; `env:NAME` reads it from a variable (see [Sending alerts](#sending-alerts-to-slack-or-a-webhook)); repeatable |
@@ -1437,34 +1488,49 @@ table, so the table always matches what is on disk. The cache is a regular
 DuckDB database, so you can open it with the `duckdb` CLI as well. Only one
 process can have it open for writing at a time.
 
-### Big tables: per-minute summaries
+### Big tables: summaries
 
 Once an HTTP log table reaches 5 million rows, local-athena also keeps
-per-minute summaries of it in the cache: requests by status, bytes, how long
-each part of a request took, and a histogram of response times. The first run
-past that size builds them (under a second for 6 million rows on 4 cores);
-after that each import sums again only the minutes its new or removed files
-touch.
+summaries of it in the cache:
+
+- per minute: requests by status, bytes, how long each part of a request
+  took, and a histogram of response times;
+- per hour, for each path (as the dashboard groups them, `{n}` and `{uuid}`)
+  and each target: the same counts and times, and a histogram.
+
+The first run past that size builds them (about 2 seconds for 6 million rows
+on 4 cores); after that each import sums again only the minutes and hours its
+new or removed files touch. A table with so many different paths that the
+hourly summaries would hold a quarter as many rows as the table goes without
+them.
 
 The dashboard reads them for ranges over 3 hours, with no filter or only the
 group and source pickers:
 
 - Counts, error rates, bytes and the latency heatmap stay exact.
-- p50, p95 and p99 come from the histogram, within a few percent, and show a
-  ≈ (the status line says so too, and so does a saved report).
+- The totals, the charts and the lists of paths, slowest paths, where the time
+  goes and targets read them. Their p50, p95 and p99 come from the histograms,
+  within a few percent, and show a ≈ (the status line, the lists' notes and a
+  saved report say so too).
 - The normal range on the charts reads them at any range, its p95 with a ≈ in
   the tooltip.
 - Shorter ranges, and any other filter, read the table as before.
 
-They speed up the figures and charts, not the top-10 lists (paths, clients,
-suspicious clients, what changed, TLS), which still read the table: on 6
-million ALB rows over 30 days and 4 cores, the totals went from 0.7 s to
-0.2 s, but the whole dashboard only from about 9.7 s to 8.7 s.
+The lists that count distinct clients (user agents, kinds of client, TLS),
+and those of clients, suspicious clients and what changed, still read the
+table: a sum per hour can't say how many different clients there were. On 6
+million ALB rows over 30 days and 4 cores, the paths list went from 0.5 s to
+0.14 s, the slowest paths from 0.6 s to 0.04 s and where the time goes from
+0.4 s to 0.01 s.
+
+The dashboard draws its figures and charts as soon as they are in, under a
+second there, and fills in each list as it is done; the whole dashboard took
+about 8.5 s instead of 10.5 s.
 
 `--rollups on` keeps them for tables of any size, and `--rollups off` for
 none (it drops any already kept). They live in internal tables
-(`_local_athena_rollup_*`) that the schema doesn't list, and `--lazy` never
-builds them.
+(`_local_athena_rollup_*`, `_local_athena_hourly_*`) that the schema doesn't
+list, and `--lazy` never builds them.
 
 ### Cleaning up the cache
 
@@ -1489,7 +1555,8 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
 ```
 
 - Only cache databases (`db/`) and S3 downloads (`s3/`) are removed. GeoIP
-  databases, dashboard events, saved queries and the REPL history stay.
+  databases, dashboard events, saved queries, the REPL history and the
+  redaction key stay.
 - S3 downloads are judged file by file: a file goes only when no source
   that covers it (an `s3://` prefix it is under) has been used within the
   age, so a longer prefix you still use keeps its files.

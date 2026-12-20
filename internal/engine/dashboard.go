@@ -166,6 +166,9 @@ func comparison(compare string, from, to time.Time) (mode string, start time.Tim
 type DashboardPanel struct {
 	SQL    string  `json:"sql"`
 	Result *Result `json:"result"`
+	// Approx: its percentiles were read from hourly summaries, so are
+	// within a few percent; its counts are exact.
+	Approx bool `json:"approx,omitempty"`
 }
 
 // Dashboard is everything the incident view draws.
@@ -225,6 +228,8 @@ type Dashboard struct {
 	GeoIP         bool    `json:"geoip"` // countries and networks are on show
 	TraceIDColumn string  `json:"trace_id_column"`
 	ElapsedMS     float64 `json:"elapsed_ms"`
+	// Pending: in a stream, the list panels still to come.
+	Pending []string `json:"pending,omitempty"`
 }
 
 // The TLS panels. oldTLS: versions browsers and AWS's current policies no
@@ -614,13 +619,17 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	if err := req.Filter.check(); err != nil {
 		return nil, err
 	}
+	f, err := e.unlabel(ctx, t, spec, board, from, to, req.Filter)
+	if err != nil {
+		return nil, err
+	}
 	var conds []string
 	if board != nil {
-		if conds, err = board.where(req.Filter, t, e.opts.GeoIP != nil); err == nil {
-			conds, err = e.sourceCond(conds, req.Filter.Source, quote)
+		if conds, err = board.where(f, t, e.opts.GeoIP != nil); err == nil {
+			conds, err = e.sourceCond(conds, f.Source, quote)
 		}
 	} else {
-		conds, err = e.httpConds(spec, t, req.Filter, quote)
+		conds, err = e.httpConds(spec, t, f, quote)
 	}
 	if err != nil {
 		return nil, err
@@ -653,13 +662,60 @@ func (e *Engine) sourceCond(conds []string, source string, lit func(string) stri
 
 // Dashboard runs the incident view's queries for one table and time range.
 func (e *Engine) Dashboard(ctx context.Context, req DashboardRequest) (*Dashboard, error) {
+	return e.dashboard(ctx, req, nil)
+}
+
+// PanelUpdate is a list panel a stream sends after the dashboard: its SQL
+// and result, or why it failed.
+type PanelUpdate struct {
+	Name   string  `json:"panel"`
+	SQL    string  `json:"sql,omitempty"`
+	Result *Result `json:"result,omitempty"`
+	Approx bool    `json:"approx,omitempty"`
+	Error  string  `json:"error,omitempty"`
+}
+
+// listPanels are the dashboard's lists, in the order the page shows them.
+// A stream sends them after the figures and charts.
+var listPanels = []string{"changes", "errors", "paths", "targets", "slow_paths", "time_paths",
+	"clients", "countries", "networks", "ua_kinds", "user_agents", "suspects",
+	"tls", "tls_policy", "tls_clients", "requests"}
+
+// listWorkers: how many lists a stream runs at once. Each query uses every
+// core already, so more at once would only finish them all later.
+const listWorkers = 2
+
+// dashStream is where DashboardStream sends what it has.
+type dashStream struct {
+	first func(*Dashboard) error
+	late  func(PanelUpdate) error
+}
+
+// DashboardStream is Dashboard for a page that draws as it goes. first
+// gets the dashboard once its figures, charts and markers are in, with
+// Pending naming the list panels still to come; late then gets each of
+// those as it is done, in about that order. A list panel that fails comes
+// with its error, and the rest go on. The error returned is the
+// dashboard's, before first is called; or the first one first or late
+// returns; or ErrCancelled.
+func (e *Engine) DashboardStream(ctx context.Context, req DashboardRequest, first func(*Dashboard) error, late func(PanelUpdate) error) error {
+	_, err := e.dashboard(ctx, req, &dashStream{first, late})
+	return err
+}
+
+// dashboard is Dashboard, or with stream, DashboardStream.
+func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *dashStream) (*Dashboard, error) {
 	started := time.Now()
 	sc, err := e.scope(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	if sc.board != nil {
-		return e.board(ctx, sc, req, started)
+		d, err := e.board(ctx, sc, req, started)
+		if err == nil && stream != nil {
+			err = stream.first(d)
+		}
+		return d, err
 	}
 	tbl, spec, t := sc.tbl, sc.spec, sc.tbl.name
 	dataFrom, dataTo, from, to, conds := sc.dataFrom, sc.dataTo, sc.from, sc.to, sc.conds
@@ -812,7 +868,7 @@ LIMIT 10`),
 FROM {t}
 WHERE {where}
 GROUP BY 1
-ORDER BY "5xx" DESC, "4xx" DESC, requests DESC
+ORDER BY "5xx" DESC, "4xx" DESC, requests DESC, path
 LIMIT 10`),
 
 		"slow_paths": q(`SELECT {path} AS path,
@@ -825,7 +881,7 @@ WHERE {where}
   AND {ok}
 GROUP BY 1
 HAVING count(*) >= 5
-ORDER BY p95_s DESC
+ORDER BY p95_s DESC, path
 LIMIT 10`),
 
 		"targets": q(`SELECT {target} AS {target_col},
@@ -835,7 +891,7 @@ LIMIT 10`),
 FROM {t}
 WHERE {where}
 GROUP BY 1
-ORDER BY {target_order}, requests DESC
+ORDER BY {target_order}, requests DESC, {target_col}
 LIMIT 10`),
 
 		// Each user agent read once (ua-parser's rules, bundled).
@@ -1012,7 +1068,7 @@ SELECT path, count(*) AS requests,
        ` + strings.Join(phaseAvgs, ",\n       ") + `
 FROM r
 GROUP BY 1
-ORDER BY seconds DESC
+ORDER BY seconds DESC, path
 LIMIT 10`)
 	}
 	// The normal range: what the previous days looked like at the same time
@@ -1026,10 +1082,18 @@ LIMIT 10`)
 			queries["baseline"] = q(baselineSQL)
 		}
 	}
+	// approx: the lists whose percentiles come from hourly summaries.
+	approx := map[string]bool{}
 	if useRollup {
 		queries["totals"] = q(rollupTotalsSQL(t, spec, from, to, cmpFrom, cmpTo))
 		queries["series"] = q(rollupSeriesSQL(t, spec, from, to))
 		queries["latency_heat"] = q(rollupLatencyHeatSQL(t, from, to))
+		if e.hasHourly(t) {
+			for name, sql := range hourlyLists(t, spec, from, to) {
+				queries[name] = q(sql)
+				approx[name] = name != "time_paths"
+			}
+		}
 	}
 	if spec.TLSProtocol != "" {
 		tq := strings.NewReplacer("{tls_proto}", tlsExpr(spec.TLSProtocol), "{tls_cipher}", tlsExpr(spec.TLSCipher))
@@ -1092,6 +1156,20 @@ LIMIT 50`)
 		Phases:        phaseNames,
 		Events:        e.Events(from, to, maxDashEvents),
 	}
+	// The lists, in the page's order; the rest are the figures and charts.
+	var core, lists []dashQuery
+	for _, name := range listPanels {
+		if q, ok := queries[name]; ok {
+			lists = append(lists, dashQuery{name, q})
+			delete(queries, name)
+		}
+	}
+	for name, q := range queries {
+		core = append(core, dashQuery{name, q})
+	}
+	if stream == nil {
+		core, lists = append(core, lists...), nil
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
@@ -1099,40 +1177,29 @@ LIMIT 50`)
 		mu       sync.Mutex
 		firstErr error
 	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	// set keeps what a query found, or its error if it is the first.
+	set := func(what string, err error, keep func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s: %w", what, err)
+				cancel()
+			}
+			return
+		}
+		keep()
+	}
+	wg.Go(func() {
 		ds, err := e.deploys(ctx, t, spec, req.Filter.Group, from, to, dataFrom, dataTo)
-		mu.Lock()
-		defer mu.Unlock()
-		if err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("deploys: %w", err)
-				cancel()
-			}
-			return
-		}
-		d.Deploys = ds
-	}()
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+		set("deploys", err, func() { d.Deploys = ds })
+	})
+	wg.Go(func() {
 		cs, err := e.infraChanges(ctx, from, to)
-		mu.Lock()
-		defer mu.Unlock()
-		if err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("CloudTrail changes: %w", err)
-				cancel()
-			}
-			return
-		}
-		d.Changes = cs
-	}()
+		set("CloudTrail changes", err, func() { d.Changes = cs })
+	})
 	if len(e.opts.SLOs) > 0 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			var out []SLOStatus
 			var err error
 			for _, s := range e.opts.SLOs {
@@ -1142,34 +1209,14 @@ LIMIT 50`)
 				}
 				out = append(out, st)
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("slos: %w", err)
-					cancel()
-				}
-				return
-			}
-			d.SLOs = out
-		}()
+			set("slos", err, func() { d.SLOs = out })
+		})
 	}
-	for name, q := range queries {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			res, err := e.Query(ctx, q, 10000, "")
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("%s: %w", name, err)
-					cancel()
-				}
-				return
-			}
-			d.Panels[name] = &DashboardPanel{SQL: q + ";", Result: res}
-		}()
+	for _, q := range core {
+		wg.Go(func() {
+			res, err := e.Query(ctx, q.sql, 10000, "")
+			set(q.name, err, func() { d.Panels[q.name] = &DashboardPanel{SQL: q.sql + ";", Result: res, Approx: approx[q.name]} })
+		})
 	}
 	wg.Wait()
 	if firstErr != nil {
@@ -1185,5 +1232,90 @@ LIMIT 50`)
 	}
 	delete(d.Panels, "groups")
 	d.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
-	return d, nil
+	if stream == nil {
+		return d, nil
+	}
+	for _, q := range lists {
+		d.Pending = append(d.Pending, q.name)
+	}
+	if err := stream.first(d); err != nil {
+		return d, err
+	}
+	// d is sent: the lists go out on their own.
+	err = e.runPanels(ctx, lists, listWorkers, func(name string, p *DashboardPanel, err error) error {
+		switch {
+		case ctx.Err() != nil || errors.Is(err, ErrCancelled):
+			return ErrCancelled
+		case err != nil:
+			return stream.late(PanelUpdate{Name: name, Error: err.Error()})
+		}
+		return stream.late(PanelUpdate{Name: name, SQL: p.SQL, Result: p.Result, Approx: approx[name]})
+	})
+	return d, err
+}
+
+// dashQuery is a dashboard panel's name and SQL.
+type dashQuery struct{ name, sql string }
+
+// runPanels runs qs, workers at a time in their order, and hands each one
+// to done as it finishes, one at a time. It stops at the first error done
+// returns, and returns it; or ErrCancelled if ctx ends before all are done.
+func (e *Engine) runPanels(ctx context.Context, qs []dashQuery, workers int, done func(name string, p *DashboardPanel, err error) error) error {
+	if len(qs) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type finished struct {
+		name string
+		p    *DashboardPanel
+		err  error
+	}
+	next := make(chan dashQuery)
+	out := make(chan finished)
+	go func() {
+		defer close(next)
+		for _, q := range qs {
+			select {
+			case next <- q:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	var wg sync.WaitGroup
+	for range max(1, min(workers, len(qs))) {
+		wg.Go(func() {
+			for q := range next {
+				res, err := e.Query(ctx, q.sql, 10000, "")
+				f := finished{name: q.name, err: err}
+				if err == nil {
+					f.p = &DashboardPanel{SQL: q.sql + ";", Result: res}
+				}
+				select {
+				case out <- f:
+				case <-ctx.Done():
+					return
+				}
+			}
+		})
+	}
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+	var stop error
+	handed := 0
+	for f := range out {
+		if stop == nil {
+			handed++
+			if stop = done(f.name, f.p, f.err); stop != nil {
+				cancel()
+			}
+		}
+	}
+	if stop == nil && handed < len(qs) {
+		return ErrCancelled
+	}
+	return stop
 }

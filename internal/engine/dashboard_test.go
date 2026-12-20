@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -221,5 +223,89 @@ func TestDashboardRequestLimits(t *testing.T) {
 		if _, err := e.Trace(ctx, req); err == nil || errors.Is(err, ErrNotFound) {
 			t.Errorf("%+v: %v", req, err)
 		}
+	}
+}
+
+// A stream sends the figures and charts first, then every list, and ends
+// up with the panels Dashboard gives.
+func TestDashboardStream(t *testing.T) {
+	e := dashboardFixture(t, false)
+	ctx := context.Background()
+	req := DashboardRequest{From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"}
+	whole, err := e.Dashboard(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if whole.Pending != nil {
+		t.Errorf("Dashboard left panels pending: %v", whole.Pending)
+	}
+	var first *Dashboard
+	var late []string
+	err = e.DashboardStream(ctx, req, func(d *Dashboard) error {
+		first = d
+		return nil
+	}, func(p PanelUpdate) error {
+		if first == nil {
+			t.Error("a list came before the dashboard")
+		}
+		if p.Error != "" || p.Result == nil || p.SQL == "" {
+			t.Errorf("%s: %+v", p.Name, p)
+		}
+		late = append(late, p.Name)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"totals", "series", "latency_heat", "target_heat"} {
+		if first.Panels[name] == nil {
+			t.Errorf("%s did not come first", name)
+		}
+	}
+	for _, name := range first.Pending {
+		if first.Panels[name] != nil {
+			t.Errorf("%s is pending and there", name)
+		}
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(late)), slices.Sorted(slices.Values(first.Pending))) {
+		t.Errorf("sent %v, pending %v", late, first.Pending)
+	}
+	all := slices.Collect(maps.Keys(first.Panels))
+	all = append(all, late...)
+	if !slices.Equal(slices.Sorted(slices.Values(all)), slices.Sorted(maps.Keys(whole.Panels))) {
+		t.Errorf("stream had %v, Dashboard %v", slices.Sorted(slices.Values(all)), slices.Sorted(maps.Keys(whole.Panels)))
+	}
+	if !slices.Contains(first.Pending, "paths") || first.Pending[0] != "changes" || len(first.Groups) != 1 {
+		t.Errorf("pending %v, groups %v", first.Pending, first.Groups)
+	}
+
+	// What first or late returns stops the stream.
+	stop := errors.New("page gone")
+	if err := e.DashboardStream(ctx, req, func(*Dashboard) error { return stop }, func(PanelUpdate) error {
+		t.Error("a list after first failed")
+		return nil
+	}); err != stop {
+		t.Errorf("first's error: %v", err)
+	}
+	n := 0
+	if err := e.DashboardStream(ctx, req, func(*Dashboard) error { return nil }, func(PanelUpdate) error {
+		n++
+		return stop
+	}); err != stop || n != 1 {
+		t.Errorf("late's error: %v after %d", err, n)
+	}
+	// The dashboard's own errors come before anything is sent.
+	if err := e.DashboardStream(ctx, DashboardRequest{Filter: DashboardFilter{Status: "abc"}}, func(*Dashboard) error {
+		t.Error("sent a dashboard for a bad filter")
+		return nil
+	}, nil); err == nil {
+		t.Error("bad status filter accepted")
+	}
+	// Cancelled while the lists run.
+	cctx, cancel := context.WithCancel(ctx)
+	if err := e.DashboardStream(cctx, req, func(*Dashboard) error { cancel(); return nil }, func(PanelUpdate) error {
+		return nil
+	}); !errors.Is(err, ErrCancelled) {
+		t.Errorf("cancelled: %v", err)
 	}
 }

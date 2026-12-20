@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 // Curl is a command that sends a logged request again, for a POSIX shell
@@ -29,11 +31,24 @@ var ErrNoCurl = errors.New("these logs don't record the request's method and URL
 
 // Curl finds the request req names and builds a curl command for it.
 func (e *Engine) Curl(ctx context.Context, req TraceRequest) (*Curl, error) {
+	return e.curl(ctx, req, nil)
+}
+
+// RedactedCurl is Curl without the query string or user agent, and with
+// the path as a pattern: to show how a request was made, not to send it.
+func (e *Engine) RedactedCurl(ctx context.Context, req TraceRequest) (*Curl, error) {
+	if e.opts.Redactor == nil {
+		return nil, ErrNoRedact
+	}
+	return e.curl(ctx, req, e.opts.Redactor)
+}
+
+func (e *Engine) curl(ctx context.Context, req TraceRequest, rd *redact.Redactor) (*Curl, error) {
 	f, err := e.findRequest(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	c, err := e.curlFor(ctx, f)
+	c, err := e.curlFor(ctx, f, rd)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +60,7 @@ func (e *Engine) Curl(ctx context.Context, req TraceRequest) (*Curl, error) {
 
 // curlFor builds the command for the row f found; nil when its format
 // doesn't log a method and URL.
-func (e *Engine) curlFor(ctx context.Context, f *found) (*Curl, error) {
+func (e *Engine) curlFor(ctx context.Context, f *found, rd *redact.Redactor) (*Curl, error) {
 	tr := f.t.format.Trace
 	if tr == nil || tr.Method == "" || tr.URL == "" {
 		return nil, nil
@@ -69,7 +84,12 @@ func (e *Engine) curlFor(ctx context.Context, f *found) (*Curl, error) {
 	if !u.Valid || u.String == "" {
 		return nil, nil
 	}
-	c := curlCommand(method.String, u.String, agent.String)
+	var c *Curl
+	if rd != nil {
+		c = redactCurl(rd, method.String, u.String)
+	} else {
+		c = curlCommand(method.String, u.String, agent.String)
+	}
 	if f.t.format.Name == "s3" {
 		c.Notes = append(c.Notes, "S3 requests are signed: without your credentials this one is likely to get 403 AccessDenied.")
 	}

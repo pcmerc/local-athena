@@ -28,6 +28,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/logformat"
+	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 // ErrCancelled is returned by a query stopped with Cancel.
@@ -104,6 +105,9 @@ type Options struct {
 	// CallRules pick the CloudTrail calls the dashboard marks on its
 	// charts (DefaultCallRules, say); none marks none.
 	CallRules []CallRule
+	// Redactor, if set, makes redacted copies: ExportRedactedCSV,
+	// RedactedCurl, and labels in a filter turned back into the values.
+	Redactor *redact.Redactor
 	// RollupRows is how many rows an HTTP log table needs before it gets
 	// per-minute summaries, which long dashboard ranges read: 0 means
 	// DefaultRollupRows, -1 never. Lazy tables never have them.
@@ -185,8 +189,9 @@ type Engine struct {
 	statsMu sync.RWMutex // guards stats, tables, generation, changedAt and rollups
 	stats   LoadStats
 	tables  []*tableSet
-	// rollups: the tables whose per-minute summaries are up to date.
-	rollups map[string]bool
+	// rollups: the tables whose per-minute summaries are up to date;
+	// hourlies, those whose hourly summaries of paths and targets are.
+	rollups, hourlies map[string]bool
 	// generation counts the loads that changed the data; changedAt is the
 	// last such load's time.
 	generation uint64
@@ -865,21 +870,32 @@ var plainNumber = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$`)
 // ExportCSV runs sql and writes every row to w as CSV, header first. Cells
 // go through FormulaSafe: the file is for spreadsheets.
 func (e *Engine) ExportCSV(ctx context.Context, query, id string, w io.Writer) error {
+	return e.exportCSV(ctx, query, id, w, nil)
+}
+
+// exportCSV is ExportCSV, each value redacted with rd if it is not nil.
+func (e *Engine) exportCSV(ctx context.Context, query, id string, w io.Writer, rd *redact.Redactor) error {
 	cw := csv.NewWriter(w)
 	n := 0
 	var types []string
 	var out []string
+	var roles []redact.Role
 	err := e.Stream(ctx, query, id, RowFunc{
 		Header: func(cols, t []string) error {
-			types, out = t, make([]string, len(cols))
+			types, out, roles = t, make([]string, len(cols)), make([]redact.Role, len(cols))
 			for i, c := range cols {
 				out[i] = FormulaSafe(c)
+				roles[i] = redact.ColumnRole(c)
 			}
 			return cw.Write(out)
 		},
 		Row: func(vals []any) error {
 			for i, v := range vals {
-				out[i] = FormulaSafe(TextValue(v, types[i]))
+				s := TextValue(v, types[i])
+				if rd != nil && !plainValue(v) {
+					s = rd.Value(roles[i], s)
+				}
+				out[i] = FormulaSafe(s)
 			}
 			if err := cw.Write(out); err != nil {
 				return err

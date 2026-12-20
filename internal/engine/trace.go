@@ -11,6 +11,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 // TraceRequest picks one request to trace: by its ID (an ALB trace ID, a
@@ -210,7 +211,19 @@ func (e *Engine) findRequest(ctx context.Context, req TraceRequest) (*found, err
 			conds = append(conds, "time = CAST("+param(at.UTC().Format(dashTimeLayout))+" AS TIMESTAMP)")
 		}
 		if req.Client != "" {
-			conds = append(conds, "CAST("+tr.Client+" AS VARCHAR) = "+param(req.Client))
+			client := req.Client
+			// A redacted link's client: its label, turned back here.
+			if e.opts.Redactor != nil && !at.IsZero() && strings.HasPrefix(client, "client-") && redact.LabelRe.MatchString(client) {
+				v, err := e.findLabel(ctx, t.name, tr.Client, redact.Client, client, at, at.Add(time.Microsecond))
+				if err != nil {
+					return nil, err
+				}
+				if v == "" {
+					continue
+				}
+				client = v
+			}
+			conds = append(conds, "CAST("+tr.Client+" AS VARCHAR) = "+param(client))
 		}
 		id, order := "NULL", "time"
 		if tr.ID != "" {
@@ -300,7 +313,7 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 		return nil, err
 	}
 	out.Request = p
-	if out.Curl, err = e.curlFor(ctx, f); err != nil {
+	if out.Curl, err = e.curlFor(ctx, f, nil); err != nil {
 		return nil, err
 	}
 

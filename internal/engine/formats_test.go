@@ -433,6 +433,37 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 		t.Errorf("dashboard of a CloudTrail table: %v", err)
 	}
 
+	// With summaries, a long range reads them, in every format, to the
+	// same counts.
+	bigHourly(t)
+	es := open(t, Options{Source: dir, DBPath: filepath.Join(t.TempDir(), "s.duckdb"), RollupRows: 1})
+	if _, err := es.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	long := DashboardRequest{From: "2026-11-01T00:00:00Z", To: "2027-01-01T00:00:00Z"}
+	for _, table := range []string{"alb_logs", "cloudfront_logs", "elb_logs", "s3_access_logs", "web_logs", "apigw_logs"} {
+		req := long
+		req.Table = table
+		s, err := es.Dashboard(ctx, req)
+		if err != nil {
+			t.Fatalf("%s from summaries: %v", table, err)
+		}
+		p, err := e.Dashboard(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !s.Approx || !s.Panels["paths"].Approx || !strings.Contains(s.Panels["targets"].SQL, "_local_athena_hourly_") {
+			t.Errorf("%s: not read from summaries", table)
+		}
+		for _, name := range []string{"paths", "targets", "slow_paths", "time_paths"} {
+			if p.Panels[name] == nil {
+				continue
+			}
+			sameResult(t, table+" "+name, s.Panels[name].Result, p.Panels[name].Result, map[string]float64{
+				"p50_s": 0.12, "p95_s": 0.12, "p99_s": 0.12, "seconds": 1e-3, "share %": 1e-3}, 200)
+		}
+	}
+
 	vpcOnly := t.TempDir()
 	writePlain(t, filepath.Join(vpcOnly, "flows.log"), vpcLines...)
 	e2 := open(t, Options{Source: vpcOnly})
