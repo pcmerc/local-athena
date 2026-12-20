@@ -64,23 +64,35 @@ func (e *Engine) explainBoard(ctx context.Context, sc *dashScope, req ExplainReq
 	bad := boardBad[b.kind]
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
 	sel := fmt.Sprintf("(time >= %s AND time < %s)", tsLiteral(sf), tsLiteral(st))
-	// A board's filters are quoted (or numbers read in Go) in its
-	// conditions; they are filled last, so a value is never read as a
-	// placeholder.
+	// The list shows its SQL, to run again from the SQL view, so it quotes
+	// the filters' values, as the board's panels do; the totals only run
+	// here, so they bind them as parameters, as the HTTP explanation's do.
 	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
+	var args sqlArgs
+	bound, err := b.where(sc.filter, t, e.opts.GeoIP != nil, e.opts.Routes != nil, args.bind)
+	if err == nil {
+		bound, err = e.sourceCond(bound, sc.filter.Source, args.bind)
+	}
+	if err != nil {
+		return nil, err
+	}
+	whereBound := strings.Join(append([]string{inRange}, bound...), "\n  AND ")
 	fields := strings.NewReplacer("{path}", e.pathSQL(b.path), "{group}", b.group, "{bad}", bad.sql)
-	fill := strings.NewReplacer("{t}", t, "{prev_where}", where, "{cur}", sel)
-	q := func(s string) string { return fill.Replace(fields.Replace(s)) }
+	// Filled last, so a filter's value is never read as a placeholder.
+	fill := func(where string) *strings.Replacer {
+		return strings.NewReplacer("{t}", t, "{prev_where}", where, "{cur}", sel)
+	}
+	q := func(s string) string { return fill(where).Replace(fields.Replace(s)) }
 
 	x := &Explanation{Kind: b.kind, Table: t, Unit: bad.unit, BadName: bad.name,
 		From: FormatTime(sf, "TIMESTAMP"), To: FormatTime(st, "TIMESTAMP"),
 		RangeFrom: FormatTime(sc.from, "TIMESTAMP"), RangeTo: FormatTime(sc.to, "TIMESTAMP")}
 	var n, bn, nb, bnb int64
-	err := e.db.QueryRowContext(ctx, q(`SELECT
+	err = e.db.QueryRowContext(ctx, fill(whereBound).Replace(fields.Replace(`SELECT
   count(*) FILTER (WHERE {cur}), count(*) FILTER (WHERE NOT {cur}),
   count(*) FILTER (WHERE {cur} AND {bad}), count(*) FILTER (WHERE NOT {cur} AND {bad})
 FROM {t}
-WHERE {prev_where}`)).Scan(&n, &bn, &nb, &bnb)
+WHERE {prev_where}`)), args...).Scan(&n, &bn, &nb, &bnb)
 	if err != nil {
 		return nil, explainErr(ctx, err)
 	}
