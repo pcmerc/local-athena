@@ -63,6 +63,7 @@ Usage:
   local-athena sample <folder> [--log-format F|all]   write demo logs
   local-athena check <source> --alert RULE [flags]    check alert rules (or --slo burn rates) once; exit 1 if any fires
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
+  local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
   local-athena notify-test <webhook | env:NAME>...    send a test message to --notify webhooks
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download                      fetch crawler and cloud IP ranges, to spot fake crawlers
@@ -115,6 +116,31 @@ Examples:
 Flags:
 `
 
+const routesUsage = `Usage: local-athena routes <folder | file | s3://bucket/prefix/>... [flags] > routes.txt
+
+Drafts a --routes file from the request paths in the HTTP logs: the parts
+of a path that vary (IDs, UUIDs, hashes, tokens, dates, email addresses,
+and slugs or file names when there are many of them) become a {name}, so
+/users/7/orders and /users/8/orders are /users/{user_id}/orders. Paths
+written out beside a pattern that would take them (/users/me beside
+/users/{user_id}) are kept. Requests answered 404 are left out, and so are
+paths already matched by --routes, if given: the draft is what to add.
+
+The draft goes to stdout and holds only patterns, with how many requests
+and paths each covers: no path from the logs is copied into it. Read it
+through before you use it; then: local-athena --routes routes.txt ./logs
+
+It reads the logs as local-athena always does, through the same cache, so
+--since, --until and --log-format work here too.
+
+Examples:
+  local-athena routes ./logs > routes.txt
+  local-athena routes s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --tables alb_logs > routes.txt
+  local-athena routes ./logs --routes routes.txt > more-routes.txt
+
+Flags:
+`
+
 type cli struct {
 	port      int
 	host      string
@@ -145,6 +171,7 @@ type cli struct {
 	follow      bool
 	check       bool // the check command: the --alert rules once, then exit
 	export      bool // the export command: write the tables as Parquet, then exit
+	suggest     bool // the routes command: draft a routes file, then exit
 	exportTo    string
 	overwrite   bool
 	compression string
@@ -363,6 +390,8 @@ func run(args []string) error {
 			return runCheck(args[1:])
 		case "export":
 			return runMain(args[1:], "export")
+		case "routes":
+			return runMain(args[1:], "routes")
 		case "cache":
 			return runCache(args[1:])
 		case "notify-test":
@@ -379,10 +408,10 @@ func run(args []string) error {
 	return runMain(args, "")
 }
 
-// runMain runs local-athena in mode: "" (the UI or the terminal), "check" or
-// "export".
+// runMain runs local-athena in mode: "" (the UI or the terminal), "check",
+// "export" or "routes".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", export: mode == "export"}
+	c := cli{check: mode == "check", export: mode == "export", suggest: mode == "routes"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -396,6 +425,14 @@ func runMain(args []string, mode string) error {
 			printFlags(fs)
 		}
 		c.exportFlags(fs)
+	}
+	if c.suggest {
+		fs.Init("local-athena routes", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), routesUsage)
+			printFlags(fs)
+		}
+		fs.StringVar(&c.tablesOnly, "tables", "", "only the paths of these `tables`, comma-separated (default: every table of HTTP logs)")
 	}
 	if err := flagsFromEnv(fs, os.Getenv); err != nil {
 		return err
@@ -496,6 +533,10 @@ func runMain(args []string, mode string) error {
 		}
 	case c.check:
 		if err := checkCheck(c); err != nil {
+			return err
+		}
+	case c.suggest:
+		if err := checkSuggest(c); err != nil {
 			return err
 		}
 	case c.follow || len(c.alerts) > 0 || c.digest != "":
@@ -638,7 +679,7 @@ func runMain(args []string, mode string) error {
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
 	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(srcs)+".json")
-	if c.check || c.export {
+	if c.check || c.export || c.suggest {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
 	}
@@ -683,7 +724,7 @@ func runMain(args []string, mode string) error {
 	}
 	// The web UI's redacted copies are labelled with a key of this user's
 	// own, in the cache folder; made the first time.
-	if c.execute == "" && !c.repl && !c.check && !c.export {
+	if c.execute == "" && !c.repl && !c.check && !c.export && !c.suggest {
 		rd, err := redact.Open(c.cacheDir)
 		if err != nil {
 			eprintf("Redacted reports, downloads and links are off: %v\n", err)
@@ -725,6 +766,9 @@ func runMain(args []string, mode string) error {
 	printStats(st, opts)
 	if c.export {
 		return runExport(ctx, os.Stdout, e, c)
+	}
+	if c.suggest {
+		return runSuggest(ctx, os.Stdout, e, c)
 	}
 	if c.check {
 		slos, err := e.SLOs(ctx, "")
@@ -890,6 +934,46 @@ func checkExport(c cli) error {
 		return errors.New("export writes the files once and exits: leave out --follow, -e and --repl")
 	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0 || c.digest != "":
 		return errors.New("export doesn't watch anything: leave out --alert, --slo, --notify and --digest")
+	}
+	return nil
+}
+
+func checkSuggest(c cli) error {
+	switch {
+	case c.follow || c.execute != "" || c.repl:
+		return errors.New("routes writes the draft once and exits: leave out --follow, -e and --repl")
+	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0 || c.digest != "":
+		return errors.New("routes doesn't watch anything: leave out --alert, --slo, --notify and --digest")
+	}
+	return nil
+}
+
+// runSuggest writes the drafted routes file to w, and what it is to stderr.
+func runSuggest(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
+	var tables []string
+	for _, t := range strings.Split(c.tablesOnly, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			tables = append(tables, t)
+		}
+	}
+	d, err := e.SuggestRoutes(ctx, tables)
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, d.Text); err != nil {
+		return err
+	}
+	st := d.Stats
+	msg := fmt.Sprintf("%s from %s distinct paths", plural(len(d.Suggestions), "route"), humanInt(int64(st.Paths)))
+	if st.Covered > 0 {
+		msg += fmt.Sprintf(" (%s already covered by --routes)", humanInt(int64(st.Covered)))
+	}
+	if st.Skipped > 0 {
+		msg += fmt.Sprintf("; %s skipped, being too long or holding characters a route can't", plural(st.Skipped, "path"))
+	}
+	eprintln(msg + ".")
+	if term.IsTerminal(int(os.Stdout.Fd())) && len(d.Suggestions) > 0 {
+		eprintln("Save it to a file (local-athena routes ... > routes.txt), read it through, then run with --routes routes.txt.")
 	}
 	return nil
 }
@@ -1473,8 +1557,8 @@ func parseRollups(s string) (int64, error) {
 
 // checkAsk refuses --ask where there is no web UI to ask from.
 func checkAsk(c cli) error {
-	if c.ask && (c.check || c.export || c.execute != "" || c.repl) {
-		return errors.New("--ask is for the web UI's Ask box: leave it out with check, export, -e and --repl")
+	if c.ask && (c.check || c.export || c.suggest || c.execute != "" || c.repl) {
+		return errors.New("--ask is for the web UI's Ask box: leave it out with check, export, routes, -e and --repl")
 	}
 	return nil
 }

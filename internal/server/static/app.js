@@ -2798,7 +2798,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         `There are no logs in ${compareName(dashData, true)} to compare this range with.` },
     { id: "errors", title: "Errors by status and reason", key: "status",
       hint: "Click a row to see only that status code" },
-    { id: "paths", title: "Paths with the most errors", key: "path", hint: () => pathsHint() },
+    { id: "paths", title: "Paths with the most errors", key: "path", hint: () => pathsHint(),
+      action: { text: "Suggest routes…", title: "Draft a --routes file from the paths in this range: the IDs, tokens and slugs in them become {name}s", onclick: () => openRouteDraft() } },
     { id: "targets", title: () => L().targets, key: "target", hint: () => L().targets_hint },
     { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
     { id: "time_paths", title: "Where the time goes, by path", key: "path", wide: true,
@@ -3419,6 +3420,46 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       });
       out.push(el("p", { text: "Then, where you saved them:" }), el("div", { class: "dlg-cmds" }, el("pre", { text }), copy),
         el("p", { class: "muted", text: "The IP set JSON is for load balancers (REGIONAL): for CloudFront, change Scope to CLOUDFRONT and add --region us-east-1." }));
+    }
+    body.replaceChildren(...out);
+  }
+
+  // ------------------------------------------------------ suggested routes
+  // A draft --routes file from the paths in the dashboard's table and range
+  // (and source): the server folds the parts that vary into {name}s. It
+  // holds only patterns, so nothing from the logs is in it.
+  const routesDlg = $("routes-dlg");
+  $("routes-close").addEventListener("click", () => routesDlg.close());
+  routesDlg.addEventListener("click", (e) => { if (e.target === routesDlg) routesDlg.close(); }); // the backdrop
+
+  async function openRouteDraft() {
+    const body = $("routes-body");
+    body.replaceChildren(el("p", { class: "muted", text: "Reading the paths…" }));
+    if (!routesDlg.open) routesDlg.showModal();
+    const d = dashData;
+    const source = (d.filter || dash.filter).source || "";
+    let r;
+    try {
+      r = await api("/api/routes/suggest", { table: d.table, from: d.from, to: d.to, filter: source ? { source } : {} });
+    } catch (e) {
+      body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    const st = r.stats, n = r.suggestions.length;
+    const where = `${r.tables.join(", ")}, ${rangeText(parseTs(r.from), parseTs(r.to))}${source ? ", source " + source : ""}`;
+    const out = [el("p", { text: `${fmtInt(n)} ${n === 1 ? "route" : "routes"} from the ${fmtInt(st.paths)} distinct ${st.paths === 1 ? "path" : "paths"} in ${where}. Requests answered 404 are left out, so a scanner's probes don't become routes.` })];
+    if (st.covered) out.push(el("p", { text: `${fmtInt(st.covered)} of the paths are covered by your --routes already and are left out: add these to them.` }));
+    if (r.capped) out.push(el("p", { text: `There were more paths than a draft is made from: it is made from the ${fmtInt(st.paths)} with most requests.` }));
+    if (!n) {
+      out.push(el("p", { class: "muted", text: "No path here has a part that varies (an ID, a token, a slug), so there is nothing to group. Widen the range for more paths." }));
+    } else {
+      out.push(el("div", { class: "dlg-warn", text: "A draft: read it through before you use it. Rename a {name} to what it is, and write a segment out where a pattern lumps different things together." }));
+      const copy = el("button", { class: "btn ghost small", text: "Copy", title: "Copy the draft" });
+      copy.addEventListener("click", () => copyText(copy, r.text, "Copy the draft:"));
+      out.push(el("div", { class: "dlg-cmds" }, el("pre", { class: "routes-draft", text: r.text }), copy),
+        el("ul", { class: "dlg-files" }, el("li", {},
+          el("button", { class: "btn small", text: "Download", title: "Save routes.txt", onclick: () => download("routes.txt", "text/plain;charset=utf-8", r.text) }),
+          el("span", {}, el("code", { text: "routes.txt" }), el("br"), el("span", { class: "what", text: "Then: local-athena --routes routes.txt …, and the dashboard groups paths by these routes." })))));
     }
     body.replaceChildren(...out);
   }

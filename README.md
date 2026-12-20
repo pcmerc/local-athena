@@ -1194,6 +1194,43 @@ The file is read once at start (at most 4 MiB and 10,000 routes). A line
 that can't be read stops the start with its line number; a pattern that
 matches the same paths as one before it is left out with a note.
 
+#### Drafting routes from the logs
+
+No routes file yet? Let local-athena draft one from the paths it has seen,
+and read it through:
+
+```bash
+local-athena routes ./logs > routes.txt
+local-athena routes ./logs --routes routes.txt > more-routes.txt   # only what the routes don't cover yet
+```
+
+or click **Suggest routes…** on the dashboard's Paths list, for the paths
+in its table and range. The parts of paths that vary become a `{name}`:
+numbers, UUIDs, hashes, tokens and prefixed IDs (`cus_9s6XKzkN`) under
+`/users` become `{user_id}`; dates `{date}`; email addresses `{email}`; and
+where one place has 25 or more different segments, nearly all of them rare,
+they are `{slug}` (or `{file}`, when they look like file names). A path
+written out beside such a pattern is kept when it is used often
+(`/users/me` beside `/users/{user_id}`); paths that never vary need no
+route and are left out.
+
+    # Routes drafted by local-athena from alb_logs:
+    # 48,210 distinct paths, 3,904,117 requests.
+    ...
+    /api/v1/items/{item_id}             # 812,331 requests, 9,720 paths
+    /users/me                           # 201,554 requests, 1 path
+    /users/{user_id}                    # 99,870 requests, 30,118 paths
+    /users/{user_id}/orders/{order_id}  # 8,412 requests, 7,999 paths
+
+Requests answered 404 are left out, so a scanner's probes of paths that
+aren't there don't become routes, and the top segment is never folded. The
+draft holds only patterns and counts: no path, ID, token or address from
+the logs is copied into it. It is made from the 200,000 busiest distinct
+paths, and holds at most 2,000 routes. Paths with characters a route can't
+have (spaces, `{`, `}`, `#`) are skipped. `routes` reads the logs as
+local-athena always does, so `--since`, `--until` and `--log-format` work
+with it, and `--tables` picks the tables to read.
+
 ### Saved queries
 
 Saved queries are plain `.sql` files, one per query, in a folder: by default
