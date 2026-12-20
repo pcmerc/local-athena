@@ -1101,7 +1101,7 @@ LIMIT 10`)
 		queries["tls_policy"] = q(tq.Replace(tlsPolicySQL))
 		queries["tls_clients"] = q(tq.Replace(tlsClientsSQL))
 	}
-	if c := changesSQL(spec, req.Filter, geo, len(e.origins()) > 1); c != "" {
+	if c := changesSQL(spec, req.Filter, geo, len(e.origins()) > 1, false); c != "" {
 		queries["changes"] = q(c)
 	}
 

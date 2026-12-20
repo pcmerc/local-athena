@@ -152,6 +152,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/panels", s.api(s.panels))
 	mux.HandleFunc("POST /api/blocklist", s.api(s.blocklist))
 	mux.HandleFunc("POST /api/deploy-compare", s.api(s.deployCompare))
+	mux.HandleFunc("POST /api/explain", s.api(s.explain))
 	mux.HandleFunc("POST /api/trace", s.api(s.trace))
 	mux.HandleFunc("POST /api/curl", s.api(s.curl))
 	mux.HandleFunc("POST /api/redact", s.api(s.redact))
@@ -301,6 +302,8 @@ func errorReply(err error) (status int, msg, kind string) {
 		return http.StatusBadRequest, "Query cancelled", "cancelled"
 	case errors.Is(err, engine.ErrUnknownLabel):
 		return http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), engine.ErrUnknownLabel.Error()+": "), "unknown_label"
+	case errors.Is(err, engine.ErrExplainRange):
+		return http.StatusBadRequest, strings.TrimPrefix(err.Error(), engine.ErrExplainRange.Error()+": "), "explain_range"
 	case errors.Is(err, engine.ErrNoRedact):
 		return http.StatusServiceUnavailable, "Redacted copies are off: " + err.Error() + ".", "no_redact"
 	}
@@ -536,6 +539,19 @@ func (s *Server) deployCompare(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return c, err
+}
+
+// explain compares a stretch of the dashboard's range with the rest of it.
+func (s *Server) explain(r *http.Request) (any, error) {
+	var req engine.ExplainRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	x, err := s.Engine.Explain(r.Context(), req)
+	if errors.Is(err, engine.ErrNoDashboard) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	return x, err
 }
 
 func (s *Server) panels(r *http.Request) (any, error) {

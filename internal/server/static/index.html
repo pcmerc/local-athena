@@ -101,6 +101,7 @@
   <div class="dash-body">
     <div class="error hidden" id="dash-error"></div>
     <section class="panel deploy-cmp hidden" id="deploy-cmp" role="region" aria-label="Before and after" aria-live="polite"></section>
+    <section class="panel explain hidden" id="explain" role="region" aria-label="Explain a stretch of time" aria-live="polite"></section>
     <div class="kpis" id="dash-kpis"></div>
     <div class="slos hidden" id="dash-slos" role="group" aria-label="Objectives"></div>
     <div class="charts" id="dash-charts">
@@ -245,6 +246,10 @@
 <form id="export-form" method="post" action="/api/export" class="hidden">
   <input type="hidden" name="token"><input type="hidden" name="sql"><input type="hidden" name="filename"><input type="hidden" name="redact">
 </form>
+<div class="menu sel-menu hidden" id="sel-menu" role="menu" aria-label="The stretch of time you dragged across">
+  <button type="button" role="menuitem" tabindex="-1" data-act="explain" title="What stands out in this stretch against the rest of the range">Explain this</button>
+  <button type="button" role="menuitem" tabindex="-1" data-act="zoom" title="Show only this stretch">Zoom in</button>
+</div>
 <script src="/app.js"></script>
 </body>
 </html>

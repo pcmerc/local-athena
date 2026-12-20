@@ -597,9 +597,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   out as a dark row even when the total error rate looks mild. It shows the
   8 busiest targets and the 4 with the most 5xx. Hover a cell for its
   figures; click it to zoom in on that target then, or click a name to
-  filter by it. Drag across a chart to zoom in, or click a
-  bar to look at the few minutes around it at finer resolution. **Back**
-  (or `Esc`) undoes it.
+  filter by it. Drag across a chart to [explain](#explain-a-spike) or zoom
+  in on that stretch, or click a bar to look at the few minutes around it
+  at finer resolution. **Back** (or `Esc`) undoes a zoom.
 - **How long requests took** is a heatmap of response times: a column per
   slice of the range, a row per band of times (1–2.5 ms up to 60 s and
   slower), darker the more of that slice's requests took that long. It
@@ -618,7 +618,7 @@ It opens on the **Dashboard**, built for "what just happened?":
   above both its own rate before and everyone else's now. So when one
   target fails and every path fails with it, the target is listed, not each
   path. Click a row to filter by it. Over a long range a short spike can be
-  lost; drag across it on a chart to compare it with the minutes before.
+  lost; drag across it on a chart and pick **Explain this** (below).
 - Tables of errors by status and reason, paths with the most errors and the
   slowest paths (numbers and UUIDs grouped, so `/orders/{n}`, or by your
   app's own [routes](#route-rules)), targets,
@@ -754,6 +754,30 @@ It opens on the **Dashboard**, built for "what just happened?":
   - Links carry it (`deploy=` and `dwin=`), so it opens again for whoever
     you send them to. The sample's last-day deploy shows one new target
     failing (pick **2 h either side**: the sample is small).
+- <a id="explain-a-spike"></a>**Explain a spike**: drag across a stretch of
+  any chart, and a small menu offers **Explain this** and **Zoom in**.
+  Explain compares the stretch with the rest of the range on show, with the
+  same filters, by the measure *What changed* uses: a path, target, client
+  or user agent whose error rate (or, for paths and targets, share of slow
+  responses) rose above both its own rate in the rest of the range and
+  everyone's in the stretch, and values whose share of the requests (or of
+  the error responses, for status codes) is far off the usual. Requests are
+  compared as shares of each side, since the stretch is shorter than the
+  rest. So a ten-minute spike in a day gets the other 23 hours as its
+  baseline, not just the minutes before.
+  - Above the list, the stretch and the rest of the range side by side:
+    requests, requests per minute, 5xx and 4xx rates, and p95, with the
+    worse ones marked.
+  - Click a row to filter the dashboard by it; the explanation follows the
+    filters. **Zoom in** shows only the stretch, **Open in SQL** takes the
+    query to the editor, and × closes it.
+  - Links carry it (`xfrom=` and `xto=`), so it opens again after a reload
+    or for whoever you send the link to. It closes when the range no longer
+    holds the stretch, or holds nothing else.
+  - The sample's last-day incident (about 14:05 to 14:35 UTC) shows one
+    target answering with 502s and 504s.
+  - It needs HTTP logs: on the [WAF and VPC Flow Logs
+    boards](#waf-and-vpc-flow-logs-boards) a drag zooms in.
 - **Report** saves the dashboard as on show for a postmortem or a ticket:
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its
