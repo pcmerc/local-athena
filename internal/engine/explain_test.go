@@ -79,6 +79,17 @@ func TestExplain(t *testing.T) {
 			t.Errorf("filtered by target, yet a target row: %v", r)
 		}
 	}
+	// A filter's value is a value, whatever it holds: these match nothing.
+	for _, v := range []string{"/x' OR '1'='1", "/x?", "{cur}"} {
+		xv, err := e.Explain(ctx, ExplainRequest{DashboardRequest: DashboardRequest{Last: -1, Filter: DashboardFilter{Path: v}},
+			SelFrom: req.SelFrom, SelTo: req.SelTo})
+		if err != nil {
+			t.Fatalf("path %q: %v", v, err)
+		}
+		if xv.Selected.Requests != 0 || xv.Rest.Requests != 0 {
+			t.Errorf("path %q matched %d and %d requests", v, xv.Selected.Requests, xv.Rest.Requests)
+		}
+	}
 
 	// A stretch past the range is cut to it; one that is all of it, or
 	// none of it, can't be explained.

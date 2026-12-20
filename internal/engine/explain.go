@@ -86,28 +86,39 @@ func (e *Engine) Explain(ctx context.Context, req ExplainRequest) (*Explanation,
 	}
 	t, spec := sc.tbl.name, sc.spec
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
-	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
 	sel := fmt.Sprintf("(time >= %s AND time < %s)", tsLiteral(sf), tsLiteral(st))
 	fields := strings.NewReplacer(
 		"{status}", spec.Status, "{lat}", spec.Latency, "{path}", e.pathSQL(spec.Path),
 		"{target}", spec.Target, "{group}", spec.Group, "{client}", spec.Client, "{ua}", spec.UserAgent,
 	)
+	// The list shows its SQL, to run again from the SQL view, so it quotes
+	// the filters' values, as the dashboard's panels do; the totals only run
+	// here, so they bind them as parameters, as Before/after's do.
+	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
+	var args sqlArgs
+	bound, err := e.httpConds(spec, t, sc.filter, args.bind)
+	if err != nil {
+		return nil, err
+	}
+	whereBound := strings.Join(append([]string{inRange}, bound...), "\n  AND ")
 	// Filled last, so a filter's value is never read as a placeholder.
-	fill := strings.NewReplacer("{t}", t, "{prev_where}", where, "{cur}", sel)
-	q := func(s string) string { return fill.Replace(fields.Replace(s)) }
+	fill := func(where string) *strings.Replacer {
+		return strings.NewReplacer("{t}", t, "{prev_where}", where, "{cur}", sel)
+	}
+	q := func(s string) string { return fill(where).Replace(fields.Replace(s)) }
 
 	x := &Explanation{Table: t, From: FormatTime(sf, "TIMESTAMP"), To: FormatTime(st, "TIMESTAMP"),
 		RangeFrom: FormatTime(sc.from, "TIMESTAMP"), RangeTo: FormatTime(sc.to, "TIMESTAMP")}
 	var n, bn, n5, bn5, n4, bn4 int64
 	var p95, bp95 sql.NullFloat64
-	err = e.db.QueryRowContext(ctx, q(`SELECT
+	err = e.db.QueryRowContext(ctx, fill(whereBound).Replace(fields.Replace(`SELECT
   count(*) FILTER (WHERE {cur}), count(*) FILTER (WHERE NOT {cur}),
   count(*) FILTER (WHERE {cur} AND {status} >= 500), count(*) FILTER (WHERE NOT {cur} AND {status} >= 500),
   count(*) FILTER (WHERE {cur} AND {status} BETWEEN 400 AND 499), count(*) FILTER (WHERE NOT {cur} AND {status} BETWEEN 400 AND 499),
   quantile_cont({lat}, 0.95) FILTER (WHERE {cur} AND ({lat}) >= 0),
   quantile_cont({lat}, 0.95) FILTER (WHERE NOT {cur} AND ({lat}) >= 0)
 FROM {t}
-WHERE {prev_where}`)).Scan(&n, &bn, &n5, &bn5, &n4, &bn4, &p95, &bp95)
+WHERE {prev_where}`)), args...).Scan(&n, &bn, &n5, &bn5, &n4, &bn4, &p95, &bp95)
 	if err != nil {
 		return nil, explainErr(ctx, err)
 	}

@@ -547,8 +547,9 @@ type dashScope struct {
 	board            *boardSpec      // nil for HTTP logs
 	dataFrom, dataTo time.Time       // the table's first and last time (exclusive)
 	from, to         time.Time
-	conds            []string
-	charted          []string // every table the dashboard can chart
+	conds            []string        // the filters, their values quoted
+	filter           DashboardFilter // the filters, labels turned back into values
+	charted          []string        // every table the dashboard can chart
 }
 
 // scope works out req's table, range and filters.
@@ -634,7 +635,7 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 	if err != nil {
 		return nil, err
 	}
-	return &dashScope{tbl: tbl, spec: spec, board: board, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, charted: charted}, nil
+	return &dashScope{tbl: tbl, spec: spec, board: board, dataFrom: dataFrom, dataTo: dataTo, from: from, to: to, conds: conds, filter: f, charted: charted}, nil
 }
 
 // httpConds is f as conditions on HTTP logs' table t, each value written
