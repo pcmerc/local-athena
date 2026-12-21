@@ -312,6 +312,17 @@ select {
   font: calc(13px * var(--ts))/1.5 var(--sans); border-bottom: 1px solid var(--border);
 }
 .token-banner code { font-family: var(--mono); }
+/* Floats over the page, so it doesn't move what is under it as it comes and goes. */
+.conn-banner {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 60;
+  display: flex; align-items: center; gap: 10px; max-width: min(720px, calc(100vw - 32px));
+  padding: 9px 10px 9px 16px; border-radius: 10px; border: 1px solid var(--c-4xx);
+  background: color-mix(in srgb, var(--c-4xx) 16%, var(--panel)); color: var(--text);
+  font: calc(13px * var(--ts))/1.45 var(--sans); box-shadow: 0 6px 24px rgba(0, 0, 0, .18);
+}
+.conn-banner.back { border-color: var(--good); background: color-mix(in srgb, var(--good) 14%, var(--panel)); padding-right: 16px; }
+.conn-banner #conn-wait { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.conn-banner .btn { flex: none; margin-top: 0; }
 .error {
   margin: 0 12px 10px; padding: 10px 12px; border-radius: 8px; flex: none;
   background: var(--danger-soft); color: var(--danger); font: calc(12px * var(--ts))/1.5 var(--mono);

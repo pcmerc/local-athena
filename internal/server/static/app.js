@@ -4,21 +4,35 @@
   // (…/#token=…); the page itself never carries it, so nothing that can
   // reach the port can read it from there. It is kept for this origin
   // (other tabs, a reload) and taken out of the address bar at once.
-  const TOKEN = (() => {
-    const KEY = "local-athena.token";
+  const TOKEN_KEY = "local-athena.token";
+  // tokenFromLink takes the token out of the address bar's #token=…, keeps
+  // it for this origin and returns it: "" if there is none, or it isn't one.
+  function tokenFromLink() {
     const parts = location.hash.replace(/^#/, "").split("&");
     const i = parts.findIndex((p) => p.startsWith("token="));
-    if (i >= 0) {
-      const t = parts.splice(i, 1)[0].slice(6);
-      const rest = parts.filter(Boolean).join("&");
-      history.replaceState(history.state, "", location.pathname + location.search + (rest ? "#" + rest : ""));
-      if (/^[A-Za-z0-9_-]{16,128}$/.test(t)) {
-        try { localStorage.setItem(KEY, t); } catch {}
-        return t;
-      }
-    }
-    try { return localStorage.getItem(KEY) || ""; } catch { return ""; }
-  })();
+    if (i < 0) return "";
+    const t = parts.splice(i, 1)[0].slice(6);
+    const rest = parts.filter(Boolean).join("&");
+    history.replaceState(history.state, "", location.pathname + location.search + (rest ? "#" + rest : ""));
+    if (!/^[A-Za-z0-9_-]{16,128}$/.test(t)) return "";
+    try { localStorage.setItem(TOKEN_KEY, t); } catch {}
+    return t;
+  }
+  const TOKEN = tokenFromLink() || (() => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; } })();
+  // A link with another token opened in this tab (the new link after a
+  // restart or a reset, pasted over the old) changes only what follows #,
+  // which doesn't load the page again: the page loads again with it.
+  window.addEventListener("hashchange", (e) => {
+    const t = tokenFromLink();
+    if (!t || t === TOKEN) return;
+    e.stopImmediatePropagation(); // the old token asks nothing more
+    location.reload();
+  });
+  // The new link opened in another tab: this one takes it too, if its own
+  // token is being refused.
+  window.addEventListener("storage", (e) => {
+    if (e.key === TOKEN_KEY && e.newValue && e.newValue !== TOKEN && !document.getElementById("token-banner").classList.contains("hidden")) location.reload();
+  });
   const $ = (id) => document.getElementById(id);
   // Text from the logs can hold characters that change how the text around
   // them is shown rather than show themselves: bidi overrides that run it
@@ -51,7 +65,9 @@
       opts.body = JSON.stringify(body);
     }
     if (method) opts.method = method;
-    const res = await fetch(path, opts);
+    let res;
+    try { res = await fetch(path, opts); } catch (e) { throw offline(e, signal); }
+    answered();
     let data;
     try { data = await res.json(); } catch { data = { error: res.statusText } }
     if (!res.ok) {
@@ -67,11 +83,140 @@
     if (msg) b.textContent = msg.charAt(0).toUpperCase() + msg.slice(1) + ".";
     b.classList.remove("hidden");
   }
+
+  // ---------------------------------------------------------- connection
+  // When local-athena can't be reached (stopped, restarting, or the network
+  // in between is down), a bar says so and keeps trying, further apart each
+  // time. Once it answers, the bar says so and the page catches up. If it
+  // answers but no longer takes this page's link (it restarted without
+  // --keep-token, or the link was reset or revoked), the token banner says
+  // which link to open.
+  const RETRY_SECONDS = [2, 4, 8, 15, 30];
+  const conn = { down: false, back: false, probing: false, tries: 0, at: 0, timer: null, tick: null, hide: null, lastAnswer: Date.now() };
+  // offline turns a request that got no answer into an error that says
+  // so, and starts the bar; one this page stopped itself is left alone.
+  function offline(e, signal) {
+    if ((e && e.name === "AbortError") || (signal && signal.aborted)) return e;
+    connLost();
+    const err = new Error("local-athena isn't answering: it may have stopped or be restarting, or the network is down. This page keeps trying, and catches up once it answers.");
+    err.kind = "offline";
+    return err;
+  }
+  // answered: a request got an answer while the bar was up, so the bar
+  // checks now rather than at its next try.
+  function answered() {
+    conn.lastAnswer = Date.now();
+    if (conn.down && !conn.probing) nextProbe(true);
+  }
+  // checkConn asks once, on coming back to the tab, so the bar (or the
+  // token banner, after a restart with a new link) is up before you act.
+  // Without --follow the page asks nothing on its own otherwise.
+  function checkConn() {
+    if (conn.down || Date.now() - conn.lastAnswer < 20000) return;
+    conn.lastAnswer = Date.now(); // one at a time
+    api("/api/status").catch(() => {});
+  }
+  function connLost() {
+    if (conn.down) return;
+    conn.down = true;
+    conn.back = false;
+    conn.tries = 0;
+    clearTimeout(conn.hide);
+    nextProbe(false);
+  }
+  function nextProbe(now) {
+    clearTimeout(conn.timer);
+    clearInterval(conn.tick);
+    const wait = now ? 0 : RETRY_SECONDS[Math.min(conn.tries, RETRY_SECONDS.length - 1)];
+    conn.at = Date.now() + wait * 1000;
+    showConn();
+    conn.tick = setInterval(showWait, 1000);
+    conn.timer = setTimeout(probe, wait * 1000);
+  }
+  function showConn() {
+    const b = $("conn-banner");
+    b.classList.toggle("hidden", !conn.down && !conn.back);
+    b.classList.toggle("back", conn.back);
+    $("conn-text").textContent = conn.back ? "Connected to local-athena again." : conn.probing ? "Trying to reach local-athena…"
+      : "Can't reach local-athena: it may have stopped or be restarting, or the network is down.";
+    $("conn-retry").classList.toggle("hidden", !conn.down || conn.probing);
+    showWait();
+  }
+  function showWait() {
+    const secs = Math.max(0, Math.ceil((conn.at - Date.now()) / 1000));
+    $("conn-wait").textContent = conn.down && !conn.probing && secs > 0 ? ` Trying again in ${secs} s.` : "";
+  }
+  async function probe() {
+    clearInterval(conn.tick);
+    if (conn.probing || !conn.down) return;
+    conn.probing = true;
+    showConn();
+    let res = null;
+    try {
+      res = await fetch("/api/status", { headers: { "X-Local-Athena-Token": TOKEN }, cache: "no-store", signal: AbortSignal.timeout(8000) });
+    } catch {}
+    conn.probing = false;
+    if (!res) {
+      conn.tries++;
+      return nextProbe(false);
+    }
+    let data = {};
+    try { data = await res.json(); } catch {}
+    connBack(res.ok ? null : data);
+  }
+  function connBack(refused) {
+    conn.down = false;
+    clearTimeout(conn.timer);
+    clearInterval(conn.tick);
+    if (refused && refused.kind === "token") {
+      conn.back = false;
+      showConn();
+      tokenBanner(refused.error);
+      return;
+    }
+    conn.back = true;
+    showConn();
+    conn.hide = setTimeout(() => { conn.back = false; showConn(); }, 3000);
+    catchUp();
+  }
+  // catchUp brings the page up to date after a time it couldn't reach
+  // local-athena, which may have restarted in between, on other logs.
+  async function catchUp() {
+    try {
+      await Promise.all([loadInfo(), loadSchema()]);
+    } catch {
+      return; // gone again: the bar is back
+    }
+    dataGen = info.stats.generation;
+    $("token-banner").classList.add("hidden");
+    if ($("error").dataset.startup) {
+      $("error").classList.add("hidden");
+      delete $("error").dataset.startup;
+    }
+    dashStale = true;
+    traceStale = true;
+    if (view === "dashboard" && !dashCtrl) loadDashboard(true);
+    else if (view === "trace" && traceReq && !traceCtrl) loadTrace();
+    schedulePoll();
+  }
+  $("conn-retry").addEventListener("click", () => { if (conn.down) nextProbe(true); });
+  // Back on the network, or back to the tab: try now rather than wait.
+  window.addEventListener("online", () => { if (conn.down) nextProbe(true); });
+  window.addEventListener("focus", checkConn);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    if (conn.down) { if (!conn.probing) nextProbe(true); } else checkConn();
+  });
+
   // apiStream posts body to path and hands onLine each line of the answer,
   // a JSON object, as it comes. An error reply throws as api's do.
   async function apiStream(path, body, signal, onLine) {
-    const res = await fetch(path, { method: "POST", signal, body: JSON.stringify(body),
-      headers: { "X-Local-Athena-Token": TOKEN, "Content-Type": "application/json" } });
+    let res;
+    try {
+      res = await fetch(path, { method: "POST", signal, body: JSON.stringify(body),
+        headers: { "X-Local-Athena-Token": TOKEN, "Content-Type": "application/json" } });
+    } catch (e) { throw offline(e, signal); }
+    answered();
     if (!res.ok) {
       let data;
       try { data = await res.json(); } catch { data = { error: res.statusText } }
@@ -91,7 +236,9 @@
     };
     try {
       for (;;) {
-        const { value, done } = await reader.read();
+        let part;
+        try { part = await reader.read(); } catch (e) { throw offline(e, signal); }
+        const { value, done } = part;
         if (done) break;
         buf += dec.decode(value, { stream: true });
         lines(false);
@@ -1280,7 +1427,8 @@
   function schedulePoll() {
     clearTimeout(pollTimer);
     pollTimer = null;
-    if (!info || !info.follow || document.hidden) return;
+    // While local-athena can't be reached, the connection bar tries instead.
+    if (!info || !info.follow || document.hidden || conn.down) return;
     pollTimer = setTimeout(pollStatus, Math.max(3, Math.min(10, info.follow.every_seconds / 2)) * 1000);
   }
   async function pollStatus() {
@@ -4657,6 +4805,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       schedulePoll();
     } catch (e) {
       $("error").textContent = "Could not reach local-athena: " + e.message;
+      $("error").dataset.startup = "1"; // cleared once it answers
       $("error").classList.remove("hidden");
     }
     if (!tabs.length) {

@@ -49,6 +49,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/server"
 	"github.com/pcmerc/local-athena/internal/team"
 	"github.com/pcmerc/local-athena/internal/termsafe"
+	"github.com/pcmerc/local-athena/internal/uitoken"
 )
 
 // version is set at build time: -ldflags "-X main.version=v1.2.3".
@@ -72,6 +73,7 @@ Usage:
   local-athena ipranges download                      fetch crawler and cloud IP ranges, to spot fake crawlers
   local-athena cache [prune]                          list what is cached, or remove what has not been used
   local-athena team add|list|link|rights|revoke|log   who the web UI is shared with in team mode (--team)
+  local-athena token reset                            a new link token for --keep-token; the old link stops working
   local-athena version
 
 Opens a SQL editor in your browser. The first run parses every log file
@@ -233,6 +235,7 @@ type cli struct {
 
 	metrics      bool
 	metricsToken string
+	keepToken    bool
 	ask          bool
 
 	athenaCost  bool
@@ -293,6 +296,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.IntVar(&c.threads, "threads", 0, "DuckDB threads (default: all cores)")
 	fs.StringVar(&c.memoryLimit, "memory-limit", "", "DuckDB memory limit, e.g. 8GB (default: 80% of RAM)")
+	fs.BoolVar(&c.keepToken, "keep-token", false, "keep the web UI's link token in --cache-dir and use it again on every run, so a page left open, or a refresh, keeps working after a restart; local-athena token reset makes a new one (default: a new one each run)")
 	fs.BoolVar(&c.metrics, "metrics", false, "serve Prometheus metrics at /metrics (web UI only), behind a bearer token of their own that reads nothing else")
 	fs.StringVar(&c.metricsToken, "metrics-token", "", "where /metrics' bearer `token` comes from: env:NAME or a file holding it (default: a new one each run, printed at start); turns on --metrics")
 	fs.BoolVar(&c.athenaCost, "athena-cost", false, "with -e or --repl: after each query, print about what it would cost on Amazon Athena over the same files in S3 (the web UI always shows it)")
@@ -456,6 +460,8 @@ func run(args []string) error {
 			return runIPRanges(args[1:])
 		case "team":
 			return runTeam(args[1:], os.Stdout)
+		case "token":
+			return runToken(args[1:], os.Stdout)
 		case "version":
 			fmt.Println("local-athena", version)
 			return nil
@@ -917,6 +923,13 @@ func runMain(args []string, mode string) error {
 	}
 
 	srv := server.New(e)
+	if c.keepToken {
+		tok, err := uitoken.Open(c.cacheDir)
+		if err != nil {
+			return fmt.Errorf("--keep-token: %w", err)
+		}
+		srv.Token, srv.TokenKept = tok, true
+	}
 	srv.Verbose = c.verbose
 	srv.Queries = saved
 	srv.MetricsToken, srv.Version = metricsToken, version
@@ -953,14 +966,31 @@ func runMain(args []string, mode string) error {
 		}
 	}
 	url := srv.OpenURL()
-	eprintf("\nlocal-athena is running at %s\nOpen that link (the token after # is what lets the page query); press Ctrl+C to stop.\n", url)
+	kept := "it is new each run, unless --keep-token"
+	if c.keepToken {
+		kept = "--keep-token keeps it from run to run, until local-athena token reset"
+		// A reset while this runs takes effect at once.
+		go uitoken.Watch(ctx, c.cacheDir, srv.Token, func(tok string, err error) {
+			srv.SetToken(tok)
+			if err != nil {
+				eprintf("\n--keep-token: %v\nThe kept link no longer works. For the rest of this run, use this one:\n  %s\n", err, srv.OpenURL())
+				return
+			}
+			eprintf("\nThe link's token was reset (local-athena token reset): the old link no longer works. The new one:\n  %s\n", srv.OpenURL())
+		})
+	}
+	eprintf("\nlocal-athena is running at %s\nOpen that link (the token after # is what lets the page query; %s); press Ctrl+C to stop.\n", url, kept)
 	switch {
 	case os.Getenv("LOCAL_ATHENA_CONTAINER") != "":
 		// The Docker image listens on every interface inside the container;
 		// what is reachable from outside is decided by how the port is published.
 		eprintln("(In a container: the URL assumes the port is published as is, e.g. -p 127.0.0.1:8642:8642.)")
 	case !isLoopbackHost(c.host):
-		eprintln("warning: listening beyond this machine over plain HTTP; anyone who can see the traffic can take the token from it and query your logs")
+		if c.keepToken {
+			eprintln("warning: listening beyond this machine over plain HTTP; anyone who can see the traffic can take the token from it and query your logs, and with --keep-token it keeps working after a restart")
+		} else {
+			eprintln("warning: listening beyond this machine over plain HTTP; anyone who can see the traffic can take the token from it and query your logs")
+		}
 	}
 	if teamSetup != nil {
 		teamSetup.report()

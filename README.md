@@ -671,7 +671,9 @@ Good to know:
 - Open the link it prints (with `-d`, find it with `docker logs`): the
   `#token=…` part is what lets the page query. The link uses the container's
   port. If you publish another one (`-p 127.0.0.1:9000:8642`), change the
-  port and keep the rest.
+  port and keep the rest. With a volume for `/cache`,
+  `-e LOCAL_ATHENA_KEEP_TOKEN=true` keeps the link across container
+  restarts ([more](#keeping-the-link-across-restarts)).
 - It runs as a non-root user (uid 65532) on a distroless base, with no shell.
   Your logs only need to be world-readable. To write into a bind mount, as
   `sample` does or with a host folder for `/cache`, add
@@ -1609,7 +1611,8 @@ queries, keep your own copy, such as a git checkout.
 browser remembers the choice.
 
 The server listens on `127.0.0.1` only, and every query needs a random
-token made on each run. The token is in the link local-athena prints and
+token made on each run (or kept from run to run, with
+[`--keep-token`](#keeping-the-link-across-restarts)). The token is in the link local-athena prints and
 opens (`http://localhost:8642/#token=…`), never in the page itself, so other
 users of the machine, or anything else that can reach the port, can load the
 page but not query. The page keeps the token for this browser and takes it
@@ -1636,6 +1639,43 @@ change how the text around them is shown rather than showing themselves:
 bidi overrides (which can make `exe.jpg` read `gpj.exe`), line separators
 and other controls appear as `\u202e`-style escapes in the grid, the panels,
 the trace view and the reports.
+
+### Keeping the link across restarts
+
+The token is new each run, so after a restart a page left open, or a
+refresh, says to open the new link. With `--keep-token`, local-athena keeps
+the token in the cache folder (`ui.token`, readable by you alone: one that
+others can read or change is refused) and uses it again on every run, so a
+bookmarked link, a page left open and a refresh all keep working:
+
+```bash
+local-athena ./logs --keep-token
+export LOCAL_ATHENA_KEEP_TOKEN=true   # every run, from your shell profile
+```
+
+`local-athena token reset` makes a new token, and the old link stops working
+in every tab that holds it. A local-athena running with `--keep-token` takes
+the new one within a few seconds and prints its link. If the file becomes
+readable by others while it runs, it stops taking the kept token and prints
+a link of the run's own instead.
+
+The trade-off: without `--keep-token`, a restart cuts off any copy of the
+link that got out; with it, a copy works until you reset it. Either way the
+token works only on this machine's own address, never on the team address,
+and teammates' links stay the same from run to run. A page keeps working
+only at the same address: if port 8642 is taken and local-athena moves to
+8643, open the link it prints.
+
+When the page can't reach local-athena (it stopped or is restarting, or the
+network in between is down), a bar at the bottom says so and tries again:
+every few seconds at first, then every 30 seconds, with **Try now** to try
+at once. When local-athena answers, the bar says so and the page catches
+up: the figures, the tables and the dashboard or trace on show. A query
+that was cut off says so; run it again. If local-athena answers but no
+longer takes the page's link (it restarted without `--keep-token`, or the
+link was reset or revoked), the page says which link to open. A refresh
+while local-athena is down shows the browser's own error page; refresh
+again once it is back.
 
 ### Asking Claude for a query
 
@@ -2052,6 +2092,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--port`, `--host` | `8642`, `127.0.0.1` | web UI address (the next free port is used if taken) |
 | `--allow-host` | | extra names the UI may be reached by, comma-separated (`*` for any) |
 | `--no-browser` | | just print the URL |
+| `--keep-token` | off | keep the web UI's link token in `--cache-dir` from run to run, so a page left open, or a refresh, keeps working after a restart; `local-athena token reset` makes a new one (see [Keeping the link across restarts](#keeping-the-link-across-restarts)) |
 | `--metrics`, `--metrics-token` | off | serve [Prometheus metrics](#prometheus-metrics) at `/metrics`, behind a bearer token from `env:NAME` or a file (else a new one, printed); the token opens nothing else |
 | `--ask` | off | web UI: a box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions, never log data (see [Asking Claude for a query](#asking-claude-for-a-query)) |
 | `--team` | off | also serve the web UI at this address (`:8643`, `192.168.1.20:8643`), over HTTPS only, to the people on the team list, each with their own link and rights; every request there is logged (see [Team mode](#team-mode)) |
