@@ -36,6 +36,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/ask"
 	"github.com/pcmerc/local-athena/internal/cache"
+	"github.com/pcmerc/local-athena/internal/cachekey"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/ipranges"
@@ -185,6 +186,7 @@ type cli struct {
 
 	dbPath     string
 	noCache    bool
+	encrypt    cachekey.Flag
 	lazy       bool
 	rebuild    bool
 	table      string
@@ -269,6 +271,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.dbPath, "db", "", "DuckDB file to cache parsed logs in (default: one per source under --cache-dir)")
 	fs.BoolVar(&c.noCache, "no-cache", false, "keep parsed logs in memory only; every start re-reads every file")
 	fs.BoolVar(&c.lazy, "lazy", false, "do not import: parse the files on every query (no cache, slower queries)")
+	fs.Var(&c.encrypt, "encrypt-cache", "encrypt the cache (AES-256-GCM, DuckDB's own encryption) and read s3:// logs in place instead of downloading them, so no log line is left on disk in plain text. Alone, the key is made the first time and kept in this machine's keychain; --encrypt-cache=env:NAME or =file:PATH gives a key of your own (32 characters or more), which local-athena never stores. Fetches DuckDB's signed httpfs extension the first time")
 	fs.BoolVar(&c.rebuild, "rebuild", false, "throw away the cache and import every file again")
 	fs.StringVar(&c.logFormat, "log-format", "", "read every file as this kind of log instead of detecting it: "+strings.Join(logformat.Names(), ", "))
 	fs.StringVar(&c.webFormat, "web-log-format", "", "how web server logs are laid out: your nginx `log_format` or Apache LogFormat (as in the config file, quotes and all), or "+strings.Join(logformat.WebPresets(), ", ")+" (default: combined and common, as found)")
@@ -555,6 +558,9 @@ func runMain(args []string, mode string) error {
 	if !repl.ValidMode(c.format) {
 		return fmt.Errorf("--format must be one of %s", strings.Join(repl.Modes, ", "))
 	}
+	if err := checkEncrypt(&c, pos); err != nil {
+		return err
+	}
 	if err := useCacheDir(c.cacheDir, true); err != nil {
 		return err
 	}
@@ -680,6 +686,10 @@ func runMain(args []string, mode string) error {
 			notifier.Close(ctx)
 		}()
 	}
+	enc, err := c.cacheKey()
+	if err != nil {
+		return err
+	}
 	var notifySource string
 	opts := engine.Options{
 		Table:       c.table,
@@ -738,6 +748,28 @@ func runMain(args []string, mode string) error {
 			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
 		}
 		dir := s3sync.LocalDir(so.CacheDir, u)
+		if enc != nil {
+			// Read in place: nothing is downloaded.
+			r, err := s3sync.NewRemote(ctx, so)
+			if err != nil {
+				return err
+			}
+			defer r.Close() // its relay, which DuckDB reads through
+			r.Narrow = func(d engine.DateRange) engine.DateRange {
+				if following.Load() {
+					return recentDates(d, time.Now())
+				}
+				return d
+			}
+			warnPlain(dir, "Logs downloaded from "+u.String()+" by runs without --encrypt-cache")
+			opts.Sources = append(opts.Sources, engine.Source{
+				Path:       r.Path(),
+				NamePrefix: strings.TrimPrefix(u.Prefix, u.DirPrefix()),
+				Remote:     r,
+			})
+			labels = append(labels, u.String())
+			continue
+		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
@@ -788,6 +820,10 @@ func runMain(args []string, mode string) error {
 	case c.lazy, c.noCache:
 	case c.dbPath != "":
 		opts.DBPath = c.dbPath
+	case enc != nil:
+		plain := defaultDBPath(c.cacheDir, srcs...)
+		opts.DBPath = strings.TrimSuffix(plain, ".duckdb") + ".enc.duckdb"
+		warnPlain(plain, "The logs imported by runs without --encrypt-cache")
 	default:
 		opts.DBPath = defaultDBPath(c.cacheDir, srcs...)
 	}
@@ -795,6 +831,14 @@ func runMain(args []string, mode string) error {
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
 	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(srcs)+".json")
+	if enc != nil {
+		cleanup, err := enc.apply(&opts, c.cacheDir)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(srcs)+".sealed")
+	}
 	if c.check || c.backtest || c.export || c.suggest || c.replay {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
@@ -922,6 +966,9 @@ func runMain(args []string, mode string) error {
 	}
 	r := &repl.REPL{Engine: e, Mode: c.format, Limit: limit, Queries: saved, Cost: c.athenaCost,
 		HistoryPath: filepath.Join(c.cacheDir, "history")}
+	if enc != nil {
+		r.HistoryPath = "" // what is typed can quote the logs
+	}
 	if c.redact {
 		r.Redactor = e.Redactor()
 	}
@@ -953,7 +1000,11 @@ func runMain(args []string, mode string) error {
 	srv.MetricsToken, srv.Version = metricsToken, version
 	switch strings.ToLower(strings.TrimSpace(c.whois)) {
 	case "", "on":
-		srv.Whois = whois.New(whois.Options{Dir: whois.DefaultDir(c.cacheDir), UserAgent: "local-athena/" + version})
+		dir := whois.DefaultDir(c.cacheDir)
+		if enc != nil {
+			dir = "" // the addresses looked up are the logs' clients: kept in memory only
+		}
+		srv.Whois = whois.New(whois.Options{Dir: dir, UserAgent: "local-athena/" + version})
 	case "off":
 	default:
 		return fmt.Errorf("--whois %q: give on or off", c.whois)

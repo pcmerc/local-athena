@@ -69,7 +69,9 @@ This uses your normal AWS credentials (environment variables,
 `~/.aws/config`, SSO, `--profile`). It needs `s3:ListBucket` and
 `s3:GetObject`, and it detects the bucket's region. New files are downloaded
 to `--cache-dir` (default `~/.cache/local-athena/s3/…`) and then imported;
-files you already have are never downloaded again. An object larger than
+files you already have are never downloaded again. With
+[`--encrypt-cache`](#encrypting-the-cache) nothing is downloaded: the files
+are read from S3 in place, into an encrypted cache. An object larger than
 4 GB is skipped with a warning (AWS writes log files of megabytes; one that
 size would fill the disk). With `--since` and a
 prefix that ends at the region folder, it lists only the day folders it
@@ -2405,6 +2407,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
+| `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
 | `--rebuild` | | throw the cache away and import everything again |
 | `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
 | `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `web`, `apigw`, `vpc`, `waf` or `cloudtrail` |
@@ -2440,7 +2443,8 @@ How the cache behaves: files are tracked by path, size and modification time.
 New files are imported, changed files are re-imported, and files that
 disappeared (or now fall outside `--since`/`--until`) are removed from the
 table, so the table always matches what is on disk. The cache is a regular
-DuckDB database, so you can open it with the `duckdb` CLI as well. Only one
+DuckDB database, so you can open it with the `duckdb` CLI as well (an
+encrypted one with `ATTACH 'file' AS logs (ENCRYPTION_KEY '…')`). Only one
 process can have it open for writing at a time.
 
 ### Big tables: summaries
@@ -2593,6 +2597,80 @@ Keeping at most 20 GB (--keep): logs from 2026-12-09 03:00 UTC on, about 19.8 GB
 - It needs imported tables, so not with `--lazy`. With `--no-cache` an age
   caps memory the same way; a size then counts the S3 downloads only, as
   there is no database file.
+
+### Encrypting the cache
+
+The cache holds every log line it imported, in plain text, as do the S3
+downloads. `--encrypt-cache` leaves no log line on disk in plain text:
+
+```bash
+local-athena s3://my-alb-logs/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --encrypt-cache
+local-athena ./logs --encrypt-cache=env:LOG_CACHE_KEY     # a key of your own, from a variable
+local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
+```
+
+- **The cache database** is encrypted with DuckDB's own encryption
+  (AES-256-GCM), and so are the files DuckDB spills to while it works. It
+  is a separate file (`db/<source>.enc.duckdb`), so a plain cache from
+  earlier runs is not mixed in: local-athena says where any such copy is,
+  and `--cache-max-age` removes it once no run uses it.
+- **S3 logs are read in place**, not downloaded: each new file is read
+  from S3 as it is imported, straight into the encrypted cache. That takes
+  `s3:ListBucket` and `s3:GetObject`, as downloading does, and `--rebuild`
+  reads every file from S3 again.
+- **Events and timeline notes** you add in the browser are sealed
+  (AES-256-GCM, with a key derived from the cache's), the REPL keeps no
+  history, and whois answers aren't kept.
+- **Your own folders** are read where they are, as always; local-athena
+  never copies them.
+
+**The key.** With `--encrypt-cache` alone, local-athena makes a random key
+the first time and keeps it in this machine's keychain (the macOS Keychain,
+the Windows Credential Manager, or the Secret Service on Linux, as GNOME
+Keyring and KWallet provide). A machine with no keychain, such as a server
+or a container, takes a key of your own: `--encrypt-cache=env:NAME` or
+`--encrypt-cache=file:PATH`, of 32 characters or more (`openssl rand
+-base64 32` makes one), which local-athena never stores. Write it with an
+`=`: after a space, `env:NAME` would be read as a log source, and
+local-athena refuses that. Lose the key and the cache can't be read: delete
+the file and the logs are imported again (the events and notes you added
+are lost with the key). A run with another key is refused, with a note
+saying so, and never overwrites the cache; a run without `--encrypt-cache`
+keeps a plain cache of its own, beside it.
+
+**DuckDB's httpfs extension.** DuckDB writes encrypted databases only with
+its httpfs extension loaded, so the first run downloads it from
+`extensions.duckdb.org` into `--cache-dir/duckdb-extensions` (some
+megabytes, once per DuckDB version). DuckDB checks its signature each time
+it loads it. On a machine that can't reach the site, copy
+`httpfs.duckdb_extension` from another one, for the same platform and
+DuckDB version, into that folder.
+
+**How S3 is read.** DuckDB reads the files through a relay that
+local-athena runs on `127.0.0.1`. The relay holds your AWS credentials;
+DuckDB never gets them, only a key the relay makes for that run, which
+signs its requests. The relay passes on only reads (`GET` and `HEAD`)
+of objects under the prefix, and listings within it, signed with your
+credentials. So no SQL, in the browser or the terminal, can write to the
+bucket, delete from it or read anything outside the prefix with them. The
+credentials are refreshed as the AWS SDK refreshes them (SSO, assumed
+roles).
+
+**What stays in plain text:**
+
+- what you write out yourself: `export` files, `replay` scripts, the
+  REPL's `.output`, and the downloads and reports you save from the
+  browser;
+- saved queries, the allowlist, and the team list and its access log
+  (which holds the SQL teammates ran);
+- the [redaction key](#redacted-copies) and the `--keep-token` token,
+  each readable by you alone;
+- public data: GeoIP databases, IP range lists and the httpfs extension.
+
+It doesn't go with `--lazy`, which reads the files on every query and keeps
+nothing. Memory the system swaps out is not covered: for that, and for
+the files you write yourself, use full-disk encryption (FileVault,
+BitLocker, LUKS).
 
 ## Development
 

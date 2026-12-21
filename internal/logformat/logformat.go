@@ -244,6 +244,19 @@ func FromLines(lines []string) *Format {
 // level 22 writes 128 MB windows, and a larger one is refused as unreadable.
 const maxZstdWindow = 128 << 20
 
+// DetectHead is Detect for a file's first bytes (16 KB or more of them
+// once decompressed), for a file that is not on this machine.
+func DetectHead(head []byte) (*Format, error) {
+	lines, err := headLinesFrom(bytes.NewReader(head))
+	if err != nil {
+		return nil, err
+	}
+	if f := FromLines(lines); f != nil {
+		return f, nil
+	}
+	return nil, ErrUnknown
+}
+
 // headLines reads the first few lines of a file, gunzipping if need be.
 func headLines(path string) ([]string, error) {
 	fh, err := plainfile.Open(path)
@@ -251,7 +264,12 @@ func headLines(path string) ([]string, error) {
 		return nil, err
 	}
 	defer fh.Close()
-	br := bufio.NewReader(fh)
+	return headLinesFrom(fh)
+}
+
+// headLinesFrom is headLines reading from in.
+func headLinesFrom(in io.Reader) ([]string, error) {
+	br := bufio.NewReader(in)
 	var r io.Reader = br
 	magic, _ := br.Peek(4)
 	switch {

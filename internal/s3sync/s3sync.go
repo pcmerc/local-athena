@@ -196,9 +196,16 @@ func loopback(host string) bool {
 // Client builds an S3 client from the usual AWS configuration (env vars,
 // ~/.aws/config and credentials, SSO, instance roles).
 func Client(ctx context.Context, o Options) (*s3.Client, error) {
+	c, _, err := clientConfig(ctx, o)
+	return c, err
+}
+
+// clientConfig is Client, and the configuration it was made with, its
+// region the bucket's.
+func clientConfig(ctx context.Context, o Options) (*s3.Client, aws.Config, error) {
 	if o.Endpoint != "" {
 		if err := CheckEndpoint(o.Endpoint, o.AllowHTTP); err != nil {
-			return nil, err
+			return nil, aws.Config{}, err
 		}
 	}
 	var opts []func(*config.LoadOptions) error
@@ -210,7 +217,7 @@ func Client(ctx context.Context, o Options) (*s3.Client, error) {
 	}
 	cfg, err := config.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("loading AWS config: %w", err)
+		return nil, aws.Config{}, fmt.Errorf("loading AWS config: %w", err)
 	}
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
@@ -231,7 +238,7 @@ func Client(ctx context.Context, o Options) (*s3.Client, error) {
 			client = s3.NewFromConfig(cfg, s3opts)
 		}
 	}
-	return client, nil
+	return client, cfg, nil
 }
 
 func bucketRegion(ctx context.Context, c *s3.Client, bucket string) string {
@@ -312,8 +319,94 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 			o.Progress(prog)
 		}
 	}
-
+	listed, err := list(ctx, client, o, res, &prog, report)
+	if err != nil {
+		return nil, err
+	}
 	var todo []object
+	for _, obj := range listed {
+		if st, err := root.Stat(obj.rel); err == nil && st.Mode().IsRegular() && st.Size() == obj.size {
+			continue // log files never change once written
+		}
+		todo = append(todo, obj)
+		prog.ToDownload++
+		prog.BytesToDownload += obj.size
+	}
+	prog.Listing = false
+	res.Listed = prog.Listed
+	report()
+	if len(todo) == 0 {
+		return res, nil
+	}
+	o.logf("Downloading %d new files (%s) from %s", len(todo), HumanBytes(prog.BytesToDownload), o.URI)
+
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+		done     atomic.Int64
+		bytes    atomic.Int64
+	)
+	jobs := make(chan object)
+	for i := 0; i < o.Concurrency; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for obj := range jobs {
+				if err := download(ctx, client, root, o, obj); err != nil {
+					// One file that cannot be written here (a name too long
+					// for this disk, a file where a folder should be) must
+					// not stop the others, on this run or the next.
+					mu.Lock()
+					res.Failed++
+					if firstErr == nil {
+						firstErr = err
+					}
+					if res.Failed <= maxReported && ctx.Err() == nil {
+						o.logf("%v", err)
+					}
+					mu.Unlock()
+					continue
+				}
+				d := done.Add(1)
+				b := bytes.Add(obj.size)
+				mu.Lock()
+				prog.Downloaded, prog.BytesDownloaded = int(d), b
+				report()
+				mu.Unlock()
+			}
+		}()
+	}
+feed:
+	for _, obj := range todo {
+		select {
+		case jobs <- obj:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	res.Downloaded, res.Bytes = int(done.Load()), bytes.Load()
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	if res.Failed > maxReported {
+		o.logf("%d files could not be downloaded; they are tried again next time", res.Failed)
+	}
+	if res.Failed > 0 && res.Downloaded == 0 {
+		// Nothing worked: most likely credentials or permissions, which
+		// the first error explains.
+		return res, firstErr
+	}
+	return res, nil
+}
+
+// list lists the log files under o.URI from the days o.Dates and o.Keep
+// read, counting them in prog and refusing, in res, keys that can't be a
+// file here.
+func list(ctx context.Context, client *s3.Client, o Options, res *Result, prog *Progress, report func()) ([]object, error) {
+	var found []object
 	var newest time.Time           // the newest day a listed key is from
 	byDay := map[time.Time]int64{} // the bytes of the listed keys of each day
 	refuse := func(key string, err error) {
@@ -382,12 +475,7 @@ list:
 					}
 					byDay[day] += size
 				}
-				if st, err := root.Stat(rel); err == nil && st.Mode().IsRegular() && st.Size() == size {
-					continue // log files never change once written
-				}
-				todo = append(todo, object{key, rel, size, aws.ToTime(obj.LastModified)})
-				prog.ToDownload++
-				prog.BytesToDownload += size
+				found = append(found, object{key, rel, size, aws.ToTime(obj.LastModified)})
 			}
 			report()
 		}
@@ -411,7 +499,7 @@ list:
 			goto list
 		}
 	}
-	var from time.Time // keys from days before it are not downloaded
+	var from time.Time // keys from days before it are left out
 	if o.Keep > 0 && !newest.IsZero() {
 		from = engine.KeepFrom(newest, now, o.Keep)
 	}
@@ -421,88 +509,19 @@ list:
 		}
 	}
 	if !from.IsZero() {
-		kept := todo[:0]
-		for _, obj := range todo {
+		kept := found[:0]
+		for _, obj := range found {
 			if day, ok := engine.PathDate(strings.TrimPrefix(obj.key, o.URI.DirPrefix())); ok && day.Before(from) {
-				prog.ToDownload--
-				prog.BytesToDownload -= obj.size
 				continue
 			}
 			kept = append(kept, obj)
 		}
-		todo = kept
+		found = kept
 	}
-	prog.Listing = false
-	res.Listed = prog.Listed
-	report()
 	if res.Refused > maxReported {
 		o.logf("Skipped %d objects in all: names that can't be files here, or larger than %s", res.Refused, HumanBytes(MaxObjectSize))
 	}
-	if len(todo) == 0 {
-		return res, nil
-	}
-	o.logf("Downloading %d new files (%s) from %s", len(todo), HumanBytes(prog.BytesToDownload), o.URI)
-
-	var (
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		firstErr error
-		done     atomic.Int64
-		bytes    atomic.Int64
-	)
-	jobs := make(chan object)
-	for i := 0; i < o.Concurrency; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for obj := range jobs {
-				if err := download(ctx, client, root, o, obj); err != nil {
-					// One file that cannot be written here (a name too long
-					// for this disk, a file where a folder should be) must
-					// not stop the others, on this run or the next.
-					mu.Lock()
-					res.Failed++
-					if firstErr == nil {
-						firstErr = err
-					}
-					if res.Failed <= maxReported && ctx.Err() == nil {
-						o.logf("%v", err)
-					}
-					mu.Unlock()
-					continue
-				}
-				d := done.Add(1)
-				b := bytes.Add(obj.size)
-				mu.Lock()
-				prog.Downloaded, prog.BytesDownloaded = int(d), b
-				report()
-				mu.Unlock()
-			}
-		}()
-	}
-feed:
-	for _, obj := range todo {
-		select {
-		case jobs <- obj:
-		case <-ctx.Done():
-			break feed
-		}
-	}
-	close(jobs)
-	wg.Wait()
-	res.Downloaded, res.Bytes = int(done.Load()), bytes.Load()
-	if err := ctx.Err(); err != nil {
-		return res, err
-	}
-	if res.Failed > maxReported {
-		o.logf("%d files could not be downloaded; they are tried again next time", res.Failed)
-	}
-	if res.Failed > 0 && res.Downloaded == 0 {
-		// Nothing worked: most likely credentials or permissions, which
-		// the first error explains.
-		return res, firstErr
-	}
-	return res, nil
+	return found, nil
 }
 
 // MaxObjectSize is the largest object a sync downloads; a larger one is

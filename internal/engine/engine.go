@@ -31,6 +31,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/routes"
+	"github.com/pcmerc/local-athena/internal/sealed"
 )
 
 // ErrCancelled is returned by a query stopped with Cancel.
@@ -60,6 +61,23 @@ type Options struct {
 	// DBPath is the DuckDB file that caches parsed rows. "" keeps everything
 	// in memory, so every start re-reads every file.
 	DBPath string
+	// EncryptionKey, if set, encrypts DBPath (and its write-ahead log)
+	// with AES-GCM, DuckDB's own encryption, and the temporary files
+	// DuckDB spills to with a key of their own. DuckDB writes encrypted
+	// files only with its httpfs extension loaded: from ExtensionDir, or
+	// downloaded by FetchExtension. Not with Lazy. See encrypt.go.
+	EncryptionKey string
+	// ExtensionDir is where DuckDB keeps extensions; "" is its own
+	// (~/.duckdb/extensions).
+	ExtensionDir string
+	// FetchExtension, if set, downloads an extension DuckDB lacks into a
+	// new file in dir and returns its path (duckext.Fetcher.Fetch).
+	FetchExtension func(ctx context.Context, version, platform, name, dir string) (string, error)
+	// TempDir is where DuckDB spills to with EncryptionKey and no DBPath;
+	// "" is DuckDB's default (.tmp in the working directory).
+	TempDir string
+	// EventsKey, if set, encrypts the EventsPath file.
+	EventsKey *sealed.Key
 	// Lazy maps the files as views and parses them on every query instead
 	// of importing them. Implies an in-memory database.
 	Lazy bool
@@ -157,6 +175,11 @@ type Source struct {
 	// S3), which Options.Keep may delete once they are old. The files of a
 	// folder that is not a Mirror are never touched.
 	Mirror bool
+	// Remote, if set, reads the logs in place, from object storage (S3)
+	// through DuckDB's httpfs extension, so nothing is downloaded to disk:
+	// Path is then the URI files are under (s3://bucket/prefix, Label
+	// and Mirror unused). See remote.go.
+	Remote Remote
 }
 
 // source is a Source as the engine uses it.
@@ -169,6 +192,8 @@ type source struct {
 	prefixes []string // NamePrefixes; none means every file
 	name     string   // short name, for log_source and the dashboard filter
 	mirror   bool     // Source.Mirror
+	remote   Remote   // Source.Remote; root is then its URI
+	secret   string   // with remote: the name of its DuckDB secret
 }
 
 // LoadProgress reports import progress.
@@ -278,6 +303,16 @@ type Engine struct {
 	started                               time.Time
 
 	redactOnceState // the redacting SQL function, for export --redact
+
+	// With Options.EncryptionKey: the first connection attaches the
+	// encrypted cache, and every later one fails as it did (encrypt.go).
+	encOnce sync.Once
+	encErr  error
+	// The files of Remote sources this Load listed, by path, and the
+	// first bytes read of those whose name doesn't say what they are.
+	// Load's.
+	remoteFiles map[string]RemoteFile
+	remoteHeads map[string][]byte
 }
 
 type runningQuery struct {
@@ -310,6 +345,9 @@ func Open(opts Options) (*Engine, error) {
 		opts.Redactor = opts.Redactor.WithRoutes(opts.Routes.Match)
 	}
 	if opts.Lazy {
+		if opts.EncryptionKey != "" {
+			return nil, errors.New("an encrypted cache can't be used with --lazy, which reads the files on every query: drop one or the other")
+		}
 		opts.DBPath = ""
 	}
 	sources, err := openSources(opts)
@@ -330,8 +368,14 @@ func Open(opts Options) (*Engine, error) {
 		return nil, err
 	}
 
+	if opts.EncryptionKey != "" || e.hasRemote() {
+		// Encrypting, and reading S3 in place, both need httpfs.
+		if err := e.prepareHTTPFS(context.Background()); err != nil {
+			return nil, err
+		}
+	}
 	dsn := ""
-	if opts.DBPath != "" {
+	if opts.DBPath != "" && opts.EncryptionKey == "" {
 		// DuckDB reads everything after a "?" as settings, not as the path.
 		if strings.Contains(opts.DBPath, "?") {
 			return nil, fmt.Errorf("the cache path %s has a ? in it, which DuckDB cannot open; use --db or --cache-dir with another path", opts.DBPath)
@@ -340,6 +384,11 @@ func Open(opts Options) (*Engine, error) {
 			return nil, err
 		}
 		dsn = opts.DBPath
+	} else if opts.DBPath != "" {
+		// Attached by initConn, with the key (encrypt.go).
+		if err := os.MkdirAll(filepath.Dir(opts.DBPath), 0o700); err != nil {
+			return nil, err
+		}
 	}
 	q := url.Values{}
 	// Community extensions are not reviewed by DuckDB, and some run
@@ -356,13 +405,14 @@ func Open(opts Options) (*Engine, error) {
 	}
 	conn, err := duckdb.NewConnector(dsn, e.initConn)
 	if err != nil {
-		if strings.Contains(err.Error(), "lock") {
-			return nil, fmt.Errorf("%w\n\nAnother local-athena (or DuckDB) process has %s open. Close it, or pass --db with another path or --no-cache", err, opts.DBPath)
-		}
-		return nil, err
+		return nil, e.openError(err)
 	}
 	e.db = sql.OpenDB(conn)
 	if err := e.db.QueryRow("SELECT version()").Scan(&e.version); err != nil {
+		e.db.Close()
+		return nil, e.openError(err)
+	}
+	if err := e.remoteSettings(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
 	}
@@ -428,6 +478,9 @@ func (e *Engine) findMissingMacros() error {
 // initConn runs on every new DuckDB connection.
 func (e *Engine) initConn(ex driver.ExecerContext) error {
 	ctx := context.Background()
+	if err := e.attachEncrypted(ctx, ex); err != nil {
+		return err
+	}
 	// AWS log times are UTC; show TIMESTAMPTZ values in UTC too.
 	_, _ = ex.ExecContext(ctx, "SET TimeZone = 'UTC'", nil)
 	for _, name := range e.macros {

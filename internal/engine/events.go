@@ -19,6 +19,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/plainfile"
+	"github.com/pcmerc/local-athena/internal/sealed"
 )
 
 // Event is a moment marked on the dashboard's charts: a deploy, a config
@@ -217,6 +218,9 @@ func (e *Engine) loadUIEvents() {
 	b, err := plainfile.ReadFile(e.opts.EventsPath, maxEventsFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return
+	}
+	if err == nil && e.opts.EventsKey != nil {
+		b, err = e.opts.EventsKey.Open(b)
 	}
 	var st eventStore
 	if err == nil {
@@ -438,7 +442,7 @@ func (e *Engine) editEvents(fn func([]Event) ([]Event, error)) error {
 	}
 	list, err := fn(append([]Event(nil), e.uiEvents...))
 	if err == nil {
-		err = saveEvents(e.opts.EventsPath, list)
+		err = saveEvents(e.opts.EventsPath, list, e.opts.EventsKey)
 	}
 	if err == nil {
 		e.uiEvents = list
@@ -451,14 +455,21 @@ func (e *Engine) editEvents(fn func([]Event) ([]Event, error)) error {
 }
 
 // saveEvents writes the file whole and then renames it into place, so a
-// crash never leaves half a file. It is readable by its owner only.
-func saveEvents(path string, list []Event) error {
+// crash never leaves half a file. It is readable by its owner only, and
+// encrypted with key if there is one.
+func saveEvents(path string, list []Event, key *sealed.Key) error {
 	if list == nil {
 		list = []Event{}
 	}
 	b, err := json.MarshalIndent(eventStore{Kind: eventsFileLabel, Events: list}, "", "  ")
 	if err != nil {
 		return err
+	}
+	b = append(b, '\n')
+	if key != nil {
+		if b, err = key.Seal(b); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -468,7 +479,7 @@ func saveEvents(path string, list []Event) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
+	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
 		return err
 	}
