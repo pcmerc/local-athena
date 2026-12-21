@@ -33,10 +33,10 @@ func init() {
 
 // connLogPath is where AWS puts them: under a prefix of their own (the
 // one the load balancer's settings give), named like the access logs
-// with conn_log. in front.
+// with conn_log_ in front.
 func connLogPath(r *rand.Rand, day, start time.Time, i int) string {
 	return filepath.Join("connection-logs", dayDirs(filepath.Join("AWSLogs", account, "elasticloadbalancing", region), day),
-		fmt.Sprintf("conn_log.%s_elasticloadbalancing_%s_%s_%s_10.0.0.%d_%08x.log.gz",
+		fmt.Sprintf("conn_log_%s_elasticloadbalancing_%s_%s_%s_10.0.0.%d_%08x.log.gz",
 			account, region, strings.ReplaceAll(lb, "/", "."), start.Format("20060102T1504Z"), i+10, r.Uint32()))
 }
 

@@ -9,7 +9,8 @@ import (
 // per TLS (or plain TCP) connection a client opened, with the TLS version,
 // how long the handshake took, the client certificate of mutual TLS and
 // whether it was accepted. AWS writes these to a prefix of their own, next
-// to the access logs, in files whose names start conn_log.
+// to the access logs, in files whose names start conn_log_ (AWS's
+// documentation has conn_log., so that is taken too).
 var ALBConnections = func() *Format {
 	f := &Format{
 		Name:   "alb-conn",
@@ -108,11 +109,16 @@ LIMIT 50;`},
 }()
 
 // connLogELB finds the load balancer in a connection log's file name:
-// conn_log.<account>_elasticloadbalancing_<region>_app.<name>.<id>_<end>_<ip>_<random>.log.gz
-const connLogELB = `conn_log\.[0-9]+_elasticloadbalancing_[a-z0-9-]+_(app\.[A-Za-z0-9-]+\.[0-9a-f]+)_`
+// conn_log_<account>_elasticloadbalancing_<region>_app.<name>.<id>_<end>_<ip>_<random>.log.gz,
+// or with conn_log. in front, as AWS's documentation writes it.
+const connLogELB = `conn_log[._][0-9]+_elasticloadbalancing_[a-z0-9-]+_(app\.[A-Za-z0-9-]+\.[0-9a-f]+)_`
 
+// isConnLog reports whether base is a connection log's name. AWS names
+// them conn_log_<account>_elasticloadbalancing_…; its documentation says
+// conn_log.<account>_…, so both are taken.
 func isConnLog(base string) bool {
-	return strings.HasPrefix(base, "conn_log.") && strings.Contains(base, "_elasticloadbalancing_")
+	return (strings.HasPrefix(base, "conn_log_") || strings.HasPrefix(base, "conn_log.")) &&
+		strings.Contains(base, "_elasticloadbalancing_")
 }
 
 // certTime is one end of a leaf_client_cert_validity such as

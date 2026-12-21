@@ -132,7 +132,7 @@ func writeEveryFormat(t *testing.T, dir string) {
 	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_a.log.gz"), lineFull, lineOld)
 	writePlain(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_my-loadbalancer_20261201T0000Z_10.0.0.1_b.log"), elbLines...)
 	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_net.my-nlb.c6e7_20261201T0000Z_c.log.gz"), nlbLines...)
-	writeGz(t, filepath.Join(dir, "connection-logs/AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/conn_log.1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_d.log.gz"), connLines...)
+	writeGz(t, filepath.Join(dir, "connection-logs/AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/conn_log_1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_d.log.gz"), connLines...)
 	writePlain(t, filepath.Join(dir, "s3-logs/2026-12-01-00-00-38-E568B2907131C0C0"), s3Lines...)
 	writeGz(t, filepath.Join(dir, "cf/E2EXAMPLE123.2026-12-01-21.a1b2c3d4.gz"), cloudFrontLines...)
 	writeGz(t, filepath.Join(dir, "cf/E2EXAMPLE123.2026-12-01-22.b1b2c3d4.gz"), cloudFrontV2Lines...)
@@ -348,17 +348,21 @@ func TestCacheUpgradeKeepsALB(t *testing.T) {
 
 // TestCacheMovesMisreadFiles: versions before connection logs had a table
 // of their own read conn_log.* files as ALB access logs, every line of them
-// unparsed. A cache like that moves them to the table their name says.
+// unparsed, and versions up to 0.23.11 did the same with conn_log_*, the
+// name AWS gives them. A cache like that moves them to the table their
+// name says.
 func TestCacheMovesMisreadFiles(t *testing.T) {
-	for _, rebuild := range []bool{false, true} {
-		t.Run(fmt.Sprint("rebuild=", rebuild), func(t *testing.T) { testCacheMovesMisreadFiles(t, rebuild) })
+	for _, prefix := range []string{"conn_log_", "conn_log."} {
+		for _, rebuild := range []bool{false, true} {
+			t.Run(fmt.Sprint(prefix, " rebuild=", rebuild), func(t *testing.T) { testCacheMovesMisreadFiles(t, prefix, rebuild) })
+		}
 	}
 }
 
-func testCacheMovesMisreadFiles(t *testing.T, rebuild bool) {
+func testCacheMovesMisreadFiles(t *testing.T, prefix string, rebuild bool) {
 	dir := t.TempDir()
 	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_a.log.gz"), lineFull)
-	writeGz(t, filepath.Join(dir, "conn/AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/conn_log.1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_d.log.gz"), connLines...)
+	writeGz(t, filepath.Join(dir, "conn/AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/"+prefix+"1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_d.log.gz"), connLines...)
 	db := filepath.Join(t.TempDir(), "c.duckdb")
 	ctx := context.Background()
 	e := open(t, Options{Source: dir, DBPath: db})
@@ -371,7 +375,7 @@ func testCacheMovesMisreadFiles(t *testing.T, rebuild bool) {
 		"INSERT INTO alb_logs_unparsed (source_file, line) SELECT source_file, 'unparsed' FROM alb_connection_logs",
 		"DELETE FROM alb_connection_logs",
 		"DROP TABLE alb_connection_logs_unparsed",
-		"UPDATE " + filesTable + " SET format = 'alb' WHERE path LIKE '%conn_log.%'",
+		"UPDATE " + filesTable + " SET format = 'alb' WHERE path LIKE '%/conn/%'",
 	} {
 		if _, err := e.DB().Exec(q); err != nil {
 			t.Fatal(err)
@@ -388,12 +392,13 @@ func testCacheMovesMisreadFiles(t *testing.T, rebuild bool) {
 		t.Errorf("imported %d again, want %d", st.FilesLoadedNow, again)
 	}
 	for q, want := range map[string]string{
-		"SELECT count(*) FROM alb_connection_logs":                            "3", // and one line that is no connection:
-		"SELECT count(*) FROM alb_connection_logs_unparsed":                   "1",
-		"SELECT count(*) FROM alb_logs_unparsed":                              "0",
-		"SELECT count(*) FROM alb_logs":                                       "1",
-		"SELECT format FROM " + filesTable + " WHERE path LIKE '%conn_log.%'": "alb-conn",
-		"SELECT count(*) FROM " + filesTable + " WHERE format = 'alb'":        "1",
+		"SELECT count(*) FROM alb_connection_logs":                         "3", // and one line that is no connection:
+		"SELECT count(*) FROM alb_connection_logs_unparsed":                "1",
+		"SELECT DISTINCT elb FROM alb_connection_logs":                     "app/web/50dc",
+		"SELECT count(*) FROM alb_logs_unparsed":                           "0",
+		"SELECT count(*) FROM alb_logs":                                    "1",
+		"SELECT format FROM " + filesTable + " WHERE path LIKE '%/conn/%'": "alb-conn",
+		"SELECT count(*) FROM " + filesTable + " WHERE format = 'alb'":     "1",
 	} {
 		if got := fmt.Sprint(one(t, e2, q)...); got != want {
 			t.Errorf("%s: %s, want %s", q, got, want)
@@ -429,6 +434,7 @@ func TestDetect(t *testing.T) {
 	for name, want := range map[string]string{
 		"123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq62m3.log.gz":      "alb",
 		"conn_log.123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq.log.gz": "alb-conn",
+		"conn_log_123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq.log.gz": "alb-conn",
 		"123_elasticloadbalancing_us-east-1_net.my-nlb.c6e77e28c25b2234_20261201T2045Z_1a2b.log.gz":                   "nlb",
 		"123_elasticloadbalancing_us-west-2_my-loadbalancer_20140215T2340Z_172.160.001.192_20sg8hgm.log":              "elb",
 		"E2EXAMPLE123.2019-11-14-20.f0d49c9b.gz":                                        "cloudfront",
