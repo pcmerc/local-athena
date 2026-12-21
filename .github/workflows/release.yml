@@ -7,6 +7,9 @@
 #
 # Run it by hand (Actions > Release > Run workflow) to force a patch, minor
 # or major bump. Put [skip release] in a commit message to leave it out.
+# Only main's newest commit is released: a run that main has moved past
+# (two merges close together) releases nothing, and the newer run's
+# release takes in both.
 name: Release
 
 on:
@@ -56,6 +59,22 @@ jobs:
         env:
           BUMP: ${{ inputs.bump || 'auto' }}
         run: |
+          # Only main's newest commit is tagged. A run that waited behind
+          # another release while main moved on leaves its commit to the
+          # newer run, which releases it too: tagging an older commit than
+          # main is refused when main has changed a workflow since, as
+          # GitHub reads that tag as this token editing workflows.
+          head="$(git ls-remote --exit-code origin refs/heads/main)"
+          head="${head%%[[:space:]]*}"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::This run is for ${GITHUB_SHA:0:7}, but main is at ${head:0:7}: run it again from main."
+              exit 1
+            fi
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "Nothing to release: main has moved on to \`${head:0:7}\`, whose run releases this commit too." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           tag="$(scripts/next-version.sh "$BUMP")"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ -z "$tag" ]; then
