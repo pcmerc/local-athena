@@ -1521,6 +1521,9 @@
   // xfrom, xto: the stretch Explain is open for.
   // side: side by side, a second line on the charts: "compare" (the period
   // compared with), "group:<name>" (another load balancer…), or "".
+  // showKnown: the suspicious clients panel shows the known-good clients,
+  // marked (see allowNote). For this page only: a reload hides them again.
+  let showKnown = false;
   const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "", side: "", deploy: "", dwin: 0, xfrom: "", xto: "" };
   const CMP_WINDOWS = [15, 30, 60, 120, 360, 1440];
   const cleanDeploy = (v) => LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
@@ -2466,7 +2469,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     try {
       // The figures and charts come first, then each list as it is done.
       let d = null, done = false;
-      await apiStream("/api/dashboard/stream", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter, compare: dash.compare, side: dash.side }, ctrl.signal, (m) => {
+      await apiStream("/api/dashboard/stream", { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter, compare: dash.compare, side: dash.side, show_known: showKnown }, ctrl.signal, (m) => {
         if (ctrl !== dashCtrl) return;
         if (m.dashboard) {
           d = dashData = m.dashboard;
@@ -2479,6 +2482,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           else d.panels[m.panel] = { sql: m.sql, result: m.result, approx: !!m.approx };
           d.pending = d.pending.filter((x) => x !== m.panel);
           renderPanel(m.panel);
+          if (m.panel === "allowlisted") renderPanel("suspects");
         } else if (m.done && d) {
           done = true;
           d.elapsed_ms = m.elapsed_ms;
@@ -3356,7 +3360,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       action: { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
-      hint: "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF. Click one to filter by it.",
+      hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF. Click one to filter by it." +
+        (dashData.allowlist ? " The requests your allowlist covers (known-good clients) don't count." : ""),
+      note: () => allowNote(), mark: (tr, res, r) => markKnown(tr, res, r),
+      rowAct: { on: () => canAllow(), button: (res, r) => allowButton(res, r) },
       empty: () => "No client did anything suspicious in this range." },
     { id: "tls", title: "TLS versions and ciphers", key: "tls", wide: true,
       hint: "What clients connected with. TLS 1.0 and 1.1 are old protocols; on TLS 1.2, a cipher without ECDHE has no forward secrecy and one without GCM or ChaCha20 is CBC, which strict policies drop. Click a row to see only that TLS version." },
@@ -3424,6 +3431,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           onclick: () => { setView("sql"); openSql(panel.sql, title, true); } })));
     const card = el("section", { class: cls, "data-panel": p.id }, head);
     if (hint || panel.approx) card.append(el("div", { class: "panel-hint", text: withNote(hint, panel.approx && LIST_APPROX_NOTE) }));
+    const note = p.note && p.note();
+    if (note) card.append(note);
     if (!res.rows.length) {
       card.append(el("div", { class: "panel-empty", text: p.empty ? p.empty() : "Nothing in this range." }));
       return card;
@@ -3444,6 +3453,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const table = el("table", { class: "mini" });
     table.append(el("thead", {}, el("tr", {}, ...res.columns.flatMap((c, i) => shown[i] ? [el("th", { class: numeric[i] ? "n" : "", text: c, ...(approx[i] ? { title: LIST_APPROX_NOTE } : {}) })] : []),
       ...(p.curl ? [el("th", { class: "act" })] : []))));
+    // rowAct: a button of the panel's own on each row, when on says so.
+    const acts = !!(p.rowAct && p.rowAct.on());
+    if (acts) table.tHead.rows[0].append(el("th", { class: "act" }));
     const body = el("tbody");
     for (const r of res.rows) {
       const value = r[keyCol];
@@ -3470,6 +3482,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         b.addEventListener("click", (e) => { e.stopPropagation(); copyCurl(b, requestOf(res, r)); });
         tr.append(el("td", { class: "act" }, b));
       }
+      if (acts) {
+        const b = p.rowAct.button(res, r);
+        tr.append(b ? el("td", { class: "act" }, b) : el("td", { class: "act" }));
+      }
+      if (p.mark) p.mark(tr, res, r);
       body.append(tr);
     }
     table.append(body);
@@ -4122,6 +4139,106 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       out.push(el("div", { class: "team-log-wrap" }, log));
     }
     $("team-body").replaceChildren(...out);
+  }
+
+  // ------------------------------------------------------------ allowlist
+  // Known-good clients (--allowlist): the suspicious clients panel, the
+  // blocklist, the suspects alert and the digest leave out the requests it
+  // covers, and the panel says how many. Show them brings them back,
+  // marked. The person running local-athena can add a client from its row:
+  // the server checks the address and writes the line; nothing here
+  // decides what goes in the file.
+  const allowDlg = $("allow-dlg");
+  $("allow-close").addEventListener("click", () => allowDlg.close());
+  allowDlg.addEventListener("click", (e) => { if (e.target === allowDlg) allowDlg.close(); }); // the backdrop
+  const canAllow = () => !!(info && info.allowlist && info.allowlist.can_add);
+  const plural = (n, one, many) => `${fmtInt(n)} ${n === 1 ? one : many}`;
+
+  // allowNote is what the allowlist did to the suspicious clients panel.
+  function allowNote() {
+    const st = dashData && dashData.allowlist;
+    if (!st) return null;
+    const note = el("div", { class: "panel-note" });
+    if (canAllow()) note.title = "The allowlist: " + info.allowlist.file;
+    if (st.error) {
+      note.classList.add("warn");
+      note.setAttribute("role", "alert");
+      note.textContent = "The allowlist isn't used until it is fixed, so nobody is left out: " + sentence(st.error);
+      return note;
+    }
+    const a = dashData.panels.allowlisted;
+    const row = a && a.result && rowsOf(a.result)[0];
+    const n = row ? num(row.requests) || 0 : 0, c = row ? num(row.clients) || 0 : 0;
+    if (!st.show && !n) {
+      if (!a && st.entries) return null; // still on its way
+      note.textContent = st.entries ? `Nothing in this range matched the allowlist (${plural(st.entries, "entry", "entries")}).` :
+        canAllow() ? "The allowlist is empty: Known good… on a row adds the client to it." : "The allowlist is empty.";
+      note.classList.add("quiet");
+      return note;
+    }
+    const cb = el("input", { type: "checkbox" });
+    cb.checked = st.show;
+    cb.addEventListener("change", () => { showKnown = cb.checked; loadDashboard(true); });
+    note.append(st.show ? (row ? `Known-good clients are shown, marked: ${plural(n, "request", "requests")} from ${plural(c, "client", "clients")} matched the allowlist.` : "Known-good clients are shown, marked.") :
+      `The allowlist left out ${plural(n, "request", "requests")} from ${plural(c, "known-good client", "known-good clients")}.`,
+    " ", el("label", { class: "allow-show" }, cb, " Show them"));
+    return note;
+  }
+
+  // markKnown tags a row whose client the allowlist covers some of.
+  function markKnown(tr, res, r) {
+    const i = res.columns.indexOf("allowlisted");
+    if (i < 0 || !(num(r[i]) > 0)) return;
+    tr.classList.add("known");
+    const why = tr.querySelector("td.wrap") || tr.cells[0];
+    why.prepend(el("span", { class: "known-tag", text: "known good", title: `${plural(num(r[i]), "request", "requests")} of this client matched the allowlist` }), " ");
+  }
+
+  // allowButton puts the row's client on the allowlist; none for a client
+  // it covers every request of already.
+  function allowButton(res, r) {
+    const ip = r[res.columns.indexOf("client_ip")];
+    const k = res.columns.indexOf("allowlisted"), q = res.columns.indexOf("requests");
+    if (ip == null || ip === "" || (k >= 0 && q >= 0 && num(r[k]) >= num(r[q]))) return null;
+    const b = el("button", { class: "btn ghost tiny", text: "Known good…", title: `Add ${ip} to the allowlist, so the security views leave it out` });
+    b.addEventListener("click", (e) => { e.stopPropagation(); openAllow(String(ip)); });
+    return b;
+  }
+
+  function openAllow(ip) {
+    const body = $("allow-body");
+    const why = el("input", { type: "text", maxlength: "120", placeholder: "Why, for whoever reads the file later: our office, the uptime monitor…", "aria-label": "Why it is known good (optional)" });
+    const add = el("button", { class: "btn", type: "submit", text: "Add to the allowlist" });
+    const done = el("button", { class: "btn ghost", type: "button", text: "Cancel", onclick: () => allowDlg.close() });
+    const status = el("p", { class: "muted", role: "status" });
+    const form = el("form", { class: "allow-form" }, why, el("div", { class: "row" }, add, done));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      add.disabled = true;
+      status.className = "muted";
+      status.textContent = "Adding…";
+      try {
+        const r = await api("/api/allowlist", { client: ip, note: why.value });
+        status.textContent = r.added ? `Added ${r.address}, as line ${fmtInt(r.line)} of ${r.file}.` :
+          `${r.address} is on the allowlist already: line ${fmtInt(r.line)} of ${r.file}.`;
+        add.remove();
+        why.disabled = true;
+        done.textContent = "Close";
+        loadDashboard(true);
+      } catch (err) {
+        status.className = "panel-error";
+        status.textContent = sentence(err.message);
+        add.disabled = false;
+      }
+    });
+    body.replaceChildren(
+      el("p", {}, "Add ", el("code", { text: ip }), " to the allowlist? From then on the suspicious clients panel, the blocklist, the suspects alert and the digest leave its requests out. They still count everywhere else."),
+      el("div", { class: "dlg-warn", text: "Only for an address you know: one of your own, a partner's, your monitor's. A shared one (a mobile carrier, a big NAT, a cloud's) would hide everyone behind it, attackers too." }),
+      el("p", { class: "muted" }, "It goes on a line of its own at the end of ", el("code", { text: info.allowlist.file }),
+        ", with today's date. Edit the file for ranges, crawler lists, networks, user agents and paths, or to take an address off again."),
+      form, status);
+    if (!allowDlg.open) allowDlg.showModal();
+    why.focus();
   }
 
   // ------------------------------------------------------------ blocklist

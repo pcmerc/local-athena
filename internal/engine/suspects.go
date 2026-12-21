@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/ipranges"
 )
 
@@ -42,16 +43,24 @@ const (
 // first and last seen. parts adds what each was flagged for as columns of
 // their own (tool, probes, fake_of, failing, burst), for text made without
 // the paths a scanner picked; scan also keeps only scanners, probers and
-// fake crawlers, what the suspects alert rule tells of.
+// fake crawlers, what the suspects alert rule tells of. allow is the
+// allowlist, whose requests are left out; with show, they count, and an
+// allowlisted column says how many of each client's it covers.
 type suspectOpts struct {
 	geo, crawlers, clouds bool
 	waf                   string
 	export, parts, scan   bool
 	limit                 int
+	allow                 *allowlist.List
+	show                  bool
 }
 
+// suspectOpts are the options for the data and lists in use. An allowlist
+// with a problem is left out: then nobody is.
 func (e *Engine) suspectOpts(export bool, limit int) suspectOpts {
-	return suspectOpts{geo: e.opts.GeoIP != nil, crawlers: e.crawlers(), clouds: e.clouds(), waf: e.wafTable(), export: export, limit: limit}
+	allow, _ := e.allowList()
+	return suspectOpts{geo: e.opts.GeoIP != nil, crawlers: e.crawlers(), clouds: e.clouds(), waf: e.wafTable(),
+		export: export, limit: limit, allow: allow}
 }
 
 // suspectsSQL is the panel's query, with the dashboard's placeholders.
@@ -104,7 +113,24 @@ blocked AS (
 	if o.parts || o.scan {
 		geoCols += ",\n       tool, probes, fake AS fake_of, failing, burst"
 	}
-	return fmt.Sprintf(`WITH c AS (
+	// The allowlist: its clients' verdicts first, then each row's. It
+	// leaves their requests out, or with show marks them.
+	allowCTE, allowJoin, allowWhere, allowRow, allowAgg := "", "", "", "", ""
+	if o.allow != nil {
+		cte, join, row := allowSQL(o.allow)
+		if cte != "" {
+			allowCTE = cte + ",\n"
+		}
+		allowJoin = join
+		if o.show {
+			allowRow = ",\n           " + row + " AS known_row"
+			allowAgg = ",\n         count(*) FILTER (WHERE known_row) AS allowlisted"
+			geoCols += ",\n       allowlisted"
+		} else {
+			allowWhere = "\n      AND NOT " + row
+		}
+	}
+	return fmt.Sprintf(`WITH %[19]sc AS (
   SELECT CAST({client} AS VARCHAR) AS client_ip,
          count(*) AS requests,
          count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS n4,
@@ -113,15 +139,15 @@ blocked AS (
          max(tool) AS tool,
          max(claim) AS claim,
          min(time) AS first_seen,
-         max(time) AS last_seen
+         max(time) AS last_seen%[23]s
   FROM (
     SELECT {client}, {status}, time,
            regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), %[1]s) AS probe,
            CAST({raw_path} AS VARCHAR) AS path,
            nullif(regexp_extract(lower(coalesce({ua}, '')), %[2]s, 1), '') AS tool,
-           nullif(regexp_extract(lower(coalesce({ua}, '')), %[15]s, 1), '') AS claim
-    FROM {t}
-    WHERE {where}
+           nullif(regexp_extract(lower(coalesce({ua}, '')), %[15]s, 1), '') AS claim%[22]s
+    FROM {t}%[20]s
+    WHERE {where}%[21]s
   )
   GROUP BY 1
 ),
@@ -130,8 +156,8 @@ minutes AS (
   SELECT client_ip, max(n) AS peak
   FROM (
     SELECT CAST({client} AS VARCHAR) AS client_ip, time_bucket(INTERVAL '1 minute', time) AS minute, count(*) AS n
-    FROM {t}
-    WHERE {where}
+    FROM {t}%[20]s
+    WHERE {where}%[21]s
     GROUP BY 1, 2
   )
   GROUP BY 1
@@ -163,7 +189,8 @@ ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * (fake IS NOT NULL)::INT + 3 * probing
 LIMIT %[14]d`,
 		alb.SQLString(probePaths), alb.SQLString(scannerAgents), wafCTE,
 		minProbes, minErrorReqs, minErrorShare, minBurst, burstFactor, blocks, wafJoin,
-		wafCol, geoCols, wafWhy, limit, alb.SQLString(ipranges.ClaimPattern), fake, fakeWhy, flaggedIf)
+		wafCol, geoCols, wafWhy, limit, alb.SQLString(ipranges.ClaimPattern), fake, fakeWhy, flaggedIf,
+		allowCTE, allowJoin, allowWhere, allowRow, allowAgg)
 }
 
 // wafTable is the WAF table loaded alongside, if there is one.

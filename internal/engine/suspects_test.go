@@ -13,7 +13,7 @@ const browser = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0"
 
 // suspectsFixture: an hour of ordinary clients, and five that behave
 // oddly, one way each, plus ones that only look odd at a glance.
-func suspectsFixture(t *testing.T, withWAF bool) *Engine {
+func suspectsFixture(t *testing.T, withWAF bool, mods ...func(*Options)) *Engine {
 	t.Helper()
 	dir := t.TempDir()
 	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
@@ -63,7 +63,11 @@ func suspectsFixture(t *testing.T, withWAF bool) *Engine {
 	if withWAF {
 		writeGz(t, filepath.Join(dir, "AWSLogs/1/WAFLogs/us-east-1/acl/2026/12/10/10/00/1_waflogs_us-east-1_acl_20261210T1000Z_j.log.gz"), waf...)
 	}
-	e := open(t, Options{Source: dir, DBPath: filepath.Join(t.TempDir(), "c.duckdb")})
+	o := Options{Source: dir, DBPath: filepath.Join(t.TempDir(), "c.duckdb")}
+	for _, m := range mods {
+		m(&o)
+	}
+	e := open(t, o)
 	if _, err := e.Load(context.Background()); err != nil {
 		t.Fatal(err)
 	}

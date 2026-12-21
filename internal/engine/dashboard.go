@@ -134,6 +134,9 @@ type DashboardRequest struct {
 	// "group:NAME", the same range and filters on another load balancer
 	// (bucket, distribution, web ACL, firewall, VPC…). "" for none.
 	Side string `json:"side,omitempty"`
+	// ShowKnown: the suspicious clients panel shows the clients the
+	// allowlist covers, marked, instead of leaving their requests out.
+	ShowKnown bool `json:"show_known,omitempty"`
 }
 
 // SideInfo says what the side_series panel holds: Mode "compare", the
@@ -306,6 +309,10 @@ type Dashboard struct {
 	Pending []string `json:"pending,omitempty"`
 	// Side: what the side_series panel holds, when side by side is on.
 	Side *SideInfo `json:"side,omitempty"`
+	// Allowlist: how the allowlist stands, when there is one; its
+	// allowlisted panel counts the requests and clients it covers in the
+	// range, which the suspicious clients panel leaves out.
+	Allowlist *AllowlistState `json:"allowlist,omitempty"`
 }
 
 // The TLS panels. oldTLS: versions browsers and AWS's current policies no
@@ -762,7 +769,7 @@ type PanelUpdate struct {
 // listPanels are the dashboard's lists, in the order the page shows them.
 // A stream sends them after the figures and charts.
 var listPanels = []string{"changes", "errors", "paths", "targets", "slow_paths", "time_paths",
-	"clients", "countries", "networks", "ua_kinds", "user_agents", "suspects",
+	"clients", "countries", "networks", "ua_kinds", "user_agents", "allowlisted", "suspects",
 	"tls", "tls_policy", "tls_clients", "requests"}
 
 // listWorkers: how many lists a stream runs at once. Each query uses every
@@ -1111,7 +1118,12 @@ ORDER BY requests DESC
 LIMIT 10`)
 	}
 
-	queries["suspects"] = q(suspectsSQL(e.suspectOpts(false, 15)))
+	so := e.suspectOpts(false, 15)
+	so.show = req.ShowKnown
+	queries["suspects"] = q(suspectsSQL(so))
+	if so.allow != nil {
+		queries["allowlisted"] = q(allowedSQL(so.allow))
+	}
 	// Errors by target over time: the busiest targets and the ones with the
 	// most 5xx (12 at most), in buckets of about a 60th of the range.
 	queries["target_heat"] = q(`WITH per AS (
@@ -1270,6 +1282,7 @@ LIMIT 50`)
 	if side != nil {
 		d.Side = side.info
 	}
+	d.Allowlist = e.allowState(req.ShowKnown)
 	// The lists, in the page's order; the rest are the figures and charts.
 	var core, lists []dashQuery
 	for _, name := range listPanels {

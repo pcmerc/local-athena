@@ -21,8 +21,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/ask"
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/team"
@@ -54,6 +56,9 @@ type Server struct {
 	AllowedHosts []string
 	// Queries is the saved queries folder; nil turns saving off.
 	Queries *queries.Store
+	// Allowlist is the known-good clients' file (--allowlist), which the
+	// owner adds to from the dashboard; nil when it is off.
+	Allowlist *allowlist.File
 	// MetricsToken, if set, serves /metrics to a scraper that sends it as
 	// a bearer token (see metrics); Version is reported there.
 	MetricsToken string
@@ -216,6 +221,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/dashboard/stream", s.dashboardStream)
 	mux.HandleFunc("POST /api/panels", s.api(anyone, s.panels))
 	mux.HandleFunc("POST /api/blocklist", s.api(anyone, s.blocklist))
+	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
 	mux.HandleFunc("POST /api/deploy-compare", s.api(anyone, s.deployCompare))
 	mux.HandleFunc("POST /api/explain", s.api(anyone, s.explain))
 	mux.HandleFunc("POST /api/routes/suggest", s.api(anyone, s.suggestRoutes))
@@ -457,8 +463,16 @@ func (s *Server) info(r *http.Request) (any, error) {
 		Me *meInfo `json:"me,omitempty"`
 		// Team: the team address, for the owner, in team mode.
 		Team *teamInfo `json:"team,omitempty"`
+		// Allowlist: there is one (nil when it is off).
+		Allowlist *allowInfo `json:"allowlist,omitempty"`
 	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil}
 	c := callerOf(r)
+	if s.Allowlist != nil {
+		v.Allowlist = &allowInfo{}
+		if c.Owner {
+			v.Allowlist.File, v.Allowlist.CanAdd = s.Allowlist.Path(), true
+		}
+	}
 	if s.Asker != nil && c.Owner {
 		v.Ask = &askInfo{Model: s.Asker.Model()}
 	}
@@ -604,7 +618,18 @@ func (s *Server) dashboard(r *http.Request) (any, error) {
 	if errors.Is(err, engine.ErrNoDashboard) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
+	if d != nil {
+		forCaller(callerOf(r), d)
+	}
 	return d, err
+}
+
+// forCaller leaves out of d what is the owner's business alone: where the
+// allowlist is kept, which its problems name.
+func forCaller(c caller, d *engine.Dashboard) {
+	if !c.Owner && d.Allowlist != nil && d.Allowlist.Error != "" {
+		d.Allowlist.Error = "the allowlist has a problem, so nobody is left out until the person running local-athena fixes it"
+	}
 }
 
 // dashboardStream is the dashboard as it comes, one JSON object a line
@@ -638,6 +663,7 @@ func (s *Server) dashboardStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// The request's context: a newer range from the UI aborts this one.
 	err := s.Engine.DashboardStream(r.Context(), req, func(d *engine.Dashboard) error {
+		forCaller(callerOf(r), d)
 		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		sent = true
@@ -673,6 +699,49 @@ func (s *Server) blocklist(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return b, err
+}
+
+// allowInfo says there is an allowlist, and to the owner where it is.
+type allowInfo struct {
+	File   string `json:"file,omitempty"`
+	CanAdd bool   `json:"can_add"`
+}
+
+// maxAllowNote bounds the note a client goes on the allowlist with (it is
+// cut to a short line).
+const maxAllowNote = 1000
+
+// allowlistAdd puts a client on the allowlist: the dashboard's Mark as
+// known good. Only the owner can, as a teammate who could would hide
+// clients from everyone's security views.
+func (s *Server) allowlistAdd(r *http.Request) (any, error) {
+	if s.Allowlist == nil {
+		return nil, &apiError{http.StatusConflict, "the allowlist is off (--allowlist off)", "no_allowlist"}
+	}
+	var req struct {
+		Client string `json:"client"`
+		Note   string `json:"note"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	a, ok := geoip.ParseIP(req.Client)
+	if !ok {
+		return nil, badRequest("only an IP address can be marked as known good here; edit the allowlist for ranges and the rest")
+	}
+	if len(req.Note) > maxAllowNote {
+		return nil, badRequest("the note is too long")
+	}
+	line, added, err := s.Allowlist.Add(a, req.Note, time.Now())
+	if err != nil {
+		return nil, &apiError{http.StatusConflict, err.Error(), "allowlist"}
+	}
+	entries := 0
+	if l, err := s.Allowlist.Current(); err == nil {
+		entries = len(l.Entries)
+	}
+	return map[string]any{"address": a.Unmap().String(), "line": line, "added": added,
+		"file": s.Allowlist.Path(), "entries": entries}, nil
 }
 
 // deployCompare compares the requests before and after a moment.
