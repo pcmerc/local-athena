@@ -114,6 +114,7 @@ type Set struct {
 	crawlers table // label: the company
 	clouds   table // label: provider, service and region
 	groups   map[string]bool
+	byList   map[string]*table // each crawler list on its own, for InList
 }
 
 // table maps prefixes to labels, for longest-prefix lookups: one map per
@@ -175,7 +176,7 @@ func (t *table) lookup(a netip.Addr) string {
 // Load reads the lists Download saved in dir (the ones there: a missing
 // list is left out). It returns nil, nil when there are none.
 func Load(dir string) (*Set, error) {
-	s := &Set{groups: map[string]bool{}}
+	s := &Set{groups: map[string]bool{}, byList: map[string]*table{}}
 	for _, src := range Sources {
 		b, err := os.ReadFile(filepath.Join(dir, src.Name+".json"))
 		if errors.Is(err, os.ErrNotExist) {
@@ -199,20 +200,59 @@ func (s *Set) add(src Source, b []byte) error {
 	if err != nil {
 		return err
 	}
+	own := &table{}
 	for _, e := range es {
 		if src.Kind == "crawler" {
 			e.label = src.Group
 			s.crawlers.add(e)
+			own.add(e)
 		} else {
 			s.clouds.add(e)
 		}
 	}
 	if src.Kind == "crawler" {
 		s.groups[src.Group] = true
+		s.byList[src.Name] = own
 	}
 	s.lists = append(s.lists, List{Name: src.Name, Kind: src.Kind, Prefixes: len(es), Built: built})
 	return nil
 }
+
+// CrawlerLists are the names of the crawler lists Download fetches, the
+// ones InList can answer for.
+func CrawlerLists() []string {
+	var out []string
+	for _, src := range Sources {
+		if src.Kind == "crawler" {
+			out = append(out, src.Name)
+		}
+	}
+	return out
+}
+
+// CloudList reports whether name is a cloud's list (aws, google-cloud).
+func CloudList(name string) bool {
+	for _, src := range Sources {
+		if src.Name == name {
+			return src.Kind == "cloud"
+		}
+	}
+	return false
+}
+
+// InList reports whether a is in the crawler list called name (googlebot,
+// bingbot, …). It is false for a list that isn't loaded, and for the
+// clouds' lists: anyone can rent an address in those.
+func (s *Set) InList(name string, a netip.Addr) bool {
+	if s == nil {
+		return false
+	}
+	t := s.byList[name]
+	return t != nil && t.lookup(a.Unmap()) != ""
+}
+
+// Loaded reports whether the crawler list called name is loaded.
+func (s *Set) Loaded(name string) bool { return s != nil && s.byList[name] != nil }
 
 // Lists returns the lists loaded.
 func (s *Set) Lists() []List { return append([]List(nil), s.lists...) }

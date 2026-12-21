@@ -8,11 +8,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -109,6 +111,33 @@ func (f *teamFixture) do(t *testing.T, base, method, path, token, body string) (
 	b, _ := io.ReadAll(res.Body)
 	json.Unmarshal(b, &out)
 	return res.StatusCode, out
+}
+
+// Only the owner adds to the allowlist, and only the owner learns where
+// it is: a teammate who could add to it could hide clients from everyone.
+func TestTeamAllowlist(t *testing.T) {
+	f := newTeamFixture(t)
+	path := filepath.Join(t.TempDir(), "allowlist.txt")
+	a, err := allowlist.Open(path, allowlist.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.Allowlist = a
+	for _, tok := range []string{f.alice, f.bob} {
+		if code, out := f.do(t, f.teamURL, "POST", "/api/allowlist", tok, `{"client":"203.0.113.7"}`); code != 403 || out["kind"] != "forbidden" {
+			t.Errorf("teammate added: %d %v", code, out)
+		}
+		code, out := f.do(t, f.teamURL, "GET", "/api/info", tok, "")
+		if info, _ := out["allowlist"].(map[string]any); code != 200 || info == nil || info["file"] != nil || info["can_add"] != false {
+			t.Errorf("teammate's info: %d %v", code, out["allowlist"])
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("a teammate's request made the file: %v", err)
+	}
+	if code, out := f.do(t, f.owner, "POST", "/api/allowlist", f.s.Token, `{"client":"203.0.113.7"}`); code != 200 || out["added"] != true {
+		t.Errorf("owner: %d %v", code, out)
+	}
 }
 
 func TestTeamAddresses(t *testing.T) {

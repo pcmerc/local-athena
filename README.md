@@ -681,7 +681,8 @@ Good to know:
 - The image sets its defaults through environment variables
   (`LOCAL_ATHENA_SOURCE=/data`, `LOCAL_ATHENA_HOST=0.0.0.0`,
   `LOCAL_ATHENA_NO_BROWSER=true`, `LOCAL_ATHENA_CACHE_DIR=/cache`,
-  `LOCAL_ATHENA_QUERIES=/cache/queries`). Every
+  `LOCAL_ATHENA_QUERIES=/cache/queries`,
+  `LOCAL_ATHENA_ALLOWLIST=/cache/allowlist.txt`). Every
   flag works that way, e.g. `-e LOCAL_ATHENA_MEMORY_LIMIT=4GB`.
 
 ### Docker Compose
@@ -1370,7 +1371,83 @@ Only addresses go on the list, each checked and written back as a `/32` or
 other non-public addresses are left out (the CSV says so): a WAF in front
 of an internet-facing load balancer sees public ones, and blocking your own
 network is rarely the fix. Blocking a shared address, such as a company
-proxy, a NAT or a mobile carrier's, blocks everyone behind it.
+proxy, a NAT or a mobile carrier's, blocks everyone behind it. Addresses
+on your [allowlist](#known-good-clients-allowlist) are left out too.
+
+### Known-good clients (allowlist)
+
+Your own office, NAT gateways, uptime monitors, load tests and real crawlers
+can look like scanners. An allowlist names them, so they stay out of the
+**security views** only: the Suspicious clients panel, the blocklist, the
+`suspects` alert and the daily digest. Everywhere else (traffic, latency,
+errors, the other alerts, objectives) their requests count as before.
+
+The list is a text file with one entry a line; `#` starts a comment. Every
+condition on a line must hold:
+
+```text
+# our office and the NAT gateway
+203.0.113.7
+198.51.100.0/24
+2001:db8:42::/48
+list:googlebot                    # Google's published crawler addresses
+asn:64500                         # a network, by GeoIP (AS64500 works too)
+ua:"UptimeRobot/" 192.0.2.0/24    # this user agent, from these addresses only
+path:/health                      # requests for this path, from anyone
+path:/internal/* 10.0.0.0/8       # requests under /internal/, from these
+```
+
+| Entry | Covers |
+|---|---|
+| an address or range | every request from it; IPv4 or IPv6, a range no wider than `/8` (IPv4) or `/16` (IPv6) |
+| `list:NAME` | the addresses on one of the [crawler lists](#fake-crawlers-and-cloud-addresses): `googlebot`, `google-special-crawlers`, `google-user-fetchers`, `google-user-fetchers-google`, `bingbot`, `applebot`, `openai-gptbot`, `openai-searchbot`, `openai-chatgpt-user` (needs `ipranges download`) |
+| `asn:N` | the addresses of one network, from the GeoIP data (needs `geoip download`) |
+| `ua:"TEXT"` | requests whose user agent has this text in it, any case; only with an address, range, list or network on the same line |
+| `path:/P` | requests for exactly this path; `path:/P/*` for the paths under it. Alone it covers that path from anyone |
+
+local-athena refuses entries that would vouch for strangers, and says on
+which line:
+
+- a user agent on its own, as anyone can send any user agent;
+- the clouds' lists (`list:aws`, `list:google-cloud`) and networks where
+  anyone can rent an address (AWS, Google Cloud, Microsoft, Oracle, DigitalOcean,
+  Linode, Vultr, OVH, Hetzner, Cloudflare, Alibaba, Tencent). List your own
+  addresses there instead;
+- ranges wider than `/8` or `/16`, a range with host bits set (`10.0.0.1/8`),
+  `path:/*` alone, and more than one address, range, list or network on a
+  line;
+- a list that isn't downloaded, or `asn:` without GeoIP data.
+
+If the file has a mistake, nothing is left out until it is fixed: the
+dashboard says what is wrong and on which line, and **Block…** refuses to
+run, so a typo can't hide a scanner or let a known-good address onto the
+blocklist. local-athena reads the file again within a few seconds of a
+change, so you can edit it while the UI is open. The file must be yours and
+not writable by anyone else, as the saved queries folder must be.
+
+`--allowlist FILE` names the file; the default is `local-athena/allowlist.txt`
+in your config folder (`~/.config` on Linux, `~/Library/Application Support`
+on macOS, `%AppData%` on Windows), and `--allowlist off` turns it off. It is
+at most 1 MB and 10,000 entries, 200 of them with `ua:` or `path:`.
+
+On the dashboard:
+
+- Suspicious clients says how many known-good clients it left out, with a
+  **Show them** switch that lists them too, marked *known good*, so you can check
+  the list isn't hiding more than you meant. The switch doesn't change the
+  blocklist, the alert or the digest.
+- **Known good…** on a row of Suspicious clients adds its address to the end
+  of the file, with the date and a note you give, and keeps everything else
+  in the file as it was. Only you, the person running local-athena, get the
+  button: in [team mode](#team-mode) nobody else can change the list, see
+  where it is, or read its mistakes.
+- **Block…** leaves out any address an entry's addresses cover, even an
+  entry with `ua:` or `path:` (the CSV says *on the allowlist (line N)*):
+  blocking an address blocks everything from it.
+
+An address you trust is still only an address: a NAT or a proxy puts many
+clients behind one, and a range can be wider than you think. Keep entries
+as narrow as you can.
 
 ### Kinds of client
 
@@ -2126,6 +2203,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses; `off` to disable |
+| `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; `off` to turn it off |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access; the endpoint is `https://`, or `http://` on this machine |
 | `--s3-allow-http` | off | allow a plain `http://` `--s3-endpoint` on another host |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |
@@ -2364,3 +2442,27 @@ digest, and check out the code without keeping the token (only the job that
 pushes the tag keeps it). Dependabot opens a pull request when a pinned
 action, image or Go module has an update; the manylinux image in
 `scripts/build-linux.sh` is moved by hand.
+
+## License
+
+Copyright (C) 2026 the local-athena authors.
+
+local-athena is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option)
+any later version (SPDX: `GPL-3.0-or-later`). It is distributed in the hope
+that it will be useful, but without any warranty; without even the implied
+warranty of merchantability or fitness for a particular purpose. The full
+text is in [`LICENSE`](LICENSE), which also ships in every release archive,
+the Homebrew and Scoop packages, and the Docker image
+(`/usr/share/doc/local-athena/`).
+
+What it's built from keeps its own license:
+
+| Part | License |
+|---|---|
+| ua-parser's rules, bundled in `internal/useragent` | Apache License 2.0 (`LICENSE-uap-core`) |
+| DuckDB and the Go modules it links (see `go.mod`) | MIT, BSD, ISC or Apache License 2.0, each its own |
+| DB-IP's geolocation data, which `geoip download` fetches (not bundled) | CC BY 4.0 |
+
+All of these can be combined with GPLv3.

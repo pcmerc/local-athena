@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +79,29 @@ func TestLookups(t *testing.T) {
 		if got := s.Fake(c.ua, c.ip); got != c.want {
 			t.Errorf("Fake(%q, %s) = %q, want %q", c.ua, c.ip, got, c.want)
 		}
+	}
+	// One list at a time, for the allowlist's list: entries.
+	for _, c := range []struct {
+		list, ip string
+		want     bool
+	}{
+		{"googlebot", "66.249.64.5", true}, {"googlebot", "::ffff:66.249.64.5", true},
+		{"googlebot", "157.55.39.1", false}, {"bingbot", "157.55.39.1", true},
+		{"aws", "3.80.1.2", false}, {"applebot", "66.249.64.5", false},
+	} {
+		if got := s.InList(c.list, netip.MustParseAddr(c.ip)); got != c.want {
+			t.Errorf("InList(%s, %s) = %v", c.list, c.ip, got)
+		}
+	}
+	if !s.Loaded("bingbot") || s.Loaded("applebot") || s.Loaded("aws") {
+		t.Error("Loaded")
+	}
+	if !CloudList("aws") || CloudList("googlebot") || len(CrawlerLists()) != 9 {
+		t.Error("CloudList, CrawlerLists")
+	}
+	var none *Set
+	if none.InList("googlebot", netip.MustParseAddr("66.249.64.5")) || none.Loaded("googlebot") {
+		t.Error("a nil set knows nothing")
 	}
 	if n, g := Claim("AdsBot-Google (+http://www.google.com/adsbot.html)"); n != "AdsBot-Google" || g != "Google" {
 		t.Errorf("claim: %s %s", n, g)

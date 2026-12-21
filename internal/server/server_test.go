@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -639,4 +640,60 @@ func TestBacktestAPI(t *testing.T) {
 	if code != 429 {
 		t.Errorf("while busy: %d %v", code, out)
 	}
+}
+
+func TestAllowlistAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, out := do(t, ts, "POST", "/api/allowlist", s.Token, `{"client":"203.0.113.7"}`); code != 409 || out["kind"] != "no_allowlist" {
+		t.Errorf("off: %d %v", code, out)
+	}
+	path := filepath.Join(t.TempDir(), "allowlist.txt")
+	f, err := allowlist.Open(path, allowlist.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Allowlist = f
+	if code, out := do(t, ts, "GET", "/api/info", s.Token, ""); code != 200 {
+		t.Fatal(code, out)
+	} else if a, _ := out["allowlist"].(map[string]any); a["file"] != path || a["can_add"] != true {
+		t.Errorf("info: %v", out["allowlist"])
+	}
+	code, out := do(t, ts, "POST", "/api/allowlist", s.Token, `{"client":"203.0.113.7","note":"the office"}`)
+	if code != 200 || out["added"] != true || out["line"] != float64(5) || out["address"] != "203.0.113.7" || out["entries"] != float64(1) {
+		t.Fatalf("add: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "POST", "/api/allowlist", s.Token, `{"client":"203.0.113.7"}`); code != 200 || out["added"] != false || out["line"] != float64(5) {
+		t.Errorf("again: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "POST", "/api/allowlist", s.Token, `{"client":"[2001:db8::1]:443"}`); code != 200 || out["address"] != "2001:db8::1" {
+		t.Errorf("v6: %d %v", code, out)
+	}
+	for _, body := range []string{`{"client":"nope"}`, `{"client":"10.0.0.0/8"}`, `{"client":"203.0.113.8\n198.51.100.0/24"}`,
+		`{"client":"203.0.113.8","note":"` + strings.Repeat("x", 1001) + `"}`} {
+		if code, out := do(t, ts, "POST", "/api/allowlist", s.Token, body); code != 400 {
+			t.Errorf("%s: %d %v", body, code, out)
+		}
+	}
+	if code, _ := do(t, ts, "POST", "/api/allowlist", "", `{"client":"203.0.113.9"}`); code != 403 {
+		t.Errorf("no token: %d", code)
+	}
+	b, _ := os.ReadFile(path)
+	if lines := strings.Count(string(b), "\n"); lines != 6 || !strings.Contains(string(b), "203.0.113.7  # added in the web UI on ") ||
+		!strings.HasSuffix(strings.Split(string(b), "\n")[4], ": the office") {
+		t.Errorf("file:\n%s", b)
+	}
+}
+
+// A teammate's dashboard doesn't say where the allowlist is kept.
+func TestForCaller(t *testing.T) {
+	d := &engine.Dashboard{Allowlist: &engine.AllowlistState{Error: "/home/me/.config/local-athena/allowlist.txt: line 2: nope"}}
+	forCaller(caller{Owner: true}, d)
+	if !strings.Contains(d.Allowlist.Error, "/home/me") {
+		t.Error("the owner's error changed")
+	}
+	forCaller(caller{}, d)
+	if strings.Contains(d.Allowlist.Error, "/home/me") || !strings.Contains(d.Allowlist.Error, "nobody is left out") {
+		t.Errorf("teammate: %s", d.Allowlist.Error)
+	}
+	forCaller(caller{}, &engine.Dashboard{}) // none: nothing to do
 }

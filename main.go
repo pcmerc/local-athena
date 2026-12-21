@@ -32,6 +32,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/ask"
 	"github.com/pcmerc/local-athena/internal/cache"
 	"github.com/pcmerc/local-athena/internal/engine"
@@ -196,6 +197,7 @@ type cli struct {
 	geoip      string
 	ipranges   string
 	queries    string
+	allowlist  string
 
 	follow    bool
 	check     bool // the check command: the --alert rules once, then exit
@@ -273,6 +275,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.keep, "keep", "", "keep only the logs within this `limit`, counted back from the newest: an age such as 14d or 36h, a size such as 20GB (the cache file and the S3 downloads; at least 100MB), or both, as 14d,20GB (whichever keeps less). Older rows leave the cache and its summaries, and older S3 downloads are deleted and not fetched again; files in your own folders are never touched")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
+	fs.StringVar(&c.allowlist, "allowlist", allowlist.DefaultPath(), "`file` of known-good clients, which the suspicious clients panel, the blocklist, the suspects alert and the digest leave out: an address or range a line, list:NAME (a crawler list), asn:N, path:/p, or ua:\"…\" with an address; read again when it changes, and the dashboard's Mark as known good adds to it; off to turn it off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
 	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
@@ -826,6 +829,9 @@ func runMain(args []string, mode string) error {
 	if opts.IPRanges, err = openIPRanges(c.ipranges, c.cacheDir); err != nil {
 		return err
 	}
+	if opts.Allowlist, err = c.openAllowlist(engine.AllowlistOptions(opts.IPRanges, opts.GeoIP)); err != nil {
+		return err
+	}
 	// The web UI's redacted copies are labelled with a key of this user's
 	// own, in the cache folder; made the first time.
 	if c.execute == "" && !c.repl && !c.check && !c.backtest && !c.export && !c.suggest && !c.replay {
@@ -932,6 +938,7 @@ func runMain(args []string, mode string) error {
 	}
 	srv.Verbose = c.verbose
 	srv.Queries = saved
+	srv.Allowlist = opts.Allowlist
 	srv.MetricsToken, srv.Version = metricsToken, version
 	if c.ask {
 		a, err := ask.New(ask.Options{})
@@ -1516,6 +1523,34 @@ func pruneCache(cacheDir string, maxAge time.Duration, db string, s3Dirs []strin
 	if err != nil {
 		eprintf("Cache cleanup: %v\n", err)
 	}
+}
+
+// openAllowlist reads the --allowlist file: nil when it is off.
+func (c *cli) openAllowlist(o allowlist.Options) (*allowlist.File, error) {
+	path := strings.TrimSpace(c.allowlist)
+	if path == "" || strings.EqualFold(path, "off") {
+		return nil, nil
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("--allowlist %s: %w", path, err)
+	}
+	f, err := allowlist.Open(abs, o)
+	if err != nil {
+		return nil, fmt.Errorf("--allowlist: %w", err)
+	}
+	l, _ := f.Current()
+	switch {
+	case !l.Empty():
+		n := fmt.Sprintf("%d entries", len(l.Entries))
+		if len(l.Entries) == 1 {
+			n = "1 entry"
+		}
+		eprintf("Allowlist: %s of known-good clients from %s, left out of the suspicious clients and the blocklist\n", n, abs)
+	case path != allowlist.DefaultPath():
+		eprintf("Allowlist: %s is empty or not there yet; the dashboard's Mark as known good adds to it\n", abs)
+	}
+	return f, nil
 }
 
 // savedQueries is the --queries folder, or nil when saving is off.

@@ -25,6 +25,7 @@ import (
 	"github.com/duckdb/duckdb-go/v2/mapping"
 
 	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/logformat"
@@ -125,6 +126,10 @@ type Options struct {
 	// Redactor, if set, makes redacted copies: ExportRedactedCSV,
 	// RedactedCurl, and labels in a filter turned back into the values.
 	Redactor *redact.Redactor
+	// Allowlist, if set, names known-good clients: the suspicious clients
+	// panel, the blocklist, the suspects alert and the digest leave out
+	// the requests it covers. It is read again when it changes.
+	Allowlist *allowlist.File
 	// RollupRows is how many rows an HTTP log table needs before it gets
 	// per-minute summaries, which long dashboard ranges read: 0 means
 	// DefaultRollupRows, -1 never. Lazy tables never have them.
@@ -360,6 +365,10 @@ func Open(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	if err := e.registerRanges(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
+	if err := e.registerAllow(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
 	}

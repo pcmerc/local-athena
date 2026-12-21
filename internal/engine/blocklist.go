@@ -91,13 +91,21 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	if sc.spec == nil {
 		return nil, errors.New("the blocklist is made from HTTP logs' suspicious clients: pick an HTTP table")
 	}
+	// A known-good address must never go on it: with the allowlist
+	// unreadable, there is no telling which those are.
+	allow, err := e.allowList()
+	if err != nil {
+		return nil, fmt.Errorf("the allowlist has a problem, and the blocklist leaves its addresses out, so fix it first: %w", err)
+	}
+	o := e.suspectOpts(true, MaxBlocklist+1)
+	o.allow = allow
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
 	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
 	// The format's fields first, the range and filters last, so a filter
 	// value is never read as a placeholder.
 	q := strings.NewReplacer("{client}", sc.spec.Client, "{status}", sc.spec.Status,
 		"{raw_path}", sc.spec.Path, "{ua}", sc.spec.UserAgent).Replace(
-		suspectsSQL(e.suspectOpts(true, MaxBlocklist+1)))
+		suspectsSQL(o))
 	q = strings.NewReplacer("{t}", sc.tbl.name, "{from}", tsLiteral(sc.from), "{to}", tsLiteral(sc.to),
 		"{where}", where).Replace(q)
 	res, err := e.Query(ctx, q, MaxBlocklist+1, "")
@@ -131,9 +139,15 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 		return nil, err
 	}
 	seen := map[string]bool{}
+	lookup := e.allowLookup()
 	for _, r := range rows {
 		client := TextValue(r[clientCol], res.Types[clientCol])
 		cidr, why := blockAddress(client)
+		// Requests a partial entry (a user agent or a path) covers are
+		// left out already; the address itself is left off too.
+		if line := allow.Covers(client, lookup); why == "" && line > 0 {
+			cidr, why = "", fmt.Sprintf("on the allowlist (line %d)", line)
+		}
 		status := "yes"
 		switch {
 		case why != "":
