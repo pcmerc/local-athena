@@ -769,7 +769,7 @@ type PanelUpdate struct {
 // listPanels are the dashboard's lists, in the order the page shows them.
 // A stream sends them after the figures and charts.
 var listPanels = []string{"changes", "errors", "paths", "targets", "slow_paths", "time_paths",
-	"clients", "countries", "networks", "ua_kinds", "user_agents", "allowlisted", "suspects",
+	"clients", "countries", "networks", "ua_kinds", "user_agents", "allowlisted", "suspects", "attacks", "logins", "url_secrets",
 	"tls", "tls_policy", "tls_clients", "requests"}
 
 // listWorkers: how many lists a stream runs at once. Each query uses every
@@ -928,6 +928,7 @@ func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *da
 		"{path}", e.pathSQL(spec.Path), "{target}", spec.Target, "{target_col}", targetCol,
 		"{client}", spec.Client, "{ua}", spec.UserAgent, "{bytes}", spec.Bytes,
 		"{group}", spec.Group, "{detail}", spec.Detail, "{raw_path}", spec.Path,
+		"{url}", urlSQL(tbl.format.Trace, spec),
 	)
 	q := func(s string) string { return fill.Replace(fields.Replace(parts.Replace(s))) }
 
@@ -1120,6 +1121,16 @@ LIMIT 10`)
 
 	so := e.suspectOpts(false, 15)
 	so.show = req.ShowKnown
+	// A secret in a URL has leaked whoever sent it, so every request
+	// counts; the attacks of a known-good client (a pen tester) don't,
+	// unless shown, as in the suspects.
+	queries["url_secrets"] = q(urlSecretsSQL())
+	known := so.allow
+	if so.show {
+		known = nil
+	}
+	queries["attacks"] = q(attacksSQL(known))
+	queries["logins"] = q(loginsSQL(e.loginSQL(tbl), known))
 	queries["suspects"] = q(suspectsSQL(so))
 	if so.allow != nil {
 		queries["allowlisted"] = q(allowedSQL(so.allow))

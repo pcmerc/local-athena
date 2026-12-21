@@ -14,6 +14,7 @@ import (
 	"html"
 	"io"
 	"math"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -51,6 +52,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/team"
 	"github.com/pcmerc/local-athena/internal/termsafe"
 	"github.com/pcmerc/local-athena/internal/uitoken"
+	"github.com/pcmerc/local-athena/internal/whois"
 )
 
 // version is set at build time: -ldflags "-X main.version=v1.2.3".
@@ -72,6 +74,7 @@ Usage:
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download                      fetch crawler and cloud IP ranges, to spot fake crawlers
+  local-athena whois <ip>...                          who holds an address: network, organization, abuse contact (asks its registry)
   local-athena cache [prune]                          list what is cached, or remove what has not been used
   local-athena team add|list|link|rights|revoke|log   who the web UI is shared with in team mode (--team)
   local-athena token reset                            a new link token for --keep-token; the old link stops working
@@ -198,6 +201,8 @@ type cli struct {
 	ipranges   string
 	queries    string
 	allowlist  string
+	loginPaths string
+	whois      string
 
 	follow    bool
 	check     bool // the check command: the --alert rules once, then exit
@@ -275,7 +280,9 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.keep, "keep", "", "keep only the logs within this `limit`, counted back from the newest: an age such as 14d or 36h, a size such as 20GB (the cache file and the S3 downloads; at least 100MB), or both, as 14d,20GB (whichever keeps less). Older rows leave the cache and its summaries, and older S3 downloads are deleted and not fetched again; files in your own folders are never touched")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
-	fs.StringVar(&c.allowlist, "allowlist", allowlist.DefaultPath(), "`file` of known-good clients, which the suspicious clients panel, the blocklist, the suspects alert and the digest leave out: an address or range a line, list:NAME (a crawler list), asn:N, path:/p, or ua:\"…\" with an address; read again when it changes, and the dashboard's Mark as known good adds to it; off to turn it off")
+	fs.StringVar(&c.allowlist, "allowlist", allowlist.DefaultPath(), "`file` of known-good clients, which the suspicious clients, attack attempts and login abuse panels, the blocklist, the suspects alert and the digest leave out: an address or range a line, list:NAME (a crawler list), asn:N, path:/p, or ua:\"…\" with an address, and until:YYYY-MM-DD to end one; read again when it changes, and Known good… on the dashboard adds to it; off to turn it off")
+	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins alert rule add them to /login, /signin, /session, /oauth/token and the like")
+	fs.StringVar(&c.whois, "whois", "on", "on: the web UI's Whois buttons look up who holds a client's address when you click one, sending that address (and nothing else) to its internet registry over HTTPS, at most 20 a minute, kept for a day under --cache-dir; off turns them off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
 	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
@@ -284,7 +291,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), suspects (each new scanner, prober or fake crawler in the newest 15 minutes) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; repeat it or separate rules with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; repeat it or separate rules with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack or Teams webhook, or any other HTTPS URL as JSON (slack:, teams: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
@@ -344,7 +351,7 @@ func useCacheDir(dir string, create bool) error {
 	if err := cache.Check(dir); err != nil {
 		return fail(err)
 	}
-	for _, sub := range []string{"geoip", "ipranges", "events"} {
+	for _, sub := range []string{"geoip", "ipranges", "events", "whois"} {
 		if err := private.CheckDir(filepath.Join(dir, sub)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fail(fmt.Errorf("the cache folder is not safe to use: %w", err))
 		}
@@ -461,6 +468,8 @@ func run(args []string) error {
 			return runGeoIP(args[1:])
 		case "ipranges":
 			return runIPRanges(args[1:])
+		case "whois":
+			return runWhois(args[1:], os.Stdout)
 		case "team":
 			return runTeam(args[1:], os.Stdout)
 		case "token":
@@ -801,6 +810,9 @@ func runMain(args []string, mode string) error {
 		eprintf("%s from %s\n", plural(len(evs), "event"), p)
 		opts.EventFiles = append(opts.EventFiles, p)
 	}
+	if opts.LoginPaths, err = engine.ParseLoginPaths(c.loginPaths); err != nil {
+		return fmt.Errorf("--login-paths: %w", err)
+	}
 	if c.routes != "" {
 		rs, err := routes.Load(c.routes)
 		if err != nil {
@@ -938,8 +950,14 @@ func runMain(args []string, mode string) error {
 	}
 	srv.Verbose = c.verbose
 	srv.Queries = saved
-	srv.Allowlist = opts.Allowlist
 	srv.MetricsToken, srv.Version = metricsToken, version
+	switch strings.ToLower(strings.TrimSpace(c.whois)) {
+	case "", "on":
+		srv.Whois = whois.New(whois.Options{Dir: whois.DefaultDir(c.cacheDir), UserAgent: "local-athena/" + version})
+	case "off":
+	default:
+		return fmt.Errorf("--whois %q: give on or off", c.whois)
+	}
 	if c.ask {
 		a, err := ask.New(ask.Options{})
 		if err != nil {
@@ -2393,6 +2411,101 @@ func openIPRanges(flagValue, cacheDir string) (*ipranges.Set, error) {
 		eprintf("       some are over a month old: run local-athena ipranges download to refresh them\n")
 	}
 	return set, nil
+}
+
+const whoisUsage = `Usage: local-athena whois [--cache-dir DIR] <ip>...
+
+Says who holds each address, as its internet registry (ARIN, RIPE NCC,
+APNIC, LACNIC or AFRINIC) has it over RDAP: the network's name and range,
+the organization, the country and where to send abuse reports.
+
+Each address is sent to the registry IANA's list names for it, over
+HTTPS, and nowhere else; private, shared and reserved addresses are never
+sent. Answers are kept for a day in --cache-dir/whois.
+`
+
+// runWhois is the whois command.
+func runWhois(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("local-athena whois", flag.ContinueOnError)
+	cacheDir := fs.String("cache-dir", defaultCacheDir(), "the cache folder local-athena runs with")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), whoisUsage)
+		printFlags(fs)
+	}
+	if err := flagsFromEnv(fs, os.Getenv); err != nil {
+		return err
+	}
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 || len(pos) > whois.PerMinute {
+		fs.Usage()
+		return fmt.Errorf("give from 1 to %d addresses", whois.PerMinute)
+	}
+	var addrs []netip.Addr
+	for _, p := range pos {
+		a, err := whois.ParseIP(p)
+		if err != nil {
+			return fmt.Errorf("%s: %w", termsafe.Line(p), err)
+		}
+		addrs = append(addrs, a)
+	}
+	if err := useCacheDir(*cacheDir, true); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	c := whois.New(whois.Options{Dir: whois.DefaultDir(*cacheDir), UserAgent: "local-athena/" + version})
+	failed := 0
+	for i, a := range addrs {
+		if i > 0 {
+			fmt.Fprintln(out)
+		}
+		r, err := c.Lookup(ctx, a)
+		if err != nil {
+			failed++
+			fmt.Fprintf(out, "%s: %s\n", a, termsafe.Line(err.Error()))
+			continue
+		}
+		writeWhois(out, r)
+	}
+	if failed > 0 {
+		return fmt.Errorf("%s not looked up", plural(failed, "address"))
+	}
+	return nil
+}
+
+// writeWhois writes a lookup's answer, a field a line, each made safe for
+// a terminal (a registry's text is anyone's).
+func writeWhois(out io.Writer, r whois.Result) {
+	line := func(k, v string) {
+		if v != "" {
+			fmt.Fprintf(out, "  %-12s %s\n", k, termsafe.Line(v))
+		}
+	}
+	fmt.Fprintln(out, termsafe.Line(r.IP))
+	line("network", strings.TrimSpace(r.Network+" "+paren(r.Handle)))
+	line("range", r.Range)
+	line("prefixes", r.CIDR)
+	line("type", r.Type)
+	line("org", r.Org)
+	line("country", r.Country)
+	line("abuse", strings.Join(r.Abuse, ", "))
+	line("registered", r.Registered)
+	line("changed", r.Changed)
+	from := "from " + r.Registry + " at " + r.Fetched.Format("2006-01-02 15:04 UTC")
+	if r.Cached {
+		from += " (kept)"
+	}
+	line("source", from)
+}
+
+func paren(s string) string {
+	if s == "" {
+		return ""
+	}
+	return "(" + s + ")"
 }
 
 const iprangesUsage = `Usage: local-athena ipranges download [--cache-dir DIR]

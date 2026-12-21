@@ -1,8 +1,8 @@
 // Package allowlist reads the list of known-good clients (--allowlist):
 // your offices, NAT gateways, uptime monitors and verified crawlers. The
-// security views (suspicious clients, the blocklist, the suspects alert
-// and the digest) leave their requests out; everywhere else they count as
-// before.
+// security views (suspicious clients, attack attempts, login abuse, the
+// blocklist, the suspects alert and the digest) leave their requests out;
+// everywhere else they count as before.
 //
 // One entry a line; # starts a comment:
 //
@@ -13,8 +13,10 @@
 //	ua:"UptimeRobot/" 192.0.2.0/24   a user agent, from these addresses only
 //	path:/health                     requests for this path
 //	path:/internal/* 10.0.0.0/8      requests under it, from these addresses
+//	198.51.100.9 until:2027-01-31    until the end of that day (UTC)
 //
-// Every condition on a line must hold. A user agent can't be an entry on
+// Every condition on a line must hold. An entry past its until: date is
+// left out, as if its line were gone. A user agent can't be an entry on
 // its own, as anyone can send one, and the clouds' lists and networks
 // (list:aws, asn:16509) are refused: anyone can rent an address there.
 package allowlist
@@ -29,6 +31,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,6 +83,17 @@ type Entry struct {
 	UA     string       // text in the user agent, lower-cased
 	Path   string       // the path; with Under, the start of the paths under it
 	Under  bool         // Path ended in /*: Path is now that, up to the /
+	// Until is when the entry stops counting: the start of the day after
+	// its until: date, UTC. Zero for an entry with none.
+	Until time.Time
+}
+
+// UntilDate is the until: date as written, "" for none.
+func (e Entry) UntilDate() string {
+	if e.Until.IsZero() {
+		return ""
+	}
+	return e.Until.AddDate(0, 0, -1).Format(time.DateOnly)
 }
 
 // HasAddress reports whether e says which addresses it covers.
@@ -107,6 +121,10 @@ type List struct {
 	Entries []Entry
 	// Partial are the indexes in Entries of the partial entries.
 	Partial []int
+	// Expired are the entries past their until: date, which count no more.
+	Expired []Entry
+	// NextExpiry is when the next entry runs out, zero if none will.
+	NextExpiry time.Time
 
 	whole prefixes       // entries that are an address or range alone
 	lists map[string]int // ... a list alone: its line
@@ -257,6 +275,15 @@ type Options struct {
 	Lists func(name string) bool
 	// ASN: GeoIP data with networks is loaded.
 	ASN bool
+	// Now is the time entries' until: dates are judged by; time.Now if nil.
+	Now func() time.Time
+}
+
+func (o Options) now() time.Time {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now()
 }
 
 // LineError is what is wrong with a line.
@@ -277,6 +304,7 @@ func Parse(b []byte, o Options) (*List, error) {
 		return nil, fmt.Errorf("larger than %d KiB", MaxBytes>>10)
 	}
 	l := &List{lists: map[string]int{}, asns: map[uint64]int{}, sum: sha256.Sum256(b)}
+	now := o.now()
 	var errs []error
 	more := 0
 	fail := func(line int, msg string) {
@@ -302,11 +330,20 @@ func Parse(b []byte, o Options) (*List, error) {
 		if !ok {
 			continue
 		}
+		e.Line = line
+		if !e.Until.IsZero() {
+			if !now.Before(e.Until) {
+				l.Expired = append(l.Expired, e)
+				continue
+			}
+			if l.NextExpiry.IsZero() || e.Until.Before(l.NextExpiry) {
+				l.NextExpiry = e.Until
+			}
+		}
 		if len(l.Entries) == MaxEntries {
 			fail(line, fmt.Sprintf("more than %d entries", MaxEntries))
 			break
 		}
-		e.Line = line
 		if e.Partial() {
 			if len(l.Partial) == MaxPartial {
 				fail(line, fmt.Sprintf("more than %d entries with ua: or path:", MaxPartial))
@@ -409,9 +446,20 @@ func parseLine(raw string, o Options) (e Entry, ok bool, err error) {
 				return e, false, err
 			}
 			e.Path, e.Under = p, under
+		case "until":
+			if !e.Until.IsZero() {
+				return e, false, errors.New("two until: on one line")
+			}
+			d, err := time.Parse(time.DateOnly, val)
+			if err != nil || d.Year() < 2000 {
+				return e, false, fmt.Errorf("until:%s is not a date, such as until:2027-01-31", val)
+			}
+			e.Until = d.AddDate(0, 0, 1)
 		}
 	}
 	switch {
+	case addresses == 0 && e.UA == "" && e.Path == "":
+		return e, false, errors.New("until: needs an entry on its line, as 192.0.2.7 until:2027-01-31")
 	case addresses > 1:
 		return e, false, errors.New("more than one address, range, list: or asn: on one line; put each on its own line")
 	case e.UA != "" && addresses == 0:
@@ -424,7 +472,7 @@ func parseLine(raw string, o Options) (e Entry, ok bool, err error) {
 
 func isKey(k string) bool {
 	switch k {
-	case "ip", "list", "asn", "ua", "path":
+	case "ip", "list", "asn", "ua", "path", "until":
 		return true
 	}
 	return false
@@ -583,7 +631,7 @@ func (f *File) Path() string { return f.path }
 func (f *File) Current() (*List, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if time.Since(f.checked) >= recheck {
+	if time.Since(f.checked) >= recheck || (f.cur != nil && !f.cur.NextExpiry.IsZero() && !f.opts.now().Before(f.cur.NextExpiry)) {
 		f.reload()
 	}
 	return f.cur, f.err
@@ -623,7 +671,8 @@ func (f *File) reload() {
 		return
 	}
 	f.err = nil
-	if f.cur != nil && f.cur.sum == l.sum {
+	// The same bytes are the same list, unless an entry has run out since.
+	if f.cur != nil && f.cur.sum == l.sum && len(f.cur.Expired) == len(l.Expired) {
 		return
 	}
 	f.next++
@@ -681,35 +730,61 @@ func trusted(path string, fi fs.FileInfo) error {
 }
 
 // header starts a file Add makes.
-const header = `# local-athena allowlist: known-good clients, whose requests the
-# suspicious clients panel, the blocklist, the suspects alert and the
-# digest leave out. One entry a line: an address or range, list:NAME,
-# asn:N, path:/p, and ua:"…" with an address; # starts a comment.
+const header = `# local-athena allowlist: known-good clients, whose requests the security
+# views (suspicious clients, attacks, logins, blocklist, suspects alert,
+# digest) leave out. One entry a line: an address or range, list:NAME,
+# asn:N, path:/p, ua:"…" with an address, until:YYYY-MM-DD; # comments.
 `
 
+// MaxDays is the longest an entry Add makes can be for.
+const MaxDays = 3650
+
 // Add puts the address a on the list, on a line of its own at the end of
-// the file with a comment saying when, and why if note says. It makes the
-// file (private to you) and its folder when there are none yet. It returns
-// the line that covers a: the new one, or one that already did (added is
-// then false).
-func (f *File) Add(a netip.Addr, note string, now time.Time) (line int, added bool, err error) {
+// the file with a comment saying when, and why if note says. For days > 0
+// the entry has an until: date that many days from now: it counts through
+// the end of that day (UTC). It makes the file (private to you) and its
+// folder when there are none yet. It returns the line that covers a: the
+// new one, or one that already did, at least as long (added is then false).
+func (f *File) Add(a netip.Addr, note string, days int, now time.Time) (line int, added bool, err error) {
 	if !a.IsValid() || a.Zone() != "" {
 		return 0, false, errors.New("not an address that can go on the allowlist")
 	}
+	if days < 0 || days > MaxDays {
+		return 0, false, fmt.Errorf("an entry can be for 1 to %d days, or for good", MaxDays)
+	}
 	a = a.Unmap()
+	day := now.UTC().Truncate(24 * time.Hour)
+	var until time.Time
+	if days > 0 {
+		until = day.AddDate(0, 0, days+1)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reload()
 	if f.err != nil {
 		return 0, false, fmt.Errorf("the allowlist has a problem to fix first: %w", f.err)
 	}
-	if line := f.cur.whole.lookup(a); line > 0 {
+	// An entry for every request from a, lasting at least as long.
+	covered := func() int {
+		for _, e := range f.cur.Entries {
+			if e.Prefix.IsValid() && !e.Partial() && e.Prefix.Contains(a) &&
+				(e.Until.IsZero() || (!until.IsZero() && !e.Until.Before(until))) {
+				return e.Line
+			}
+		}
+		return 0
+	}
+	if line := covered(); line > 0 {
 		return line, false, nil
 	}
 	if len(f.cur.Entries) >= MaxEntries {
 		return 0, false, fmt.Errorf("the allowlist has %d entries, the most it takes", MaxEntries)
 	}
-	text := a.String() + "  # added in the web UI on " + now.UTC().Format("2006-01-02")
+	text := a.String()
+	if !until.IsZero() {
+		text += " until:" + day.AddDate(0, 0, days).Format(time.DateOnly)
+	}
+	text += "  # added in the web UI on " + day.Format(time.DateOnly)
 	if n := cleanNote(note); n != "" {
 		text += ": " + n
 	}
@@ -720,10 +795,114 @@ func (f *File) Add(a netip.Addr, note string, now time.Time) (line int, added bo
 	if f.err != nil {
 		return 0, false, f.err
 	}
-	if line := f.cur.whole.lookup(a); line > 0 {
+	if line := covered(); line > 0 {
 		return line, true, nil
 	}
 	return 0, false, errors.New("the new line didn't read back")
+}
+
+// entryAt is the entry on line, if one is in effect there.
+func (l *List) entryAt(line int) (Entry, bool) {
+	if line <= 0 {
+		return Entry{}, false
+	}
+	i, ok := slices.BinarySearchFunc(l.Entries, line, func(e Entry, line int) int { return e.Line - line })
+	if !ok {
+		return Entry{}, false
+	}
+	return l.Entries[i], true
+}
+
+// ErrChanged is returned by Remove when the line isn't what the caller saw.
+var ErrChanged = errors.New("the allowlist changed since it was read: look again")
+
+// Remove takes the entry on line out of the list by making the line a
+// comment, which says when, so the other lines keep their numbers and the
+// file keeps a record. text must be the entry as the list read it (Entry's
+// Text), so a file edited by hand meanwhile isn't changed on a line that
+// now says something else. The file is written whole, beside itself and
+// then moved into place, so a link to it stays a link.
+func (f *File) Remove(line int, text string, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reload()
+	if f.err != nil {
+		return fmt.Errorf("the allowlist has a problem to fix first: %w", f.err)
+	}
+	e, ok := f.cur.entryAt(line)
+	if !ok {
+		i := slices.IndexFunc(f.cur.Expired, func(e Entry) bool { return e.Line == line })
+		if i < 0 {
+			return ErrChanged
+		}
+		e = f.cur.Expired[i]
+	}
+	if e.Text != text {
+		return ErrChanged
+	}
+	b, err := read(f.path)
+	if err != nil {
+		return err
+	}
+	if sha256.Sum256(b) != f.cur.sum {
+		return ErrChanged
+	}
+	lines := strings.Split(string(b), "\n")
+	if line > len(lines) {
+		return ErrChanged
+	}
+	raw := strings.TrimSuffix(lines[line-1], "\r")
+	cr := len(raw) < len(lines[line-1])
+	lines[line-1] = "# removed in the web UI on " + now.UTC().Format(time.DateOnly) + ": " + strings.TrimLeft(raw, " \t")
+	if cr {
+		lines[line-1] += "\r"
+	}
+	if err := replaceFile(f.path, []byte(strings.Join(lines, "\n"))); err != nil {
+		return err
+	}
+	f.reload()
+	return f.err
+}
+
+// replaceFile writes b as the file at path (after any links), through a
+// new private file in its folder moved over it.
+func replaceFile(path string, b []byte) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(real)
+	if err := private.CheckDir(dir); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".allowlist-*")
+	if err != nil {
+		return err
+	}
+	done := false
+	defer func() {
+		if !done {
+			tmp.Close()
+			os.Remove(tmp.Name())
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), real); err != nil {
+		return err
+	}
+	done = true
+	return nil
 }
 
 // cleanNote makes a note one short line of plain text.

@@ -171,7 +171,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `p95>800ms` | the 95th percentile response time is over 800 ms (also `p50`, `p99`; `ms` or `s`) |
 | `requests<100/10m` | fewer than 100 requests came in during the newest 10 minutes (or `requests>…` for a surge) |
 | `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
-| `suspects` | a new scanner, prober or fake crawler turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
+| `logins>50/5m` | over 50 [logins failed](#attacks-logins-and-secrets-in-urls) (401, 403 or 429) in the newest 5 minutes, from anyone: password guessing or credential stuffing |
+| `suspects` | a new scanner, prober, attacker or fake crawler turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
 | `anomaly` | for 15 minutes, the 5xx rate or p95 stays above its normal range, or requests below it (`anomaly/30m` for 30 minutes) |
 | `anomaly:5xx` | the 5xx rate alone stays above its normal range (also `anomaly:p95`; `anomaly:requests` both ways, drops and spikes) |
 
@@ -188,7 +189,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   logs). Repeat `--alert`, or separate rules with commas.
 - `suspects` flags clients as the dashboard's **Suspicious clients**
   [panel](#the-browser-ui) does, but only the sure signs: a scanning tool's
-  user agent, three or more probe paths (`/.env`, `/wp-login.php`…), or a crawler's name from
+  user agent, three or more probe paths (`/.env`, `/wp-login.php`…), an
+  attack attempt (`5 attack attempts (SQL injection; Log4Shell (JNDI))`), or a crawler's name from
   an address its company doesn't list ([fake crawlers](#fake-crawlers-and-cloud-addresses)).
   It tells of each client once, naming the first three of a check
   (`Alert suspects: 2 new suspicious clients: 203.0.113.13 (nuclei user
@@ -608,7 +610,13 @@ Control rule in COUNT mode flags HTTP libraries, for the WAF board's *What
 COUNT rules would block*.
 When there are ALB logs, their last day also has a few suspicious clients
 to find: a scanning tool probing for secrets, a client guessing
-passwords, and a burst. A deploy replaces the targets every day at 13:55
+passwords, a burst, and at 11:05 UTC someone at 198.51.100.66 trying SQL
+injection, cross-site scripting, SSRF, template injection, path traversal
+and Log4Shell by hand, one SQL injection answered 200 and one 500. At 13:00
+40 addresses sharing one browser's user agent try three passwords each on
+`/api/login` (credential stuffing; one gets in), and through the day an
+app sends its token in the URL, a report link carries an AWS key, and
+password-reset links carry email addresses. A deploy replaces the targets every day at 13:55
 UTC; on the last day, one of the new ones fails from 14:05.
 
 ## Docker
@@ -792,7 +800,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   kind. See [Kinds of client](#kinds-of-client).
 - **Suspicious clients**: clients flagged for what they did, not how much.
   The signals are probing for secrets and admin pages (`/.env`, `/.git/`,
-  `/wp-login.php`, `/phpmyadmin`, backups, path traversal and the like), a
+  `/wp-login.php`, `/phpmyadmin`, backups, path traversal and the like), an
+  [attack](#attacks-logins-and-secrets-in-urls) in the URL or user agent
+  (SQL injection, Log4Shell, …; one request is enough), a
   scanning tool's user agent (sqlmap, Nikto, Nuclei, zgrab, …), mostly 4xx
   answers (20+ requests, at least half 4xx), a burst (60+ requests in a
   minute and 10× the usual client's busiest minute), requests the WAF
@@ -804,6 +814,14 @@ It opens on the **Dashboard**, built for "what just happened?":
   polling a missing page looks like a failing client. **Block…** turns
   them into files for an AWS WAF IP set; see
   [Blocking suspicious clients](#blocking-suspicious-clients).
+  **Whois** on a row says who holds the address; see
+  [Who holds an address (whois)](#who-holds-an-address-whois).
+- **Attack attempts**, **Login abuse** and **Secrets and personal data in
+  URLs**: requests carrying SQL injection, cross-site scripting, Log4Shell
+  and the like (any that got a 2xx or a 5xx first), clients guessing
+  passwords and credential stuffing spread over many addresses (any with a
+  2xx first), and URLs that leak a password, token, key or email address.
+  See [Attacks, logins and secrets in URLs](#attacks-logins-and-secrets-in-urls).
 - **TLS**, for the question before tightening a load balancer's security
   policy: who would it cut off? **TLS versions and ciphers** lists what
   clients connected with (`none` is plain HTTP), noting old protocols (TLS
@@ -1330,6 +1348,115 @@ Each function looks up one address at a time, so for big tables group by
 client first, as the sample queries do. The sample logs have a real
 Googlebot (66.249.66.1) and a fake one in AWS (3.88.14.201).
 
+### Attacks, logins and secrets in URLs
+
+Three dashboard panels look at what requests carry rather than how many
+there are. Everything is matched on your machine, by pattern.
+
+**Attack attempts** lists requests with an attack in the URL or the user
+agent, by kind: SQL injection, NoSQL injection, cross-site scripting, path
+traversal (`../../etc/passwd`), file inclusion (`php://`, `file:/`),
+command injection, template injection (`{{7*7}}`), SSRF to a cloud's
+metadata service or to `localhost`, Log4Shell (`${jndi:…}` and its
+disguises), Shellshock and header injection (CRLF). The URL is decoded
+first, so `%27%20OR%20` counts as `' OR `. Each row has the requests, the
+clients, how many got a 2xx and a 5xx, the path most of them went to, and
+when the last came. A 2xx may mean one worked and a 5xx that it broke
+something, so those kinds come first. Click a row to filter by that path.
+Every client that sent one is also a [suspicious client](#the-browser-ui),
+whose row names the kinds (*3 attack attempts (SQL injection, path
+traversal)*). The patterns are written to be specific, so a search for
+"select" or "union" is not an attack; a scanner that hides its payload well
+goes unnoticed.
+
+**Login abuse** looks at login attempts: a `POST` (where the logs keep
+the method) to a path such as `/login`, `/signin`, `/sign_in`, `/logon`,
+`/session`, `/auth`, `/authenticate`, `/oauth/token`, `/wp-login.php` or
+`/j_security_check`, at the end of the path. A login failed when it was
+answered 401, 403 or 429; an app that answers a wrong password with a 200
+or a redirect can't be told from one that let the user in. It lists:
+
+- **one client** that failed 10 times or more, most of the times it
+  tried: someone guessing passwords;
+- **many clients, one user agent**: 10 or more clients with the same user
+  agent that failed 30 times or more in all, 80% of the time or more.
+  Credential stuffing spreads a leaked password list over many addresses,
+  so no one address stands out, but the tool's user agent often does.
+
+Rows with a 2xx among the attempts come first: that may be a password that
+was guessed. Click a row to filter by the client or the user agent. If your
+app logs in somewhere else, `--login-paths` adds paths, each exact or
+ending in `*` for every path under it:
+
+```bash
+local-athena ./logs --login-paths /api/v2/authenticate,/account/login/*
+```
+
+The [`logins` alert rule](#alerts) counts the same failures: `logins>50/5m`
+fires on over 50 failed logins in the newest 5 minutes of logs, whoever
+sent them (the allowlist's clients too, as with the other threshold rules),
+and `backtest` and **Test an alert** replay it.
+
+**Secrets and personal data in URLs** lists URLs that carry a password,
+token, API key or secret, session ID, JWT, AWS access key, GitHub, GitLab,
+Slack or Stripe token, Google API key, signed URL (`X-Amz-Signature`), email
+address or card number (one that passes the Luhn check). A URL is written
+whole into load balancer and CDN logs, browser history and the `Referer`
+header sent to other sites, so these have leaked: move them into a header
+or the request body, and change any credential. A parameter counts by its
+name (`password=`, `access_token=`, `api_key=`) and a key or token by its
+look wherever it is. The panel says what kind, in which parameter, the path,
+and how many requests and clients; it never shows the value. A path that
+holds one is shown with it as `{secret}`, and its rows can't be clicked, so
+a value can't end up in a filter or a link. The allowlist doesn't apply
+here: a leak from a known-good client is still a leak.
+
+In SQL, these come as three functions (`.functions` in the terminal lists
+them):
+
+| Function | Returns |
+|---|---|
+| `attack_kinds(url, user_agent)` | the kinds of attack in a request, comma-separated, such as `SQL injection, path traversal`; NULL for none |
+| `url_secrets(url)` | what in a URL looks like a credential or personal data, a line each of the kind, a tab and the parameter (none for the path); NULL for nothing; never the values |
+| `mask_secrets(url)` | the URL with what `url_secrets` finds in it written as `{secret}`, to show or share |
+
+```sql
+SELECT attack_kinds(request_url, user_agent) AS kinds, elb_status_code, count(*)
+FROM alb_logs
+WHERE kinds IS NOT NULL
+GROUP BY 1, 2 ORDER BY 3 DESC;
+```
+
+### Who holds an address (whois)
+
+**Whois**, on the rows of Suspicious clients, Top clients, Login abuse and
+any other panel of clients, and on a trace, says who holds the client's
+address, as its internet registry (ARIN, RIPE NCC, APNIC, LACNIC or
+AFRINIC) has it: the network's name and range, the organization, the
+country, when it was registered and changed, and the abuse contact, where to
+report what the address did. From the terminal:
+
+```bash
+local-athena whois 3.88.14.201 66.249.66.1     # the sample's fake and real Googlebot
+```
+
+This is the one lookup that leaves your machine, and only when you ask for
+it:
+
+- The address, and nothing else, goes over HTTPS to the registry that
+  IANA's list names for it ([RDAP](https://about.rdap.org), the successor
+  of the whois protocol). IANA's list is fetched once a week. Redirects are
+  followed only to other registries on that list.
+- Private, shared, loopback, documentation and other reserved addresses
+  are never sent.
+- Answers are kept for a day under `--cache-dir/whois`, so asking again
+  sends nothing, and at most 20 lookups go out a minute.
+- What a registry says is what the holder told it, shown as text: a name
+  in it can't add markup to the page or escape codes to a terminal.
+
+`--whois off` takes the buttons away. In [team mode](#team-mode) a
+teammate needs the `whois` right to look an address up.
+
 ### Blocking suspicious clients
 
 **Block…** on the Suspicious clients panel makes three files from the
@@ -1378,9 +1505,10 @@ on your [allowlist](#known-good-clients-allowlist) are left out too.
 
 Your own office, NAT gateways, uptime monitors, load tests and real crawlers
 can look like scanners. An allowlist names them, so they stay out of the
-**security views** only: the Suspicious clients panel, the blocklist, the
-`suspects` alert and the daily digest. Everywhere else (traffic, latency,
-errors, the other alerts, objectives) their requests count as before.
+**security views** only: the Suspicious clients, Attack attempts and Login
+abuse panels, the blocklist, the `suspects` alert and the daily digest.
+Everywhere else (traffic, latency, errors, the other alerts, the URL
+secrets panel, objectives) their requests count as before.
 
 The list is a text file with one entry a line; `#` starts a comment. Every
 condition on a line must hold:
@@ -1395,6 +1523,7 @@ asn:64500                         # a network, by GeoIP (AS64500 works too)
 ua:"UptimeRobot/" 192.0.2.0/24    # this user agent, from these addresses only
 path:/health                      # requests for this path, from anyone
 path:/internal/* 10.0.0.0/8       # requests under /internal/, from these
+198.51.100.9 until:2027-01-31     # the pen test, through the end of January 31 (UTC)
 ```
 
 | Entry | Covers |
@@ -1404,6 +1533,7 @@ path:/internal/* 10.0.0.0/8       # requests under /internal/, from these
 | `asn:N` | the addresses of one network, from the GeoIP data (needs `geoip download`) |
 | `ua:"TEXT"` | requests whose user agent has this text in it, any case; only with an address, range, list or network on the same line |
 | `path:/P` | requests for exactly this path; `path:/P/*` for the paths under it. Alone it covers that path from anyone |
+| `until:YYYY-MM-DD` | added to any entry, it counts through the end of that day (UTC), then is left out as if its line were gone: for a pen test, a load test or a vendor's visit, so the list doesn't keep a blind spot nobody remembers |
 
 local-athena refuses entries that would vouch for strangers, and says on
 which line:
@@ -1438,16 +1568,28 @@ On the dashboard:
   blocklist, the alert or the digest.
 - **Known good…** on a row of Suspicious clients adds its address to the end
   of the file, with the date and a note you give, and keeps everything else
-  in the file as it was. Only you, the person running local-athena, get the
-  button: in [team mode](#team-mode) nobody else can change the list, see
-  where it is, or read its mistakes.
+  in the file as it was. Pick how long for: for good, or for a day, 7, 30 or
+  90 days, which writes an `until:` date. Only you, the person running
+  local-athena, get the button: in [team mode](#team-mode) nobody else can
+  change the list, see where it is, or read its mistakes.
+- **Review…**, beside the count, lists every entry with the requests and
+  clients it covered in the range on show, and the last request it covered
+  in the 30 days up to the newest log. An entry that covered nothing in
+  that time is marked *stale*: a blind spot that hides nobody you know of.
+  Entries past their `until:` date are marked *ran out*. **Remove…** (click
+  twice) takes an entry off by making its line a comment that says when,
+  so the file keeps a record and the other lines keep their numbers; if the
+  line was edited since the list was read, it refuses rather than change
+  the wrong one. Each request counts for the first entry that covers it.
+  The owner-only rule of **Known good…** holds here too.
 - **Block…** leaves out any address an entry's addresses cover, even an
   entry with `ua:` or `path:` (the CSV says *on the allowlist (line N)*):
   blocking an address blocks everything from it.
 
 An address you trust is still only an address: a NAT or a proxy puts many
 clients behind one, and a range can be wider than you think. Keep entries
-as narrow as you can.
+as narrow as you can, and as short-lived: give a test's addresses an
+`until:` date, and look at **Review…** now and then.
 
 ### Kinds of client
 
@@ -1836,7 +1978,7 @@ local-athena team log --who Bob -n 100         # Bob's newest requests
 
 **Rights.** Everyone on the team sees the dashboards, the boards, traces,
 copy as curl, redacted copies and the saved queries. `--can` adds some of
-these (`all`, the default, is the three; `view` is none):
+these (`all`, the default, is the four; `view` is none):
 
 - **sql**: run their own SQL in the SQL view, and download the results.
   It runs read-only, under the same fence as yours (no files but the logs,
@@ -1854,6 +1996,12 @@ these (`all`, the default, is the three; `view` is none):
   local-athena sees, and change or delete their own. They can't change or
   delete yours or anyone else's. Their queries pass the read-only check when
   saved.
+- **whois**: [look up](#who-holds-an-address-whois) who holds a client's
+  address, which sends the address to its internet registry. Lookups by
+  everyone share the limit of 20 a minute.
+
+Someone added before a right existed keeps the rights they had, so people
+added before `whois` don't have it: `team rights NAME --can all` gives it.
 
 Some things are yours alone: reloading the logs, the [Ask box](#asking-claude-for-a-query),
 the team list and its log, and [`/metrics`](#prometheus-metrics). Your own
@@ -2203,7 +2351,9 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses; `off` to disable |
-| `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; `off` to turn it off |
+| `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
+| `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
+| `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; `off` to turn it off |
 | `--profile`, `--region`, `--s3-endpoint` | | S3 access; the endpoint is `https://`, or `http://` on this machine |
 | `--s3-allow-http` | off | allow a plain `http://` `--s3-endpoint` on another host |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |

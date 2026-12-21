@@ -103,9 +103,7 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
 	// The format's fields first, the range and filters last, so a filter
 	// value is never read as a placeholder.
-	q := strings.NewReplacer("{client}", sc.spec.Client, "{status}", sc.spec.Status,
-		"{raw_path}", sc.spec.Path, "{ua}", sc.spec.UserAgent).Replace(
-		suspectsSQL(o))
+	q := suspectFields(sc.tbl).Replace(suspectsSQL(o))
 	q = strings.NewReplacer("{t}", sc.tbl.name, "{from}", tsLiteral(sc.from), "{to}", tsLiteral(sc.to),
 		"{where}", where).Replace(q)
 	res, err := e.Query(ctx, q, MaxBlocklist+1, "")

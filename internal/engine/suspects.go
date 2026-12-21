@@ -35,15 +35,17 @@ const (
 	minErrorReqs  = 20  // ...out of at least this many
 	minBurst      = 60  // requests in a minute, and...
 	burstFactor   = 10  // ...this many times the usual client's busiest minute
+	minAttacks    = 1   // requests with an attack in them (attacks.Find)
 )
 
 // suspectOpts say what the suspicious clients query can use: GeoIP, the
 // WAF table to count blocks in ("" for none), the crawler and cloud lists.
 // The panel lists 15; a blocklist (export) up to limit, with when each was
 // first and last seen. parts adds what each was flagged for as columns of
-// their own (tool, probes, fake_of, failing, burst), for text made without
-// the paths a scanner picked; scan also keeps only scanners, probers and
-// fake crawlers, what the suspects alert rule tells of. allow is the
+// their own (tool, probes, attacks, fake_of, failing, burst), for text made
+// without the paths a scanner picked; scan also keeps only scanners,
+// probers, attackers and fake crawlers, what the suspects alert rule tells
+// of. allow is the
 // allowlist, whose requests are left out; with show, they count, and an
 // allowlisted column says how many of each client's it covers.
 type suspectOpts struct {
@@ -106,12 +108,12 @@ blocked AS (
 	if export {
 		geoCols += ",\n       first_seen, last_seen"
 	}
-	flaggedIf := "tool IS NOT NULL OR probing OR failing OR burst OR waf > 0 OR fake IS NOT NULL"
+	flaggedIf := "tool IS NOT NULL OR probing OR attacking OR failing OR burst OR waf > 0 OR fake IS NOT NULL"
 	if o.scan {
-		flaggedIf = "tool IS NOT NULL OR probing OR fake IS NOT NULL"
+		flaggedIf = "tool IS NOT NULL OR probing OR attacking OR fake IS NOT NULL"
 	}
 	if o.parts || o.scan {
-		geoCols += ",\n       tool, probes, fake AS fake_of, failing, burst"
+		geoCols += ",\n       tool, probes, fake AS fake_of, failing, burst, attacks, array_to_string(attack_kinds, ', ') AS attack_kinds"
 	}
 	// The allowlist: its clients' verdicts first, then each row's. It
 	// leaves their requests out, or with show marks them.
@@ -136,6 +138,8 @@ blocked AS (
          count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS n4,
          count(*) FILTER (WHERE probe) AS probes,
          list(DISTINCT path) FILTER (WHERE probe) AS probed,
+         count(*) FILTER (WHERE attack IS NOT NULL) AS attacks,
+         list_sort(list_distinct(flatten(list(string_split(attack, ', ')) FILTER (WHERE attack IS NOT NULL)))) AS attack_kinds,
          max(tool) AS tool,
          max(claim) AS claim,
          min(time) AS first_seen,
@@ -145,7 +149,8 @@ blocked AS (
            regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), %[1]s) AS probe,
            CAST({raw_path} AS VARCHAR) AS path,
            nullif(regexp_extract(lower(coalesce({ua}, '')), %[2]s, 1), '') AS tool,
-           nullif(regexp_extract(lower(coalesce({ua}, '')), %[15]s, 1), '') AS claim%[22]s
+           nullif(regexp_extract(lower(coalesce({ua}, '')), %[15]s, 1), '') AS claim,
+           %[24]s AS attack%[22]s
     FROM {t}%[20]s
     WHERE {where}%[21]s
   )
@@ -166,6 +171,7 @@ usual AS (SELECT median(peak) AS usual_peak FROM minutes)%[3]s,
 flagged AS (
   SELECT *,
          probes >= %[4]d AS probing,
+         attacks >= %[25]d AS attacking,
          requests >= %[5]d AND n4 >= %[6]g * requests AS failing,
          peak >= greatest(%[7]d, %[8]d * usual_peak) AS burst,
          %[9]s AS waf,
@@ -175,6 +181,8 @@ flagged AS (
 SELECT client_ip,
        concat_ws(' · ',
          CASE WHEN tool IS NOT NULL THEN format('{} user agent', tool) END%[17]s,
+         CASE WHEN attacking THEN format('{} attack {} ({})', attacks, CASE WHEN attacks = 1 THEN 'attempt' ELSE 'attempts' END,
+           array_to_string(attack_kinds, ', ')) END,
          CASE WHEN probing THEN format('{} probes, such as {}', probes,
            array_to_string(list_slice(list_sort(probed), 1, 3), ', ')) END%[13]s,
          CASE WHEN failing THEN format('{:.0f}%% answered 4xx', 100.0 * n4 / requests) END,
@@ -184,13 +192,20 @@ SELECT client_ip,
        round(100.0 * n4 / requests, 1) AS "4xx %%"%[11]s%[12]s
 FROM flagged
 WHERE %[18]s
-ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * (fake IS NOT NULL)::INT + 3 * probing::INT + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
+ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * (fake IS NOT NULL)::INT + 3 * probing::INT + 3 * attacking::INT + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
          requests DESC, client_ip
 LIMIT %[14]d`,
 		alb.SQLString(probePaths), alb.SQLString(scannerAgents), wafCTE,
 		minProbes, minErrorReqs, minErrorShare, minBurst, burstFactor, blocks, wafJoin,
 		wafCol, geoCols, wafWhy, limit, alb.SQLString(ipranges.ClaimPattern), fake, fakeWhy, flaggedIf,
-		allowCTE, allowJoin, allowWhere, allowRow, allowAgg)
+		allowCTE, allowJoin, allowWhere, allowRow, allowAgg, attackRowSQL, minAttacks)
+}
+
+// suspectFields fills in the suspects query's fields for t's format.
+func suspectFields(t *tableSet) *strings.Replacer {
+	spec := t.format.Dash
+	return strings.NewReplacer("{client}", spec.Client, "{status}", spec.Status,
+		"{raw_path}", spec.Path, "{ua}", spec.UserAgent, "{url}", urlSQL(t.format.Trace, spec))
 }
 
 // wafTable is the WAF table loaded alongside, if there is one.

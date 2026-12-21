@@ -396,7 +396,7 @@
   // mine: something with this author is the caller's to change: everything
   // is the owner's; a teammate's own things are theirs.
   const mine = (author) => !info || !info.me || author === info.me.name;
-  const RIGHTS = { sql: "run their own SQL", notes: "add timeline notes", queries: "save queries for everyone" };
+  const RIGHTS = { sql: "run their own SQL", notes: "add timeline notes", queries: "save queries for everyone", whois: "look up who holds an address" };
   function showMe() {
     const me = $("me");
     me.classList.toggle("hidden", !info.me);
@@ -476,6 +476,13 @@
       ua.functions.forEach((f, i) => { if (i) u.append(", "); u.append(el("code", { text: f.name + "(user_agent)", title: f.doc })); });
       u.append(` (ua-parser's rules, ${ua.rules}, Apache License 2.0).`);
       fns.append(u);
+    }
+    const sec = info.security_functions;
+    if (Array.isArray(sec) && sec.length) {
+      const g = el("div", { class: "geo-note" }, "Secrets and attacks in requests, looked for on this machine: ");
+      sec.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + (f.name === "attack_kinds" ? "(url, user_agent)" : "(url)"), title: f.doc })); });
+      g.append(" (they say what kind and where, never the value).");
+      fns.append(g);
     }
     if (info.ip_ranges) {
       const g = el("div", { class: "geo-note" }, "Crawler and cloud addresses, looked up on this machine: ");
@@ -1892,7 +1899,7 @@
   const btBtn = $("dash-backtest"), btPop = $("bt-pop");
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
-  const BT_EXAMPLES = ["5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "stale>20m",
+  const BT_EXAMPLES = ["5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
     "anomaly", "suspects", "availability=99.9%", "latency=p95<500ms"];
   const btNote = (text, error = true) => { $("bt-note").classList.toggle("error", error); $("bt-note").textContent = text; };
   function btSpans(t0, bucketMs) {
@@ -3365,6 +3372,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       note: () => allowNote(), mark: (tr, res, r) => markKnown(tr, res, r),
       rowAct: { on: () => canAllow(), button: (res, r) => allowButton(res, r) },
       empty: () => "No client did anything suspicious in this range." },
+    { id: "attacks", title: "Attack attempts", key: "path", valueCol: "path", wide: true,
+      hint: () => "Requests with an attack in the URL or user agent (SQL injection, cross-site scripting, path traversal, Log4Shell, SSRF, …), found by pattern on this machine. A 2xx answer may mean one worked and a 5xx that it broke something: those come first. Click a row to filter by the path most of them went to." +
+        (dashData.allowlist && !showKnown ? " The requests your allowlist covers (a pen tester, say) don't count." : ""),
+      empty: () => "No request in this range carried an attack the patterns know." },
+    // Each row says which filter it is: a client, or a user agent.
+    { id: "logins", title: "Login abuse", rowKey: "filter_key", wide: true,
+      hint: () => "Failed logins: POSTs to /login, /signin, /session, /oauth/token and the like (and --login-paths) answered 401, 403 or 429. A client that failed 10 times or more, most of the times it tried, is guessing; a user agent that 10 or more clients failed with, 80% of the time or more, is credential stuffing spread over many addresses. A 2xx among them may be a password that was guessed: those come first. Click a row to filter by its client or user agent." +
+        (dashData.allowlist && !showKnown ? " The requests your allowlist covers don't count." : ""),
+      empty: () => "Nobody failed to log in often in this range." },
+    { id: "url_secrets", title: "Secrets and personal data in URLs", static: true, wide: true,
+      hint: "URLs that carry what looks like a password, token, API key, session ID, signed URL, email address or card number. A URL lands in logs, browser history and Referer headers, so these have leaked: move them to a header or the request body, and change any credential. Only what kind and in which parameter is shown, never the value (a path that holds one is shown with it as {secret}).",
+      empty: () => "No URL in this range carried a secret or personal data the checks know." },
     { id: "tls", title: "TLS versions and ciphers", key: "tls", wide: true,
       hint: "What clients connected with. TLS 1.0 and 1.1 are old protocols; on TLS 1.2, a cipher without ECDHE has no forward secrecy and one without GCM or ChaCha20 is CBC, which strict policies drop. Click a row to see only that TLS version." },
     { id: "tls_policy", title: "What a stricter TLS policy would turn away", static: true, wide: true,
@@ -3456,6 +3475,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // rowAct: a button of the panel's own on each row, when on says so.
     const acts = !!(p.rowAct && p.rowAct.on());
     if (acts) table.tHead.rows[0].append(el("th", { class: "act" }));
+    // A Whois button on each row that is a client.
+    const whoisCol = whoisOn() && (p.key === "client_ip" || (p.rowKey && res.rows.some((r) => String(r[keyIdx]) === "client_ip")));
+    if (whoisCol) table.tHead.rows[0].append(el("th", { class: "act" }));
     const body = el("tbody");
     for (const r of res.rows) {
       const value = r[keyCol];
@@ -3485,6 +3507,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (acts) {
         const b = p.rowAct.button(res, r);
         tr.append(b ? el("td", { class: "act" }, b) : el("td", { class: "act" }));
+      }
+      if (whoisCol) {
+        const ip = key === "client_ip" && value != null && value !== "" ? String(value) : "";
+        tr.append(el("td", { class: "act" }, ...(ip ? [whoisButton(ip)] : [])));
       }
       if (p.mark) p.mark(tr, res, r);
       body.append(tr);
@@ -4035,11 +4061,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   teamDlg.addEventListener("click", (e) => { if (e.target === teamDlg) teamDlg.close(); });
   teamDlg.addEventListener("close", () => { $("team-body").replaceChildren(); }); // the link, if one is on show
   $("team-btn").addEventListener("click", () => openTeam());
-  const RIGHT_LABELS = { sql: "Run SQL", notes: "Add notes", queries: "Save queries" };
+  const RIGHT_LABELS = { sql: "Run SQL", notes: "Add notes", queries: "Save queries", whois: "Whois" };
   const RIGHT_TITLES = {
     sql: "Run their own SQL in the SQL view, and download it: read-only (one SELECT), under the same lockdown as yours",
     notes: "Add timeline notes to the charts, and change or delete their own",
     queries: "Save queries everyone sees, and change or delete their own",
+    whois: "Look up who holds a client's address, which sends the address to its internet registry",
   };
   const fmtDay = (t) => (t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
   async function openTeam(made) {
@@ -4166,6 +4193,16 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       note.textContent = "The allowlist isn't used until it is fixed, so nobody is left out: " + sentence(st.error);
       return note;
     }
+    // The owner can see each entry's share, and take entries off.
+    const tail = () => {
+      if (st.expired) note.append(" ", plural(st.expired, "entry has", "entries have") + " run out.");
+      if (canAllow() && (st.entries || st.expired)) {
+        const b = el("button", { class: "btn ghost tiny", type: "button", text: "Review…", title: "What each entry covered, which match nothing any more, and taking entries off" });
+        b.addEventListener("click", openAllowReview);
+        note.append(" ", b);
+      }
+      return note;
+    };
     const a = dashData.panels.allowlisted;
     const row = a && a.result && rowsOf(a.result)[0];
     const n = row ? num(row.requests) || 0 : 0, c = row ? num(row.clients) || 0 : 0;
@@ -4174,7 +4211,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       note.textContent = st.entries ? `Nothing in this range matched the allowlist (${plural(st.entries, "entry", "entries")}).` :
         canAllow() ? "The allowlist is empty: Known good… on a row adds the client to it." : "The allowlist is empty.";
       note.classList.add("quiet");
-      return note;
+      return tail();
     }
     const cb = el("input", { type: "checkbox" });
     cb.checked = st.show;
@@ -4182,7 +4219,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     note.append(st.show ? (row ? `Known-good clients are shown, marked: ${plural(n, "request", "requests")} from ${plural(c, "client", "clients")} matched the allowlist.` : "Known-good clients are shown, marked.") :
       `The allowlist left out ${plural(n, "request", "requests")} from ${plural(c, "known-good client", "known-good clients")}.`,
     " ", el("label", { class: "allow-show" }, cb, " Show them"));
-    return note;
+    return tail();
   }
 
   // markKnown tags a row whose client the allowlist covers some of.
@@ -4205,24 +4242,68 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return b;
   }
 
+  // ---------------------------------------------------------------- whois
+  // Whois asks the address's internet registry who holds it: the one
+  // lookup that sends anything about the logs off this machine, so only
+  // on a click, and only for the person running local-athena or a
+  // teammate given the right.
+  const whoisOn = () => !!(info && info.whois && (!info.me || (info.me.can || []).includes("whois")));
+  const whoisDlg = $("whois-dlg");
+  $("whois-close").addEventListener("click", () => whoisDlg.close());
+  function whoisButton(ip, cls = "btn ghost tiny") {
+    const b = el("button", { class: cls, type: "button", text: "Whois", title: `Who holds ${ip}: asks its internet registry (ARIN, RIPE NCC, …), sending it this address` });
+    b.addEventListener("click", (e) => { e.stopPropagation(); openWhois(ip); });
+    return b;
+  }
+  async function openWhois(ip) {
+    const body = $("whois-body");
+    body.replaceChildren(el("p", { class: "muted", role: "status", text: `Asking ${ip}'s registry…` }));
+    if (!whoisDlg.open) whoisDlg.showModal();
+    let r;
+    try {
+      r = await api("/api/whois", { ip });
+    } catch (e) {
+      body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    const dl = el("dl", { class: "kv-list whois" });
+    const row = (k, v) => { if (v) dl.append(el("div", { class: "kv" }, el("dt", { text: k }), el("dd", { text: v }))); };
+    row("Address", r.ip);
+    row("Network", [r.network, r.handle && `(${r.handle})`].filter(Boolean).join(" "));
+    row("Range", r.range);
+    row("Prefixes", r.cidr);
+    row("Type", r.type);
+    row("Organization", r.org);
+    row("Country", r.country);
+    row("Abuse contact", (r.abuse || []).join(", "));
+    row("Registered", r.registered);
+    row("Changed", r.changed);
+    const when = new Date(r.fetched).toLocaleString();
+    body.replaceChildren(dl,
+      el("p", { class: "muted", text: `From ${r.registry}, ${r.cached ? "kept from a lookup at " + when : "at " + when}. ` +
+        "What a registry says is what the holder told it; the abuse contact is where to report what this address did." }));
+  }
+
   function openAllow(ip) {
     const body = $("allow-body");
     const why = el("input", { type: "text", maxlength: "120", placeholder: "Why, for whoever reads the file later: our office, the uptime monitor…", "aria-label": "Why it is known good (optional)" });
+    const days = el("select", { "aria-label": "For how long" },
+      ...[[0, "For good"], [1, "For a day"], [7, "For 7 days"], [30, "For 30 days"], [90, "For 90 days"]].map(([v, t]) => el("option", { value: String(v), text: t })));
     const add = el("button", { class: "btn", type: "submit", text: "Add to the allowlist" });
     const done = el("button", { class: "btn ghost", type: "button", text: "Cancel", onclick: () => allowDlg.close() });
     const status = el("p", { class: "muted", role: "status" });
-    const form = el("form", { class: "allow-form" }, why, el("div", { class: "row" }, add, done));
+    const form = el("form", { class: "allow-form" }, why, el("div", { class: "row" }, days, add, done));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       add.disabled = true;
       status.className = "muted";
       status.textContent = "Adding…";
       try {
-        const r = await api("/api/allowlist", { client: ip, note: why.value });
+        const r = await api("/api/allowlist", { client: ip, note: why.value, days: Number(days.value) });
         status.textContent = r.added ? `Added ${r.address}, as line ${fmtInt(r.line)} of ${r.file}.` :
           `${r.address} is on the allowlist already: line ${fmtInt(r.line)} of ${r.file}.`;
         add.remove();
-        why.disabled = true;
+        why.disabled = days.disabled = true;
         done.textContent = "Close";
         loadDashboard(true);
       } catch (err) {
@@ -4235,10 +4316,75 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("p", {}, "Add ", el("code", { text: ip }), " to the allowlist? From then on the suspicious clients panel, the blocklist, the suspects alert and the digest leave its requests out. They still count everywhere else."),
       el("div", { class: "dlg-warn", text: "Only for an address you know: one of your own, a partner's, your monitor's. A shared one (a mobile carrier, a big NAT, a cloud's) would hide everyone behind it, attackers too." }),
       el("p", { class: "muted" }, "It goes on a line of its own at the end of ", el("code", { text: info.allowlist.file }),
-        ", with today's date. Edit the file for ranges, crawler lists, networks, user agents and paths, or to take an address off again."),
+        ", with today's date, and for a while if you say: a pen test, a load test. Edit the file for ranges, crawler lists, networks, user agents and paths; Review… on the panel takes entries off."),
       form, status);
+    allowDlg.classList.remove("wide");
     if (!allowDlg.open) allowDlg.showModal();
     why.focus();
+  }
+
+  // openAllowReview lists the allowlist's entries with what each covered in
+  // the dashboard's range, and lets the owner take one off: the server
+  // turns its line into a comment, if the line still says what it did.
+  async function openAllowReview() {
+    const body = $("allow-body");
+    body.replaceChildren(el("p", { class: "muted", text: "Counting what each entry covered…" }));
+    allowDlg.classList.add("wide");
+    if (!allowDlg.open) allowDlg.showModal();
+    const d = dashData;
+    let r;
+    try {
+      r = await api("/api/allowlist/review", { table: d.table, from: d.from, to: d.to });
+    } catch (e) {
+      body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    const rv = r.review;
+    const status = el("p", { class: "muted", role: "status" });
+    const days = plural(rv.days, "day", "days");
+    const stale = rv.entries.filter((x) => x.stale).length;
+    const rows = rv.entries.map((x) => {
+      const tags = [];
+      if (x.expired) tags.push(el("span", { class: "known-tag off", text: `ran out ${x.until}` }));
+      else if (x.stale) tags.push(el("span", { class: "known-tag stale", text: "stale", title: `Matched nothing in the last ${days} of logs` }));
+      const off = el("button", { class: "btn ghost tiny", type: "button", text: "Remove…", title: `Make line ${x.line} a comment, so it counts no more` });
+      off.addEventListener("click", async () => {
+        if (!off.classList.contains("confirm")) {
+          off.classList.add("confirm");
+          off.textContent = `Remove line ${x.line}?`;
+          return;
+        }
+        off.disabled = true;
+        status.className = "muted";
+        status.textContent = `Removing line ${x.line}…`;
+        try {
+          await api("/api/allowlist/remove", { line: x.line, text: x.text });
+          loadDashboard(true);
+          await openAllowReview();
+          $("allow-body").querySelector('[role="status"]').textContent = `Line ${x.line} is a comment now: ${x.text}`;
+        } catch (e) {
+          status.className = "panel-error";
+          status.textContent = sentence(e.message);
+          off.disabled = false;
+        }
+      });
+      const last = x.last_seen ? fmtWhen(parseTs(x.last_seen)) : "–";
+      return el("tr", { class: x.expired || x.stale ? "dim" : "" },
+        el("td", { class: "n", text: String(x.line) }),
+        el("td", { class: "wrap" }, el("code", { text: x.text }), " ", ...tags),
+        el("td", { class: "n", text: fmtInt(x.requests) }),
+        el("td", { class: "n", text: fmtInt(x.clients) }),
+        el("td", { text: last }),
+        el("td", {}, off));
+    });
+    const table = el("table", { class: "mini allow-review" },
+      el("thead", {}, el("tr", {}, ...["Line", "Entry", "Requests", "Clients", `Last matched (${days})`, ""].map((h, i) => el("th", { class: i === 0 || i === 2 || i === 3 ? "n" : "", text: h })))),
+      el("tbody", {}, ...rows));
+    body.replaceChildren(
+      el("p", {}, `The allowlist's entries, with the requests each covered in ${rv.table}, ${rangeText(parseTs(rv.from), parseTs(rv.to))}, and the last it covered in the ${days} up to the newest log.` +
+        (stale ? ` ${plural(stale, "entry matches", "entries match")} nothing in that time: each is a blind spot that hides nobody you know of, so take it off unless you expect the client back.` : "")),
+      el("p", { class: "muted" }, "From ", el("code", { text: r.file }), ". Each request counts for one entry, the first that covers it. Removing makes the line a comment that says when, so the file keeps a record and the other lines keep their numbers."),
+      el("div", { class: "table-wrap" }, table), status);
   }
 
   // ------------------------------------------------------------ blocklist
@@ -4719,6 +4865,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const geo = geoText(d.client_geo);
     const who = [geo, d.client_cloud, d.client_crawler && `a ${d.client_crawler} crawler address`].filter(Boolean).join(" · ");
     const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${who ? " · " + who : ""}`, d.request.sql);
+    if (d.client && whoisOn()) req.querySelector(".panel-head").append(whoisButton(String(d.client), "btn ghost small"));
     // A crawler by its user agent only: its company doesn't list the address.
     if (d.fake_bot) req.append(el("p", { class: "trace-warn", role: "note",
       text: `Says it is ${d.fake_bot}, but its address isn't one its company publishes for its crawlers: someone else using the name.` }));

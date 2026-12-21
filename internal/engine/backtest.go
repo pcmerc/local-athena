@@ -329,6 +329,7 @@ func addNote(res *Backtest, s string) {
 type minuteSeries struct {
 	start              int64 // index 0's minute, counted from the Unix epoch
 	n, s5, s4, ok, nst []int64
+	logins, loginFails []int64 // login attempts, and the failed ones
 	// bad: per latency objective's threshold, timed requests slower.
 	bad map[float64][]int64
 	// lo and hi: for every request's series, each minute's first and last
@@ -373,7 +374,7 @@ func (b *btRun) minutes(ctx context.Context, route string) (*minuteSeries, error
 	thr := b.thresholds[route]
 	cols := []string{"epoch_ms(time) // 60000", "count(*)", "count(*) FILTER (WHERE ({status}) >= 500)",
 		"count(*) FILTER (WHERE ({status}) BETWEEN 400 AND 499)", "count(*) FILTER (WHERE ({lat}) >= 0)",
-		"count(*) FILTER (WHERE ({status}) IS NOT NULL)"}
+		"count(*) FILTER (WHERE ({status}) IS NOT NULL)", "{logins}"}
 	for _, x := range thr {
 		cols = append(cols, "count(*) FILTER (WHERE ({lat}) >= 0 AND ({lat}) > "+strconv.FormatFloat(x, 'f', -1, 64)+")")
 	}
@@ -383,7 +384,9 @@ func (b *btRun) minutes(ctx context.Context, route string) (*minuteSeries, error
 	q, args := b.e.withRouteArg(spec, route, strings.NewReplacer("{t}", b.t.name, "{status}", spec.Status, "{lat}", spec.Latency,
 		"{from}", tsLiteral(from), "{to}", tsLiteral(b.to)).Replace(
 		"SELECT "+strings.Join(cols, ", ")+"\nFROM {t}\nWHERE time >= {from} AND time < {to}{route}\nGROUP BY 1 ORDER BY 1"))
-	raw := make([][]int64, 5+len(thr))
+	// Last, so nothing the login paths bring in is read as a placeholder.
+	q = strings.Replace(q, "{logins}", b.e.loginCountsSQL(b.t), 1)
+	raw := make([][]int64, 7+len(thr))
 	for i := range raw {
 		raw[i] = make([]int64, size)
 	}
@@ -429,8 +432,9 @@ func (b *btRun) minutes(ctx context.Context, route string) (*minuteSeries, error
 		return p
 	}
 	ms.n, ms.s5, ms.s4, ms.ok, ms.nst = running(raw[0]), running(raw[1]), running(raw[2]), running(raw[3]), running(raw[4])
+	ms.logins, ms.loginFails = running(raw[5]), running(raw[6])
 	for k, x := range thr {
-		ms.bad[x] = running(raw[5+k])
+		ms.bad[x] = running(raw[7+k])
 	}
 	b.series[route] = ms
 	return ms, nil
@@ -572,7 +576,8 @@ func (b *btRun) replayCounts(r AlertRule, ms, all *minuteSeries, res *Backtest) 
 			st.step(now, prev)
 			continue
 		}
-		ws := windowStats{requests: ms.sum(ms.n, s-w, s), s5xx: ms.sum(ms.s5, s-w, s), s4xx: ms.sum(ms.s4, s-w, s), ok: ms.sum(ms.ok, s-w, s)}
+		ws := windowStats{requests: ms.sum(ms.n, s-w, s), s5xx: ms.sum(ms.s5, s-w, s), s4xx: ms.sum(ms.s4, s-w, s), ok: ms.sum(ms.ok, s-w, s),
+			logins: ms.sum(ms.logins, s-w, s), loginFails: ms.sum(ms.loginFails, s-w, s)}
 		v, text, _, ok := r.measure(ws, now)
 		prev, have = measurement{v, text, ok}, true
 		st.step(now, prev)

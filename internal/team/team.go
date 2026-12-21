@@ -40,10 +40,13 @@ const (
 	Notes = "notes"
 	// Queries: save queries everyone sees, and change or delete their own.
 	Queries = "queries"
+	// Whois: look up who holds a client's address, which sends the
+	// address to its internet registry.
+	Whois = "whois"
 )
 
 // Rights are the rights there are, in the order they are shown.
-var Rights = []string{SQL, Notes, Queries}
+var Rights = []string{SQL, Notes, Queries, Whois}
 
 const (
 	// MaxName is the longest name, in characters.
@@ -88,7 +91,7 @@ func (p Person) Has(right string) bool {
 func (p Person) Active() bool { return p.Hash != "" && p.Revoked.IsZero() }
 
 // ParseRights reads rights as written on the command line: some of sql,
-// notes and queries, comma-separated; "all" for all of them; or "view"
+// notes, queries and whois, comma-separated; "all" for all of them; or "view"
 // for none (seeing only).
 func ParseRights(s string) ([]string, error) {
 	s = strings.ToLower(strings.TrimSpace(s))

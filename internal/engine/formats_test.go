@@ -505,6 +505,8 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 
 // The demo data of every format parses whole, and the HTTP formats'
 // dashboards find the incident staged on the last day.
+const firefoxStuffing = "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/115.0"
+
 func TestSampleEveryFormat(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := sample.Write(dir, sample.Options{Format: "all", Days: 2, Rows: 4000, Seed: 3, Scanners: true}); err != nil {
@@ -570,9 +572,21 @@ func TestSampleEveryFormat(t *testing.T) {
 		got = append(got, col(t, sus, i, "client_ip")+": "+col(t, sus, i, "why"))
 	}
 	if s := strings.Join(got, "\n"); !strings.HasPrefix(s, "203.0.113.13: nuclei user agent · 48 probes, such as /.DS_Store, /.aws/credentials, /.env · ") ||
-		!strings.Contains(s, " blocked by the WAF · 100% answered 4xx\n198.51.100.150: 200 requests in a minute\n192.0.2.44: 100% answered 4xx") ||
-		len(got) != 3 {
+		!strings.Contains(s, " blocked by the WAF · 100% answered 4xx\n198.51.100.66: 7 attack attempts (Log4Shell (JNDI), SQL injection, SSRF, cross-site scripting, path traversal, template injection)\n"+
+			"198.51.100.150: 200 requests in a minute\n192.0.2.44: 100% answered 4xx") ||
+		len(got) != 4 {
 		t.Errorf("suspects:\n%s", s)
+	}
+	// Its attacker, its password guesser and credential stuffing, and the
+	// secrets its URLs leak.
+	if a := d.Panels["attacks"].Result; col(t, a, 0, "what") != "SQL injection" || col(t, a, 0, "2xx") != "1" || col(t, a, 0, "5xx") != "1" || len(a.Rows) != 6 {
+		t.Errorf("sample attacks: %v", a.Rows)
+	}
+	if got := rowsText(t, d.Panels["logins"].Result, "value", "clients", "attempts", "failed", "2xx"); got != firefoxStuffing+" | 40 | 120 | 119 | 1\n192.0.2.44 | 1 | 120 | 120 | 0" {
+		t.Errorf("sample logins:\n%s", got)
+	}
+	if got := rowsText(t, d.Panels["url_secrets"].Result, "what", "in", "requests"); got != "JWT | access_token | 30\nAWS access key | api_key | 2\npassword | password | 1\nemail address | email | 4" {
+		t.Errorf("sample url_secrets:\n%s", got)
 	}
 	// The last day's deploy brings a target that fails from 14:05.
 	var dep *Deploy

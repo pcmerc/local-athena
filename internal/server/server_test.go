@@ -21,11 +21,21 @@ import (
 
 func setup(t *testing.T) (*Server, *httptest.Server) {
 	t.Helper()
+	return setupWith(t, nil)
+}
+
+// setupWith is setup with options of its own, set by mod.
+func setupWith(t *testing.T, mod func(*engine.Options)) (*Server, *httptest.Server) {
+	t.Helper()
 	dir := t.TempDir()
 	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 200, FilesPerDay: 2}); err != nil {
 		t.Fatal(err)
 	}
-	e, err := engine.Open(engine.Options{Source: dir})
+	o := engine.Options{Source: dir}
+	if mod != nil {
+		mod(&o)
+	}
+	e, err := engine.Open(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -652,7 +662,7 @@ func TestAllowlistAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Allowlist = f
+	s, ts = setupWith(t, func(o *engine.Options) { o.Allowlist = f })
 	if code, out := do(t, ts, "GET", "/api/info", s.Token, ""); code != 200 {
 		t.Fatal(code, out)
 	} else if a, _ := out["allowlist"].(map[string]any); a["file"] != path || a["can_add"] != true {
@@ -681,6 +691,56 @@ func TestAllowlistAPI(t *testing.T) {
 	if lines := strings.Count(string(b), "\n"); lines != 6 || !strings.Contains(string(b), "203.0.113.7  # added in the web UI on ") ||
 		!strings.HasSuffix(strings.Split(string(b), "\n")[4], ": the office") {
 		t.Errorf("file:\n%s", b)
+	}
+
+	// For a while: an until: date.
+	if code, out := do(t, ts, "POST", "/api/allowlist", s.Token, `{"client":"192.0.2.50","days":30}`); code != 200 || out["line"] != float64(7) {
+		t.Errorf("for 30 days: %d %v", code, out)
+	}
+	for _, body := range []string{`{"client":"192.0.2.51","days":-1}`, `{"client":"192.0.2.51","days":4000}`} {
+		if code, out := do(t, ts, "POST", "/api/allowlist", s.Token, body); code != 400 {
+			t.Errorf("%s: %d %v", body, code, out)
+		}
+	}
+	b, _ = os.ReadFile(path)
+	if !strings.Contains(string(b), "192.0.2.50 until:"+time.Now().UTC().AddDate(0, 0, 30).Format(time.DateOnly)+"  # added") {
+		t.Errorf("file:\n%s", b)
+	}
+
+	// The review: each entry, what it covered and whether it's stale.
+	code, out = do(t, ts, "POST", "/api/allowlist/review", s.Token, `{}`)
+	if code != 200 || out["file"] != path {
+		t.Fatalf("review: %d %v", code, out)
+	}
+	rv, _ := out["review"].(map[string]any)
+	entries, _ := rv["entries"].([]any)
+	if len(entries) != 3 {
+		t.Fatalf("review entries: %v", rv)
+	}
+	first, _ := entries[0].(map[string]any)
+	if first["line"] != float64(5) || first["text"] != "203.0.113.7" || first["stale"] != true {
+		t.Errorf("review entry: %v", first)
+	}
+	if third, _ := entries[2].(map[string]any); third["until"] == nil {
+		t.Errorf("no until: %v", third)
+	}
+
+	// Remove: the right text, then the same again, then the wrong text.
+	if code, out := do(t, ts, "POST", "/api/allowlist/remove", s.Token, `{"line":5,"text":"203.0.113.7"}`); code != 200 || out["removed"] != float64(5) {
+		t.Errorf("remove: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "POST", "/api/allowlist/remove", s.Token, `{"line":5,"text":"203.0.113.7"}`); code != 409 || out["kind"] != "changed" {
+		t.Errorf("remove again: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "POST", "/api/allowlist/remove", s.Token, `{"line":6,"text":"10.0.0.0/8"}`); code != 409 || out["kind"] != "changed" {
+		t.Errorf("remove the wrong text: %d %v", code, out)
+	}
+	if code, _ := do(t, ts, "POST", "/api/allowlist/remove", s.Token, `{"line":0,"text":"x"}`); code != 400 {
+		t.Errorf("remove line 0: %d", code)
+	}
+	b, _ = os.ReadFile(path)
+	if lines := strings.Split(string(b), "\n"); !strings.HasPrefix(lines[4], "# removed in the web UI on ") || lines[5] != "2001:db8::1  # added in the web UI on "+time.Now().UTC().Format(time.DateOnly) {
+		t.Errorf("file after remove:\n%s", b)
 	}
 }
 

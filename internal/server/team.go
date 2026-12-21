@@ -25,8 +25,9 @@ import (
 //     refused, and so is a teammate's link on the owner's address;
 //   - everyone can see the dashboards, boards, traces and saved queries;
 //     running their own SQL (read-only SQL only: one SELECT, safe
-//     functions), adding timeline notes and saving queries for everyone
-//     are rights given person by person; reloading the logs, asking
+//     functions), adding timeline notes, saving queries for everyone and
+//     whois lookups (which send an address to its registry) are rights
+//     given person by person; reloading the logs, asking
 //     Claude and managing the team are the owner's alone;
 //   - a teammate's running queries are theirs: the IDs they pick are kept
 //     apart from everyone else's, so one can't watch or stop another's;
@@ -43,6 +44,7 @@ const (
 	canSQL                 // their own SQL, and its downloads
 	canNotes               // timeline notes
 	canQueries             // saved queries for everyone
+	canWhois               // whois lookups, which go out to a registry
 	ownerOnly              // the person running local-athena
 )
 
@@ -157,6 +159,11 @@ func allow(c caller, n need) error {
 			return nil
 		}
 		return refuse("saving queries")
+	case canWhois:
+		if c.Person.Has(team.Whois) {
+			return nil
+		}
+		return refuse("whois lookups")
 	}
 	return &apiError{http.StatusForbidden, "only the person running local-athena can do that", "forbidden"}
 }
