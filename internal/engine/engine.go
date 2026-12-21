@@ -95,6 +95,11 @@ type Options struct {
 	// cut at the earliest hour that fits (the newest hour always stays).
 	// With Keep too, the later of the two cuts wins. See keep.go.
 	KeepBytes int64
+	// KeepHold leaves the keep as an earlier run left it, for a preview of
+	// another (KeepPreview, --keep-preview): Load reads the days that run
+	// kept, cuts nothing, deletes no copies and brings back nothing cut.
+	// Keep and KeepBytes are not used with it.
+	KeepHold bool
 	// AthenaPrice is the dollars a TB scanned that AthenaCost uses; zero
 	// is DefaultAthenaPrice.
 	AthenaPrice float64
@@ -135,6 +140,11 @@ type Options struct {
 	// AlertQuiet is how long an alert must stay clear to be resolved: one
 	// that comes back sooner carries on, reported once.
 	AlertQuiet time.Duration
+	// Maintenance windows silence every alert while they last; SilencesPath
+	// is the JSON file the silences set on the page are saved in (sealed
+	// with EventsKey if set), "" for none. See silence.go.
+	Maintenance  []Maintenance
+	SilencesPath string
 	// SLOs are objectives the dashboard shows the error budget of; for
 	// alerts on them, add BurnRules(SLOs) to Alerts.
 	SLOs []SLO
@@ -291,10 +301,12 @@ type Engine struct {
 	uiEventsErr   string
 	viewMu        sync.Mutex // one events view update at a time
 
-	alertMu      sync.Mutex // guards the three below
+	alertMu      sync.Mutex // guards the five below
 	alertState   map[string]*alertState
 	alertTables  []string
 	alertHistory []*AlertEpisode // oldest first, at most maxAlertHistory
+	silences     []Silence
+	silencesErr  string // why the silences file can't be read
 
 	runMu   sync.Mutex
 	running map[string]*runningQuery
@@ -442,6 +454,7 @@ func Open(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	e.loadUIEvents()
+	e.loadSilences(time.Now())
 	return e, nil
 }
 
@@ -731,6 +744,14 @@ type Info struct {
 	// Rules: the --alert rules and --slo objectives, as given (tidied),
 	// for testing against the logs.
 	Rules []string `json:"rules,omitempty"`
+	// Keep: this run's --keep; nil without one.
+	Keep *KeepInfo `json:"keep,omitempty"`
+}
+
+// KeepInfo is a run's --keep: an age, a size, or both.
+type KeepInfo struct {
+	AgeSeconds int64 `json:"age_seconds,omitempty"`
+	Bytes      int64 `json:"bytes,omitempty"`
 }
 
 // GeoInfo describes the GeoIP databases in use.
@@ -744,6 +765,10 @@ func (e *Engine) Info() Info {
 	var geo *GeoInfo
 	if db := e.opts.GeoIP; db != nil {
 		geo = &GeoInfo{Files: db.Files(), Attribution: db.Attribution(), Functions: GeoFunctions}
+	}
+	var keep *KeepInfo
+	if e.keeping() {
+		keep = &KeepInfo{AgeSeconds: int64(e.opts.Keep / time.Second), Bytes: e.opts.KeepBytes}
 	}
 	return Info{
 		GeoIP:             geo,
@@ -766,6 +791,7 @@ func (e *Engine) Info() Info {
 		Alerts:            e.Alerts(),
 		AlertQuietSeconds: e.opts.AlertQuiet.Seconds(),
 		Rules:             e.ruleTexts(),
+		Keep:              keep,
 	}
 }
 

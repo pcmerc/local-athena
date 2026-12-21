@@ -93,7 +93,7 @@ func KeepDays(bytes map[time.Time]int64, limit int64) time.Time {
 
 // keeping says whether the logs are cut at all.
 func (e *Engine) keeping() bool {
-	return (e.opts.Keep > 0 || e.opts.KeepBytes > 0) && !e.opts.Lazy
+	return (e.opts.Keep > 0 || e.opts.KeepBytes > 0) && !e.opts.Lazy && !e.opts.KeepHold
 }
 
 // keepState reads, once, where an earlier run cut the tables.
@@ -144,6 +144,17 @@ func (e *Engine) keepBound(now time.Time) time.Time {
 // (the first run with a keep), it is Options.Dates.
 func (e *Engine) keepDates(ctx context.Context) DateRange {
 	d := e.opts.Dates
+	if e.opts.KeepHold && !e.opts.Lazy {
+		// The days the cut left, as it left them: no day it kept goes, and
+		// none it cut comes back.
+		e.keepState(ctx)
+		if !e.keepCut.IsZero() {
+			if from := keepFromDay(e.keepCut); d.Since.Before(from) {
+				d.Since = from
+			}
+		}
+		return d
+	}
 	if !e.keeping() {
 		return d
 	}
@@ -163,6 +174,9 @@ func (e *Engine) keepDates(ctx context.Context) DateRange {
 // day, and every file whose path has no date. It runs in loadTables,
 // before the files table is read.
 func (e *Engine) untrim(ctx context.Context, byFormat map[string]*tableSet) error {
+	if e.opts.KeepHold {
+		return nil
+	}
 	e.keepState(ctx)
 	old := e.keepCut
 	if old.IsZero() {
@@ -351,7 +365,7 @@ func (e *Engine) trim(ctx context.Context, tables []*tableSet, stats *LoadStats)
 	// The downloads are looked through once a day of them is past keeping
 	// (and on the first load), not on every check --follow makes.
 	if from := keepFromDay(cut); !cut.IsZero() && !from.Equal(e.keepSwept) {
-		stats.CopiesDeleted, stats.CopyBytesDeleted = e.deleteOldCopies(from)
+		stats.CopiesDeleted, stats.CopyBytesDeleted = e.oldCopies(from, true)
 		e.keepSwept = from
 	}
 	if e.opts.KeepBytes > 0 {
@@ -542,12 +556,13 @@ func (s *keepSizes) fit(limit int64) (cut time.Time, over bool) {
 	return s.hours[len(s.hours)-1], false
 }
 
-// deleteOldCopies deletes the log files from days before from in the
-// sources local-athena downloaded (Mirror), and the folders that leaves
-// empty. Only plain files with a date in their path, that the source reads,
-// go; it works through each source's folder as an os.Root, so a link in it
-// cannot lead outside. It reports how many files went and their size.
-func (e *Engine) deleteOldCopies(from time.Time) (n int, bytes int64) {
+// oldCopies finds the log files from days before from in the sources
+// local-athena downloaded (Mirror) and, with remove, deletes them and the
+// folders that leaves empty. Only plain files with a date in their path,
+// that the source reads, count; it works through each source's folder as
+// an os.Root, so a link in it cannot lead outside. It reports how many
+// files there were (with remove: that went) and their size.
+func (e *Engine) oldCopies(from time.Time, remove bool) (n int, bytes int64) {
 	for _, s := range e.sources {
 		if !s.mirror || !s.dir {
 			continue
@@ -575,6 +590,11 @@ func (e *Engine) deleteOldCopies(from time.Time) (n int, bytes int64) {
 			}
 			info, err := d.Info()
 			if err != nil {
+				return nil
+			}
+			if !remove {
+				n++
+				bytes += info.Size()
 				return nil
 			}
 			if root.Remove(filepath.FromSlash(p)) == nil {

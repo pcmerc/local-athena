@@ -29,6 +29,9 @@ type Status struct {
 	Alerts     []Alert       `json:"alerts,omitempty"`
 	// AlertHistory: the alerts since the start, newest first.
 	AlertHistory []AlertEpisode `json:"alert_history,omitempty"`
+	// Silences that hold now, and the maintenance windows (see silence.go).
+	Silences    []Silence           `json:"silences,omitempty"`
+	Maintenance []MaintenanceStatus `json:"maintenance,omitempty"`
 }
 
 // Status returns the data's generation and how following is going. It is
@@ -43,6 +46,8 @@ func (e *Engine) Status() Status {
 	st.Follow = e.followStatus()
 	st.Alerts = e.Alerts()
 	st.AlertHistory = e.AlertHistory()
+	st.Silences = e.Silences()
+	st.Maintenance = e.MaintenanceStatus(time.Now())
 	return st
 }
 

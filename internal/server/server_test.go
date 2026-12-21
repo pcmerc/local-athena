@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -756,4 +757,115 @@ func TestForCaller(t *testing.T) {
 		t.Errorf("teammate: %s", d.Allowlist.Error)
 	}
 	forCaller(caller{}, &engine.Dashboard{}) // none: nothing to do
+}
+
+func TestSilencesAPI(t *testing.T) {
+	r, err := engine.ParseAlertRule("5xx>50%")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "x.silences.json")
+	s, ts := setupWith(t, func(o *engine.Options) { o.Alerts, o.SilencesPath = []engine.AlertRule{r}, path })
+	code, out := do(t, ts, "POST", "/api/silences", s.Token, `{"rule":"5xx>50%","minutes":60,"note":"deploying"}`)
+	if code != 200 || out["id"] == "" || out["rule"] != "5xx>50%" || out["note"] != "deploying" {
+		t.Fatalf("add: %d %v", code, out)
+	}
+	id, _ := out["id"].(string)
+	if _, st := do(t, ts, "GET", "/api/status", s.Token, ""); len(st["silences"].([]any)) != 1 {
+		t.Errorf("status: %v", st["silences"])
+	}
+	for _, c := range []struct {
+		body string
+		code int
+	}{
+		{`{"minutes":0}`, 400},
+		{`{"minutes":20000}`, 400},
+		{`{"rule":"p95>1s","minutes":5}`, 409},
+		{`{"table":"nope","minutes":5}`, 409},
+		{`{"minutes":5,"note":"` + strings.Repeat("x", 1000) + `"}`, 400},
+		{`{"minutes":5,"note":"` + strings.Repeat("x", 300) + `"}`, 409},
+		{`{"minutes":"5"}`, 400},
+	} {
+		if code, out := do(t, ts, "POST", "/api/silences", s.Token, c.body); code != c.code {
+			t.Errorf("%.60s: %d %v, want %d", c.body, code, out, c.code)
+		}
+	}
+	if code, _ := do(t, ts, "POST", "/api/silences", "", `{"minutes":5}`); code != 403 {
+		t.Errorf("no token: %d", code)
+	}
+	if code, out := do(t, ts, "POST", "/api/silences/end", s.Token, `{"id":"`+id+`"}`); code != 200 || out["ended"] != id {
+		t.Errorf("end: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "POST", "/api/silences/end", s.Token, `{"id":"`+id+`"}`); code != 404 || out["kind"] != "no_silence" {
+		t.Errorf("end again: %d %v", code, out)
+	}
+	if code, _ := do(t, ts, "POST", "/api/silences/end", s.Token, `{}`); code != 400 {
+		t.Errorf("end nothing: %d", code)
+	}
+}
+
+func TestClientAPI(t *testing.T) {
+	s, ts := setup(t)
+	res, err := s.Engine.Query(context.Background(), "SELECT client_ip FROM alb_logs WHERE client_ip IS NOT NULL LIMIT 1", 1, "")
+	if err != nil || len(res.Rows) != 1 {
+		t.Fatal(err, res)
+	}
+	ip := fmt.Sprint(res.Rows[0][0])
+	code, out := do(t, ts, "POST", "/api/client", s.Token, `{"client":"`+ip+`"}`)
+	if code != 200 || out["client"] != ip || len(out["sources"].([]any)) == 0 {
+		t.Fatalf("%d %v", code, out)
+	}
+	src := out["sources"].([]any)[0].(map[string]any)
+	if src["table"] != "alb_logs" || src["rows"].(float64) < 1 || src["recent"] == nil {
+		t.Errorf("source: %v", src)
+	}
+	if code, out := do(t, ts, "POST", "/api/client", s.Token, `{"client":"not an address"}`); code != 400 {
+		t.Errorf("bad: %d %v", code, out)
+	}
+	if code, _ := do(t, ts, "POST", "/api/client", "", `{"client":"`+ip+`"}`); code != 403 {
+		t.Errorf("no token: %d", code)
+	}
+}
+
+func TestKeepPreviewAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, out := do(t, ts, "POST", "/api/keep/preview", s.Token, `{"keep":"1h"}`); code != 404 || out["kind"] != "keep_off" {
+		t.Errorf("without a parser: %d %v", code, out)
+	}
+	if _, info := do(t, ts, "GET", "/api/info", s.Token, ""); info["keep_preview"] != false {
+		t.Errorf("info without a parser: %v", info["keep_preview"])
+	}
+	s.ParseKeep = func(v string) (time.Duration, int64, error) {
+		switch v {
+		case "1h":
+			return time.Hour, 0, nil
+		case "off":
+			return 0, 0, nil
+		}
+		return 0, 0, fmt.Errorf("%q is not a keep", v)
+	}
+	if _, info := do(t, ts, "GET", "/api/info", s.Token, ""); info["keep_preview"] != true {
+		t.Errorf("info: %v", info["keep_preview"])
+	}
+	code, out := do(t, ts, "POST", "/api/keep/preview", s.Token, `{"keep":"1h"}`)
+	if rows, _ := out["rows"].(float64); code != 200 || out["by"] != "age" || out["cut"] == nil || rows <= 0 || out["drop"].(float64) <= 0 || out["drop"].(float64) >= rows {
+		t.Errorf("1h: %d %v", code, out)
+	}
+	for _, c := range []struct {
+		body string
+		code int
+	}{
+		{`{"keep":""}`, 400},
+		{`{"keep":"` + strings.Repeat("1", 100) + `"}`, 400},
+		{`{"keep":"soon"}`, 400},
+		{`{"keep":"off"}`, 400},
+		{`{"keep":1}`, 400},
+	} {
+		if code, out := do(t, ts, "POST", "/api/keep/preview", s.Token, c.body); code != c.code {
+			t.Errorf("%.40s: %d %v, want %d", c.body, code, out, c.code)
+		}
+	}
+	if code, _ := do(t, ts, "POST", "/api/keep/preview", "", `{"keep":"1h"}`); code != 403 {
+		t.Errorf("without the token: %d", code)
+	}
 }

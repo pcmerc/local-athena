@@ -106,6 +106,8 @@ Examples:
   local-athena ./exports --log-format cloudfront
   local-athena s3://prod-logs/AWSLogs/111111111111/ s3://prod-logs/AWSLogs/222222222222/ --since 1d
   local-athena 'cloudwatch:/aws/lambda/*' 'cloudwatch:aws-waf-logs-*' --region us-east-1 --since 7d
+  local-athena ./logs --follow --alert '5xx>2%' --maintenance 'Sun 02:00-04:00 Europe/Berlin'
+  local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --keep 14d,20GB --keep-preview
 
 Flags take one dash or two (--follow and -follow are the same). Every flag
 can also come from the environment as LOCAL_ATHENA_<FLAG>
@@ -234,6 +236,7 @@ type cli struct {
 	ctMarks                                                                string
 	alerts                                                                 alertFlags
 	alertQuiet                                                             time.Duration
+	maintenance                                                            maintFlags
 	notify                                                                 listFlag
 	slos                                                                   sloFlags
 	digest                                                                 string
@@ -253,6 +256,7 @@ type cli struct {
 	metrics      bool
 	metricsToken string
 	keepToken    bool
+	keepPreview  bool
 	ask          bool
 
 	athenaCost  bool
@@ -289,6 +293,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
 	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
 	fs.StringVar(&c.keep, "keep", "", "keep only the logs within this `limit`, counted back from the newest: an age such as 14d or 36h, a size such as 20GB (the cache file and the S3 downloads; at least 100MB), or both, as 14d,20GB (whichever keeps less). Older rows leave the cache and its summaries, and older S3 downloads are deleted and not fetched again; files in your own folders are never touched")
+	fs.BoolVar(&c.keepPreview, "keep-preview", false, "with --keep: say where it would cut the logs already here, and how many rows and S3 downloads it would delete, then stop. Nothing is deleted or downloaded; with --format json, as JSON")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.allowlist, "allowlist", allowlist.DefaultPath(), "`file` of known-good clients, which the suspicious clients, attack attempts and login abuse panels, the blocklist, the suspects alert and the digest leave out: an address or range a line, list:NAME (a crawler list), asn:N, path:/p, or ua:\"…\" with an address, and until:YYYY-MM-DD to end one; read again when it changes, and Known good… on the dashboard adds to it; off to turn it off")
@@ -303,6 +308,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
 	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; repeat it or separate rules with commas")
+	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack or Teams webhook, or any other HTTPS URL as JSON (slack:, teams: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
@@ -627,6 +633,9 @@ func runMain(args []string, mode string) error {
 	if keep.on() && c.lazy {
 		return errors.New("--keep trims the imported tables, and --lazy imports nothing: use --since to read fewer days")
 	}
+	if err := checkKeepPreview(c, keep); err != nil {
+		return err
+	}
 	rollupRows, err := parseRollups(c.rollups)
 	if err != nil {
 		return err
@@ -646,6 +655,9 @@ func runMain(args []string, mode string) error {
 			return fmt.Errorf("-e @%s: %w", name, err)
 		}
 		runSaved = &q
+	}
+	if len(c.maintenance) > 0 && len(c.alerts) == 0 && len(c.slos) == 0 {
+		return errors.New("--maintenance silences alerts: give the rules with --alert or --slo")
 	}
 	switch {
 	case c.export:
@@ -713,10 +725,16 @@ func runMain(args []string, mode string) error {
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
 		AlertQuiet:  c.alertQuiet,
+		Maintenance: c.maintenance,
 		SLOs:        c.slos,
 		CallRules:   callRules,
 		RollupRows:  rollupRows,
 		OnAlert: func(a engine.AlertChange) {
+			if a.Silenced != "" {
+				// Shown here and on the page, but not sent.
+				eprintf("%s %s (silenced: %s)\n", time.Now().Format("15:04:05"), a.Message, a.Silenced)
+				return
+			}
 			eprintf("%s %s\n", time.Now().Format("15:04:05"), a.Message)
 			notifier.Send(alertMessage(a, notifySource, time.Now()))
 		},
@@ -831,6 +849,12 @@ func runMain(args []string, mode string) error {
 			return nil
 		})
 	}
+	if c.keepPreview {
+		// The preview is of the logs already here: nothing is downloaded,
+		// the cut an earlier --keep made stays as it is, and nothing is cut.
+		syncs = nil
+		opts.Keep, opts.KeepBytes, opts.KeepHold = 0, 0, true
+	}
 	if len(syncs) > 0 {
 		opts.Refresh = func(ctx context.Context, dates engine.DateRange) error {
 			for _, sync := range syncs {
@@ -859,6 +883,8 @@ func runMain(args []string, mode string) error {
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
 	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".json")
+	// Silences set on the page, beside them; check honours them too.
+	opts.SilencesPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".silences.json")
 	if enc != nil {
 		cleanup, err := enc.apply(&opts, c.cacheDir)
 		if err != nil {
@@ -866,8 +892,9 @@ func runMain(args []string, mode string) error {
 		}
 		defer cleanup()
 		opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".sealed")
+		opts.SilencesPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".silences.sealed")
 	}
-	if c.check || c.backtest || c.export || c.suggest || c.replay {
+	if c.check || c.backtest || c.export || c.suggest || c.replay || c.keepPreview {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
 	}
@@ -918,7 +945,7 @@ func runMain(args []string, mode string) error {
 	}
 	// The web UI's redacted copies are labelled with a key of this user's
 	// own, in the cache folder; made the first time.
-	if c.execute == "" && !c.repl && !c.check && !c.backtest && !c.export && !c.suggest && !c.replay {
+	if c.execute == "" && !c.repl && !c.check && !c.backtest && !c.export && !c.suggest && !c.replay && !c.keepPreview {
 		rd, err := redact.Open(c.cacheDir)
 		if err != nil {
 			eprintf("Redacted reports, downloads and links are off: %v\n", err)
@@ -938,7 +965,7 @@ func runMain(args []string, mode string) error {
 	if err := cache.Use(c.cacheDir, opts.DBPath, keepDirs, time.Now()); err != nil {
 		eprintf("Could not mark the cache as used: %v\n", err)
 	}
-	if maxAge > 0 {
+	if maxAge > 0 && !c.keepPreview { // a preview deletes nothing
 		pruneCache(c.cacheDir, maxAge, opts.DBPath, keepDirs)
 	}
 	go cache.KeepUsing(context.Background(), c.cacheDir, opts.DBPath, keepDirs)
@@ -958,6 +985,8 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		if errors.Is(err, engine.ErrNoLogs) && st.Rows > 0 {
 			eprintln("warning:", err)
+		} else if errors.Is(err, engine.ErrNoLogs) && c.keepPreview {
+			return fmt.Errorf("%w\n--keep-preview looks at the logs already here and downloads none; a run with --keep downloads only the days it keeps", err)
 		} else if errors.Is(err, engine.ErrNoLogs) {
 			return fmt.Errorf("%w\nPoint local-athena at the folder you synced with `aws s3 sync`, or try `local-athena sample ./demo-logs` for demo data", err)
 		} else {
@@ -965,6 +994,13 @@ func runMain(args []string, mode string) error {
 		}
 	}
 	printStats(st, opts)
+	if c.keepPreview {
+		p, err := e.KeepPreview(ctx, keep.Age, keep.Bytes)
+		if err != nil {
+			return err
+		}
+		return reportKeepPreview(os.Stdout, p, keep, c.format == "json")
+	}
 	if c.export {
 		return runExport(ctx, os.Stdout, e, c)
 	}
@@ -1025,6 +1061,10 @@ func runMain(args []string, mode string) error {
 	}
 	srv.Verbose = c.verbose
 	srv.Queries = saved
+	srv.ParseKeep = func(v string) (time.Duration, int64, error) {
+		k, err := parseKeep(v)
+		return k.Age, k.Bytes, err
+	}
 	srv.MetricsToken, srv.Version = metricsToken, version
 	switch strings.ToLower(strings.TrimSpace(c.whois)) {
 	case "", "on":
@@ -1135,6 +1175,9 @@ func runMain(args []string, mode string) error {
 				quiet = fmt.Sprintf("; resolved after %s clear.", shortDuration(c.alertQuiet))
 			}
 			eprintf("Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
+			for _, m := range e.MaintenanceStatus(time.Now()) {
+				eprintf("Maintenance %s: %s\n", m.Window, maintenanceText(m))
+			}
 		}
 		if len(targets) > 0 {
 			eprintf("%s\n", sendingTo(targets, len(c.alerts) > 0, digest != nil))
@@ -1538,6 +1581,101 @@ func parseSize(s string) (int64, error) {
 	return int64(b), nil
 }
 
+// checkKeepPreview: --keep-preview previews a --keep, in a run of its own.
+func checkKeepPreview(c cli, keep keepSpec) error {
+	switch {
+	case !c.keepPreview:
+		return nil
+	case !keep.on():
+		return errors.New("--keep-preview shows what a --keep would delete: give one too, as --keep 14d, --keep 20GB or --keep 14d,20GB")
+	case c.check || c.backtest || c.export || c.suggest || c.replay:
+		return errors.New("--keep-preview is a run of its own: leave it out with check, backtest, export, routes and replay")
+	case c.follow || c.execute != "" || c.repl || c.digest != "" || c.teamAddr != "" || c.ask:
+		return errors.New("--keep-preview reports and stops: leave out --follow, --digest, -e, --repl, --team and --ask")
+	case c.rebuild:
+		return errors.New("--keep-preview reads the cache as it is: leave out --rebuild")
+	}
+	return nil
+}
+
+// reportKeepPreview writes what a --keep would cut and delete.
+func reportKeepPreview(w io.Writer, p *engine.KeepPreview, keep keepSpec, asJSON bool) error {
+	if asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(p)
+	}
+	minute := func(ts string) string {
+		if len(ts) > 16 {
+			ts = ts[:16]
+		}
+		return ts
+	}
+	fmt.Fprintf(w, "--keep %s, previewed (nothing was deleted):\n", keep)
+	switch {
+	case p.Rows == 0:
+		fmt.Fprintln(w, "  There are no logs here to cut.")
+	case p.Cut == "":
+		line := "  It would cut nothing: every log here is within it"
+		if p.SizeNow > 0 {
+			line += fmt.Sprintf(" (about %s of %s)", humanSize(p.SizeNow), humanSize(p.Bytes))
+		}
+		fmt.Fprintln(w, line+".")
+	default:
+		by := "the age"
+		if p.By == "size" {
+			by = "the size"
+		}
+		line := fmt.Sprintf("  It would keep the logs from %s UTC on (%s cuts there", minute(p.Cut), by)
+		if p.AgeCut != "" && p.By == "size" {
+			line += fmt.Sprintf("; %s alone would cut at %s", humanDuration(keep.Age), minute(p.AgeCut))
+		}
+		if p.SizeCut != "" && p.By == "age" {
+			line += fmt.Sprintf("; %s alone would cut at %s", humanSize(keep.Bytes), minute(p.SizeCut))
+		}
+		fmt.Fprintf(w, "%s), counted back from the newest log, %s UTC.\n", line, minute(p.Newest))
+		if p.Drop == 0 && p.Copies == 0 {
+			fmt.Fprintln(w, "  None of the logs here is older: it would delete nothing.")
+			break
+		}
+		width := 0
+		for _, t := range p.Tables {
+			width = max(width, len(t.Table))
+		}
+		for _, t := range p.Tables {
+			line := fmt.Sprintf("  %-*s  %s of %s rows would go", width, t.Table, commas(int(t.Drop)), commas(int(t.Rows)))
+			if t.Drop > 0 && t.Oldest != "" {
+				line += "; oldest now " + minute(t.Oldest)
+			}
+			fmt.Fprintln(w, line)
+		}
+		if len(p.Tables) > 1 {
+			fmt.Fprintf(w, "  In all, %s of %s rows would go.\n", commas(int(p.Drop)), commas(int(p.Rows)))
+		}
+		switch {
+		case p.Copies > 0:
+			fmt.Fprintf(w, "  %s (%s) from before %s would be deleted, and not downloaded again.\n", plural(p.Copies, "S3 download"), humanSize(p.CopyBytes), p.From)
+		case p.Mirrors:
+			fmt.Fprintf(w, "  No S3 downloads are from before %s: none would be deleted.\n", p.From)
+		}
+	}
+	if p.SizeNow > 0 && p.Cut != "" {
+		fmt.Fprintf(w, "  About %s of the %s the logs take now would be kept.\n", humanSize(p.SizeKept), humanSize(p.SizeNow))
+	}
+	if p.Over {
+		fmt.Fprintf(w, "  The newest hour alone takes more than %s; it would be kept all the same.\n", humanSize(p.Bytes))
+	}
+	switch {
+	case p.KeptFrom != "" && p.Cut != "" && p.Cut < p.KeptFrom:
+		// The same layout, so the strings sort as the times do.
+		fmt.Fprintf(w, "  An earlier --keep cut these logs at %s UTC; this one would import again what it cut that is still in your folders, and download again what it deleted.\n", minute(p.KeptFrom))
+	case p.KeptFrom != "":
+		fmt.Fprintf(w, "  An earlier --keep cut these logs at %s UTC: what it cut is not counted.\n", minute(p.KeptFrom))
+	}
+	fmt.Fprintln(w, "  Files in your own folders are never deleted; their old rows only leave the cache.")
+	return nil
+}
+
 // humanSize is HumanBytes, without the .0 of a whole number.
 func humanSize(n int64) string {
 	h := s3sync.HumanBytes(n)
@@ -1876,6 +2014,46 @@ func (a *alertFlags) Set(v string) error {
 		*a = append(*a, r)
 	}
 	return nil
+}
+
+// maintFlags collects --maintenance windows, from repeated flags or a
+// comma list.
+type maintFlags []engine.Maintenance
+
+func (m *maintFlags) String() string {
+	var s []string
+	for _, w := range *m {
+		s = append(s, w.Text)
+	}
+	return strings.Join(s, ",")
+}
+
+func (m *maintFlags) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		w, err := engine.ParseMaintenance(part)
+		if err != nil {
+			return err
+		}
+		*m = append(*m, w)
+	}
+	return nil
+}
+
+// maintenanceText says when a maintenance window is: now, until when, or
+// next.
+func maintenanceText(m engine.MaintenanceStatus) string {
+	end, _ := time.Parse(time.RFC3339, m.End)
+	start, _ := time.Parse(time.RFC3339, m.Start)
+	switch {
+	case m.Active:
+		return "on now, alerts silenced until " + end.Local().Format("Mon 2 Jan 15:04 MST")
+	case m.Start != "":
+		return "next " + start.Local().Format("Mon 2 Jan 15:04") + " to " + end.Local().Format("15:04 MST")
+	}
+	return "over"
 }
 
 // checkFollow refuses --follow where it could not do anything.
@@ -2834,6 +3012,9 @@ func backtestLines(r engine.Backtest) []string {
 		if r.Again > 0 {
 			line += fmt.Sprintf(", and %s more while firing", times(r.Again))
 		}
+		if r.Silenced > 0 {
+			line += fmt.Sprintf("; %d of them in a --maintenance window, so not sent", r.Silenced)
+		}
 		lines = append(lines, line)
 		eps := r.Episodes
 		if len(eps) > backtestListed {
@@ -2846,6 +3027,9 @@ func backtestLines(r engine.Backtest) []string {
 			}
 			if ep.Flaps > 0 {
 				line += fmt.Sprintf("; cleared and came back %s", times(ep.Flaps))
+			}
+			if ep.Silenced != "" {
+				line += "; in " + ep.Silenced
 			}
 			lines = append(lines, line)
 		}
@@ -2968,6 +3152,9 @@ func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, as
 		switch {
 		case a.Error != "":
 			r.Status = "unknown"
+		case a.Firing && a.Silenced != "":
+			// It fires, but a silence or maintenance window holds it back.
+			r.Status = "silenced"
 		case a.Firing:
 			r.Status = "firing"
 			firing++
@@ -3000,6 +3187,9 @@ func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, as
 			}
 			if r.Detail != "" {
 				what += " (" + r.Detail + ")"
+			}
+			if r.Status == "silenced" {
+				what += "; " + r.Silenced
 			}
 			fmt.Fprintln(w, termsafe.Line(fmt.Sprintf("%-7s %s on %s: %s", strings.ToUpper(r.Status), r.Rule, r.Table, what)))
 		}

@@ -332,6 +332,32 @@ func TestBacktestStale(t *testing.T) {
 	}
 }
 
+// An alert that would have started in a maintenance window would not have
+// been sent: the backtest says so.
+func TestBacktestMaintenance(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC) // a Thursday
+	var lines []string
+	for _, span := range [][2]int{{0, 10}, {40, 50}, {72, 80}} {
+		for m := span[0]; m <= span[1]; m++ {
+			lines = append(lines, albLine(base.Add(time.Duration(m)*time.Minute), 200, "10.0.0.1:80", "/", 0.01))
+		}
+	}
+	writeGz(t, filepath.Join(dir, "2026/12/10/a.log.gz"), lines...)
+	w, err := ParseMaintenance("Thu 11:00-11:30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := open(t, Options{Source: dir, AlertQuiet: 5 * time.Minute, Maintenance: []Maintenance{w}})
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	b := backtest(t, e, BacktestOptions{}, "stale>20m")["stale>20m"]
+	if b.Fired != 2 || b.Silenced != 1 || b.Episodes[0].Silenced != "" || b.Episodes[1].Silenced != "maintenance window Thu 11:00-11:30" {
+		t.Errorf("%+v", b)
+	}
+}
+
 // anomalyFixture: 10:00-11:59 on four days, 20 requests a minute; on the
 // fourth, half of them get a 502 from 11:00 to 11:19.
 func anomalyFixture(t *testing.T) *Engine {

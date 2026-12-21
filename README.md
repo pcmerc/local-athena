@@ -322,6 +322,54 @@ the route's requests in it. `stale` and `suspects` are about a whole table,
 so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
 (84 timed requests to /checkout in the newest 5 min of logs) in alb_logs`)
 
+#### Silences and maintenance windows
+
+A deploy, a migration or a known outage brings alerts you already expect.
+A **silence** holds one back for a while; a **maintenance window** holds
+every alert back at set times:
+
+```bash
+local-athena s3://my-bucket/AWSLogs/... --follow --alert '5xx>2%,stale>20m' \
+  --maintenance 'Sun 02:00-04:00,Mon-Fri 22:00-06:00 Europe/Berlin'
+```
+
+- A silenced alert still shows on the page, in the alerts so far and as a
+  marker on the charts, with what silences it. What it holds back is the
+  sending: no [`--notify`](#sending-alerts-slack-teams-pagerduty-opsgenie-email-or-a-webhook)
+  message and no desktop notification, and the terminal line ends
+  `(silenced: …)`. While every alert that fires is silenced, the **Live**
+  badge says so (`Live · silenced`) rather than turning red.
+- An alert that starts while silenced and still fires when the silence
+  ends is sent then, once (`Alert 5xx>2%: still firing now that its
+  silence is over`). One that cleared in the meantime is never sent. One
+  whose start was sent before the silence began has its end sent too, so
+  a page always gets its resolve.
+- In the **Live** badge's list, **Silence…** next to an alert silences
+  that rule on that table for 30 minutes, an hour, 4 hours, a day or 7
+  days, and **Every alert** silences them all. The list shows the
+  silences in force, with **End** to end one early, and the maintenance
+  windows, with when the next one is. Silences are kept per source,
+  beside the cache (sealed with [`--encrypt-cache`](#encrypting-the-cache)),
+  so they outlast a restart, and `check` honours them. Setting one is for
+  the owner's link: in [team mode](#team-mode) teammates see them but
+  can't add or end them.
+- `--maintenance` takes days and a time of day, `HH:MM-HH:MM`: `daily`,
+  `weekdays`, `weekends`, a day (`Sun` or `Sunday`) or a range of days
+  (`Mon-Fri`, `Fri-Mon`), or a date for a one-off window
+  (`2026-12-24 18:00-24:00`). A window that ends at or before its start
+  runs past midnight into the next day. Times are UTC unless a zone is
+  named (`Europe/Berlin`, `America/New_York`), which keeps to its daylight
+  saving time. Repeat the flag, or separate windows with commas. The start
+  says when each is next (`Maintenance Sun 02:00-04:00: next Sun 27 Dec
+  02:00 to 04:00 UTC`), and the `--alert` or `--slo` rules it silences go
+  with it.
+- `check` prints a silenced rule as `SILENCED`, with what silences it, and
+  that doesn't fail the check. `backtest` says how often a rule would have
+  fired inside a window (`3 of them in a --maintenance window, so not
+  sent`). On [/metrics](#prometheus-metrics),
+  `local_athena_alert_silenced` is 1 for each alert that fires while
+  silenced.
+
 #### Objectives and error budgets
 
 `--slo` sets service level objectives. The dashboard shows how much of each
@@ -910,6 +958,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   [Blocking suspicious clients](#blocking-suspicious-clients).
   **Whois** on a row says who holds the address; see
   [Who holds an address (whois)](#who-holds-an-address-whois).
+  **Client** on a row shows everything every log says about the address;
+  see [Everything about one client](#everything-about-one-client).
 - **Attack attempts**, **Login abuse** and **Secrets and personal data in
   URLs**: requests carrying SQL injection, cross-site scripting, Log4Shell
   and the like (any that got a 2xx or a 5xx first), clients guessing
@@ -1294,6 +1344,36 @@ and a trace has a link of its own (`#trace&id=…`) to copy.
 
 CloudFront logs don't carry the ALB trace ID, so a request through CloudFront
 to an ALB isn't joined across the two.
+
+### Everything about one client
+
+**Client** next to an address (in the Suspicious clients, Attack attempts
+and Login abuse panels, and on a traced request) opens the **Client** view:
+every log that names the address, on one timeline. Or type an address in
+its box; a redacted label from a shared link (`client-7f3a9c21`) works too,
+while this run has the address behind it.
+
+- **What it is**, from the databases on this machine: where it is
+  ([GeoIP](#where-clients-are-geoip)), whose cloud or crawler it is from
+  ([Fake crawlers and cloud addresses](#fake-crawlers-and-cloud-addresses)),
+  whether it is on a [known-bad list](#known-bad-addresses-and-tor-exits)
+  or a Tor exit, and whether the [allowlist](#known-good-clients-allowlist)
+  covers it. **Whois** asks its registry, if you like.
+- **A timeline**: its entries in each log, stacked, a colour a log, from
+  the first to the last time any log names it.
+- **Each log's part**: how many entries, from when to when, and, for HTTP
+  logs, its statuses, the paths it asked for most and its user agents.
+  Then its newest 50 entries; pick a request to trace it, or **Open in
+  SQL** for the query that finds them all.
+
+It looks in every table: as the client of HTTP logs, either end of VPC
+Flow Logs, NLB and ALB connection logs, Network Firewall's `src_ip` and
+`dest_ip`, Resolver's `srcaddr`, CloudTrail's `sourceipaddress`, and, in
+CloudWatch Logs events with no columns of their own, the message text,
+where it must stand as a whole address (`10.1.1.1` doesn't match
+`10.1.1.10`). The range on the dashboard is not applied: it is the whole
+of the logs. A view has a link of its own (`#client&ip=…`), redacted when
+**Redact** is on; **Back** (or `Esc`) returns to where you were.
 
 ### Replaying a range as a load test
 
@@ -2531,11 +2611,13 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--cloudfront-realtime-fields` | all 43 | the fields your CloudFront real-time log configuration takes, as `aws cloudfront get-realtime-log-config` lists them (see [CloudFront real-time logs](#cloudfront-real-time-logs)) |
 | `--cache-dir` | `~/.cache/local-athena` | S3 downloads, CloudWatch events, cache databases, GeoIP databases, REPL history, the key for [redacted copies](#redacted-copies) |
 | `--keep` | | keep only this much of the logs, counted back from the newest: an age (`14d`, `36h`…; at least `1h`), a size (`20GB`…; at least `100MB`: the cache file and the S3 downloads), or both (`14d,20GB`, whichever keeps less). Older rows leave the cache, older S3 downloads are deleted and not fetched again, and your own files are never touched; see [Keeping only recent logs](#keeping-only-recent-logs) |
+| `--keep-preview` | off | with `--keep`: say where it would cut the logs already here, and how many rows and S3 downloads it would delete, then stop; nothing is deleted or downloaded (see [Previewing a keep](#previewing-a-keep)) |
 | `--cache-max-age` | `30d` | at start, remove the cache database, S3 downloads and CloudWatch events of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--routes` | | a file of route patterns (`/users/{id}/orders`, one per line) or an OpenAPI description (JSON or YAML) to group the dashboard's paths by (see [Route rules](#route-rules)) |
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once; up to `24h`) |
+| `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
@@ -2718,6 +2800,36 @@ Keeping at most 20 GB (--keep): logs from 2026-12-09 03:00 UTC on, about 19.8 GB
 - It needs imported tables, so not with `--lazy`. With `--no-cache` an age
   caps memory the same way; a size then counts the S3 downloads only, as
   there is no database file.
+
+#### Previewing a keep
+
+Before a `--keep` deletes anything, `--keep-preview` says where it would
+cut the logs already here and what it would delete, then stops:
+
+```bash
+local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --keep 14d,20GB --keep-preview
+```
+
+```text
+--keep 14 days, at most 20 GB, previewed (nothing was deleted):
+  It would keep the logs from 2026-12-06 23:00 UTC on (the age cuts there; 20 GB alone would cut at 2026-12-02 04:00), counted back from the newest log, 2026-12-20 23:58 UTC.
+  alb_logs  1,234,567 of 5,000,000 rows would go; oldest now 2026-11-01 00:02
+  340 S3 downloads (120.5 MB) from before 2026-12-05 would be deleted, and not downloaded again.
+  About 14.2 GB of the 19.6 GB the logs take now would be kept.
+  Files in your own folders are never deleted; their old rows only leave the cache.
+```
+
+- It reads the cache and the downloads as they are: nothing is
+  downloaded, and new files in your own folders are imported as any run
+  would. Where an earlier `--keep` cut the logs stays as it was, and the
+  preview says so (what it cut isn't counted; a longer keep would bring
+  it back).
+- Nothing is deleted: no rows, no downloads, and no unused caches
+  (`--cache-max-age` waits for the next run). `--format json` prints the
+  figures as JSON.
+- In the browser, **Keep…** next to the row and file counts does the
+  same for the link's owner, on the logs loaded now; type another keep to
+  compare.
 
 ### Encrypting the cache
 

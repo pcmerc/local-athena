@@ -96,7 +96,7 @@ func TestWriteMetricsEscapes(t *testing.T) {
 		Started: time.Unix(1700000000, 0),
 		Follow:  &engine.FollowMetrics{EverySeconds: 60, CheckedAt: time.Unix(1700000060, 500e6), Failures: 2},
 		Alerts: []engine.AlertMetrics{
-			{Rule: "5xx>2%", Table: "alb_logs", Metric: "5xx", Firing: true, Value: 3.5, HasValue: true, Fired: 4},
+			{Rule: "5xx>2%", Table: "alb_logs", Metric: "5xx", Firing: true, Value: 3.5, HasValue: true, Fired: 4, Silenced: true},
 			{Rule: "a \"b\" \\ c\nd", Table: "alb_logs", Metric: "p95", Failed: true},
 		},
 	}, "dev")
@@ -110,6 +110,8 @@ func TestWriteMetricsEscapes(t *testing.T) {
 		`local_athena_alert_value{rule="5xx>2%",table="alb_logs",metric="5xx"} 3.5`,
 		`local_athena_alert_fired_total{rule="5xx>2%",table="alb_logs",metric="5xx"} 4`,
 		`local_athena_alert_check_failed{rule="a \"b\" \\ c\nd",table="alb_logs",metric="p95"} 1`,
+		`local_athena_alert_silenced{rule="5xx>2%",table="alb_logs",metric="5xx"} 1`,
+		`local_athena_alert_silenced{rule="a \"b\" \\ c\nd",table="alb_logs",metric="p95"} 0`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)

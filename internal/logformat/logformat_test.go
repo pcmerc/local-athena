@@ -42,3 +42,23 @@ func TestHeadLinesZstdWindow(t *testing.T) {
 		t.Errorf("512 MB window: allocated %d MB", got>>20)
 	}
 }
+
+// Every format names addresses somewhere, in columns it has.
+func TestPeers(t *testing.T) {
+	for _, f := range All {
+		p := f.Peers()
+		if p == nil || (len(p.Columns) == 0 && p.Text == "") || p.Summary == "" {
+			t.Errorf("%s: peers %+v", f.Name, p)
+			continue
+		}
+		has := map[string]bool{}
+		for _, c := range f.Columns {
+			has[c.Name] = true
+		}
+		for _, c := range append(append([]string(nil), p.Columns...), p.Text) {
+			if c != "" && !has[c] {
+				t.Errorf("%s: no column %s", f.Name, c)
+			}
+		}
+	}
+}

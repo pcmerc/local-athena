@@ -229,6 +229,42 @@ func TestReportCheck(t *testing.T) {
 	}
 }
 
+// A silenced alert is reported, but doesn't fail the check.
+func TestReportCheckSilenced(t *testing.T) {
+	alerts := []engine.Alert{{Rule: "5xx>2%", Table: "alb_logs", Firing: true, Value: "5xx 6.1%",
+		Silenced: "maintenance window Sun 02:00-04:00, until 20 Dec 04:00 UTC"}}
+	var b strings.Builder
+	if err := reportCheck(&b, alerts, nil, false); err != nil {
+		t.Fatalf("silenced: %v", err)
+	}
+	if want := "SILENCED 5xx>2% on alb_logs: 5xx 6.1%; maintenance window Sun 02:00-04:00, until 20 Dec 04:00 UTC\n"; b.String() != want {
+		t.Errorf("got %q", b.String())
+	}
+	b.Reset()
+	if err := reportCheck(&b, alerts, nil, true); err != nil || !strings.Contains(b.String(), `"status": "silenced"`) || !strings.Contains(b.String(), `"firing": 0`) {
+		t.Errorf("json %v %s", err, b.String())
+	}
+}
+
+func TestMaintFlags(t *testing.T) {
+	var m maintFlags
+	if err := m.Set("Sun 02:00-04:00 Europe/Berlin, daily 03:00-03:30"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Set("weekends 00:00-24:00"); err != nil {
+		t.Fatal(err)
+	}
+	if m.String() != "Sun 02:00-04:00 Europe/Berlin,daily 03:00-03:30,weekends 00:00-24:00" {
+		t.Errorf("%q", m.String())
+	}
+	if err := m.Set("Sun 2am"); err == nil {
+		t.Error("no error")
+	}
+	if got := maintenanceText(engine.MaintenanceStatus{Window: "x"}); got != "over" {
+		t.Errorf("%q", got)
+	}
+}
+
 func TestCheckBacktest(t *testing.T) {
 	rule := alertFlags{{Text: "5xx>2%"}}
 	for name, c := range map[string]cli{
@@ -734,5 +770,82 @@ func TestKeepFlag(t *testing.T) {
 	}
 	if got := keptLine(engine.LoadStats{}, keepSpec{Age: time.Hour}); got != "" {
 		t.Errorf("keptLine without --keep: %q", got)
+	}
+}
+
+func TestCheckKeepPreview(t *testing.T) {
+	keep := keepSpec{Age: 14 * 24 * time.Hour}
+	for _, c := range []struct {
+		c    cli
+		keep keepSpec
+		ok   bool
+	}{
+		{cli{}, keepSpec{}, true},
+		{cli{keepPreview: true}, keep, true},
+		{cli{keepPreview: true}, keepSpec{}, false},
+		{cli{keepPreview: true, follow: true}, keep, false},
+		{cli{keepPreview: true, execute: "select 1"}, keep, false},
+		{cli{keepPreview: true, check: true}, keep, false},
+		{cli{keepPreview: true, teamAddr: ":8443"}, keep, false},
+		{cli{keepPreview: true, rebuild: true}, keep, false},
+	} {
+		if err := checkKeepPreview(c.c, c.keep); (err == nil) != c.ok {
+			t.Errorf("%+v %v: %v", c.c, c.keep, err)
+		}
+	}
+}
+
+func TestReportKeepPreview(t *testing.T) {
+	keep := keepSpec{Age: 72 * time.Hour, Bytes: 20 << 30}
+	p := &engine.KeepPreview{
+		AgeSeconds: int64(keep.Age / time.Second), Bytes: keep.Bytes,
+		Newest: "2026-11-10 23:30:00.5", Cut: "2026-11-07 23:00:00", By: "age", AgeCut: "2026-11-07 23:00:00", From: "2026-11-06",
+		Tables: []engine.KeepPreviewTable{
+			{Table: "alb_logs", Rows: 252000, Drop: 175000, Oldest: "2026-11-01 00:30:00"},
+			{Table: "waf_logs", Rows: 10, Drop: 0, Oldest: "2026-11-08 00:30:00"},
+		},
+		Rows: 252010, Drop: 175000, Copies: 5, CopyBytes: 5 << 20, Mirrors: true,
+		SizeNow: 3 << 30, SizeKept: 1 << 30, KeptFrom: "2026-11-01 00:00:00",
+	}
+	var b strings.Builder
+	if err := reportKeepPreview(&b, p, keep, false); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		"--keep 3 days, at most 20 GB, previewed (nothing was deleted):",
+		"from 2026-11-07 23:00 UTC on (the age cuts there), counted back from the newest log, 2026-11-10 23:30 UTC.",
+		"alb_logs  175,000 of 252,000 rows would go; oldest now 2026-11-01 00:30",
+		"waf_logs  0 of 10 rows would go\n",
+		"In all, 175,000 of 252,010 rows would go.",
+		"5 S3 downloads (5 MB) from before 2026-11-06 would be deleted, and not downloaded again.",
+		"About 1 GB of the 3 GB the logs take now would be kept.",
+		"An earlier --keep cut these logs at 2026-11-01 00:00 UTC: what it cut is not counted.",
+		"Files in your own folders are never deleted",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+
+	// Nothing to cut, and a cut before an earlier one.
+	b.Reset()
+	_ = reportKeepPreview(&b, &engine.KeepPreview{Rows: 5, SizeNow: 1 << 20, Bytes: 1 << 30}, keepSpec{Bytes: 1 << 30}, false)
+	if !strings.Contains(b.String(), "It would cut nothing: every log here is within it (about 1 MB of 1 GB).") {
+		t.Errorf("nothing to cut:\n%s", b.String())
+	}
+	b.Reset()
+	_ = reportKeepPreview(&b, &engine.KeepPreview{Rows: 5, Cut: "2026-10-01 00:00:00", By: "age", Newest: "2026-11-01 00:00:00", KeptFrom: "2026-10-20 00:00:00", Tables: []engine.KeepPreviewTable{{Table: "alb_logs", Rows: 5}}}, keepSpec{Age: 31 * 24 * time.Hour}, false)
+	if s := b.String(); !strings.Contains(s, "it would delete nothing") || !strings.Contains(s, "would import again what it cut") || strings.Contains(s, "rows would go") {
+		t.Errorf("a longer keep:\n%s", s)
+	}
+
+	b.Reset()
+	if err := reportKeepPreview(&b, p, keep, true); err != nil {
+		t.Fatal(err)
+	}
+	var back engine.KeepPreview
+	if err := json.Unmarshal([]byte(b.String()), &back); err != nil || back.Drop != p.Drop || back.Copies != 5 {
+		t.Errorf("json: %v %+v", err, back)
 	}
 }

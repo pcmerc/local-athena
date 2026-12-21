@@ -51,6 +51,7 @@ type AlertMetrics struct {
 	HasValue bool
 	Failed   bool // the last check could not measure it
 	Fired    int  // times it started firing since the start
+	Silenced bool // a silence or a maintenance window holds back its notifications
 }
 
 // Metrics returns how the engine stands now.
@@ -79,6 +80,7 @@ func (e *Engine) Metrics() Metrics {
 	}
 
 	if len(e.opts.Alerts) > 0 {
+		now := time.Now()
 		e.alertMu.Lock()
 		for _, r := range e.opts.Alerts {
 			for _, t := range e.alertTables {
@@ -91,7 +93,8 @@ func (e *Engine) Metrics() Metrics {
 					v = time.Duration(v).Seconds() // measured as a Duration
 				}
 				m.Alerts = append(m.Alerts, AlertMetrics{Rule: r.Text, Table: t, Metric: r.Metric, Firing: st.firing,
-					Value: v, HasValue: st.hasNum, Failed: st.err != "", Fired: st.fired})
+					Value: v, HasValue: st.hasNum, Failed: st.err != "", Fired: st.fired,
+					Silenced: e.silencedLocked(r.Text, t, now) != ""})
 			}
 		}
 		e.alertMu.Unlock()

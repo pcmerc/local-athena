@@ -71,6 +71,9 @@ type Server struct {
 	// Whois looks up who holds a client's address, on request; nil turns
 	// it off (--whois off).
 	Whois *whois.Client
+	// ParseKeep reads a --keep as the command line does (an age, a size,
+	// or both), for the owner's Preview a --keep; nil turns it off.
+	ParseKeep func(string) (age time.Duration, bytes int64, err error)
 
 	token    atomic.Pointer[string] // set by SetToken, in place of Token
 	bindHost string
@@ -226,10 +229,16 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
 	mux.HandleFunc("POST /api/allowlist/review", s.api(ownerOnly, s.allowlistReview))
 	mux.HandleFunc("POST /api/allowlist/remove", s.api(ownerOnly, s.allowlistRemove))
+	// A silence quiets everyone's alerts: the owner's call.
+	mux.HandleFunc("POST /api/silences", s.api(ownerOnly, s.silenceAdd))
+	mux.HandleFunc("POST /api/silences/end", s.api(ownerOnly, s.silenceEnd))
+	// What a --keep would delete: the owner's, as setting one is.
+	mux.HandleFunc("POST /api/keep/preview", s.api(ownerOnly, s.keepPreview))
 	mux.HandleFunc("POST /api/deploy-compare", s.api(anyone, s.deployCompare))
 	mux.HandleFunc("POST /api/explain", s.api(anyone, s.explain))
 	mux.HandleFunc("POST /api/routes/suggest", s.api(anyone, s.suggestRoutes))
 	mux.HandleFunc("POST /api/trace", s.api(anyone, s.trace))
+	mux.HandleFunc("POST /api/client", s.api(anyone, s.client))
 	mux.HandleFunc("POST /api/whois", s.api(canWhois, s.whoisLookup))
 	mux.HandleFunc("POST /api/curl", s.api(anyone, s.curl))
 	mux.HandleFunc("POST /api/redact", s.api(anyone, s.redact))
@@ -472,8 +481,11 @@ func (s *Server) info(r *http.Request) (any, error) {
 		Allowlist *allowInfo `json:"allowlist,omitempty"`
 		// Whois: lookups are on (--whois), whether or not this caller may.
 		Whois bool `json:"whois"`
+		// KeepPreview: this caller may preview a --keep.
+		KeepPreview bool `json:"keep_preview"`
 	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil, Whois: s.Whois != nil}
 	c := callerOf(r)
+	v.KeepPreview = c.Owner && s.ParseKeep != nil && !v.Lazy
 	if s.allowFile() != nil {
 		v.Allowlist = &allowInfo{}
 		if c.Owner {
@@ -808,6 +820,86 @@ func (s *Server) allowlistRemove(r *http.Request) (any, error) {
 	return map[string]any{"removed": req.Line, "file": s.allowFile().Path()}, nil
 }
 
+// silenceAdd holds back an alert rule's notifications for a while: one
+// rule or all (""), on one table or all.
+func (s *Server) silenceAdd(r *http.Request) (any, error) {
+	var req struct {
+		Rule    string `json:"rule"`
+		Table   string `json:"table"`
+		Minutes int    `json:"minutes"`
+		Note    string `json:"note"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if len(req.Rule) > 256 || len(req.Table) > 256 || len(req.Note) > 4*engine.MaxSilenceNote {
+		return nil, badRequest("that is too long for a silence")
+	}
+	if req.Minutes < 1 || req.Minutes > int(engine.MaxSilence/time.Minute) {
+		return nil, badRequest(fmt.Sprintf("silence for 1 to %d minutes", int(engine.MaxSilence/time.Minute)))
+	}
+	sl, err := s.Engine.AddSilence(engine.SilenceInput{Rule: req.Rule, Table: req.Table, For: time.Duration(req.Minutes) * time.Minute, Note: req.Note})
+	if err != nil {
+		return nil, &apiError{http.StatusConflict, err.Error(), "silence"}
+	}
+	return sl, nil
+}
+
+// silenceEnd ends a silence now.
+func (s *Server) silenceEnd(r *http.Request) (any, error) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if req.ID == "" || len(req.ID) > 64 {
+		return nil, badRequest("say which silence to end")
+	}
+	switch err := s.Engine.EndSilence(req.ID); {
+	case errors.Is(err, engine.ErrNoSilence):
+		return nil, &apiError{http.StatusNotFound, "that silence is over already", "no_silence"}
+	case err != nil:
+		return nil, &apiError{http.StatusConflict, err.Error(), "silence"}
+	}
+	return map[string]any{"ended": req.ID}, nil
+}
+
+// keepPreview says where a --keep would cut the logs as they are, and what
+// it would delete, deleting nothing.
+func (s *Server) keepPreview(r *http.Request) (any, error) {
+	if s.ParseKeep == nil {
+		return nil, &apiError{http.StatusNotFound, "previewing a --keep is off in this run", "keep_off"}
+	}
+	var req struct {
+		Keep string `json:"keep"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.Keep) == "" || len(req.Keep) > 64 {
+		return nil, badRequest("give a --keep to preview: an age such as 14d, a size such as 20GB, or both, as 14d,20GB")
+	}
+	age, bytes, err := s.ParseKeep(req.Keep)
+	if err != nil {
+		return nil, badRequest("--keep " + err.Error())
+	}
+	if age <= 0 && bytes <= 0 {
+		return nil, badRequest("off keeps every log: there is nothing to preview")
+	}
+	// A preview waits for a load that is running; not for ever.
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	p, err := s.Engine.KeepPreview(ctx, age, bytes)
+	switch {
+	case errors.Is(err, engine.ErrKeepLazy):
+		return nil, &apiError{http.StatusConflict, err.Error(), "lazy"}
+	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil:
+		return nil, &apiError{http.StatusRequestTimeout, "the logs are still loading: try again once they are in", "timeout"}
+	}
+	return p, err
+}
+
 // whoisLookup says who holds a client's address, asking its registry
 // (see the whois package): only on request, one address at a time.
 func (s *Server) whoisLookup(r *http.Request) (any, error) {
@@ -992,6 +1084,28 @@ func (s *Server) trace(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs.", "not_found"}
 	}
 	return t, err
+}
+
+// client is everything the logs say about one address, from every source:
+// as the trace view is about one request.
+func (s *Server) client(r *http.Request) (any, error) {
+	var req engine.ClientRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c := callerOf(r)
+	done, err := s.startQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), c)
+	defer cancel()
+	out, err := s.Engine.ClientView(ctx, req)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+		return nil, &apiError{http.StatusRequestTimeout, "looking it up took too long: give a shorter range", "timeout"}
+	}
+	return out, err
 }
 
 // curl builds a curl command that sends a logged request again.
