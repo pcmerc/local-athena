@@ -375,7 +375,7 @@ func testCacheMovesMisreadFiles(t *testing.T, prefix string, rebuild bool) {
 		"INSERT INTO alb_logs_unparsed (source_file, line) SELECT source_file, 'unparsed' FROM alb_connection_logs",
 		"DELETE FROM alb_connection_logs",
 		"DROP TABLE alb_connection_logs_unparsed",
-		"UPDATE " + filesTable + " SET format = 'alb' WHERE path LIKE '%/conn/%'",
+		"UPDATE " + filesTable + " SET format = 'alb' WHERE starts_with(parse_filename(path), 'conn_log')",
 	} {
 		if _, err := e.DB().Exec(q); err != nil {
 			t.Fatal(err)
@@ -392,13 +392,13 @@ func testCacheMovesMisreadFiles(t *testing.T, prefix string, rebuild bool) {
 		t.Errorf("imported %d again, want %d", st.FilesLoadedNow, again)
 	}
 	for q, want := range map[string]string{
-		"SELECT count(*) FROM alb_connection_logs":                         "3", // and one line that is no connection:
-		"SELECT count(*) FROM alb_connection_logs_unparsed":                "1",
-		"SELECT DISTINCT elb FROM alb_connection_logs":                     "app/web/50dc",
-		"SELECT count(*) FROM alb_logs_unparsed":                           "0",
-		"SELECT count(*) FROM alb_logs":                                    "1",
-		"SELECT format FROM " + filesTable + " WHERE path LIKE '%/conn/%'": "alb-conn",
-		"SELECT count(*) FROM " + filesTable + " WHERE format = 'alb'":     "1",
+		"SELECT count(*) FROM alb_connection_logs":                                                  "3", // and one line that is no connection:
+		"SELECT count(*) FROM alb_connection_logs_unparsed":                                         "1",
+		"SELECT DISTINCT elb FROM alb_connection_logs":                                              "app/web/50dc",
+		"SELECT count(*) FROM alb_logs_unparsed":                                                    "0",
+		"SELECT count(*) FROM alb_logs":                                                             "1",
+		"SELECT format FROM " + filesTable + " WHERE starts_with(parse_filename(path), 'conn_log')": "alb-conn",
+		"SELECT count(*) FROM " + filesTable + " WHERE format = 'alb'":                              "1",
 	} {
 		if got := fmt.Sprint(one(t, e2, q)...); got != want {
 			t.Errorf("%s: %s, want %s", q, got, want)
