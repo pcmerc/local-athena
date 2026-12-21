@@ -241,6 +241,7 @@ func (f *fakeS3) requests() []string {
 // lists S3.
 type fakeRemote struct {
 	s3       *fakeS3
+	extra    []RemoteFile // listed too, with no file behind them
 	prepared int
 	mu       sync.Mutex // Head runs many at once
 	heads    int
@@ -261,7 +262,7 @@ func (r *fakeRemote) List(ctx context.Context, dates DateRange) ([]RemoteFile, e
 		rel, _ := filepath.Rel(r.s3.dir, p)
 		out = append(out, RemoteFile{Path: "s3://logs/" + filepath.ToSlash(rel), Size: st.Size(), Modified: st.ModTime()})
 	}
-	return out, nil
+	return append(out, r.extra...), nil
 }
 
 func (r *fakeRemote) Head(ctx context.Context, p string, n int) ([]byte, error) {
@@ -390,11 +391,14 @@ func TestRemoteRefused(t *testing.T) {
 func TestRemoteNames(t *testing.T) {
 	dir := t.TempDir()
 	writeGz(t, filepath.Join(dir, "ok/AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_a.log.gz"), lineFull)
-	writeGz(t, filepath.Join(dir, "ok/x[1].log.gz"), lineFull)
-	writeGz(t, filepath.Join(dir, "ok/what?.log.gz"), lineFull)
-	writeGz(t, filepath.Join(dir, "ok/a b.log.gz"), lineFull)
 	s3 := newFakeS3(t, dir)
-	e := open(t, withHTTPFS(t, Options{Sources: []Source{{Path: "s3://logs", Remote: &fakeRemote{s3: s3}}}, EncryptionKey: testKey}))
+	// Names S3 may hold but DuckDB wouldn't read by (and Windows can't
+	// hold as files): listed, then skipped before anything reads them.
+	var odd []RemoteFile
+	for _, n := range []string{"ok/x[1].log.gz", "ok/what?.log.gz", "ok/a b.log.gz"} {
+		odd = append(odd, RemoteFile{Path: "s3://logs/" + n, Size: 100, Modified: time.Now()})
+	}
+	e := open(t, withHTTPFS(t, Options{Sources: []Source{{Path: "s3://logs", Remote: &fakeRemote{s3: s3, extra: odd}}}, EncryptionKey: testKey}))
 	st, err := e.Load(context.Background())
 	if err != nil {
 		t.Fatal(err)

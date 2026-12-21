@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -52,7 +53,9 @@ func TestFetch(t *testing.T) {
 	}
 	got, _ := os.ReadFile(p)
 	st, _ := os.Stat(p)
-	if !bytes.Equal(got, ext) || st.Mode().Perm() != 0o600 || filepath.Dir(filepath.Dir(p)) != dir || filepath.Base(p) != "httpfs.duckdb_extension" {
+	// Windows files have no Unix permissions to check.
+	private := runtime.GOOS == "windows" || st.Mode().Perm() == 0o600
+	if !bytes.Equal(got, ext) || !private || filepath.Dir(filepath.Dir(p)) != dir || filepath.Base(p) != "httpfs.duckdb_extension" {
 		t.Errorf("fetched %s %v: %q", p, st.Mode(), got)
 	}
 	os.Remove(p)

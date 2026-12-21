@@ -3,8 +3,10 @@ package cachekey
 import (
 	"errors"
 	"flag"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -91,17 +93,33 @@ func TestOwnKeys(t *testing.T) {
 	link := filepath.Join(dir, "link")
 	os.Symlink(keyFile, link)
 
-	for _, c := range []struct{ from, want, err string }{
+	cases := []struct {
+		from, want, err string
+		is              error
+	}{
 		{from: "env:LA_TEST_KEY", want: good},
 		{from: "env:LA_NOT_SET_" + t.Name(), err: "not set"},
 		{from: "env:LA_SHORT_KEY", err: "at least 32"},
 		{from: "file:" + keyFile, want: good},
-		{from: "file:" + filepath.Join(dir, "missing"), err: "no such file"},
-		{from: "file:" + open, err: "chmod"},
+		{from: "file:" + filepath.Join(dir, "missing"), is: fs.ErrNotExist},
 		{from: "file:" + link, err: "not a plain file"},
-	} {
+	}
+	if runtime.GOOS != "windows" {
+		// Windows files have no Unix permissions for private.CheckFile to judge.
+		cases = append(cases, struct {
+			from, want, err string
+			is              error
+		}{from: "file:" + open, err: "chmod"})
+	}
+	for _, c := range cases {
 		f := Flag{On: true, From: c.from}
 		got, created, err := f.Key()
+		if c.is != nil {
+			if !errors.Is(err, c.is) {
+				t.Errorf("%s: %v, want %v", c.from, err, c.is)
+			}
+			continue
+		}
 		if c.err != "" {
 			if err == nil || !strings.Contains(err.Error(), c.err) {
 				t.Errorf("%s: %v, want %q", c.from, err, c.err)
