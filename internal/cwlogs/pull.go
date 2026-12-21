@@ -1033,7 +1033,7 @@ func (r *run) progress(gp gap, last int64) {
 		c.hinted = true
 		c.mu.Unlock()
 		if hint {
-			c.o.Logf("\n%s%s will take about %s more to pull: CloudWatch hands out events about 1 MB a request, a few requests a second. "+
+			c.o.Logf("%s%s will take about %s more to pull: CloudWatch hands out events about 1 MB a request, a few requests a second. "+
 				"A shorter --since gets going sooner (a later run with a longer one pulls only what is missing).", Scheme, r.g.Name, roundLeft(p.Left))
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -199,5 +200,91 @@ func TestPruneRefusesSharedCache(t *testing.T) {
 	}
 	if err := Check(filepath.Join(base, "none")); err != nil {
 		t.Fatalf("a cache not made yet: %v", err)
+	}
+}
+
+// A log group's folder is used when its marker or state file was last
+// written; Prune removes the whole folder, and the account's and region's
+// once empty.
+func TestPruneCloudWatch(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	days := func(n int) time.Time { return now.Add(-time.Duration(n) * 24 * time.Hour) }
+	dir := t.TempDir()
+	j := func(p ...string) string { return filepath.Join(append([]string{dir}, p...)...) }
+	write(t, j(sinceFile), 1, days(100))
+	lambda := j("cloudwatch", "123456789012", "us-east-1", "~2Faws~2Flambda~2Fcheckout")
+	write(t, filepath.Join(lambda, "2026", "11", "01", "20261101T10_x_000001.cw-cloudwatch.gz"), 300, days(48))
+	write(t, filepath.Join(lambda, ".state.json"), 20, days(45))
+	waf := j("cloudwatch-enc", "123456789012", "eu-west-1", "aws-waf-logs-Shop=0123456789abcdef")
+	write(t, filepath.Join(waf, "2026", "12", "17", "20261217T10_x_000001.cw-waf.gz.sealed"), 500, days(3))
+	write(t, filepath.Join(waf, ".state.sealed"), 40, days(9))
+	write(t, filepath.Join(waf, Marker), 0, days(2))
+	kept := j("cloudwatch", "123456789012", "us-east-1", "vpc-flow")
+	write(t, filepath.Join(kept, ".state.json"), 20, days(90))
+
+	list, err := List(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, en := range list {
+		got = append(got, en.Kind+" "+en.Name+" "+en.LastUsed.Format("01-02")+" "+strconv.FormatInt(en.Bytes, 10))
+	}
+	sort.Strings(got)
+	want := []string{
+		"cloudwatch cloudwatch:/aws/lambda/checkout (123456789012, us-east-1) 11-04 320",
+		"cloudwatch cloudwatch:aws-waf-logs-Shop… (123456789012, eu-west-1, encrypted) 12-17 540",
+		"cloudwatch cloudwatch:vpc-flow (123456789012, us-east-1) 09-20 20",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("list:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	gone, err := Prune(dir, PruneOptions{OlderThan: 30 * 24 * time.Hour, Now: now, Keep: []string{kept}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gone) != 1 || gone[0].Path != lambda || exists(lambda) {
+		t.Fatalf("pruned %+v", gone)
+	}
+	if !exists(waf) || !exists(kept) || !exists(j("cloudwatch", "123456789012", "us-east-1")) {
+		t.Fatal("removed what was used, or the region's folder with a group in it")
+	}
+	// Once the last group goes, so do its region's and account's folders.
+	if _, err := Prune(dir, PruneOptions{OlderThan: 30 * 24 * time.Hour, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if exists(kept) || exists(j("cloudwatch", "123456789012")) || !exists(j("cloudwatch")) || !exists(waf) {
+		t.Fatal("after the last group in us-east-1 went")
+	}
+}
+
+func TestCheckCloudWatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no permission bits to check on Windows")
+	}
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "cloudwatch"), 0o700)
+	if err := Check(dir); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(filepath.Join(dir, "cloudwatch"), 0o777)
+	if err := Check(dir); err == nil {
+		t.Fatal("a cloudwatch folder anyone can change")
+	}
+}
+
+func TestGroupName(t *testing.T) {
+	for dir, want := range map[string]string{
+		"~2Faws~2Flambda~2Fcheckout": "/aws/lambda/checkout",
+		"vpc-flow":                   "vpc-flow",
+		"Trail=0123456789abcdef":     "Trail…",
+		"a~2Eb~23c":                  "a.b#c",
+		"bad~2":                      "bad~2",
+		"~zz":                        "~zz",
+	} {
+		if got := groupName(dir); got != want {
+			t.Errorf("groupName(%q) = %q, want %q", dir, got, want)
+		}
 	}
 }

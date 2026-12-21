@@ -302,6 +302,7 @@ func (c *Client) describe(ctx context.Context) ([]*Group, string, error) {
 	}
 	var out []*Group
 	account := ""
+	longer := 0 // for a name: the groups whose names start with it
 	p := cloudwatchlogs.NewDescribeLogGroupsPaginator(c.api, in)
 	for pages := 0; p.HasMorePages(); pages++ {
 		page, err := p.NextPage(ctx)
@@ -314,6 +315,9 @@ func (c *Client) describe(ctx context.Context) ([]*Group, string, error) {
 		}
 		for _, lg := range page.LogGroups {
 			name := aws.ToString(lg.LogGroupName)
+			if !spec.Prefix && name != spec.Group && strings.HasPrefix(name, spec.Group) {
+				longer++
+			}
 			if !strings.HasPrefix(name, spec.Group) || (!spec.Prefix && name != spec.Group) || !groupName.MatchString(name) {
 				continue
 			}
@@ -337,6 +341,9 @@ func (c *Client) describe(ctx context.Context) ([]*Group, string, error) {
 	if len(out) == 0 {
 		if spec.Prefix {
 			return nil, "", fmt.Errorf("no log group's name starts with %q in %s (the region comes from --region or the AWS profile)", spec.Group, c.region)
+		}
+		if longer > 0 {
+			return nil, "", fmt.Errorf("there is no log group %q in %s, but the names of %d start with it: %s* reads every one of them", spec.Group, c.region, longer, spec)
 		}
 		return nil, "", fmt.Errorf("there is no log group %q in %s (the region comes from --region or the AWS profile): check the name, or pass --region", spec.Group, c.region)
 	}
@@ -443,7 +450,8 @@ func (c *Client) explain(err error, doing string) error {
 		return fmt.Errorf("%s: %w\n\nThe log group is not in %s (the region comes from --region or the AWS profile)", doing, err, c.region)
 	case isCode(err, "AccessDeniedException", "AccessDenied", "UnauthorizedOperation"), strings.Contains(m, "StatusCode: 403"):
 		return fmt.Errorf("%s: %w\n\nThe credentials in use may not read this: local-athena needs logs:FilterLogEvents on the log group, "+
-			"logs:DescribeLogGroups to list groups, and kms:Decrypt on the group's key if it has one", doing, err)
+			"and logs:DescribeLogGroups to list groups. A group encrypted with a KMS key is decrypted by CloudWatch Logs itself, "+
+			"as long as the key is enabled and its policy still lets CloudWatch Logs use it", doing, err)
 	case isCode(err, "InvalidOperationException"):
 		return fmt.Errorf("%s: %w\n\nCloudWatch won't hand out this group's events: a group in the Delivery log class keeps them only to send on to S3 or Firehose", doing, err)
 	case isCode(err, "UnrecognizedClientException", "InvalidClientTokenId", "ExpiredToken", "ExpiredTokenException"),

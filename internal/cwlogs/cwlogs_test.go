@@ -647,6 +647,7 @@ func TestSealed(t *testing.T) {
 func TestErrors(t *testing.T) {
 	fake := &fakeLogs{page: 10}
 	fake.add("/app", testNow.Add(-time.Hour), "x")
+	fake.add("/aws/lambda/checkout", testNow.Add(-time.Hour), "y")
 	awsEnv(t)
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
@@ -663,6 +664,10 @@ func TestErrors(t *testing.T) {
 	}
 	if err := open("cloudwatch:/no*"); err == nil || !strings.Contains(err.Error(), "no log group's name starts with") {
 		t.Errorf("no group: %v", err)
+	}
+	// A name that only starts some groups' names: the * is suggested.
+	if err := open("cloudwatch:/aws/lambda/"); err == nil || !strings.Contains(err.Error(), "but the names of 1 start with it: cloudwatch:/aws/lambda/* reads every one") {
+		t.Errorf("a prefix without *: %v", err)
 	}
 	// A group named in full is read without DescribeLogGroups...
 	fake.deny = "DescribeLogGroups"

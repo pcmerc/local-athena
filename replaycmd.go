@@ -19,7 +19,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/termsafe"
 )
 
-const replayUsage = `Usage: local-athena replay <folder | file | s3://bucket/prefix/>... --base URL [flags] > replay.js
+const replayUsage = `Usage: local-athena replay <folder | file | s3://bucket/prefix/ | cloudwatch:GROUP>... --base URL [flags] > replay.js
 
 Writes a load test for k6 (https://k6.io) that sends a range's requests
 again, to the base URL you give: the same paths and query strings, in the
