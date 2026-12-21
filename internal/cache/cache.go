@@ -1,15 +1,17 @@
 // Package cache keeps --cache-dir from growing without end. Each run marks
 // the cache of the source it reads as used (the cache database's time, and a
-// marker file in the source's S3 download folder); what no run has used for
-// a while can then be removed: whole cache databases, and S3 downloads that
-// no recently used source covers.
+// marker file in the source's S3 download folder or log group's folder);
+// what no run has used for a while can then be removed: whole cache
+// databases, S3 downloads that no recently used source covers, and log
+// groups' events.
 //
-// Only db/ and s3/ under the cache folder are ever touched. GeoIP databases,
-// dashboard events, the REPL history and anything else are left alone.
-// Removal never follows a link: it goes through os.Root, and links found
-// inside are skipped. The cache folder, and db/ and s3/ in it, must be this
-// user's alone (see package private): someone else who could change them
-// could point s3/ at any of the user's folders, and its contents would go.
+// Only db/, s3/, cloudwatch/ and cloudwatch-enc/ under the cache folder are
+// ever touched. GeoIP databases, dashboard events, the REPL history and
+// anything else are left alone. Removal never follows a link: it goes
+// through os.Root, and links found inside are skipped. The cache folder, and
+// those in it, must be this user's alone (see package private): someone else
+// who could change them could point s3/ at any of the user's folders, and
+// its contents would go.
 package cache
 
 import (
@@ -37,11 +39,11 @@ const (
 	sinceFile = ".cleanup-since"
 )
 
-// Entry is one thing in the cache: a source's cache database, or a source's
-// S3 downloads.
+// Entry is one thing in the cache: a source's cache database, a source's
+// S3 downloads, or the events pulled from a log group.
 type Entry struct {
-	Kind     string    `json:"kind"` // "database" or "s3"
-	Name     string    `json:"name"` // the file name, or the s3:// URI
+	Kind     string    `json:"kind"` // "database", "s3" or "cloudwatch"
+	Name     string    `json:"name"` // the file name, the s3:// URI, or cloudwatch: and the group
 	Path     string    `json:"path"`
 	Bytes    int64     `json:"bytes"`
 	Files    int       `json:"files"`
@@ -57,9 +59,17 @@ const (
 	MinAge = time.Hour
 )
 
-// KeepUsing marks db and s3Dirs as used every KeepEvery until ctx is done,
+// subdirs are the folders under the cache folder that this package looks
+// after, besides the folder itself.
+var subdirs = []string{"db", "s3", "cloudwatch", "cloudwatch-enc"}
+
+// cloudwatchDirs hold log groups' events, plain and sealed:
+// <dir>/<account>/<region>/<group>.
+var cloudwatchDirs = []string{"cloudwatch", "cloudwatch-enc"}
+
+// KeepUsing marks db and dirs as used every KeepEvery until ctx is done,
 // so that a long-running local-athena's cache never looks unused.
-func KeepUsing(ctx context.Context, cacheDir, db string, s3Dirs []string) {
+func KeepUsing(ctx context.Context, cacheDir, db string, dirs []string) {
 	t := time.NewTicker(KeepEvery)
 	defer t.Stop()
 	for {
@@ -67,17 +77,21 @@ func KeepUsing(ctx context.Context, cacheDir, db string, s3Dirs []string) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			Use(cacheDir, db, s3Dirs, now)
+			Use(cacheDir, db, dirs, now)
 		}
 	}
 }
 
-// Check reports why cacheDir cannot be trusted, or nil: it, and db/ and s3/
-// in it when they are there, must be folders owned by this user that
-// nobody else can change. A link is judged by the folder it leads to. A
-// cache folder that does not exist yet is fine.
+// Check reports why cacheDir cannot be trusted, or nil: it, and the folders
+// in it this package looks after when they are there, must be folders owned
+// by this user that nobody else can change. A link is judged by the folder
+// it leads to. A cache folder that does not exist yet is fine.
 func Check(cacheDir string) error {
-	for i, p := range []string{cacheDir, filepath.Join(cacheDir, "db"), filepath.Join(cacheDir, "s3")} {
+	dirs := []string{cacheDir}
+	for _, d := range subdirs {
+		dirs = append(dirs, filepath.Join(cacheDir, d))
+	}
+	for i, p := range dirs {
 		err := private.CheckDir(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			if i == 0 {
@@ -93,8 +107,8 @@ func Check(cacheDir string) error {
 }
 
 // Use records that this run reads db (a cache database; "" for none) and
-// s3Dirs (S3 download folders) at now.
-func Use(cacheDir, db string, s3Dirs []string, now time.Time) error {
+// dirs (S3 download folders, log groups' folders) at now.
+func Use(cacheDir, db string, dirs []string, now time.Time) error {
 	if err := Check(cacheDir); err != nil {
 		return err
 	}
@@ -112,7 +126,7 @@ func Use(cacheDir, db string, s3Dirs []string, now time.Time) error {
 			}
 		}
 	}
-	for _, d := range s3Dirs {
+	for _, d := range dirs {
 		keep(touchMarker(d, now))
 	}
 	return first
@@ -198,6 +212,13 @@ func List(cacheDir string) ([]Entry, error) {
 		return nil, err
 	}
 	out := append(dbs, groupS3(cacheDir, files, markers, nil)...)
+	groups, err := listCloudWatch(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range groups {
+		out = append(out, g.Entry)
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].LastUsed.After(out[j].LastUsed) })
 	return out, nil
 }
@@ -340,8 +361,8 @@ func groupS3(cacheDir string, files []file, markers map[string]time.Time, only f
 type PruneOptions struct {
 	// OlderThan: what no run has used for this long goes; at least MinAge.
 	OlderThan time.Duration
-	// Keep are the cache database and S3 download folder this run uses,
-	// which stay whatever their times say.
+	// Keep are the cache database, S3 download folders and log groups'
+	// folders this run uses, which stay whatever their times say.
 	Keep   []string
 	DryRun bool
 	Now    time.Time
@@ -437,7 +458,130 @@ func Prune(cacheDir string, o PruneOptions) ([]Entry, error) {
 			note(err)
 		}
 	}
+
+	groups, err := listCloudWatch(cacheDir)
+	note(err)
+	for _, g := range groups {
+		if !g.LastUsed.Before(cutoff) || kept(g.Path) {
+			continue
+		}
+		out = append(out, g.Entry)
+		if o.DryRun {
+			continue
+		}
+		root, err := os.OpenRoot(filepath.Join(cacheDir, g.top))
+		if err != nil {
+			note(err)
+			continue
+		}
+		note(root.RemoveAll(g.rel))
+		// The region's and account's folders, once nothing is left in them.
+		for dir := path.Dir(g.rel); dir != "." && root.Remove(dir) == nil; dir = path.Dir(dir) {
+		}
+		root.Close()
+	}
 	return out, first
+}
+
+// cwGroup is a log group's folder.
+type cwGroup struct {
+	Entry
+	top, rel string // cloudwatch or cloudwatch-enc; account/region/group
+}
+
+// stateFiles say when a log group was last pulled.
+var stateFiles = []string{Marker, ".state.json", ".state.sealed"}
+
+// listCloudWatch finds the log groups' folders,
+// <cloudwatch|cloudwatch-enc>/<account>/<region>/<group>, each last used
+// when its marker or state file was last written (the folder's own time
+// when it has neither). Links are skipped.
+func listCloudWatch(cacheDir string) ([]cwGroup, error) {
+	var out []cwGroup
+	for _, top := range cloudwatchDirs {
+		root, err := os.OpenRoot(filepath.Join(cacheDir, top))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		rfs := root.FS()
+		dirs := func(rel string) []string {
+			ents, err := fs.ReadDir(rfs, rel)
+			if err != nil {
+				return nil
+			}
+			var names []string
+			for _, e := range ents {
+				if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+					names = append(names, path.Join(rel, e.Name()))
+				}
+			}
+			return names
+		}
+		for _, acct := range dirs(".") {
+			for _, region := range dirs(acct) {
+				for _, rel := range dirs(region) {
+					g := cwGroup{top: top, rel: rel}
+					g.Kind = "cloudwatch"
+					g.Path = filepath.Join(cacheDir, top, filepath.FromSlash(rel))
+					parts := strings.Split(rel, "/")
+					g.Name = "cloudwatch:" + groupName(parts[2]) + " (" + parts[0] + ", " + parts[1]
+					if top == "cloudwatch-enc" {
+						g.Name += ", encrypted"
+					}
+					g.Name += ")"
+					for _, f := range stateFiles {
+						if fi, err := root.Lstat(path.Join(rel, f)); err == nil && fi.Mode().IsRegular() && fi.ModTime().After(g.LastUsed) {
+							g.LastUsed = fi.ModTime()
+						}
+					}
+					if fi, err := root.Lstat(rel); err == nil && g.LastUsed.IsZero() {
+						g.LastUsed = fi.ModTime()
+					}
+					fs.WalkDir(rfs, rel, func(p string, d fs.DirEntry, err error) error {
+						if err == nil && d.Type().IsRegular() && d.Name() != Marker {
+							if fi, err := d.Info(); err == nil {
+								g.Bytes += fi.Size()
+								g.Files++
+							}
+						}
+						return nil
+					})
+					out = append(out, g)
+				}
+			}
+		}
+		root.Close()
+	}
+	return out, nil
+}
+
+// groupName undoes a log group folder's escapes (~2F for /, and so on). A
+// long or capitalized name's folder holds only its start, then = and a
+// hash: that start is shown, then ….
+func groupName(dir string) string {
+	short := false
+	if i := strings.IndexByte(dir, '='); i >= 0 {
+		dir, short = dir[:i], true
+	}
+	var b strings.Builder
+	for i := 0; i < len(dir); i++ {
+		if dir[i] == '~' && i+2 < len(dir) {
+			var c byte
+			if _, err := fmt.Sscanf(dir[i+1:i+3], "%02X", &c); err == nil {
+				b.WriteByte(c)
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(dir[i])
+	}
+	if short {
+		b.WriteString("…")
+	}
+	return b.String()
 }
 
 // empty reports whether dir holds nothing but its marker and empty folders.

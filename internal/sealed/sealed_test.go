@@ -52,3 +52,44 @@ func TestSealOpen(t *testing.T) {
 		t.Error("an empty key was taken")
 	}
 }
+
+func TestSealFor(t *testing.T) {
+	k, err := NewKey("a cache key of thirty-two characters", "chunk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := []byte("an event")
+	a, err := k.SealFor(plain, "group/2026/12/21/a.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a) != len(plain)+k.Overhead() {
+		t.Errorf("sealed %d bytes into %d, overhead %d", len(plain), len(a), k.Overhead())
+	}
+	if got, err := k.OpenFor(a, "group/2026/12/21/a.gz"); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("open: %q %v", got, err)
+	}
+	// Under another name, or as a file of the kind not bound to a name.
+	if _, err := k.OpenFor(a, "group/2026/12/21/b.gz"); !errors.Is(err, ErrKey) {
+		t.Errorf("another name: %v", err)
+	}
+	if _, err := k.Open(a); !errors.Is(err, ErrKey) {
+		t.Errorf("no name: %v", err)
+	}
+	b, _ := k.Seal(plain)
+	if _, err := k.OpenFor(b, ""); !errors.Is(err, ErrKey) {
+		t.Errorf("a file sealed without a name opened as one with an empty name: %v", err)
+	}
+}
+
+func TestTooLarge(t *testing.T) {
+	k, err := NewKey("a cache key of thirty-two characters", "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pages of a fresh slice this size are never touched, as seal
+	// refuses it before reading it.
+	if _, err := k.SealFor(make([]byte, MaxPlain+1), "big"); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("one byte over: %v", err)
+	}
+}

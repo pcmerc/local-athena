@@ -576,6 +576,28 @@ func TestSourcesKey(t *testing.T) {
 	if _, err := uniqueSources([]string{"./logs", " "}); err == nil {
 		t.Error("an empty source was taken")
 	}
+
+	// Log groups: never taken for a path, and named by the group (or
+	// cloudwatch, for every group).
+	got, err = uniqueSources([]string{"cloudwatch:/aws/lambda/x", "cloudwatch:/aws/lambda/x", "cloudwatch:/aws/lambda/*"})
+	if err != nil || len(got) != 2 {
+		t.Errorf("%v %v", got, err)
+	}
+	if id := sourceIdentity("cloudwatch:/aws/lambda/x"); id != "cloudwatch:/aws/lambda/x" {
+		t.Errorf("identity: %s", id)
+	}
+	for src, want := range map[string]string{
+		"cloudwatch://123456789012/us-east-1//aws/lambda/checkout": "checkout-",
+		"cloudwatch://123456789012/us-east-1/aws-waf-logs-*":       "aws-waf-logs-",
+		"cloudwatch://123456789012/us-east-1/*":                    "cloudwatch-",
+	} {
+		if k := sourceKey(src); !strings.HasPrefix(k, want) || len(k) != len(want)+10 {
+			t.Errorf("sourceKey(%s) = %s", src, k)
+		}
+	}
+	if sourceKey("cloudwatch://1/us-east-1/vpc") == sourceKey("cloudwatch://2/us-east-1/vpc") {
+		t.Error("the same group in two accounts shares a cache")
+	}
 }
 
 func TestCheckAsk(t *testing.T) {

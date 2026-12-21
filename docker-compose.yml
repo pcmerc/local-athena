@@ -9,12 +9,14 @@
 # Settings come from the environment or a .env file next to this one:
 #
 #   LOGS     folder of log files to read (default ./logs)
-#   SOURCE   read an s3:// prefix instead of LOGS, e.g. s3://bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/
+#   SOURCE   read an s3:// prefix instead of LOGS, e.g. s3://bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/,
+#            or CloudWatch Logs log groups, e.g. cloudwatch:/aws/lambda/checkout (in AWS_REGION)
 #   SINCE    only files from this UTC day on: 2026-12-01, or 7d for the last 7 days
 #   PORT     port on this machine (default 8642)
 #   IMAGE    image to run (default ghcr.io/pcmerc/local-athena:latest; pin one like :0.4)
 #
-# For S3, export your AWS credentials first; they are passed through only if set:
+# For S3 and CloudWatch Logs, export your AWS credentials first; they are
+# passed through only if set:
 #
 #   eval "$(aws configure export-credentials --format env)"
 #   SOURCE=s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ SINCE=7d docker compose up

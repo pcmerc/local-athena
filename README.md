@@ -1,7 +1,8 @@
 # local-athena
 
 Query AWS logs with SQL on your own machine: point it at a folder (or an
-`s3://` prefix) and a SQL editor opens in your browser. It reads Application,
+`s3://` prefix, or CloudWatch Logs log groups) and a SQL editor opens in your
+browser. It reads Application,
 Network and Classic Load Balancer access logs, CloudFront standard and
 real-time logs, S3 server access logs, API Gateway access logs, VPC Flow Logs,
 AWS WAF, AWS Network Firewall, Route 53 Resolver query logs and CloudTrail
@@ -84,6 +85,78 @@ machine (`localhost`, `127.0.0.1`, `::1`): over plain HTTP anyone on the
 network reads the logs and could change them. For a server on a network you
 trust, `--s3-allow-http` lets an `http://` endpoint on another host through.
 
+### Straight from CloudWatch Logs
+
+```bash
+local-athena cloudwatch:/aws/lambda/checkout --region us-east-1
+local-athena 'cloudwatch:aws-waf-logs-*' cloudwatch:/aws/vpc/flow-logs --since 7d
+```
+
+`cloudwatch:NAME` reads a log group, `cloudwatch:PREFIX*` every group whose
+name starts with `PREFIX` (quote it, so the shell leaves the `*` alone), and
+`cloudwatch:*` every group in the region. The region is `--region`'s, or
+your AWS profile's. A name without the `*` that only starts some groups'
+names is refused, with the `*` form to use instead.
+
+The events are pulled with the CloudWatch Logs API into `--cache-dir`
+(`cloudwatch/<account>/<region>/<group>/`, a gzip file per UTC hour) and
+imported from there like any folder of logs. local-athena keeps track of the
+times it has pulled, so the next run, and each [`--follow`](#following-new-logs)
+check, pulls only what is new. Each group's events go where they belong:
+
+- VPC Flow Logs (in the default format), AWS WAF, Route 53 Resolver query
+  logs, Network Firewall, API Gateway access logs, Nginx and Apache access
+  logs and CloudTrail go to their own tables and boards, as if they had come
+  from S3;
+- anything else, such as the output of Lambda functions, ECS tasks and your
+  own apps, goes to [`cloudwatch_logs`](#cloudwatch-logs-events), a row per
+  event, with the level, request ID and Lambda's durations picked out.
+
+**How far back.** Without `--since`, the first run pulls the last day, and
+later runs carry on from where the last one stopped (up to a week later;
+after that, the last day again, with a note). `--since 7d` pulls the last 7
+days, and a later run with a longer `--since` pulls only the days still
+missing. `--until` stops at the end of that day. Nothing older than the
+group keeps is asked for.
+
+**How long it takes.** CloudWatch Logs hands out events about 1 MB a
+request, a few requests a second, so a busy group's month can take a while.
+A progress line says how far a pull has got (in Docker, a line every 30
+seconds), and if a pull looks like taking more than 10 minutes, local-athena
+says so and suggests a shorter `--since` to start with. A pull you stop
+(Ctrl+C) keeps what it got, and the next run carries on from there. Two runs
+on the same cache don't pull the same group at once: the second reads what
+the first has kept so far.
+
+**Events that arrive late.** An event can reach CloudWatch some minutes
+after it happened. Each pull goes back over the last few minutes (further
+when the group's events have been arriving later than that) and skips the
+events it already has, so late ones are picked up and none is kept twice.
+
+**Permissions.** `logs:FilterLogEvents` on the groups, and
+`logs:DescribeLogGroups` to find them and how long they keep events (a group
+named in full is read without it, with a note). The account comes from the
+groups' ARNs, or `sts:GetCallerIdentity` when they can't be listed. A group
+encrypted with a KMS key needs nothing more: CloudWatch Logs decrypts its
+events itself, as long as the key is enabled and its policy still lets
+CloudWatch Logs use it.
+
+`--cloudwatch-endpoint http://localhost:4566` points it at LocalStack and
+similar services, with the same rule as `--s3-endpoint`: `https://`, or
+`http://` on this machine.
+
+Good to know:
+
+- A VPC flow log in a custom format has no header line in CloudWatch to
+  say what its fields are, so its events go to `cloudwatch_logs`, each
+  record in `message`. The default format goes to `vpc_flow_logs`.
+- `PREFIX*` finds its groups when local-athena starts: a group made while it
+  runs is read from the next start. One source reads at most 1,000 groups.
+- [`--keep`](#keeping-only-recent-logs) deletes the pulled events from
+  before its cut, and they aren't pulled again unless a later run asks for
+  them. With [`--encrypt-cache`](#encrypting-the-cache) the events are kept
+  encrypted.
+
 ### Several sources at once
 
 ```bash
@@ -92,7 +165,8 @@ local-athena s3://prod-logs/AWSLogs/111111111111/elasticloadbalancing/us-east-1/
              ./downloaded-logs --since 1d
 ```
 
-Give any number of folders, files and `s3://` locations, and they are read
+Give any number of folders, files, `s3://` locations and `cloudwatch:` log
+groups, and they are read
 together, as if they were one folder: the logs of each kind go into one
 table (`alb_logs` holds every account's load balancers), so the dashboard,
 traces, alerts and queries cover all of them. `source_file` says which file
@@ -665,14 +739,23 @@ docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena iprange
 docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena ipranges download known-bad tor
 ```
 
-For S3, hand the container your credentials as environment variables. This
-works for SSO and assumed roles too:
+For S3 and CloudWatch Logs, hand the container your credentials as
+environment variables. This works for SSO and assumed roles too:
 
 ```bash
 eval "$(aws configure export-credentials --format env)"   # add --profile NAME if needed
 docker run --rm -p 127.0.0.1:8642:8642 -v local-athena-cache:/cache \
   -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
   ghcr.io/pcmerc/local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --since 7d
+```
+
+A log group takes its region from `--region` (or `-e AWS_REGION`), as the
+container has no AWS profile to read it from:
+
+```bash
+docker run --rm -p 127.0.0.1:8642:8642 -v local-athena-cache:/cache \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+  ghcr.io/pcmerc/local-athena 'cloudwatch:/aws/lambda/*' --region us-east-1 --follow
 ```
 
 Good to know:
@@ -709,7 +792,8 @@ Good to know:
 LOGS=./logs docker compose up        # then open the link it prints
 ```
 
-`LOGS`, `SOURCE` (an `s3://` prefix instead of a folder), `SINCE`, `PORT` and
+`LOGS`, `SOURCE` (an `s3://` prefix or a `cloudwatch:` group instead of a
+folder; `AWS_REGION` says where the group is), `SINCE`, `PORT` and
 `IMAGE` come from your shell or a `.env` file, and AWS credentials pass
 through when set. `docker compose up --build` builds the image from your
 checkout instead of pulling it; `docker compose down -v` also deletes the
@@ -2148,6 +2232,7 @@ mostly run unchanged:
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
 | AWS Network Firewall | `network_firewall_logs` | alert, flow and TLS logs in one table, `log_type` telling them apart; `firewall_name`, `event_timestamp`, and `event` as a struct as in Athena's `anf_logs` (`event.alert.signature`, `event.netflow.bytes`), plus shortcuts `src_ip`, `dest_ip`, `dest_port`, `proto`, `app_proto`, `action` (`allowed`, `blocked`), `signature_id`, `signature`, `sni`, `packets`, `bytes`, and the whole event as JSON in `event_json` |
 | Route 53 Resolver query logs | `resolver_query_logs` | Athena's `r53_rlogs` columns: `query_name`, `query_type`, `rcode`, `answers` (`answers[1].rdata`), `srcaddr`, `srcids` as a struct (`srcids.instance`), the DNS Firewall's `firewall_rule_action`, …, plus shortcuts `domain` (lower case, no trailing dot), `instance` and `answer_count` |
+| CloudWatch Logs events | `cloudwatch_logs` | what a [`cloudwatch:`](#straight-from-cloudwatch-logs) source pulls from groups of no other kind (Lambda, ECS, your own apps): a row per event, `time`, `ingestion_time`, `log_group`, `log_stream`, `event_id` and `message`, and from the message `fields` (when it is JSON), `level` and `request_id`; for Lambda, `function_name`, `platform_event` and the REPORT line's `duration_ms`, `billed_duration_ms`, `memory_size_mb`, `max_memory_used_mb` and `init_duration_ms` (see [below](#cloudwatch-logs-events)) |
 | AWS CloudTrail | `cloudtrail_logs` | one row per event in each file's `Records`: `eventtime`, `eventsource`, `eventname`, `useridentity` as a struct (`useridentity.arn`), `requestparameters` and `responseelements` as JSON (`requestparameters->>'groupId'`), `errorcode`, `readonly`, `resources`, plus shortcuts `service` (`ec2`, `iam`, …) and `actor` (the user, role and session, or service); digest files are skipped |
 
 Every table also has `time` (a UTC `TIMESTAMP`) and `day` (a `DATE`, so you
@@ -2273,6 +2358,36 @@ Gateway, one after another), a CloudWatch Logs export (a time, then the
 entry), or CloudWatch Logs subscription records (`DATA_MESSAGE`) from a
 Firehose stream. Log `integrationStatus` to tell API Gateway's own errors
 (throttling, timeouts, authorizers) from your back end's on the dashboard.
+
+### CloudWatch Logs events
+
+A [`cloudwatch:`](#straight-from-cloudwatch-logs) group whose events are no
+kind of log local-athena knows goes to `cloudwatch_logs`, a row per event.
+`message` is the event as it was sent; when it is a JSON object (or one
+after the time, request ID and level that Lambda's runtimes put first),
+`fields` holds it, so `fields->>'user_id'` reads a field. `level` comes from
+the JSON (`level`, `severity`, `levelname`, …) or the text (`ERROR`,
+`[WARN]`, `level=info`), as `DEBUG`, `INFO`, `WARN`, `ERROR` or `FATAL`.
+For a `/aws/lambda/` group, `function_name` is the function, and Lambda's
+own lines are picked out: `platform_event` is `START`, `END`, `REPORT` or
+`INIT_START`, and a REPORT line's durations and memory go to their columns,
+in the text layout and the JSON one alike.
+
+```sql
+-- errors per function
+SELECT function_name, count(*) AS errors FROM cloudwatch_logs
+WHERE level IN ('ERROR', 'FATAL') GROUP BY 1 ORDER BY 2 DESC;
+
+-- the slowest invocations, and their cold starts
+SELECT function_name, request_id, duration_ms, init_duration_ms, max_memory_used_mb
+FROM cloudwatch_logs WHERE platform_event = 'REPORT' ORDER BY duration_ms DESC LIMIT 20;
+
+-- everything one request logged
+SELECT time, level, message FROM cloudwatch_logs
+WHERE request_id = '0b4c7a3e-1111-4a7b-9c1d-2e3f4a5b6c7d' ORDER BY time;
+```
+
+The table is for SQL: it has no dashboard of its own.
 
 ### ALB columns
 
@@ -2414,9 +2529,9 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cloudfront-realtime-fields` | all 43 | the fields your CloudFront real-time log configuration takes, as `aws cloudfront get-realtime-log-config` lists them (see [CloudFront real-time logs](#cloudfront-real-time-logs)) |
-| `--cache-dir` | `~/.cache/local-athena` | S3 downloads, cache databases, GeoIP databases, REPL history, the key for [redacted copies](#redacted-copies) |
+| `--cache-dir` | `~/.cache/local-athena` | S3 downloads, CloudWatch events, cache databases, GeoIP databases, REPL history, the key for [redacted copies](#redacted-copies) |
 | `--keep` | | keep only this much of the logs, counted back from the newest: an age (`14d`, `36h`…; at least `1h`), a size (`20GB`…; at least `100MB`: the cache file and the S3 downloads), or both (`14d,20GB`, whichever keeps less). Older rows leave the cache, older S3 downloads are deleted and not fetched again, and your own files are never touched; see [Keeping only recent logs](#keeping-only-recent-logs) |
-| `--cache-max-age` | `30d` | at start, remove the cache database and S3 downloads of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
+| `--cache-max-age` | `30d` | at start, remove the cache database, S3 downloads and CloudWatch events of sources no run has used for this long (`12h`, `90d`…; `off` keeps everything); see [Cleaning up the cache](#cleaning-up-the-cache) |
 | `--events` | | CSV files of events to mark on the charts (`time,label` per line), comma-separated |
 | `--routes` | | a file of route patterns (`/users/{id}/orders`, one per line) or an OpenAPI description (JSON or YAML) to group the dashboard's paths by (see [Route rules](#route-rules)) |
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
@@ -2431,7 +2546,8 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; `off` to turn it off |
-| `--profile`, `--region`, `--s3-endpoint` | | S3 access; the endpoint is `https://`, or `http://` on this machine |
+| `--profile`, `--region` | `AWS_PROFILE` or default; the profile's region, or the bucket's | AWS access for `s3://` and `cloudwatch:` sources; `--region` is where the log groups are (a bucket's region is found by itself) |
+| `--s3-endpoint`, `--cloudwatch-endpoint` | | S3 or CloudWatch Logs elsewhere (MinIO, LocalStack); `https://`, or `http://` on this machine |
 | `--s3-allow-http` | off | allow a plain `http://` `--s3-endpoint` on another host |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |
 
@@ -2495,12 +2611,13 @@ list, and `--lazy` never builds them.
 
 ### Cleaning up the cache
 
-Each source gets its own cache database, and S3 sources their own downloads,
-so a cache folder used for many sources keeps growing. local-athena cleans
-it up as it goes: every run marks the cache of the source it reads as used
-(again every 20 minutes while it runs), and at start it removes the cache
-database and S3 downloads of any source no run has used for 30 days. Opening
-such a source again imports (and downloads) it again.
+Each source gets its own cache database, S3 sources their own downloads and
+log groups their own events, so a cache folder used for many sources keeps
+growing. local-athena cleans it up as it goes: every run marks the cache of
+the source it reads as used (again every 20 minutes while it runs), and at
+start it removes the cache database, S3 downloads and pulled events of any
+source no run has used for 30 days. Opening such a source again imports (and
+downloads, or pulls) it again.
 
 ```bash
 local-athena cache                          # what is cached, how big, and when it was last used
@@ -2515,7 +2632,9 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
 40 days ago       812.4 MB  s3        s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/  (goes at the next start)
 ```
 
-- Only cache databases (`db/`) and S3 downloads (`s3/`) are removed. GeoIP
+- Only cache databases (`db/`), S3 downloads (`s3/`) and log groups'
+  events (`cloudwatch/`, and `cloudwatch-enc/` for encrypted ones) are
+  removed, a log group's as a whole. GeoIP
   databases, dashboard events, saved queries, the REPL history and the
   redaction key stay.
 - S3 downloads are judged file by file: a file goes only when no source
@@ -2530,8 +2649,8 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
   they hold your logs and the queries you typed.
 - The cache folder must be yours alone, as `ssh` wants of `~/.ssh`:
   local-athena refuses to start with one that someone else owns or that
-  other users can change (as it does if `db/`, `s3/`, `geoip/`, `events/`
-  or the history are like that). Someone who could change it could plant
+  other users can change (as it does if `db/`, `s3/`, `cloudwatch/`,
+  `geoip/`, `events/` or the history are like that). Someone who could change it could plant
   cache databases you would read, or point `s3/` at your files for the
   cleanup to remove. With no home folder, the default is
   `local-athena-<uid>` in the temp folder, under the same rule.
@@ -2569,6 +2688,8 @@ Keeping at most 20 GB (--keep): logs from 2026-12-09 03:00 UTC on, about 19.8 GB
   with a prefix that ends at a region (`…/elasticloadbalancing/us-east-1/`)
   it lists only those days too, and further back only if the logs stopped
   before then.
+- Events pulled from [CloudWatch Logs](#straight-from-cloudwatch-logs) from
+  days before the cut are deleted too, and those days aren't pulled again.
 - Files in your own folders are never deleted or changed. Their older rows
   leave the cache, and the cache remembers the files, so they are not
   imported again. After the first run, files from days before the cut are
@@ -2618,6 +2739,10 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   from S3 as it is imported, straight into the encrypted cache. That takes
   `s3:ListBucket` and `s3:GetObject`, as downloading does, and `--rebuild`
   reads every file from S3 again.
+- **CloudWatch events** are kept sealed (AES-256-GCM, with a key derived
+  from the cache's, each file bound to its name) under `cloudwatch-enc/`,
+  and DuckDB reads them through a relay on `127.0.0.1` that opens them for
+  it, answering only requests signed with a key made for that run.
 - **Events and timeline notes** you add in the browser are sealed
   (AES-256-GCM, with a key derived from the cache's), the REPL keeps no
   history, and whois answers aren't kept.

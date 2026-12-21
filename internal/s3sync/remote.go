@@ -13,7 +13,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/engine"
 )
 
@@ -187,11 +186,12 @@ func (r *Remote) Prepare(ctx context.Context, secret string, exec func(context.C
 	if err != nil {
 		return err
 	}
-	q := alb.SQLString
-	stmt := "CREATE OR REPLACE TEMPORARY SECRET " + secret + " (TYPE s3, KEY_ID " + q(g.keyID) + ", SECRET " + q(g.secret) +
-		", REGION " + q(relayRegion) + ", ENDPOINT " + q(g.addr()) + ", URL_STYLE 'path', USE_SSL false, SCOPE " + q(r.Path()) + ")"
+	stmt, err := g.key.SecretSQL(secret, g.addr(), r.Path())
+	if err != nil {
+		return err
+	}
 	if err := exec(ctx, stmt); err != nil {
-		return fmt.Errorf("pointing DuckDB at the S3 relay: %s", strings.ReplaceAll(err.Error(), g.secret, "[redacted]"))
+		return fmt.Errorf("pointing DuckDB at the S3 relay: %s", g.key.Redact(err.Error()))
 	}
 	return nil
 }

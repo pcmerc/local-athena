@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -37,6 +38,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/ask"
 	"github.com/pcmerc/local-athena/internal/cache"
 	"github.com/pcmerc/local-athena/internal/cachekey"
+	"github.com/pcmerc/local-athena/internal/cwlogs"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/ipranges"
@@ -62,10 +64,11 @@ var version = "dev"
 const usage = `local-athena: query AWS logs with SQL, locally: load balancer (ALB,
 NLB, Classic), CloudFront (standard and real-time), S3 server access, API
 Gateway, VPC Flow Logs, WAF, Network Firewall, Route 53 Resolver and
-CloudTrail, and Nginx and Apache access logs.
+CloudTrail, and Nginx and Apache access logs: from folders, S3, or
+CloudWatch Logs log groups.
 
 Usage:
-  local-athena [flags] <folder | file | s3://bucket/prefix>...
+  local-athena [flags] <folder | file | s3://bucket/prefix | cloudwatch:GROUP>...
   local-athena sample <folder> [--log-format F|all]   write demo logs
   local-athena check <source> --alert RULE [flags]    check alert rules (or --slo burn rates) once; exit 1 if any fires
   local-athena backtest <source> --alert RULE [flags] replay alert rules over the logs: when each would have fired, how often
@@ -87,7 +90,10 @@ worked out from its name or first lines, and each format gets its own
 table: alb_logs, alb_connection_logs, nlb_logs, elb_logs, cloudfront_logs,
 cloudfront_realtime_logs, s3_access_logs, web_logs, apigw_logs,
 vpc_flow_logs, waf_logs, network_firewall_logs, resolver_query_logs and
-cloudtrail_logs. CloudTrail calls that change
+cloudtrail_logs; a log group of any other kind goes to cloudwatch_logs.
+cloudwatch:GROUP reads a log group, cloudwatch:PREFIX* every group whose
+name starts with PREFIX, in --region (or the AWS profile's region): new
+events are pulled into --cache-dir on every run. CloudTrail calls that change
 infrastructure are marked on the dashboard's charts (--cloudtrail-marks). Give several sources and they are read
 together: one table per format, with source_file (and log_source(source_file),
 a short name) saying which source a row came from.
@@ -99,6 +105,7 @@ Examples:
   local-athena ./logs -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv
   local-athena ./exports --log-format cloudfront
   local-athena s3://prod-logs/AWSLogs/111111111111/ s3://prod-logs/AWSLogs/222222222222/ --since 1d
+  local-athena 'cloudwatch:/aws/lambda/*' 'cloudwatch:aws-waf-logs-*' --region us-east-1 --since 7d
 
 Flags take one dash or two (--follow and -follow are the same). Every flag
 can also come from the environment as LOCAL_ATHENA_<FLAG>
@@ -108,7 +115,7 @@ from LOCAL_ATHENA_SOURCE. Flags on the command line win.
 Flags:
 `
 
-const backtestUsage = `Usage: local-athena backtest <folder | file | s3://bucket/prefix/>... --alert RULE [flags]
+const backtestUsage = `Usage: local-athena backtest <folder | file | s3://bucket/prefix/ | cloudwatch:GROUP>... --alert RULE [flags]
 
 Replays alert rules over the logs, as --follow would have checked them while
 the logs came in: once a minute of logs (anomaly rules as each 5 minutes
@@ -129,7 +136,7 @@ Examples:
 Flags:
 `
 
-const exportUsage = `Usage: local-athena export <folder | file | s3://bucket/prefix/>... --to DIR [flags]
+const exportUsage = `Usage: local-athena export <folder | file | s3://bucket/prefix/ | cloudwatch:GROUP>... --to DIR [flags]
 
 Writes each log table as Parquet, a folder per table and a folder per day
 inside it (DIR/alb_logs/day=2026-12-15/data_0.parquet), which Athena, Spark,
@@ -150,7 +157,7 @@ Examples:
 Flags:
 `
 
-const routesUsage = `Usage: local-athena routes <folder | file | s3://bucket/prefix/>... [flags] > routes.txt
+const routesUsage = `Usage: local-athena routes <folder | file | s3://bucket/prefix/ | cloudwatch:GROUP>... [flags] > routes.txt
 
 Drafts a --routes file from the request paths in the HTTP logs: the parts
 of a path that vary (IDs, UUIDs, hashes, tokens, dates, email addresses,
@@ -235,6 +242,7 @@ type cli struct {
 	region      string
 	s3Endpoint  string
 	s3AllowHTTP bool
+	cwEndpoint  string
 
 	threads     int
 	memoryLimit string
@@ -302,8 +310,9 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.routes, "routes", "", "group the dashboard's paths by your app's routes: a `file` of patterns, one per line, such as /users/{id}/orders ({id} is one segment, a * at the end the rest), or an OpenAPI description (JSON or YAML); paths no route matches keep {n} and {uuid}")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
-	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// sources (default: AWS_PROFILE or default)")
-	fs.StringVar(&c.region, "region", "", "bucket region for s3:// sources (default: detected)")
+	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// and cloudwatch: sources (default: AWS_PROFILE or default)")
+	fs.StringVar(&c.region, "region", "", "AWS region: the log groups' for cloudwatch: sources (default: the profile's), and the bucket's for s3:// sources (default: detected)")
+	fs.StringVar(&c.cwEndpoint, "cloudwatch-endpoint", "", "custom CloudWatch Logs endpoint URL, e.g. LocalStack; https, or http on this machine")
 	fs.StringVar(&c.s3Endpoint, "s3-endpoint", "", "custom S3 endpoint URL, e.g. MinIO or LocalStack; https, or http on this machine")
 	fs.BoolVar(&c.s3AllowHTTP, "s3-allow-http", false, "allow a plain http:// --s3-endpoint on another host (the logs cross the network unencrypted)")
 
@@ -718,8 +727,27 @@ func runMain(args []string, mode string) error {
 		return err
 	}
 	var syncs []func(context.Context, engine.DateRange) error
-	var s3Dirs, labels []string
+	// keepDirs are the S3 download and log group folders this run uses;
+	// ids tell the sources apart in cache file names (sourcesKey).
+	var keepDirs, labels, ids []string
 	for _, src := range srcs {
+		if cwlogs.IsCloudWatch(src) {
+			cw, err := openCloudWatch(ctx, &c, src, enc, dates, interactive)
+			if err != nil {
+				return err
+			}
+			defer cw.Close() // its relay, which DuckDB reads sealed files through
+			opts.Sources = append(opts.Sources, cw.Sources()...)
+			keepDirs = append(keepDirs, cw.Dirs()...)
+			labels = append(labels, src)
+			ids = append(ids, cw.Identity())
+			syncs = append(syncs, func(ctx context.Context, dates engine.DateRange) error {
+				// dates is --since and --until, narrowed by --keep.
+				return pullCloudWatch(ctx, cw, src, dates, following.Load())
+			})
+			continue
+		}
+		ids = append(ids, src)
 		if !s3sync.IsS3(src) {
 			abs, err := filepath.Abs(src)
 			if err != nil {
@@ -779,7 +807,7 @@ func runMain(args []string, mode string) error {
 			NamePrefix: strings.TrimPrefix(u.Prefix, u.DirPrefix()),
 			Mirror:     true, // downloads: --keep deletes the old ones
 		})
-		s3Dirs = append(s3Dirs, dir)
+		keepDirs = append(keepDirs, dir)
 		labels = append(labels, u.String())
 		syncs = append(syncs, func(ctx context.Context, dates engine.DateRange) error {
 			// dates is --since and --until, narrowed by --keep.
@@ -821,23 +849,23 @@ func runMain(args []string, mode string) error {
 	case c.dbPath != "":
 		opts.DBPath = c.dbPath
 	case enc != nil:
-		plain := defaultDBPath(c.cacheDir, srcs...)
+		plain := defaultDBPath(c.cacheDir, ids...)
 		opts.DBPath = strings.TrimSuffix(plain, ".duckdb") + ".enc.duckdb"
 		warnPlain(plain, "The logs imported by runs without --encrypt-cache")
 	default:
-		opts.DBPath = defaultDBPath(c.cacheDir, srcs...)
+		opts.DBPath = defaultDBPath(c.cacheDir, ids...)
 	}
 	progress := loadProgress(interactive)
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
-	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(srcs)+".json")
+	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".json")
 	if enc != nil {
 		cleanup, err := enc.apply(&opts, c.cacheDir)
 		if err != nil {
 			return err
 		}
 		defer cleanup()
-		opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(srcs)+".sealed")
+		opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".sealed")
 	}
 	if c.check || c.backtest || c.export || c.suggest || c.replay {
 		// These report on stdout and leave no events behind.
@@ -907,13 +935,13 @@ func runMain(args []string, mode string) error {
 
 	// This run's cache is marked as used before anything unused is removed,
 	// and again while it runs, so another local-athena never removes it.
-	if err := cache.Use(c.cacheDir, opts.DBPath, s3Dirs, time.Now()); err != nil {
+	if err := cache.Use(c.cacheDir, opts.DBPath, keepDirs, time.Now()); err != nil {
 		eprintf("Could not mark the cache as used: %v\n", err)
 	}
 	if maxAge > 0 {
-		pruneCache(c.cacheDir, maxAge, opts.DBPath, s3Dirs)
+		pruneCache(c.cacheDir, maxAge, opts.DBPath, keepDirs)
 	}
-	go cache.KeepUsing(context.Background(), c.cacheDir, opts.DBPath, s3Dirs)
+	go cache.KeepUsing(context.Background(), c.cacheDir, opts.DBPath, keepDirs)
 
 	e, err := engine.Open(opts)
 	if err != nil {
@@ -1270,7 +1298,7 @@ func humanInt(n int64) string {
 }
 
 const cacheUsage = `Usage:
-  local-athena cache                        list each source's cache database and S3 downloads
+  local-athena cache                        list each source's cache database, S3 downloads and log groups' events
   local-athena cache prune [--older-than 30d] [--dry-run]
                                             remove what no run has used for that long
 
@@ -1338,7 +1366,7 @@ func runCache(args []string) error {
 	}
 	var bytes int64
 	for _, g := range gone {
-		fmt.Printf("%-8s  %9s  %s\n", g.Kind, s3sync.HumanBytes(g.Bytes), termsafe.Line(g.Name))
+		fmt.Printf("%-10s  %9s  %s\n", g.Kind, s3sync.HumanBytes(g.Bytes), termsafe.Line(g.Name))
 		bytes += g.Bytes
 	}
 	verb := "Removed"
@@ -1371,7 +1399,7 @@ func listCache(w io.Writer, cacheDir string, auto time.Duration, now time.Time) 
 		if auto > 0 && now.Sub(en.LastUsed) >= auto {
 			note = "  (goes at the next start)"
 		}
-		fmt.Fprintf(w, "%-16s  %9s  %-8s  %s%s\n", usedAgo(en.LastUsed, now), s3sync.HumanBytes(en.Bytes), en.Kind, termsafe.Line(en.Name), note)
+		fmt.Fprintf(w, "%-16s  %9s  %-10s  %s%s\n", usedAgo(en.LastUsed, now), s3sync.HumanBytes(en.Bytes), en.Kind, termsafe.Line(en.Name), note)
 		total += en.Bytes
 	}
 	fmt.Fprintf(w, "\n%s in %s.", s3sync.HumanBytes(total), entries(len(list)))
@@ -1577,8 +1605,8 @@ func humanDuration(d time.Duration) string {
 
 // pruneCache removes what has not been used for maxAge, keeping this run's
 // own cache, and says what went. It never stops the run.
-func pruneCache(cacheDir string, maxAge time.Duration, db string, s3Dirs []string) {
-	gone, err := cache.Prune(cacheDir, cache.PruneOptions{OlderThan: maxAge, Keep: append([]string{db}, s3Dirs...)})
+func pruneCache(cacheDir string, maxAge time.Duration, db string, keepDirs []string) {
+	gone, err := cache.Prune(cacheDir, cache.PruneOptions{OlderThan: maxAge, Keep: append([]string{db}, keepDirs...)})
 	if len(gone) > 0 {
 		var names []string
 		var bytes int64
@@ -2015,8 +2043,16 @@ func uniqueSources(pos []string) ([]string, error) {
 }
 
 // sourceIdentity is what tells sources apart: a local path made absolute,
-// or the S3 URI.
+// the S3 URI, or the log groups as cwlogs writes them (once open, a
+// cloudwatch: source's identity is its Client's: account, region and
+// groups).
 func sourceIdentity(src string) string {
+	if cwlogs.IsCloudWatch(src) {
+		if spec, err := cwlogs.ParseSpec(src); err == nil {
+			return spec.String()
+		}
+		return src
+	}
 	if !s3sync.IsS3(src) {
 		if abs, err := filepath.Abs(src); err == nil {
 			return abs
@@ -2047,16 +2083,23 @@ func sourcesKey(srcs []string) string {
 // path and a hash of the whole.
 func sourceKey(src string) string {
 	key := src
-	if !s3sync.IsS3(src) {
+	if !s3sync.IsS3(src) && !cwlogs.IsCloudWatch(src) {
 		if abs, err := filepath.Abs(src); err == nil {
 			key = abs
 		}
 	}
 	sum := sha256.Sum256([]byte(key))
 	base := filepath.Base(strings.TrimRight(strings.TrimPrefix(key, "s3://"), "/"))
+	if cwlogs.IsCloudWatch(key) {
+		// The group's name, or the prefix: cloudwatch://account/region//aws/lambda/checkout.
+		base = path.Base(strings.TrimRight(strings.TrimPrefix(key, cwlogs.Scheme), "/"))
+	}
 	base = strings.Trim(safeName.ReplaceAllString(base, "-"), "-")
 	if base == "" || base == "." {
 		base = "logs"
+		if cwlogs.IsCloudWatch(key) {
+			base = "cloudwatch" // cloudwatch:*, every group
+		}
 	}
 	if len(base) > 40 {
 		base = base[:40]

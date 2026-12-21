@@ -62,6 +62,10 @@ type Format struct {
 	byParquetNames func(names []string) bool
 }
 
+// Matches reports whether line, alone, is like the lines this format is
+// told by. False for a format told only by its files' names.
+func (f *Format) Matches(line string) bool { return f.byLines != nil && f.byLines([]string{line}) }
+
 // ParquetColumn is a column of Parquet log files as DuckDB reads them.
 type ParquetColumn = alb.ParquetColumn
 
@@ -112,7 +116,7 @@ func (f *Format) Docs() map[string]string {
 }
 
 // All lists the formats, in the order their tables are listed.
-var All = []*Format{ALB, ALBConnections, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, VPC, WAF, NetworkFirewall, Resolver, CloudTrail}
+var All = []*Format{ALB, ALBConnections, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, VPC, WAF, NetworkFirewall, Resolver, CloudTrail, CloudWatch}
 
 // ByName finds a format by its short name or an alias.
 func ByName(name string) *Format {
@@ -138,6 +142,8 @@ func ByName(name string) *Format {
 		name = "netfw"
 	case "route53", "route53-resolver", "r53", "dns", "resolver-query":
 		name = "resolver"
+	case "cw", "cloudwatch-logs", "cwlogs", "logs":
+		name = "cloudwatch"
 	}
 	for _, f := range All {
 		if f.Name == name {
@@ -162,6 +168,10 @@ func FromName(name string) *Format {
 	base := filepath.Base(filepath.ToSlash(name))
 	if i := strings.LastIndex(base, "/"); i >= 0 {
 		base = base[i+1:]
+	}
+	// The files of CloudWatch events local-athena pulled say what they hold.
+	if f := FromChunkName(base); f != nil {
+		return f
 	}
 	for _, f := range All {
 		if f.byName != nil && f.byName(base) {

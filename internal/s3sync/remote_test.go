@@ -100,7 +100,7 @@ func TestRemote(t *testing.T) {
 	}
 	defer r.Close()
 	g := r.relay
-	for _, want := range []string{"CREATE OR REPLACE TEMPORARY SECRET local_athena_0 (TYPE s3", "KEY_ID '" + g.keyID + "'", "SECRET '" + g.secret + "'",
+	for _, want := range []string{"CREATE OR REPLACE TEMPORARY SECRET local_athena_0 (TYPE s3", "KEY_ID '" + g.key.ID + "'", "SECRET '" + g.key.Secret + "'",
 		"REGION 'us-east-1'", "ENDPOINT '" + g.addr() + "'", "URL_STYLE 'path'", "USE_SSL false", "SCOPE 's3://logs/" + base + "')"} {
 		if !strings.Contains(stmt, want) {
 			t.Errorf("secret lacks %s: %s", want, stmt)
@@ -112,8 +112,8 @@ func TestRemote(t *testing.T) {
 			t.Errorf("the secret holds %s: %s", cred, stmt)
 		}
 	}
-	if !strings.HasPrefix(g.addr(), "127.0.0.1:") || len(g.secret) < 32 {
-		t.Errorf("relay on %s, secret %d long", g.addr(), len(g.secret))
+	if !strings.HasPrefix(g.addr(), "127.0.0.1:") || len(g.key.Secret) < 32 {
+		t.Errorf("relay on %s, secret %d long", g.addr(), len(g.key.Secret))
 	}
 	stmt2 := ""
 	r.Prepare(ctx, "local_athena_0", func(_ context.Context, q string) error { stmt2 = q; return nil })
@@ -123,7 +123,7 @@ func TestRemote(t *testing.T) {
 	err = r.Prepare(ctx, "local_athena_0", func(_ context.Context, q string) error {
 		return errors.New("Invalid Input Error: something about " + q)
 	})
-	if err == nil || strings.Contains(err.Error(), g.secret) {
+	if err == nil || strings.Contains(err.Error(), g.key.Secret) {
 		t.Errorf("a failed secret: %v", err)
 	}
 	if err := r.Prepare(ctx, "x; DROP TABLE y", exec); err == nil {
@@ -324,7 +324,7 @@ func TestRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := r.relay
-	key, secret := g.keyID, g.secret
+	key, secret := g.key.ID, g.key.Secret
 
 	for _, c := range []struct {
 		method, target string
