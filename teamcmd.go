@@ -31,8 +31,11 @@ is kept. Everyone can see the dashboards, boards, traces and saved queries;
            no settings), and download it
   notes    add timeline notes, and change or delete their own
   queries  save queries everyone sees, and change or delete their own
+  whois    look up who holds a client's address, which sends the address
+           to its internet registry
 
-or all (the default) or view (none). Reloading the logs, the Ask box and
+or all (the default) or view (none). Someone added before a right existed
+keeps the rights they had: team rights NAME --can all gives the new one. Reloading the logs, the Ask box and
 the team list are yours alone. Changes reach a running local-athena at
 once: a revoked link stops working at its next request.
 
@@ -54,7 +57,7 @@ func runTeam(args []string, w io.Writer) error {
 		defDir = d // as local-athena --team takes it
 	}
 	dir := fs.String("team-dir", defDir, "`folder` the team list and its access log are kept in")
-	can := fs.String("can", "all", "what they can do on top of seeing: some of sql, notes and queries (comma-separated), all, or view for none")
+	can := fs.String("can", "all", "what they can do on top of seeing: some of sql, notes, queries and whois (comma-separated), all, or view for none")
 	who := fs.String("who", "", "log: only this person's requests")
 	n := fs.Int("n", 50, "log: how many of the newest requests")
 	fs.Usage = func() {

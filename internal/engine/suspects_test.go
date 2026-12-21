@@ -33,7 +33,8 @@ func suspectsFixture(t *testing.T, withWAF bool, mods ...func(*Options)) *Engine
 	for i, p := range []string{"/missing", "/environment", "/api/items/9", "/wp-admin-guide"} { // a few 404s, nothing probed
 		add(at.Add(time.Duration(i)*time.Minute), "198.51.100.98", browser, p, 404)
 	}
-	// Hostile text, not suspicious by itself.
+	// Hostile text: an SQL injection attempt, flagged as one, and inert in
+	// every query.
 	add(at.Add(7*time.Minute), "198.51.100.97", `x'); DROP TABLE alb_logs; --`, "/api/items/'%20OR%201=1", 200)
 
 	// A scanning tool, probing.
@@ -91,6 +92,7 @@ func TestSuspects(t *testing.T) {
 	want := []string{
 		"203.0.113.50 | nuclei user agent · 5 probes, such as /.env, /.git/config, /cgi-bin/luci | 0",
 		"203.0.113.51 | 4 probes, such as /.aws/credentials, /.env, /wp-admin/setup-config.php | 0",
+		"198.51.100.97 | 1 attack attempt (SQL injection) | 0",
 		"203.0.113.53 | 200 requests in a minute | 0",
 		"203.0.113.52 | 100% answered 4xx | 0",
 		"203.0.113.54 | 5 blocked by the WAF | 5",
@@ -98,7 +100,7 @@ func TestSuspects(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if col(t, res, 2, "peak/min") != "200" || col(t, res, 3, "4xx %") != "100" {
+	if col(t, res, 3, "peak/min") != "200" || col(t, res, 4, "4xx %") != "100" {
 		t.Errorf("figures: %v", res.Rows)
 	}
 
@@ -126,7 +128,7 @@ func TestSuspects(t *testing.T) {
 			t.Error("waf_blocks without WAF logs")
 		}
 	}
-	if len(res.Rows) != 4 || col(t, res, 3, "client_ip") != "203.0.113.52" {
+	if len(res.Rows) != 5 || col(t, res, 4, "client_ip") != "203.0.113.52" {
 		t.Errorf("without WAF: %v", res.Rows)
 	}
 }

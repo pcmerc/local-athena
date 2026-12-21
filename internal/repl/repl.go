@@ -302,6 +302,13 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 	case ".functions":
 		info := e.Info()
 		fmt.Fprintln(r.out, strings.Join(info.Functions, "\n"))
+		for _, f := range info.SecurityFunctions {
+			args := "(url)"
+			if f.Name == "attack_kinds" {
+				args = "(url, user_agent)"
+			}
+			fmt.Fprintf(r.out, "%s%s\t%s\n", f.Name, args, f.Doc)
+		}
 		if info.GeoIP != nil {
 			for _, f := range info.GeoIP.Functions {
 				fmt.Fprintf(r.out, "%s(ip)\t%s\n", f.Name, f.Doc)
@@ -489,6 +496,9 @@ func (r *REPL) completer(ctx context.Context) liner.WordCompleter {
 	}
 	info := r.Engine.Info()
 	words = append(words, info.Functions...)
+	for _, f := range info.SecurityFunctions {
+		words = append(words, f.Name)
+	}
 	if info.GeoIP != nil {
 		for _, f := range info.GeoIP.Functions {
 			words = append(words, f.Name)

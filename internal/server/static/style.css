@@ -668,6 +668,14 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .allow-form input[type=text] { width: 100%; box-sizing: border-box; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--panel); color: var(--text); font-size: calc(13px * var(--ts)); }
 .allow-form .row { display: flex; gap: 8px; }
+.allow-form select { padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text);
+  font-size: calc(13px * var(--ts)); }
+.allow-review tbody tr { cursor: default; }
+.allow-review tbody tr:hover td { background: none; }
+.allow-review tr.dim td { color: var(--muted); }
+.known-tag.stale { background: var(--danger-soft); color: var(--danger); }
+.known-tag.off { background: none; border: 1px solid var(--border); color: var(--muted); }
+.btn.confirm { border-color: var(--danger); color: var(--danger); }
 .dlg.wide { width: min(calc(900px * var(--ts)), calc(100vw - 32px)); }
 .me { font-size: calc(12px * var(--ts)); color: var(--muted); padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; white-space: nowrap; }
 .me b { color: var(--text); font-weight: 600; }
@@ -833,3 +841,9 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .btn.tiny { padding: 0 6px; font-size: calc(11px * var(--ts)); line-height: 1.6; }
 .mini td.act, .mini th.act { width: 1%; text-align: right; padding-left: 4px; }
 .mini tr:not(:hover) td.act .btn { opacity: .5; }
+/* Whois: a registry's answer, a field a row. */
+.kv-list.whois { margin: 0 0 10px; font: calc(13px * var(--ts))/1.45 var(--sans); }
+.kv-list.whois .kv { display: grid; grid-template-columns: calc(130px * var(--ts)) minmax(0, 1fr); border-bottom: 1px solid var(--border); }
+.kv-list.whois dt, .kv-list.whois dd { margin: 0; padding: 4px 8px; }
+.kv-list.whois dt { color: var(--muted); font-weight: 600; }
+.kv-list.whois dd { overflow-wrap: anywhere; font-family: var(--mono); font-size: calc(12.5px * var(--ts)); }

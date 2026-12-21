@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/team"
+	"github.com/pcmerc/local-athena/internal/whois"
 )
 
 //go:embed static
@@ -56,9 +58,6 @@ type Server struct {
 	AllowedHosts []string
 	// Queries is the saved queries folder; nil turns saving off.
 	Queries *queries.Store
-	// Allowlist is the known-good clients' file (--allowlist), which the
-	// owner adds to from the dashboard; nil when it is off.
-	Allowlist *allowlist.File
 	// MetricsToken, if set, serves /metrics to a scraper that sends it as
 	// a bearer token (see metrics); Version is reported there.
 	MetricsToken string
@@ -69,6 +68,9 @@ type Server struct {
 	// its access log.
 	Team    *team.Store
 	TeamLog *team.Log
+	// Whois looks up who holds a client's address, on request; nil turns
+	// it off (--whois off).
+	Whois *whois.Client
 
 	token    atomic.Pointer[string] // set by SetToken, in place of Token
 	bindHost string
@@ -222,10 +224,13 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/panels", s.api(anyone, s.panels))
 	mux.HandleFunc("POST /api/blocklist", s.api(anyone, s.blocklist))
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
+	mux.HandleFunc("POST /api/allowlist/review", s.api(ownerOnly, s.allowlistReview))
+	mux.HandleFunc("POST /api/allowlist/remove", s.api(ownerOnly, s.allowlistRemove))
 	mux.HandleFunc("POST /api/deploy-compare", s.api(anyone, s.deployCompare))
 	mux.HandleFunc("POST /api/explain", s.api(anyone, s.explain))
 	mux.HandleFunc("POST /api/routes/suggest", s.api(anyone, s.suggestRoutes))
 	mux.HandleFunc("POST /api/trace", s.api(anyone, s.trace))
+	mux.HandleFunc("POST /api/whois", s.api(canWhois, s.whoisLookup))
 	mux.HandleFunc("POST /api/curl", s.api(anyone, s.curl))
 	mux.HandleFunc("POST /api/redact", s.api(anyone, s.redact))
 	// A replay script holds a range's paths and user agents in bulk: as SQL
@@ -465,12 +470,14 @@ func (s *Server) info(r *http.Request) (any, error) {
 		Team *teamInfo `json:"team,omitempty"`
 		// Allowlist: there is one (nil when it is off).
 		Allowlist *allowInfo `json:"allowlist,omitempty"`
-	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil}
+		// Whois: lookups are on (--whois), whether or not this caller may.
+		Whois bool `json:"whois"`
+	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil, Whois: s.Whois != nil}
 	c := callerOf(r)
-	if s.Allowlist != nil {
+	if s.allowFile() != nil {
 		v.Allowlist = &allowInfo{}
 		if c.Owner {
-			v.Allowlist.File, v.Allowlist.CanAdd = s.Allowlist.Path(), true
+			v.Allowlist.File, v.Allowlist.CanAdd = s.allowFile().Path(), true
 		}
 	}
 	if s.Asker != nil && c.Owner {
@@ -516,7 +523,7 @@ func (s *Server) ask(r *http.Request) (any, error) {
 			q.Focus = t.Name
 		}
 	}
-	var fns []engine.SQLFunction
+	fns := slices.Clone(info.SecurityFunctions)
 	if info.GeoIP != nil {
 		fns = append(fns, info.GeoIP.Functions...)
 	}
@@ -701,6 +708,10 @@ func (s *Server) blocklist(r *http.Request) (any, error) {
 	return b, err
 }
 
+// allowFile is the known-good clients' file (--allowlist), nil when it
+// is off.
+func (s *Server) allowFile() *allowlist.File { return s.Engine.AllowlistFile() }
+
 // allowInfo says there is an allowlist, and to the owner where it is.
 type allowInfo struct {
 	File   string `json:"file,omitempty"`
@@ -715,15 +726,20 @@ const maxAllowNote = 1000
 // known good. Only the owner can, as a teammate who could would hide
 // clients from everyone's security views.
 func (s *Server) allowlistAdd(r *http.Request) (any, error) {
-	if s.Allowlist == nil {
+	if s.allowFile() == nil {
 		return nil, &apiError{http.StatusConflict, "the allowlist is off (--allowlist off)", "no_allowlist"}
 	}
 	var req struct {
 		Client string `json:"client"`
 		Note   string `json:"note"`
+		// Days: for this many days (an until: date), 0 for good.
+		Days int `json:"days"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
+	}
+	if req.Days < 0 || req.Days > allowlist.MaxDays {
+		return nil, badRequest(fmt.Sprintf("days must be 0 (for good) to %d", allowlist.MaxDays))
 	}
 	a, ok := geoip.ParseIP(req.Client)
 	if !ok {
@@ -732,16 +748,92 @@ func (s *Server) allowlistAdd(r *http.Request) (any, error) {
 	if len(req.Note) > maxAllowNote {
 		return nil, badRequest("the note is too long")
 	}
-	line, added, err := s.Allowlist.Add(a, req.Note, time.Now())
+	line, added, err := s.allowFile().Add(a, req.Note, req.Days, time.Now())
 	if err != nil {
 		return nil, &apiError{http.StatusConflict, err.Error(), "allowlist"}
 	}
 	entries := 0
-	if l, err := s.Allowlist.Current(); err == nil {
+	if l, err := s.allowFile().Current(); err == nil {
 		entries = len(l.Entries)
 	}
 	return map[string]any{"address": a.Unmap().String(), "line": line, "added": added,
-		"file": s.Allowlist.Path(), "entries": entries}, nil
+		"file": s.allowFile().Path(), "entries": entries}, nil
+}
+
+// allowlistReview says what each allowlist entry covered in the
+// dashboard's range, and which cover nothing any more. Only the owner sees
+// it, as the entries are the addresses the security views trust.
+func (s *Server) allowlistReview(r *http.Request) (any, error) {
+	if s.allowFile() == nil {
+		return nil, &apiError{http.StatusConflict, "the allowlist is off (--allowlist off)", "no_allowlist"}
+	}
+	var req engine.DashboardRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	rv, err := s.Engine.ReviewAllowlist(r.Context(), req)
+	switch {
+	case errors.Is(err, engine.ErrNoDashboard):
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	case err != nil:
+		return nil, &apiError{http.StatusConflict, err.Error(), "allowlist"}
+	}
+	return map[string]any{"file": s.allowFile().Path(), "review": rv}, nil
+}
+
+// allowlistRemove takes an entry off the allowlist, by making its line a
+// comment. The caller says what the line held, so a file edited since the
+// page read it isn't changed on the wrong line. Only the owner can.
+func (s *Server) allowlistRemove(r *http.Request) (any, error) {
+	if s.allowFile() == nil {
+		return nil, &apiError{http.StatusConflict, "the allowlist is off (--allowlist off)", "no_allowlist"}
+	}
+	var req struct {
+		Line int    `json:"line"`
+		Text string `json:"text"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if req.Line < 1 || req.Text == "" || len(req.Text) > allowlist.MaxBytes {
+		return nil, badRequest("say which line to remove, and what it holds")
+	}
+	err := s.allowFile().Remove(req.Line, req.Text, time.Now())
+	switch {
+	case errors.Is(err, allowlist.ErrChanged):
+		return nil, &apiError{http.StatusConflict, err.Error(), "changed"}
+	case err != nil:
+		return nil, &apiError{http.StatusConflict, err.Error(), "allowlist"}
+	}
+	return map[string]any{"removed": req.Line, "file": s.allowFile().Path()}, nil
+}
+
+// whoisLookup says who holds a client's address, asking its registry
+// (see the whois package): only on request, one address at a time.
+func (s *Server) whoisLookup(r *http.Request) (any, error) {
+	if s.Whois == nil {
+		return nil, &apiError{http.StatusConflict, "whois lookups are off (--whois off)", "whois_off"}
+	}
+	var req struct {
+		IP string `json:"ip"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	addr, err := whois.ParseIP(req.IP)
+	if err != nil {
+		return nil, badRequest("give an IP address to look up")
+	}
+	res, err := s.Whois.Lookup(r.Context(), addr)
+	switch {
+	case errors.Is(err, whois.ErrNotPublic):
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "not_public"}
+	case errors.Is(err, whois.ErrBusy):
+		return nil, &apiError{http.StatusTooManyRequests, err.Error(), "busy"}
+	case err != nil:
+		return nil, &apiError{http.StatusBadGateway, "whois: " + err.Error(), "whois"}
+	}
+	return res, nil
 }
 
 // deployCompare compares the requests before and after a moment.

@@ -32,13 +32,17 @@ type teamFixture struct {
 	teamDir           string
 }
 
-func newTeamFixture(t *testing.T) *teamFixture {
+func newTeamFixture(t *testing.T, mods ...func(*engine.Options)) *teamFixture {
 	t.Helper()
 	dir := t.TempDir()
 	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 200, FilesPerDay: 1}); err != nil {
 		t.Fatal(err)
 	}
-	e, err := engine.Open(engine.Options{Source: dir, EventsPath: filepath.Join(t.TempDir(), "events.json")})
+	o := engine.Options{Source: dir, EventsPath: filepath.Join(t.TempDir(), "events.json")}
+	for _, m := range mods {
+		m(&o)
+	}
+	e, err := engine.Open(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,16 +120,21 @@ func (f *teamFixture) do(t *testing.T, base, method, path, token, body string) (
 // Only the owner adds to the allowlist, and only the owner learns where
 // it is: a teammate who could add to it could hide clients from everyone.
 func TestTeamAllowlist(t *testing.T) {
-	f := newTeamFixture(t)
 	path := filepath.Join(t.TempDir(), "allowlist.txt")
 	a, err := allowlist.Open(path, allowlist.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.s.Allowlist = a
+	f := newTeamFixture(t, func(o *engine.Options) { o.Allowlist = a })
 	for _, tok := range []string{f.alice, f.bob} {
 		if code, out := f.do(t, f.teamURL, "POST", "/api/allowlist", tok, `{"client":"203.0.113.7"}`); code != 403 || out["kind"] != "forbidden" {
 			t.Errorf("teammate added: %d %v", code, out)
+		}
+		if code, out := f.do(t, f.teamURL, "POST", "/api/allowlist/review", tok, `{}`); code != 403 || out["kind"] != "forbidden" {
+			t.Errorf("teammate reviewed: %d %v", code, out)
+		}
+		if code, out := f.do(t, f.teamURL, "POST", "/api/allowlist/remove", tok, `{"line":1,"text":"x"}`); code != 403 || out["kind"] != "forbidden" {
+			t.Errorf("teammate removed: %d %v", code, out)
 		}
 		code, out := f.do(t, f.teamURL, "GET", "/api/info", tok, "")
 		if info, _ := out["allowlist"].(map[string]any); code != 200 || info == nil || info["file"] != nil || info["can_add"] != false {
@@ -170,7 +179,7 @@ func TestTeamAddresses(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("alice's info: %d %v", code, info)
 	}
-	if me, _ := info["me"].(map[string]any); me["name"] != "alice" || len(me["can"].([]any)) != 3 {
+	if me, _ := info["me"].(map[string]any); me["name"] != "alice" || len(me["can"].([]any)) != 4 {
 		t.Errorf("me: %v", info["me"])
 	}
 	if info["db_path"] != "" || info["team"] != nil || info["ask"] != nil {

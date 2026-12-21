@@ -59,8 +59,8 @@ func TestBlocklist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(b.IPv4, " ") != "203.0.113.50/32 203.0.113.51/32 203.0.113.53/32 203.0.113.52/32 203.0.113.54/32" ||
-		len(b.IPv6) != 0 || len(b.Skipped) != 0 || b.Suspects != 5 || b.More {
+	if strings.Join(b.IPv4, " ") != "203.0.113.50/32 203.0.113.51/32 198.51.100.97/32 203.0.113.53/32 203.0.113.52/32 203.0.113.54/32" ||
+		len(b.IPv6) != 0 || len(b.Skipped) != 0 || b.Suspects != 6 || b.More {
 		t.Errorf("blocklist: %+v", b)
 	}
 	if b.From != "2026-12-10T10:00:00Z" || b.To != "2026-12-10T11:00:00Z" || b.Table != "alb_logs" {
@@ -82,7 +82,7 @@ func TestBlocklist(t *testing.T) {
 	if err := json.Unmarshal([]byte(files["local-athena-blocklist-ipv4.json"].Text), &set); err != nil {
 		t.Fatal(err)
 	}
-	if set.Name != "local-athena-blocklist" || set.Scope != "REGIONAL" || set.IPAddressVersion != "IPV4" || len(set.Addresses) != 5 ||
+	if set.Name != "local-athena-blocklist" || set.Scope != "REGIONAL" || set.IPAddressVersion != "IPV4" || len(set.Addresses) != 6 ||
 		set.Description != "Suspicious clients in alb_logs, 2026-12-10 10:00Z to 2026-12-10 11:00Z, from local-athena" {
 		t.Errorf("IP set: %+v", set)
 	}
@@ -92,7 +92,7 @@ func TestBlocklist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recs) != 6 || strings.Join(recs[0][:4], ",") != "address,blocklist,client_ip,why" ||
+	if len(recs) != 7 || strings.Join(recs[0][:4], ",") != "address,blocklist,client_ip,why" ||
 		recs[0][len(recs[0])-2] != "first_seen" || recs[1][0] != "203.0.113.50/32" || recs[1][1] != "yes" ||
 		!strings.Contains(recs[1][3], "nuclei user agent") || !strings.HasPrefix(recs[1][len(recs[1])-2], "2026-12-10 10:20:00") {
 		t.Errorf("csv: %q", recs)

@@ -59,6 +59,7 @@ func TestAllowlist(t *testing.T) {
 	// came with the user agent of line 3) and the 401s (the path of line
 	// 4); the scanner's /.env (line 5) no longer counts, its other probes do.
 	want := "203.0.113.50 | nuclei user agent · 4 probes, such as /.git/config, /cgi-bin/luci, /phpmyadmin/index.php\n" +
+		"198.51.100.97 | 1 attack attempt (SQL injection)\n" +
 		"203.0.113.54 | 5 blocked by the WAF"
 	if got := clients(d.Panels["suspects"].Result, ""); got != want {
 		t.Errorf("suspects:\n%s\nwant\n%s", got, want)
@@ -79,6 +80,7 @@ func TestAllowlist(t *testing.T) {
 	}
 	want = "203.0.113.50 | nuclei user agent · 5 probes, such as /.env, /.git/config, /cgi-bin/luci | 1\n" +
 		"203.0.113.51 | 4 probes, such as /.aws/credentials, /.env, /wp-admin/setup-config.php | 4\n" +
+		"198.51.100.97 | 1 attack attempt (SQL injection) | 0\n" +
 		"203.0.113.53 | 200 requests in a minute | 200\n" +
 		"203.0.113.52 | 100% answered 4xx | 30\n" +
 		"203.0.113.54 | 5 blocked by the WAF | 0"
@@ -95,7 +97,7 @@ func TestAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Suspects != 2 || strings.Join(b.IPv4, ",") != "203.0.113.54/32" || len(b.Skipped) != 1 ||
+	if b.Suspects != 3 || strings.Join(b.IPv4, ",") != "198.51.100.97/32,203.0.113.54/32" || len(b.Skipped) != 1 ||
 		b.Skipped[0].Client != "203.0.113.50" || b.Skipped[0].Why != "on the allowlist (line 5)" {
 		t.Errorf("blocklist: %+v", b)
 	}
@@ -110,7 +112,8 @@ func TestAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || list[0].client != "203.0.113.50" || list[0].probes != 4 {
+	if len(list) != 2 || list[0].client != "203.0.113.50" || list[0].probes != 4 ||
+		list[1].String() != "198.51.100.97 (1 attack attempt (SQL injection))" {
 		t.Errorf("scanners: %+v", list)
 	}
 
@@ -128,7 +131,7 @@ func TestAllowlist(t *testing.T) {
 	if st := d.Allowlist; st == nil || !strings.Contains(st.Error, "line 2:") {
 		t.Errorf("state: %+v", st)
 	}
-	if len(d.Panels["suspects"].Result.Rows) != 5 || d.Panels["allowlisted"] != nil {
+	if len(d.Panels["suspects"].Result.Rows) != 6 || d.Panels["allowlisted"] != nil {
 		t.Errorf("with a broken allowlist: %v", d.Panels["suspects"].Result.Rows)
 	}
 	if _, err := e.Blocklist(ctx, hour); err == nil || !strings.Contains(err.Error(), "fix it first") {
@@ -145,7 +148,7 @@ func TestAllowlist(t *testing.T) {
 	if d, err = e.Dashboard(ctx, hour); err != nil {
 		t.Fatal(err)
 	}
-	if r := d.Panels["suspects"].Result; len(r.Rows) != 4 || col(t, d.Panels["allowlisted"].Result, 0, "requests") != "4" {
+	if r := d.Panels["suspects"].Result; len(r.Rows) != 5 || col(t, d.Panels["allowlisted"].Result, 0, "requests") != "4" {
 		t.Errorf("fixed: %v", r.Rows)
 	}
 
@@ -173,5 +176,64 @@ func TestAllowlistOff(t *testing.T) {
 	q := suspectsSQL(o)
 	if strings.Contains(q, allowFunc) || !strings.Contains(q, "CAST({raw_path} AS VARCHAR) = "+sqlText("/health")) {
 		t.Errorf("a path alone needs no lookups:\n%s", q)
+	}
+}
+
+func TestAllowlistReview(t *testing.T) {
+	ctx := context.Background()
+	e, path := allowFixture(t)
+	b, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, append(b, "198.51.100.1 until:2020-01-01\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.opts.Allowlist.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	hour := DashboardRequest{Table: "alb_logs", From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z",
+		Filter: DashboardFilter{Status: "4xx"}}
+	rv, err := e.ReviewAllowlist(ctx, hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rv.Entries) != 6 || rv.Table != "alb_logs" || rv.Days < 0 {
+		t.Fatalf("review: %+v", rv)
+	}
+	var total int64
+	for _, r := range rv.Entries {
+		total += r.Requests
+		switch r.Line {
+		case 2, 3, 4:
+			if r.Requests == 0 || r.Clients == 0 || r.LastSeen == nil || r.Stale {
+				t.Errorf("line %d: %+v", r.Line, r)
+			}
+		case 5:
+			if r.Requests != 1 || r.Clients != 1 || r.Stale {
+				t.Errorf("line 5: %+v", r)
+			}
+		case 6:
+			if r.Requests != 0 || r.LastSeen != nil || !r.Stale {
+				t.Errorf("line 6 should be stale: %+v", r)
+			}
+		case 7:
+			if !r.Expired || r.Stale || r.Until != "2020-01-01" || r.Text != "198.51.100.1 until:2020-01-01" {
+				t.Errorf("line 7: %+v", r)
+			}
+		default:
+			t.Errorf("line %d: %+v", r.Line, r)
+		}
+	}
+	// The filter is left out: the same 235 requests the panel says it left out.
+	if total != 235 {
+		t.Errorf("%d requests in all", total)
+	}
+	d, err := e.Dashboard(ctx, hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Allowlist == nil || d.Allowlist.Expired != 1 || d.Allowlist.Entries != 5 {
+		t.Errorf("state: %+v", d.Allowlist)
+	}
+	if _, err := e.ReviewAllowlist(ctx, DashboardRequest{Table: "nope"}); err == nil {
+		t.Error("an unknown table reviewed")
 	}
 }

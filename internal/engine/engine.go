@@ -126,10 +126,16 @@ type Options struct {
 	// Redactor, if set, makes redacted copies: ExportRedactedCSV,
 	// RedactedCurl, and labels in a filter turned back into the values.
 	Redactor *redact.Redactor
-	// Allowlist, if set, names known-good clients: the suspicious clients
-	// panel, the blocklist, the suspects alert and the digest leave out
-	// the requests it covers. It is read again when it changes.
+	// Allowlist, if set, names known-good clients: the suspicious clients,
+	// attack attempts and login abuse panels, the blocklist, the suspects
+	// alert and the digest leave out the requests it covers. It is read
+	// again when it changes.
 	Allowlist *allowlist.File
+	// LoginPaths (--login-paths) are more paths that logins are sent to,
+	// each exact or ending in * for those under it (ParseLoginPaths): the
+	// login abuse panel and the logins alert rule add them to the ones
+	// found by their look.
+	LoginPaths []string
 	// RollupRows is how many rows an HTTP log table needs before it gets
 	// per-minute summaries, which long dashboard ranges read: 0 means
 	// DefaultRollupRows, -1 never. Lazy tables never have them.
@@ -373,6 +379,10 @@ func Open(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	if err := e.registerUA(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
+	if err := e.registerURLScan(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
 	}
@@ -642,23 +652,26 @@ func (e *Engine) Schema(ctx context.Context) ([]TableInfo, error) {
 
 // Info summarises the engine for the UI.
 type Info struct {
-	Source        string        `json:"source"`       // every source, comma-separated
-	Sources       []SourceInfo  `json:"sources"`      // the sources, for the dashboard's source filter
-	Table         string        `json:"table"`        // the first log table
-	ErrorsTable   string        `json:"errors_table"` // and its unparsed lines
-	DBPath        string        `json:"db_path"`
-	Lazy          bool          `json:"lazy"`
-	DuckDBVersion string        `json:"duckdb_version"`
-	Samples       []Sample      `json:"samples"`
-	Functions     []string      `json:"functions"`
-	Stats         LoadStats     `json:"stats"`
-	GeoIP         *GeoInfo      `json:"geoip,omitempty"`     // nil without a database
-	IPRanges      *RangesInfo   `json:"ip_ranges,omitempty"` // nil without the lists
-	UserAgents    UAInfo        `json:"user_agents"`
-	Routes        RoutesInfo    `json:"routes"`
-	Follow        *FollowStatus `json:"follow,omitempty"` // nil unless following
-	Events        EventsInfo    `json:"events"`
-	Alerts        []Alert       `json:"alerts,omitempty"`
+	Source        string       `json:"source"`       // every source, comma-separated
+	Sources       []SourceInfo `json:"sources"`      // the sources, for the dashboard's source filter
+	Table         string       `json:"table"`        // the first log table
+	ErrorsTable   string       `json:"errors_table"` // and its unparsed lines
+	DBPath        string       `json:"db_path"`
+	Lazy          bool         `json:"lazy"`
+	DuckDBVersion string       `json:"duckdb_version"`
+	Samples       []Sample     `json:"samples"`
+	Functions     []string     `json:"functions"`
+	Stats         LoadStats    `json:"stats"`
+	GeoIP         *GeoInfo     `json:"geoip,omitempty"`     // nil without a database
+	IPRanges      *RangesInfo  `json:"ip_ranges,omitempty"` // nil without the lists
+	UserAgents    UAInfo       `json:"user_agents"`
+	// SecurityFunctions: the SQL functions that look for secrets and
+	// attacks in requests, run on this machine.
+	SecurityFunctions []SQLFunction `json:"security_functions"`
+	Routes            RoutesInfo    `json:"routes"`
+	Follow            *FollowStatus `json:"follow,omitempty"` // nil unless following
+	Events            EventsInfo    `json:"events"`
+	Alerts            []Alert       `json:"alerts,omitempty"`
 	// AlertQuietSeconds: how long an alert must stay clear to be resolved.
 	AlertQuietSeconds float64 `json:"alert_quiet_seconds,omitempty"`
 	// Rules: the --alert rules and --slo objectives, as given (tidied),
@@ -682,6 +695,7 @@ func (e *Engine) Info() Info {
 		GeoIP:             geo,
 		IPRanges:          e.rangesInfo(),
 		UserAgents:        uaInfo(),
+		SecurityFunctions: SecurityFunctions(),
 		Routes:            e.routesInfo(),
 		Source:            e.sourcesText(),
 		Sources:           e.SourceList(),

@@ -60,6 +60,8 @@ type suspect struct {
 	cloud          string
 	probes         int64
 	probing        bool
+	attacks        int64  // requests with an attack in them
+	attackKinds    string // their kinds, comma-separated
 	failing, burst bool
 	share4         float64 // percent of its requests answered 4xx
 	peak, blocks   int64   // its busiest minute; requests the WAF blocked
@@ -110,6 +112,9 @@ func (s suspect) String() string {
 		}
 		why = append(why, w)
 	}
+	if s.attacks >= minAttacks {
+		why = append(why, plural(s.attacks, "attack attempt")+" ("+strings.ReplaceAll(s.attackKinds, ", ", "; ")+")")
+	}
 	if s.probing {
 		why = append(why, plural(s.probes, "probe"))
 	}
@@ -128,7 +133,7 @@ func (s suspect) String() string {
 	return s.client + " (" + strings.Join(why, ", ") + ")"
 }
 
-// newestSuspects lists the scanners, probers and fake crawlers in the
+// newestSuspects lists the scanners, probers, attackers and fake crawlers in the
 // newest window of a table's logs, the most suspicious first, and the time
 // of the newest log entry.
 func (e *Engine) newestSuspects(ctx context.Context, t *tableSet, window time.Duration) ([]suspect, time.Time, error) {
@@ -145,15 +150,13 @@ func (e *Engine) newestSuspects(ctx context.Context, t *tableSet, window time.Du
 }
 
 // suspectsIn lists the clients flagged in (from, to] of a table's logs, the
-// most suspicious first: scanners, probers and fake crawlers only, if scan
-// says so.
+// most suspicious first: scanners, probers, attackers and fake crawlers
+// only, if scan says so.
 func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time, scan bool) ([]suspect, error) {
 	to = to.Add(time.Microsecond)
-	spec := t.format.Dash
 	o := e.suspectOpts(false, suspectsLimit)
 	o.scan, o.parts, o.geo = scan, true, false
-	q := strings.NewReplacer("{client}", spec.Client, "{status}", spec.Status,
-		"{raw_path}", spec.Path, "{ua}", spec.UserAgent).Replace(suspectsSQL(o))
+	q := suspectFields(t).Replace(suspectsSQL(o))
 	q = strings.NewReplacer("{t}", t.name, "{from}", tsLiteral(from), "{to}", tsLiteral(to),
 		"{where}", fmt.Sprintf("time > %s AND time < %s", tsLiteral(from), tsLiteral(to))).Replace(q)
 	res, err := e.Query(ctx, q, suspectsLimit, "")
@@ -177,6 +180,8 @@ func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time
 			fake: text(r, "fake_of"), cloud: text(r, "cloud")}
 		s.probes, _ = strconv.ParseInt(text(r, "probes"), 10, 64)
 		s.probing = s.probes >= minProbes
+		s.attacks, _ = strconv.ParseInt(text(r, "attacks"), 10, 64)
+		s.attackKinds = text(r, "attack_kinds")
 		s.failing, s.burst = text(r, "failing") == "true", text(r, "burst") == "true"
 		s.share4, _ = strconv.ParseFloat(text(r, "4xx %"), 64)
 		s.peak, _ = strconv.ParseInt(text(r, "peak/min"), 10, 64)

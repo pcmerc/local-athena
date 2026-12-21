@@ -18,7 +18,7 @@ import (
 type AlertRule struct {
 	Text      string        `json:"rule"`
 	Route     string        `json:"route,omitempty"` // a path as the dashboard groups it; "" for every request
-	Metric    string        `json:"metric"`          // 5xx, 4xx, p50, p95, p99, requests, stale, burn, suspects or anomaly
+	Metric    string        `json:"metric"`          // 5xx, 4xx, p50, p95, p99, requests, logins, stale, burn, suspects or anomaly
 	Above     bool          `json:"above"`           // > rather than <
 	Threshold float64       `json:"threshold"`
 	Window    time.Duration `json:"-"`
@@ -39,7 +39,7 @@ const (
 var alertRe = regexp.MustCompile(`^\s*([A-Za-z0-9]+)\s*([<>])\s*([0-9]*\.?[0-9]+)\s*(%|ms|s|m|h)?\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 // ParseAlertRule reads a rule such as 5xx>2%, p95>800ms/10m,
-// requests<100/10m or stale>20m; suspects (each new scanner, prober or
+// requests<100/10m, logins>50/5m (failed logins) or stale>20m; suspects (each new scanner, prober or
 // fake crawler in the newest 15 minutes of logs) or suspects/1h; or
 // anomaly (outside the normal range for 15 minutes), anomaly:p95/30m. A
 // route may come first, with a space: /checkout p95>500ms.
@@ -74,7 +74,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 	}
 	m := alertRe.FindStringSubmatch(s)
 	if m == nil {
-		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, stale>20m, suspects or anomaly", s)
+		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, suspects or anomaly", s)
 	}
 	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
 	v, err := strconv.ParseFloat(m[3], 64)
@@ -103,6 +103,10 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if unit != "" {
 			return bad("give a number of requests in the window, e.g. requests<100/10m")
 		}
+	case "logins":
+		if unit != "" || !r.Above {
+			return bad("write it as logins>50/5m: more than 50 failed logins in the window")
+		}
 	case "stale":
 		d := map[string]time.Duration{"m": time.Minute, "h": time.Hour}[unit]
 		if d == 0 || !r.Above || m[5] != "" {
@@ -115,7 +119,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		r.Text = "stale>" + m[3] + unit
 		return r, nil
 	default:
-		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests and stale (and, on their own, suspects for new scanners and anomaly for figures outside the normal range)")
+		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones) and stale (and, on their own, suspects for new scanners and anomaly for figures outside the normal range)")
 	}
 	r.Threshold = v
 	if m[5] != "" {
@@ -245,12 +249,14 @@ func (e *Engine) AlertHistory() []AlertEpisode {
 // windowStats are the figures for the newest window of one table's logs.
 type windowStats struct {
 	requests, s5xx, s4xx, ok int64
+	logins, loginFails       int64 // login attempts, and the failed ones
 	p50, p95, p99            *float64
 	newest                   time.Time
 }
 
 func (e *Engine) windowStats(ctx context.Context, t *tableSet, window time.Duration, route string) (windowStats, error) {
 	spec := t.format.Dash
+	// {logins} last: what it brings in is filled in by nothing after.
 	q := e.withRoute(spec, route, strings.NewReplacer("{t}", t.name, "{status}", spec.Status, "{lat}", spec.Latency, "{ok}", "("+spec.Latency+") >= 0",
 		"{secs}", strconv.Itoa(int(window/time.Second))).Replace(`WITH newest AS (SELECT max(time) AS hi FROM {t})
 SELECT count(*),
@@ -260,12 +266,14 @@ SELECT count(*),
        quantile_cont({lat}, 0.50) FILTER (WHERE {ok}),
        quantile_cont({lat}, 0.95) FILTER (WHERE {ok}),
        quantile_cont({lat}, 0.99) FILTER (WHERE {ok}),
+       {logins},
        any_value(hi)
 FROM {t}, newest
 WHERE time > hi - INTERVAL '{secs} seconds' AND time <= hi{route}`))
 	var w windowStats
 	var newest *time.Time
-	err := e.db.QueryRowContext(ctx, q).Scan(&w.requests, &w.s5xx, &w.s4xx, &w.ok, &w.p50, &w.p95, &w.p99, &newest)
+	q = strings.Replace(q, "{logins}", e.loginCountsSQL(t), 1)
+	err := e.db.QueryRowContext(ctx, q).Scan(&w.requests, &w.s5xx, &w.s4xx, &w.ok, &w.p50, &w.p95, &w.p99, &w.logins, &w.loginFails, &newest)
 	if newest != nil {
 		w.newest = newest.UTC()
 	}
@@ -300,6 +308,13 @@ func (r AlertRule) measure(w windowStats, now time.Time) (v float64, text, detai
 			detail = "to " + r.Route + " " + detail
 		}
 		return float64(w.requests), strconv.FormatInt(w.requests, 10) + " requests", detail, true
+	case "logins":
+		detail = fmt.Sprintf("%d of %d login attempts", w.loginFails, w.logins)
+		if r.Route != "" {
+			detail += " to " + r.Route
+		}
+		detail += " in the newest " + win + " of logs"
+		return float64(w.loginFails), plural(w.loginFails, "failed login"), detail, true
 	case "5xx", "4xx":
 		n := w.s5xx
 		if r.Metric == "4xx" {
@@ -352,7 +367,7 @@ func (r AlertRule) threshold() string {
 	switch r.Metric {
 	case "5xx", "4xx":
 		return strconv.FormatFloat(r.Threshold, 'f', -1, 64) + "%"
-	case "requests":
+	case "requests", "logins":
 		return strconv.FormatFloat(r.Threshold, 'f', -1, 64)
 	case "stale":
 		return fmtAge(time.Duration(r.Threshold))
