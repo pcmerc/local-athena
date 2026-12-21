@@ -29,12 +29,16 @@ import (
 //     logs closes (that's when its figures change);
 //   - stale fires once a gap between log entries passes its threshold, up
 //     to the newest entry;
-//   - suspects is checked once per window, end to end, rather than once a
-//     minute over overlapping windows.
+//   - suspects, newpaths and cost are checked once per window, end to
+//     end, rather than once a minute over overlapping windows; the last
+//     cost window ends with the logs.
 
 var (
 	// ErrBacktestTable is returned when there are no logs to test rules on.
 	ErrBacktestTable = errors.New("alert rules are tested on HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway)")
+	// ErrBacktestCostTable is returned when there are no logs with a cost
+	// estimate to test a cost rule on.
+	ErrBacktestCostTable = errors.New("cost rules are tested on ALB, NLB, Classic ELB and CloudFront logs")
 	// ErrBacktestRange: the stretch to replay ends before it starts.
 	ErrBacktestRange = errors.New("the stretch to test over ends before it starts")
 )
@@ -47,6 +51,9 @@ const (
 	// maxSuspectChecks caps a suspects rule's checks (one query each); past
 	// it, only the newest windows are replayed.
 	maxSuspectChecks = 3000
+	// maxCostChecks does the same for a cost rule, whose checks are each a
+	// cost estimate: 30 days of hour windows.
+	maxCostChecks = 720
 
 	// The latency histogram: bin 0 holds anything under histBase seconds,
 	// bin b ≥ 1 [histBase·histRatio^(b-1), histBase·histRatio^b).
@@ -80,7 +87,7 @@ type Backtest struct {
 	// how long in all.
 	Fired         int     `json:"fired"`
 	FiringSeconds float64 `json:"firing_seconds"`
-	// Again: for suspects, the times it would have told of more while
+	// Again: for suspects and newpaths, the times it would have told of more while
 	// already firing.
 	Again int `json:"again,omitempty"`
 	// Silenced: of the times it fired, those that started in a maintenance
@@ -154,8 +161,9 @@ func (e *Engine) checkBacktestRoutes(rules []AlertRule) error {
 }
 
 // Backtest replays rules over the logs: each rule on each table with a
-// dashboard (o.Table's alone, if given), in that order. A rule that can't
-// be tested on a table says why in its Error.
+// dashboard (o.Table's alone, if given), in that order; a cost rule, on
+// each table with a cost estimate. A rule that can't be tested on a table
+// says why in its Error.
 func (e *Engine) Backtest(ctx context.Context, rules []AlertRule, o BacktestOptions) ([]Backtest, error) {
 	if len(rules) == 0 {
 		return nil, errors.New("no rule to test")
@@ -166,21 +174,45 @@ func (e *Engine) Backtest(ctx context.Context, rules []AlertRule, o BacktestOpti
 	if !o.From.IsZero() && !o.To.IsZero() && !o.To.After(o.From) {
 		return nil, ErrBacktestRange
 	}
-	var tables []*tableSet
-	for _, t := range e.tablesNow() {
-		if t.format.Dash != nil && (o.Table == "" || t.name == o.Table) {
-			tables = append(tables, t)
+	var costRules, others bool
+	for _, r := range rules {
+		if r.Metric == "cost" {
+			costRules = true
+		} else {
+			others = true
 		}
 	}
-	if len(tables) == 0 {
-		if o.Table != "" {
-			return nil, fmt.Errorf("%w; %s isn't one", ErrBacktestTable, o.Table)
+	// takes is the rules t is tested on.
+	takes := func(t *tableSet) []AlertRule {
+		var out []AlertRule
+		for _, r := range rules {
+			if r.Metric == "cost" && costable(t) || r.Metric != "cost" && t.format.Dash != nil {
+				out = append(out, r)
+			}
 		}
-		return nil, fmt.Errorf("%w, and none are loaded", ErrBacktestTable)
+		return out
+	}
+	var tables []*tableSet
+	var costTables bool
+	for _, t := range e.tablesNow() {
+		if (o.Table == "" || t.name == o.Table) && len(takes(t)) > 0 {
+			tables = append(tables, t)
+			costTables = costTables || costable(t)
+		}
+	}
+	noTable := ErrBacktestTable
+	if !others || len(tables) > 0 {
+		noTable = ErrBacktestCostTable
+	}
+	if len(tables) == 0 || costRules && !costTables {
+		if o.Table != "" {
+			return nil, fmt.Errorf("%w; %s isn't one", noTable, o.Table)
+		}
+		return nil, fmt.Errorf("%w, and none are loaded", noTable)
 	}
 	var out []Backtest
 	for _, t := range tables {
-		res, err := e.backtestTable(ctx, t, rules, o)
+		res, err := e.backtestTable(ctx, t, takes(t), o)
 		if err != nil {
 			return nil, err
 		}
@@ -252,13 +284,20 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 				route := r.slo.Route
 				b.thresholds[route] = append(b.thresholds[route], r.slo.Threshold)
 			}
-		case r.Metric != "stale" && r.Metric != "suspects" && r.Metric != "anomaly":
+		case r.Metric != "stale" && r.Metric != "suspects" && r.Metric != "newpaths" && r.Metric != "anomaly" && r.Metric != "cost":
 			b.lookback = max(b.lookback, r.Window)
 		}
 	}
-	all, err := b.minutes(ctx, "")
-	if err != nil {
-		return nil, err
+	// Every request a minute, for the rules that count them.
+	var all *minuteSeries
+	for _, r := range rules {
+		if r.slo != nil || r.Metric != "suspects" && r.Metric != "newpaths" && r.Metric != "cost" {
+			var err error
+			if all, err = b.minutes(ctx, ""); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 	// Percentile rules are replayed together, a pass over each route's
 	// histogram.
@@ -270,6 +309,10 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 		switch {
 		case r.Metric == "suspects":
 			err = b.replaySuspects(ctx, r, res)
+		case r.Metric == "newpaths":
+			err = b.replayNewPaths(ctx, r, res)
+		case r.Metric == "cost":
+			err = b.replayCost(ctx, r, res)
 		case r.Metric == "anomaly":
 			err = b.replayAnomaly(ctx, r, all, res)
 		case r.Metric == "stale":
@@ -1054,36 +1097,50 @@ func (b *btRun) replaySuspects(ctx context.Context, r AlertRule, res *Backtest) 
 	if err != nil {
 		return err
 	}
+	return b.replayFresh(r, res, start, func(k int64, lo, at time.Time) ([]newItem, error) {
+		if !maybe[k] {
+			return nil, nil
+		}
+		// suspectsIn reads (from, to].
+		list, err := b.e.suspectsIn(ctx, b.t, lo.Add(-time.Microsecond), at.Add(-time.Microsecond), true)
+		return suspectItems(list), err
+	}, suspectsText)
+}
+
+// replayFresh replays a rule that tells of new things, over windows
+// [lo, lo+w) from start, each checked as it ends: found lists what the
+// k-th window, [lo, at), holds, and the ones not told of in the day
+// before are new.
+func (b *btRun) replayFresh(r AlertRule, res *Backtest, start time.Time, found func(k int64, lo, at time.Time) ([]newItem, error),
+	describe func([]newItem) string) error {
+	w := r.Window
 	st := b.state(r, res)
 	seen := map[string]time.Time{}
 	var at time.Time
 	for k, lo := int64(0), start; lo.Before(b.to); k, lo = k+1, lo.Add(w) {
 		at = lo.Add(w)
-		var list []suspect
-		if maybe[k] {
-			// suspectsIn reads (from, to].
-			if list, err = b.e.suspectsIn(ctx, b.t, lo.Add(-time.Microsecond), at.Add(-time.Microsecond), true); err != nil {
-				return err
-			}
+		list, err := found(k, lo, at)
+		if err != nil {
+			return err
 		}
 		for c, t := range seen {
 			if at.Sub(t) > suspectsForget {
 				delete(seen, c)
 			}
 		}
-		var fresh []suspect
+		var fresh []newItem
 		for _, s := range list {
-			if _, ok := seen[s.client]; !ok {
+			if _, ok := seen[s.key]; !ok {
 				fresh = append(fresh, s)
 			}
-			seen[s.client] = at
+			seen[s.key] = at
 		}
 		if len(seen) > maxSuspectsSeen {
 			forgetOldest(seen, len(seen)-maxSuspectsSeen)
 		}
 		res.Checks++
 		n := float64(len(fresh))
-		text := suspectsText(fresh)
+		text := describe(fresh)
 		if n > st.worst || !st.hasWorst {
 			st.worst, st.hasWorst = n, true
 			res.Worst, res.WorstAt = text, rfc(at)
@@ -1120,5 +1177,45 @@ func (b *btRun) replaySuspects(ctx context.Context, r AlertRule, res *Backtest) 
 	if st.worst <= 0 {
 		res.Worst, res.WorstAt = "", ""
 	}
+	return nil
+}
+
+// replayCost replays a cost rule, a check per window, end to end, each a
+// cost estimate as the live check makes it; the last window ends with the
+// logs, as a live check's does, and a window that starts before them can't
+// be judged.
+func (b *btRun) replayCost(ctx context.Context, r AlertRule, res *Backtest) error {
+	w := r.Window
+	res.EverySeconds = int(w / time.Second)
+	addNote(res, "windows end to end, not overlapping")
+	start := b.from.Truncate(w)
+	if n := int64((b.to.Sub(start) + w - 1) / w); n > maxCostChecks {
+		start = start.Add(time.Duration(n-maxCostChecks) * w)
+		addNote(res, fmt.Sprintf("over the newest %d windows", maxCostChecks))
+		res.From = rfc(start)
+	}
+	st := b.state(r, res)
+	var at time.Time
+	for lo := start; lo.Before(b.to); lo = lo.Add(w) {
+		// The window is [end-w, end), checked at at: its end, or the newest
+		// log line for the last.
+		end := lo.Add(w)
+		at = end
+		if end.After(b.to) {
+			end, at = b.to, b.to.Add(-time.Microsecond)
+		}
+		if end.Add(-w).Before(b.first) {
+			st.step(at, measurement{})
+			res.UnknownWhy = "a window that starts before the logs can't be judged"
+			continue
+		}
+		c, err := b.e.costWindow(ctx, b.t, end, w)
+		if err != nil {
+			return err
+		}
+		v, text, _ := r.measureCost(c)
+		st.step(at, measurement{v: v, text: text, ok: true})
+	}
+	st.finish(at)
 	return nil
 }

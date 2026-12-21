@@ -18,7 +18,7 @@ import (
 type AlertRule struct {
 	Text      string        `json:"rule"`
 	Route     string        `json:"route,omitempty"` // a path as the dashboard groups it; "" for every request
-	Metric    string        `json:"metric"`          // 5xx, 4xx, p50, p95, p99, requests, logins, stale, burn, suspects or anomaly
+	Metric    string        `json:"metric"`          // 5xx, 4xx, p50, p95, p99, requests, logins, stale, burn, suspects, newpaths, cost or anomaly
 	Above     bool          `json:"above"`           // > rather than <
 	Threshold float64       `json:"threshold"`
 	Window    time.Duration `json:"-"`
@@ -40,8 +40,11 @@ var alertRe = regexp.MustCompile(`^\s*([A-Za-z0-9]+)\s*([<>])\s*([0-9]*\.?[0-9]+
 
 // ParseAlertRule reads a rule such as 5xx>2%, p95>800ms/10m,
 // requests<100/10m, logins>50/5m (failed logins) or stale>20m; suspects (each new scanner, prober or
-// fake crawler in the newest 15 minutes of logs) or suspects/1h; or
-// anomaly (outside the normal range for 15 minutes), anomaly:p95/30m. A
+// fake crawler in the newest 15 minutes of logs) or suspects/1h; newpaths
+// (each path answered in the newest 15 minutes that no earlier log line
+// went to) or newpaths/1h; cost>2/h (a load balancer or distribution
+// costing over $2 an hour, over the newest hour of logs) or cost>2/h/30m;
+// or anomaly (outside the normal range for 15 minutes), anomaly:p95/30m. A
 // route may come first, with a space: /checkout p95>500ms.
 func ParseAlertRule(s string) (AlertRule, error) {
 	route, rest, err := cutRoute(s, "alert")
@@ -60,6 +63,10 @@ func ParseAlertRule(s string) (AlertRule, error) {
 		return AlertRule{}, fmt.Errorf("alert %q: stale watches the newest log entry of a whole table; leave the route out", strings.TrimSpace(s))
 	case "suspects":
 		return AlertRule{}, fmt.Errorf("alert %q: suspects watches every client of a table; leave the route out", strings.TrimSpace(s))
+	case "newpaths":
+		return AlertRule{}, fmt.Errorf("alert %q: newpaths watches every path of a table; leave the route out", strings.TrimSpace(s))
+	case "cost":
+		return AlertRule{}, fmt.Errorf("alert %q: cost watches each load balancer or distribution, which is billed for all it carries; leave the route out", strings.TrimSpace(s))
 	}
 	r.Route, r.Text = route, route+" "+r.Text
 	return r, nil
@@ -69,12 +76,18 @@ func parseAlertRule(s string) (AlertRule, error) {
 	if r, ok, err := parseSuspectsRule(s); ok {
 		return r, err
 	}
+	if r, ok, err := parseNewPathsRule(s); ok {
+		return r, err
+	}
+	if r, ok, err := parseCostRule(s); ok {
+		return r, err
+	}
 	if r, ok, err := parseAnomalyRule(s); ok {
 		return r, err
 	}
 	m := alertRe.FindStringSubmatch(s)
 	if m == nil {
-		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, suspects or anomaly", s)
+		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, suspects, newpaths or anomaly", s)
 	}
 	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
 	v, err := strconv.ParseFloat(m[3], 64)
@@ -119,13 +132,12 @@ func parseAlertRule(s string) (AlertRule, error) {
 		r.Text = "stale>" + m[3] + unit
 		return r, nil
 	default:
-		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones) and stale (and, on their own, suspects for new scanners and anomaly for figures outside the normal range)")
+		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, suspects for new scanners, newpaths for new paths answered and anomaly for figures outside the normal range)")
 	}
 	r.Threshold = v
 	if m[5] != "" {
-		n, _ := strconv.Atoi(m[5])
-		r.Window = time.Duration(n) * map[string]time.Duration{"m": time.Minute, "h": time.Hour}[m[6]]
-		if r.Window < time.Minute || r.Window > 24*time.Hour {
+		var ok bool
+		if r.Window, ok = ruleWindow(m[5], m[6]); !ok {
 			return bad("the window is from 1m to 24h")
 		}
 	}
@@ -134,6 +146,19 @@ func parseAlertRule(s string) (AlertRule, error) {
 		r.Text += "/" + m[5] + m[6]
 	}
 	return r, nil
+}
+
+// ruleWindow is a rule's window, n minutes or hours (unit m or h), and
+// whether it is from 1m to 24h; n is checked before it is multiplied, so
+// a huge one can't wrap around into that range.
+func ruleWindow(n, unit string) (time.Duration, bool) {
+	v, err := strconv.Atoi(n)
+	d := map[string]time.Duration{"m": time.Minute, "h": time.Hour}[strings.ToLower(unit)]
+	if err != nil || d == 0 || v < 1 || v > 24*60 {
+		return 0, false
+	}
+	w := time.Duration(v) * d
+	return w, w >= time.Minute && w <= 24*time.Hour
 }
 
 // Alert is how one rule stands on one table.
@@ -382,16 +407,19 @@ func (r AlertRule) threshold() string {
 		return fmtAge(time.Duration(r.Threshold))
 	case "burn":
 		return strconv.FormatFloat(r.Threshold, 'f', -1, 64) + "x"
-	case "suspects":
+	case "suspects", "newpaths":
 		return "none new"
+	case "cost":
+		return Dollars(r.Threshold) + " an hour"
 	case "anomaly":
 		return "the normal range"
 	}
 	return fmtSeconds(r.Threshold)
 }
 
-// checkAlerts measures every rule on every table that has a dashboard, and
-// reports the rules that started or stopped firing: on the terminal (via
+// checkAlerts measures every rule on every table that has a dashboard (a
+// cost rule, on every table with a cost estimate), and reports the rules
+// that started or stopped firing: on the terminal (via
 // Options.OnAlert) and as events on the charts, at the time of the newest
 // log entry they were measured on.
 func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
@@ -401,7 +429,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	var tables []*tableSet
 	var names []string
 	for _, t := range e.tablesNow() {
-		if t.format.Dash != nil {
+		if t.format.Dash != nil || costable(t) {
 			tables = append(tables, t)
 			names = append(names, t.name)
 		}
@@ -421,6 +449,13 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	sloErrs := map[sloKey]error{}
 	anomalyCache := map[key]anomalyStats{}
 	anomalyErrs := map[key]error{}
+	type costNow struct {
+		c       *Cost
+		newest  time.Time
+		unknown string
+		err     error
+	}
+	costCache := map[key]costNow{}
 	var changes []AlertChange
 	e.alertMu.Lock()
 	e.alertTables = names
@@ -430,8 +465,19 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	e.alertMu.Unlock()
 	for _, r := range e.opts.Alerts {
 		for _, t := range tables {
-			if r.Metric == "suspects" {
+			if r.Metric == "cost" {
+				if !costable(t) {
+					continue
+				}
+			} else if t.format.Dash == nil {
+				continue
+			}
+			switch r.Metric {
+			case "suspects":
 				e.checkSuspects(ctx, r, t, now, &changes)
+				continue
+			case "newpaths":
+				e.checkNewPaths(ctx, r, t, now, &changes)
 				continue
 			}
 			var (
@@ -441,7 +487,23 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				newest       time.Time
 				measureErr   error
 			)
-			if r.Metric == "anomaly" {
+			if r.Metric == "cost" {
+				k := key{t, r.Window, ""}
+				cn, seen := costCache[k]
+				if !seen {
+					cn.c, cn.newest, cn.unknown, cn.err = e.costNow(ctx, t, r.Window)
+					costCache[k] = cn
+				}
+				measureErr, newest = cn.err, cn.newest
+				switch {
+				case cn.err != nil:
+				case cn.unknown != "":
+					detail = cn.unknown
+				default:
+					v, text, detail = r.measureCost(cn.c)
+					ok = true
+				}
+			} else if r.Metric == "anomaly" {
 				k := key{t, r.Window, r.Route}
 				st, seen := anomalyCache[k]
 				if !seen {

@@ -381,6 +381,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
 | `logins>50/5m` | over 50 [logins failed](#attacks-logins-and-secrets-in-urls) (401, 403 or 429) in the newest 5 minutes, from anyone: password guessing or credential stuffing |
 | `suspects` | a new scanner, prober, attacker, fake crawler or client on a [known-bad list](#known-bad-addresses-and-tor-exits) turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
+| `newpaths` | a path that no earlier log line went to is answered (2xx or 3xx from a target) in the newest 15 minutes of logs (`newpaths/1h` for an hour) |
+| `cost>2/h` | a load balancer or distribution [costs](#what-the-traffic-cost-on-aws) over $2 an hour over the newest hour of logs (`cost>2/h/30m` for 30 minutes) |
 | `anomaly` | for 15 minutes, the 5xx rate or p95 stays above its normal range, or requests below it (`anomaly/30m` for 30 minutes) |
 | `anomaly:5xx` | the 5xx rate alone stays above its normal range (also `anomaly:p95`; `anomaly:requests` both ways, drops and spikes) |
 
@@ -394,7 +396,9 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   no pile of events from a rule on the edge.
 - Each rule is checked after every import, for each table with a dashboard
   (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache and API Gateway
-  logs). Repeat `--alert`, or separate rules with commas.
+  logs); `cost` for each table with a [cost estimate](#what-the-traffic-cost-on-aws)
+  (ALB, NLB, Classic ELB and CloudFront logs). Repeat `--alert`, or
+  separate rules with commas.
 - `suspects` flags clients as the dashboard's **Suspicious clients**
   [panel](#the-browser-ui) does, but only the sure signs: a scanning tool's
   user agent, three or more probe paths (`/.env`, `/wp-login.php`…), an
@@ -1108,6 +1112,18 @@ It opens on the **Dashboard**, built for "what just happened?":
   target fails and every path fails with it, the target is listed, not each
   path. Click a row to filter by it. Over a long range a short spike can be
   lost; drag across it on a chart and pick **Explain this** (below).
+- **New paths**: paths asked for in the range that no earlier log line went
+  to, as the other panels group them (`/orders/{n}`, or your
+  [routes](#route-rules)). They come in two groups. **Answered** paths got a
+  2xx or 3xx from a target: a new endpoint that went out with a deploy, or
+  something that shouldn't be reachable at all (`/.env` answered 200). The
+  load balancer's own redirects, HTTP to HTTPS say, don't count, so a probe
+  on port 80 isn't taken for an answer. **Not answered** paths got only
+  4xx or 5xx: mostly scanners trying their list. Each row gives when it was
+  first asked for, the requests, the statuses and the clients; click it to
+  filter by it. It needs logs from before the range to compare with, so a
+  range that starts at the first log line has none; the dashboard's
+  filters apply to both the range and what came before it.
 - Tables of errors by status and reason, paths with the most errors and the
   slowest paths (numbers and UUIDs grouped, so `/orders/{n}`, or by your
   app's own [routes](#route-rules)), targets,
@@ -1615,11 +1631,14 @@ k6 run -e BASE_URL=https://other.example.com -e RATE=2 replay.js   # elsewhere, 
 
 ### What the traffic cost on AWS
 
-The ALB and CloudFront dashboards have a panel above the lists that
-estimates what the range's traffic cost on AWS, from the access logs alone:
-the total, the cost an hour and a month at that rate, and a line for each
-load balancer or distribution, which you click to filter by it. `local-athena
-cost` prints the same for a range, as text or JSON.
+The ALB, Classic ELB and CloudFront dashboards have a panel above the lists
+that estimates what the range's traffic cost on AWS, from the access logs
+alone: the total, the cost an hour and a month at that rate, and a line for
+each load balancer or distribution, which you click to filter by it. An
+incident report of the dashboard (**Report**) carries the panel too, with
+what it takes as given. `local-athena cost` prints the same for a range, as
+text or JSON, and for Network Load Balancer logs as well, which have no
+dashboard.
 
 ```bash
 local-athena cost ./logs                       # the last 24 hours of the logs
@@ -1652,6 +1671,17 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
 
   The panel and the command say which dimension set each load balancer's
   LCUs, and the row's tooltip gives each one's average.
+- **A Network Load Balancer** is billed the same way, in NLCUs, but **only
+  its TLS listeners are estimated**: an NLB's access logs are of TLS
+  connections alone, so the traffic of its TCP and UDP listeners isn't in
+  them, and isn't counted. A TLS NLCU is 50 new connections a second, 3,000
+  active a minute, or 1 GB processed an hour. Each log line is one
+  connection, written when it closed: it is open from when it was made to
+  then, and its bytes are spread over that time, so a connection over two
+  hours counts in both. Connections still open at the end of the range
+  aren't in the logs yet.
+- **A Classic Load Balancer** is billed for each hour it runs and each GB it
+  processes, received and sent.
 - **CloudFront** is billed for the bytes it sends to viewers, by the
   pricing region of the edge location that sent them (`IAD89-C1` is in the
   US, `FRA56-P2` in Europe), and in volume tiers: the tier is the one this
@@ -1661,9 +1691,10 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   or certificate ARNs in its logs, or the S3 path they were read from, and
   is taken as `us-east-1` (and said so) when none gives it. Give your own
   prices, for a discount, say, with `--alb-price HOUR,LCU` (dollars an hour
-  and an LCU-hour, such as `0.0225,0.006`) and `--cloudfront-price
-  GB,HTTPS,HTTP` (dollars a GB out, and 10,000 HTTPS and HTTP requests);
-  every region then gets them.
+  and an LCU-hour, such as `0.0225,0.006`), `--nlb-price HOUR,NLCU`
+  (`0.0225,0.006`), `--elb-price HOUR,GB` (`0.025,0.008`) and
+  `--cloudfront-price GB,HTTPS,HTTP` (dollars a GB out, and 10,000 HTTPS
+  and HTTP requests); every region then gets them.
 - **Filters:** a load balancer is billed for all it carries, so only the
   load balancer (or distribution) and source filters apply; the panel names
   the others it leaves out, and the command refuses them.
@@ -1673,6 +1704,40 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   Lambda@Edge and Origin Shield. Hours are counted for the range, part hours
   in part, where AWS bills each hour or part of one. It is an estimate, not
   a bill: the panel's "How this is worked out" says what it takes as given.
+
+For an NLB and a Classic Load Balancer, the command looks like this:
+
+```console
+$ local-athena cost ./logs --last 6h --tables nlb_logs,elb_logs
+What the load balancers' TLS listeners in nlb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 UTC (6 hours):
+  $0.14 in all: $0.023 an hour, about $16.47 a month at this rate.
+
+  LOAD BALANCER                  REGION     CONNECTIONS  NLCU-HOURS  MOST NLCUs  SET BY                    HOUR COST  NLCU COST   COST
+  net/demo-nlb/c6e77e28c25b2234  us-east-1        2,500       0.068       0.012  active connections (84%)      $0.14   $0.00041  $0.14
+
+What the load balancers in elb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 UTC (6 hours):
+  $0.15 in all: $0.025 an hour, about $18.31 a month at this rate.
+
+  LOAD BALANCER  REGION     REQUESTS  PROCESSED  HOUR COST  DATA COST   COST
+  demo-clb       us-east-1     2,501    61.2 MB      $0.15   $0.00048  $0.15
+```
+
+#### An alert on cost
+
+`--alert 'cost>2/h'` fires when one load balancer or distribution costs more
+than $2 an hour: its estimate over the newest hour of logs, as the panel
+works it out, as an hourly rate. `cost>2/h/30m` takes the newest 30 minutes
+instead (a window from 1m to 24h). It watches every table with an estimate,
+NLB logs too, and the alert names the costliest one and how many more are
+over:
+
+```text
+Alert cost>2/h: app/my-alb/50dc6c495c0c9188 at $6.10 an hour, over $2.00 an hour (the costliest of 3 load balancers in the newest 1 h of logs; its LCUs set by processed bytes; 2 are over $2.00 an hour: app/my-alb/50dc6c495c0c9188, app/api-alb/8f2e1b7c9d0a4e36) in alb_logs
+```
+
+Until the logs cover the window, it can't judge, and says so. `local-athena
+backtest ./logs --alert 'cost>2/h'` (or **Test an alert…**) replays it over
+the logs, a window at a time, end to end.
 
 ### Where clients are (GeoIP)
 
@@ -2838,7 +2903,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--redact` | off | redact what `-e`, `--repl` and `export` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
-| `--alb-price`, `--cloudfront-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws): `HOUR,LCU` for an ALB, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront |
+| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |

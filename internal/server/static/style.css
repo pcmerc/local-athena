@@ -852,6 +852,12 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
   .pal-5 { fill: #c49a80; stroke: #c49a80; background: #c49a80 !important; }
 }
 .slo.bad .slo-bar { background: var(--danger-soft); }
+.mini tbody tr.group-row th {
+  position: static; text-align: left; font: 600 calc(12px * var(--ts)) var(--sans); color: var(--text);
+  padding: 10px 12px 4px; background: none; white-space: normal;
+}
+.mini tbody tr.group-row { cursor: default; }
+.mini tbody tr.group-row:hover th { background: none; }
 .mini tbody tr.static { cursor: default; }
 .mini tbody tr.static:hover td { background: none; }
 

@@ -639,6 +639,51 @@ type dashScope struct {
 	charted          []string        // every table the dashboard can chart
 }
 
+// dashRange works out req's range on table t: its first and last times
+// (the last exclusive), and the range's start and end.
+func (e *Engine) dashRange(ctx context.Context, t string, req DashboardRequest) (dataFrom, dataTo, from, to time.Time, err error) {
+	var z time.Time
+	var minT, maxT *time.Time
+	if err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t).Scan(&minT, &maxT); err != nil {
+		return z, z, z, z, err
+	}
+	if minT == nil || maxT == nil {
+		return z, z, z, z, errors.New("no log lines with a time to chart")
+	}
+	dataFrom = minT.UTC().Truncate(time.Second)
+	dataTo = maxT.UTC().Truncate(time.Second).Add(time.Second) // exclusive
+
+	from, to = dataTo.Add(-24*time.Hour), dataTo
+	if from.Before(dataFrom) {
+		from = dataFrom
+	}
+	switch {
+	case req.Last < 0:
+		from = dataFrom
+	case req.Last > 0:
+		// More than the years there are times for is all of it.
+		if req.Last >= int(maxDashTime.Sub(minDashTime)/time.Second) {
+			from = dataFrom
+		} else {
+			from = dataTo.Add(-time.Duration(req.Last) * time.Second)
+		}
+	}
+	if req.Last == 0 && req.From != "" {
+		if from, err = parseDashTime(req.From); err != nil {
+			return z, z, z, z, err
+		}
+	}
+	if req.Last == 0 && req.To != "" {
+		if to, err = parseDashTime(req.To); err != nil {
+			return z, z, z, z, err
+		}
+	}
+	if !to.After(from) {
+		return z, z, z, z, errors.New("the end of the time range must come after its start")
+	}
+	return dataFrom, dataTo, from, to, nil
+}
+
 // scope works out req's table, range and filters.
 func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, error) {
 	var tbl *tableSet
@@ -664,45 +709,9 @@ func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, e
 		board = boards[tbl.format.Name]
 	}
 	t := tbl.name
-
-	var minT, maxT *time.Time
-	if err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t).Scan(&minT, &maxT); err != nil {
+	dataFrom, dataTo, from, to, err := e.dashRange(ctx, t, req)
+	if err != nil {
 		return nil, err
-	}
-	if minT == nil || maxT == nil {
-		return nil, errors.New("no log lines with a time to chart")
-	}
-	dataFrom := minT.UTC().Truncate(time.Second)
-	dataTo := maxT.UTC().Truncate(time.Second).Add(time.Second) // exclusive
-
-	from, to := dataTo.Add(-24*time.Hour), dataTo
-	if from.Before(dataFrom) {
-		from = dataFrom
-	}
-	var err error
-	switch {
-	case req.Last < 0:
-		from = dataFrom
-	case req.Last > 0:
-		// More than the years there are times for is all of it.
-		if req.Last >= int(maxDashTime.Sub(minDashTime)/time.Second) {
-			from = dataFrom
-		} else {
-			from = dataTo.Add(-time.Duration(req.Last) * time.Second)
-		}
-	}
-	if req.Last == 0 && req.From != "" {
-		if from, err = parseDashTime(req.From); err != nil {
-			return nil, err
-		}
-	}
-	if req.Last == 0 && req.To != "" {
-		if to, err = parseDashTime(req.To); err != nil {
-			return nil, err
-		}
-	}
-	if !to.After(from) {
-		return nil, errors.New("the end of the time range must come after its start")
 	}
 	if err := req.Filter.check(); err != nil {
 		return nil, err
@@ -777,7 +786,7 @@ type PanelUpdate struct {
 
 // listPanels are the dashboard's lists, in the order the page shows them.
 // A stream sends them after the figures and charts.
-var listPanels = []string{"changes", "errors", "paths", "targets", "slow_paths", "time_paths",
+var listPanels = []string{"changes", "errors", "paths", "targets", "slow_paths", "time_paths", "new_paths",
 	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "attacks", "logins", "url_secrets",
 	"tls", "tls_policy", "tls_clients", "requests"}
 
@@ -1231,6 +1240,17 @@ LIMIT 10`)
 				approx[name] = name != "time_paths"
 			}
 		}
+	}
+	// New paths: the range's paths that no earlier row (with the same
+	// filters) went to, once there are earlier rows. The summaries hold
+	// every hour's paths, so when the filters are ones they keep, the
+	// earlier paths come from them.
+	if from.After(dataFrom) {
+		np := newPathsQuery{from: from, pathOf: e.pathSQL("p")}
+		if summed && e.hasHourly(t) {
+			np.hourly = hourlyTable(t)
+		}
+		queries["new_paths"] = q(newPathsSQL(spec, np))
 	}
 	// Side by side: the same series for the other period or group, its
 	// times moved onto the range's buckets.

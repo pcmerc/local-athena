@@ -65,6 +65,13 @@ func TestCostPricesFlags(t *testing.T) {
 	if _, err := (cli{cfPrice: "1,2"}).costPrices(); err == nil || !strings.Contains(err.Error(), "--cloudfront-price") {
 		t.Fatalf("bad cloudfront: %v", err)
 	}
+	p, err = (cli{nlbPrice: "0.02,0.005", elbPrice: "$0.03,0.009"}).costPrices()
+	if err != nil || p.NLB.LCU != 0.005 || p.ELB.GB != 0.009 || p.ALB != nil {
+		t.Fatalf("nlb and elb: %+v %v", p, err)
+	}
+	if _, err := (cli{elbPrice: "0.03"}).costPrices(); err == nil || !strings.Contains(err.Error(), "--elb-price") {
+		t.Fatalf("bad elb: %v", err)
+	}
 }
 
 func TestDollars(t *testing.T) {
@@ -96,7 +103,8 @@ func TestCostCommand(t *testing.T) {
 	}
 	s := buf.String()
 	for _, want := range []string{"What the load balancers in alb_logs cost", "What CloudFront in cloudfront_logs cost", "LOAD BALANCER", "DISTRIBUTION",
-		"us-east-1", "a month at this rate", "Prices: AWS list prices of", "Taken as given:"} {
+		"What the load balancers' TLS listeners in nlb_logs cost", "NLCU-HOURS", "What the load balancers in elb_logs cost", "PROCESSED",
+		"TLS listeners only:", "us-east-1", "a month at this rate", "Prices: AWS list prices of", "Taken as given:"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the text lacks %q:\n%s", want, s)
 		}
@@ -111,7 +119,7 @@ func TestCostCommand(t *testing.T) {
 		t.Fatalf("json: %v %s", err, buf.String())
 	}
 	c.tablesOnly = "waf_logs"
-	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "not a table of ALB or CloudFront logs") {
+	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "not a table of ALB, NLB, Classic ELB or CloudFront logs") {
 		t.Fatalf("waf_logs: %v", err)
 	}
 }

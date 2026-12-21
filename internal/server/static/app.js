@@ -344,6 +344,8 @@
         text(p.title, (v) => (p.title = v));
         text(p.hint, (v) => (p.hint = v));
       }
+      // The estimate's notes name load balancers and distributions.
+      if (p.id === "cost") text(p.hint, (v) => (p.hint = v));
       text(p.empty, (v) => (p.empty = v));
       const raw = p.raw.map((row) => [...row]);
       // What changed (and an explanation): a value is a client, a path… as
@@ -1997,7 +1999,7 @@
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "newpaths", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   const btNote = (text, error = true) => { $("bt-note").classList.toggle("error", error); $("bt-note").textContent = text; };
   function btSpans(t0, bucketMs) {
     if (!btShown || !dashData || btShown.table !== dashData.table) return [];
@@ -2257,7 +2259,7 @@
       if (!panel || p.trace) continue; // single requests: open them in the trace view
       const res = panel.result;
       const hide = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
-      const cols = res.columns.map((c, i) => ({ name: c, i, numeric: NUMERIC.test(res.types[i]) })).filter((c) => c.i !== hide);
+      const cols = res.columns.map((c, i) => ({ name: c, i, numeric: NUMERIC.test(res.types[i]) })).filter((c) => c.i !== hide && !(p.hide || []).includes(c.name));
       const approx = approxCols(panel);
       const cell = (v, i) => (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v) || "(empty)");
       panels.push({
@@ -2268,6 +2270,9 @@
         bars: res.columns.indexOf("requests"), raw: res.rows, sql: panel.sql, columns: res.columns, cell,
       });
     }
+    // What the traffic cost, if the dashboard showed it.
+    const cost = costReport(d);
+    if (cost) panels.push(cost);
     // Pinned queries, if they ran for this dashboard: as tables, a line's
     // chart above its rows.
     const custom = customData && customData.key === customKey({ table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter }) ? customData.panels : [];
@@ -3456,6 +3461,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
     { id: "time_paths", title: "Where the time goes, by path", key: "path", wide: true,
       hint: () => `The paths that took the most time all told (requests × time): where a slowdown costs most. Then the average milliseconds in each part of a request's time (${(dashData.phases || []).join("; ")}). Click a row to filter by it.` },
+    { id: "new_paths", title: "New paths", key: "path", wide: true, group: "answer", hide: ["of_these"],
+      groupText: (res, r) => newPathsGroup(res, r), hint: () => newPathsHint(),
+      absent: () => dashData.from && dashData.data_from && parseTs(dashData.from) <= parseTs(dashData.data_from) ?
+        "There are no logs before this range to compare it with. Pick a range that starts later to see the paths that are new in it." : "",
+      empty: () => "Every path in this range had been asked for before it." },
     { id: "clients", title: "Top clients", key: "client_ip" },
     { id: "countries", title: "Countries", key: "country", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
     { id: "networks", title: "Networks", key: "asn", hint: () => geoHint("Whose networks the clients are on (autonomous systems)") },
@@ -3497,6 +3507,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
 
+  // What New paths compares with, and what counts as answered.
+  function newPathsHint() {
+    const before = dashData.data_from ? (parseTs(dashData.from) - parseTs(dashData.data_from)) / 1000 : 0;
+    const days = before >= 1 ? fmtSpan(before) : "";
+    const filtered = Object.values(dash.filter || {}).some((v) => v != null && v !== "");
+    const by = L().own_5xx ? `, from a ${L().target.toLowerCase()}: an answer ${L().own_5xx} itself, such as its redirect from HTTP to HTTPS, isn't one` : "";
+    return `Paths that no log line before this range went to${days ? ` (the ${days} of logs before it` + (filtered ? ", with the same filters)" : ")") : ""}. ` +
+      `Answered ones (2xx or 3xx${by}) are a new route from a deploy, or something exposed that shouldn't be, such as a /.env that answered 200: look at those first. ` +
+      `The rest are mostly scanners probing. ${pathsHint()}. Click a row to filter by it.`;
+  }
+  // A group's heading: which group, and how many of it there are.
+  function newPathsGroup(res, r) {
+    const answered = r[res.columns.indexOf("answer")] === "answered";
+    const n = Number(r[res.columns.indexOf("of_these")]) || 0;
+    const shown = res.rows.filter((x) => x[res.columns.indexOf("answer")] === r[res.columns.indexOf("answer")]).length;
+    const what = answered ? "Answered" : "Not answered";
+    return `${what}: ${fmtInt(n)} new ${n === 1 ? "path" : "paths"}` + (n > shown ? `, the ${fmtInt(shown)} asked for most shown` : "");
+  }
   const uaRules = () => info && info.user_agents && info.user_agents.rules ? ` (${info.user_agents.rules})` : "";
   // What each kind of client means, for the kinds panel's rows.
   const uaKindDocs = () => Object.fromEntries(((info && info.user_agents && info.user_agents.kinds) || []).map((k) => [k.name, k.doc]));
@@ -3548,7 +3576,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const cls = p.trace || p.wide || p.latest ? "panel wide" : "panel";
     const failed = dashData.panel_errors && dashData.panel_errors[p.id];
     if (!panel) {
-      if (failed == null && !(dashData.pending || []).includes(p.id)) return null;
+      if (failed == null && !(dashData.pending || []).includes(p.id)) {
+        // absent: why a panel the engine left out isn't there, if it says.
+        const why = p.absent && p.absent();
+        if (!why) return null;
+        const card = el("section", { class: cls, "data-panel": p.id }, el("div", { class: "panel-head" }, el("h3", { text: title })));
+        if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
+        card.append(el("div", { class: "panel-empty", text: why }));
+        return card;
+      }
       const card = el("section", { class: cls + (failed == null ? " loading" : ""), "data-panel": p.id, "aria-busy": failed == null ? "true" : "false" },
         el("div", { class: "panel-head" }, el("h3", { text: title })));
       if (hint) card.append(el("div", { class: "panel-hint", text: hint }));
@@ -3580,7 +3616,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const keyCol = p.rowKey ? res.columns.indexOf("value") : p.valueCol ? Math.max(0, res.columns.indexOf(p.valueCol)) : 0;
     // sub: a column shown as a second line under the row's value.
     const subIdx = p.sub ? res.columns.indexOf(p.sub) : -1;
-    const shown = res.columns.map((_, i) => i !== keyIdx && i !== subIdx);
+    // hide: columns only for the page; group: a column whose value heads
+    // each run of rows, as groupText words it.
+    const hide = new Set(p.hide || []);
+    const groupIdx = p.group ? res.columns.indexOf(p.group) : -1;
+    const shown = res.columns.map((c, i) => i !== keyIdx && i !== subIdx && i !== groupIdx && !hide.has(c));
     const approx = approxCols(panel);
     const tips = p.tips ? p.tips() : null;
     const table = el("table", { class: "mini" });
@@ -3593,7 +3633,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const whoisCol = p.key === "client_ip" || (p.rowKey && res.rows.some((r) => String(r[keyIdx]) === "client_ip"));
     if (whoisCol) table.tHead.rows[0].append(el("th", { class: "act" }));
     const body = el("tbody");
+    const width = table.tHead.rows[0].cells.length;
+    let lastGroup;
     for (const r of res.rows) {
+      if (groupIdx >= 0 && r[groupIdx] !== lastGroup) {
+        lastGroup = r[groupIdx];
+        body.append(el("tr", { class: "group-row" }, el("th", { colspan: String(width), scope: "rowgroup", text: p.groupText ? p.groupText(res, r) : String(lastGroup) })));
+      }
       const value = r[keyCol];
       const key = p.rowKey ? String(r[keyIdx]) : p.key;
       const known = !p.rowKey || LINK_FILTERS.includes(key);
@@ -4761,14 +4807,22 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   // ------------------------------------------------------------ AWS cost
-  // What the range's traffic cost on AWS, for ALB and CloudFront tables,
-  // as the server works it out from the logs at list prices.
-  const COST_FORMATS = ["alb", "cloudfront"];
+  // What the range's traffic cost on AWS, for ALB, Classic ELB and
+  // CloudFront tables, as the server works it out from the logs at list
+  // prices. (NLB logs have no dashboard: their estimate is the cost
+  // command's.)
+  const COST_FORMATS = ["alb", "elb", "cloudfront"];
+  let costData = null; // the estimate on show, { cost, key }, for a report
   const LCU_RATES = {
     "new connections": "25 new connections a second",
     "active connections": "3,000 connections open in a minute",
     "processed bytes": "1 GB processed an hour (0.4 GB for Lambda)",
     "rule evaluations": "1,000 rule evaluations a second past the 10 free",
+  };
+  const NLCU_RATES = {
+    "new connections": "50 new TLS connections a second",
+    "active connections": "3,000 TLS connections open in a minute",
+    "processed bytes": "1 GB processed an hour",
   };
   let costCtrl = null;
 
@@ -4776,6 +4830,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const box = $("dash-cost");
     if (costCtrl) costCtrl.abort();
     costCtrl = null;
+    costData = null;
     if (!COST_FORMATS.includes(format)) { box.classList.add("hidden"); box.replaceChildren(); return; }
     const ctrl = (costCtrl = new AbortController());
     box.classList.add("loading");
@@ -4788,6 +4843,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
     if (ctrl !== costCtrl) return;
     costCtrl = null;
+    // For a report of this dashboard.
+    costData = c ? { cost: c, key: customKey(req) } : null;
     box.classList.remove("loading");
     box.classList.toggle("hidden", !c && !err);
     box.replaceChildren(err ? el("section", { class: "panel wide" }, el("div", { class: "panel-error", role: "alert", text: "What the traffic cost on AWS: " + err })) : c ? costPanel(c) : "");
@@ -4795,50 +4852,99 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   const fmtHours = (h) => h < 48 ? `${+h.toFixed(1)} ${h === 1 ? "hour" : "hours"}` : `${+(h / 24).toFixed(1)} days`;
 
+  // costTable is an estimate's rows as the panel and a report show them:
+  // [name, class] for each column, and each row's cells.
+  function costTable(c) {
+    if (c.kind === "alb" || c.kind === "nlb") {
+      const n = c.kind === "nlb" ? "NLCU" : "LCU";
+      const cols = [["Load balancer", ""], ["Region", ""], [c.kind === "nlb" ? "Connections" : "Requests", "n"], [n + "-hours", "n"], [`Most ${n}s`, "n"],
+        ["Set by", ""], ["Hour cost", "n"], [n + " cost", "n"], ["Cost", "n"]];
+      const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), +(it.lcu_hours || 0).toFixed(3) + "", +(it.peak_lcu || 0).toFixed(3) + "",
+        driverText(it), fmtDollars(it.hour_cost || 0), fmtDollars(it.lcu_cost || 0), fmtDollars(it.total)]);
+      return { cols, rows };
+    }
+    if (c.kind === "elb") {
+      const cols = [["Load balancer", ""], ["Region", ""], ["Requests", "n"], ["Processed", "n"], ["Hour cost", "n"], ["Data cost", "n"], ["Cost", "n"]];
+      const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), fmtBytes(it.bytes || 0),
+        fmtDollars(it.hour_cost || 0), fmtDollars(it.data_cost || 0), fmtDollars(it.total)]);
+      return { cols, rows };
+    }
+    const cols = [["Distribution", ""], ["Pricing regions", ""], ["Requests", "n"], ["HTTPS", "n"], ["Data out", "n"], ["Data out cost", "n"], ["Requests cost", "n"], ["Cost", "n"]];
+    const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), fmtInt(it.https || 0), fmtBytes(it.bytes), fmtDollars(it.transfer_cost || 0), fmtDollars(it.request_cost || 0), fmtDollars(it.total)]);
+    return { cols, rows };
+  }
+  const isLB = (c) => c.kind !== "cloudfront";
+  const costTitle = (c) => c.kind === "nlb" ? "What the load balancers' TLS listeners cost" : isLB(c) ? "What the load balancers cost" : "What CloudFront cost";
+  const costPeak = (c) => c.series.reduce((m, h) => (h.cost > m.cost ? h : m), { cost: 0 });
+  // The estimate's words: the total, the rate and the costliest hour.
+  const costSum = (c) => {
+    const peak = costPeak(c);
+    return `${fmtDollars(c.total)} in ${fmtHours(c.hours)}: ${fmtDollars(c.per_hour)} an hour, about ${fmtDollars(c.per_month)} a month at this rate.` +
+      (peak.cost > 0 && c.series.length > 1 ? ` The costliest hour, ${fmtWhen(parseTs(peak.hour))} UTC, came to ${fmtDollars(peak.cost)}.` : "");
+  };
+  const costWhat = (c) => (isLB(c) ? "load balancer" : "distribution");
+  const costIgnored = (c) => c.ignored && c.ignored.length ?
+    `Left out: the ${c.ignored.map((k) => filterLabel(k).toLowerCase()).join(", ")} ${c.ignored.length === 1 ? "filter" : "filters"}. A ${costWhat(c)} is billed for all it carries, so only the ${costWhat(c)} and source filters apply.` : "";
+  const costEmpty = (c) => `No ${c.kind === "nlb" ? "connections" : "requests"} in this range${isLB(c) ? ": each load balancer still costs " + fmtDollars(albHourly(c)) + " an hour it runs." : "."}`;
+  const costHow = (c) => c.kind === "alb" ? "An ALB is billed for each hour it runs and for its LCUs each hour: the most, that hour, of " +
+      Object.values(LCU_RATES).join("; ") + ", each of which makes one LCU."
+    : c.kind === "nlb" ? "An NLB is billed for each hour it runs and for its NLCUs each hour: for a TLS listener, the most, that hour, of " +
+      Object.values(NLCU_RATES).join("; ") + ", each of which makes one NLCU."
+    : "";
+
   function costPanel(c) {
-    const alb = c.kind === "alb";
-    const what = alb ? "load balancer" : "distribution";
+    const what = costWhat(c);
     const card = el("section", { class: "panel wide cost", "data-panel": "cost" },
-      el("div", { class: "panel-head" }, el("h3", { text: alb ? "What the load balancers cost" : "What CloudFront cost" })),
+      el("div", { class: "panel-head" }, el("h3", { text: costTitle(c) })),
       el("div", { class: "panel-hint", text: "An estimate from the logs, at list prices: " + c.prices + "." }));
-    const peak = c.series.reduce((m, h) => (h.cost > m.cost ? h : m), { cost: 0 });
+    const peak = costPeak(c);
     card.append(el("p", { class: "cost-sum" }, el("b", { text: fmtDollars(c.total) }), ` in ${fmtHours(c.hours)}: ${fmtDollars(c.per_hour)} an hour, about `,
       el("b", { text: fmtDollars(c.per_month) }), " a month at this rate.",
       peak.cost > 0 && c.series.length > 1 ? ` The costliest hour, ${fmtWhen(parseTs(peak.hour))} UTC, came to ${fmtDollars(peak.cost)}.` : ""));
-    if (c.ignored && c.ignored.length) {
-      card.append(el("div", { class: "panel-note quiet", text: `Left out: the ${c.ignored.map((k) => filterLabel(k).toLowerCase()).join(", ")} ${c.ignored.length === 1 ? "filter" : "filters"}. A ${what} is billed for all it carries, so only the ${what} and source filters apply.` }));
-    }
+    if (costIgnored(c)) card.append(el("div", { class: "panel-note quiet", text: costIgnored(c) }));
     if (!c.items.length) {
-      card.append(el("div", { class: "panel-empty", text: `No requests in this range${alb ? ": each load balancer still costs " + fmtDollars(albHourly(c)) + " an hour it runs." : "."}` }));
+      card.append(el("div", { class: "panel-empty", text: costEmpty(c) }));
     } else {
-      const cols = alb
-        ? [["Load balancer", ""], ["Region", ""], ["Requests", "n"], ["LCU-hours", "n"], ["Most LCUs", "n"], ["Set by", ""], ["Hour cost", "n"], ["LCU cost", "n"], ["Cost", "n"]]
-        : [["Distribution", ""], ["Pricing regions", ""], ["Requests", "n"], ["HTTPS", "n"], ["Data out", "n"], ["Data out cost", "n"], ["Requests cost", "n"], ["Cost", "n"]];
+      const { cols, rows } = costTable(c);
       const body = el("tbody");
-      for (const it of c.items) {
+      c.items.forEach((it, k) => {
         const active = dash.filter.group === it.name;
-        const cells = alb
-          ? [it.name, it.region, fmtInt(it.requests), +it.lcu_hours.toFixed(3) + "", +it.peak_lcu.toFixed(3) + "", driverText(it),
-            fmtDollars(it.hour_cost), fmtDollars(it.lcu_cost), fmtDollars(it.total)]
-          : [it.name, it.region, fmtInt(it.requests), fmtInt(it.https || 0), fmtBytes(it.bytes), fmtDollars(it.transfer_cost || 0), fmtDollars(it.request_cost || 0), fmtDollars(it.total)];
         const tr = el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${what} ${it.name}`,
           onclick: () => { if (!active) addFilter("group", it.name); } },
-          ...cells.map((t, i) => el("td", { class: cols[i][1], text: t })));
-        if (alb) tr.title += "\n" + lcuText(it);
+          ...rows[k].map((t, i) => el("td", { class: cols[i][1], text: t })));
+        if (c.kind === "alb" || c.kind === "nlb") tr.title += "\n" + lcuText(it, c.kind === "nlb" ? NLCU_RATES : LCU_RATES);
         body.append(tr);
-      }
+      });
       card.append(el("div", { class: "mini-wrap" }, el("table", { class: "mini cost-grid" },
         el("thead", {}, el("tr", {}, ...cols.map(([n, k]) => el("th", { class: k, text: n })))), body)));
     }
     card.append(el("details", { class: "cost-how" }, el("summary", { text: "How this is worked out" }),
-      alb ? el("p", { text: "An ALB is billed for each hour it runs and for its LCUs each hour: the most, that hour, of " +
-        Object.values(LCU_RATES).join("; ") + ", each of which makes one LCU." }) : "",
+      costHow(c) ? el("p", { text: costHow(c) }) : "",
       el("ul", {}, ...c.assumptions.map((a) => el("li", { text: a })))));
     return card;
   }
 
+  // costReport is the estimate as a report's panel, if the dashboard
+  // showed one for d: the hint says what the panel's words and "How this
+  // is worked out" say.
+  function costReport(d) {
+    if (!costData || costData.key !== customKey({ table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter })) return null;
+    const c = costData.cost;
+    const { cols, rows } = costTable(c);
+    const hint = [`An estimate from the logs, at list prices: ${c.prices}.`, costSum(c), costIgnored(c), costHow(c), ...c.assumptions].filter(Boolean).join(" ");
+    return {
+      id: "cost", wide: true, title: costTitle(c), hint, empty: costEmpty(c),
+      cols: cols.map(([name, k], i) => ({ name, i, numeric: k === "n" })), rows, bars: -1, raw: rows.map((r) => [...r]), sql: "",
+      columns: cols.map(([n]) => n), cell: (v) => (v == null ? "" : String(v)),
+    };
+  }
+
   // The hourly price of the first load balancer, for an empty range.
-  const albHourly = (c) => (c.items[0] && c.items[0].price ? c.items[0].price.hour : 0.0225);
+  const albHourly = (c) => {
+    const it = c.items[0];
+    if (it && (it.price || it.elb_price)) return (it.price || it.elb_price).hour;
+    return c.kind === "elb" ? 0.025 : 0.0225;
+  };
 
   // What set a load balancer's LCUs, and how often.
   function driverText(it) {
@@ -4848,8 +4954,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   // Each dimension's LCUs on average, for a row's tooltip.
-  function lcuText(it) {
-    return "LCUs on average: " + Object.keys(LCU_RATES).map((d) => `${d} ${+(it.avg_lcu[d] || 0).toPrecision(3)}`).join(", ");
+  function lcuText(it, rates) {
+    return "LCUs on average: " + Object.keys(rates).map((d) => `${d} ${+((it.avg_lcu || {})[d] || 0).toPrecision(3)}`).join(", ");
   }
 
   // ------------------------------------------------- pinned saved queries

@@ -52,9 +52,9 @@ func parseAnomalyRule(s string) (AlertRule, bool, error) {
 		r.Text += ":" + which
 	}
 	if m[2] != "" {
-		n, _ := strconv.Atoi(m[2])
-		r.Window = time.Duration(n) * map[string]time.Duration{"m": time.Minute, "h": time.Hour}[strings.ToLower(m[3])]
-		if r.Window < anomalyBucket || r.Window > 24*time.Hour || r.Window%anomalyBucket != 0 {
+		var ok bool
+		r.Window, ok = ruleWindow(m[2], m[3])
+		if !ok || r.Window < anomalyBucket || r.Window%anomalyBucket != 0 {
 			return AlertRule{}, true, fmt.Errorf("alert %q: give how long in 5-minute steps, from 5m to 24h", s)
 		}
 		if r.Window != defaultAnomalyWindow {

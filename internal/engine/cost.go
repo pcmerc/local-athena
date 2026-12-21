@@ -8,10 +8,13 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
-// What the logs' traffic costs on AWS: an Application Load Balancer's hours
-// and LCUs, or CloudFront's data out and requests, at list prices (see
+// What the logs' traffic costs on AWS: an Application or Network Load
+// Balancer's hours and LCUs, a Classic Load Balancer's hours and bytes, or
+// CloudFront's data out and requests, at list prices (see
 // costprices.go), worked out from the access logs alone. It is an estimate:
 // the logs don't say everything a bill counts, and what they leave out is
 // said with the figures.
@@ -32,27 +35,43 @@ import (
 //     request free: the listener rules a request went through, in priority
 //     order, to the one that matched, of those the logs show matching.
 //
+// A Network Load Balancer is billed the same way, in NLCUs, whose rates
+// depend on the listener. Its access logs are of TLS listeners alone, a
+// line a connection, so only TLS traffic is estimated, by the TLS rates:
+// 50 new connections a second, 3,000 active a minute, and 1 GB processed
+// an hour. TCP and UDP listeners' traffic isn't logged, so isn't counted.
+//
+// A Classic Load Balancer is billed every hour it runs and for each GB it
+// processes: the bytes received and sent.
+//
 // CloudFront bills the bytes it sends to viewers, at the price of the edge
 // location's region and in tiers by the month's volume, and every HTTP and
 // HTTPS request.
 
 // costKinds are the tables a cost estimate knows, by format.
-var costKinds = map[string]string{"alb": "alb", "cloudfront": "cloudfront"}
+var costKinds = map[string]string{"alb": "alb", "nlb": "nlb", "elb": "elb", "cloudfront": "cloudfront"}
 
-// CostKind is the estimate a table of this format gets ("alb" or
-// "cloudfront"), or "".
+// CostKind is the estimate a table of this format gets ("alb", "nlb",
+// "elb" or "cloudfront"), or "".
 func CostKind(format string) string { return costKinds[format] }
 
-// CostTables are the tables a cost estimate is made for: ALB and
-// CloudFront logs.
+// CostTables are the tables a cost estimate is made for: ALB, NLB, Classic
+// ELB and CloudFront logs.
 func (e *Engine) CostTables() []string {
 	var out []string
 	for _, t := range e.tablesNow() {
-		if CostKind(t.format.Name) != "" && t.format.Dash != nil {
+		if costable(t) {
 			out = append(out, t.name)
 		}
 	}
 	return out
+}
+
+// costable says whether a table gets an estimate: one with a dashboard,
+// or NLB logs, which have none.
+func costable(t *tableSet) bool {
+	k := CostKind(t.format.Name)
+	return k != "" && (t.format.Dash != nil || k == "nlb")
 }
 
 // albIdle is the idle timeout a connection stays open for after its last
@@ -66,7 +85,7 @@ const (
 
 // Cost is an estimate of what the traffic in a range cost.
 type Cost struct {
-	Kind  string `json:"kind"` // alb or cloudfront
+	Kind  string `json:"kind"` // alb, nlb, elb or cloudfront
 	Table string `json:"table"`
 	From  string `json:"from"`
 	To    string `json:"to"`
@@ -97,10 +116,11 @@ type CostItem struct {
 	Requests int64   `json:"requests"`
 	Bytes    int64   `json:"bytes"`
 
-	// ALB: its hours and their cost, its LCU-hours and theirs, the most
-	// LCUs an hour, and the dimension that set the LCUs (Driver, most
-	// LCU-hours) with each one's share of them, and the LCUs each
-	// dimension came to on average.
+	// ALB and NLB: its hours and their cost, its LCU-hours (NLCU-hours)
+	// and theirs, the most LCUs an hour, and the dimension that set the
+	// LCUs (Driver, most LCU-hours) with each one's share of them, and the
+	// LCUs each dimension came to on average. Classic: its hours and their
+	// cost too.
 	Hours    float64            `json:"hours,omitempty"`
 	HourCost float64            `json:"hour_cost,omitempty"`
 	LCUHours float64            `json:"lcu_hours,omitempty"`
@@ -110,6 +130,10 @@ type CostItem struct {
 	Drivers  map[string]float64 `json:"drivers,omitempty"`
 	AvgLCU   map[string]float64 `json:"avg_lcu,omitempty"`
 	Price    *ALBPrice          `json:"price,omitempty"`
+
+	// Classic: the cost of the bytes it processed, and its prices.
+	DataCost float64   `json:"data_cost,omitempty"`
+	ELBPrice *ELBPrice `json:"elb_price,omitempty"`
 
 	// CloudFront: data out and its cost, the requests (HTTPS of them) and
 	// theirs, by pricing region too.
@@ -147,30 +171,84 @@ const (
 
 var lcuDims = []string{dimNewConns, dimActive, dimBytes, dimRules}
 
+// nlbDims are an NLB's, for TLS listeners: no rules.
+var nlbDims = []string{dimNewConns, dimActive, dimBytes}
+
+// costTarget is what an estimate reads: its table and range, and the
+// filters asked for.
+type costTarget struct {
+	tbl      *tableSet
+	spec     *logformat.Dash // nil for NLB logs
+	from, to time.Time
+	filter   DashboardFilter
+}
+
+// costScope works out req's table and range, and the load balancer (or
+// distribution) and source filters as conditions on the table: those an
+// estimate applies.
+func (e *Engine) costScope(ctx context.Context, req DashboardRequest) (*costTarget, []string, error) {
+	// NLB logs have no dashboard: their own range and filters.
+	for _, t := range e.tablesNow() {
+		if req.Table == "" || !strings.EqualFold(req.Table, t.name) || t.format.Dash != nil || !costable(t) {
+			continue
+		}
+		if err := req.Filter.check(); err != nil {
+			return nil, nil, err
+		}
+		_, _, from, to, err := e.dashRange(ctx, t.name, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		var conds []string
+		if req.Filter.Group != "" {
+			conds = append(conds, "elb = "+quote(req.Filter.Group))
+		}
+		if conds, err = e.sourceCond(conds, req.Filter.Source, quote); err != nil {
+			return nil, nil, err
+		}
+		return &costTarget{tbl: t, from: from, to: to, filter: req.Filter}, conds, nil
+	}
+	sc, err := e.scope(ctx, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !costable(sc.tbl) || sc.spec == nil {
+		return nil, nil, nil
+	}
+	keep := DashboardFilter{Group: sc.filter.Group, Source: sc.filter.Source}
+	conds, err := e.filterConds(sc.spec, nil, sc.tbl.name, keep, quote)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &costTarget{tbl: sc.tbl, spec: sc.spec, from: sc.from, to: sc.to, filter: sc.filter}, conds, nil
+}
+
 // Cost estimates what the traffic of req's table cost in req's range: of
 // the load balancer or distribution its filter picks, or all of them. Only
 // that filter (and the source) is applied: the rest are named in Ignored.
 // It is nil, with no error, for a table with no estimate.
 func (e *Engine) Cost(ctx context.Context, req DashboardRequest) (*Cost, error) {
-	sc, err := e.scope(ctx, req)
-	if err != nil {
+	sc, conds, err := e.costScope(ctx, req)
+	if err != nil || sc == nil {
 		return nil, err
 	}
+	return e.costOf(ctx, sc, conds)
+}
+
+// costOf is the estimate for sc's table and range, of the rows conds keep.
+func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string) (*Cost, error) {
 	kind := CostKind(sc.tbl.format.Name)
-	if kind == "" || sc.spec == nil {
-		return nil, nil
-	}
-	keep := DashboardFilter{Group: sc.filter.Group, Source: sc.filter.Source}
-	conds, err := e.filterConds(sc.spec, nil, sc.tbl.name, keep, quote)
-	if err != nil {
-		return nil, err
-	}
 	c := &Cost{Kind: kind, Table: sc.tbl.name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339),
 		Hours: sc.to.Sub(sc.from).Hours(), Ignored: ignoredFilters(sc.filter)}
 	where := strings.Join(append([]string{fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))}, conds...), "\n  AND ")
+	var err error
 	switch kind {
 	case "alb":
 		err = e.albCost(ctx, c, sc, where)
+	case "nlb":
+		err = e.nlbCost(ctx, c, sc, where)
+	case "elb":
+		err = e.elbCost(ctx, c, sc, where)
 	case "cloudfront":
 		err = e.cloudFrontCost(ctx, c, sc, where)
 	}
@@ -231,7 +309,7 @@ func rangeHours(from, to time.Time) []time.Time {
 }
 
 // albCost fills c in for an ALB table.
-func (e *Engine) albCost(ctx context.Context, c *Cost, sc *dashScope, where string) error {
+func (e *Engine) albCost(ctx context.Context, c *Cost, sc *costTarget, where string) error {
 	t := sc.tbl.name
 	// Each hour of each load balancer: its requests, bytes (to targets
 	// other than Lambda, and to Lambda), the rule evaluations past the free
@@ -242,9 +320,7 @@ func (e *Engine) albCost(ctx context.Context, c *Cost, sc *dashScope, where stri
          coalesce(received_bytes, 0) + coalesce(sent_bytes, 0) AS bytes,
          target_ip IS NULL AND coalesce(target_processing_time, -1) >= 0 AS lambda,
          TRY_CAST(matched_rule_priority AS INTEGER) AS rule,
-         coalesce(NULLIF(regexp_extract(target_group_arn, '^arn:[a-z-]+:elasticloadbalancing:([a-z0-9-]+):', 1), ''),
-                  NULLIF(regexp_extract(chosen_cert_arn, '^arn:[a-z-]+:acm:([a-z0-9-]+):', 1), ''),
-                  NULLIF(regexp_extract(source_file, '/elasticloadbalancing/([a-z]{2}(-[a-z]+)+-[0-9]+)/', 1), '')) AS region
+         %[5]s AS region
   FROM %[1]s
   WHERE %[2]s AND elb IS NOT NULL
 ),
@@ -269,16 +345,278 @@ FROM r
 LEFT JOIN ranks USING (elb, rule)
 LEFT JOIN conns USING (elb, hour)
 GROUP BY r.elb, r.hour
-ORDER BY r.elb, r.hour`, t, where, int(albIdle.Seconds()), albFree)
+ORDER BY r.elb, r.hour`, t, where, int(albIdle.Seconds()), albFree,
+		lbRegion(`NULLIF(regexp_extract(target_group_arn, '^arn:[a-z-]+:elasticloadbalancing:([a-z0-9-]+):', 1), '')`,
+			`NULLIF(regexp_extract(chosen_cert_arn, '^arn:[a-z-]+:acm:([a-z0-9-]+):', 1), '')`))
+	rows, err := e.db.QueryContext(ctx, q)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var hours []lcuHour
+	for rows.Next() {
+		var h lcuHour
+		var bytes, lambda, evals, conns int64
+		var openS float64
+		if err := rows.Scan(&h.name, &h.hour, &h.region, &h.requests, &bytes, &lambda, &evals, &conns, &openS); err != nil {
+			return err
+		}
+		h.bytes = bytes + lambda
+		h.lcu = map[string]float64{
+			dimNewConns: float64(conns) / (25 * 3600),
+			dimActive:   openS / 3600 / 3000,
+			dimBytes:    (float64(bytes) + float64(lambda)/0.4) / gib,
+			dimRules:    float64(evals) / 3600 / 1000,
+		}
+		hours = append(hours, h)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var override *ALBPrice
+	if e.opts.CostPrices != nil {
+		override = e.opts.CostPrices.ALB
+	}
+	guessed, unpriced := lcuEstimate(c, sc.from, sc.to, hours, lcuDims, albPrices, override)
+	if override != nil {
+		c.Prices = fmt.Sprintf("--alb-price: $%s an hour and $%s an LCU-hour", priceText(override.Hour), priceText(override.LCU))
+	} else {
+		c.Prices = "AWS list prices of " + CostPricesAsOf + ", by each load balancer's region (--alb-price for your own)"
+	}
+	c.Assumptions = []string{
+		"New connections are the client address and port pairs of each hour: the requests a keep-alive connection carries share one.",
+		fmt.Sprintf("A connection is open from its first request to its last, and %d seconds after (the default idle timeout).", int(albIdle.Seconds())),
+		"Processed bytes are those received and sent; requests a target answered with no target address went to Lambda, 0.4 GB an LCU.",
+		fmt.Sprintf("Rule evaluations count the rules a request went through to the one that matched, of those the logs show matching, past the first %d free.", albFree),
+		"Hours are counted for the range, part hours in part; AWS bills each hour or part of one, those without logs too.",
+		"Not counted: the free tier, LCU reservations, data transfer out of the region (billed apart), and AWS WAF.",
+	}
+	c.Assumptions = append(c.Assumptions, regionNotes(guessed, unpriced)...)
+	return nil
+}
+
+// regionNotes say which load balancers were priced as the default region:
+// those whose logs don't say theirs, and those with no built-in price.
+func regionNotes(guessed bool, unpriced map[string]bool) []string {
+	var out []string
+	if guessed {
+		out = append(out, "The logs don't say every load balancer's region: those are priced as "+albDefaultRegion+".")
+	}
+	if len(unpriced) > 0 {
+		var rs []string
+		for r := range unpriced {
+			rs = append(rs, r)
+		}
+		sort.Strings(rs)
+		out = append(out, "No list price is built in for "+strings.Join(rs, ", ")+": priced as "+albDefaultRegion+".")
+	}
+	return out
+}
+
+// lcuHour is one hour of one load balancer billed by capacity units: its
+// requests and bytes, and the units each dimension would come to were the
+// logs to cover the whole hour.
+type lcuHour struct {
+	name     string
+	hour     time.Time
+	region   *string
+	requests int64
+	bytes    int64
+	lcu      map[string]float64
+}
+
+// lcuEstimate fills c's items and series in from hours, in name order:
+// each load balancer's hours, at its region's price in prices (override's,
+// if given), and its LCUs, the most of dims each hour. It says whether
+// some region was guessed, and the regions with no price.
+func lcuEstimate(c *Cost, from, to time.Time, hours []lcuHour, dims []string, prices map[string]ALBPrice, override *ALBPrice) (bool, map[string]bool) {
+	by := map[string][]lcuHour{}
+	regions := map[string]string{}
+	var order []string
+	for _, h := range hours {
+		if _, ok := by[h.name]; !ok {
+			order = append(order, h.name)
+		}
+		by[h.name] = append(by[h.name], h)
+		if h.region != nil && regions[h.name] == "" {
+			regions[h.name] = *h.region
+		}
+	}
+	span := rangeHours(from, to)
+	series := make([]float64, len(span))
+	guessed, unpriced := false, map[string]bool{}
+	for _, name := range order {
+		region := regions[name]
+		if region == "" {
+			region, guessed = albDefaultRegion, true
+		}
+		price, ok := prices[region]
+		if override != nil {
+			price, ok = *override, true
+		}
+		if !ok {
+			price, unpriced[region] = prices[albDefaultRegion], true
+		}
+		it := CostItem{Name: name, Region: region, Hours: c.Hours, Drivers: map[string]float64{}, AvgLCU: map[string]float64{}, Price: &price}
+		it.HourCost = c.Hours * price.Hour
+		at := map[int64]lcuHour{}
+		for _, h := range by[name] {
+			at[h.hour.Unix()] = h
+			it.Requests += h.requests
+			it.Bytes += h.bytes
+		}
+		for i, hr := range span {
+			f := hourSpan(hr, from, to)
+			series[i] += f * price.Hour
+			h, ok := at[hr.Unix()]
+			if !ok || f <= 0 {
+				continue
+			}
+			// The logs cover f of the hour: rates are per hour of that.
+			top, most := dims[0], -1.0
+			for _, d := range dims {
+				lcu := h.lcu[d] / f
+				it.AvgLCU[d] += lcu * f
+				if lcu > most {
+					top, most = d, lcu
+				}
+			}
+			it.LCUHours += most * f
+			it.Drivers[top] += most * f
+			it.PeakLCU = math.Max(it.PeakLCU, most)
+			series[i] += most * f * price.LCU
+		}
+		it.LCUCost = it.LCUHours * price.LCU
+		it.Total = it.HourCost + it.LCUCost
+		best := -1.0
+		for _, d := range dims {
+			if c.Hours > 0 {
+				it.AvgLCU[d] /= c.Hours
+			}
+			if it.LCUHours > 0 {
+				it.Drivers[d] /= it.LCUHours
+			}
+			if it.Drivers[d] > best {
+				it.Driver, best = d, it.Drivers[d]
+			}
+		}
+		c.Items = append(c.Items, it)
+	}
+	for i, hr := range span {
+		c.Series = append(c.Series, CostHour{Hour: hr.Format(time.RFC3339), Cost: series[i]})
+	}
+	return guessed, unpriced
+}
+
+// lbRegion is SQL for a load balancer's region, from where its logs were
+// (AWSLogs/…/elasticloadbalancing/REGION/…), after the ARNs in arns, if
+// any say it.
+func lbRegion(arns ...string) string {
+	var parts []string
+	for _, a := range arns {
+		parts = append(parts, a)
+	}
+	parts = append(parts, `NULLIF(regexp_extract(source_file, '/elasticloadbalancing/([a-z]{2}(-[a-z]+)+-[0-9]+)/', 1), '')`)
+	return "coalesce(" + strings.Join(parts, ",\n                  ") + ")"
+}
+
+// nlbCost fills c in for an NLB table: its TLS listeners' connections, a
+// log line each, written when the connection closed. Each is open from
+// when it was made (tls_connection_creation_time, else its end less its
+// duration) to then; each hour of the range gets the time it was open in
+// it, and its bytes in that share of its whole time open.
+func (e *Engine) nlbCost(ctx context.Context, c *Cost, sc *costTarget, where string) error {
+	q := fmt.Sprintf(`WITH c AS (
+  SELECT elb, time AS t1,
+         coalesce(tls_connection_creation_time,
+                  CASE WHEN tcp_connection_time_ms >= 0 THEN time - to_milliseconds(CAST(tcp_connection_time_ms AS BIGINT)) END,
+                  time) AS t0,
+         (coalesce(received_bytes, 0) + coalesce(sent_bytes, 0))::DOUBLE AS bytes,
+         %[3]s AS region
+  FROM %[1]s
+  WHERE %[2]s AND elb IS NOT NULL
+), s AS (
+  SELECT *, greatest(least(t0, t1), %[4]s) AS a, least(t1, %[5]s) AS b FROM c
+), h AS (
+  SELECT *, unnest(range(time_bucket(INTERVAL 1 HOUR, a), greatest(b, a + INTERVAL 1 MICROSECOND), INTERVAL 1 HOUR)) AS hour
+  FROM s
+), o AS (
+  SELECT *, greatest(epoch(least(b, hour + INTERVAL 1 HOUR) - greatest(a, hour)), 0) AS open_s,
+         greatest(epoch(t1 - least(t0, t1)), 0) AS total_s
+  FROM h
+)
+SELECT elb, hour, mode(region) AS region,
+       count(*) FILTER (WHERE t0 >= greatest(hour, %[4]s) AND t0 < hour + INTERVAL 1 HOUR) AS conns,
+       coalesce(sum(open_s), 0)::DOUBLE AS open_s,
+       coalesce(sum(CASE WHEN total_s > 0 THEN bytes * open_s / total_s ELSE bytes END), 0)::DOUBLE AS bytes,
+       count(*) FILTER (WHERE t1 >= hour AND t1 < hour + INTERVAL 1 HOUR) AS closed
+FROM o
+GROUP BY elb, hour
+ORDER BY elb, hour`, sc.tbl.name, where, lbRegion(`NULLIF(regexp_extract(cert_arn, '^arn:[a-z-]+:acm:([a-z0-9-]+):', 1), '')`),
+		tsLiteral(sc.from), tsLiteral(sc.to))
+	rows, err := e.db.QueryContext(ctx, q)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var hours []lcuHour
+	for rows.Next() {
+		var h lcuHour
+		var conns int64
+		var openS, bytes float64
+		if err := rows.Scan(&h.name, &h.hour, &h.region, &conns, &openS, &bytes, &h.requests); err != nil {
+			return err
+		}
+		h.bytes = int64(math.Round(bytes))
+		h.lcu = map[string]float64{
+			dimNewConns: float64(conns) / (50 * 3600),
+			dimActive:   openS / 3600 / 3000,
+			dimBytes:    bytes / gib,
+		}
+		hours = append(hours, h)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var override *ALBPrice
+	if e.opts.CostPrices != nil {
+		override = e.opts.CostPrices.NLB
+	}
+	guessed, unpriced := lcuEstimate(c, sc.from, sc.to, hours, nlbDims, nlbPrices, override)
+	if override != nil {
+		c.Prices = fmt.Sprintf("--nlb-price: $%s an hour and $%s an NLCU-hour", priceText(override.Hour), priceText(override.LCU))
+	} else {
+		c.Prices = "AWS list prices of " + CostPricesAsOf + ", by each load balancer's region (--nlb-price for your own)"
+	}
+	c.Assumptions = []string{
+		"TLS listeners only: an NLB's access logs are of its TLS connections, so the traffic of its TCP and UDP listeners isn't in them, and isn't counted.",
+		"Requests here are connections: a log line each, written when it closed. Those still open at the end of the range aren't in the logs yet.",
+		"NLCUs are TLS's: 50 new connections a second, 3,000 active a minute, or 1 GB processed an hour, the most of the three each hour.",
+		"A connection is open from when it was made to when it closed; its bytes, received and sent as the logs give them (before encryption), are spread over that time.",
+		"Hours are counted for the range, part hours in part; AWS bills each hour or part of one, those without logs too.",
+		"Not counted: the free tier, LCU reservations, data transfer out of the region or between zones (billed apart).",
+	}
+	c.Assumptions = append(c.Assumptions, regionNotes(guessed, unpriced)...)
+	return nil
+}
+
+// elbCost fills c in for a Classic Load Balancer table: each load
+// balancer's hours, and the GB it processed (received and sent).
+func (e *Engine) elbCost(ctx context.Context, c *Cost, sc *costTarget, where string) error {
+	q := fmt.Sprintf(`SELECT elb_name, time_bucket(INTERVAL 1 HOUR, time) AS hour, mode(%[3]s) AS region, count(*) AS requests,
+       coalesce(sum(coalesce(received_bytes, 0) + coalesce(sent_bytes, 0)), 0)::BIGINT AS bytes
+FROM %[1]s
+WHERE %[2]s AND elb_name IS NOT NULL
+GROUP BY ALL
+ORDER BY 1, 2`, sc.tbl.name, where, lbRegion())
 	rows, err := e.db.QueryContext(ctx, q)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	type hourly struct {
-		hour                                  time.Time
-		requests, bytes, lambda, evals, conns int64
-		openS                                 float64
+		hour            time.Time
+		requests, bytes int64
 	}
 	by := map[string][]hourly{}
 	regions := map[string]string{}
@@ -287,7 +625,7 @@ ORDER BY r.elb, r.hour`, t, where, int(albIdle.Seconds()), albFree)
 		var name string
 		var region *string
 		var h hourly
-		if err := rows.Scan(&name, &h.hour, &region, &h.requests, &h.bytes, &h.lambda, &h.evals, &h.conns, &h.openS); err != nil {
+		if err := rows.Scan(&name, &h.hour, &region, &h.requests, &h.bytes); err != nil {
 			return err
 		}
 		if _, ok := by[name]; !ok {
@@ -301,106 +639,68 @@ ORDER BY r.elb, r.hour`, t, where, int(albIdle.Seconds()), albFree)
 	if err := rows.Err(); err != nil {
 		return err
 	}
-
-	override := e.opts.CostPrices != nil && e.opts.CostPrices.ALB != nil
-	hours := rangeHours(sc.from, sc.to)
-	series := make([]float64, len(hours))
+	var override *ELBPrice
+	if e.opts.CostPrices != nil {
+		override = e.opts.CostPrices.ELB
+	}
+	span := rangeHours(sc.from, sc.to)
+	idx := map[int64]int{}
+	series := make([]float64, len(span))
+	for i, hr := range span {
+		idx[hr.Unix()] = i
+	}
 	guessed, unpriced := false, map[string]bool{}
 	for _, name := range order {
 		region := regions[name]
 		if region == "" {
 			region, guessed = albDefaultRegion, true
 		}
-		price, ok := albPrices[region]
-		if override {
-			price, ok = *e.opts.CostPrices.ALB, true
+		price, ok := elbPrices[region]
+		if override != nil {
+			price, ok = *override, true
 		}
 		if !ok {
-			price, unpriced[region] = albPrices[albDefaultRegion], true
+			price, unpriced[region] = elbPrices[albDefaultRegion], true
 		}
-		it := CostItem{Name: name, Region: region, Hours: c.Hours, Drivers: map[string]float64{}, AvgLCU: map[string]float64{}, Price: &price}
+		it := CostItem{Name: name, Region: region, Hours: c.Hours, ELBPrice: &price}
 		it.HourCost = c.Hours * price.Hour
-		at := map[int64]hourly{}
 		for _, h := range by[name] {
-			at[h.hour.Unix()] = h
 			it.Requests += h.requests
-			it.Bytes += h.bytes + h.lambda
-		}
-		for i, hr := range hours {
-			f := hourSpan(hr, sc.from, sc.to)
-			series[i] += f * price.Hour
-			h, ok := at[hr.Unix()]
-			if !ok || f <= 0 {
-				continue
-			}
-			// The logs cover f of the hour: rates are per hour of that.
-			lcu := map[string]float64{
-				dimNewConns: float64(h.conns) / f / (25 * 3600),
-				dimActive:   h.openS / f / 3600 / 3000,
-				dimBytes:    (float64(h.bytes) + float64(h.lambda)/0.4) / f / gib,
-				dimRules:    float64(h.evals) / f / 3600 / 1000,
-			}
-			top, most := dimNewConns, -1.0
-			for _, d := range lcuDims {
-				it.AvgLCU[d] += lcu[d] * f
-				if lcu[d] > most {
-					top, most = d, lcu[d]
-				}
-			}
-			it.LCUHours += most * f
-			it.Drivers[top] += most * f
-			it.PeakLCU = math.Max(it.PeakLCU, most)
-			series[i] += most * f * price.LCU
-		}
-		it.LCUCost = it.LCUHours * price.LCU
-		it.Total = it.HourCost + it.LCUCost
-		best := -1.0
-		for _, d := range lcuDims {
-			if c.Hours > 0 {
-				it.AvgLCU[d] /= c.Hours
-			}
-			if it.LCUHours > 0 {
-				it.Drivers[d] /= it.LCUHours
-			}
-			if it.Drivers[d] > best {
-				it.Driver, best = d, it.Drivers[d]
+			it.Bytes += h.bytes
+			if i, ok := idx[h.hour.Unix()]; ok {
+				series[i] += float64(h.bytes) / gib * price.GB
 			}
 		}
+		for i, hr := range span {
+			series[i] += hourSpan(hr, sc.from, sc.to) * price.Hour
+		}
+		it.DataCost = float64(it.Bytes) / gib * price.GB
+		it.Total = it.HourCost + it.DataCost
 		c.Items = append(c.Items, it)
 	}
-	for i, hr := range hours {
+	for i, hr := range span {
 		c.Series = append(c.Series, CostHour{Hour: hr.Format(time.RFC3339), Cost: series[i]})
 	}
-
-	if override {
-		c.Prices = fmt.Sprintf("--alb-price: $%s an hour and $%s an LCU-hour", priceText(e.opts.CostPrices.ALB.Hour), priceText(e.opts.CostPrices.ALB.LCU))
+	if override != nil {
+		c.Prices = fmt.Sprintf("--elb-price: $%s an hour and $%s a GB", priceText(override.Hour), priceText(override.GB))
 	} else {
-		c.Prices = "AWS list prices of " + CostPricesAsOf + ", by each load balancer's region (--alb-price for your own)"
+		c.Prices = "AWS list prices of " + CostPricesAsOf + ", by each load balancer's region (--elb-price for your own)"
 	}
 	c.Assumptions = []string{
-		"New connections are the client address and port pairs of each hour: the requests a keep-alive connection carries share one.",
-		fmt.Sprintf("A connection is open from its first request to its last, and %d seconds after (the default idle timeout).", int(albIdle.Seconds())),
-		"Processed bytes are those received and sent; requests a target answered with no target address went to Lambda, 0.4 GB an LCU.",
-		fmt.Sprintf("Rule evaluations count the rules a request went through to the one that matched, of those the logs show matching, past the first %d free.", albFree),
+		"A Classic Load Balancer is billed for each hour it runs and each GB it processes: the bytes received and sent, as the logs give them (bodies, without headers, so a little low).",
 		"Hours are counted for the range, part hours in part; AWS bills each hour or part of one, those without logs too.",
-		"Not counted: the free tier, LCU reservations, data transfer out of the region (billed apart), and AWS WAF.",
+		"Not counted: the free tier, and data transfer out of the region (billed apart).",
 	}
 	if guessed {
-		c.Assumptions = append(c.Assumptions, "The logs don't say every load balancer's region: those are priced as "+albDefaultRegion+".")
+		c.Assumptions = append(c.Assumptions, "The logs' folders don't say every load balancer's region: those are priced as "+albDefaultRegion+".")
+		guessed = false
 	}
-	if len(unpriced) > 0 {
-		var rs []string
-		for r := range unpriced {
-			rs = append(rs, r)
-		}
-		sort.Strings(rs)
-		c.Assumptions = append(c.Assumptions, "No list price is built in for "+strings.Join(rs, ", ")+": priced as "+albDefaultRegion+".")
-	}
+	c.Assumptions = append(c.Assumptions, regionNotes(guessed, unpriced)...)
 	return nil
 }
 
 // cloudFrontCost fills c in for a CloudFront table.
-func (e *Engine) cloudFrontCost(ctx context.Context, c *Cost, sc *dashScope, where string) error {
+func (e *Engine) cloudFrontCost(ctx context.Context, c *Cost, sc *costTarget, where string) error {
 	t := sc.tbl.name
 	group := sc.spec.Group
 	q := fmt.Sprintf(`SELECT coalesce(CAST(%[3]s AS VARCHAR), '') AS dist, upper(left(location, 3)) AS edge,
