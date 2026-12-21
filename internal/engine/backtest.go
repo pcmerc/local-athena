@@ -83,6 +83,9 @@ type Backtest struct {
 	// Again: for suspects, the times it would have told of more while
 	// already firing.
 	Again int `json:"again,omitempty"`
+	// Silenced: of the times it fired, those that started in a maintenance
+	// window (--maintenance), so would not have been sent.
+	Silenced int `json:"silenced,omitempty"`
 	// Episodes: each time it fired, oldest first (End "" if still firing at
 	// the end); at most maxBacktestEpisodes, the newest. More counts the
 	// earlier ones left out.
@@ -474,10 +477,19 @@ type btState struct {
 	peak       float64
 	worst      float64
 	hasWorst   bool
+	// maint: the maintenance windows, which silence what starts in them.
+	maint []Maintenance
 }
 
 func newBTState(r AlertRule, quiet time.Duration, res *Backtest) *btState {
 	return &btState{r: r, quiet: quiet, res: res}
+}
+
+// state is a new btState for r, with the run's quiet time and maintenance.
+func (b *btRun) state(r AlertRule, res *Backtest) *btState {
+	st := newBTState(r, b.quiet, res)
+	st.maint = b.e.opts.Maintenance
+	return st
 }
 
 // worse says whether v is worse than than: higher for a > rule.
@@ -532,6 +544,13 @@ func (s *btState) start(now time.Time, v float64, text string) {
 	s.ep = &AlertEpisode{Rule: s.r.Text, Table: s.res.Table, Start: rfc(now), Value: text, Peak: text, start: now}
 	s.peak = v
 	s.res.Fired++
+	for _, m := range s.maint {
+		if _, ok := m.At(now); ok {
+			s.ep.Silenced = "maintenance window " + m.Text
+			s.res.Silenced++
+			break
+		}
+	}
 }
 
 // end ends the episode at at: resolved then, or still firing when the
@@ -566,7 +585,7 @@ func (b *btRun) replayCounts(r AlertRule, ms, all *minuteSeries, res *Backtest) 
 		tooShort(res, r.Window)
 		return
 	}
-	st := newBTState(r, b.quiet, res)
+	st := b.state(r, res)
 	var prev measurement
 	have := false
 	for s := s0; s <= s1; s++ {
@@ -599,7 +618,7 @@ func (b *btRun) replayBurn(r AlertRule, ms, all *minuteSeries, res *Backtest) {
 		tooShort(res, ba.Long)
 		return
 	}
-	st := newBTState(r, b.quiet, res)
+	st := b.state(r, res)
 	var prev measurement
 	have := false
 	for s := s0; s <= s1; s++ {
@@ -700,7 +719,7 @@ func (b *btRun) replayPercentiles(ctx context.Context, route string, rules []Ale
 			tooShort(p.res, r.Window)
 			continue
 		}
-		p.st = newBTState(r, b.quiet, p.res)
+		p.st = b.state(r, p.res)
 		maxW, end = max(maxW, p.w), max(end, p.s1)
 		ps = append(ps, p)
 	}
@@ -799,7 +818,7 @@ func (b *btRun) replayStale(r AlertRule, all *minuteSeries, res *Backtest) {
 	addNote(res, "from the gaps between log entries, up to the newest")
 	first, last := unixMinute(b.from), unixMinute(b.to.Add(-time.Microsecond))
 	res.Checks = int(last - first + 1)
-	st := newBTState(r, b.quiet, res)
+	st := b.state(r, res)
 	var prevEnd time.Time // the last entry before the gap
 	var lastClear time.Time
 	longest := time.Duration(-1)
@@ -873,7 +892,7 @@ func (b *btRun) replayAnomaly(ctx context.Context, r AlertRule, all *minuteSerie
 	}
 	// A bucket of the table with logs in it: what moves a live check on.
 	hasLogs := func(e int64) bool { return all.sum(all.n, e*bk, (e+1)*bk) > 0 }
-	st := newBTState(r, b.quiet, res)
+	st := b.state(r, res)
 	var prev measurement
 	have := false
 	for e := e0; e <= e1; e++ {
@@ -1035,7 +1054,7 @@ func (b *btRun) replaySuspects(ctx context.Context, r AlertRule, res *Backtest) 
 	if err != nil {
 		return err
 	}
-	st := newBTState(r, b.quiet, res)
+	st := b.state(r, res)
 	seen := map[string]time.Time{}
 	var at time.Time
 	for k, lo := int64(0), start; lo.Before(b.to); k, lo = k+1, lo.Add(w) {

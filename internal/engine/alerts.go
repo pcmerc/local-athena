@@ -152,6 +152,9 @@ type Alert struct {
 	Clearing bool `json:"clearing,omitempty"`
 	// Peak is the worst value since it started firing.
 	Peak string `json:"peak,omitempty"`
+	// Silenced says what holds back its notifications (a silence or a
+	// maintenance window), "" if nothing does.
+	Silenced string `json:"silenced,omitempty"`
 }
 
 // An AlertEpisode is one alert, from when it started firing to when it was
@@ -167,7 +170,9 @@ type AlertEpisode struct {
 	Peak    string  `json:"peak"`  // the worst it got
 	// Flaps counts the times it cleared and came back within the quiet time.
 	Flaps int `json:"flaps,omitempty"`
-	start time.Time
+	// Silenced: what silenced it when it started, "" if nothing did.
+	Silenced string `json:"silenced,omitempty"`
+	start    time.Time
 }
 
 const maxAlertHistory = 50
@@ -199,6 +204,8 @@ type alertState struct {
 	fired  int
 	// seen: for a suspects rule, the clients it flagged, and when last.
 	seen map[string]time.Time
+	// notified: while firing, whether that was sent (it wasn't silenced).
+	notified bool
 }
 
 func alertKey(rule, table string) string { return rule + "\x00" + table }
@@ -208,6 +215,7 @@ func (e *Engine) Alerts() []Alert {
 	if len(e.opts.Alerts) == 0 {
 		return nil
 	}
+	now := time.Now()
 	e.alertMu.Lock()
 	defer e.alertMu.Unlock()
 	var out []Alert
@@ -217,7 +225,8 @@ func (e *Engine) Alerts() []Alert {
 			if st == nil {
 				continue
 			}
-			a := Alert{Rule: r.Text, Table: t, Firing: st.firing, Value: st.value, Detail: st.detail, Error: st.err}
+			a := Alert{Rule: r.Text, Table: t, Firing: st.firing, Value: st.value, Detail: st.detail, Error: st.err,
+				Silenced: e.silencedLocked(r.Text, t, now)}
 			if st.firing {
 				a.Since = st.since.UTC().Format(time.RFC3339)
 				a.Clearing = !st.clearSince.IsZero()
@@ -571,6 +580,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 			e.alertMu.Unlock()
 		}
 	}
+	changes = e.applySilences(changes, now)
 	for _, c := range changes {
 		if e.opts.OnAlert != nil {
 			e.opts.OnAlert(c)

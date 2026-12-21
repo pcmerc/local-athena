@@ -136,6 +136,17 @@ func TestTeamAllowlist(t *testing.T) {
 		if code, out := f.do(t, f.teamURL, "POST", "/api/allowlist/remove", tok, `{"line":1,"text":"x"}`); code != 403 || out["kind"] != "forbidden" {
 			t.Errorf("teammate removed: %d %v", code, out)
 		}
+		// Nor silences alerts: that quiets them for everyone.
+		if code, out := f.do(t, f.teamURL, "POST", "/api/silences", tok, `{"minutes":60}`); code != 403 || out["kind"] != "forbidden" {
+			t.Errorf("teammate silenced: %d %v", code, out)
+		}
+		if code, out := f.do(t, f.teamURL, "POST", "/api/silences/end", tok, `{"id":"x"}`); code != 403 || out["kind"] != "forbidden" {
+			t.Errorf("teammate ended a silence: %d %v", code, out)
+		}
+		// Nor sees what a --keep would delete: setting one is the owner's.
+		if code, out := f.do(t, f.teamURL, "POST", "/api/keep/preview", tok, `{"keep":"1h"}`); code != 403 || out["kind"] != "forbidden" {
+			t.Errorf("a teammate's keep preview: %d %v", code, out)
+		}
 		code, out := f.do(t, f.teamURL, "GET", "/api/info", tok, "")
 		if info, _ := out["allowlist"].(map[string]any); code != 200 || info == nil || info["file"] != nil || info["can_add"] != false {
 			t.Errorf("teammate's info: %d %v", code, out["allowlist"])

@@ -163,6 +163,10 @@ func writeMetrics(b *bytes.Buffer, m engine.Metrics, version string) {
 		for _, a := range m.Alerts {
 			p.sample("local_athena_alert_check_failed", boolFloat(a.Failed), "rule", a.Rule, "table", a.Table, "metric", a.Metric)
 		}
+		p.family("local_athena_alert_silenced", "gauge", "1 while a silence or a --maintenance window holds back an --alert rule's notifications on a table.")
+		for _, a := range m.Alerts {
+			p.sample("local_athena_alert_silenced", boolFloat(a.Silenced), "rule", a.Rule, "table", a.Table, "metric", a.Metric)
+		}
 		p.family("local_athena_alert_fired_total", "counter", "Times an --alert rule started firing on a table.")
 		for _, a := range m.Alerts {
 			p.sample("local_athena_alert_fired_total", float64(a.Fired), "rule", a.Rule, "table", a.Table, "metric", a.Metric)

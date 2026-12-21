@@ -1,0 +1,43 @@
+package logformat
+
+// Peers says where a format's rows name IP addresses, for the client page:
+// every row about one address, across every log.
+type Peers struct {
+	// Columns hold an address each: the client's, or either end of a flow.
+	Columns []string
+	// Text, if set, is a column of free text to find the address in, for
+	// logs that don't keep it in a column of its own (CloudWatch messages).
+	Text string
+	// Summary is the select list for a short row: time first.
+	Summary string
+}
+
+// peers are the formats whose rows aren't requests to trace, or that name
+// more addresses than the client.
+var peers = map[string]Peers{
+	"alb-conn": {Columns: []string{"client_ip"},
+		Summary: "time, elb, client_port, listener_port, tls_protocol, tls_cipher, tls_handshake_latency, tls_verify_status, conn_trace_id"},
+	"nlb": {Columns: []string{"client_ip"},
+		Summary: "time, elb, client_port, listener_id, target_ip, target_port, tls_protocol_version, received_bytes, sent_bytes, incoming_tls_alert"},
+	"vpc": {Columns: []string{"srcaddr", "dstaddr", "pkt_srcaddr", "pkt_dstaddr"},
+		Summary: "time, interface_id, srcaddr, srcport, dstaddr, dstport, protocol_name AS protocol, action, packets, bytes, flow_direction"},
+	"netfw": {Columns: []string{"src_ip", "dest_ip"},
+		Summary: "time, firewall_name, event_type, src_ip, src_port, dest_ip, dest_port, proto, app_proto, action, signature, sni, http_host"},
+	"resolver": {Columns: []string{"srcaddr"},
+		Summary: "time, vpc_id, query_name, query_type, rcode, answers, srcaddr, firewall_rule_action"},
+	"cloudtrail": {Columns: []string{"sourceipaddress"},
+		Summary: "time, eventsource, eventname, awsregion, errorcode, useragent"},
+	"cloudwatch": {Text: "message",
+		Summary: "time, log_group, log_stream, message"},
+}
+
+// Peers says where f's rows name IP addresses; nil if they don't.
+func (f *Format) Peers() *Peers {
+	if p, ok := peers[f.Name]; ok {
+		return &p
+	}
+	if f.Trace != nil && f.Trace.Client != "" {
+		return &Peers{Columns: []string{f.Trace.Client}, Summary: f.Trace.Summary}
+	}
+	return nil
+}

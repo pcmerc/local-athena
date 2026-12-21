@@ -13,6 +13,7 @@
   <nav class="views" role="tablist" aria-label="View">
     <button role="tab" class="view-btn" data-view="dashboard">Dashboard</button>
     <button role="tab" class="view-btn" data-view="trace">Trace</button>
+    <button role="tab" class="view-btn" data-view="client">Client</button>
     <button role="tab" class="view-btn" data-view="sql">SQL</button>
   </nav>
   <div class="source" id="source" title="">loading…</div>
@@ -28,6 +29,8 @@
     <div class="pop right hidden" id="alerts-pop" role="dialog" aria-label="Alerts">
       <div class="pop-title">Alerts now</div>
       <ul class="events-list" id="alerts-now"></ul>
+      <div class="pop-title hidden" id="alerts-silences-title">Silences</div>
+      <ul class="events-list hidden" id="alerts-silences"></ul>
       <div class="pop-title">Alerts so far <span class="muted" id="alerts-since"></span></div>
       <ul class="events-list" id="alerts-history"></ul>
       <div class="pop-note" id="alerts-note"></div>
@@ -157,6 +160,31 @@
 </div>
 <div class="tip hidden" id="dash-tip" role="tooltip"></div>
 
+<div class="dash hidden" id="view-client">
+  <div class="dash-bar">
+    <button class="btn ghost small" id="client-back" disabled title="Back to where you were (Esc)">‹ Back</button>
+    <button class="btn ghost small share" id="client-link" disabled title="Copy a link to this client's page">Copy link</button>
+    <form class="trace-find" id="client-form" role="search">
+      <input type="search" id="client-ip" maxlength="64" spellcheck="false" autocomplete="off"
+        aria-label="IP address" placeholder="An IP address: 203.0.113.7 or 2001:db8::1">
+      <button class="btn small" type="submit">Look up</button>
+    </form>
+    <span class="spacer"></span>
+    <span class="dash-status" id="client-status"></span>
+  </div>
+  <div class="progress hidden" id="client-progress"><div class="bar"></div></div>
+  <div class="dash-body">
+    <div class="error hidden" id="client-error"></div>
+    <div class="trace-intro" id="client-intro">
+      <p>Everything the logs say about one address: each log that names it, on one timeline, with its newest entries.</p>
+      <p>Open it with <b>Client</b> by an address on the <b>Dashboard</b> or in a trace, or type one above.
+        Load balancer, CloudFront, S3, web server and API Gateway logs name it as the client; VPC flow and Network Firewall
+        logs as either end; Resolver and CloudTrail logs as the source; CloudWatch messages where they mention it.</p>
+    </div>
+    <div class="trace-body" id="client-body"></div>
+  </div>
+</div>
+
 <div class="dash hidden" id="view-trace">
   <div class="dash-bar">
     <button class="btn ghost small" id="trace-back" disabled title="Back to where you were (Esc)">‹ Back</button>
@@ -285,6 +313,12 @@
   <div class="dlg-head"><h2 id="whois-title">Whois</h2>
     <button class="dlg-close" id="whois-close" type="button" aria-label="Close" title="Close (Esc)">×</button></div>
   <div id="whois-body"></div>
+</dialog>
+
+<dialog class="dlg" id="keep-dlg" aria-labelledby="keep-title">
+  <div class="dlg-head"><h2 id="keep-title">Preview a --keep</h2>
+    <button class="dlg-close" id="keep-close" type="button" aria-label="Close" title="Close (Esc)">×</button></div>
+  <div id="keep-body"></div>
 </dialog>
 
 <dialog class="dlg" id="routes-dlg" aria-labelledby="routes-title">

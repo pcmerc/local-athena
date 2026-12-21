@@ -449,6 +449,12 @@
       "Left out: " + (s.unknown || []).join("\n") + (s.files_unknown > (s.unknown || []).length ? "\n…" : "") + "\nStart with --log-format to read them as one kind of log.");
     if (s.files_skipped) add("unreadable files", fmtInt(s.files_skipped), "warn",
       (s.skipped || []).map(f => `${f.path}: ${f.reason}`).join("\n"));
+    if (info.keep_preview) {
+      stats.append(el("button", { class: "btn ghost tiny", type: "button", id: "keep-btn", text: "Keep…",
+        title: (info.keep ? `This run keeps ${keepWords(info.keep)} (--keep ${keepFlag(info.keep)}). ` : "") +
+          "Preview where a --keep would cut these logs, and what it would delete; nothing is deleted",
+        onclick: () => openKeep() }));
+    }
 
     const samples = $("samples");
     samples.replaceChildren();
@@ -1336,6 +1342,9 @@
     $("dash-auto-wrap").classList.toggle("hidden", !f);
     if (!f) return;
     const alerts = st.alerts || [], firing = alerts.filter((a) => a.firing);
+    // Silenced ones still show, but don't sound: no red badge, no ⚠, no
+    // desktop notification.
+    const loud = firing.filter((a) => !a.silenced);
     const at = (s) => (s ? hms(parseTs(s)) + " UTC" : "–");
     const lines = [`Following ${info ? info.source : "the logs"}: checking for new logs every ${fmtEvery(f.every_seconds)}.`];
     if (f.checked_at) lines.push(f.error ? `The last check, at ${at(f.checked_at)}, failed: ${f.error}` : `Last checked at ${at(f.checked_at)}.`);
@@ -1346,16 +1355,18 @@
       lines.push("", firing.length ? "Alerts:" : "Alerts (none firing):");
       for (const a of [...firing, ...alerts.filter((x) => !x.firing)]) {
         const how = a.error ? `can't check: ${a.error}` : a.firing ? `FIRING since ${at(a.since)}: ${a.value || "too few requests to judge now"}` : a.value ? `ok: ${a.value}` : "not enough to judge";
-        lines.push(`• ${a.rule} on ${a.table}: ${how}${a.detail ? ` (${a.detail})` : ""}`);
+        lines.push(`• ${a.rule} on ${a.table}: ${how}${a.detail ? ` (${a.detail})` : ""}${a.silenced ? ` [${a.silenced}]` : ""}`);
       }
     }
     $("live").title = lines.join("\n");
     $("live").classList.toggle("failing", !!f.error);
-    $("live").classList.toggle("alerting", firing.length > 0);
-    $("live-text").textContent = firing.length ? `${firing.length} alert${firing.length > 1 ? "s" : ""}: ${firing[0].rule}` :
-      f.error ? "Live · check failed" : "Live";
-    document.title = (firing.length ? `⚠ ${firing.length} · ` : "") + BASE_TITLE;
-    notifyAlerts(firing);
+    $("live").classList.toggle("alerting", loud.length > 0);
+    const hush = (st.silences || []).length > 0 || (st.maintenance || []).some((m) => m.active);
+    $("live").classList.toggle("silenced", !loud.length && (hush || firing.length > 0));
+    $("live-text").textContent = loud.length ? `${loud.length} alert${loud.length > 1 ? "s" : ""}: ${loud[0].rule}` :
+      firing.length ? `${firing.length} silenced` : f.error ? "Live · check failed" : hush ? "Live · silenced" : "Live";
+    document.title = (loud.length ? `⚠ ${loud.length} · ` : "") + BASE_TITLE;
+    notifyAlerts(loud);
     lastStatus = st;
     $("live").classList.toggle("has-alerts", alerts.length > 0);
     if (!$("alerts-pop").classList.contains("hidden")) renderAlertsPop();
@@ -1371,20 +1382,92 @@
     now.replaceChildren(...[...alerts].sort((a, b) => b.firing - a.firing).map((a) => {
       const how = a.error ? `can't check: ${a.error}` : a.firing ? (a.clearing ? `clearing, ${a.value || "too few requests"}` : `since ${when(a.since)}: ${a.value || "too few requests to judge now"}`) +
         (a.peak && a.peak !== a.value ? ` · worst ${a.peak}` : "") : a.value ? `ok: ${a.value}` : "not enough requests to judge";
-      return el("li", { class: a.firing ? "firing" : "" }, el("span", { class: "what" }, `${a.rule} on ${a.table}`,
-        el("span", { class: "sub", text: how + (a.detail ? ` (${a.detail})` : "") })));
+      const li = el("li", { class: (a.firing ? "firing" : "") + (a.silenced ? " silenced" : "") }, el("span", { class: "what" }, `${a.rule} on ${a.table}`,
+        el("span", { class: "sub", text: how + (a.detail ? ` (${a.detail})` : "") }),
+        a.silenced ? el("span", { class: "sub hush", text: "🔕 " + a.silenced }) : ""));
+      if (isOwner()) li.append(silenceMenu(`Silence ${a.rule} on ${a.table}`, { rule: a.rule, table: a.table }));
+      return li;
     }));
     if (!alerts.length) now.append(el("li", { class: "none", text: "No rules: start with --alert." }));
     const list = $("alerts-history");
-    list.replaceChildren(...hist.map((h) => el("li", { class: h.end ? "" : "firing" },
+    list.replaceChildren(...hist.map((h) => el("li", { class: (h.end ? "" : "firing") + (h.silenced ? " silenced" : "") },
       el("time", { datetime: h.start, text: when(h.start) }),
       el("span", { class: "what" }, `${h.rule} on ${h.table}`, el("span", { class: "sub", text:
         `${h.end ? "lasted " + lasted(h.seconds) + ", to " + hhmm(parseTs(h.end)) : "firing for " + lasted(h.seconds)} · started at ${h.value}` +
-        (h.peak !== h.value ? `, worst ${h.peak}` : "") + (h.flaps ? ` · cleared and came back ${h.flaps}×` : "") })))));
+        (h.peak !== h.value ? `, worst ${h.peak}` : "") + (h.flaps ? ` · cleared and came back ${h.flaps}×` : "") +
+        (h.silenced ? ` · not sent: ${h.silenced}` : "") })))));
     if (!hist.length) list.append(el("li", { class: "none", text: "None since local-athena started." }));
+    renderSilences(st, when);
     const q = info && info.alert_quiet_seconds;
     $("alerts-note").textContent = (q ? `An alert is resolved once clear for ${fmtEvery(q)}; back sooner, it is the same alert. ` : "") +
-      "Each start and end is also an event on the charts.";
+      "Each start and end is also an event on the charts. A silenced alert shows here and on the charts, but isn't sent; " +
+      "one still firing when its silence ends is sent then.";
+  }
+  // Silences: the owner holds back an alert's notifications for a while, one
+  // rule on one table or all of them; --maintenance windows do it on a clock.
+  const isOwner = () => !!info && !info.me;
+  const SILENCE_FOR = [[30, "30 min"], [60, "1 h"], [240, "4 h"], [1440, "1 day"], [10080, "7 days"]];
+  function silenceMenu(label, what) {
+    const sel = el("select", { class: "silence-sel", "aria-label": label, title: label },
+      el("option", { value: "", text: "Silence…" }), ...SILENCE_FOR.map(([m, t]) => el("option", { value: String(m), text: "for " + t })));
+    sel.addEventListener("change", async () => {
+      const minutes = +sel.value;
+      if (!minutes) return;
+      sel.disabled = true;
+      try {
+        await api("/api/silences", { ...what, minutes });
+        await refreshStatus();
+      } catch (e) {
+        silenceError(e);
+        sel.value = "";
+        sel.disabled = false;
+      }
+    });
+    return sel;
+  }
+  function silenceError(e) {
+    const n = $("alerts-note");
+    n.textContent = "Couldn't change the silence: " + e.message;
+    n.classList.add("error");
+    setTimeout(() => n.classList.remove("error"), 4000);
+  }
+  async function refreshStatus() {
+    showFollow(await api("/api/status"));
+  }
+  function renderSilences(st, when) {
+    const sil = st.silences || [], maint = st.maintenance || [];
+    const box = $("alerts-silences");
+    const show = sil.length > 0 || maint.length > 0 || (isOwner() && (st.alerts || []).length > 0);
+    $("alerts-silences-title").classList.toggle("hidden", !show);
+    box.classList.toggle("hidden", !show);
+    if (!show) return;
+    const items = sil.map((x) => {
+      const li = el("li", {}, el("span", { class: "what" }, `${x.rule || "Every rule"} on ${x.table || "every table"}`,
+        el("span", { class: "sub", text: `until ${when(x.until)}` + (x.note ? ` · ${x.note}` : "") + (x.by ? ` · by ${x.by}` : "") })));
+      if (isOwner()) {
+        li.append(el("button", { type: "button", class: "btn ghost tiny", text: "End", title: "End this silence now", onclick: async (ev) => {
+          ev.currentTarget.disabled = true;
+          try {
+            await api("/api/silences/end", { id: x.id });
+            await refreshStatus();
+          } catch (e) {
+            silenceError(e);
+          }
+        } }));
+      }
+      return li;
+    });
+    for (const m of maint) {
+      const how = m.active ? `on now: alerts silenced until ${when(m.end)}` : m.start ? `next ${when(m.start)} to ${when(m.end)}` : "over";
+      items.push(el("li", { class: m.active ? "silenced" : "" }, el("span", { class: "what" }, `Maintenance ${m.window}`,
+        el("span", { class: "sub", text: how }))));
+    }
+    if (!items.length) items.push(el("li", { class: "none", text: "None." }));
+    box.replaceChildren(...items);
+    if (isOwner() && (st.alerts || []).length > 1) {
+      box.append(el("li", { class: "none" }, el("span", { class: "what" }, "Every alert"),
+        silenceMenu("Silence every alert", { rule: "", table: "" })));
+    }
   }
   $("live").addEventListener("click", () => {
     const pop = $("alerts-pop");
@@ -1601,6 +1684,7 @@
     try { p = new URLSearchParams(h); } catch { return null; }
     const get = (k) => { const v = p.get(k); return v != null && v.length <= LINK_MAX ? v : ""; };
     if (p.has("trace")) return { view: "trace", trace: cleanTrace({ table: get("table"), id: get("id"), time: get("time"), client: get("client") }) };
+    if (p.has("client")) return { view: "client", client: cleanClient(get("ip")) };
     if (!p.has("dashboard")) return null;
     const s = { ...DASH_DEFAULT, filter: {} };
     s.table = get("table");
@@ -1633,6 +1717,10 @@
     if (!TRACE_TIME.test(t.time)) t.time = "";
     return (t.id && t.id !== "-") || (t.time && t.client) ? t : null;
   }
+  // An address for the client page, as typed or from a link: the server
+  // reads it again. A redacted link's label (client-…, ip-…) passes too.
+  const cleanClient = (v) => typeof v === "string" && v.trim().length <= 64 && /^[0-9A-Za-z.:[\]%-]+$/.test(v.trim()) ? v.trim() : "";
+  const clientLink = (c) => "#client" + (c ? "&ip=" + linkEnc(c) : "");
   function traceLink(t) {
     const parts = ["trace"];
     if (t) for (const k of ["table", "id", "time", "client"]) if (t[k]) parts.push(k + "=" + linkEnc(k === "time" ? t[k].replace(" ", "T") : t[k]));
@@ -1640,6 +1728,7 @@
   }
   const startLink = readLink(location.hash);
   let traceReq = startLink && startLink.view === "trace" ? startLink.trace : cleanTrace(store.get("trace", null));
+  let clientReq = startLink && startLink.view === "client" ? startLink.client : cleanClient(store.get("client", ""));
 
   let dash = startLink && startLink.dash ? startLink.dash : Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
   if (!dash.filter || typeof dash.filter !== "object") dash.filter = {};
@@ -1663,7 +1752,7 @@
   // writeLink puts the current view in the address bar, without adding to
   // the browser's history (Back in the dashboard steps through that).
   function writeLink() {
-    const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : dashLink(dash, linkMarks);
+    const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : view === "client" ? clientLink(clientReq) : dashLink(dash, linkMarks);
     if (location.hash !== h) history.replaceState(history.state, "", h);
   }
   // A link pasted into the address bar of an open page.
@@ -1679,6 +1768,11 @@
       traceReq = link.trace;
       if (traceReq) store.set("trace", traceReq);
       traceStale = true;
+    }
+    if (link.view === "client" && link.client !== clientReq) {
+      clientReq = link.client;
+      if (clientReq) store.set("client", clientReq);
+      clientStale = true;
     }
     setView(link.view);
   });
@@ -3494,8 +3588,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // rowAct: a button of the panel's own on each row, when on says so.
     const acts = !!(p.rowAct && p.rowAct.on());
     if (acts) table.tHead.rows[0].append(el("th", { class: "act" }));
-    // A Whois button on each row that is a client.
-    const whoisCol = whoisOn() && (p.key === "client_ip" || (p.rowKey && res.rows.some((r) => String(r[keyIdx]) === "client_ip")));
+    // Client and Whois buttons on each row that is a client.
+    const whoisCol = p.key === "client_ip" || (p.rowKey && res.rows.some((r) => String(r[keyIdx]) === "client_ip"));
     if (whoisCol) table.tHead.rows[0].append(el("th", { class: "act" }));
     const body = el("tbody");
     for (const r of res.rows) {
@@ -3529,7 +3623,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
       if (whoisCol) {
         const ip = key === "client_ip" && value != null && value !== "" ? String(value) : "";
-        tr.append(el("td", { class: "act" }, ...(ip ? [whoisButton(ip)] : [])));
+        tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...(whoisOn() ? [whoisButton(ip)] : [])] : [])));
       }
       if (p.mark) p.mark(tr, res, r);
       body.append(tr);
@@ -4303,6 +4397,96 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         "What a registry says is what the holder told it; the abuse contact is where to report what this address did." }));
   }
 
+  // Preview a --keep: where it would cut the logs here, and how many rows
+  // and S3 downloads it would delete. It only counts, and it is the owner's,
+  // as setting a --keep is.
+  const keepDlg = $("keep-dlg");
+  $("keep-close").addEventListener("click", () => keepDlg.close());
+  // keepFlag writes a keep as --keep takes it: 14d, 36h, 20GB, 14d,20GB.
+  function keepFlag(k) {
+    const parts = [];
+    const s = Number(k.age_seconds) || 0, b = Number(k.bytes) || 0;
+    if (s > 0) parts.push(s % 86400 === 0 ? `${s / 86400}d` : s % 3600 === 0 ? `${s / 3600}h` : `${Math.round(s / 60)}m`);
+    if (b > 0) parts.push(b % 2 ** 40 === 0 ? `${b / 2 ** 40}TB` : b % 2 ** 30 === 0 ? `${b / 2 ** 30}GB` : `${Math.round(b / 2 ** 20)}MB`);
+    return parts.join(",");
+  }
+  function keepWords(k) {
+    const parts = [];
+    const s = Number(k.age_seconds) || 0, b = Number(k.bytes) || 0;
+    if (s > 0) parts.push(s % 86400 === 0 ? plural(s / 86400, "day", "days") : s % 3600 === 0 ? plural(s / 3600, "hour", "hours") : plural(Math.round(s / 60), "minute", "minutes"));
+    if (b > 0) parts.push("at most " + fmtBytes(b));
+    return parts.join(", ");
+  }
+  function openKeep() {
+    const body = $("keep-body");
+    const input = el("input", { type: "text", maxlength: "64", spellcheck: "false", autocomplete: "off", class: "keep-input",
+      value: info.keep ? keepFlag(info.keep) : "30d", placeholder: "14d, 20GB or 14d,20GB", "aria-label": "The --keep to preview" });
+    const go = el("button", { class: "btn", type: "submit", text: "Preview" });
+    const out = el("div", { class: "keep-out", "aria-live": "polite" });
+    const form = el("form", { class: "keep-form" }, el("code", { text: "--keep" }), input, go);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const flag = input.value.trim();
+      go.disabled = true;
+      out.replaceChildren(el("p", { class: "muted", role: "status", text: "Counting…" }));
+      try {
+        out.replaceChildren(...keepResult(await api("/api/keep/preview", { keep: flag }), flag));
+      } catch (err) {
+        out.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(err.message) }));
+      } finally {
+        go.disabled = false;
+      }
+    });
+    const now = info.keep ? `This run keeps ${keepWords(info.keep)}. ` : "This run keeps every log. ";
+    body.replaceChildren(
+      el("p", { class: "muted", text: now + "Give an age such as 14d, a size such as 20GB (the cache file and the S3 downloads), or both, as 14d,20GB, " +
+        "to see where it would cut the logs here and what it would delete. This only counts: nothing is deleted." }),
+      form, out);
+    if (!keepDlg.open) keepDlg.showModal();
+    input.focus();
+    input.select();
+  }
+  function keepResult(p, flag) {
+    const t16 = (ts) => String(ts || "").slice(0, 16);
+    const parts = [];
+    if (!p.rows) return [el("p", { text: "There are no logs here to cut." })];
+    if (!p.cut) {
+      parts.push(el("p", {}, el("b", { text: "It would cut nothing" }),
+        ": every log here is within it" + (p.size_now ? ` (about ${fmtBytes(p.size_now)} of ${fmtBytes(p.bytes)})` : "") + "."));
+    } else {
+      let why = p.by === "size" ? "the size cuts there" : "the age cuts there";
+      if (p.by === "size" && p.age_cut) why += `; the age alone would cut at ${t16(p.age_cut)}`;
+      if (p.by === "age" && p.size_cut) why += `; the size alone would cut at ${t16(p.size_cut)}`;
+      parts.push(el("p", {}, "It would keep the logs from ", el("b", { text: t16(p.cut) + " UTC" }),
+        ` on (${why}), counted back from the newest log, ${t16(p.newest)} UTC.`));
+      if (!p.drop && !p.copies) {
+        parts.push(el("p", { text: "None of the logs here is older: it would delete nothing." }));
+      } else {
+        const row = (name, title, t) => el("tr", {},
+          el("td", { title }, name), el("td", { class: "n", text: fmtInt(t.rows) }),
+          el("td", { class: "n", text: fmtInt(t.drop) }),
+          el("td", { text: t16(t.oldest) || "–" }), el("td", { text: t16(t.kept) || "–" }));
+        const tb = el("tbody");
+        for (const t of p.tables || []) tb.append(row(el("code", { text: t.table }), t.title, t));
+        if ((p.tables || []).length > 1) tb.append(row("In all", "", { rows: p.rows, drop: p.drop }));
+        parts.push(el("div", { class: "mini-wrap" }, el("table", { class: "mini keep-table" },
+          el("thead", {}, el("tr", {}, el("th", { text: "Table" }), el("th", { class: "n", text: "Rows" }), el("th", { class: "n", text: "Would go" }),
+            el("th", { text: "Oldest now" }), el("th", { text: "Oldest kept" }))), tb)));
+        if (p.copies) parts.push(el("p", { text: `${plural(p.copies, "S3 download", "S3 downloads")} (${fmtBytes(p.copy_bytes)}) from before ${p.from} would be deleted, and not downloaded again.` }));
+        else if (p.mirrors) parts.push(el("p", { class: "muted", text: `No S3 downloads are from before ${p.from}: none would be deleted.` }));
+      }
+    }
+    if (p.size_now && p.cut) parts.push(el("p", { text: `About ${fmtBytes(p.size_kept)} of the ${fmtBytes(p.size_now)} the logs take now would be kept.` }));
+    if (p.over) parts.push(el("p", { class: "dlg-warn", text: `The newest hour alone takes more than ${fmtBytes(p.bytes)}; it would be kept all the same.` }));
+    if (p.kept_from) {
+      parts.push(el("p", { class: "muted", text: p.cut && p.cut < p.kept_from ?
+        `An earlier --keep cut these logs at ${t16(p.kept_from)} UTC; this one would import again what it cut that is still in your folders, and download again what it deleted.` :
+        `An earlier --keep cut these logs at ${t16(p.kept_from)} UTC: what it cut is not counted.` }));
+    }
+    parts.push(el("p", { class: "muted", text: `Files in your own folders are never deleted; their old rows only leave the cache. To cut, start local-athena with --keep ${flag}.` }));
+    return parts;
+  }
+
   function openAllow(ip) {
     const body = $("allow-body");
     const why = el("input", { type: "text", maxlength: "120", placeholder: "Why, for whoever reads the file later: our office, the uptime monitor…", "aria-label": "Why it is known good (optional)" });
@@ -4884,6 +5068,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const geo = geoText(d.client_geo);
     const who = [geo, d.client_cloud, d.client_crawler && `a ${d.client_crawler} crawler address`, d.client_tor && "a Tor exit"].filter(Boolean).join(" · ");
     const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${who ? " · " + who : ""}`, d.request.sql);
+    if (d.client) req.querySelector(".panel-head").append(clientButton(String(d.client), "btn ghost small"));
     if (d.client && whoisOn()) req.querySelector(".panel-head").append(whoisButton(String(d.client), "btn ghost small"));
     // A crawler by its user agent only: its company doesn't list the address.
     if (d.fake_bot) req.append(el("p", { class: "trace-warn", role: "note",
@@ -4977,6 +5162,201 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (e.key === "Escape" && view === "trace" && !$("trace-back").disabled && e.target !== $("trace-id")) $("trace-back").click();
   });
 
+  // -------------------------------------------------------------- client
+  // Everything the logs say about one address: each log that names it, on
+  // one timeline, with its newest entries.
+  let clientData = null, clientCtrl = null, clientStale = true;
+  function clientButton(ip, cls = "btn ghost tiny") {
+    return el("button", { type: "button", class: cls, text: "Client", title: `Everything the logs say about ${ip}, from every source`,
+      onclick: (e) => { e.stopPropagation(); openClient(ip); } });
+  }
+  function openClient(ip, push = true) {
+    ip = cleanClient(String(ip));
+    if (!ip) return;
+    clientReq = ip;
+    store.set("client", ip);
+    clientStale = true;
+    if (push) history.pushState({ la: 1 }, "", clientLink(ip));
+    setView("client");
+  }
+  function renderClientControls() {
+    $("client-back").disabled = !(history.state && history.state.la);
+    $("client-link").disabled = !clientData;
+  }
+  async function loadClient() {
+    clientStale = false;
+    if (clientCtrl) clientCtrl.abort();
+    $("client-ip").value = clientReq || "";
+    $("client-error").classList.add("hidden");
+    renderClientControls();
+    if (!clientReq) {
+      clientData = null;
+      $("client-body").replaceChildren();
+      $("client-intro").classList.remove("hidden");
+      $("client-status").textContent = "";
+      return;
+    }
+    const ctrl = (clientCtrl = new AbortController());
+    $("client-progress").classList.remove("hidden");
+    $("client-progress").classList.add("indeterminate");
+    $("client-status").textContent = "Looking in every log…";
+    try {
+      const d = await api("/api/client", { client: clientReq }, ctrl.signal);
+      if (ctrl !== clientCtrl) return;
+      clientData = d;
+      renderClient();
+    } catch (e) {
+      if (ctrl !== clientCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      clientData = null;
+      $("client-body").replaceChildren();
+      $("client-intro").classList.remove("hidden");
+      $("client-error").textContent = visible(e.message);
+      $("client-error").classList.remove("hidden");
+      $("client-status").textContent = "";
+    } finally {
+      if (ctrl === clientCtrl) {
+        $("client-progress").classList.add("hidden");
+        clientCtrl = null;
+      }
+      renderClientControls();
+    }
+  }
+  const counts = (list) => (list || []).map((c) => `${c.value === "" ? "(empty)" : c.value} ${fmtInt(c.count)}`).join(" · ");
+  function renderClient() {
+    const d = clientData, box = $("client-body");
+    box.replaceChildren();
+    $("client-intro").classList.add("hidden");
+    const total = d.sources.reduce((n, s) => n + s.rows, 0);
+    $("client-status").textContent = `${fmtInt(total)} ${total === 1 ? "entry" : "entries"} in ${d.sources.length} of ${d.searched.length} logs · ${fmtMs(d.elapsed_ms)}`;
+
+    // What the address is.
+    const who = [d.geo ? geoText(d.geo) : "", d.cloud, d.crawler && `a ${d.crawler} crawler address`, d.tor && "a Tor exit"].filter(Boolean).join(" · ");
+    const head = tracePanel(`Client ${d.client}`, who);
+    if (whoisOn()) head.querySelector(".panel-head").append(whoisButton(d.client, "btn ghost small"));
+    if (d.bad) head.append(el("p", { class: "trace-warn", role: "note", text: `On a known-bad list: ${d.bad}.` }));
+    if (d.allowlisted) head.append(el("p", { class: "panel-hint", text: `On the allowlist (line ${d.allowlisted})${d.allow_some ? ", for some of its requests" : ""}: the security panels leave it out.` }));
+    head.append(el("p", { class: "panel-hint", text: d.sources.length ?
+      `First seen ${d.first} UTC, last ${d.last} UTC, in ${d.sources.map((s) => s.table).join(", ")}.` :
+      `No log names it: looked in ${d.searched.join(", ")}.` }));
+    box.append(head);
+    if (!d.sources.length) return;
+
+    // One timeline: each log a colour, stacked.
+    const tl = tracePanel("Timeline", `${fmtBucket(d.bucket_seconds)} bars, UTC`);
+    tl.append(clientTimeline(d));
+    box.append(tl);
+
+    // Each log: what it says, and its newest entries.
+    d.sources.forEach((s, k) => {
+      const as = (s.as || []).length ? " · as " + s.as.map((a) => `${a.value} ${fmtInt(a.count)}`).join(", ") : "";
+      const panel = tracePanel(s.title, `${s.table} · ${fmtInt(s.rows)} ${s.rows === 1 ? "entry" : "entries"} · ${s.first} to ${s.last} UTC${as}`, s.recent.sql);
+      panel.querySelector("h3").prepend(el("i", { class: "swatch pal-" + (k % PALETTE), "aria-hidden": "true" }));
+      const mix = [["Statuses", s.statuses], ["Paths", s.paths], ["User agents", s.agents]].filter(([, l]) => l && l.length);
+      if (mix.length) {
+        const dl = el("dl", { class: "record client-mix" });
+        for (const [k2, l] of mix) dl.append(el("div", { class: "kv" }, el("dt", { text: k2 }), el("dd", { text: counts(l) })));
+        panel.append(dl);
+      }
+      const n = s.recent.result.rows.length;
+      panel.append(el("div", { class: "panel-hint", text: n < s.rows ? `The newest ${fmtInt(n)}, newest first.` : "Newest first." +
+        (s.traceable ? " Pick one to trace it." : "") }));
+      panel.append(clientRows(s));
+      box.append(panel);
+    });
+  }
+  // clientRows is a log's newest rows; a request opens its trace.
+  function clientRows(s) {
+    const res = s.recent.result;
+    const numeric = res.types.map((t) => NUMERIC.test(t));
+    const table = el("table", { class: "mini" });
+    table.append(el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", text: c, title: docOf(s.table, c) })))));
+    const body = el("tbody");
+    for (const r of res.rows) {
+      const tr = s.traceable ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r, s.table, clientData.client)) }) : el("tr");
+      r.forEach((v, i) => {
+        const t = cellText(v);
+        const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : ""), text: t == null ? "NULL" : t });
+        if (t && t.length > 40) td.title = visible(t);
+        tr.append(td);
+      });
+      body.append(tr);
+    }
+    table.append(body);
+    return el("div", { class: "mini-wrap" }, table);
+  }
+  // clientTimeline draws each log's entries a bucket, stacked, as bars.
+  function clientTimeline(d) {
+    const W = 900, H = 150, L = 44, B = 20, T = 6;
+    const n = d.buckets.length;
+    const tot = d.buckets.map((_, i) => d.sources.reduce((a, s) => a + s.counts[i], 0));
+    const max = Math.max(1, ...tot);
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "client-tl", role: "img",
+      "aria-label": `Entries a ${fmtBucketShort(d.bucket_seconds)}, from ${d.first} to ${d.last} UTC` });
+    const bw = (W - L) / n;
+    svg.append(svgEl("line", { x1: L, x2: W, y1: H - B, y2: H - B, class: "axis" }));
+    const yl = svgEl("text", { x: L - 6, y: T + 10, "text-anchor": "end", class: "tick" });
+    yl.textContent = fmtCompact(max);
+    svg.append(yl);
+    for (let i = 0; i < n; i++) {
+      let y = H - B;
+      d.sources.forEach((s, k) => {
+        const v = s.counts[i];
+        if (!v) return;
+        const h = ((H - B - T) * v) / max;
+        y -= h;
+        const r = svgEl("rect", { x: (L + i * bw + 0.5).toFixed(1), y: y.toFixed(1), width: Math.max(1, bw - 1).toFixed(1), height: Math.max(1, h).toFixed(1), class: "pal-" + (k % PALETTE) });
+        const tip = svgEl("title");
+        tip.textContent = `${fmtWhen(parseTs(d.buckets[i]))} UTC · ${s.table}: ${fmtInt(v)}`;
+        r.append(tip);
+        svg.append(r);
+      });
+    }
+    // A few time labels along the bottom.
+    const every = Math.max(1, Math.ceil(n / 6));
+    for (let i = 0; i < n; i += every) {
+      const t = svgEl("text", { x: (L + i * bw).toFixed(1), y: H - 5, class: "tick" });
+      const at = parseTs(d.buckets[i]);
+      t.textContent = d.bucket_seconds >= 86400 ? dayStr(at) : fmtWhen(at, i === 0 || d.bucket_seconds >= 3600);
+      svg.append(t);
+    }
+    const legend = el("div", { class: "legend client-legend" }, ...d.sources.map((s, k) =>
+      el("span", {}, el("i", { class: "swatch pal-" + (k % PALETTE), "aria-hidden": "true" }), `${s.table} ${fmtInt(s.rows)}`)));
+    return el("div", { class: "client-chart" }, svg, legend);
+  }
+  $("client-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const ip = cleanClient($("client-ip").value);
+    if (!ip) {
+      $("client-error").textContent = "That doesn't look like an IP address.";
+      $("client-error").classList.remove("hidden");
+      return;
+    }
+    openClient(ip);
+  });
+  $("client-back").addEventListener("click", () => { if (history.state && history.state.la) history.back(); });
+  $("client-link").addEventListener("click", async () => {
+    const d = clientData;
+    if (!d) return;
+    let ip = d.client;
+    if (redactOn) {
+      try {
+        ip = (await redactItems([{ filter: "client_ip", value: ip }]))[0];
+      } catch {
+        return flash($("client-link"), "Not redacted: not copied");
+      }
+    }
+    const url = location.origin + location.pathname + clientLink(ip);
+    try {
+      await navigator.clipboard.writeText(url);
+      flash($("client-link"), "Link copied");
+    } catch {
+      window.prompt("Copy this link:", url);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && view === "client" && !$("client-back").disabled && e.target !== $("client-ip")) $("client-back").click();
+  });
+
   // ----------------------------------------------------------- text size
   // The ids match html[data-text-size] in style.css, which scales every font
   // size (and the widths sized around text) by --ts; pct is for the menu.
@@ -5065,7 +5445,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // --------------------------------------------------------------- views
   let view = startLink ? startLink.view : store.get("view", "dashboard");
   function setView(v) {
-    if (!["dashboard", "trace", "sql"].includes(v)) v = "dashboard";
+    if (!["dashboard", "trace", "client", "sql"].includes(v)) v = "dashboard";
     if (v === "dashboard" && noDashboard) v = noTrace ? "sql" : "trace";
     if (v === "trace" && noTrace) v = "sql";
     view = v;
@@ -5075,7 +5455,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("view-dashboard").classList.toggle("hidden", v !== "dashboard");
     $("view-sql").classList.toggle("hidden", v !== "sql");
     $("view-trace").classList.toggle("hidden", v !== "trace");
+    $("view-client").classList.toggle("hidden", v !== "client");
     if (v === "trace") { if (traceStale) loadTrace(); else renderTraceControls(); }
+    if (v === "client") { if (clientStale) loadClient(); else renderClientControls(); }
     if (v === "dashboard" && dashStale) loadDashboard();
     else if (v === "dashboard" && dashData) renderCharts();
     if (v === "sql") { refresh(); ed.focus(); }
