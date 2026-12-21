@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -125,12 +126,15 @@ func TestLookup(t *testing.T) {
 	if r, err = lookup(t, New(f.o), "::ffff:3.88.14.201"); err != nil || !r.Cached || f.hits.Load() != 1 || f.boots.Load() != 1 {
 		t.Errorf("from disk: %+v %v (%d asked, %d lists)", r, err, f.hits.Load(), f.boots.Load())
 	}
-	if fi, err := os.Stat(f.o.Dir); err != nil || fi.Mode().Perm() != 0o700 {
+	// Windows has no Unix permission bits: a folder under the user's
+	// profile is theirs already.
+	unix := runtime.GOOS != "windows"
+	if fi, err := os.Stat(f.o.Dir); err != nil || (unix && fi.Mode().Perm() != 0o700) {
 		t.Errorf("dir: %v %v", fi.Mode(), err)
 	}
 	files, _ := filepath.Glob(filepath.Join(f.o.Dir, "*"))
 	for _, p := range files {
-		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
+		if fi, err := os.Stat(p); err != nil || (unix && fi.Mode().Perm() != 0o600) {
 			t.Errorf("%s: %v %v", p, fi.Mode(), err)
 		}
 	}
