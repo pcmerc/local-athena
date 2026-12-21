@@ -185,6 +185,15 @@ type Source struct {
 	// S3), which Options.Keep may delete once they are old. The files of a
 	// folder that is not a Mirror are never touched.
 	Mirror bool
+	// Name is the source's short name: what log_source(source_file) gives
+	// its rows, and the dashboard's Source filter lists. Sources may share
+	// one, to count as one (say, an account's load balancers). Default:
+	// worked out from the label or the folder.
+	Name string
+	// Account is the AWS account the logs are from, for log_account(), when
+	// their paths don't say (log groups). Paths with AWSLogs/ACCOUNT/ in
+	// them, as AWS writes logs to S3, do.
+	Account string
 	// Remote, if set, reads the logs in place, from object storage (S3)
 	// through DuckDB's httpfs extension, so nothing is downloaded to disk:
 	// Path is then the URI files are under (s3://bucket/prefix), and
@@ -202,6 +211,8 @@ type source struct {
 	label    string   // what root becomes in source_file
 	prefixes []string // NamePrefixes; none means every file
 	name     string   // short name, for log_source and the dashboard filter
+	named    bool     // name is Source.Name, not worked out
+	account  string   // Source.Account
 	mirror   bool     // Source.Mirror
 	remote   Remote   // Source.Remote; root is then its URI
 	secret   string   // with remote: the name of its DuckDB secret
@@ -502,6 +513,7 @@ func (e *Engine) initConn(ex driver.ExecerContext) error {
 		_, _ = ex.ExecContext(ctx, "CREATE OR REPLACE TEMP MACRO "+name+AthenaMacros[name], nil)
 	}
 	_, _ = ex.ExecContext(ctx, "CREATE OR REPLACE TEMP MACRO "+e.logSourceMacro(), nil)
+	_, _ = ex.ExecContext(ctx, "CREATE OR REPLACE TEMP MACRO "+e.logAccountMacro(), nil)
 	return nil
 }
 

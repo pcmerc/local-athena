@@ -96,7 +96,10 @@ name starts with PREFIX, in --region (or the AWS profile's region): new
 events are pulled into --cache-dir on every run. CloudTrail calls that change
 infrastructure are marked on the dashboard's charts (--cloudtrail-marks). Give several sources and they are read
 together: one table per format, with source_file (and log_source(source_file),
-a short name) saying which source a row came from.
+a short name) saying which source a row came from. An s3:// or cloudwatch:
+source can end in ?profile=NAME&region=REGION&label=NAME, to read each AWS
+account with its own credentials in one run; log_account(source_file) gives
+a row's account, and --sources FILE reads the sources from a file.
 
 Examples:
   local-athena ./logs
@@ -106,13 +109,15 @@ Examples:
   local-athena ./exports --log-format cloudfront
   local-athena s3://prod-logs/AWSLogs/111111111111/ s3://prod-logs/AWSLogs/222222222222/ --since 1d
   local-athena 'cloudwatch:/aws/lambda/*' 'cloudwatch:aws-waf-logs-*' --region us-east-1 --since 7d
+  local-athena 's3://prod-logs/AWSLogs/111111111111/?profile=prod&label=prod' 's3://stage-logs/AWSLogs/222222222222/?profile=staging&label=staging'
+  local-athena --sources accounts.txt --since 1d
   local-athena ./logs --follow --alert '5xx>2%' --maintenance 'Sun 02:00-04:00 Europe/Berlin'
   local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --keep 14d,20GB --keep-preview
 
 Flags take one dash or two (--follow and -follow are the same). Every flag
 can also come from the environment as LOCAL_ATHENA_<FLAG>
 (e.g. LOCAL_ATHENA_PORT=9000, LOCAL_ATHENA_NO_BROWSER=true), and the source
-from LOCAL_ATHENA_SOURCE. Flags on the command line win.
+from LOCAL_ATHENA_SOURCE, when no other is given. Flags on the command line win.
 
 Flags:
 `
@@ -241,6 +246,7 @@ type cli struct {
 	slos                                                                   sloFlags
 	digest                                                                 string
 
+	sources     string
 	profile     string
 	region      string
 	s3Endpoint  string
@@ -316,8 +322,9 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.routes, "routes", "", "group the dashboard's paths by your app's routes: a `file` of patterns, one per line, such as /users/{id}/orders ({id} is one segment, a * at the end the rest), or an OpenAPI description (JSON or YAML); paths no route matches keep {n} and {uuid}")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
-	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// and cloudwatch: sources (default: AWS_PROFILE or default)")
-	fs.StringVar(&c.region, "region", "", "AWS region: the log groups' for cloudwatch: sources (default: the profile's), and the bucket's for s3:// sources (default: detected)")
+	fs.StringVar(&c.sources, "sources", "", "a `file` of sources, one a line, read after those on the command line (blank lines and lines starting with # are skipped); an s3:// or cloudwatch: source can end in ?profile=NAME&region=REGION&label=NAME, so that one run reads several AWS accounts")
+	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// and cloudwatch: sources without ?profile= of their own (default: AWS_PROFILE or default)")
+	fs.StringVar(&c.region, "region", "", "AWS region, for sources without ?region= of their own: the log groups' for cloudwatch: sources (default: the profile's), and the bucket's for s3:// sources (default: detected)")
 	fs.StringVar(&c.cwEndpoint, "cloudwatch-endpoint", "", "custom CloudWatch Logs endpoint URL, e.g. LocalStack; https, or http on this machine")
 	fs.StringVar(&c.s3Endpoint, "s3-endpoint", "", "custom S3 endpoint URL, e.g. MinIO or LocalStack; https, or http on this machine")
 	fs.BoolVar(&c.s3AllowHTTP, "s3-allow-http", false, "allow a plain http:// --s3-endpoint on another host (the logs cross the network unencrypted)")
@@ -559,12 +566,20 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return err
 	}
-	if src := os.Getenv(envPrefix + "SOURCE"); len(pos) == 0 && src != "" {
-		pos = []string{src}
-	}
 	if c.showVersion {
 		fmt.Println("local-athena", version)
 		return nil
+	}
+	if c.sources != "" {
+		more, err := readSourcesFile(c.sources)
+		if err != nil {
+			return err
+		}
+		pos = append(pos, more...)
+	}
+	if src := os.Getenv(envPrefix + "SOURCE"); len(pos) == 0 && src != "" {
+		// The Docker image's /data, unless sources are given.
+		pos = []string{src}
 	}
 	if len(pos) == 0 {
 		fs.Usage()
@@ -740,22 +755,32 @@ func runMain(args []string, mode string) error {
 		},
 	}
 	interactive := term.IsTerminal(int(os.Stderr.Fd()))
-	srcs, err := uniqueSources(pos)
+	specs, err := parseSourceSpecs(pos)
 	if err != nil {
 		return err
 	}
+	cws, closeCWs, err := openCloudWatchSources(ctx, &c, specs, enc, dates, interactive)
+	if err != nil {
+		return err
+	}
+	defer closeCWs() // their relays, which DuckDB reads sealed files through
 	var syncs []func(context.Context, engine.DateRange) error
 	// keepDirs are the S3 download and log group folders this run uses;
-	// ids tell the sources apart in cache file names (sourcesKey).
+	// ids tell the sources apart in cache file names (sourcesKey). Neither
+	// they nor labels, which name the sources in alerts, say which profile
+	// read a source: that is this machine's business.
 	var keepDirs, labels, ids []string
-	for _, src := range srcs {
+	for i, sp := range specs {
+		src := sp.Source
 		if cwlogs.IsCloudWatch(src) {
-			cw, err := openCloudWatch(ctx, &c, src, enc, dates, interactive)
-			if err != nil {
-				return err
+			cw := cws[i]
+			if cw == nil {
+				continue // groups another source reads
 			}
-			defer cw.Close() // its relay, which DuckDB reads sealed files through
-			opts.Sources = append(opts.Sources, cw.Sources()...)
+			for _, s := range cw.Sources() {
+				s.Name = sp.Label
+				opts.Sources = append(opts.Sources, s)
+			}
 			keepDirs = append(keepDirs, cw.Dirs()...)
 			labels = append(labels, src)
 			ids = append(ids, cw.Identity())
@@ -778,6 +803,13 @@ func runMain(args []string, mode string) error {
 			labels = append(labels, abs)
 			continue
 		}
+		profile, region := c.profile, c.region
+		if sp.Profile != "" {
+			profile = sp.Profile
+		}
+		if sp.Region != "" {
+			region = sp.Region
+		}
 		u, err := s3sync.ParseURI(src)
 		if err != nil {
 			return err
@@ -789,7 +821,7 @@ func runMain(args []string, mode string) error {
 		}
 		so := s3sync.Options{
 			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates, Keep: keep.Age, KeepBytes: keep.Bytes,
-			Profile: c.profile, Region: c.region, Endpoint: c.s3Endpoint, AllowHTTP: c.s3AllowHTTP,
+			Profile: profile, Region: region, Endpoint: c.s3Endpoint, AllowHTTP: c.s3AllowHTTP,
 			Progress: syncProgress(interactive),
 			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
 		}
@@ -811,6 +843,7 @@ func runMain(args []string, mode string) error {
 			opts.Sources = append(opts.Sources, engine.Source{
 				Path:       r.Path(),
 				NamePrefix: strings.TrimPrefix(u.Prefix, u.DirPrefix()),
+				Name:       sp.Label,
 				Remote:     r,
 			})
 			labels = append(labels, u.String())
@@ -823,6 +856,7 @@ func runMain(args []string, mode string) error {
 			Path:       dir,
 			Label:      "s3://" + u.Bucket + "/" + u.DirPrefix(),
 			NamePrefix: strings.TrimPrefix(u.Prefix, u.DirPrefix()),
+			Name:       sp.Label,
 			Mirror:     true, // downloads: --keep deletes the old ones
 		})
 		keepDirs = append(keepDirs, dir)
@@ -837,7 +871,7 @@ func runMain(args []string, mode string) error {
 				o.Dates = recentDates(dates, time.Now())
 				o.Progress = nil
 			} else {
-				eprintf("Checking %s for new logs…\n", u)
+				eprintf("Checking %s for new logs%s…\n", u, asProfile(sp.Profile))
 			}
 			res, err := s3sync.Sync(ctx, o)
 			if err != nil {
@@ -2201,23 +2235,6 @@ var safeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 // defaultDBPath gives each source its own cache file.
 func defaultDBPath(cacheDir string, srcs ...string) string {
 	return filepath.Join(cacheDir, "db", sourcesKey(srcs)+".duckdb")
-}
-
-// uniqueSources drops a source given twice (as ./logs and logs, say).
-func uniqueSources(pos []string) ([]string, error) {
-	var out []string
-	seen := map[string]bool{}
-	for _, p := range pos {
-		if strings.TrimSpace(p) == "" {
-			return nil, errors.New("a source is empty")
-		}
-		k := sourceIdentity(p)
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, p)
-		}
-	}
-	return out, nil
 }
 
 // sourceIdentity is what tells sources apart: a local path made absolute,

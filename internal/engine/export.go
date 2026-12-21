@@ -314,7 +314,7 @@ func (e *Engine) exportTable(ctx context.Context, t *tableSet, dir, codec string
 // files from S3 keep their s3:// URI.
 func (e *Engine) exportSourceExpr() string {
 	var whens []string
-	several := len(e.origins()) > 1
+	several := e.severalSources()
 	for _, s := range e.byRoot {
 		if s.label != s.root {
 			continue

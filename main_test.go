@@ -605,17 +605,17 @@ func TestSourcesKey(t *testing.T) {
 	if a != b || !strings.Contains(a, "-and-1-more-") || a == sourcesKey([]string{"./east", "s3://b/AWSLogs/2/"}) {
 		t.Errorf("%s, %s", a, b)
 	}
-	got, err := uniqueSources([]string{"./logs", "logs", "s3://b/p/", "s3://b/p/", "../x"})
-	if err != nil || strings.Join(got, " ") != "./logs s3://b/p/ ../x" {
+	got, err := parseSourceSpecs([]string{"./logs", "logs", "s3://b/p/", "s3://b/p/", "../x"})
+	if err != nil || specsText(got) != "./logs s3://b/p/ ../x" {
 		t.Errorf("%v %v", got, err)
 	}
-	if _, err := uniqueSources([]string{"./logs", " "}); err == nil {
+	if _, err := parseSourceSpecs([]string{"./logs", " "}); err == nil {
 		t.Error("an empty source was taken")
 	}
 
 	// Log groups: never taken for a path, and named by the group (or
 	// cloudwatch, for every group).
-	got, err = uniqueSources([]string{"cloudwatch:/aws/lambda/x", "cloudwatch:/aws/lambda/x", "cloudwatch:/aws/lambda/*"})
+	got, err = parseSourceSpecs([]string{"cloudwatch:/aws/lambda/x", "cloudwatch:/aws/lambda/x", "cloudwatch:/aws/lambda/*"})
 	if err != nil || len(got) != 2 {
 		t.Errorf("%v %v", got, err)
 	}
@@ -847,5 +847,125 @@ func TestReportKeepPreview(t *testing.T) {
 	var back engine.KeepPreview
 	if err := json.Unmarshal([]byte(b.String()), &back); err != nil || back.Drop != p.Drop || back.Copies != 5 {
 		t.Errorf("json: %v %+v", err, back)
+	}
+}
+
+func specsText(specs []sourceSpec) string {
+	var l []string
+	for _, sp := range specs {
+		l = append(l, sp.String())
+	}
+	return strings.Join(l, " ")
+}
+
+func TestParseSourceSpec(t *testing.T) {
+	for in, want := range map[string]sourceSpec{
+		"./logs":                       {Source: "./logs"},
+		"./odd?name":                   {Source: "./odd?name"}, // a local path keeps its ?
+		"s3://b/AWSLogs/111111111111/": {Source: "s3://b/AWSLogs/111111111111/"},
+		"s3://b/AWSLogs/111111111111/?profile=prod":                                    {Source: "s3://b/AWSLogs/111111111111/", Profile: "prod"},
+		"s3://b/p/?profile=AdministratorAccess-123456789012&region=eu-west-1":          {Source: "s3://b/p/", Profile: "AdministratorAccess-123456789012", Region: "eu-west-1"},
+		"cloudwatch:/aws/lambda/*?label=prod-lambda&profile=prod&region=us-gov-west-1": {Source: "cloudwatch:/aws/lambda/*", Profile: "prod", Region: "us-gov-west-1", Label: "prod-lambda"},
+		"cloudwatch:waf#1?label=prod/waf":                                              {Source: "cloudwatch:waf#1", Label: "prod/waf"},
+	} {
+		got, err := parseSourceSpec(in)
+		if err != nil || got != want {
+			t.Errorf("%s: %+v %v", in, got, err)
+		}
+	}
+	for _, in := range []string{
+		"s3://b/p/?",
+		"s3://b/p/?profile",
+		"s3://b/p/?profile=",
+		"s3://b/p/?=prod",
+		"s3://b/p/?profile=a&profile=b",
+		"s3://b/p/?Profile=prod",
+		"s3://b/p/?role=arn:aws:iam::1:role/x",
+		"s3://b/p/?profile=pr od",
+		"s3://b/p/?profile=prod%0a",
+		"s3://b/p/?profile=" + strings.Repeat("p", 129),
+		"s3://b/p/?region=US-EAST-1",
+		"s3://b/p/?region=us-east-1;x",
+		"s3://b/p/?label=-x",
+		"s3://b/p/?label=a b",
+		"s3://b/p/?label=" + strings.Repeat("l", 65),
+		"s3://b/p/?label=\x1b[31m",
+		"cloudwatch:/aws/x?profile=a&",
+	} {
+		if sp, err := parseSourceSpec(in); err == nil {
+			t.Errorf("%q taken: %+v", in, sp)
+		}
+	}
+	sp, _ := parseSourceSpec("cloudwatch:/aws/x?region=us-east-1&label=x&profile=p")
+	if sp.String() != "cloudwatch:/aws/x?profile=p&region=us-east-1&label=x" {
+		t.Errorf("String: %s", sp)
+	}
+
+	// The same source twice: once is enough, but with other options it is
+	// refused, unless it is log groups, which other credentials or another
+	// region may make other groups.
+	got, err := parseSourceSpecs([]string{"s3://b/p/?profile=a", "s3://b/p/?profile=a", "./logs", "logs"})
+	if err != nil || specsText(got) != "s3://b/p/?profile=a ./logs" {
+		t.Errorf("%v %v", got, err)
+	}
+	for _, in := range [][]string{
+		{"s3://b/p/?profile=a", "s3://b/p/?profile=b"},
+		{"s3://b/p/?profile=a", "s3://b/p/"},
+		{"s3://b/p/?label=a", "s3://b/p/?label=b"},
+		{"cloudwatch:/aws/x?profile=a&label=x", "cloudwatch:/aws/x?profile=a&label=y"},
+	} {
+		if _, err := parseSourceSpecs(in); err == nil {
+			t.Errorf("%v taken", in)
+		}
+	}
+	got, err = parseSourceSpecs([]string{"cloudwatch:/aws/x?profile=staging", "cloudwatch:/aws/x?profile=prod", "cloudwatch:/aws/x?profile=prod&region=eu-west-1"})
+	if err != nil || len(got) != 3 {
+		t.Errorf("one group name in several accounts: %v %v", got, err)
+	}
+}
+
+func TestReadSourcesFile(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) string {
+		p := filepath.Join(dir, "sources.txt")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	got, err := readSourcesFile(write("\ufeff# Every account's load balancers\n" +
+		"s3://my-alb-logs/AWSLogs/111111111111/?profile=prod&label=prod\r\n" +
+		"\n   \n" +
+		"  s3://my-alb-logs/AWSLogs/222222222222/?profile=staging  \n" +
+		"cloudwatch:waf#1\n" +
+		"   # indented comment\n" +
+		"./logs"))
+	want := []string{"s3://my-alb-logs/AWSLogs/111111111111/?profile=prod&label=prod", "s3://my-alb-logs/AWSLogs/222222222222/?profile=staging", "cloudwatch:waf#1", "./logs"}
+	if err != nil || strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("%q %v", got, err)
+	}
+	for name, body := range map[string]string{
+		"empty":     "# nothing\n\n",
+		"flag":      "./logs\n--since 1d\n",
+		"control":   "./lo\x1bgs\n",
+		"long line": strings.Repeat("a", maxSourceLine+1),
+		"too many":  strings.Repeat("./logs\n", maxSources+1),
+	} {
+		if got, err := readSourcesFile(write(body)); err == nil {
+			t.Errorf("%s: taken: %q", name, got)
+		}
+	}
+	if _, err := readSourcesFile(dir); err == nil {
+		t.Error("a folder was taken")
+	}
+	if _, err := readSourcesFile(filepath.Join(dir, "missing")); err == nil {
+		t.Error("a missing file was taken")
+	}
+	big := filepath.Join(dir, "big.txt")
+	if err := os.WriteFile(big, make([]byte, maxSourcesFile+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSourcesFile(big); err == nil {
+		t.Error("a file over 1 MB was taken")
 	}
 }

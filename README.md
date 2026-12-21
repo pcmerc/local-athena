@@ -201,6 +201,91 @@ folder and one of its subfolders, or `s3://b/AWSLogs/` and
 twice; the same one given twice is read once. A set of sources has its own
 cache, whatever order they come in.
 
+#### Several AWS accounts in one run
+
+Each account's logs usually need that account's credentials. An `s3://` or
+`cloudwatch:` source can name its own AWS profile, so one run reads every
+account, and their logs land in the same tables, side by side:
+
+```bash
+local-athena 's3://prod-alb-logs/AWSLogs/111111111111/elasticloadbalancing/us-east-1/?profile=prod&label=prod' \
+             's3://staging-alb-logs/AWSLogs/222222222222/elasticloadbalancing/us-east-1/?profile=staging&label=staging' \
+             'cloudwatch:aws-waf-logs-shop?profile=prod&region=us-east-1&label=prod' --since 1d
+```
+
+Quote them, as the shell reads `?` and `&` itself. After the `?`, joined by
+`&`:
+
+- `profile=NAME`: the AWS profile, from `~/.aws/config`, that reads this
+  source. Without it, the source reads with `--profile` (or `AWS_PROFILE`, or
+  the default credentials).
+- `region=REGION`: for `cloudwatch:`, the region the log groups are in; for
+  `s3://`, the bucket's (found by itself otherwise). Without it, `--region`.
+- `label=NAME`: the source's short name, which `log_source(source_file)`
+  gives its rows and the **Source** picker lists. Sources may share one: label
+  each account's load balancers, WAF and log groups with the account's name,
+  and the picker, **What changed** and **Rows per source** go by account.
+
+With more than a few, put them in a file, one a line, and give
+`--sources FILE` (or `LOCAL_ATHENA_SOURCES=FILE`); blank lines and lines
+starting with `#` are skipped:
+
+```text
+# accounts.txt: every account's load balancers, and the WAF in front of prod
+s3://prod-alb-logs/AWSLogs/111111111111/elasticloadbalancing/us-east-1/?profile=prod&label=prod
+s3://staging-alb-logs/AWSLogs/222222222222/elasticloadbalancing/us-east-1/?profile=staging&label=staging
+cloudwatch:aws-waf-logs-shop?profile=prod&region=us-east-1&label=prod
+```
+
+```bash
+local-athena --sources accounts.txt --since 1d
+```
+
+`log_account(source_file)` gives the account a row's logs are from: the one
+in its path, as AWS writes logs to S3 (`AWSLogs/ACCOUNT/`, or
+`AWSLogs/o-ORGANIZATION/ACCOUNT/` for an organization's trail), or the one a
+log group is in. It is NULL for logs copied out of their `AWSLogs` folders.
+**Rows per source** shows it, and it makes correlating across accounts one
+query:
+
+```sql
+-- Who reached more than one account in the last hour?
+SELECT client_ip, count(DISTINCT log_account(source_file)) AS accounts,
+       list(DISTINCT log_account(source_file)) AS which, count(*) AS requests
+FROM alb_logs
+WHERE time > now() - INTERVAL 1 HOUR
+GROUP BY 1 HAVING accounts > 1
+ORDER BY requests DESC;
+```
+
+The [client page](#everything-about-one-client) and traces already look in
+every source.
+
+Good to know:
+
+- With [IAM Identity Center](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html)
+  (SSO), profiles that share one `sso-session` need a single
+  `aws sso login`. A profile can also assume a role in each account from one
+  set of credentials (`role_arn` and `source_profile`). Either way, each
+  source asks for its own credentials when the run starts, and the SDK renews
+  them as they run out.
+- Profile names stay on this machine. They are not part of the cache's file
+  names, the page, alerts or what [team mode](#team-mode)
+  shows; only this run's own messages name them (`Checking s3://… for new logs
+  as profile prod…`). A bucket is in one account, so an `s3://` location given
+  twice with other options is refused.
+- Log groups of one name in two accounts are two groups. When a run reads
+  log groups from more than one account or region, their `source_file` starts
+  with `cloudwatch://ACCOUNT/REGION/NAME` in place of `cloudwatch:NAME`, so
+  their rows stay apart. The same groups reached through two profiles (both
+  into one account) are read once.
+- Only `s3://` and `cloudwatch:` sources take options: a `?` in a folder's
+  name is part of it. In `--sources`, local paths are taken from the folder
+  local-athena runs in, the file's sources come after any on the command
+  line, and it holds at most 256 of them.
+- With [`--encrypt-cache`](#encrypting-the-cache), each `s3://` source is read
+  in place with its own credentials.
+
 ### Following new logs
 
 During an incident, start it with `--follow` and it keeps checking for new
@@ -805,6 +890,25 @@ docker run --rm -p 127.0.0.1:8642:8642 -v local-athena-cache:/cache \
   -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
   ghcr.io/pcmerc/local-athena 'cloudwatch:/aws/lambda/*' --region us-east-1 --follow
 ```
+
+Those variables hold one account's credentials. For
+[several accounts in one container](#several-aws-accounts-in-one-run), give
+it your AWS profiles instead: run it as yourself, with your `~/.aws` and a
+cache folder of yours, and a file of sources that name their profiles:
+
+```bash
+mkdir -p ~/.cache/local-athena
+docker run --rm -p 127.0.0.1:8642:8642 --user "$(id -u):$(id -g)" \
+  -e HOME=/home/me -v "$HOME/.aws:/home/me/.aws" \
+  -v "$HOME/.cache/local-athena:/cache" \
+  -v "$PWD/accounts.txt:/config/accounts.txt:ro" \
+  ghcr.io/pcmerc/local-athena --sources /config/accounts.txt --since 1d --follow
+```
+
+Run `aws sso login` on your machine first if your profiles use SSO; the
+container renews the credentials as they run out, which is why `~/.aws` is
+not read-only there (it is enough for access keys and roles). The image's
+`/data` is read only when no source is given.
 
 Good to know:
 
@@ -2628,14 +2732,16 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; `off` to turn it off |
-| `--profile`, `--region` | `AWS_PROFILE` or default; the profile's region, or the bucket's | AWS access for `s3://` and `cloudwatch:` sources; `--region` is where the log groups are (a bucket's region is found by itself) |
+| `--sources` | | a file of sources, one a line, read after the command line's (`#` lines skipped); see [Several AWS accounts in one run](#several-aws-accounts-in-one-run) |
+| `--profile`, `--region` | `AWS_PROFILE` or default; the profile's region, or the bucket's | AWS access for `s3://` and `cloudwatch:` sources without `?profile=` or `?region=` of their own; `--region` is where the log groups are (a bucket's region is found by itself) |
 | `--s3-endpoint`, `--cloudwatch-endpoint` | | S3 or CloudWatch Logs elsewhere (MinIO, LocalStack); `https://`, or `http://` on this machine |
 | `--s3-allow-http` | off | allow a plain `http://` `--s3-endpoint` on another host |
 | `--threads`, `--memory-limit` | all cores, 80% of RAM | DuckDB tuning |
 
 Every flag can also be set in the environment as `LOCAL_ATHENA_<FLAG>`
 (`LOCAL_ATHENA_PORT=9000`, `LOCAL_ATHENA_NO_BROWSER=true`), and the source as
-`LOCAL_ATHENA_SOURCE`. Flags on the command line win.
+`LOCAL_ATHENA_SOURCE`, which is read when neither the command line nor
+`--sources` gives one. Flags on the command line win.
 
 How the cache behaves: files are tracked by path, size and modification time.
 New files are imported, changed files are re-imported, and files that

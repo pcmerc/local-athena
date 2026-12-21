@@ -135,7 +135,7 @@ WHERE {prev_where}`)), args...).Scan(&n, &bn, &n5, &bn5, &n4, &bn4, &p95, &bp95)
 	x.Selected = figures(n, n5, n4, p95, selMin)
 	x.Rest = figures(bn, bn5, bn4, bp95, restMin)
 
-	sources := len(e.origins()) > 1
+	sources := e.severalSources()
 	if c := changesSQL(spec, req.Filter, e.opts.GeoIP != nil, sources, true); c != "" && n > 0 && bn > 0 {
 		x.SQL = q(c)
 		if x.Result, err = e.Query(ctx, x.SQL, 100, ""); err != nil {

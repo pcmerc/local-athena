@@ -245,3 +245,96 @@ func TestNameSources(t *testing.T) {
 		t.Errorf("%s, %s", l[0].name, l[1].name)
 	}
 }
+
+// Sources given a name: log_source gives it, sources sharing one count as
+// one, and log_account finds the account in the paths, or as the source
+// knows it.
+func TestSourceNamesAndAccounts(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	lines := func(n int) []string {
+		var l []string
+		for i := 0; i < n; i++ {
+			l = append(l, albLine(at.Add(time.Duration(i)*time.Minute), 200, "10.0.0.1:80", "/x", 0.01))
+		}
+		return l
+	}
+	prod := filepath.Join(base, "s3", "bucket", "AWSLogs", "111111111111")
+	writePlain(t, filepath.Join(prod, "elasticloadbalancing/us-east-1/2026/12/10/a.log"), lines(3)...)
+	trail := filepath.Join(base, "trail")
+	writePlain(t, filepath.Join(trail, "AWSLogs/o-abcdefghij/333333333333/x/2026/12/10/b.log"), lines(4)...)
+	group := filepath.Join(base, "cw", "group")
+	writePlain(t, filepath.Join(group, "2026/12/10/c.log"), lines(5)...)
+	plain := filepath.Join(base, "prod") // its own name would be the one given
+	writePlain(t, filepath.Join(plain, "AWSLogs-copy/2026/12/10/d.log"), lines(6)...)
+	srcs := []Source{
+		{Path: prod, Label: "s3://bucket/AWSLogs/111111111111/", Name: "prod", Mirror: true},
+		{Path: trail, Name: "prod"},
+		{Path: group, Label: "cloudwatch:group", Account: "222222222222", Name: "staging"},
+		{Path: plain},
+	}
+	e := open(t, Options{Sources: srcs, DBPath: filepath.Join(base, "c.duckdb")})
+	if _, err := e.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	plainName := filepath.Base(base) + "/prod"
+	want := []SourceInfo{
+		{Name: "prod", Label: "s3://bucket/AWSLogs/111111111111"},
+		{Name: "staging", Label: "cloudwatch:group"},
+		{Name: plainName, Label: filepath.ToSlash(plain)},
+	}
+	if got := e.Info().Sources; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sources %+v, want %+v", got, want)
+	}
+	r, err := e.Query(ctx, "SELECT log_source(source_file) AS s, log_account(source_file) AS a, count(*) AS n FROM alb_logs GROUP BY ALL ORDER BY n", 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fmt.Sprint(r.Rows), fmt.Sprintf("[[prod 111111111111 3] [prod 333333333333 4] [staging 222222222222 5] [%s <nil> 6]]", plainName); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	req := DashboardRequest{From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"}
+	req.Filter.Source = "prod"
+	d, err := e.Dashboard(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := col(t, d.Panels["totals"].Result, 0, "requests"); n != "7" {
+		t.Fatalf("prod: %s requests, want both of its sources' 7", n)
+	}
+
+	// One folder can't have two names, and a name must read as one.
+	for _, bad := range [][]Source{
+		{{Path: plain, Name: "a"}, {Path: plain, Name: "b"}},
+		{{Path: plain, Name: "a"}, {Path: plain}},
+		{{Path: plain, Name: "a\x1b[31m"}},
+		{{Path: plain, Name: " a"}},
+	} {
+		if _, err := openSources(Options{Sources: bad}); err == nil {
+			t.Errorf("%+v taken", bad)
+		}
+	}
+
+	// One source alone: log_account still reads the paths.
+	e = open(t, Options{Source: prod})
+	if _, err := e.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = e.Query(ctx, "SELECT DISTINCT log_account(source_file) FROM alb_logs", 10, ""); err != nil || fmt.Sprint(r.Rows) != "[[111111111111]]" {
+		t.Fatalf("%v %v", r, err)
+	}
+}
+
+func TestNameSourcesGiven(t *testing.T) {
+	l := []*source{
+		{root: "/a/prod", label: "/a/prod"},
+		{root: "/b", label: "s3://b/x", name: "prod", named: true},
+		{root: "/c/logs", label: "/c/logs"},
+	}
+	nameSources(l)
+	// As with clashes among themselves, every folder gets as many parts.
+	if l[0].name != "a/prod" || l[1].name != "prod" || l[2].name != "c/logs" {
+		t.Errorf("%s, %s, %s", l[0].name, l[1].name, l[2].name)
+	}
+}
