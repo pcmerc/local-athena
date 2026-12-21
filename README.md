@@ -2243,7 +2243,7 @@ tables sidebar in the UI and `.schema` in the terminal describe every
 column.
 
 The kind of each file is worked out from its name where AWS's naming is clear
-(`…_elasticloadbalancing_…_app.…` for ALB, `conn_log.…` for its connection
+(`…_elasticloadbalancing_…_app.…` for ALB, `conn_log_…` for its connection
 logs, `E2ABCDEF.2026-12-01-10.abc123.gz`
 for CloudFront, and so on) and otherwise from its first lines. Files that
 look like none of them are left out with a note. `--log-format` reads every
@@ -2283,7 +2283,7 @@ configuration without `timestamp` is refused, since no row would have a time.
 
 With connection logging on, an Application Load Balancer writes a line for
 each connection a client opens, under a prefix of its own, in files named
-like the access logs with `conn_log.` in front. They show what the access
+like the access logs with `conn_log_` in front. They show what the access
 logs can't: the TLS handshakes that failed, so never got as far as a
 request, how long each handshake took, and with mutual TLS, the client's
 certificate and why it was turned away. `elb` comes from the file's name, as
