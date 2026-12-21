@@ -52,6 +52,7 @@ class LocalAthena < Formula
   desc "$desc"
   homepage "https://github.com/$repo"
   version "$version"
+  license "GPL-3.0-or-later"
 
   on_macos do
     on_arm do
@@ -77,7 +78,7 @@ class LocalAthena < Formula
 
   def install
     bin.install "local-athena"
-    doc.install "README.md", "LICENSE-uap-core"
+    doc.install "README.md", "LICENSE", "LICENSE-uap-core"
   end
 
   test do
@@ -91,6 +92,7 @@ cat > "$out/local-athena.json" <<EOF
   "version": "$version",
   "description": "$desc",
   "homepage": "https://github.com/$repo",
+  "license": "GPL-3.0-or-later",
   "architecture": {
     "64bit": {
       "url": "$base/local-athena_${version}_windows_amd64.zip",

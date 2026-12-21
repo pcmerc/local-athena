@@ -2364,3 +2364,27 @@ digest, and check out the code without keeping the token (only the job that
 pushes the tag keeps it). Dependabot opens a pull request when a pinned
 action, image or Go module has an update; the manylinux image in
 `scripts/build-linux.sh` is moved by hand.
+
+## License
+
+Copyright (C) 2026 the local-athena authors.
+
+local-athena is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option)
+any later version (SPDX: `GPL-3.0-or-later`). It is distributed in the hope
+that it will be useful, but without any warranty; without even the implied
+warranty of merchantability or fitness for a particular purpose. The full
+text is in [`LICENSE`](LICENSE), which also ships in every release archive,
+the Homebrew and Scoop packages, and the Docker image
+(`/usr/share/doc/local-athena/`).
+
+What it's built from keeps its own license:
+
+| Part | License |
+|---|---|
+| ua-parser's rules, bundled in `internal/useragent` | Apache License 2.0 (`LICENSE-uap-core`) |
+| DuckDB and the Go modules it links (see `go.mod`) | MIT, BSD, ISC or Apache License 2.0, each its own |
+| DB-IP's geolocation data, which `geoip download` fetches (not bundled) | CC BY 4.0 |
+
+All of these can be combined with GPLv3.
