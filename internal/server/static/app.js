@@ -485,7 +485,7 @@
       fns.append(g);
     }
     if (info.ip_ranges) {
-      const g = el("div", { class: "geo-note" }, "Crawler and cloud addresses, looked up on this machine: ");
+      const g = el("div", { class: "geo-note" }, "Crawler, cloud, known-bad and Tor addresses, looked up on this machine: ");
       info.ip_ranges.functions.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name === "fake_bot" ? "fake_bot(ua, ip)" : f.name + "(ip)", title: f.doc })); });
       g.append(` (${info.ip_ranges.lists.map((l) => l.name).join(", ")}).`);
       fns.append(g);
@@ -1510,7 +1510,7 @@
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
-  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", tls: "TLS", source: "Source", latency: "Response time",
+  const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", listed: "Listed as", tls: "TLS", source: "Source", latency: "Response time",
     action: "Action", rule: "Rule", label: "Label", host: "Host", dest: "Destination", port: "Port", protocol: "Protocol", interface: "Interface",
     domain: "Domain", rcode: "Response code", qtype: "Record type" };
   // The sources' short names, as the source filter takes them.
@@ -1518,6 +1518,7 @@
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
   // A filter's value for people: a response-time range reads as times.
   const filterValue = (k, v) => {
+    if (k === "listed") return LISTED_NAMES[String(v).toLowerCase()] || v;
     if (k !== "latency") return v;
     const [a, b] = String(v).split("-"), lo = parseFloat(a), hi = parseFloat(b);
     if (a && b) return `${fmtEdge(lo)} – ${fmtEdge(hi)}`;
@@ -1546,12 +1547,14 @@
   // side: "compare", or "group:" and a name of plain text.
   const cleanSide = (v) => v === "compare" || /^group:[^\p{Cc}]{1,1000}$/u.test(v) ? v : "";
 
+  const LISTED_NAMES = { tor: "a Tor exit", "known-bad": "on a known-bad list", none: "on no list" };
+
   // The address bar carries the view, so a reload, a bookmark or a link
   // pasted to someone else opens the same dashboard:
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
-  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "tls", "source", "latency",
+  const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
     "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
@@ -3361,13 +3364,17 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "clients", title: "Top clients", key: "client_ip" },
     { id: "countries", title: "Countries", key: "country", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
     { id: "networks", title: "Networks", key: "asn", hint: () => geoHint("Whose networks the clients are on (autonomous systems)") },
+    { id: "listed", title: "Known-bad addresses and Tor exits", key: "listed",
+      hint: () => "Clients on a known-bad list (Spamhaus DROP: networks hijacked or run by criminals; abuse.ch Feodo Tracker: botnet control servers) and clients that are Tor exits, " +
+        `each counted once. A client on a known-bad list is also a suspicious client; a Tor exit isn't, by itself. Click a row to see only them.${listsAge()}` },
     { id: "ua_kinds", title: "Kinds of client", key: "ua_kind", sub: "busiest", tips: () => uaKindDocs(),
       hint: () => `What each client's user agent says it is, read on this machine with ua-parser's rules${uaRules()}, with each kind's busiest software. A client can claim to be anything. Hover a kind for what it covers; click it to see only that kind.` },
     { id: "user_agents", title: "Top user agents", key: "user_agent", wide: true,
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       action: { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
-      hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF. Click one to filter by it." +
+      hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF" +
+        (listKinds().has("bad") ? ", and clients on a known-bad list" : "") + ". Click one to filter by it." +
         (dashData.allowlist ? " The requests your allowlist covers (known-good clients) don't count." : ""),
       note: () => allowNote(), mark: (tr, res, r) => markKnown(tr, res, r),
       rowAct: { on: () => canAllow(), button: (res, r) => allowButton(res, r) },
@@ -3399,6 +3406,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // What each kind of client means, for the kinds panel's rows.
   const uaKindDocs = () => Object.fromEntries(((info && info.user_agents && info.user_agents.kinds) || []).map((k) => [k.name, k.doc]));
   const geoHint = (h) => h + (info && info.geoip && info.geoip.attribution ? ". " + info.geoip.attribution : "");
+  // The kinds of IP range list loaded: crawler, cloud, bad, tor.
+  const listKinds = () => new Set(info && info.ip_ranges && Array.isArray(info.ip_ranges.lists) ? info.ip_ranges.lists.map((l) => l.kind) : []);
+  // When the known-bad and Tor lists were fetched, the oldest of them: they
+  // change by the hour, so an old copy says so.
+  const listsAge = () => {
+    const lists = info && info.ip_ranges && Array.isArray(info.ip_ranges.lists) ? info.ip_ranges.lists : [];
+    const times = lists.filter((l) => l.kind === "bad" || l.kind === "tor").map((l) => Date.parse(l.fetched)).filter((t) => t > 0);
+    if (!times.length) return "";
+    const h = (Date.now() - Math.min(...times)) / 3600e3;
+    const age = h < 1 ? "under an hour" : h < 48 ? `${Math.floor(h)} hour${Math.floor(h) === 1 ? "" : "s"}` : `${Math.floor(h / 24)} days`;
+    return ` The lists were fetched ${age} ago${h > 24 ? ": local-athena ipranges download known-bad tor fetches them again" : ""}.`;
+  };
   // geoText is a client's GeoIP info in a few words.
   const geoText = (g) => !g ? "" : [g.country && (g.country_name ? `${g.country_name} (${g.country})` : g.country),
     g.asn && `AS${g.asn}${g.org ? " " + g.org : ""}`].filter(Boolean).join(" · ") || "location unknown";
@@ -4863,12 +4882,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       dl.append(el("div", { class: "kv" }, el("dt", { text: c, title: docOf(d.table, c) }), el("dd", { class: t == null ? "null" : "", text: t == null ? "NULL" : t })));
     });
     const geo = geoText(d.client_geo);
-    const who = [geo, d.client_cloud, d.client_crawler && `a ${d.client_crawler} crawler address`].filter(Boolean).join(" · ");
+    const who = [geo, d.client_cloud, d.client_crawler && `a ${d.client_crawler} crawler address`, d.client_tor && "a Tor exit"].filter(Boolean).join(" · ");
     const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${who ? " · " + who : ""}`, d.request.sql);
     if (d.client && whoisOn()) req.querySelector(".panel-head").append(whoisButton(String(d.client), "btn ghost small"));
     // A crawler by its user agent only: its company doesn't list the address.
     if (d.fake_bot) req.append(el("p", { class: "trace-warn", role: "note",
       text: `Says it is ${d.fake_bot}, but its address isn't one its company publishes for its crawlers: someone else using the name.` }));
+    if (d.client_bad) req.append(el("p", { class: "trace-warn", role: "note",
+      text: `The client's address is on a known-bad list: ${d.client_bad}.` }));
     req.append(dl);
     if (d.curl) {
       const copy = el("button", { class: "btn ghost small curl-btn share", text: "Copy as curl", title: "Copy a curl command that sends this request again (bash, zsh and other POSIX shells)",

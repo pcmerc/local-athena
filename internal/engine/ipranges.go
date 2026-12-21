@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"strings"
 
 	duckdb "github.com/duckdb/duckdb-go/v2"
 	"github.com/pcmerc/local-athena/internal/alb"
@@ -20,8 +21,23 @@ var RangeFunctions = []SQLFunction{
 	{"fake_bot", "fake_bot(user_agent, ip): the crawler the user agent says it is, when the address isn't one its company publishes"},
 }
 
+// ListFunctions are the SQL functions over the known-bad and Tor lists.
+// Without those lists they fail, saying how to get them, rather than
+// answer NULL, which would read as "not on any".
+var ListFunctions = []SQLFunction{
+	{"ip_known_bad", "the known-bad lists the address is on: Spamhaus DROP (with its SBL ID), a Feodo Tracker botnet server, joined by ; ; NULL for none"},
+	{"is_tor", "is_tor(ip): true for a Tor exit"},
+}
+
 // ErrNoRanges is what the functions say without the lists.
 var ErrNoRanges = errors.New("no crawler or cloud IP ranges: run `local-athena ipranges download`")
+
+// ErrNoBadLists and ErrNoTorList: what ip_known_bad and is_tor say
+// without their lists.
+var (
+	ErrNoBadLists = errors.New("no known-bad address lists: run `local-athena ipranges download known-bad`")
+	ErrNoTorList  = errors.New("no Tor exit list: run `local-athena ipranges download tor`")
+)
 
 type rangeFunc struct {
 	set  *ipranges.Set
@@ -71,7 +87,50 @@ func (e *Engine) registerRanges(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", g.Name, err)
 		}
 	}
+	if err := duckdb.RegisterScalarUDF(c, "ip_known_bad", badFunc{set}); err != nil {
+		return fmt.Errorf("ip_known_bad: %w", err)
+	}
+	if err := duckdb.RegisterScalarUDF(c, "is_tor", torFunc{set}); err != nil {
+		return fmt.Errorf("is_tor: %w", err)
+	}
 	return nil
+}
+
+// badFunc is ip_known_bad(ip).
+type badFunc struct{ set *ipranges.Set }
+
+func (badFunc) Config() duckdb.ScalarFuncConfig {
+	t, _ := duckdb.NewTypeInfo(duckdb.TYPE_VARCHAR)
+	return duckdb.ScalarFuncConfig{InputTypeInfos: []duckdb.TypeInfo{t}, ResultTypeInfo: t}
+}
+
+func (f badFunc) Executor() duckdb.ScalarFuncExecutor {
+	return duckdb.ScalarFuncExecutor{RowExecutor: func(v []driver.Value) (any, error) {
+		if !f.set.HasBad() {
+			return nil, ErrNoBadLists
+		}
+		ip, _ := v[0].(string)
+		return nonEmpty(f.set.Bad(ip)), nil
+	}}
+}
+
+// torFunc is is_tor(ip).
+type torFunc struct{ set *ipranges.Set }
+
+func (torFunc) Config() duckdb.ScalarFuncConfig {
+	in, _ := duckdb.NewTypeInfo(duckdb.TYPE_VARCHAR)
+	out, _ := duckdb.NewTypeInfo(duckdb.TYPE_BOOLEAN)
+	return duckdb.ScalarFuncConfig{InputTypeInfos: []duckdb.TypeInfo{in}, ResultTypeInfo: out}
+}
+
+func (f torFunc) Executor() duckdb.ScalarFuncExecutor {
+	return duckdb.ScalarFuncExecutor{RowExecutor: func(v []driver.Value) (any, error) {
+		if !f.set.HasTor() {
+			return nil, ErrNoTorList
+		}
+		ip, _ := v[0].(string)
+		return f.set.Tor(ip), nil
+	}}
 }
 
 // RangesInfo describes the crawler and cloud lists in use.
@@ -84,12 +143,48 @@ func (e *Engine) rangesInfo() *RangesInfo {
 	if e.opts.IPRanges == nil {
 		return nil
 	}
-	return &RangesInfo{Lists: e.opts.IPRanges.Lists(), Functions: RangeFunctions}
+	return &RangesInfo{Lists: e.opts.IPRanges.Lists(), Functions: e.rangeFunctions()}
 }
 
-// crawlers and clouds: whether the lists of each kind are loaded.
+// rangeFunctions are the functions the lists loaded answer.
+func (e *Engine) rangeFunctions() []SQLFunction {
+	fns := append([]SQLFunction(nil), RangeFunctions...)
+	if e.knownBad() {
+		fns = append(fns, ListFunctions[0])
+	}
+	if e.tor() {
+		fns = append(fns, ListFunctions[1])
+	}
+	return fns
+}
+
+// crawlers, clouds, knownBad and tor: whether the lists of each kind are
+// loaded.
 func (e *Engine) crawlers() bool { return e.opts.IPRanges.HasCrawlers() }
 func (e *Engine) clouds() bool   { return e.opts.IPRanges.HasClouds() }
+func (e *Engine) knownBad() bool { return e.opts.IPRanges.HasBad() }
+func (e *Engine) tor() bool      { return e.opts.IPRanges.HasTor() }
+
+// listedSQL is SQL for what the known-bad and Tor lists say of the
+// address in ip (an expression), for a column people read: "Tor exit",
+// "Spamhaus DROP SBL256894", or both; NULL for neither. "" when neither
+// kind of list is loaded.
+func (e *Engine) listedSQL(ip string) string {
+	var parts []string
+	if e.knownBad() {
+		parts = append(parts, "ip_known_bad("+ip+")")
+	}
+	if e.tor() {
+		parts = append(parts, "CASE WHEN is_tor("+ip+") THEN 'Tor exit' END")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return "nullif(concat_ws('; ', " + strings.Join(parts, ", ") + "), '')"
+}
 
 // rangeSamples are sample queries over an HTTP table with the lists: fake
 // crawlers, and requests per cloud. Each client is looked up once.
@@ -141,4 +236,94 @@ ORDER BY requests DESC
 LIMIT 25;`, d.Client, d.Status, t.name)})
 	}
 	return out
+}
+
+// listedCond adds the listed filter, if any, to conds: the requests of
+// clients (client, a column of table) that are Tor exits (tor), on a
+// known-bad list (known-bad), or on neither (none). Each client is
+// looked up once.
+func (e *Engine) listedCond(conds []string, table, client, v string) ([]string, error) {
+	if v == "" {
+		return conds, nil
+	}
+	if client == "" {
+		return nil, errors.New("these logs have no client address to filter by")
+	}
+	var match string
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "tor":
+		if !e.tor() {
+			return nil, ErrNoTorList
+		}
+		match = "is_tor(ip)"
+	case "known-bad":
+		if !e.knownBad() {
+			return nil, ErrNoBadLists
+		}
+		match = "ip_known_bad(ip) IS NOT NULL"
+	case "none":
+		var not []string
+		if e.knownBad() {
+			not = append(not, "ip_known_bad(ip) IS NULL")
+		}
+		if e.tor() {
+			not = append(not, "NOT is_tor(ip)")
+		}
+		if len(not) == 0 {
+			return nil, errors.New("no known-bad or Tor lists: run `local-athena ipranges download known-bad tor`")
+		}
+		match = strings.Join(not, " AND ")
+	default:
+		return nil, fmt.Errorf("listed filter %q: use tor, known-bad or none", v)
+	}
+	return append(conds, fmt.Sprintf("CAST(%s AS VARCHAR) IN (SELECT ip FROM (SELECT DISTINCT CAST(%s AS VARCHAR) AS ip FROM %s) WHERE %s)",
+		client, client, table, match)), nil
+}
+
+// listedPanelSQL is the listed panel's query, with the dashboard's
+// placeholders: the requests from Tor exits, and from addresses on a
+// known-bad list, with which lists; "" without those lists. Each client
+// is looked up once.
+func (e *Engine) listedPanelSQL() string {
+	bad, tor := e.knownBad(), e.tor()
+	if !bad && !tor {
+		return ""
+	}
+	badCol, torCol := "CAST(NULL AS VARCHAR)", "false"
+	if bad {
+		badCol = "ip_known_bad(ip)"
+	}
+	if tor {
+		torCol = "is_tor(ip)"
+	}
+	return `WITH c AS (
+  SELECT CAST({client} AS VARCHAR) AS ip,
+         count(*) AS n,
+         count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS n4,
+         count(*) FILTER (WHERE {status} >= 500) AS n5,
+         max(time) AS last_seen
+  FROM {t}
+  WHERE {where}
+  GROUP BY 1
+),
+l AS (SELECT c.*, ` + badCol + ` AS bad, ` + torCol + ` AS tor FROM c),
+total AS (SELECT sum(n) AS total FROM c),
+rows AS (
+  SELECT 'known-bad' AS listed, ip, n, n4, n5, last_seen,
+         string_split(regexp_replace(bad, ' SBL[0-9]+', '', 'g'), '; ') AS lists
+  FROM l WHERE bad IS NOT NULL
+  UNION ALL
+  SELECT 'tor', ip, n, n4, n5, last_seen, ['Tor exits'] FROM l WHERE tor
+)
+SELECT listed,
+       array_to_string(list_sort(list_distinct(flatten(list(lists)))), ', ') AS lists,
+       sum(n) AS requests,
+       round(100.0 * sum(n) / any_value(total), 2) AS "share %",
+       count(*) AS clients,
+       sum(n4) AS "4xx",
+       sum(n5) AS "5xx",
+       max(last_seen) AS last_seen
+FROM rows CROSS JOIN total
+GROUP BY 1
+ORDER BY 1`
 }

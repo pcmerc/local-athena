@@ -11,8 +11,9 @@ import (
 
 // The "suspicious clients" panel lists clients by what they did in the time
 // range, not by how much: probing for admin pages and secrets, a scanning
-// tool's user agent, mostly 4xx answers, a burst far above the usual
-// client's, or requests the WAF blocked.
+// tool's user agent, attacks, mostly 4xx answers, a burst far above the
+// usual client's, or requests the WAF blocked; and by where they are from:
+// an address on a known-bad list.
 
 // probePaths matches paths that scanners try and sites seldom serve:
 // secrets and version control left in the web root, admin consoles of
@@ -39,10 +40,11 @@ const (
 )
 
 // suspectOpts say what the suspicious clients query can use: GeoIP, the
-// WAF table to count blocks in ("" for none), the crawler and cloud lists.
+// WAF table to count blocks in ("" for none), the crawler and cloud lists,
+// and the known-bad and Tor lists (bad, listed: SQL over client_ip, or "").
 // The panel lists 15; a blocklist (export) up to limit, with when each was
 // first and last seen. parts adds what each was flagged for as columns of
-// their own (tool, probes, attacks, fake_of, failing, burst), for text made
+// their own (tool, probes, attacks, fake_of, known_bad, failing, burst), for text made
 // without the paths a scanner picked; scan also keeps only scanners,
 // probers, attackers and fake crawlers, what the suspects alert rule tells
 // of. allow is the
@@ -50,6 +52,7 @@ const (
 // allowlisted column says how many of each client's it covers.
 type suspectOpts struct {
 	geo, crawlers, clouds bool
+	bad, listed           string
 	waf                   string
 	export, parts, scan   bool
 	limit                 int
@@ -61,8 +64,12 @@ type suspectOpts struct {
 // with a problem is left out: then nobody is.
 func (e *Engine) suspectOpts(export bool, limit int) suspectOpts {
 	allow, _ := e.allowList()
-	return suspectOpts{geo: e.opts.GeoIP != nil, crawlers: e.crawlers(), clouds: e.clouds(), waf: e.wafTable(),
-		export: export, limit: limit, allow: allow}
+	o := suspectOpts{geo: e.opts.GeoIP != nil, crawlers: e.crawlers(), clouds: e.clouds(), waf: e.wafTable(),
+		export: export, limit: limit, allow: allow, listed: e.listedSQL("client_ip")}
+	if e.knownBad() {
+		o.bad = "ip_known_bad(client_ip)"
+	}
+	return o
 }
 
 // suspectsSQL is the panel's query, with the dashboard's placeholders.
@@ -105,15 +112,22 @@ blocked AS (
 	if o.clouds {
 		geoCols += ",\n       ip_cloud(client_ip) AS cloud"
 	}
+	if o.listed != "" {
+		geoCols += ",\n       " + o.listed + " AS listed"
+	}
+	bad := o.bad
+	if bad == "" {
+		bad = "CAST(NULL AS VARCHAR)"
+	}
 	if export {
 		geoCols += ",\n       first_seen, last_seen"
 	}
-	flaggedIf := "tool IS NOT NULL OR probing OR attacking OR failing OR burst OR waf > 0 OR fake IS NOT NULL"
+	flaggedIf := "tool IS NOT NULL OR probing OR attacking OR bad IS NOT NULL OR failing OR burst OR waf > 0 OR fake IS NOT NULL"
 	if o.scan {
-		flaggedIf = "tool IS NOT NULL OR probing OR attacking OR fake IS NOT NULL"
+		flaggedIf = "tool IS NOT NULL OR probing OR attacking OR bad IS NOT NULL OR fake IS NOT NULL"
 	}
 	if o.parts || o.scan {
-		geoCols += ",\n       tool, probes, fake AS fake_of, failing, burst, attacks, array_to_string(attack_kinds, ', ') AS attack_kinds"
+		geoCols += ",\n       tool, probes, fake AS fake_of, failing, burst, attacks, array_to_string(attack_kinds, ', ') AS attack_kinds, bad AS known_bad"
 	}
 	// The allowlist: its clients' verdicts first, then each row's. It
 	// leaves their requests out, or with show marks them.
@@ -175,11 +189,13 @@ flagged AS (
          requests >= %[5]d AND n4 >= %[6]g * requests AS failing,
          peak >= greatest(%[7]d, %[8]d * usual_peak) AS burst,
          %[9]s AS waf,
-         %[16]s AS fake
+         %[16]s AS fake,
+         %[26]s AS bad
   FROM c JOIN minutes USING (client_ip) CROSS JOIN usual%[10]s
 )
 SELECT client_ip,
        concat_ws(' · ',
+         CASE WHEN bad IS NOT NULL THEN format('on a known-bad list: {}', bad) END,
          CASE WHEN tool IS NOT NULL THEN format('{} user agent', tool) END%[17]s,
          CASE WHEN attacking THEN format('{} attack {} ({})', attacks, CASE WHEN attacks = 1 THEN 'attempt' ELSE 'attempts' END,
            array_to_string(attack_kinds, ', ')) END,
@@ -192,13 +208,13 @@ SELECT client_ip,
        round(100.0 * n4 / requests, 1) AS "4xx %%"%[11]s%[12]s
 FROM flagged
 WHERE %[18]s
-ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * (fake IS NOT NULL)::INT + 3 * probing::INT + 3 * attacking::INT + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
+ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * (fake IS NOT NULL)::INT + 3 * probing::INT + 3 * attacking::INT + 3 * (bad IS NOT NULL)::INT + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
          requests DESC, client_ip
 LIMIT %[14]d`,
 		alb.SQLString(probePaths), alb.SQLString(scannerAgents), wafCTE,
 		minProbes, minErrorReqs, minErrorShare, minBurst, burstFactor, blocks, wafJoin,
 		wafCol, geoCols, wafWhy, limit, alb.SQLString(ipranges.ClaimPattern), fake, fakeWhy, flaggedIf,
-		allowCTE, allowJoin, allowWhere, allowRow, allowAgg, attackRowSQL, minAttacks)
+		allowCTE, allowJoin, allowWhere, allowRow, allowAgg, attackRowSQL, minAttacks, bad)
 }
 
 // suspectFields fills in the suspects query's fields for t's format.

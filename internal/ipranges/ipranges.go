@@ -1,9 +1,11 @@
 // Package ipranges answers, offline, whether an address is one a search or
-// AI crawler is published to crawl from, and which cloud and region it
-// belongs to. The lists are the ones Google, Microsoft (Bing), Apple,
-// OpenAI, AWS and Google Cloud publish, downloaded once by Download into a
-// folder and read from there: looking an address up never leaves the
-// machine.
+// AI crawler is published to crawl from, which cloud and region it belongs
+// to, whether it is on a list of known-bad addresses (Spamhaus DROP, the
+// Feodo Tracker's botnet servers) and whether it is a Tor exit. The lists
+// are the ones Google, Microsoft (Bing), Apple, OpenAI, AWS, Google Cloud,
+// Spamhaus, abuse.ch and the Tor Project publish, downloaded when asked by
+// Download into a folder and read from there: looking an address up never
+// leaves the machine.
 package ipranges
 
 import (
@@ -14,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,27 +26,97 @@ import (
 
 // A Source is one published list.
 type Source struct {
-	Name string // its file name, without .json
-	// Kind: "crawler" (a company's crawlers, Group) or "cloud".
+	Name string // its file name, without the extension
+	// Kind: "crawler" (a company's crawlers, Group), "cloud", "bad" (known
+	// to be bad: Group says whose list) or "tor" (the Tor exits).
 	Kind  string
-	Group string // crawlers: the company, as a claim names it
+	Group string // crawlers: the company, as a claim names it; bad: the list's name
 	URL   string
 	parse func([]byte) ([]entry, time.Time, error)
+	// minAge: a copy younger than this is not fetched again, as the
+	// publisher asks.
+	minAge time.Duration
 }
+
+// File is the list's file name in the folder: its name and the URL's
+// extension.
+func (s Source) File() string {
+	if strings.HasSuffix(s.URL, ".json") {
+		return s.Name + ".json"
+	}
+	return s.Name + ".txt"
+}
+
+// The kinds of list.
+const (
+	KindCrawler = "crawler"
+	KindCloud   = "cloud"
+	KindBad     = "bad"
+	KindTor     = "tor"
+)
+
+// The known-bad lists, by Group.
+const (
+	DROP  = "Spamhaus DROP"
+	Feodo = "Feodo Tracker"
+)
 
 // Sources are the lists Download fetches, in the order it does.
 var Sources = []Source{
-	{"googlebot", "crawler", "Google", "https://developers.google.com/static/search/apis/ipranges/googlebot.json", parseCrawler},
-	{"google-special-crawlers", "crawler", "Google", "https://developers.google.com/static/search/apis/ipranges/special-crawlers.json", parseCrawler},
-	{"google-user-fetchers", "crawler", "Google", "https://developers.google.com/static/search/apis/ipranges/user-triggered-fetchers.json", parseCrawler},
-	{"google-user-fetchers-google", "crawler", "Google", "https://developers.google.com/static/search/apis/ipranges/user-triggered-fetchers-google.json", parseCrawler},
-	{"bingbot", "crawler", "Bing", "https://www.bing.com/toolbox/bingbot.json", parseCrawler},
-	{"applebot", "crawler", "Apple", "https://search.developer.apple.com/applebot.json", parseCrawler},
-	{"openai-gptbot", "crawler", "OpenAI", "https://openai.com/gptbot.json", parseCrawler},
-	{"openai-searchbot", "crawler", "OpenAI", "https://openai.com/searchbot.json", parseCrawler},
-	{"openai-chatgpt-user", "crawler", "OpenAI", "https://openai.com/chatgpt-user.json", parseCrawler},
-	{"aws", "cloud", "", "https://ip-ranges.amazonaws.com/ip-ranges.json", parseAWS},
-	{"google-cloud", "cloud", "", "https://www.gstatic.com/ipranges/cloud.json", parseGoogleCloud},
+	{"googlebot", "crawler", "Google", "https://developers.google.com/static/search/apis/ipranges/googlebot.json", parseCrawler, 0},
+	{"google-special-crawlers", "crawler", "Google", "https://developers.google.com/static/search/apis/ipranges/special-crawlers.json", parseCrawler, 0},
+	{"google-user-fetchers", "crawler", "Google", "https://developers.google.com/static/search/apis/ipranges/user-triggered-fetchers.json", parseCrawler, 0},
+	{"google-user-fetchers-google", "crawler", "Google", "https://developers.google.com/static/search/apis/ipranges/user-triggered-fetchers-google.json", parseCrawler, 0},
+	{"bingbot", "crawler", "Bing", "https://www.bing.com/toolbox/bingbot.json", parseCrawler, 0},
+	{"applebot", "crawler", "Apple", "https://search.developer.apple.com/applebot.json", parseCrawler, 0},
+	{"openai-gptbot", "crawler", "OpenAI", "https://openai.com/gptbot.json", parseCrawler, 0},
+	{"openai-searchbot", "crawler", "OpenAI", "https://openai.com/searchbot.json", parseCrawler, 0},
+	{"openai-chatgpt-user", "crawler", "OpenAI", "https://openai.com/chatgpt-user.json", parseCrawler, 0},
+	{"aws", "cloud", "", "https://ip-ranges.amazonaws.com/ip-ranges.json", parseAWS, 0},
+	{"google-cloud", "cloud", "", "https://www.gstatic.com/ipranges/cloud.json", parseGoogleCloud, 0},
+	// Netblocks hijacked or run by criminals: Spamhaus asks that the
+	// files be fetched at most once an hour.
+	{"spamhaus-drop-v4", KindBad, DROP, "https://www.spamhaus.org/drop/drop_v4.json", parseDROP, time.Hour},
+	{"spamhaus-drop-v6", KindBad, DROP, "https://www.spamhaus.org/drop/drop_v6.json", parseDROP, time.Hour},
+	// Botnet command-and-control servers that are online now: the
+	// recommended list, which leaves out shared hosting and the like.
+	{"feodo-tracker", KindBad, Feodo, "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt", parseAddresses, 5 * time.Minute},
+	{"tor-exits", KindTor, "", "https://check.torproject.org/torbulkexitlist", parseAddresses, 30 * time.Minute},
+}
+
+// Groups are the names Download's callers pick lists by, and the kinds
+// each takes in.
+var Groups = map[string][]string{
+	"crawlers":  {KindCrawler},
+	"clouds":    {KindCloud},
+	"known-bad": {KindBad},
+	"tor":       {KindTor},
+	"all":       {KindCrawler, KindCloud, KindBad, KindTor},
+}
+
+// DefaultGroups are what `ipranges download` fetches when told nothing:
+// the known-bad and Tor lists only when asked for.
+var DefaultGroups = []string{"crawlers", "clouds"}
+
+// SourcesFor are the lists of the groups named, in Sources' order.
+func SourcesFor(groups []string) ([]Source, error) {
+	kinds := map[string]bool{}
+	for _, g := range groups {
+		ks, ok := Groups[strings.ToLower(strings.TrimSpace(g))]
+		if !ok {
+			return nil, fmt.Errorf("%q is not a group of lists: use crawlers, clouds, known-bad, tor or all", g)
+		}
+		for _, k := range ks {
+			kinds[k] = true
+		}
+	}
+	var out []Source
+	for _, src := range Sources {
+		if kinds[src.Kind] {
+			out = append(out, src)
+		}
+	}
+	return out, nil
 }
 
 // A claim is a crawler a user agent names, and the company whose lists
@@ -93,7 +166,8 @@ func Claim(ua string) (name, group string) {
 }
 
 // entry is one prefix of a list, with its label: the company for a
-// crawler list, "AWS EC2 us-east-1" for a cloud one.
+// crawler list, "AWS EC2 us-east-1" for a cloud one, Spamhaus's ID (SBL…)
+// for DROP.
 type entry struct {
 	prefix netip.Prefix
 	label  string
@@ -105,7 +179,8 @@ type List struct {
 	Name     string    `json:"name"`
 	Kind     string    `json:"kind"`
 	Prefixes int       `json:"prefixes"`
-	Built    time.Time `json:"built"` // when the publisher made it, if it says
+	Built    time.Time `json:"built"`   // when the publisher made it, if it says
+	Fetched  time.Time `json:"fetched"` // when it was downloaded (the file's time)
 }
 
 // Set is the lists loaded, for lookups.
@@ -115,6 +190,16 @@ type Set struct {
 	clouds   table // label: provider, service and region
 	groups   map[string]bool
 	byList   map[string]*table // each crawler list on its own, for InList
+	bad      []badList         // the known-bad lists, in Sources' order
+	tor      table
+	hasTor   bool
+}
+
+// badList is one known-bad list's addresses (DROP's IPv4 and IPv6 files
+// are one list).
+type badList struct {
+	name string
+	t    *table
 }
 
 // table maps prefixes to labels, for longest-prefix lookups: one map per
@@ -178,7 +263,8 @@ func (t *table) lookup(a netip.Addr) string {
 func Load(dir string) (*Set, error) {
 	s := &Set{groups: map[string]bool{}, byList: map[string]*table{}}
 	for _, src := range Sources {
-		b, err := os.ReadFile(filepath.Join(dir, src.Name+".json"))
+		p := filepath.Join(dir, src.File())
+		b, err := os.ReadFile(p)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -186,7 +272,10 @@ func Load(dir string) (*Set, error) {
 			return nil, err
 		}
 		if err := s.add(src, b); err != nil {
-			return nil, fmt.Errorf("%s: %w", filepath.Join(dir, src.Name+".json"), err)
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+		if fi, err := os.Stat(p); err == nil {
+			s.lists[len(s.lists)-1].Fetched = fi.ModTime().UTC()
 		}
 	}
 	if len(s.lists) == 0 {
@@ -201,13 +290,32 @@ func (s *Set) add(src Source, b []byte) error {
 		return err
 	}
 	own := &table{}
+	if src.Kind == KindBad {
+		if i := slices.IndexFunc(s.bad, func(b badList) bool { return b.name == src.Group }); i >= 0 {
+			own = s.bad[i].t
+		} else {
+			s.bad = append(s.bad, badList{src.Group, own})
+		}
+	}
 	for _, e := range es {
-		if src.Kind == "crawler" {
+		switch src.Kind {
+		case KindCrawler:
 			e.label = src.Group
 			s.crawlers.add(e)
 			own.add(e)
-		} else {
+		case KindCloud:
 			s.clouds.add(e)
+		case KindBad:
+			if e.label == "" {
+				e.label = src.Group
+			} else {
+				e.label = src.Group + " " + e.label
+			}
+			own.add(e)
+		case KindTor:
+			e.label = "Tor exit"
+			s.tor.add(e)
+			s.hasTor = true
 		}
 	}
 	if src.Kind == "crawler" {
@@ -261,6 +369,40 @@ func (s *Set) Lists() []List { return append([]List(nil), s.lists...) }
 func (s *Set) HasCrawlers() bool { return s != nil && len(s.groups) > 0 }
 func (s *Set) HasClouds() bool {
 	return s != nil && (len(s.clouds.v4) > 0 || len(s.clouds.v6) > 0)
+}
+
+// HasBad and HasTor: whether a known-bad list, and the Tor exits, are
+// loaded.
+func (s *Set) HasBad() bool { return s != nil && len(s.bad) > 0 }
+func (s *Set) HasTor() bool { return s != nil && s.hasTor }
+
+// Bad returns the known-bad lists the address in ip is on, each with what
+// it says of it ("Spamhaus DROP SBL256894", "Feodo Tracker"), joined by
+// "; "; "" when it is on none.
+func (s *Set) Bad(ip string) string {
+	if !s.HasBad() {
+		return ""
+	}
+	a, ok := geoip.ParseIP(ip)
+	if !ok {
+		return ""
+	}
+	var on []string
+	for _, b := range s.bad {
+		if l := b.t.lookup(a); l != "" {
+			on = append(on, l)
+		}
+	}
+	return strings.Join(on, "; ")
+}
+
+// Tor reports whether the address in ip is a Tor exit.
+func (s *Set) Tor(ip string) bool {
+	if !s.HasTor() {
+		return false
+	}
+	a, ok := geoip.ParseIP(ip)
+	return ok && s.tor.lookup(a) != ""
 }
 
 // Crawler returns the company whose crawlers are published to use the
@@ -463,4 +605,181 @@ func parseGoogleCloud(b []byte) ([]entry, time.Time, error) {
 		return nil, time.Time{}, errors.New("no IP ranges in it")
 	}
 	return out, created(doc.CreationTime), nil
+}
+
+// The known-bad and Tor lists' formats. They name addresses to flag, so an
+// entry has to be a public address, and a range no wider than /8 (IPv4)
+// or /16 (IPv6): a list that named private ones, or the whole internet,
+// would flag your own clients.
+
+const (
+	minBadBits4 = 8
+	minBadBits6 = 16
+)
+
+// listable is p as an entry of a known-bad or Tor list, if it can be one:
+// not too wide, and clear of private and reserved space all through.
+func listable(p netip.Prefix) (netip.Prefix, bool) {
+	p = p.Masked()
+	min := minBadBits4
+	if p.Addr().Is6() {
+		min = minBadBits6
+	}
+	if !p.IsValid() || p.Bits() < min || !p.Addr().IsGlobalUnicast() {
+		return netip.Prefix{}, false
+	}
+	for _, r := range nonPublic {
+		if r.Overlaps(p) {
+			return netip.Prefix{}, false
+		}
+	}
+	return p, true
+}
+
+// nonPublic is private, shared, reserved, documentation and multicast
+// space: no address there is anyone's on the internet.
+var nonPublic = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range []string{
+		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+		"192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
+		"203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+		"::/8", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "2002::/16",
+		"3fff::/20", "5f00::/16", "fc00::/7", "fe80::/10", "ff00::/8",
+	} {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}()
+
+// sblID: Spamhaus's ID for a listing, as it writes it.
+var sblID = regexp.MustCompile(`^SBL[0-9]{1,12}$`)
+
+// maxLine: longer than any line of these lists.
+const maxLine = 4096
+
+// parseDROP reads a Spamhaus DROP file: one JSON object a line,
+// {"cidr":"1.10.16.0/20","sblid":"SBL256894","rir":"apnic"}, and a last
+// one with "type":"metadata" and when it was made; or the older text,
+// "1.10.16.0/20 ; SBL256894" with ; before comments.
+func parseDROP(b []byte) ([]entry, time.Time, error) {
+	var out []entry
+	var built time.Time
+	junk := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == ';' || line[0] == '#' {
+			continue
+		}
+		if len(line) > maxLine {
+			return nil, time.Time{}, errors.New("a line longer than any DROP list has")
+		}
+		cidr, id := "", ""
+		if line[0] == '{' {
+			var rec struct {
+				CIDR      string `json:"cidr"`
+				SBLID     string `json:"sblid"`
+				Type      string `json:"type"`
+				Timestamp int64  `json:"timestamp"`
+			}
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				return nil, time.Time{}, fmt.Errorf("not a DROP list: %w", err)
+			}
+			if rec.Type == "metadata" {
+				if rec.Timestamp > 0 {
+					built = time.Unix(rec.Timestamp, 0).UTC()
+				}
+				continue
+			}
+			cidr, id = rec.CIDR, rec.SBLID
+		} else {
+			c, rest, _ := strings.Cut(line, ";")
+			cidr, id = c, strings.TrimSpace(rest)
+		}
+		p, ok := prefix(cidr)
+		if !ok {
+			junk++
+			continue
+		}
+		if p, ok = listable(p); !ok {
+			continue
+		}
+		e := entry{prefix: p}
+		if id = strings.TrimSpace(id); sblID.MatchString(id) {
+			e.label = id
+		}
+		out = append(out, e)
+		if len(out) > maxPrefixes {
+			return nil, time.Time{}, errors.New("more ranges than any list should have")
+		}
+	}
+	if junk > len(out) {
+		return nil, time.Time{}, errors.New("not a DROP list")
+	}
+	if len(out) == 0 {
+		return nil, time.Time{}, errors.New("no IP ranges in it")
+	}
+	return out, built, nil
+}
+
+// parseAddresses reads a list of addresses, one a line, with # before
+// comments: the Feodo Tracker's and the Tor Project's. A range is taken
+// too, and the Tor exit list's longer form ("ExitAddress 1.2.3.4 …").
+func parseAddresses(b []byte) ([]entry, time.Time, error) {
+	var out []entry
+	comments, junk := 0, 0
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if line[0] == '#' || line[0] == ';' {
+			comments++
+			continue
+		}
+		if len(line) > maxLine {
+			return nil, time.Time{}, errors.New("a line longer than any list of addresses has")
+		}
+		f := strings.Fields(line)
+		v := f[0]
+		if strings.EqualFold(v, "ExitAddress") && len(f) > 1 {
+			v = f[1]
+		} else if len(f) > 1 && (f[0] == "ExitNode" || f[0] == "Published" || f[0] == "LastStatus") {
+			continue // the other lines of the longer form
+		}
+		var p netip.Prefix
+		if strings.Contains(v, "/") {
+			var ok bool
+			if p, ok = prefix(v); !ok {
+				junk++
+				continue
+			}
+		} else {
+			a, err := netip.ParseAddr(v)
+			if err != nil || a.Zone() != "" {
+				junk++
+				continue
+			}
+			a = a.Unmap()
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		p, ok := listable(p)
+		if !ok {
+			continue
+		}
+		out = append(out, entry{prefix: p})
+		if len(out) > maxPrefixes {
+			return nil, time.Time{}, errors.New("more addresses than any list should have")
+		}
+	}
+	// A page that isn't a list (an error page, a login page) is mostly
+	// lines that aren't addresses. An empty list with its header is fine:
+	// no botnet server may be online.
+	switch {
+	case junk > len(out):
+		return nil, time.Time{}, errors.New("not a list of addresses")
+	case len(out) == 0 && comments == 0:
+		return nil, time.Time{}, errors.New("no addresses in it")
+	}
+	return out, time.Time{}, nil
 }

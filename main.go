@@ -73,7 +73,7 @@ Usage:
   local-athena replay <source> --base URL > replay.js  a k6 load test that sends a range's requests again
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
-  local-athena ipranges download                      fetch crawler and cloud IP ranges, to spot fake crawlers
+  local-athena ipranges download [LISTS]...           fetch crawler and cloud IP ranges, and known-bad and Tor exit lists
   local-athena whois <ip>...                          who holds an address: network, organization, abuse contact (asks its registry)
   local-athena cache [prune]                          list what is cached, or remove what has not been used
   local-athena team add|list|link|rights|revoke|log   who the web UI is shared with in team mode (--team)
@@ -284,7 +284,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins alert rule add them to /login, /signin, /session, /oauth/token and the like")
 	fs.StringVar(&c.whois, "whois", "on", "on: the web UI's Whois buttons look up who holds a client's address when you click one, sending that address (and nothing else) to its internet registry over HTTPS, at most 20 a minute, kept for a day under --cache-dir; off turns them off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
-	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of crawler and cloud IP range lists, for spotting fake crawlers and labelling cloud addresses (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
+	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging known-bad clients (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
 
 	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself")
@@ -2374,9 +2374,9 @@ func runGeoIP(args []string) error {
 	return nil
 }
 
-// openIPRanges loads the crawler and cloud lists from --ipranges, or the
-// downloaded ones under the cache folder when there are any. It returns
-// nil, nil when there are none to use.
+// openIPRanges loads the IP range lists from --ipranges, or the downloaded
+// ones under the cache folder when there are any. It returns nil, nil when
+// there are none to use.
 func openIPRanges(flagValue, cacheDir string) (*ipranges.Set, error) {
 	dir := strings.TrimSpace(flagValue)
 	switch strings.ToLower(dir) {
@@ -2398,20 +2398,42 @@ func openIPRanges(flagValue, cacheDir string) (*ipranges.Set, error) {
 		}
 		return nil, nil
 	}
-	var names []string
+	var names, stale, staleNames []string
 	oldest := time.Time{}
 	for _, l := range set.Lists() {
 		names = append(names, l.Name)
-		if !l.Built.IsZero() && (oldest.IsZero() || l.Built.Before(oldest)) {
-			oldest = l.Built
+		switch l.Kind {
+		case ipranges.KindBad, ipranges.KindTor:
+			// These change by the hour: a week-old copy misses much of
+			// what is on them now, and still names addresses taken off.
+			g, name := "known-bad", "known-bad"
+			if l.Kind == ipranges.KindTor {
+				g, name = "tor", "Tor exit"
+			}
+			if time.Since(l.Fetched) > staleLists && !slices.Contains(stale, g) {
+				stale = append(stale, g)
+				staleNames = append(staleNames, name)
+			}
+		default:
+			if !l.Built.IsZero() && (oldest.IsZero() || l.Built.Before(oldest)) {
+				oldest = l.Built
+			}
 		}
 	}
 	eprintf("IP ranges: %s\n", strings.Join(names, ", "))
 	if !oldest.IsZero() && time.Since(oldest) > 30*24*time.Hour {
 		eprintf("       some are over a month old: run local-athena ipranges download to refresh them\n")
 	}
+	if len(stale) > 0 {
+		eprintf("       the %s lists were fetched over a week ago, and they change by the hour: run local-athena ipranges download %s\n",
+			strings.Join(staleNames, " and "), strings.Join(stale, " "))
+	}
 	return set, nil
 }
+
+// staleLists: how old a downloaded known-bad or Tor list may get before
+// a run says to fetch it again.
+const staleLists = 7 * 24 * time.Hour
 
 const whoisUsage = `Usage: local-athena whois [--cache-dir DIR] <ip>...
 
@@ -2508,19 +2530,34 @@ func paren(s string) string {
 	return "(" + s + ")"
 }
 
-const iprangesUsage = `Usage: local-athena ipranges download [--cache-dir DIR]
+const iprangesUsage = `Usage: local-athena ipranges download [--cache-dir DIR] [LISTS]...
 
-Downloads the IP ranges that Google, Bing, Apple and OpenAI publish for
-their crawlers, and AWS's and Google Cloud's, into --cache-dir/ipranges,
-where local-athena finds them by itself. With them:
+Downloads lists of IP addresses into --cache-dir/ipranges, where
+local-athena finds them by itself. LISTS are any of:
 
-  - a client that says it is Googlebot (or bingbot, Applebot, GPTBot, …)
-    from an address its company doesn't list is a suspicious client;
-  - clients show which cloud and region they are in (AWS EC2 us-east-1);
-  - SQL has ip_crawler(ip), ip_cloud(ip) and fake_bot(user_agent, ip).
+  crawlers   the ranges Google, Bing, Apple and OpenAI publish for their
+             crawlers: a client that says it is Googlebot (or bingbot,
+             Applebot, GPTBot, …) from an address its company doesn't
+             list is a suspicious client. SQL: ip_crawler(ip) and
+             fake_bot(user_agent, ip).
+  clouds     AWS's and Google Cloud's ranges: clients show which cloud
+             and region they are in (AWS EC2 us-east-1). SQL: ip_cloud(ip).
+  known-bad  Spamhaus DROP (networks hijacked or run by criminals) and
+             abuse.ch Feodo Tracker (botnet control servers online now):
+             a client on one is a suspicious client, and the dashboard
+             can show only them. SQL: ip_known_bad(ip).
+  tor        the Tor Project's list of Tor exit addresses: clients are
+             labelled, and the dashboard can show only them, but being a
+             Tor exit alone doesn't make a client suspicious. SQL:
+             is_tor(ip).
+  all        every list above.
 
-Only the lists are downloaded; your logs and their IP addresses never
-leave this machine. The lists change often: run it again now and then.
+With none named it fetches crawlers and clouds. Only the lists are
+downloaded: your logs and their IP addresses never leave this machine,
+and looking addresses up in the lists happens here. The known-bad and Tor
+lists change by the hour: fetch them again daily, from cron, say (a list
+fetched less than an hour ago, or 5 minutes for Feodo Tracker, is kept,
+as its publisher asks).
 
 Flags:
 `
@@ -2539,9 +2576,17 @@ func runIPRanges(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(pos) != 1 || pos[0] != "download" {
+	if len(pos) == 0 || pos[0] != "download" {
 		fs.Usage()
 		return errors.New("the ipranges command takes one action: download")
+	}
+	groups := pos[1:]
+	if len(groups) == 0 {
+		groups = ipranges.DefaultGroups
+	}
+	sources, err := ipranges.SourcesFor(groups)
+	if err != nil {
+		return err
 	}
 	if err := useCacheDir(*cacheDir, true); err != nil {
 		return err
@@ -2549,9 +2594,9 @@ func runIPRanges(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	dir := filepath.Join(*cacheDir, "ipranges")
-	eprintf("Downloading crawler and cloud IP ranges into %s\n", dir)
+	eprintf("Downloading %s lists into %s\n", strings.Join(groups, ", "), dir)
 	logf := func(f string, a ...any) { eprintf(f, a...) }
-	files, err := ipranges.Download(ctx, ipranges.NewClient(), ipranges.Sources, dir, logf)
+	files, err := ipranges.Download(ctx, ipranges.NewClient(), sources, dir, logf)
 	if err != nil {
 		if len(files) == 0 {
 			return err
@@ -2560,21 +2605,37 @@ func runIPRanges(args []string) error {
 	}
 	kinds := map[string]bool{}
 	for _, f := range files {
-		for _, src := range ipranges.Sources {
-			if filepath.Base(f) == src.Name+".json" {
+		for _, src := range sources {
+			if filepath.Base(f) == src.File() {
 				kinds[src.Kind] = true
 			}
 		}
 	}
-	switch {
-	case kinds["crawler"] && kinds["cloud"]:
-		eprintf("Done. local-athena now spots fake crawlers and labels cloud addresses: try fake_bot(user_agent, client_ip) in SQL.\n")
-	case kinds["crawler"]:
-		eprintf("Done. local-athena now spots fake crawlers: try fake_bot(user_agent, client_ip) in SQL.\n")
-	default:
-		eprintf("Done. local-athena now labels cloud addresses: try ip_cloud(client_ip) in SQL.\n")
-	}
+	eprintf("Done. %s\n", strings.Join(listsDone(kinds), "\n"))
 	return nil
+}
+
+// listsDone says what each kind of list downloaded lets local-athena do.
+func listsDone(kinds map[string]bool) []string {
+	var out []string
+	switch {
+	case kinds[ipranges.KindCrawler] && kinds[ipranges.KindCloud]:
+		out = append(out, "local-athena now spots fake crawlers and labels cloud addresses: try fake_bot(user_agent, client_ip) in SQL.")
+	case kinds[ipranges.KindCrawler]:
+		out = append(out, "local-athena now spots fake crawlers: try fake_bot(user_agent, client_ip) in SQL.")
+	case kinds[ipranges.KindCloud]:
+		out = append(out, "local-athena now labels cloud addresses: try ip_cloud(client_ip) in SQL.")
+	}
+	if kinds[ipranges.KindBad] {
+		out = append(out, "Clients on the known-bad lists are now suspicious clients: try ip_known_bad(client_ip) in SQL.")
+	}
+	if kinds[ipranges.KindTor] {
+		out = append(out, "Tor exits are now labelled: try is_tor(client_ip) in SQL.")
+	}
+	if kinds[ipranges.KindBad] || kinds[ipranges.KindTor] {
+		out = append(out, "These lists change by the hour: fetch them again daily.")
+	}
+	return out
 }
 
 func plural(n int, what string) string {

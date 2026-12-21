@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -239,6 +240,43 @@ func TestPrinterControlCharacters(t *testing.T) {
 			if want := !terminal && mode != "table" && mode != "line"; raw != want {
 				t.Errorf("mode %s, terminal %v: raw controls %v in %q", mode, terminal, raw, out)
 			}
+		}
+	}
+}
+
+// .functions lists the IP range lists' functions when there are lists.
+func TestFunctionsWithLists(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 100, FilesPerDay: 1}); err != nil {
+		t.Fatal(err)
+	}
+	lists := t.TempDir()
+	if err := os.WriteFile(filepath.Join(lists, "tor-exits.txt"), []byte("185.220.101.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lists, "feodo-tracker.txt"), []byte("# DstIP\n50.16.16.211\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set, err := ipranges.Load(lists)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Open(engine.Options{Source: dir, IPRanges: set})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	r := &REPL{Engine: e, Out: &out, Err: &errb}
+	if err := r.RunScript(context.Background(), strings.NewReader(".functions\n")); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"fake_bot(user_agent, ip)\t", "ip_known_bad(ip)\t", "is_tor(ip)\t"} {
+		if !strings.Contains(out.String(), w) {
+			t.Errorf("no %q in:\n%s", w, out.String())
 		}
 	}
 }

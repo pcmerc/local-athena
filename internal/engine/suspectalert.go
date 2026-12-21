@@ -58,6 +58,7 @@ type suspect struct {
 	client         string
 	tool, fake     string
 	cloud          string
+	bad            string // the known-bad lists it is on
 	probes         int64
 	probing        bool
 	attacks        int64  // requests with an attack in them
@@ -102,6 +103,9 @@ func clientText(s string) string {
 // are left out.
 func (s suspect) String() string {
 	var why []string
+	if s.bad != "" {
+		why = append(why, "on "+s.bad)
+	}
 	if s.tool != "" {
 		why = append(why, s.tool+" user agent")
 	}
@@ -133,7 +137,7 @@ func (s suspect) String() string {
 	return s.client + " (" + strings.Join(why, ", ") + ")"
 }
 
-// newestSuspects lists the scanners, probers, attackers and fake crawlers in the
+// newestSuspects lists the scanners, probers, attackers, known-bad addresses and fake crawlers in the
 // newest window of a table's logs, the most suspicious first, and the time
 // of the newest log entry.
 func (e *Engine) newestSuspects(ctx context.Context, t *tableSet, window time.Duration) ([]suspect, time.Time, error) {
@@ -150,7 +154,7 @@ func (e *Engine) newestSuspects(ctx context.Context, t *tableSet, window time.Du
 }
 
 // suspectsIn lists the clients flagged in (from, to] of a table's logs, the
-// most suspicious first: scanners, probers, attackers and fake crawlers
+// most suspicious first: scanners, probers, attackers, known-bad addresses and fake crawlers
 // only, if scan says so.
 func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time, scan bool) ([]suspect, error) {
 	to = to.Add(time.Microsecond)
@@ -177,7 +181,7 @@ func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time
 	var out []suspect
 	for _, r := range res.Rows {
 		s := suspect{client: clientText(text(r, "client_ip")), tool: text(r, "tool"),
-			fake: text(r, "fake_of"), cloud: text(r, "cloud")}
+			fake: text(r, "fake_of"), cloud: text(r, "cloud"), bad: text(r, "known_bad")}
 		s.probes, _ = strconv.ParseInt(text(r, "probes"), 10, 64)
 		s.probing = s.probes >= minProbes
 		s.attacks, _ = strconv.ParseInt(text(r, "attacks"), 10, 64)

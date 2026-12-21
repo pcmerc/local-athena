@@ -165,15 +165,20 @@ func TestAllowlist(t *testing.T) {
 // Without an allowlist the query is as it was: nothing joined.
 func TestAllowlistOff(t *testing.T) {
 	o := suspectOpts{limit: 15}
-	if q := suspectsSQL(o); strings.Contains(q, "known") || strings.Contains(q, allowFunc) {
-		t.Errorf("query without an allowlist mentions it:\n%s", q)
+	// The allowlist's names: known (its CTE), known_ip, known_k, known_row
+	// and allowlisted. (known_bad is the known-bad lists', not its.)
+	q := suspectsSQL(o)
+	for _, w := range []string{"known AS", "JOIN known", "known_ip", "known_k", "known_row", "allowlisted", allowFunc} {
+		if strings.Contains(q, w) {
+			t.Errorf("query without an allowlist mentions it (%s):\n%s", w, q)
+		}
 	}
 	l, err := allowlist.Parse([]byte("path:/health\n"), allowlist.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	o.allow = l
-	q := suspectsSQL(o)
+	q = suspectsSQL(o)
 	if strings.Contains(q, allowFunc) || !strings.Contains(q, "CAST({raw_path} AS VARCHAR) = "+sqlText("/health")) {
 		t.Errorf("a path alone needs no lookups:\n%s", q)
 	}
