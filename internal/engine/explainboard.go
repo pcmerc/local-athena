@@ -125,7 +125,7 @@ WHERE {prev_where}`)), args...).Scan(&n, &bn, &nb, &bnb)
 	x.Selected = boardFigures(n, nb, selMin)
 	x.Rest = boardFigures(bn, bnb, restMin)
 
-	if c := boardChangesSQL(b.kind, req.Filter, e.opts.GeoIP != nil, len(e.origins()) > 1); c != "" && n > 0 && bn > 0 {
+	if c := boardChangesSQL(b.kind, req.Filter, e.opts.GeoIP != nil, e.severalSources()); c != "" && n > 0 && bn > 0 {
 		x.SQL = q(c)
 		if x.Result, err = e.Query(ctx, x.SQL, 100, ""); err != nil {
 			return nil, explainErr(ctx, err)

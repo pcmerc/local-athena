@@ -24,6 +24,9 @@ func openSources(opts Options) ([]*source, error) {
 		if strings.TrimSpace(g.Path) == "" {
 			return nil, fmt.Errorf("a source has no path")
 		}
+		if err := checkSourceName(g.Name); err != nil {
+			return nil, err
+		}
 		if g.Remote != nil {
 			s, err := remoteSource(g, len(out))
 			if err != nil {
@@ -35,6 +38,9 @@ func openSources(opts Options) ([]*source, error) {
 			if prev := byPath[s.path]; prev != nil {
 				if prev.remote == nil {
 					return nil, fmt.Errorf("%s is given twice", s.label)
+				}
+				if prev.name != s.name {
+					return nil, fmt.Errorf("%s is given twice, named %s and %s", s.label, nameText(prev.name), nameText(s.name))
 				}
 				mergePrefixes(prev, g.NamePrefix)
 				continue
@@ -55,7 +61,8 @@ func openSources(opts Options) ([]*source, error) {
 		if !st.IsDir() {
 			root = filepath.Dir(abs)
 		}
-		s := &source{path: abs, dir: st.IsDir(), root: strings.TrimSuffix(filepath.ToSlash(root), "/"), mirror: g.Mirror}
+		s := &source{path: abs, dir: st.IsDir(), root: strings.TrimSuffix(filepath.ToSlash(root), "/"), mirror: g.Mirror,
+			name: g.Name, named: g.Name != "", account: g.Account}
 		s.real = abs
 		if r, err := filepath.EvalSymlinks(abs); err == nil {
 			s.real = r
@@ -69,6 +76,9 @@ func openSources(opts Options) ([]*source, error) {
 			// source that reads what either would.
 			if prev.label != s.label {
 				return nil, fmt.Errorf("%s is given twice, as %s and as %s", abs, prev.label, s.label)
+			}
+			if prev.name != s.name {
+				return nil, fmt.Errorf("%s is given twice, named %s and %s", s.label+s.rel(), nameText(prev.name), nameText(s.name))
 			}
 			prev.mirror = prev.mirror && g.Mirror
 			mergePrefixes(prev, g.NamePrefix)
@@ -113,7 +123,7 @@ func remoteSource(g Source, i int) (*source, error) {
 		return nil, fmt.Errorf("%q is not a URI that can be read in place", g.Path)
 	}
 	s := &source{path: root, real: root, dir: true, root: root, label: root, remote: g.Remote,
-		secret: fmt.Sprintf("local_athena_%d", i)}
+		secret: fmt.Sprintf("local_athena_%d", i), name: g.Name, named: g.Name != "", account: g.Account}
 	if l := strings.TrimSuffix(g.Label, "/"); l != "" {
 		// What source_file says in place of the URI (cloudwatch:GROUP).
 		s.label = l
@@ -152,14 +162,38 @@ func (s *source) keeps(file string) bool {
 	return false
 }
 
-// nameSources gives each source a short name: the S3 URI it was synced
-// from, or else its folder's name, with as many folders above it as tell it
-// apart from the others. Sources in one folder (single files side by side)
-// share a name.
+// checkSourceName refuses a Source.Name that would not read as one.
+func checkSourceName(name string) error {
+	if name == "" {
+		return nil
+	}
+	if len(name) > 128 || !utf8.ValidString(name) || strings.TrimSpace(name) != name ||
+		strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) }) {
+		return fmt.Errorf("%q can't name a source: names are up to 128 characters, with no control characters or spaces around them", name)
+	}
+	return nil
+}
+
+func nameText(name string) string {
+	if name == "" {
+		return "by its path"
+	}
+	return name
+}
+
+// nameSources gives each source a short name: the one it was given, or the
+// S3 URI it was synced from, or else its folder's name, with as many
+// folders above it as tell it apart from the others (and from the names
+// given). Sources in one folder (single files side by side) share a name.
 func nameSources(all []*source) {
 	var list []*source
 	byRoot := map[string][]*source{}
+	taken := map[string]bool{}
 	for _, s := range all {
+		if s.named {
+			taken[s.name] = true
+			continue
+		}
 		if byRoot[s.root] == nil {
 			list = append(list, s)
 		}
@@ -189,7 +223,7 @@ func nameSources(all []*source) {
 		}
 		clash := false
 		for _, s := range list {
-			if seen[s.name] > 1 && len(parts(s)) > n {
+			if (seen[s.name] > 1 || taken[s.name]) && len(parts(s)) > n {
 				clash = true
 			}
 		}
@@ -276,29 +310,63 @@ func (e *Engine) logSourceMacro() string {
 	return "log_source(f) AS CASE " + strings.Join(whens, " ") + " END"
 }
 
+// awsLogsAccount finds the account in a path AWS wrote logs to S3 under:
+// AWSLogs/ACCOUNT/, or AWSLogs/ORGANIZATION/ACCOUNT/ for an organization's
+// CloudTrail trail.
+const awsLogsAccount = `'(?:^|/)AWSLogs/(?:o-[a-z0-9]{10,32}/)?([0-9]{12})/'`
+
+// logAccountMacro defines log_account(source_file): the AWS account a row's
+// logs are from, as their path says (AWSLogs/ACCOUNT/), or as the source
+// knows (log groups); NULL when neither does, as for a folder of logs
+// copied out of their AWSLogs folders.
+func (e *Engine) logAccountMacro() string {
+	list := append([]*source(nil), e.sources...)
+	sort.SliceStable(list, func(i, j int) bool { return len(list[i].label) > len(list[j].label) })
+	var whens []string
+	for _, s := range list {
+		if s.account != "" {
+			whens = append(whens, fmt.Sprintf("WHEN starts_with(f, %s) THEN %s", alb.SQLString(s.label+"/"), alb.SQLString(s.account)))
+		}
+	}
+	path := "nullif(regexp_extract(f, " + awsLogsAccount + ", 1), '')"
+	if len(whens) == 0 {
+		return "log_account(f) AS " + path
+	}
+	return "log_account(f) AS CASE " + strings.Join(whens, " ") + " ELSE " + path + " END"
+}
+
 // SourceInfo describes one source.
 type SourceInfo struct {
 	Name  string `json:"name"`  // what log_source returns, and the filter takes
 	Label string `json:"label"` // what its source_file values start with
 }
 
-// SourceList lists the sources (single files in one folder count once).
+// SourceList lists the sources by name: single files in one folder count
+// once, and so do sources given the same name (with the first's label).
 func (e *Engine) SourceList() []SourceInfo {
 	var out []SourceInfo
+	seen := map[string]bool{}
 	for _, s := range e.origins() {
-		out = append(out, SourceInfo{Name: s.name, Label: s.label})
+		if !seen[s.name] {
+			seen[s.name] = true
+			out = append(out, SourceInfo{Name: s.name, Label: s.label})
+		}
 	}
 	return out
 }
 
+// severalSources reports whether rows can come from more than one source,
+// by name: if not, a breakdown by source has nothing to tell.
+func (e *Engine) severalSources() bool { return len(e.SourceList()) > 1 }
+
 // sourceWhere is the condition for rows from the source called name.
 func (e *Engine) sourceWhere(name string, lit func(string) string) (string, error) {
 	var names []string
-	for _, s := range e.origins() {
-		if s.name == name {
+	for _, s := range e.SourceList() {
+		if s.Name == name {
 			return "log_source(source_file) = " + lit(name), nil
 		}
-		names = append(names, s.name)
+		names = append(names, s.Name)
 	}
 	return "", fmt.Errorf("no source %q: the sources are %s", name, strings.Join(names, ", "))
 }

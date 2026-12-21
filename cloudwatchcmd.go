@@ -22,15 +22,84 @@ func clearLine(tty bool) {
 	}
 }
 
-// openCloudWatch finds the log groups a cloudwatch: source names, in
-// --region (or the AWS profile's), and says what it found.
-func openCloudWatch(ctx context.Context, c *cli, src string, enc *encryption, dates engine.DateRange, tty bool) (*cwlogs.Client, error) {
-	spec, err := cwlogs.ParseSpec(src)
+// openCloudWatchSources opens the cloudwatch: sources among specs: out[i]
+// is specs[i]'s, nil for another kind of source, and for log groups another
+// source reads already (the same groups by another profile, say). With
+// groups from more than one account or region, their labels say which.
+// closeAll stops the relays they read sealed files through.
+func openCloudWatchSources(ctx context.Context, c *cli, specs []sourceSpec, enc *encryption, dates engine.DateRange, tty bool) ([]*cwlogs.Client, func(), error) {
+	out := make([]*cwlogs.Client, len(specs))
+	closeAll := func() {
+		for _, cw := range out {
+			if cw != nil {
+				cw.Close()
+			}
+		}
+	}
+	done := false
+	defer func() {
+		if !done {
+			closeAll() // those opened before one failed
+		}
+	}()
+	first := map[string]int{}
+	where := map[string]bool{}
+	for i, sp := range specs {
+		if !cwlogs.IsCloudWatch(sp.Source) {
+			continue
+		}
+		cw, err := openCloudWatch(ctx, c, sp, enc, dates, tty)
+		if err != nil {
+			return nil, nil, err
+		}
+		if j, ok := first[cw.Identity()]; ok {
+			cw.Close()
+			if specs[j].Label != sp.Label {
+				return nil, nil, fmt.Errorf("%s and %s are the same log groups (in account %s, %s), with other labels: give them once", specs[j], sp, cw.Account(), cw.Region())
+			}
+			continue
+		}
+		first[cw.Identity()] = i
+		where[cw.Account()+"/"+cw.Region()] = true
+		out[i] = cw
+	}
+	if len(where) > 1 {
+		// The same group name in two accounts is two groups.
+		for _, cw := range out {
+			if cw != nil {
+				cw.Qualify()
+			}
+		}
+	}
+	done = true
+	return out, closeAll, nil
+}
+
+// asProfile says which profile a source of its own reads with, in messages
+// on this machine.
+func asProfile(profile string) string {
+	if profile == "" {
+		return ""
+	}
+	return " as profile " + profile
+}
+
+// openCloudWatch finds the log groups a cloudwatch: source names, in its
+// region (?region=, --region or the AWS profile's), and says what it found.
+func openCloudWatch(ctx context.Context, c *cli, sp sourceSpec, enc *encryption, dates engine.DateRange, tty bool) (*cwlogs.Client, error) {
+	spec, err := cwlogs.ParseSpec(sp.Source)
 	if err != nil {
 		return nil, err
 	}
+	profile, region := c.profile, c.region
+	if sp.Profile != "" {
+		profile = sp.Profile
+	}
+	if sp.Region != "" {
+		region = sp.Region
+	}
 	o := cwlogs.Options{
-		Spec: spec, Profile: c.profile, Region: c.region, Endpoint: c.cwEndpoint,
+		Spec: spec, Profile: profile, Region: region, Endpoint: c.cwEndpoint,
 		CacheDir: c.cacheDir, Since: dates.Since,
 		Progress: pullProgress(tty),
 		Logf: func(f string, a ...any) {
@@ -54,7 +123,7 @@ func openCloudWatch(ctx context.Context, c *cli, src string, enc *encryption, da
 			}
 			names = append(names, g.Name)
 		}
-		eprintf("%s is %s in %s: %s\n", spec, plural(len(cw.Groups()), "log group"), cw.Region(), strings.Join(names, ", "))
+		eprintf("%s is %s in %s%s: %s\n", spec, plural(len(cw.Groups()), "log group"), cw.Region(), asProfile(sp.Profile), strings.Join(names, ", "))
 	}
 	if enc != nil {
 		warnPlain(filepath.Join(c.cacheDir, "cloudwatch", cw.Account(), cw.Region()),
@@ -66,9 +135,13 @@ func openCloudWatch(ctx context.Context, c *cli, src string, enc *encryption, da
 // pullCloudWatch pulls the events the cache doesn't have yet. Once --follow
 // has taken over (quiet), it says something only when there were some.
 func pullCloudWatch(ctx context.Context, cw *cwlogs.Client, src string, dates engine.DateRange, quiet bool) error {
-	what := src + " in " + cw.Region()
+	in := cw.Region()
+	if cw.Qualified() {
+		in = "account " + cw.Account() + ", " + in // groups of one name in several
+	}
+	what := src + " in " + in
 	if n := len(cw.Groups()); n > 1 {
-		what = fmt.Sprintf("%s (%s in %s)", src, plural(n, "log group"), cw.Region())
+		what = fmt.Sprintf("%s (%s in %s)", src, plural(n, "log group"), in)
 	}
 	if !quiet {
 		eprintf("Pulling new events from %s…\n", what)

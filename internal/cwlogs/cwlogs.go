@@ -161,6 +161,7 @@ type Client struct {
 	region  string
 	groups  []*Group
 	key     *sealed.Key // nil: kept in plain text
+	where   bool        // labels name the account and region (Qualify)
 
 	mu     sync.Mutex
 	srv    *server // with a key: what DuckDB reads through
@@ -390,19 +391,34 @@ func (c *Client) Identity() string {
 	return "cloudwatch://" + c.account + "/" + c.region + "/" + strings.TrimPrefix(c.o.Spec.String(), Scheme)
 }
 
-// Sources are the groups as the engine reads them. Each is labelled
-// cloudwatch:NAME, which source_file starts with.
+// Qualify puts the account and region in the groups' labels, for a run
+// that reads log groups from several, where one name may be two groups:
+// cloudwatch://ACCOUNT/REGION/NAME, as Identity writes them.
+func (c *Client) Qualify() { c.where = true }
+
+// Qualified reports whether Qualify was called.
+func (c *Client) Qualified() bool { return c.where }
+
+// Label is what source_file starts with for a group's rows:
+// cloudwatch:NAME, or after Qualify cloudwatch://ACCOUNT/REGION/NAME.
+func (c *Client) Label(g *Group) string {
+	if c.where {
+		return "cloudwatch://" + c.account + "/" + c.region + "/" + g.Name
+	}
+	return Scheme + g.Name
+}
+
+// Sources are the groups as the engine reads them, labelled as Label says.
 func (c *Client) Sources() []engine.Source {
 	var out []engine.Source
 	for _, g := range c.groups {
-		label := Scheme + g.Name
+		src := engine.Source{Path: g.dir, Label: c.Label(g), Account: c.account}
 		if c.key != nil {
-			out = append(out, engine.Source{Path: g.uri(), Label: label, Remote: &remote{g: g}})
-		} else {
-			// Not Mirror: Pull itself deletes the files --keep cuts, as it
-			// must forget at the same time that they were pulled.
-			out = append(out, engine.Source{Path: g.dir, Label: label})
+			src.Path, src.Remote = g.uri(), &remote{g: g}
 		}
+		// Not Mirror: Pull itself deletes the files --keep cuts, as it must
+		// forget at the same time that they were pulled.
+		out = append(out, src)
 	}
 	return out
 }

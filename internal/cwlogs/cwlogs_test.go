@@ -783,3 +783,23 @@ func TestGaps(t *testing.T) {
 		t.Errorf("merged tails: %s", got)
 	}
 }
+
+// A run reading groups from several accounts or regions labels them with
+// both, as one name there may be two groups.
+func TestQualify(t *testing.T) {
+	fake := &fakeLogs{page: 2}
+	fill(fake)
+	c := openTest(t, fake, "cloudwatch:/aws/lambda/*", t.TempDir(), &clock{t: testNow}, "")
+	srcs := c.Sources()
+	if len(srcs) != 1 || srcs[0].Label != "cloudwatch:/aws/lambda/checkout" || srcs[0].Account != "123456789012" || c.Qualified() {
+		t.Fatalf("%+v", srcs)
+	}
+	c.Qualify()
+	srcs = c.Sources()
+	if len(srcs) != 1 || srcs[0].Label != "cloudwatch://123456789012/us-east-1//aws/lambda/checkout" || !c.Qualified() {
+		t.Fatalf("qualified: %+v", srcs)
+	}
+	if srcs[0].Label != strings.TrimSuffix(c.Identity(), "*")+"checkout" {
+		t.Errorf("label %s, identity %s", srcs[0].Label, c.Identity())
+	}
+}

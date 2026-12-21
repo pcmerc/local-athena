@@ -111,13 +111,13 @@ func (e *Engine) Samples() []Sample {
 			out = append(out, Sample{s.Name, s.SQL})
 		}
 		out = append(out, e.rangeSamples(t, len(tables) > 1)...)
-		if len(e.origins()) > 1 {
+		if e.severalSources() {
 			name := "Rows per source"
 			if len(tables) > 1 {
 				name = t.format.Title + ": " + name
 			}
-			out = append(out, Sample{name, "SELECT log_source(source_file) AS source, count(*) AS rows,\n" +
-				"       min(time) AS first_seen, max(time) AS last_seen\nFROM " + t.name + "\nGROUP BY 1\nORDER BY rows DESC;"})
+			out = append(out, Sample{name, "SELECT log_source(source_file) AS source, log_account(source_file) AS account,\n" +
+				"       count(*) AS rows, min(time) AS first_seen, max(time) AS last_seen\nFROM " + t.name + "\nGROUP BY ALL\nORDER BY rows DESC;"})
 		}
 	}
 	return out
