@@ -1,22 +1,19 @@
 package s3sync
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+
+	"github.com/pcmerc/local-athena/internal/relaykey"
 )
 
 // A relay is what DuckDB reads the prefix through: a plain-HTTP S3
@@ -29,8 +26,7 @@ import (
 // or replaces holds nothing worth having.
 type relay struct {
 	r        *Remote
-	keyID    string
-	secret   string
+	key      *relaykey.Key
 	ln       net.Listener
 	srv      *http.Server
 	client   *http.Client
@@ -40,13 +36,13 @@ type relay struct {
 
 // relayRegion is the region DuckDB signs for. Any will do: the relay
 // checks it, and signs for the bucket's own.
-const relayRegion = "us-east-1"
+const relayRegion = relaykey.Region
 
 // emptySHA256 is the SHA-256 of an empty body, which GET and HEAD send.
-const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+const emptySHA256 = relaykey.EmptySHA256
 
 func newRelay(r *Remote) (*relay, error) {
-	g := &relay{r: r, keyID: "LOCALATHENA" + randomHex(8), secret: randomHex(32), signer: v4.NewSigner(func(o *v4.SignerOptions) {
+	g := &relay{r: r, key: relaykey.New(), signer: v4.NewSigner(func(o *v4.SignerOptions) {
 		// S3 signs the path as sent, escaped once.
 		o.DisableURIPathEscaping = true
 	})}
@@ -69,12 +65,6 @@ func newRelay(r *Remote) (*relay, error) {
 	g.srv = &http.Server{Handler: g, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	go g.srv.Serve(ln)
 	return g, nil
-}
-
-func randomHex(n int) string {
-	b := make([]byte, n)
-	rand.Read(b)
-	return strings.ToUpper(hex.EncodeToString(b))
 }
 
 func (g *relay) addr() string { return g.ln.Addr().String() }
@@ -118,7 +108,7 @@ func (g *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	rawPath, rawQuery, _ := strings.Cut(req.RequestURI, "?")
-	if err := g.verify(req, rawPath, rawQuery); err != nil {
+	if err := g.key.Verify(req, rawPath, rawQuery); err != nil {
 		relayError(w, http.StatusForbidden, "AccessDenied", err.Error())
 		return
 	}
@@ -231,113 +221,12 @@ func (g *relay) forward(w http.ResponseWriter, req *http.Request, key string, q 
 	}
 }
 
-// verify checks a request's signature (AWS Signature Version 4, as S3
-// takes it) against the run's key.
-func (g *relay) verify(req *http.Request, rawPath, rawQuery string) error {
-	auth, ok := strings.CutPrefix(req.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ")
-	if !ok {
-		return errors.New("the request is not signed")
-	}
-	var cred, signed, sig string
-	for _, part := range strings.Split(auth, ",") {
-		k, v, _ := strings.Cut(strings.TrimSpace(part), "=")
-		switch k {
-		case "Credential":
-			cred = v
-		case "SignedHeaders":
-			signed = v
-		case "Signature":
-			sig = v
-		}
-	}
-	scope := strings.Split(cred, "/")
-	if len(scope) != 5 || !hmac.Equal([]byte(scope[0]), []byte(g.keyID)) || scope[2] != relayRegion || scope[3] != "s3" || scope[4] != "aws4_request" {
-		return errors.New("the request is not signed with this run's key")
-	}
-	date := req.Header.Get("X-Amz-Date")
-	t, err := time.Parse("20060102T150405Z", date)
-	if err != nil || !strings.HasPrefix(date, scope[1]) {
-		return errors.New("the request has no good X-Amz-Date")
-	}
-	if d := time.Since(t); d > 15*time.Minute || d < -15*time.Minute {
-		return errors.New("the request was signed more than 15 minutes from now")
-	}
-	payload := req.Header.Get("X-Amz-Content-Sha256")
-	if payload != emptySHA256 && payload != "UNSIGNED-PAYLOAD" {
-		return errors.New("the request has a body")
-	}
-	names := strings.Split(signed, ";")
-	need := map[string]bool{"host": false, "x-amz-date": false, "x-amz-content-sha256": false}
-	var headers strings.Builder
-	for _, n := range names {
-		if n != strings.ToLower(n) || n == "" {
-			return errors.New("the request's signed headers can't be read")
-		}
-		if _, ok := need[n]; ok {
-			need[n] = true
-		}
-		v := strings.Join(req.Header.Values(n), ",")
-		if n == "host" {
-			v = req.Host
-		}
-		headers.WriteString(n + ":" + strings.Join(strings.Fields(v), " ") + "\n")
-	}
-	for n, ok := range need {
-		if !ok {
-			return fmt.Errorf("the request's signature leaves out %s", n)
-		}
-	}
-	q, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return errors.New("a query string that can't be read")
-	}
-	canonical := strings.Join([]string{req.Method, rawPath, canonicalQuery(q), headers.String(), signed, payload}, "\n")
-	sum := sha256.Sum256([]byte(canonical))
-	toSign := "AWS4-HMAC-SHA256\n" + date + "\n" + strings.Join(scope[1:], "/") + "\n" + hex.EncodeToString(sum[:])
-	k := []byte("AWS4" + g.secret)
-	for _, s := range append(scope[1:], toSign) {
-		m := hmac.New(sha256.New, k)
-		m.Write([]byte(s))
-		k = m.Sum(nil)
-	}
-	if !hmac.Equal([]byte(hex.EncodeToString(k)), []byte(sig)) {
-		return errors.New("the request's signature is wrong")
-	}
-	return nil
-}
-
-// canonicalQuery is q as Signature Version 4 has it: sorted, and escaped
-// as RFC 3986 says.
-func canonicalQuery(q url.Values) string {
-	var parts []string
-	for k, vs := range q {
-		for _, v := range vs {
-			parts = append(parts, awsEscape(k, true)+"="+awsEscape(v, true))
-		}
-	}
-	sort.Strings(parts)
-	return strings.Join(parts, "&")
-}
+// canonicalQuery is q as Signature Version 4 has it.
+func canonicalQuery(q url.Values) string { return relaykey.CanonicalQuery(q) }
 
 // escapePath escapes a key for a URL path as S3 signs it: all but
 // letters, digits, -._~ and the slashes.
-func escapePath(s string) string { return awsEscape(s, false) }
-
-func awsEscape(s string, slash bool) string {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9', c == '-', c == '.', c == '_', c == '~':
-			b.WriteByte(c)
-		case c == '/' && !slash:
-			b.WriteByte(c)
-		default:
-			fmt.Fprintf(&b, "%%%02X", c)
-		}
-	}
-	return b.String()
-}
+func escapePath(s string) string { return relaykey.Escape(s, false) }
 
 // startRelay starts the relay once.
 func (r *Remote) startRelay() (*relay, error) {

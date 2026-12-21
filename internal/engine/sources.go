@@ -114,6 +114,10 @@ func remoteSource(g Source, i int) (*source, error) {
 	}
 	s := &source{path: root, real: root, dir: true, root: root, label: root, remote: g.Remote,
 		secret: fmt.Sprintf("local_athena_%d", i)}
+	if l := strings.TrimSuffix(g.Label, "/"); l != "" {
+		// What source_file says in place of the URI (cloudwatch:GROUP).
+		s.label = l
+	}
 	if g.NamePrefix != "" {
 		s.prefixes = []string{g.NamePrefix}
 	}

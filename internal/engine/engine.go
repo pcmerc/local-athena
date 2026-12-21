@@ -177,8 +177,9 @@ type Source struct {
 	Mirror bool
 	// Remote, if set, reads the logs in place, from object storage (S3)
 	// through DuckDB's httpfs extension, so nothing is downloaded to disk:
-	// Path is then the URI files are under (s3://bucket/prefix, Label
-	// and Mirror unused). See remote.go.
+	// Path is then the URI files are under (s3://bucket/prefix), and
+	// source_file starts with Label if it is set, the URI if not; Mirror is
+	// unused. See remote.go.
 	Remote Remote
 }
 
