@@ -635,7 +635,10 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
   max-width: calc(340px * var(--ts)); overflow: hidden; text-overflow: ellipsis;
 }
 .mini tbody tr:last-child td { border-bottom: 0; }
-.mini td.wrap { white-space: normal; max-width: none; min-width: calc(18em * var(--ts)); }
+/* anywhere: a long path or user agent with no spaces in it (a scanner's,
+   say) breaks where it must, rather than pushing the columns after it, and
+   the row's buttons, out of sight to the right. */
+.mini td.wrap { white-space: normal; overflow-wrap: anywhere; max-width: none; min-width: calc(18em * var(--ts)); }
 .mini th.n, .mini td.n { text-align: right; font-variant-numeric: tabular-nums; }
 .mini td.null { color: var(--null); font-style: italic; }
 .mini td .sub { font: calc(11px * var(--ts))/1.35 var(--sans); color: var(--muted); white-space: normal; }
