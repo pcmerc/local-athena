@@ -29,6 +29,15 @@ var ErrNotSealed = errors.New("not an encrypted file")
 // ErrKey: the data is sealed, but not with this key, or was changed.
 var ErrKey = errors.New("encrypted with another key, or damaged")
 
+// ErrTooLarge: there is more to seal than one sealed file holds.
+var ErrTooLarge = errors.New("too large to encrypt in one file")
+
+// MaxPlain is the most one sealed file holds: far more than local-athena
+// writes to one (a CloudWatch chunk is a few MiB), and small enough that a
+// sealed file's size can't overflow an int, even a 32-bit one, nor pass
+// what AES-GCM can encrypt under one nonce.
+const MaxPlain = 1 << 30
+
 // A Key seals and opens files of one purpose.
 type Key struct {
 	aead    cipher.AEAD
@@ -77,6 +86,9 @@ func (k *Key) OpenFor(data []byte, name string) ([]byte, error) {
 func (k *Key) Overhead() int { return len(header) + k.aead.NonceSize() + k.aead.Overhead() }
 
 func (k *Key) seal(plain []byte, aad string) ([]byte, error) {
+	if len(plain) > MaxPlain {
+		return nil, ErrTooLarge
+	}
 	nonce := make([]byte, k.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err

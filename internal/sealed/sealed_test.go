@@ -81,3 +81,15 @@ func TestSealFor(t *testing.T) {
 		t.Errorf("a file sealed without a name opened as one with an empty name: %v", err)
 	}
 }
+
+func TestTooLarge(t *testing.T) {
+	k, err := NewKey("a cache key of thirty-two characters", "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pages of a fresh slice this size are never touched, as seal
+	// refuses it before reading it.
+	if _, err := k.SealFor(make([]byte, MaxPlain+1), "big"); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("one byte over: %v", err)
+	}
+}
