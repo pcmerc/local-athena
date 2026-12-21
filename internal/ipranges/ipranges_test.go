@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Fixtures in the publishers' formats.
@@ -167,5 +168,165 @@ func TestDownload(t *testing.T) {
 	left, _ := filepath.Glob(filepath.Join(dir, ".*"))
 	if len(left) != 0 {
 		t.Errorf("temporary files left: %v", left)
+	}
+}
+
+// The known-bad and Tor lists, in their publishers' formats: DROP as
+// JSON lines (IPv4) and as the older text (IPv6).
+var badFixtures = map[string]string{
+	"spamhaus-drop-v4.json": `{"cidr":"1.10.16.0/20","sblid":"SBL256894","rir":"apnic"}
+{"cidr":"45.14.32.0/22","sblid":"SBL<script>","rir":"ripencc"}
+{"cidr":"10.0.0.0/8","sblid":"SBL1","rir":"arin"}
+{"cidr":"0.0.0.0/1","sblid":"SBL2","rir":"arin"}
+{"cidr":"100.0.0.0/8","sblid":"SBL3","rir":"arin"}
+{"cidr":"5.0.0.0/7","sblid":"SBL4","rir":"ripencc"}
+{"type":"metadata","timestamp":1797638400,"size":123,"records":6,"copyright":"(c) Spamhaus"}
+`,
+	"spamhaus-drop-v6.json": "; Spamhaus IPv6 DROP List\n; Last-Modified: Mon, 14 Dec 2026\n2a06:e480::/29 ; SBL123\n2001:db8::/32 ; SBL9\n",
+	"feodo-tracker.txt":     "# Feodo Tracker Botnet C2 IP Blocklist\n# Last updated: 2026-12-20 10:00:00 UTC\n#\n1.10.16.5\n162.243.103.246\n192.168.1.1\n",
+	"tor-exits.txt":         "185.220.101.1\n2a0b:f4c2::1\n",
+}
+
+func writeBad(t *testing.T, dir string) {
+	t.Helper()
+	for name, body := range badFixtures {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestKnownBadAndTor(t *testing.T) {
+	dir := writeFixtures(t)
+	writeBad(t, dir)
+	s, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.HasBad() || !s.HasTor() || len(s.Lists()) != 8 {
+		t.Fatalf("lists: %+v", s.Lists())
+	}
+	for _, l := range s.Lists() {
+		if l.Fetched.IsZero() {
+			t.Errorf("%s: no fetched time", l.Name)
+		}
+		if l.Name == "spamhaus-drop-v4" && !l.Built.Equal(time.Unix(1797638400, 0)) {
+			t.Errorf("DROP's time: %v", l.Built)
+		}
+	}
+	for ip, want := range map[string]string{
+		"1.10.16.5":         "Spamhaus DROP SBL256894; Feodo Tracker", // on both
+		"1.10.31.255":       "Spamhaus DROP SBL256894",
+		"1.10.32.0":         "",
+		"45.14.33.1":        "Spamhaus DROP", // an ID that isn't one is left out
+		"162.243.103.246":   "Feodo Tracker",
+		"[2a06:e480::5]:80": "Spamhaus DROP SBL123",
+		"::ffff:1.10.16.9":  "Spamhaus DROP SBL256894",
+		// Private, reserved, too wide, or reaching into shared space: left out.
+		"10.1.2.3": "", "2001:db8::1": "", "64.0.0.1": "", "100.1.0.1": "", "100.64.0.1": "", "5.1.0.1": "", "192.168.1.1": "",
+		"nonsense": "",
+	} {
+		if got := s.Bad(ip); got != want {
+			t.Errorf("Bad(%s) = %q, want %q", ip, got, want)
+		}
+	}
+	for ip, want := range map[string]bool{"185.220.101.1": true, "185.220.101.2": false, "2a0b:f4c2::1": true, "1.10.16.5": false, "x": false} {
+		if got := s.Tor(ip); got != want {
+			t.Errorf("Tor(%s) = %v", ip, got)
+		}
+	}
+	// Neither kind lets the allowlist vouch for anyone.
+	if s.Loaded("tor-exits") || s.Loaded("feodo-tracker") || CloudList("tor-exits") {
+		t.Error("the bad lists are not lists to vouch by")
+	}
+	var none *Set
+	if none.HasBad() || none.HasTor() || none.Bad("1.10.16.5") != "" || none.Tor("185.220.101.1") {
+		t.Error("a nil set knows nothing")
+	}
+}
+
+func TestParseLists(t *testing.T) {
+	for _, c := range []struct {
+		name, body string
+		n          int
+		ok         bool
+	}{
+		{"empty Feodo list, with its header", "# Feodo Tracker\n# no botnet C2 online\n", 0, true},
+		{"nothing at all", "\n\n", 0, false},
+		{"an error page", "<html>\n<head><title>Login</title></head>\n<body>Sign in</body>\n1.2.3.4\n</html>\n", 0, false},
+		{"Tor's longer form", "ExitNode 0011BD2485AD45D984EC4159C88FC066E5E3300E\nPublished 2026-12-20 10:00:00\nLastStatus 2026-12-20 11:00:00\nExitAddress 185.220.101.9 2026-12-20 11:05:00\n", 1, true},
+		{"ranges and addresses", "185.220.100.0/22\n185.220.101.1\n", 2, true},
+	} {
+		es, _, err := parseAddresses([]byte(c.body))
+		if (err == nil) != c.ok || len(es) != c.n {
+			t.Errorf("%s: %d entries, %v", c.name, len(es), err)
+		}
+	}
+	if _, _, err := parseDROP([]byte("<html><body>Forbidden</body></html>\n<p>try later</p>\n")); err == nil {
+		t.Error("an error page read as DROP")
+	}
+	if _, _, err := parseDROP([]byte(`{"cidr":"1.2.3.0/24","sblid":"SBL1"`)); err == nil {
+		t.Error("broken JSON read as DROP")
+	}
+}
+
+func TestSourcesFor(t *testing.T) {
+	names := func(groups ...string) string {
+		srcs, err := SourcesFor(groups)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		var out []string
+		for _, s := range srcs {
+			out = append(out, s.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := names(DefaultGroups...); strings.Contains(got, "tor") || strings.Contains(got, "spamhaus") || !strings.Contains(got, "aws") {
+		t.Errorf("default: %s", got)
+	}
+	if got := names("known-bad"); got != "spamhaus-drop-v4,spamhaus-drop-v6,feodo-tracker" {
+		t.Errorf("known-bad: %s", got)
+	}
+	if got := names("tor", "Known-Bad"); got != "spamhaus-drop-v4,spamhaus-drop-v6,feodo-tracker,tor-exits" {
+		t.Errorf("tor, known-bad: %s", got)
+	}
+	if got := names("all"); len(strings.Split(got, ",")) != len(Sources) {
+		t.Errorf("all: %s", got)
+	}
+	if got := names("bogus"); !strings.HasPrefix(got, "error") {
+		t.Errorf("bogus: %s", got)
+	}
+}
+
+func TestDownloadMinAge(t *testing.T) {
+	hits := 0
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Write([]byte(badFixtures["spamhaus-drop-v4.json"]))
+	}))
+	defer ts.Close()
+	var drop Source
+	for _, s := range Sources {
+		if s.Name == "spamhaus-drop-v4" {
+			drop = s
+		}
+	}
+	drop.URL = ts.URL + "/drop_v4.json"
+	dir := t.TempDir()
+	for i := 0; i < 2; i++ {
+		files, err := Download(context.Background(), ts.Client(), []Source{drop}, dir, func(string, ...any) {})
+		if err != nil || len(files) != 1 || filepath.Base(files[0]) != "spamhaus-drop-v4.json" {
+			t.Fatalf("%v %v", files, err)
+		}
+	}
+	if hits != 1 {
+		t.Errorf("fetched %d times within the hour Spamhaus asks for", hits)
+	}
+	// An older copy is fetched again.
+	old := time.Now().Add(-2 * time.Hour)
+	os.Chtimes(filepath.Join(dir, "spamhaus-drop-v4.json"), old, old)
+	if _, err := Download(context.Background(), ts.Client(), []Source{drop}, dir, func(string, ...any) {}); err != nil || hits != 2 {
+		t.Errorf("refetch: %v, %d", err, hits)
 	}
 }

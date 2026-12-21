@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,10 +25,27 @@ type fakeS3 struct {
 	objects map[string]string
 	denied  map[string]bool // GetObject answers 403
 	gets    atomic.Int32
+	ranged  atomic.Int32
 	lists   []string
+
+	mu   sync.Mutex
+	seen []string // method, path and the key ID it was signed with
+}
+
+func (f *fakeS3) requests() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.seen...)
 }
 
 func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	signer, _, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="), "/")
+	if r.Header.Get("X-Amz-Security-Token") != "" {
+		signer += "+token"
+	}
+	f.mu.Lock()
+	f.seen = append(f.seen, r.Method+" "+r.URL.Path+" "+signer)
+	f.mu.Unlock()
 	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 2)
 	if parts[0] != f.bucket {
 		http.Error(w, "<Error><Code>NoSuchBucket</Code></Error>", 404)
@@ -85,6 +103,12 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.gets.Add(1)
+	if r.Header.Get("Range") != "" || r.Method == http.MethodHead {
+		// As S3 does, for Remote.Head and DuckDB's httpfs.
+		f.ranged.Add(1)
+		http.ServeContent(w, r, "", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), strings.NewReader(body))
+		return
+	}
 	w.Header().Set("Content-Length", fmt.Sprint(len(body)))
 	w.Write([]byte(body))
 }

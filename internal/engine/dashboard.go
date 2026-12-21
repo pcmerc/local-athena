@@ -31,6 +31,9 @@ type DashboardFilter struct {
 	// Latency: a band of response times, in seconds, as lo-hi (either end
 	// may be left out): 0.5-1, or 10- for 10 s and slower.
 	Latency string `json:"latency,omitempty"`
+	// Listed: the client by the known-bad and Tor lists: tor (a Tor
+	// exit), known-bad (on a known-bad list) or none (on neither).
+	Listed string `json:"listed,omitempty"`
 
 	// The boards' own: AWS WAF, VPC Flow Logs, Network Firewall and Route 53
 	// Resolver.
@@ -501,7 +504,7 @@ func (f DashboardFilter) check() error {
 	for _, v := range []struct{ what, s string }{
 		{"load balancer", f.Group}, {"path", f.Path}, {"target", f.Target}, {"client", f.ClientIP},
 		{"user agent", f.UserAgent}, {"kind-of-client", f.UAKind}, {"status", f.Status}, {"country", f.Country}, {"network", f.ASN}, {"TLS version", f.TLS},
-		{"source", f.Source}, {"response-time", f.Latency},
+		{"source", f.Source}, {"response-time", f.Latency}, {"listed", f.Listed},
 		{"action", f.Action}, {"rule", f.Rule}, {"label", f.Label}, {"host", f.Host}, {"destination", f.Dest},
 		{"port", f.Port}, {"protocol", f.Protocol}, {"network interface", f.Interface},
 		{"domain", f.Domain}, {"response code", f.Rcode}, {"record type", f.QType},
@@ -725,6 +728,9 @@ func (e *Engine) filterConds(spec *logformat.Dash, board *boardSpec, t string, f
 	if err != nil {
 		return nil, err
 	}
+	if conds, err = e.listedCond(conds, t, board.client, f.Listed); err != nil {
+		return nil, err
+	}
 	return e.sourceCond(conds, f.Source, lit)
 }
 
@@ -734,6 +740,9 @@ func (e *Engine) filterConds(spec *logformat.Dash, board *boardSpec, t string, f
 func (e *Engine) httpConds(spec *logformat.Dash, t string, f DashboardFilter, lit func(string) string) ([]string, error) {
 	conds, err := f.where(spec, t, e.opts.GeoIP != nil, e.opts.Routes != nil, lit)
 	if err != nil {
+		return nil, err
+	}
+	if conds, err = e.listedCond(conds, t, spec.Client, f.Listed); err != nil {
 		return nil, err
 	}
 	return e.sourceCond(conds, f.Source, lit)
@@ -769,7 +778,7 @@ type PanelUpdate struct {
 // listPanels are the dashboard's lists, in the order the page shows them.
 // A stream sends them after the figures and charts.
 var listPanels = []string{"changes", "errors", "paths", "targets", "slow_paths", "time_paths",
-	"clients", "countries", "networks", "ua_kinds", "user_agents", "allowlisted", "suspects", "attacks", "logins", "url_secrets",
+	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "attacks", "logins", "url_secrets",
 	"tls", "tls_policy", "tls_clients", "requests"}
 
 // listWorkers: how many lists a stream runs at once. Each query uses every
@@ -1071,6 +1080,9 @@ LIMIT 50`),
 		clientCols += `,
        ip_cloud(client_ip) AS cloud`
 	}
+	if l := e.listedSQL("client_ip"); l != "" {
+		clientCols += ",\n       " + l + " AS listed"
+	}
 	queries["clients"] = q(`SELECT client_ip, requests, "share %", "4xx", "5xx"` + clientCols + `
 FROM (
   SELECT CAST({client} AS VARCHAR) AS client_ip,
@@ -1117,6 +1129,10 @@ FROM c
 GROUP BY 1
 ORDER BY requests DESC
 LIMIT 10`)
+	}
+	// Requests from Tor exits and known-bad addresses, with the lists.
+	if l := e.listedPanelSQL(); l != "" {
+		queries["listed"] = q(l)
 	}
 
 	so := e.suspectOpts(false, 15)

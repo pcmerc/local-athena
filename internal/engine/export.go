@@ -82,7 +82,7 @@ func (e *Engine) ExportParquet(ctx context.Context, o ExportOptions) ([]Exported
 	}
 	// Inside the logs folder, the next run would read the export as logs.
 	for _, s := range e.sources {
-		if within(filepath.FromSlash(s.root), dir) {
+		if s.remote == nil && within(filepath.FromSlash(s.root), dir) {
 			return nil, fmt.Errorf("%s is inside the logs folder %s, where the next run would read the export as more logs; pick a folder outside it", dir, s.label)
 		}
 	}
@@ -342,7 +342,7 @@ type columnType struct {
 // columnTypes is a table's columns by name, in order by pos.
 func (e *Engine) columnTypes(ctx context.Context, table string) (map[string]columnType, error) {
 	rows, err := e.db.QueryContext(ctx, `SELECT column_name, data_type FROM information_schema.columns
-		WHERE table_name = ? AND table_schema = 'main' ORDER BY ordinal_position`, table)
+		WHERE table_name = ? AND table_schema = 'main' AND table_catalog = current_database() ORDER BY ordinal_position`, table)
 	if err != nil {
 		return nil, err
 	}

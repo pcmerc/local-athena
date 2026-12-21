@@ -49,7 +49,11 @@ type Trace struct {
 	ClientCloud   string `json:"client_cloud,omitempty"`
 	ClientCrawler string `json:"client_crawler,omitempty"`
 	FakeBot       string `json:"fake_bot,omitempty"`
-	Time          string `json:"time"` // as the result rows show it
+	// ClientBad: the known-bad lists the client's address is on; ClientTor:
+	// it is a Tor exit.
+	ClientBad string `json:"client_bad,omitempty"`
+	ClientTor bool   `json:"client_tor,omitempty"`
+	Time      string `json:"time"` // as the result rows show it
 	// Request is the request itself, every column.
 	Request *TracePart `json:"request"`
 	// Related are the rows with the same ID, per table: the request in each
@@ -283,6 +287,7 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 	}
 	if r := e.opts.IPRanges; r != nil && out.Client != "" {
 		out.ClientCloud, out.ClientCrawler = r.Cloud(out.Client), r.Crawler(out.Client)
+		out.ClientBad, out.ClientTor = r.Bad(out.Client), r.Tor(out.Client)
 		if tr.UserAgent != "" && r.HasCrawlers() {
 			var ua sql.NullString
 			q := fmt.Sprintf("SELECT CAST(%s AS VARCHAR) FROM %s WHERE %s LIMIT 1", tr.UserAgent, anchor.name, strings.Join(f.pin(), " AND "))

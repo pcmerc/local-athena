@@ -74,7 +74,13 @@ func sniff(path string, size int64) (string, error) {
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 		return "", err
 	}
-	head = head[:n]
+	return sniffHead(head[:n], size)
+}
+
+// sniffHead is sniff given the file's first bytes (512 or more) and size.
+func sniffHead(head []byte, size int64) (string, error) {
+	head = head[:min(len(head), 512)]
+	n := len(head)
 	switch {
 	case n == 0:
 		return compEmpty, nil

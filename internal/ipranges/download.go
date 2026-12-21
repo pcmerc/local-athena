@@ -43,13 +43,24 @@ func Download(ctx context.Context, client *http.Client, sources []Source, dir st
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
+		if p := filepath.Join(dir, src.File()); src.minAge > 0 {
+			if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) < src.minAge {
+				logf("Kept %s: fetched under %s ago, and its publisher asks for no more\n", p, fmtAge(src.minAge))
+				out = append(out, p)
+				continue
+			}
+		}
 		p, n, err := fetch(ctx, client, src, dir)
 		if err != nil {
 			logf("%s: %v\n", src.Name, err)
 			failed = append(failed, src.Name)
 			continue
 		}
-		logf("Saved %s (%d ranges)\n", p, n)
+		if n == 1 {
+			logf("Saved %s (1 range)\n", p)
+		} else {
+			logf("Saved %s (%d ranges)\n", p, n)
+		}
 		out = append(out, p)
 	}
 	if len(failed) > 0 {
@@ -95,9 +106,21 @@ func fetch(ctx context.Context, client *http.Client, src Source, dir string) (st
 	if err != nil {
 		return "", 0, err
 	}
-	dst := filepath.Join(dir, src.Name+".json")
+	dst := filepath.Join(dir, src.File())
 	if err := os.Rename(tmp.Name(), dst); err != nil {
 		return "", 0, err
 	}
 	return dst, len(es), nil
+}
+
+// fmtAge is a minimum age as people say it: "an hour", "5 minutes".
+func fmtAge(d time.Duration) string {
+	switch {
+	case d == time.Hour:
+		return "an hour"
+	case d%time.Hour == 0:
+		return fmt.Sprintf("%d hours", d/time.Hour)
+	default:
+		return fmt.Sprintf("%d minutes", d/time.Minute)
+	}
 }

@@ -125,7 +125,7 @@ func (e *Engine) Samples() []Sample {
 
 // classify works out each file's format. known holds the formats of files
 // already in the cache. Files of no known format are counted, not read.
-func (e *Engine) classify(files []string, known map[string]string, stats *LoadStats) map[*logformat.Format][]string {
+func (e *Engine) classify(ctx context.Context, files []string, known map[string]string, stats *LoadStats) map[*logformat.Format][]string {
 	forced := logformat.ByName(e.opts.Format)
 	groups := map[*logformat.Format][]string{}
 	for _, p := range files {
@@ -144,12 +144,12 @@ func (e *Engine) classify(files []string, known map[string]string, stats *LoadSt
 			f = logformat.FromName(p)
 		}
 		if f == nil {
-			if st, err := os.Stat(p); err == nil && st.Size() == 0 {
+			if size, _, err := e.fileStat(p); err == nil && size == 0 {
 				continue // empty, and its name does not say what it would hold
 			}
 			var err error
-			if f, err = e.detectParquet(p); f == nil && err == nil {
-				f, err = logformat.Detect(p)
+			if f, err = e.detectParquet(ctx, p); f == nil && err == nil {
+				f, err = e.detectFile(ctx, p)
 			}
 			switch {
 			case errors.Is(err, logformat.ErrUnknown):
@@ -167,15 +167,15 @@ func (e *Engine) classify(files []string, known map[string]string, stats *LoadSt
 
 // detectParquet tells the format of a Parquet file by its column names. It
 // returns nil and no error when p is not a Parquet file at all.
-func (e *Engine) detectParquet(p string) (*logformat.Format, error) {
-	st, err := os.Stat(p)
+func (e *Engine) detectParquet(ctx context.Context, p string) (*logformat.Format, error) {
+	size, _, err := e.fileStat(p)
 	if err != nil {
 		return nil, err
 	}
-	if comp, _ := sniff(p, st.Size()); comp != compParquet {
+	if comp, _ := e.sniffFile(ctx, p, size); comp != compParquet {
 		return nil, nil
 	}
-	cols, err := parquetColumns(context.Background(), e.db, parquetRelation([]string{p}))
+	cols, err := parquetColumns(ctx, e.db, parquetRelation([]string{p}))
 	if err != nil {
 		return nil, errors.New(skipReason(p, compParquet, err))
 	}
@@ -250,8 +250,15 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	var stats LoadStats
 	var files []string
 	seen := map[string]bool{}
+	e.remoteFiles, e.remoteHeads = map[string]RemoteFile{}, map[string][]byte{}
 	for _, src := range e.sources {
-		found, err := findLogFiles(src.path, dates, stats.skip)
+		var found []string
+		var err error
+		if src.remote != nil {
+			found, err = e.listRemote(ctx, src, dates, &stats)
+		} else {
+			found, err = findLogFiles(src.path, dates, stats.skip)
+		}
 		if err != nil {
 			return LoadStats{}, err
 		}
@@ -275,7 +282,15 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 		// into memory: it spares re-reading every file's first lines.
 		known, cachedFormats = e.knownFiles(ctx)
 	}
-	groups := e.classify(files, known, &stats)
+	if len(e.remoteFiles) > 0 {
+		// Credentials before anything reads a file, and the start of the
+		// new files that need looking into, many at once.
+		if err := e.prepareRemote(ctx); err != nil {
+			return LoadStats{}, err
+		}
+		e.prefetchHeads(ctx, files, known)
+	}
+	groups := e.classify(ctx, files, known, &stats)
 	for _, fs := range groups {
 		stats.FilesTotal += len(fs)
 	}
@@ -567,11 +582,11 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 	for _, t := range tables {
 		for _, p := range groups[t.format] {
 			present[p] = true
-			st, err := os.Stat(p)
+			size, mtime, err := e.fileStat(p)
 			if err != nil {
 				continue
 			}
-			f := fileInfo{p, st.Size(), st.ModTime().UnixNano(), t.format.Name}
+			f := fileInfo{p, size, mtime, t.format.Name}
 			prev, ok := seen[p]
 			switch {
 			case ok && prev.size == f.size && prev.mtime == f.mtime && prev.format == f.format:
@@ -663,7 +678,7 @@ func (e *Engine) importAll(ctx context.Context, t *tableSet, todo []fileInfo, st
 		return nil
 	}
 	for _, f := range todo {
-		comp, err := sniff(f.path, f.size)
+		comp, err := e.sniffFile(ctx, f.path, f.size)
 		switch {
 		case err != nil:
 			stats.skip(f.path, err.Error())

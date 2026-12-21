@@ -24,6 +24,25 @@ func openSources(opts Options) ([]*source, error) {
 		if strings.TrimSpace(g.Path) == "" {
 			return nil, fmt.Errorf("a source has no path")
 		}
+		if g.Remote != nil {
+			s, err := remoteSource(g, len(out))
+			if err != nil {
+				return nil, err
+			}
+			if opts.Lazy {
+				return nil, fmt.Errorf("%s is read in place, which --lazy can't do: it reads every file again on each query", s.label)
+			}
+			if prev := byPath[s.path]; prev != nil {
+				if prev.remote == nil {
+					return nil, fmt.Errorf("%s is given twice", s.label)
+				}
+				mergePrefixes(prev, g.NamePrefix)
+				continue
+			}
+			byPath[s.path] = s
+			out = append(out, s)
+			continue
+		}
 		abs, err := filepath.Abs(g.Path)
 		if err != nil {
 			return nil, err
@@ -52,11 +71,7 @@ func openSources(opts Options) ([]*source, error) {
 				return nil, fmt.Errorf("%s is given twice, as %s and as %s", abs, prev.label, s.label)
 			}
 			prev.mirror = prev.mirror && g.Mirror
-			if len(prev.prefixes) > 0 && g.NamePrefix != "" {
-				prev.prefixes = append(prev.prefixes, g.NamePrefix)
-			} else {
-				prev.prefixes = nil
-			}
+			mergePrefixes(prev, g.NamePrefix)
 			continue
 		}
 		if g.NamePrefix != "" {
@@ -72,6 +87,12 @@ func openSources(opts Options) ([]*source, error) {
 			}
 			// A file in two sources would be read twice, or counted to one
 			// of them by chance.
+			if a.remote != nil || b.remote != nil {
+				if a.remote != nil && b.remote != nil && strings.HasPrefix(a.root+"/", b.root+"/") {
+					return nil, fmt.Errorf("%s is inside %s, which is read already: give one or the other", a.label, b.label)
+				}
+				continue
+			}
 			if b.dir && (within(b.path, a.path) || within(b.real, a.real)) {
 				return nil, fmt.Errorf("%s is inside %s, which is read already: give one or the other", a.label+a.rel(), b.label)
 			}
@@ -82,6 +103,30 @@ func openSources(opts Options) ([]*source, error) {
 	}
 	nameSources(out)
 	return out, nil
+}
+
+// remoteSource is a Source read in place, the i'th source.
+func remoteSource(g Source, i int) (*source, error) {
+	root := strings.TrimSuffix(g.Path, "/")
+	scheme, rest, ok := strings.Cut(root, "://")
+	if !ok || scheme == "" || rest == "" || strings.ContainsAny(root, "*?[\\'") {
+		return nil, fmt.Errorf("%q is not a URI that can be read in place", g.Path)
+	}
+	s := &source{path: root, real: root, dir: true, root: root, label: root, remote: g.Remote,
+		secret: fmt.Sprintf("local_athena_%d", i)}
+	if g.NamePrefix != "" {
+		s.prefixes = []string{g.NamePrefix}
+	}
+	return s, nil
+}
+
+// mergePrefixes widens s to also read the files under prefix: none, all.
+func mergePrefixes(s *source, prefix string) {
+	if len(s.prefixes) > 0 && prefix != "" {
+		s.prefixes = append(s.prefixes, prefix)
+	} else {
+		s.prefixes = nil
+	}
 }
 
 // rel is the part of path after root: "" for a folder, /name for a file.
@@ -117,7 +162,7 @@ func nameSources(all []*source) {
 		byRoot[s.root] = append(byRoot[s.root], s)
 	}
 	parts := func(s *source) []string {
-		if s.label != s.root {
+		if s.label != s.root || s.remote != nil {
 			return []string{s.label}
 		}
 		var p []string
