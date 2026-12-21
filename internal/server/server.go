@@ -225,6 +225,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/dashboard", s.api(anyone, s.dashboard))
 	mux.HandleFunc("POST /api/dashboard/stream", s.dashboardStream)
 	mux.HandleFunc("POST /api/panels", s.api(anyone, s.panels))
+	mux.HandleFunc("POST /api/cost", s.api(anyone, s.cost))
 	mux.HandleFunc("POST /api/blocklist", s.api(anyone, s.blocklist))
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
 	mux.HandleFunc("POST /api/allowlist/review", s.api(ownerOnly, s.allowlistReview))
@@ -1020,6 +1021,23 @@ func (s *Server) suggestRoutes(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return d, err
+}
+
+// cost is what the dashboard range's traffic cost on AWS, for ALB and
+// CloudFront tables: {"cost": null} for the others.
+func (s *Server) cost(r *http.Request) (any, error) {
+	var req engine.DashboardRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c, err := s.Engine.Cost(r.Context(), req)
+	if errors.Is(err, engine.ErrNoDashboard) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"cost": c}, nil
 }
 
 func (s *Server) panels(r *http.Request) (any, error) {

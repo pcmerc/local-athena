@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/pcmerc/local-athena/internal/awscfg"
 	"github.com/pcmerc/local-athena/internal/cwlogs"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 )
@@ -19,6 +20,8 @@ import (
 type sourceSpec struct {
 	Source  string // the source without its options
 	Profile string // its AWS profile ("" for --profile's)
+	Role    string // an IAM role's ARN, assumed with the profile's credentials
+	Queue   string // s3:// only: an SQS queue the bucket's notifications go to
 	Region  string // its AWS region ("" for --region's)
 	Label   string // what log_source() and the Source filter call it ("" to work it out)
 }
@@ -34,7 +37,7 @@ var (
 )
 
 // sourceOptions is what sources say about options in messages.
-const sourceOptions = "profile, region and label, as in s3://my-alb-logs/AWSLogs/111111111111/?profile=prod&label=prod"
+const sourceOptions = "profile, role, region, label and (for s3://) queue, as in s3://my-alb-logs/AWSLogs/111111111111/?profile=prod&label=prod"
 
 // parseSourceSpec splits a source from its options. Only s3:// and
 // cloudwatch: sources take them: a ? in a local path is part of its name.
@@ -66,6 +69,11 @@ func parseSourceSpec(s string) (sourceSpec, error) {
 				return sp, fmt.Errorf("%q: a profile's name is 1 to 128 letters, digits and . _ - @ +", s)
 			}
 			sp.Profile = v
+		case "role":
+			if err := awscfg.CheckRole(v); err != nil {
+				return sp, fmt.Errorf("%q: %w", s, err)
+			}
+			sp.Role = v
 		case "region":
 			if !regionName.MatchString(v) {
 				return sp, fmt.Errorf("%q: %q is not an AWS region (such as us-east-1)", s, v)
@@ -76,6 +84,14 @@ func parseSourceSpec(s string) (sourceSpec, error) {
 				return sp, fmt.Errorf("%q: a label is 1 to 64 letters, digits and . _ - : / @ +, starting with a letter or digit", s)
 			}
 			sp.Label = v
+		case "queue":
+			if !s3sync.IsS3(src) {
+				return sp, fmt.Errorf("%q: queue= is for s3:// sources: a bucket's event notifications go to it", s)
+			}
+			if _, err := s3sync.CheckQueueURL(v); err != nil {
+				return sp, fmt.Errorf("%q: %w", s, err)
+			}
+			sp.Queue = v
 		default:
 			return sp, fmt.Errorf("%q: there is no option %q: the options are %s", s, k, sourceOptions)
 		}
@@ -89,8 +105,14 @@ func (sp sourceSpec) options() string {
 	if sp.Profile != "" {
 		o = append(o, "profile="+sp.Profile)
 	}
+	if sp.Role != "" {
+		o = append(o, "role="+sp.Role)
+	}
 	if sp.Region != "" {
 		o = append(o, "region="+sp.Region)
+	}
+	if sp.Queue != "" {
+		o = append(o, "queue="+sp.Queue)
 	}
 	if sp.Label != "" {
 		o = append(o, "label="+sp.Label)
@@ -125,10 +147,10 @@ func parseSourceSpecs(pos []string) ([]sourceSpec, error) {
 		}
 		k := sourceIdentity(sp.Source)
 		if cwlogs.IsCloudWatch(sp.Source) {
-			k += "\x00" + sp.Profile + "\x00" + sp.Region
+			k += "\x00" + sp.Profile + "\x00" + sp.Role + "\x00" + sp.Region
 		}
 		if prev, ok := seen[k]; ok {
-			if prev.Profile != sp.Profile || prev.Region != sp.Region || prev.Label != sp.Label {
+			if prev.Profile != sp.Profile || prev.Role != sp.Role || prev.Region != sp.Region || prev.Label != sp.Label || prev.Queue != sp.Queue {
 				return nil, fmt.Errorf("%s is given twice, with other options: %s and %s", sp.Source, optionsText(prev), optionsText(sp))
 			}
 			continue

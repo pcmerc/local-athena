@@ -11,6 +11,8 @@
 #   LOGS     folder of log files to read (default ./logs)
 #   SOURCE   read an s3:// prefix instead of LOGS, e.g. s3://bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/,
 #            or CloudWatch Logs log groups, e.g. cloudwatch:/aws/lambda/checkout (in AWS_REGION)
+#   SOURCES  a file of sources on this machine, one a line, read instead of LOGS and SOURCE: several
+#            accounts, each through its own role (see "Several AWS accounts in one run" in the README)
 #   SINCE    only files from this UTC day on: 2026-12-01, or 7d for the last 7 days
 #   PORT     port on this machine (default 8642)
 #   IMAGE    image to run (default ghcr.io/pcmerc/local-athena:latest; pin one like :0.4)
@@ -20,6 +22,14 @@
 #
 #   eval "$(aws configure export-credentials --format env)"
 #   SOURCE=s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ SINCE=7d docker compose up
+#
+# For several accounts, list them in a file, each with a role in its account
+# that those credentials can assume:
+#
+#   s3://prod-alb-logs/AWSLogs/111111111111/elasticloadbalancing/us-east-1/?role=arn:aws:iam::111111111111:role/LogReader&label=prod
+#   s3://staging-alb-logs/AWSLogs/222222222222/elasticloadbalancing/us-east-1/?role=arn:aws:iam::222222222222:role/LogReader&label=staging
+#
+#   SOURCES=./accounts.txt SINCE=1d docker compose up
 #
 # Parsed logs are cached in the "cache" volume, so restarts import only new
 # files. `docker compose down -v` deletes it.
@@ -33,9 +43,12 @@ services:
       - "127.0.0.1:${PORT:-8642}:8642"
     volumes:
       - ${LOGS:-./logs}:/data:ro
+      # The SOURCES file; without one, this file stands in and is not read.
+      - ${SOURCES:-./docker-compose.yml}:/config/sources.txt:ro
       - cache:/cache
     environment:
       LOCAL_ATHENA_SOURCE: ${SOURCE:-/data}
+      LOCAL_ATHENA_SOURCES: ${SOURCES:+/config/sources.txt}
       LOCAL_ATHENA_SINCE: ${SINCE:-}
       # Passed through from your shell when set.
       AWS_ACCESS_KEY_ID:

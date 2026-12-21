@@ -454,3 +454,44 @@ func TestSyncKeepBytes(t *testing.T) {
 		})
 	}
 }
+
+// A source with a role reads with the role's credentials, which the
+// source's own (here the environment's) assume.
+func TestSyncAssumesRole(t *testing.T) {
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		if r.PostForm.Get("Action") != "AssumeRole" || r.PostForm.Get("RoleArn") != "arn:aws:iam::111111111111:role/LogReader" {
+			http.Error(w, "<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>", 403)
+			return
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		fmt.Fprintf(w, `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIAROLE</AccessKeyId><SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken><Expiration>%s</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+			time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	}))
+	defer sts.Close()
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIABASE")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "none"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "none"))
+	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
+
+	base := "AWSLogs/111111111111/elasticloadbalancing/us-east-1/"
+	fake := &fakeS3{bucket: "logs", objects: map[string]string{base + "2026/12/01/a.log.gz": "aaaa"}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	u, _ := ParseURI("s3://logs/" + base)
+	res, err := Sync(context.Background(), Options{URI: u, CacheDir: t.TempDir(), Endpoint: srv.URL, Role: "arn:aws:iam::111111111111:role/LogReader"})
+	if err != nil || res.Downloaded != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for _, r := range fake.requests() {
+		if !strings.HasSuffix(r, " ASIAROLE+token") {
+			t.Errorf("not signed by the role: %s", r)
+		}
+	}
+	if _, err := Sync(context.Background(), Options{URI: u, CacheDir: t.TempDir(), Endpoint: srv.URL, Role: "arn:aws:iam::222222222222:role/Other"}); err == nil {
+		t.Error("a role STS refused still read the bucket")
+	}
+}

@@ -75,13 +75,20 @@ func openCloudWatchSources(ctx context.Context, c *cli, specs []sourceSpec, enc 
 	return out, closeAll, nil
 }
 
-// asProfile says which profile a source of its own reads with, in messages
-// on this machine.
-func asProfile(profile string) string {
-	if profile == "" {
+// asWho says which profile and role a source of its own reads with, in
+// messages on this machine.
+func asWho(sp sourceSpec) string {
+	var w []string
+	if sp.Profile != "" {
+		w = append(w, "profile "+sp.Profile)
+	}
+	if sp.Role != "" {
+		w = append(w, "role "+sp.Role)
+	}
+	if len(w) == 0 {
 		return ""
 	}
-	return " as profile " + profile
+	return " as " + strings.Join(w, ", ")
 }
 
 // openCloudWatch finds the log groups a cloudwatch: source names, in its
@@ -99,7 +106,7 @@ func openCloudWatch(ctx context.Context, c *cli, sp sourceSpec, enc *encryption,
 		region = sp.Region
 	}
 	o := cwlogs.Options{
-		Spec: spec, Profile: profile, Region: region, Endpoint: c.cwEndpoint,
+		Spec: spec, Profile: profile, Role: sp.Role, Region: region, Endpoint: c.cwEndpoint,
 		CacheDir: c.cacheDir, Since: dates.Since,
 		Progress: pullProgress(tty),
 		Logf: func(f string, a ...any) {
@@ -123,7 +130,7 @@ func openCloudWatch(ctx context.Context, c *cli, sp sourceSpec, enc *encryption,
 			}
 			names = append(names, g.Name)
 		}
-		eprintf("%s is %s in %s%s: %s\n", spec, plural(len(cw.Groups()), "log group"), cw.Region(), asProfile(sp.Profile), strings.Join(names, ", "))
+		eprintf("%s is %s in %s%s: %s\n", spec, plural(len(cw.Groups()), "log group"), cw.Region(), asWho(sp), strings.Join(names, ", "))
 	}
 	if enc != nil {
 		warnPlain(filepath.Join(c.cacheDir, "cloudwatch", cw.Account(), cw.Region()),

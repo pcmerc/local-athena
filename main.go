@@ -75,6 +75,7 @@ Usage:
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
   local-athena replay <source> --base URL > replay.js  a k6 load test that sends a range's requests again
+  local-athena cost <source> [flags]                  what an ALB's or CloudFront's traffic cost on AWS, at list prices
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download [LISTS]...           fetch crawler and cloud IP ranges, and known-bad and Tor exit lists
@@ -97,9 +98,11 @@ events are pulled into --cache-dir on every run. CloudTrail calls that change
 infrastructure are marked on the dashboard's charts (--cloudtrail-marks). Give several sources and they are read
 together: one table per format, with source_file (and log_source(source_file),
 a short name) saying which source a row came from. An s3:// or cloudwatch:
-source can end in ?profile=NAME&region=REGION&label=NAME, to read each AWS
-account with its own credentials in one run; log_account(source_file) gives
-a row's account, and --sources FILE reads the sources from a file.
+source can end in ?profile=NAME&role=ARN&region=REGION&label=NAME, to read
+each AWS account with its own credentials in one run; log_account(source_file) gives
+a row's account, and --sources FILE reads the sources from a file. An s3://
+source's &queue=URL names an SQS queue its bucket's event notifications go to:
+--follow then fetches each new file as it lands.
 
 Examples:
   local-athena ./logs
@@ -226,6 +229,7 @@ type cli struct {
 	export    bool // the export command: write the tables as Parquet, then exit
 	suggest   bool // the routes command: draft a routes file, then exit
 	replay    bool // the replay command: write a k6 script, then exit
+	cost      bool // the cost command: print what the traffic cost on AWS, then exit
 	exportTo  string
 	overwrite bool
 
@@ -267,6 +271,8 @@ type cli struct {
 
 	athenaCost  bool
 	athenaPrice float64
+	albPrice    string
+	cfPrice     string
 	redact      bool
 
 	teamAddr string
@@ -309,7 +315,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging known-bad clients (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
 
-	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself")
+	fs.BoolVar(&c.follow, "follow", false, "keep checking the source for new logs and import them as they come (web UI only); the dashboard refreshes itself; an s3:// source ending in ?queue=URL (an SQS queue its bucket's event notifications go to) has each new file fetched as it lands")
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
@@ -322,7 +328,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.routes, "routes", "", "group the dashboard's paths by your app's routes: a `file` of patterns, one per line, such as /users/{id}/orders ({id} is one segment, a * at the end the rest), or an OpenAPI description (JSON or YAML); paths no route matches keep {n} and {uuid}")
 	fs.StringVar(&c.events, "events", "", "CSV `files` of events to mark on the charts, one per line: time,label (e.g. 2026-12-15T14:05Z,Deploy v1.4.2); comma-separated; read again on every reload")
 
-	fs.StringVar(&c.sources, "sources", "", "a `file` of sources, one a line, read after those on the command line (blank lines and lines starting with # are skipped); an s3:// or cloudwatch: source can end in ?profile=NAME&region=REGION&label=NAME, so that one run reads several AWS accounts")
+	fs.StringVar(&c.sources, "sources", "", "a `file` of sources, one a line, read after those on the command line (blank lines and lines starting with # are skipped); an s3:// or cloudwatch: source can end in ?profile=NAME&role=ARN&region=REGION&label=NAME (and for s3://, &queue=URL), so that one run reads several AWS accounts")
 	fs.StringVar(&c.profile, "profile", "", "AWS profile for s3:// and cloudwatch: sources without ?profile= of their own (default: AWS_PROFILE or default)")
 	fs.StringVar(&c.region, "region", "", "AWS region, for sources without ?region= of their own: the log groups' for cloudwatch: sources (default: the profile's), and the bucket's for s3:// sources (default: detected)")
 	fs.StringVar(&c.cwEndpoint, "cloudwatch-endpoint", "", "custom CloudWatch Logs endpoint URL, e.g. LocalStack; https, or http on this machine")
@@ -337,6 +343,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.athenaCost, "athena-cost", false, "with -e or --repl: after each query, print about what it would cost on Amazon Athena over the same files in S3 (the web UI always shows it)")
 	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl or export: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, and user agents, query strings and cookies are left out")
 	fs.Float64Var(&c.athenaPrice, "athena-price", engine.DefaultAthenaPrice, "Athena's `price` in dollars a TB scanned, for the cost estimates (it differs in some regions)")
+	fs.StringVar(&c.albPrice, "alb-price", "", "the ALB `prices` the cost panel and the cost command use, in dollars an hour and an LCU-hour, such as 0.0225,0.008 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
+	fs.StringVar(&c.cfPrice, "cloudfront-price", "", "the CloudFront `prices` the cost panel and the cost command use, in dollars a GB out and 10,000 HTTPS and HTTP requests, such as 0.085,0.01,0.0075 (default: AWS's pay-as-you-go list prices of "+engine.CostPricesAsOf+", by each edge location's region and volume)")
 	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or the sign-in that \"ant auth login\" saved")
 	fs.StringVar(&c.teamAddr, "team", "", "team mode: also serve the web UI at this `address` (such as :8643, or 192.168.1.20:8643), over HTTPS only, to the people on the team list (local-athena team add NAME), each with a link of their own and the rights you gave them; every request there goes to an access log")
 	fs.StringVar(&c.teamCert, "team-cert", "", "with --team: the certificate `file` (PEM) to serve, from your CA or mkcert, say, with --team-key (default: a self-signed one kept in --team-dir, whose fingerprint is printed for teammates to check)")
@@ -485,6 +493,8 @@ func run(args []string) error {
 			return runMain(args[1:], "routes")
 		case "replay":
 			return runMain(args[1:], "replay")
+		case "cost":
+			return runMain(args[1:], "cost")
 		case "cache":
 			return runCache(args[1:])
 		case "notify-test":
@@ -519,9 +529,9 @@ func runBacktestCommand(args []string) error {
 }
 
 // runMain runs local-athena in mode: "" (the UI or the terminal), "check",
-// "backtest", "export", "routes" or "replay".
+// "backtest", "export", "routes", "replay" or "cost".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", replay: mode == "replay"}
+	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", replay: mode == "replay", cost: mode == "cost"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -558,6 +568,14 @@ func runMain(args []string, mode string) error {
 			printFlags(fs)
 		}
 		c.replayFlags(fs)
+	}
+	if c.cost {
+		fs.Init("local-athena cost", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), costUsage)
+			printFlags(fs)
+		}
+		c.costFlags(fs)
 	}
 	if err := flagsFromEnv(fs, os.Getenv); err != nil {
 		return err
@@ -695,6 +713,10 @@ func runMain(args []string, mode string) error {
 		if err := checkReplay(c); err != nil {
 			return err
 		}
+	case c.cost:
+		if err := checkCost(c); err != nil {
+			return err
+		}
 	case c.follow || len(c.alerts) > 0 || c.digest != "":
 		if err := checkFollow(c, dates, time.Now()); err != nil {
 			return err
@@ -726,6 +748,10 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return err
 	}
+	costPrices, err := c.costPrices()
+	if err != nil {
+		return err
+	}
 	var notifySource string
 	opts := engine.Options{
 		Table:       c.table,
@@ -736,6 +762,7 @@ func runMain(args []string, mode string) error {
 		Keep:        keep.Age,
 		KeepBytes:   keep.Bytes,
 		AthenaPrice: c.athenaPrice,
+		CostPrices:  costPrices,
 		Threads:     c.threads,
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
@@ -770,6 +797,10 @@ func runMain(args []string, mode string) error {
 	// they nor labels, which name the sources in alerts, say which profile
 	// read a source: that is this machine's business.
 	var keepDirs, labels, ids []string
+	// The SQS queues sources name (?queue=), by URL: one reader each, with
+	// the credentials of the sources it tells of.
+	queues := map[string]*queueUse{}
+	var queueOrder []*queueUse
 	for i, sp := range specs {
 		src := sp.Source
 		if cwlogs.IsCloudWatch(src) {
@@ -785,6 +816,9 @@ func runMain(args []string, mode string) error {
 			labels = append(labels, src)
 			ids = append(ids, cw.Identity())
 			syncs = append(syncs, func(ctx context.Context, dates engine.DateRange) error {
+				if engine.Woken(ctx) {
+					return nil // a queue's news, for an S3 source; this one keeps to its interval
+				}
 				// dates is --since and --until, narrowed by --keep.
 				return pullCloudWatch(ctx, cw, src, dates, following.Load())
 			})
@@ -821,9 +855,25 @@ func runMain(args []string, mode string) error {
 		}
 		so := s3sync.Options{
 			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates, Keep: keep.Age, KeepBytes: keep.Bytes,
-			Profile: profile, Region: region, Endpoint: c.s3Endpoint, AllowHTTP: c.s3AllowHTTP,
+			Profile: profile, Role: sp.Role, Region: region, Endpoint: c.s3Endpoint, AllowHTTP: c.s3AllowHTTP,
 			Progress: syncProgress(interactive),
 			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
+		}
+		if sp.Queue != "" && c.follow {
+			qu := queues[sp.Queue]
+			if qu == nil {
+				q, err := s3sync.NewQueue(ctx, s3sync.QueueOptions{URL: sp.Queue, Profile: profile, Role: sp.Role, Region: region})
+				if err != nil {
+					return fmt.Errorf("%s: %w", sp.Source, err)
+				}
+				qu = &queueUse{q: q, profile: profile, role: sp.Role}
+				queues[sp.Queue] = qu
+				queueOrder = append(queueOrder, qu)
+			} else if qu.profile != profile || qu.role != sp.Role {
+				return fmt.Errorf("%s: the queue %s is named by sources that read with other credentials: give them the same profile and role, or a queue each", sp.Source, sp.Queue)
+			}
+			so.Feed = qu.q.Feed(u)
+			qu.sources = append(qu.sources, u.String())
 		}
 		dir := s3sync.LocalDir(so.CacheDir, u)
 		if enc != nil {
@@ -862,23 +912,30 @@ func runMain(args []string, mode string) error {
 		keepDirs = append(keepDirs, dir)
 		labels = append(labels, u.String())
 		syncs = append(syncs, func(ctx context.Context, dates engine.DateRange) error {
+			if so.Feed == nil && engine.Woken(ctx) {
+				return nil // another source's queue: this one keeps to its interval
+			}
 			// dates is --since and --until, narrowed by --keep.
 			o, quiet := so, following.Load()
 			o.Dates = dates
 			if quiet {
 				// New logs land in today's folder (yesterday's, just after
 				// midnight UTC), so only those are listed again.
-				o.Dates = recentDates(dates, time.Now())
+				o.Narrow = func(d engine.DateRange) engine.DateRange { return recentDates(d, time.Now()) }
 				o.Progress = nil
 			} else {
-				eprintf("Checking %s for new logs%s…\n", u, asProfile(sp.Profile))
+				eprintf("Checking %s for new logs%s…\n", u, asWho(sp))
 			}
 			res, err := s3sync.Sync(ctx, o)
 			if err != nil {
 				return err
 			}
-			if !quiet || res.Downloaded > 0 {
+			if !res.Unlisted && (!quiet || res.Downloaded > 0) {
 				eprintf("%d log files in %s, %d downloaded (%s)\n", res.Listed, u, res.Downloaded, s3sync.HumanBytes(res.Bytes))
+			}
+			if quiet && res.Missed > 0 {
+				eprintf("%s its queue had not told of: check that the bucket's event notification covers %s (its prefix and suffix filters)\n",
+					plural(res.Missed, "file"), u)
 			}
 			return nil
 		})
@@ -928,7 +985,7 @@ func runMain(args []string, mode string) error {
 		opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".sealed")
 		opts.SilencesPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".silences.sealed")
 	}
-	if c.check || c.backtest || c.export || c.suggest || c.replay || c.keepPreview {
+	if c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.keepPreview {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
 	}
@@ -979,7 +1036,7 @@ func runMain(args []string, mode string) error {
 	}
 	// The web UI's redacted copies are labelled with a key of this user's
 	// own, in the cache folder; made the first time.
-	if c.execute == "" && !c.repl && !c.check && !c.backtest && !c.export && !c.suggest && !c.replay && !c.keepPreview {
+	if c.execute == "" && !c.repl && !c.check && !c.backtest && !c.export && !c.suggest && !c.replay && !c.cost && !c.keepPreview {
 		rd, err := redact.Open(c.cacheDir)
 		if err != nil {
 			eprintf("Redacted reports, downloads and links are off: %v\n", err)
@@ -1043,6 +1100,9 @@ func runMain(args []string, mode string) error {
 	}
 	if c.replay {
 		return runReplay(ctx, os.Stdout, e, c)
+	}
+	if c.cost {
+		return runCost(ctx, os.Stdout, e, c)
 	}
 	if c.backtest {
 		return runBacktest(ctx, os.Stdout, e, c)
@@ -1222,12 +1282,42 @@ func runMain(args []string, mode string) error {
 				sendDigest(ctx, e, notifier, from, to, notifySource)
 			})
 		}
+		for _, qu := range queueOrder {
+			qu.q.Wake, qu.q.ListEvery = e.Wake, max(15*time.Minute, c.followEvery)
+			qu.q.Logf = func(f string, a ...any) { eprintf(f+"\n", a...) }
+			eprintf("Reading the queue %s for new logs in %s, as they land (and listing them every %s all the same).\n",
+				qu.q.URL(), strings.Join(qu.sources, ", "), shortDuration(qu.q.ListEvery))
+		}
 		go e.Follow(ctx, c.followEvery, followReport(e.Stats(), keep))
+		for _, qu := range queueOrder {
+			go qu.q.Run(ctx)
+		}
+	} else if queued := queuedSources(specs); queued != "" {
+		eprintf("%s: the queue is read with --follow only, and left as it is.\n", queued)
 	}
 	if !c.noBrowser {
 		defer openBrowser(url, c.cacheDir)()
 	}
 	return srv.Serve(ctx)
+}
+
+// queueUse is an SQS queue some sources name, and the credentials it is
+// read with: theirs.
+type queueUse struct {
+	q             *s3sync.Queue
+	profile, role string
+	sources       []string
+}
+
+// queuedSources lists the sources that name a queue.
+func queuedSources(specs []sourceSpec) string {
+	var q []string
+	for _, sp := range specs {
+		if sp.Queue != "" {
+			q = append(q, sp.Source)
+		}
+	}
+	return strings.Join(q, ", ")
 }
 
 // listFlag collects a flag given more than once.
@@ -1249,6 +1339,26 @@ func (c *cli) exportFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.overwrite, "overwrite", false, "replace tables exported to --to before (only folders of day=… Parquet files are replaced)")
 	fs.StringVar(&c.compression, "compression", "snappy", "Parquet compression: "+strings.Join(engine.ExportCodecs, ", ")+" (snappy is what every reader takes)")
 	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every log table)")
+}
+
+// costPrices are --alb-price and --cloudfront-price, nil for neither.
+func (c cli) costPrices() (*engine.CostPrices, error) {
+	if c.albPrice == "" && c.cfPrice == "" {
+		return nil, nil
+	}
+	p := &engine.CostPrices{}
+	var err error
+	if c.albPrice != "" {
+		if p.ALB, err = engine.ParseALBPrice(c.albPrice); err != nil {
+			return nil, err
+		}
+	}
+	if c.cfPrice != "" {
+		if p.CloudFront, err = engine.ParseCloudFrontPrice(c.cfPrice); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
 }
 
 // checkRedactAndCost checks --redact and --athena-price.
@@ -1622,8 +1732,8 @@ func checkKeepPreview(c cli, keep keepSpec) error {
 		return nil
 	case !keep.on():
 		return errors.New("--keep-preview shows what a --keep would delete: give one too, as --keep 14d, --keep 20GB or --keep 14d,20GB")
-	case c.check || c.backtest || c.export || c.suggest || c.replay:
-		return errors.New("--keep-preview is a run of its own: leave it out with check, backtest, export, routes and replay")
+	case c.check || c.backtest || c.export || c.suggest || c.replay || c.cost:
+		return errors.New("--keep-preview is a run of its own: leave it out with check, backtest, export, routes, replay and cost")
 	case c.follow || c.execute != "" || c.repl || c.digest != "" || c.teamAddr != "" || c.ask:
 		return errors.New("--keep-preview reports and stops: leave out --follow, --digest, -e, --repl, --team and --ask")
 	case c.rebuild:
@@ -2206,8 +2316,8 @@ func checkTeam(c cli) error {
 		}
 		return nil
 	}
-	if c.check || c.backtest || c.export || c.suggest || c.replay || c.execute != "" || c.repl {
-		return errors.New("--team shares the web UI: leave it out with check, backtest, export, routes, replay, -e and --repl")
+	if c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.execute != "" || c.repl {
+		return errors.New("--team shares the web UI: leave it out with check, backtest, export, routes, replay, cost, -e and --repl")
 	}
 	if (c.teamCert == "") != (c.teamKey == "") {
 		return errors.New("--team-cert and --team-key go together: the certificate and its key")
@@ -2217,8 +2327,8 @@ func checkTeam(c cli) error {
 
 // checkAsk refuses --ask where there is no web UI to ask from.
 func checkAsk(c cli) error {
-	if c.ask && (c.check || c.backtest || c.export || c.suggest || c.replay || c.execute != "" || c.repl) {
-		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, replay, -e and --repl")
+	if c.ask && (c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.execute != "" || c.repl) {
+		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, replay, cost, -e and --repl")
 	}
 	return nil
 }
