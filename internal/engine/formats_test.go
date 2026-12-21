@@ -346,6 +346,85 @@ func TestCacheUpgradeKeepsALB(t *testing.T) {
 	}
 }
 
+// TestCacheMovesMisreadFiles: versions before connection logs had a table
+// of their own read conn_log.* files as ALB access logs, every line of them
+// unparsed. A cache like that moves them to the table their name says.
+func TestCacheMovesMisreadFiles(t *testing.T) {
+	for _, rebuild := range []bool{false, true} {
+		t.Run(fmt.Sprint("rebuild=", rebuild), func(t *testing.T) { testCacheMovesMisreadFiles(t, rebuild) })
+	}
+}
+
+func testCacheMovesMisreadFiles(t *testing.T, rebuild bool) {
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_a.log.gz"), lineFull)
+	writeGz(t, filepath.Join(dir, "conn/AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/01/conn_log.1_elasticloadbalancing_us-east-1_app.web.50dc_20261201T0000Z_10.0.0.1_d.log.gz"), connLines...)
+	db := filepath.Join(t.TempDir(), "c.duckdb")
+	ctx := context.Background()
+	e := open(t, Options{Source: dir, DBPath: db})
+	if _, err := e.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// What such a version left: the connection log noted as ALB, its
+	// lines in alb_logs_unparsed and none in alb_connection_logs.
+	for _, q := range []string{
+		"INSERT INTO alb_logs_unparsed (source_file, line) SELECT source_file, 'unparsed' FROM alb_connection_logs",
+		"DELETE FROM alb_connection_logs",
+		"DROP TABLE alb_connection_logs_unparsed",
+		"UPDATE " + filesTable + " SET format = 'alb' WHERE path LIKE '%conn_log.%'",
+	} {
+		if _, err := e.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.Close()
+
+	e2 := open(t, Options{Source: dir, DBPath: db, Rebuild: rebuild})
+	st, err := e2.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again := map[bool]int{false: 1, true: 2}[rebuild]; st.FilesLoadedNow != again {
+		t.Errorf("imported %d again, want %d", st.FilesLoadedNow, again)
+	}
+	for q, want := range map[string]string{
+		"SELECT count(*) FROM alb_connection_logs":                            "3", // and one line that is no connection:
+		"SELECT count(*) FROM alb_connection_logs_unparsed":                   "1",
+		"SELECT count(*) FROM alb_logs_unparsed":                              "0",
+		"SELECT count(*) FROM alb_logs":                                       "1",
+		"SELECT format FROM " + filesTable + " WHERE path LIKE '%conn_log.%'": "alb-conn",
+		"SELECT count(*) FROM " + filesTable + " WHERE format = 'alb'":        "1",
+	} {
+		if got := fmt.Sprint(one(t, e2, q)...); got != want {
+			t.Errorf("%s: %s, want %s", q, got, want)
+		}
+	}
+}
+
+// TestRebuildTellsFormatsAgain: --rebuild reads every file again, and
+// tells its format again too, whatever the cache had it as.
+func TestRebuildTellsFormatsAgain(t *testing.T) {
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "misc/connections.log.gz"), connLines...) // a name that says nothing
+	db := filepath.Join(t.TempDir(), "c.duckdb")
+	ctx := context.Background()
+	e := open(t, Options{Source: dir, DBPath: db})
+	if _, err := e.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.DB().Exec("UPDATE " + filesTable + " SET format = 'alb'"); err != nil {
+		t.Fatal(err)
+	}
+	e.Close()
+	e2 := open(t, Options{Source: dir, DBPath: db, Rebuild: true})
+	if _, err := e2.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(one(t, e2, "SELECT format FROM "+filesTable)...); got != "alb-conn" {
+		t.Errorf("after --rebuild the file is %s", got)
+	}
+}
+
 func TestDetect(t *testing.T) {
 	for name, want := range map[string]string{
 		"123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq62m3.log.gz":      "alb",

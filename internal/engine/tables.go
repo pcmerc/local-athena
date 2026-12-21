@@ -138,7 +138,13 @@ func (e *Engine) classify(ctx context.Context, files []string, known map[string]
 			}
 			f = forced
 		case known[p] != "":
-			f = logformat.ByName(known[p])
+			// A name only one format uses outranks what the cache says:
+			// an older version may have taken the file for another kind
+			// (ALB connection logs were read as access logs before they
+			// had a table of their own). loadTables then moves it.
+			if f = logformat.FromName(p); f == nil {
+				f = logformat.ByName(known[p])
+			}
 		}
 		if f == nil {
 			f = logformat.FromName(p)
@@ -281,6 +287,11 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 		// Without a cache file this is only what an earlier Load imported
 		// into memory: it spares re-reading every file's first lines.
 		known, cachedFormats = e.knownFiles(ctx)
+		if e.opts.Rebuild {
+			// Every file is read again, and its format told again; the
+			// cached formats' tables are still dropped with the rest.
+			known = map[string]string{}
+		}
 	}
 	if len(e.remoteFiles) > 0 {
 		// Credentials before anything reads a file, and the start of the
