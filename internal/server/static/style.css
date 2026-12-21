@@ -734,6 +734,15 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .dlg-cmds pre.routes-draft { max-height: 50vh; overflow: auto; }
 .dlg-skipped { color: var(--muted); font-size: calc(12px * var(--ts)); margin: 6px 0 0; padding-left: 18px; }
 .dash-panels.custom.loading { opacity: .55; transition: opacity .2s; }
+.dash-panels.cost { margin-bottom: 14px; }
+.dash-panels.cost.loading { opacity: .55; transition: opacity .2s; }
+.panel.cost .cost-sum { margin: 6px 12px 0; font-size: calc(13px * var(--ts)); }
+.panel.cost .cost-grid tbody tr { cursor: pointer; }
+.panel.cost .cost-grid tbody tr.active td { background: var(--accent-soft); }
+.panel.cost .cost-how { margin: 2px 12px 10px; font-size: calc(12px * var(--ts)); color: var(--muted); }
+.panel.cost .cost-how summary { cursor: pointer; }
+.panel.cost .cost-how p, .panel.cost .cost-how ul { margin: 6px 0 0; }
+.panel.cost .cost-how ul { padding-left: 18px; }
 .panel.custom { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
 .panel-tools { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .panel-head .panel-tools .btn.small { margin: 0; }

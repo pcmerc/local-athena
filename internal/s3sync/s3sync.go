@@ -21,11 +21,11 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
+	"github.com/pcmerc/local-athena/internal/awscfg"
 	"github.com/pcmerc/local-athena/internal/engine"
 )
 
@@ -119,11 +119,20 @@ type Options struct {
 	KeepBytes int64
 
 	Profile  string // AWS shared-config profile
+	Role     string // an IAM role to assume with the profile's credentials
 	Region   string // bucket region; detected when empty
 	Endpoint string // custom S3 endpoint (MinIO, LocalStack); implies path-style
 	// AllowHTTP lets Endpoint be plain http:// on a host other than this
 	// machine; see CheckEndpoint.
 	AllowHTTP bool
+
+	// Narrow, if set, narrows the days a listing lists (to the newest,
+	// once --follow checks for new logs).
+	Narrow func(engine.DateRange) engine.DateRange
+	// Feed, if set, holds the new objects an SQS queue told of (see
+	// Queue): a sync downloads them, and lists the prefix only when the
+	// Feed says one is due.
+	Feed *Feed
 
 	Concurrency int
 	Progress    func(Progress)
@@ -152,6 +161,12 @@ type Result struct {
 	// Failed counts files whose download failed. Neither stops the rest.
 	Refused int
 	Failed  int
+	// With a Feed: Told counts the objects the queue told of; Unlisted is
+	// false when the prefix was not listed, as the queue says what is new;
+	// Missed counts the files a listing downloaded that it had not told of.
+	Told     int
+	Unlisted bool
+	Missed   int
 }
 
 // LocalDir is where the files under u's DirPrefix are kept.
@@ -208,16 +223,9 @@ func clientConfig(ctx context.Context, o Options) (*s3.Client, aws.Config, error
 			return nil, aws.Config{}, err
 		}
 	}
-	var opts []func(*config.LoadOptions) error
-	if o.Profile != "" {
-		opts = append(opts, config.WithSharedConfigProfile(o.Profile))
-	}
-	if o.Region != "" {
-		opts = append(opts, config.WithRegion(o.Region))
-	}
-	cfg, err := config.LoadDefaultConfig(ctx, opts...)
+	cfg, err := awscfg.Load(ctx, awscfg.Options{Profile: o.Profile, Region: o.Region, Role: o.Role})
 	if err != nil {
-		return nil, aws.Config{}, fmt.Errorf("loading AWS config: %w", err)
+		return nil, aws.Config{}, err
 	}
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
@@ -319,9 +327,54 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 			o.Progress(prog)
 		}
 	}
-	listed, err := list(ctx, client, o, res, &prog, report)
-	if err != nil {
-		return nil, err
+	var (
+		listed []object
+		notes  []*notice
+		failed = map[string]bool{} // keys whose download failed
+	)
+	doList := true
+	if o.Feed != nil {
+		notes, doList = o.Feed.take(time.Now())
+		res.Told, res.Unlisted = len(notes), !doList
+		defer func() {
+			// The messages all of whose objects are here are deleted.
+			o.Feed.done(ctx, notes, func(key string) bool { return ctx.Err() == nil && !failed[key] })
+		}()
+	}
+	if doList {
+		lo := o
+		if o.Narrow != nil {
+			lo.Dates = o.Narrow(o.Dates)
+		}
+		started := time.Now()
+		var err error
+		if listed, err = list(ctx, client, lo, res, &prog, report); err != nil {
+			for _, n := range notes {
+				failed[n.obj.key] = true
+			}
+			return nil, err
+		}
+		if o.Feed != nil {
+			o.Feed.listed(started)
+		}
+	}
+	told := map[string]bool{}
+	for _, n := range notes {
+		told[n.obj.key] = true
+	}
+	if len(notes) > 0 {
+		seen := map[string]bool{}
+		for _, obj := range listed {
+			seen[obj.key] = true
+		}
+		for _, n := range notes {
+			if seen[n.obj.key] || !o.Dates.KeepPath(strings.TrimPrefix(n.obj.key, o.URI.DirPrefix())) {
+				continue // listed anyway, or from before --since: nothing to do
+			}
+			seen[n.obj.key] = true
+			listed = append(listed, n.obj)
+			prog.Listed++
+		}
 	}
 	var todo []object
 	for _, obj := range listed {
@@ -331,6 +384,9 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 		todo = append(todo, obj)
 		prog.ToDownload++
 		prog.BytesToDownload += obj.size
+		if o.Feed != nil && !told[obj.key] {
+			res.Missed++
+		}
 	}
 	prog.Listing = false
 	res.Listed = prog.Listed
@@ -338,7 +394,9 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 	if len(todo) == 0 {
 		return res, nil
 	}
-	o.logf("Downloading %d new files (%s) from %s", len(todo), HumanBytes(prog.BytesToDownload), o.URI)
+	if doList {
+		o.logf("Downloading %d new files (%s) from %s", len(todo), HumanBytes(prog.BytesToDownload), o.URI)
+	}
 
 	var (
 		wg       sync.WaitGroup
@@ -359,6 +417,7 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 					// not stop the others, on this run or the next.
 					mu.Lock()
 					res.Failed++
+					failed[obj.key] = true
 					if firstErr == nil {
 						firstErr = err
 					}

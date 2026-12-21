@@ -557,6 +557,24 @@ func TestPanelsAPI(t *testing.T) {
 	}
 }
 
+func TestCostAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, _ := do(t, ts, "POST", "/api/cost", "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	code, out := do(t, ts, "POST", "/api/cost", s.Token, `{"last":-1,"filter":{"status":"5xx"}}`)
+	if code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	c := out["cost"].(map[string]any)
+	if c["kind"] != "alb" || c["total"].(float64) <= 0 || len(c["items"].([]any)) == 0 || fmt.Sprint(c["ignored"]) != "[status]" {
+		t.Errorf("%v", c)
+	}
+	if code, out := do(t, ts, "POST", "/api/cost", s.Token, `{"from":"yesterday","to":"today"}`); code != 400 {
+		t.Errorf("bad range: %d %v", code, out)
+	}
+}
+
 func TestBlocklistAPI(t *testing.T) {
 	s, ts := setup(t)
 	if code, _ := do(t, ts, "POST", "/api/blocklist", "", `{}`); code != 403 {

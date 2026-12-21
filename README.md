@@ -219,8 +219,18 @@ Quote them, as the shell reads `?` and `&` itself. After the `?`, joined by
 - `profile=NAME`: the AWS profile, from `~/.aws/config`, that reads this
   source. Without it, the source reads with `--profile` (or `AWS_PROFILE`, or
   the default credentials).
+- `role=ARN`: an IAM role to assume with those credentials, such as
+  `arn:aws:iam::111111111111:role/LogReader`; its sessions are called
+  `local-athena` in the account's CloudTrail, and they are renewed as they run
+  out. One set of credentials then reads every account whose role trusts it,
+  with no profile per account (handy in a container). The role needs
+  `s3:ListBucket` and `s3:GetObject` on the bucket, or for log groups
+  `logs:DescribeLogGroups` and `logs:FilterLogEvents`.
 - `region=REGION`: for `cloudwatch:`, the region the log groups are in; for
   `s3://`, the bucket's (found by itself otherwise). Without it, `--region`.
+- `queue=URL`: for `s3://`, an SQS queue the bucket's event notifications go
+  to, which `--follow` reads to fetch new logs as they land (see
+  [New logs as they land](#new-logs-as-they-land-from-an-sqs-queue)).
 - `label=NAME`: the source's short name, which `log_source(source_file)`
   gives its rows and the **Source** picker lists. Sources may share one: label
   each account's load balancers, WAF and log groups with the account's name,
@@ -269,8 +279,8 @@ Good to know:
   set of credentials (`role_arn` and `source_profile`). Either way, each
   source asks for its own credentials when the run starts, and the SDK renews
   them as they run out.
-- Profile names stay on this machine. They are not part of the cache's file
-  names, the page, alerts or what [team mode](#team-mode)
+- Profile names and roles stay on this machine. They are not part of the
+  cache's file names, the page, alerts or what [team mode](#team-mode)
   shows; only this run's own messages name them (`Checking s3://… for new logs
   as profile prod…`). A bucket is in one account, so an `s3://` location given
   twice with other options is refused.
@@ -316,6 +326,43 @@ local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/
 every 5 minutes, CloudFront several times an hour, and S3 server access
 logging on a best-effort basis that can run hours late. In Docker, set
 `LOCAL_ATHENA_FOLLOW=true` (and `LOCAL_ATHENA_FOLLOW_EVERY`) like any flag.
+
+#### New logs as they land, from an SQS queue
+
+Rather than list the bucket every minute, `--follow` can be told of each new
+log file by the bucket itself: point the bucket's event notifications for
+new objects at an SQS queue, and name the queue on the source:
+
+```bash
+local-athena 's3://my-alb-logs/AWSLogs/111111111111/elasticloadbalancing/us-east-1/?queue=https://sqs.us-east-1.amazonaws.com/111111111111/alb-logs' --since 1d --follow
+```
+
+- Each file is downloaded, and imported, a moment after S3 says it is there
+  (or read in place, with `--encrypt-cache`). The prefix is still listed
+  every 15 minutes (or `--follow-every`, if longer) in case a notification
+  went astray; the terminal says so if that finds files the queue had not
+  told of, which most often means the notification's prefix or suffix filter
+  leaves them out.
+- S3 event notifications sent straight to the queue, through an SNS topic
+  (with or without raw message delivery), or through EventBridge
+  ("Object Created" events) all work. `s3:TestEvent` messages are ignored.
+- **The queue is local-athena's own.** Each message is deleted once the
+  files it tells of are here; one whose file could not be fetched is left,
+  and comes again when its visibility timeout runs out. Messages about
+  objects no source reads (another bucket, another prefix, a removal) are
+  deleted as they come, and the first few are named in the terminal. Give
+  each run of local-athena a queue of its own: two runs reading one queue
+  would take each other's messages.
+- One queue can serve several sources, such as a bucket's load balancer and
+  WAF prefixes: name it on each. They must read with the same credentials
+  (`profile=` and `role=`), which the queue is read with too; that takes
+  `sqs:ReceiveMessage` and `sqs:DeleteMessage` on the queue, and the queue's
+  access policy must let S3 (or SNS, or EventBridge) send to it.
+- Only queue URLs on an SQS endpoint are taken: `https://sqs.REGION.amazonaws.com/…`,
+  the older `https://REGION.queue.amazonaws.com/…`, a VPC endpoint's
+  `https://vpce-….sqs.REGION.vpce.amazonaws.com/…`, or one on this machine
+  (LocalStack). The queue's region is read from its URL.
+- Without `--follow` the queue is left as it is.
 
 #### Alerts
 
@@ -893,8 +940,27 @@ docker run --rm -p 127.0.0.1:8642:8642 -v local-athena-cache:/cache \
 
 Those variables hold one account's credentials. For
 [several accounts in one container](#several-aws-accounts-in-one-run), give
-it your AWS profiles instead: run it as yourself, with your `~/.aws` and a
-cache folder of yours, and a file of sources that name their profiles:
+each source a role in its account that they can assume, in a file of
+sources:
+
+```text
+s3://prod-alb-logs/AWSLogs/111111111111/elasticloadbalancing/us-east-1/?role=arn:aws:iam::111111111111:role/LogReader&label=prod
+s3://staging-alb-logs/AWSLogs/222222222222/elasticloadbalancing/us-east-1/?role=arn:aws:iam::222222222222:role/LogReader&label=staging
+```
+
+```bash
+eval "$(aws configure export-credentials --format env)"
+docker run --rm -p 127.0.0.1:8642:8642 -v local-athena-cache:/cache \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+  -v "$PWD/accounts.txt:/config/accounts.txt:ro" \
+  ghcr.io/pcmerc/local-athena --sources /config/accounts.txt --since 1d --follow
+```
+
+The roles' sessions are renewed as they run out, but credentials from
+`export-credentials` last only as long as their own session: when they run
+out, export them again and restart the container. With no role to assume,
+give it your AWS profiles instead: run it as yourself, with your `~/.aws` and
+a cache folder of yours, and sources that name their profiles:
 
 ```bash
 mkdir -p ~/.cache/local-athena
@@ -945,9 +1011,18 @@ LOGS=./logs docker compose up        # then open the link it prints
 ```
 
 `LOGS`, `SOURCE` (an `s3://` prefix or a `cloudwatch:` group instead of a
-folder; `AWS_REGION` says where the group is), `SINCE`, `PORT` and
+folder; `AWS_REGION` says where the group is), `SOURCES`, `SINCE`, `PORT` and
 `IMAGE` come from your shell or a `.env` file, and AWS credentials pass
-through when set. `docker compose up --build` builds the image from your
+through when set. `SOURCES` names a [file of sources](#several-aws-accounts-in-one-run)
+on your machine, which is mounted read-only and read in place of `LOGS` and
+`SOURCE`; with a role in each account, one set of credentials reads them all:
+
+```bash
+eval "$(aws configure export-credentials --format env)"
+SOURCES=./accounts.txt SINCE=1d docker compose up
+```
+
+`docker compose up --build` builds the image from your
 checkout instead of pulling it; `docker compose down -v` also deletes the
 cache. `docker compose run --rm local-athena geoip download` puts the GeoIP
 databases in the cache volume, `ipranges download` the crawler and
@@ -1537,6 +1612,67 @@ k6 run -e BASE_URL=https://other.example.com -e RATE=2 replay.js   # elsewhere, 
   logged paths, query strings and user agents: keep it as you keep the
   logs, or leave the query strings out (`--drop-query`). A teammate needs
   the right to run SQL to make one (see [Team mode](#team-mode)).
+
+### What the traffic cost on AWS
+
+The ALB and CloudFront dashboards have a panel above the lists that
+estimates what the range's traffic cost on AWS, from the access logs alone:
+the total, the cost an hour and a month at that rate, and a line for each
+load balancer or distribution, which you click to filter by it. `local-athena
+cost` prints the same for a range, as text or JSON.
+
+```bash
+local-athena cost ./logs                       # the last 24 hours of the logs
+local-athena cost ./logs --last 7d --format json
+local-athena cost s3://my-alb-logs/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --last all
+local-athena cost ./logs --from 2026-12-01T00:00Z --to 2026-12-08T00:00Z --filter group=app/my-alb/50dc6c495c0c9188
+```
+
+```console
+$ local-athena cost ./logs --last 6h
+What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 UTC (6 hours):
+  $0.14 in all: $0.023 an hour, about $16.48 a month at this rate.
+
+  LOAD BALANCER                  REGION     REQUESTS  LCU-HOURS  MOST LCUs  SET BY           HOUR COST  LCU COST   COST
+  app/demo-alb/50dc6c495c0c9188  us-east-1     2,560      0.059      0.011  processed bytes      $0.14  $0.00047  $0.14
+```
+
+- **An Application Load Balancer** is billed for each hour it runs and for
+  its LCUs (load balancer capacity units) each hour: the most, that hour, of
+  four dimensions, each a rate that makes one LCU. From the logs:
+  - *new connections* (25 a second): the client address and port pairs of
+    the hour, as the requests a keep-alive connection carries share one;
+  - *active connections* (3,000 a minute): each of those open from its first
+    request to its last, and the default 60-second idle timeout after;
+  - *processed bytes* (1 GB an hour, or 0.4 GB for Lambda targets): the
+    bytes received and sent;
+  - *rule evaluations* (1,000 a second, after 10 a request free): the
+    listener rules a request went through, in priority order, to the one
+    that matched, of those the logs show matching.
+
+  The panel and the command say which dimension set each load balancer's
+  LCUs, and the row's tooltip gives each one's average.
+- **CloudFront** is billed for the bytes it sends to viewers, by the
+  pricing region of the edge location that sent them (`IAD89-C1` is in the
+  US, `FRA56-P2` in Europe), and in volume tiers: the tier is the one this
+  rate would reach in a month. Each HTTP and HTTPS request is billed too.
+- **The prices are AWS's list prices, built in**, as of December 2026:
+  nothing is fetched. A load balancer's region comes from the target group
+  or certificate ARNs in its logs, or the S3 path they were read from, and
+  is taken as `us-east-1` (and said so) when none gives it. Give your own
+  prices, for a discount, say, with `--alb-price HOUR,LCU` (dollars an hour
+  and an LCU-hour, such as `0.0225,0.006`) and `--cloudfront-price
+  GB,HTTPS,HTTP` (dollars a GB out, and 10,000 HTTPS and HTTP requests);
+  every region then gets them.
+- **Filters:** a load balancer is billed for all it carries, so only the
+  load balancer (or distribution) and source filters apply; the panel names
+  the others it leaves out, and the command refuses them.
+- **What isn't counted:** free tiers, LCU reservations, CloudFront's
+  flat-rate plans and savings bundles, data transfer out of the region,
+  data to the origin, AWS WAF, invalidations, CloudFront Functions,
+  Lambda@Edge and Origin Shield. Hours are counted for the range, part hours
+  in part, where AWS bills each hour or part of one. It is an estimate, not
+  a bill: the panel's "How this is worked out" says what it takes as given.
 
 ### Where clients are (GeoIP)
 
@@ -2702,6 +2838,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--redact` | off | redact what `-e`, `--repl` and `export` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
+| `--alb-price`, `--cloudfront-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws): `HOUR,LCU` for an ALB, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
@@ -2726,7 +2863,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack or Teams webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-pagerduty-opsgenie-email-or-a-webhook)); repeatable |
-| `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)) |
+| `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)); an `s3://` source's `?queue=` has them fetched as they land |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits); `off` to disable |
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |

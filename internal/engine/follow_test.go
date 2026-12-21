@@ -140,3 +140,56 @@ func TestFollowStops(t *testing.T) {
 		t.Fatal("Follow did not return when its context ended")
 	}
 }
+
+// A Wake checks at once, says so to Refresh, and leaves the interval be.
+func TestFollowWake(t *testing.T) {
+	defer func(g, p time.Duration) { wakeGather, wakeGap = g, p }(wakeGather, wakeGap)
+	wakeGather, wakeGap = 5*time.Millisecond, 50*time.Millisecond
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "a.log.gz"), lineFull)
+	woken := make(chan bool, 10)
+	e := open(t, Options{Source: dir, Refresh: func(ctx context.Context, _ DateRange) error {
+		woken <- Woken(ctx)
+		return nil
+	}})
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w := <-woken; w {
+		t.Fatal("the first load was woken")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.Wake()
+	e.Wake() // one check for both
+	go e.Follow(ctx, time.Hour, nil)
+	started := time.Now()
+	select {
+	case w := <-woken:
+		if !w {
+			t.Error("the check for a Wake did not say so")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no check after a Wake")
+	}
+	e.Wake()
+	select {
+	case <-woken:
+		if time.Since(started) < wakeGap {
+			t.Errorf("checks %s apart, closer than %s", time.Since(started), wakeGap)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no check after a second Wake")
+	}
+	select {
+	case <-woken:
+		t.Error("two Wakes made two checks")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if f := e.Status().Follow; f == nil || f.CheckedAt == "" || f.EverySeconds != 3600 {
+		t.Errorf("status: %+v", f)
+	}
+	if Woken(context.Background()) || !Woken(WokenContext(context.Background())) {
+		t.Error("Woken")
+	}
+}

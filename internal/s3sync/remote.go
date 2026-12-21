@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -89,10 +90,45 @@ func NewRemote(ctx context.Context, o Options) (*Remote, error) {
 // prefix is in (its NamePrefix the rest, as with Sync's LocalDir).
 func (r *Remote) Path() string { return "s3://" + r.o.URI.Bucket + "/" + r.o.URI.DirPrefix() }
 
-// List lists the log files under the prefix from the days in dates.
+// List lists the log files under the prefix from the days in dates. With
+// a Feed, it adds the objects the queue told of, and lists the prefix only
+// when the Feed says a listing is due; without one, a check for a queue's
+// Wake (engine.Woken) gives what the last listing found.
 func (r *Remote) List(ctx context.Context, dates engine.DateRange) ([]engine.RemoteFile, error) {
 	o := r.o
 	o.Dates = dates
+	r.mu.Lock()
+	first := r.known == nil
+	r.mu.Unlock()
+	var notes []*notice
+	doList := true
+	if f := r.o.Feed; f != nil {
+		notes, doList = f.take(time.Now())
+		listErr := false
+		defer func() { f.done(ctx, notes, func(string) bool { return !listErr && ctx.Err() == nil }) }()
+		if doList {
+			started := time.Now()
+			defer func() {
+				if !listErr {
+					f.listed(started)
+				}
+			}()
+		}
+		if !doList && !first {
+			return r.merge(nil, notes, dates, true), nil
+		}
+		files, err := r.list(ctx, o, dates, notes)
+		listErr = err != nil
+		return files, err
+	}
+	if engine.Woken(ctx) && !first {
+		return r.merge(nil, nil, dates, true), nil
+	}
+	return r.list(ctx, o, dates, nil)
+}
+
+// list lists the prefix, and merges what it found with notes.
+func (r *Remote) list(ctx context.Context, o Options, dates engine.DateRange, notes []*notice) ([]engine.RemoteFile, error) {
 	r.mu.Lock()
 	narrowed := false
 	if r.Narrow != nil && r.known != nil {
@@ -115,14 +151,25 @@ func (r *Remote) List(ctx context.Context, dates engine.DateRange) ([]engine.Rem
 	}
 	prog.Listing = false
 	report()
+	return r.merge(found, notes, dates, narrowed), nil
+}
 
+// merge adds what a listing found, and what a queue told of, to what is
+// known (to it alone, when the listing was of the newest days only), and
+// gives the files from the days in dates.
+func (r *Remote) merge(found []object, notes []*notice, dates engine.DateRange, keepKnown bool) []engine.RemoteFile {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !narrowed {
+	if !keepKnown || r.known == nil {
 		r.known = map[string]object{}
 	}
 	for _, obj := range found {
 		r.known[obj.key] = obj
+	}
+	for _, n := range notes {
+		if _, ok := r.known[n.obj.key]; !ok {
+			r.known[n.obj.key] = n.obj
+		}
 	}
 	out := make([]engine.RemoteFile, 0, len(r.known))
 	for key, obj := range r.known {
@@ -132,7 +179,7 @@ func (r *Remote) List(ctx context.Context, dates engine.DateRange) ([]engine.Rem
 		}
 		out = append(out, engine.RemoteFile{Path: "s3://" + r.o.URI.Bucket + "/" + key, Size: obj.size, Modified: obj.modified})
 	}
-	return out, nil
+	return out
 }
 
 // key is the object key of a path List gave, or an error for any other.

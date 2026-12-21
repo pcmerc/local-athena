@@ -1,0 +1,117 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/sample"
+)
+
+func TestCostRequest(t *testing.T) {
+	base := cli{format: "table"}
+	r, err := costRequest(base)
+	if err != nil || r.Last != 86400 || r.From != "" {
+		t.Fatalf("defaults: %+v %v", r, err)
+	}
+	c := base
+	c.replayLast = "ALL"
+	c.replayFilter = listFlag{"group=app/my-alb/1", " Source = prod "}
+	if r, err = costRequest(c); err != nil || r.Last != -1 || r.Filter.Group != "app/my-alb/1" || r.Filter.Source != "prod" {
+		t.Fatalf("all: %+v %v", r, err)
+	}
+	c = base
+	c.replayLast = "7d"
+	if r, err = costRequest(c); err != nil || r.Last != 7*86400 {
+		t.Fatalf("7d: %+v %v", r, err)
+	}
+	c = base
+	c.replayFrom, c.replayTo = "2026-12-10T14:00Z", "2026-12-10T15:00Z"
+	if r, err = costRequest(c); err != nil || r.Last != 0 || r.To != c.replayTo {
+		t.Fatalf("from/to: %+v %v", r, err)
+	}
+	for name, f := range map[string]func(*cli){
+		"both":     func(c *cli) { c.replayLast, c.replayFrom, c.replayTo = "1h", "2026-12-10T14:00Z", "2026-12-10T15:00Z" },
+		"from":     func(c *cli) { c.replayFrom = "2026-12-10T14:00Z" },
+		"no last":  func(c *cli) { c.replayLast = "soon" },
+		"short":    func(c *cli) { c.replayLast = "10s" },
+		"status":   func(c *cli) { c.replayFilter = listFlag{"status=5xx"} },
+		"twice":    func(c *cli) { c.replayFilter = listFlag{"group=a", "group=b"} },
+		"empty":    func(c *cli) { c.replayFilter = listFlag{"group="} },
+		"csv":      func(c *cli) { c.format = "csv" },
+		"follow":   func(c *cli) { c.follow = true },
+		"an alert": func(c *cli) { c.alerts = alertFlags{{}} },
+	} {
+		c := base
+		f(&c)
+		if err := checkCost(c); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestCostPricesFlags(t *testing.T) {
+	if p, err := (cli{}).costPrices(); p != nil || err != nil {
+		t.Fatalf("none: %+v %v", p, err)
+	}
+	p, err := (cli{albPrice: "0.03,0.01"}).costPrices()
+	if err != nil || p.ALB.Hour != 0.03 || p.CloudFront != nil {
+		t.Fatalf("alb: %+v %v", p, err)
+	}
+	if _, err := (cli{cfPrice: "1,2"}).costPrices(); err == nil || !strings.Contains(err.Error(), "--cloudfront-price") {
+		t.Fatalf("bad cloudfront: %v", err)
+	}
+}
+
+func TestDollars(t *testing.T) {
+	for d, want := range map[float64]string{0: "$0.00", 12.345: "$12.35", 1: "$1.00", 0.5: "$0.50", 0.0513: "$0.051", 0.005: "$0.0050", 1e-9: "$0.00000000"} {
+		if got := dollars(d); got != want {
+			t.Errorf("dollars(%v) = %s, want %s", d, got, want)
+		}
+	}
+}
+
+func TestCostCommand(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 3000, Format: "all"}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Open(engine.Options{Source: dir, DBPath: filepath.Join(t.TempDir(), "c.duckdb")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx := context.Background()
+	if _, err := e.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	c := cli{format: "table", replayLast: "all"}
+	if err := runCost(ctx, &buf, e, c); err != nil {
+		t.Fatal(err)
+	}
+	s := buf.String()
+	for _, want := range []string{"What the load balancers in alb_logs cost", "What CloudFront in cloudfront_logs cost", "LOAD BALANCER", "DISTRIBUTION",
+		"us-east-1", "a month at this rate", "Prices: AWS list prices of", "Taken as given:"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the text lacks %q:\n%s", want, s)
+		}
+	}
+	buf.Reset()
+	c.format, c.tablesOnly = "json", "ALB_LOGS"
+	if err := runCost(ctx, &buf, e, c); err != nil {
+		t.Fatal(err)
+	}
+	var out struct{ Estimates []engine.Cost }
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil || len(out.Estimates) != 1 || out.Estimates[0].Kind != "alb" || out.Estimates[0].Total <= 0 {
+		t.Fatalf("json: %v %s", err, buf.String())
+	}
+	c.tablesOnly = "waf_logs"
+	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "not a table of ALB or CloudFront logs") {
+		t.Fatalf("waf_logs: %v", err)
+	}
+}

@@ -2600,6 +2600,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       // The range as the dashboard settled it, so new logs in between leave
       // the panels on the same minutes as the charts.
       loadCustomPanels({ table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter });
+      loadCost({ table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter }, d.format);
     } catch (e) {
       if (ctrl !== dashCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
       if (dash.table && /cannot chart/.test(e.message)) { // a table from another source
@@ -4757,6 +4758,98 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("span", {}, el("code", { text: r.file }), el("br"), el("span", { class: "what", text: "Then run it with k6 (k6.io), from a machine that can reach the target:" })))),
       el("div", { class: "dlg-cmds" }, el("pre", { text: cmd }), copy));
     return parts;
+  }
+
+  // ------------------------------------------------------------ AWS cost
+  // What the range's traffic cost on AWS, for ALB and CloudFront tables,
+  // as the server works it out from the logs at list prices.
+  const COST_FORMATS = ["alb", "cloudfront"];
+  const LCU_RATES = {
+    "new connections": "25 new connections a second",
+    "active connections": "3,000 connections open in a minute",
+    "processed bytes": "1 GB processed an hour (0.4 GB for Lambda)",
+    "rule evaluations": "1,000 rule evaluations a second past the 10 free",
+  };
+  let costCtrl = null;
+
+  async function loadCost(req, format) {
+    const box = $("dash-cost");
+    if (costCtrl) costCtrl.abort();
+    costCtrl = null;
+    if (!COST_FORMATS.includes(format)) { box.classList.add("hidden"); box.replaceChildren(); return; }
+    const ctrl = (costCtrl = new AbortController());
+    box.classList.add("loading");
+    let c = null, err = "";
+    try {
+      c = (await api("/api/cost", req, ctrl.signal)).cost;
+    } catch (e) {
+      if (ctrl !== costCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      err = sentence(e.message);
+    }
+    if (ctrl !== costCtrl) return;
+    costCtrl = null;
+    box.classList.remove("loading");
+    box.classList.toggle("hidden", !c && !err);
+    box.replaceChildren(err ? el("section", { class: "panel wide" }, el("div", { class: "panel-error", role: "alert", text: "What the traffic cost on AWS: " + err })) : c ? costPanel(c) : "");
+  }
+
+  const fmtHours = (h) => h < 48 ? `${+h.toFixed(1)} ${h === 1 ? "hour" : "hours"}` : `${+(h / 24).toFixed(1)} days`;
+
+  function costPanel(c) {
+    const alb = c.kind === "alb";
+    const what = alb ? "load balancer" : "distribution";
+    const card = el("section", { class: "panel wide cost", "data-panel": "cost" },
+      el("div", { class: "panel-head" }, el("h3", { text: alb ? "What the load balancers cost" : "What CloudFront cost" })),
+      el("div", { class: "panel-hint", text: "An estimate from the logs, at list prices: " + c.prices + "." }));
+    const peak = c.series.reduce((m, h) => (h.cost > m.cost ? h : m), { cost: 0 });
+    card.append(el("p", { class: "cost-sum" }, el("b", { text: fmtDollars(c.total) }), ` in ${fmtHours(c.hours)}: ${fmtDollars(c.per_hour)} an hour, about `,
+      el("b", { text: fmtDollars(c.per_month) }), " a month at this rate.",
+      peak.cost > 0 && c.series.length > 1 ? ` The costliest hour, ${fmtWhen(parseTs(peak.hour))} UTC, came to ${fmtDollars(peak.cost)}.` : ""));
+    if (c.ignored && c.ignored.length) {
+      card.append(el("div", { class: "panel-note quiet", text: `Left out: the ${c.ignored.map((k) => filterLabel(k).toLowerCase()).join(", ")} ${c.ignored.length === 1 ? "filter" : "filters"}. A ${what} is billed for all it carries, so only the ${what} and source filters apply.` }));
+    }
+    if (!c.items.length) {
+      card.append(el("div", { class: "panel-empty", text: `No requests in this range${alb ? ": each load balancer still costs " + fmtDollars(albHourly(c)) + " an hour it runs." : "."}` }));
+    } else {
+      const cols = alb
+        ? [["Load balancer", ""], ["Region", ""], ["Requests", "n"], ["LCU-hours", "n"], ["Most LCUs", "n"], ["Set by", ""], ["Hour cost", "n"], ["LCU cost", "n"], ["Cost", "n"]]
+        : [["Distribution", ""], ["Pricing regions", ""], ["Requests", "n"], ["HTTPS", "n"], ["Data out", "n"], ["Data out cost", "n"], ["Requests cost", "n"], ["Cost", "n"]];
+      const body = el("tbody");
+      for (const it of c.items) {
+        const active = dash.filter.group === it.name;
+        const cells = alb
+          ? [it.name, it.region, fmtInt(it.requests), +it.lcu_hours.toFixed(3) + "", +it.peak_lcu.toFixed(3) + "", driverText(it),
+            fmtDollars(it.hour_cost), fmtDollars(it.lcu_cost), fmtDollars(it.total)]
+          : [it.name, it.region, fmtInt(it.requests), fmtInt(it.https || 0), fmtBytes(it.bytes), fmtDollars(it.transfer_cost || 0), fmtDollars(it.request_cost || 0), fmtDollars(it.total)];
+        const tr = el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${what} ${it.name}`,
+          onclick: () => { if (!active) addFilter("group", it.name); } },
+          ...cells.map((t, i) => el("td", { class: cols[i][1], text: t })));
+        if (alb) tr.title += "\n" + lcuText(it);
+        body.append(tr);
+      }
+      card.append(el("div", { class: "mini-wrap" }, el("table", { class: "mini cost-grid" },
+        el("thead", {}, el("tr", {}, ...cols.map(([n, k]) => el("th", { class: k, text: n })))), body)));
+    }
+    card.append(el("details", { class: "cost-how" }, el("summary", { text: "How this is worked out" }),
+      alb ? el("p", { text: "An ALB is billed for each hour it runs and for its LCUs each hour: the most, that hour, of " +
+        Object.values(LCU_RATES).join("; ") + ", each of which makes one LCU." }) : "",
+      el("ul", {}, ...c.assumptions.map((a) => el("li", { text: a })))));
+    return card;
+  }
+
+  // The hourly price of the first load balancer, for an empty range.
+  const albHourly = (c) => (c.items[0] && c.items[0].price ? c.items[0].price.hour : 0.0225);
+
+  // What set a load balancer's LCUs, and how often.
+  function driverText(it) {
+    if (!it.lcu_hours) return "–";
+    const share = it.drivers[it.driver] || 0;
+    return share >= 0.995 ? it.driver : `${it.driver} (${Math.round(share * 100)}% of LCU-hours)`;
+  }
+
+  // Each dimension's LCUs on average, for a row's tooltip.
+  function lcuText(it) {
+    return "LCUs on average: " + Object.keys(LCU_RATES).map((d) => `${d} ${+(it.avg_lcu[d] || 0).toPrecision(3)}`).join(", ");
   }
 
   // ------------------------------------------------- pinned saved queries

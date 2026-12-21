@@ -100,6 +100,9 @@ type Options struct {
 	// kept, cuts nothing, deletes no copies and brings back nothing cut.
 	// Keep and KeepBytes are not used with it.
 	KeepHold bool
+	// CostPrices, if set, are prices Cost uses in place of the list
+	// prices (--alb-price, --cloudfront-price).
+	CostPrices *CostPrices
 	// AthenaPrice is the dollars a TB scanned that AthenaCost uses; zero
 	// is DefaultAthenaPrice.
 	AthenaPrice float64
@@ -304,6 +307,7 @@ type Engine struct {
 
 	followMu sync.Mutex
 	follow   *FollowStatus
+	wake     chan struct{} // Wake: check now
 
 	evMu          sync.RWMutex // guards the four below
 	fileEvents    []Event
@@ -381,6 +385,7 @@ func Open(opts Options) (*Engine, error) {
 	// What the rest of the engine reads as the source, when there is one.
 	opts.Source, opts.SourceLabel, opts.NamePrefix = sources[0].path, sources[0].label, ""
 	e := &Engine{
+		wake:    make(chan struct{}, 1),
 		opts:    opts,
 		sources: sources,
 		byRoot:  append([]*source(nil), sources...),

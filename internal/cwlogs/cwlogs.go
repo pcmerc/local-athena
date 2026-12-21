@@ -52,6 +52,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
+	"github.com/pcmerc/local-athena/internal/awscfg"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/sealed"
 )
@@ -137,6 +138,7 @@ func groupDir(group string) string {
 type Options struct {
 	Spec     Spec
 	Profile  string
+	Role     string // an IAM role to assume with the profile's credentials
 	Region   string
 	Endpoint string // another server of the CloudWatch Logs API (tests): https, or http on this machine
 	CacheDir string // local-athena's cache folder
@@ -208,12 +210,6 @@ func Open(ctx context.Context, o Options) (*Client, error) {
 		}
 	}
 	var lo []func(*config.LoadOptions) error
-	if o.Profile != "" {
-		lo = append(lo, config.WithSharedConfigProfile(o.Profile))
-	}
-	if o.Region != "" {
-		lo = append(lo, config.WithRegion(o.Region))
-	}
 	// CloudWatch Logs allows a few FilterLogEvents a second: when it says
 	// slow down, wait and try again, and send fewer.
 	lo = append(lo, config.WithRetryer(func() aws.Retryer {
@@ -224,9 +220,9 @@ func Open(ctx context.Context, o Options) (*Client, error) {
 			})
 		})
 	}))
-	cfg, err := config.LoadDefaultConfig(ctx, lo...)
+	cfg, err := awscfg.Load(ctx, awscfg.Options{Profile: o.Profile, Region: o.Region, Role: o.Role, More: lo})
 	if err != nil {
-		return nil, fmt.Errorf("loading AWS config: %w", err)
+		return nil, err
 	}
 	if cfg.Region == "" {
 		return nil, errors.New("log groups are kept per region, and none is set: pass --region (such as --region us-east-1), or set one for the AWS profile")

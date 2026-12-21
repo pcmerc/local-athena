@@ -863,10 +863,13 @@ func TestParseSourceSpec(t *testing.T) {
 		"./logs":                       {Source: "./logs"},
 		"./odd?name":                   {Source: "./odd?name"}, // a local path keeps its ?
 		"s3://b/AWSLogs/111111111111/": {Source: "s3://b/AWSLogs/111111111111/"},
-		"s3://b/AWSLogs/111111111111/?profile=prod":                                    {Source: "s3://b/AWSLogs/111111111111/", Profile: "prod"},
-		"s3://b/p/?profile=AdministratorAccess-123456789012&region=eu-west-1":          {Source: "s3://b/p/", Profile: "AdministratorAccess-123456789012", Region: "eu-west-1"},
-		"cloudwatch:/aws/lambda/*?label=prod-lambda&profile=prod&region=us-gov-west-1": {Source: "cloudwatch:/aws/lambda/*", Profile: "prod", Region: "us-gov-west-1", Label: "prod-lambda"},
-		"cloudwatch:waf#1?label=prod/waf":                                              {Source: "cloudwatch:waf#1", Label: "prod/waf"},
+		"s3://b/AWSLogs/111111111111/?profile=prod":                                            {Source: "s3://b/AWSLogs/111111111111/", Profile: "prod"},
+		"s3://b/p/?profile=AdministratorAccess-123456789012&region=eu-west-1":                  {Source: "s3://b/p/", Profile: "AdministratorAccess-123456789012", Region: "eu-west-1"},
+		"cloudwatch:/aws/lambda/*?label=prod-lambda&profile=prod&region=us-gov-west-1":         {Source: "cloudwatch:/aws/lambda/*", Profile: "prod", Region: "us-gov-west-1", Label: "prod-lambda"},
+		"cloudwatch:waf#1?label=prod/waf":                                                      {Source: "cloudwatch:waf#1", Label: "prod/waf"},
+		"s3://b/p/?role=arn:aws:iam::111111111111:role/logs/LogReader&label=prod":              {Source: "s3://b/p/", Role: "arn:aws:iam::111111111111:role/logs/LogReader", Label: "prod"},
+		"s3://b/p/?queue=https://sqs.us-east-1.amazonaws.com/111111111111/alb-logs&label=prod": {Source: "s3://b/p/", Queue: "https://sqs.us-east-1.amazonaws.com/111111111111/alb-logs", Label: "prod"},
+		"cloudwatch:/aws/x?profile=base&role=arn:aws:iam::222222222222:role/Read=Only":         {Source: "cloudwatch:/aws/x", Profile: "base", Role: "arn:aws:iam::222222222222:role/Read=Only"},
 	} {
 		got, err := parseSourceSpec(in)
 		if err != nil || got != want {
@@ -891,14 +894,26 @@ func TestParseSourceSpec(t *testing.T) {
 		"s3://b/p/?label=" + strings.Repeat("l", 65),
 		"s3://b/p/?label=\x1b[31m",
 		"cloudwatch:/aws/x?profile=a&",
+		"s3://b/p/?role=LogReader",
+		"s3://b/p/?role=arn:aws:iam::111111111111:user/bob",
+		"s3://b/p/?role=arn:aws:iam::111111111111:role/a&b=c",
+		"cloudwatch:/aws/x?queue=https://sqs.us-east-1.amazonaws.com/111111111111/q",
+		"s3://b/p/?queue=https://evil.example/111111111111/q",
+		"s3://b/p/?queue=http://sqs.us-east-1.amazonaws.com/111111111111/q",
 	} {
 		if sp, err := parseSourceSpec(in); err == nil {
 			t.Errorf("%q taken: %+v", in, sp)
 		}
 	}
-	sp, _ := parseSourceSpec("cloudwatch:/aws/x?region=us-east-1&label=x&profile=p")
-	if sp.String() != "cloudwatch:/aws/x?profile=p&region=us-east-1&label=x" {
+	sp, _ := parseSourceSpec("cloudwatch:/aws/x?region=us-east-1&label=x&role=arn:aws:iam::111111111111:role/R&profile=p")
+	if sp.String() != "cloudwatch:/aws/x?profile=p&role=arn:aws:iam::111111111111:role/R&region=us-east-1&label=x" {
 		t.Errorf("String: %s", sp)
+	}
+	if w := asWho(sp); w != " as profile p, role arn:aws:iam::111111111111:role/R" {
+		t.Errorf("asWho: %q", w)
+	}
+	if w := asWho(sourceSpec{Source: "s3://b/"}); w != "" {
+		t.Errorf("asWho with nothing: %q", w)
 	}
 
 	// The same source twice: once is enough, but with other options it is
@@ -913,13 +928,16 @@ func TestParseSourceSpec(t *testing.T) {
 		{"s3://b/p/?profile=a", "s3://b/p/"},
 		{"s3://b/p/?label=a", "s3://b/p/?label=b"},
 		{"cloudwatch:/aws/x?profile=a&label=x", "cloudwatch:/aws/x?profile=a&label=y"},
+		{"s3://b/p/?role=arn:aws:iam::111111111111:role/A", "s3://b/p/?role=arn:aws:iam::111111111111:role/B"},
+		{"s3://b/p/?queue=https://sqs.us-east-1.amazonaws.com/111111111111/a", "s3://b/p/"},
 	} {
 		if _, err := parseSourceSpecs(in); err == nil {
 			t.Errorf("%v taken", in)
 		}
 	}
-	got, err = parseSourceSpecs([]string{"cloudwatch:/aws/x?profile=staging", "cloudwatch:/aws/x?profile=prod", "cloudwatch:/aws/x?profile=prod&region=eu-west-1"})
-	if err != nil || len(got) != 3 {
+	got, err = parseSourceSpecs([]string{"cloudwatch:/aws/x?profile=staging", "cloudwatch:/aws/x?profile=prod", "cloudwatch:/aws/x?profile=prod&region=eu-west-1",
+		"cloudwatch:/aws/x?role=arn:aws:iam::333333333333:role/R"})
+	if err != nil || len(got) != 4 {
 		t.Errorf("one group name in several accounts: %v %v", got, err)
 	}
 }

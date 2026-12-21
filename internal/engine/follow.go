@@ -68,7 +68,8 @@ const maxBackoff = 15 * time.Minute
 // when Options.Refresh is set, then an import of what is new. A check that
 // fails is retried after twice the wait (up to 15 minutes, never less than
 // the interval), and the data already loaded stays as it is. report, if
-// set, is told the outcome of every check. Follow returns when ctx ends.
+// set, is told the outcome of every check. A Wake checks in between, and
+// leaves the schedule as it is. Follow returns when ctx ends.
 func (e *Engine) Follow(ctx context.Context, every time.Duration, report func(LoadStats, error)) {
 	if every <= 0 {
 		return
@@ -80,24 +81,47 @@ func (e *Engine) Follow(ctx context.Context, every time.Duration, report func(Lo
 	})
 	t := time.NewTimer(wait)
 	defer t.Stop()
+	var last time.Time // when the last check ended
 	for {
+		woken := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-e.wake:
+			// Gather what comes in the next moments into one check.
+			pause := max(wakeGap-time.Since(last), wakeGather)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(pause):
+			}
+			woken = true
 		}
-		st, err := e.Load(ctx)
+		lctx := ctx
+		if woken {
+			lctx = WokenContext(ctx)
+		}
+		st, err := e.Load(lctx)
+		last = time.Now()
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil && !errors.Is(err, ErrNoLogs) {
-			wait = min(max(2*wait, every), max(maxBackoff, every))
+			if !woken {
+				wait = min(max(2*wait, every), max(maxBackoff, every))
+			}
 		} else {
-			err, wait = nil, every
+			err = nil
+			if !woken {
+				wait = every
+			}
 		}
 		e.setFollow(func(f *FollowStatus) {
 			f.CheckedAt = time.Now().UTC().Format(time.RFC3339)
-			f.NextAt = time.Now().Add(wait).UTC().Format(time.RFC3339)
+			if !woken {
+				f.NextAt = time.Now().Add(wait).UTC().Format(time.RFC3339)
+			}
 			if err != nil {
 				f.Error, f.Failures = err.Error(), f.Failures+1
 			} else {
@@ -107,8 +131,41 @@ func (e *Engine) Follow(ctx context.Context, every time.Duration, report func(Lo
 		if report != nil {
 			report(st, err)
 		}
-		t.Reset(wait)
+		if !woken {
+			t.Reset(wait)
+		}
 	}
+}
+
+// How soon after a Wake a check starts: wakeGather to let what comes with
+// it arrive, and no sooner than wakeGap after the last.
+var (
+	wakeGather = time.Second
+	wakeGap    = 5 * time.Second
+)
+
+// Wake asks Follow to check now, rather than at the next interval: a queue
+// told of new logs. The check's context says so (Woken), so that the
+// sources nothing told of are not listed for it.
+func (e *Engine) Wake() {
+	select {
+	case e.wake <- struct{}{}:
+	default: // one is due already
+	}
+}
+
+type wokenKey struct{}
+
+// WokenContext is the context of a check for a Wake.
+func WokenContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wokenKey{}, true)
+}
+
+// Woken reports whether a check is for a Wake: Refresh and Remote.List
+// may leave out the sources that are checked on the interval.
+func Woken(ctx context.Context) bool {
+	w, _ := ctx.Value(wokenKey{}).(bool)
+	return w
 }
 
 func (e *Engine) setFollow(fn func(*FollowStatus)) {

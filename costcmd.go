@@ -1,0 +1,284 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/s3sync"
+	"github.com/pcmerc/local-athena/internal/termsafe"
+)
+
+const costUsage = `Usage: local-athena cost <folder | file | s3://bucket/prefix/ | cloudwatch:GROUP>... [flags]
+
+Estimates what a range's traffic cost on AWS, from the access logs alone,
+as the dashboard's cost panel does: for an Application Load Balancer its
+hours and its LCUs, with the dimension that set them (new connections,
+active connections, processed bytes or rule evaluations); for CloudFront
+its data out to viewers and its requests, by the edge locations' pricing
+regions. Each load balancer or distribution gets a line, and what the
+estimate takes as given is said below them.
+
+The prices are AWS's list prices, built in (nothing is fetched): by the
+load balancer's region, which the logs' ARNs or S3 paths give, and by the
+edge location's region. --alb-price and --cloudfront-price give your own,
+for a discount, say.
+
+The range is the last 24 hours of the logs unless --last, or --from and
+--to, say otherwise; --last all is everything. --filter group=NAME (a load
+balancer or distribution) and source=NAME narrow it: no other filter does,
+as a load balancer is billed for all it carries.
+
+Examples:
+  local-athena cost ./logs
+  local-athena cost ./logs --last 7d --format json
+  local-athena cost s3://my-alb-logs/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --last all
+  local-athena cost ./logs --from 2026-12-01T00:00Z --to 2026-12-08T00:00Z --filter group=app/my-alb/50dc6c495c0c9188
+  local-athena cost ./logs --alb-price 0.0225,0.006
+
+Flags:
+`
+
+// costFlags are the cost command's own flags; --alb-price and
+// --cloudfront-price are everyone's, for the web UI's panel too.
+func (c *cli) costFlags(fs *flag.FlagSet) {
+	fs.StringVar(&c.replayFrom, "from", "", "the range's start, a UTC `time` such as 2026-12-10T14:00Z (with --to)")
+	fs.StringVar(&c.replayTo, "to", "", "the range's end, a UTC `time` (with --from)")
+	fs.StringVar(&c.replayLast, "last", "", "the range: this much up to the newest log line, such as 6h or 7d, or all (default 24h)")
+	fs.Var(&c.replayFilter, "filter", "narrow the range to one load balancer or distribution, `group=NAME`, or one source, source=NAME; repeatable")
+	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every table of ALB and CloudFront logs)")
+}
+
+func checkCost(c cli) error {
+	switch {
+	case c.follow || c.execute != "" || c.repl:
+		return errors.New("cost prints its estimate once and exits: leave out --follow, -e and --repl")
+	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0 || c.digest != "":
+		return errors.New("cost doesn't watch anything: leave out --alert, --slo, --notify and --digest")
+	case c.format != "table" && c.format != "json":
+		return errors.New("--format is table (the default) or json for cost")
+	}
+	_, err := costRequest(c)
+	return err
+}
+
+// costRequest is the engine's request for the cost flags, for every table.
+func costRequest(c cli) (engine.DashboardRequest, error) {
+	req := engine.DashboardRequest{From: c.replayFrom, To: c.replayTo}
+	switch {
+	case c.replayLast != "" && (c.replayFrom != "" || c.replayTo != ""):
+		return req, errors.New("give the range as --last, or as --from and --to, not both")
+	case (c.replayFrom == "") != (c.replayTo == ""):
+		return req, errors.New("--from and --to go together")
+	case strings.EqualFold(c.replayLast, "all"):
+		req.Last = -1
+	case c.replayFrom == "":
+		last := 24 * time.Hour
+		if c.replayLast != "" {
+			d, err := parseAge(c.replayLast)
+			if err != nil || d < time.Minute {
+				return req, fmt.Errorf("--last %q: give a length such as 6h or 7d, or all", c.replayLast)
+			}
+			last = d
+		}
+		req.Last = int(last / time.Second)
+	}
+	seen := map[string]bool{}
+	for _, kv := range c.replayFilter {
+		k, v, ok := strings.Cut(kv, "=")
+		k, v = strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
+		switch {
+		case !ok || v == "":
+			return req, fmt.Errorf("--filter %q: give group=NAME or source=NAME", kv)
+		case seen[k]:
+			return req, fmt.Errorf("--filter %s is given twice", k)
+		case k == "group":
+			req.Filter.Group = v
+		case k == "source":
+			req.Filter.Source = v
+		default:
+			return req, fmt.Errorf("--filter %s: cost takes group and source only, as a load balancer is billed for all it carries", k)
+		}
+		seen[k] = true
+	}
+	return req, nil
+}
+
+// runCost prints the estimate of each table of ALB and CloudFront logs.
+func runCost(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
+	req, err := costRequest(c)
+	if err != nil {
+		return err
+	}
+	tables := e.CostTables()
+	if c.tablesOnly != "" {
+		var want []string
+		for _, t := range strings.Split(c.tablesOnly, ",") {
+			if t = strings.TrimSpace(t); t == "" {
+				continue
+			}
+			if !slices.ContainsFunc(tables, func(x string) bool { return strings.EqualFold(x, t) }) {
+				return fmt.Errorf("--tables: %s is not a table of ALB or CloudFront logs (those here: %s)", termsafe.Line(t), orNone(tables))
+			}
+			want = append(want, t)
+		}
+		tables = want
+	}
+	if len(tables) == 0 {
+		return errors.New("no ALB or CloudFront logs to estimate the cost of: cost reads alb_logs and cloudfront_logs")
+	}
+	var out []*engine.Cost
+	for _, t := range tables {
+		r := req
+		r.Table = t
+		est, err := e.Cost(ctx, r)
+		if err != nil {
+			return fmt.Errorf("%s: %w", t, err)
+		}
+		if est != nil {
+			out = append(out, est)
+		}
+	}
+	if c.format == "json" {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{"estimates": out})
+	}
+	for i, est := range out {
+		if i > 0 {
+			fmt.Fprintln(w)
+		}
+		writeCost(w, est)
+	}
+	return nil
+}
+
+func orNone(s []string) string {
+	if len(s) == 0 {
+		return "none"
+	}
+	return strings.Join(s, ", ")
+}
+
+// writeCost writes an estimate as text: the sum, a line for each load
+// balancer or distribution, then the prices and assumptions.
+func writeCost(w io.Writer, c *engine.Cost) {
+	from, _ := time.Parse(time.RFC3339, c.From)
+	to, _ := time.Parse(time.RFC3339, c.To)
+	what := "the load balancers"
+	if c.Kind == "cloudfront" {
+		what = "CloudFront"
+	}
+	fmt.Fprintf(w, "What %s in %s cost, %s to %s UTC (%s):\n", what, termsafe.Line(c.Table),
+		from.UTC().Format("2006-01-02 15:04"), to.UTC().Format("2006-01-02 15:04"), costSpan(c.Hours))
+	fmt.Fprintf(w, "  %s in all: %s an hour, about %s a month at this rate.\n", dollars(c.Total), dollars(c.PerHour), dollars(c.PerMonth))
+	if len(c.Ignored) > 0 {
+		fmt.Fprintf(w, "  The %s filter is left out: only group and source apply.\n", strings.Join(c.Ignored, ", "))
+	}
+	fmt.Fprintln(w)
+	var head []string
+	var rows [][]string
+	right := map[int]bool{}
+	if c.Kind == "alb" {
+		head = []string{"LOAD BALANCER", "REGION", "REQUESTS", "LCU-HOURS", "MOST LCUs", "SET BY", "HOUR COST", "LCU COST", "COST"}
+		right = map[int]bool{2: true, 3: true, 4: true, 6: true, 7: true, 8: true}
+		for _, it := range c.Items {
+			rows = append(rows, []string{termsafe.Line(it.Name), it.Region, humanInt(it.Requests),
+				figure(it.LCUHours), figure(it.PeakLCU), setBy(it), dollars(it.HourCost), dollars(it.LCUCost), dollars(it.Total)})
+		}
+	} else {
+		head = []string{"DISTRIBUTION", "REQUESTS", "HTTPS", "DATA OUT", "DATA OUT COST", "REQUESTS COST", "COST", "PRICING REGIONS"}
+		right = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
+		for _, it := range c.Items {
+			rows = append(rows, []string{termsafe.Line(it.Name), humanInt(it.Requests), humanInt(it.HTTPS),
+				s3sync.HumanBytes(it.Bytes), dollars(it.TransferCost), dollars(it.RequestCost), dollars(it.Total), it.Region})
+		}
+	}
+	if len(rows) == 0 {
+		fmt.Fprintln(w, "  No requests in the range.")
+	} else {
+		writeColumns(w, head, rows, right)
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Prices: %s.\n", c.Prices)
+	fmt.Fprintln(w, "Taken as given:")
+	for _, a := range c.Assumptions {
+		fmt.Fprintf(w, "  - %s\n", termsafe.Line(a))
+	}
+}
+
+// writeColumns writes rows under head, lined up, the columns in right on
+// the right; indented two spaces.
+func writeColumns(w io.Writer, head []string, rows [][]string, right map[int]bool) {
+	width := make([]int, len(head))
+	for _, r := range append([][]string{head}, rows...) {
+		for i, v := range r {
+			width[i] = max(width[i], utf8.RuneCountInString(v))
+		}
+	}
+	for _, r := range append([][]string{head}, rows...) {
+		var b strings.Builder
+		b.WriteString(" ")
+		for i, v := range r {
+			pad := strings.Repeat(" ", width[i]-utf8.RuneCountInString(v))
+			b.WriteString(" ")
+			if i > 0 {
+				b.WriteString(" ")
+			}
+			if right[i] {
+				b.WriteString(pad + v)
+			} else if i < len(r)-1 {
+				b.WriteString(v + pad)
+			} else {
+				b.WriteString(v)
+			}
+		}
+		fmt.Fprintln(w, b.String())
+	}
+}
+
+// setBy is the LCU dimension that set a load balancer's LCUs, and how much
+// of the time.
+func setBy(it engine.CostItem) string {
+	if it.LCUHours == 0 {
+		return "-"
+	}
+	if share := it.Drivers[it.Driver]; share < 0.995 {
+		return fmt.Sprintf("%s (%.0f%%)", it.Driver, share*100)
+	}
+	return it.Driver
+}
+
+// costSpan is a range's length: 24 hours, 7 days.
+func costSpan(h float64) string {
+	if h < 48 {
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", h), ".0") + " hours"
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", h/24), ".0") + " days"
+}
+
+// figure is a figure with three digits past the point, or fewer.
+func figure(f float64) string {
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.3f", f), "0"), ".")
+}
+
+// dollars is as the web UI writes them: cents, or two significant digits
+// past them under $1.
+func dollars(d float64) string {
+	if d >= 1 || d == 0 {
+		return fmt.Sprintf("$%.2f", d)
+	}
+	digits := 2
+	for x := d; x < 0.1 && digits < 8; x *= 10 {
+		digits++
+	}
+	return fmt.Sprintf("$%.*f", digits, d)
+}
