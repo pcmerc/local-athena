@@ -115,15 +115,16 @@ func TestReportCommand(t *testing.T) {
 	if filepath.Dir(file) != out || !strings.HasPrefix(filepath.Base(file), "incident-alb_logs-") || !strings.HasSuffix(file, ".html") {
 		t.Errorf("the file: %q", names)
 	}
+	// The source is shown with forward slashes, on Windows too.
 	b, err := os.ReadFile(file)
-	if err != nil || !bytes.HasPrefix(bytes.ToLower(b), []byte("<!doctype html>")) || !bytes.Contains(b, []byte(dir)) {
+	if err != nil || !bytes.HasPrefix(bytes.ToLower(b), []byte("<!doctype html>")) || !bytes.Contains(b, []byte(filepath.ToSlash(dir))) {
 		t.Errorf("not the report: %v %.80q", err, b)
 	}
 	if fi, err := os.Stat(file); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("its mode: %v %v", fi.Mode(), err)
 	}
 	text, err := report("--last", "2h", "--out", "-", "--as", "md", "--redact")
-	if err != nil || !strings.HasPrefix(text, "# Incident report: ") || strings.Contains(text, dir) {
+	if err != nil || !strings.HasPrefix(text, "# Incident report: ") || strings.Contains(text, t.Name()) { // a part of dir, however it is written
 		t.Errorf("redacted Markdown on stdout: %v %.200q", err, text)
 	}
 	for _, c := range []struct {

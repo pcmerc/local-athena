@@ -75,7 +75,8 @@ func checkRedacted(t *testing.T, r *Report) {
 			t.Errorf("a redacted report has the address %s", m)
 		}
 	}
-	if strings.Contains(body, os.TempDir()) || strings.Contains(body, "SELECT") {
+	// The logs' folder is named after the test, however its path is written.
+	if name, _, _ := strings.Cut(t.Name(), "/"); strings.Contains(body, name) || strings.Contains(body, "SELECT") {
 		t.Error("a redacted report has its source or its SQL")
 	}
 }
