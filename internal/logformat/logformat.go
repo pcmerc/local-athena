@@ -119,6 +119,10 @@ func (f *Format) Docs() map[string]string {
 var All = []*Format{ALB, ALBConnections, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, HAProxy, Envoy, Traefik, Cloudflare,
 	VPC, WAF, NetworkFirewall, Resolver, CloudTrail, CloudWatch}
 
+// HTTPLogs names the formats with an HTTP dashboard (a Dash), for messages.
+// CloudFront is both its standard and its real-time logs.
+const HTTPLogs = "ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik, Cloudflare"
+
 // detectFirst are the formats whose lines another's would also match, so
 // they are looked for first: Traefik's common format is the combined
 // format with more after it.

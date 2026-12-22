@@ -398,9 +398,9 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   comes back sooner carries on as the same alert: one start, one end, and
   no pile of events from a rule on the edge.
 - Each rule is checked after every import, for each table with a dashboard
-  (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache and API Gateway
-  logs); `cost` for each table with a [cost estimate](#what-the-traffic-cost-on-aws)
-  (ALB, NLB, Classic ELB, CloudFront and API Gateway logs). Repeat `--alert`, or
+  (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway,
+  HAProxy, Envoy, Traefik and Cloudflare logs); `cost` for each table with a
+  [cost estimate](#what-the-traffic-cost-on-aws) (ALB, NLB, Classic ELB, CloudFront and API Gateway logs). Repeat `--alert`, or
   separate rules with commas.
 - `suspects` flags clients as the dashboard's **Suspicious clients**
   [panel](#the-browser-ui) does, but only the sure signs: a scanning tool's
@@ -1175,9 +1175,10 @@ It opens on the **Dashboard**, built for "what just happened?":
   and TLS 1.3 only would each refuse. **Clients on TLS 1.0 and 1.1** names
   them, with their user agent: often one old integration rather than many
   browsers. Click a version to filter by it (`tls=TLSv1` in a link, or
-  `none`). For ALB, Classic ELB, CloudFront and S3 access logs; NLB TLS
-  logs have SQL samples for the same. Check the cipher list of the AWS
-  policy you have in mind before you switch.
+  `none`). For ALB, Classic ELB, CloudFront, S3 access, HAProxy, Envoy,
+  Traefik and Cloudflare logs, where they record TLS; NLB TLS logs have SQL
+  samples for the same. Check the cipher list of the AWS policy you have in
+  mind before you switch.
 - **Your own panels**: pin a [saved query](#saved-queries) and it runs on the
   dashboard over the range and filters on show, as a table, bars or a line.
 - Ranges from the last 15 minutes to the last 7 days *of the logs* (not of the
@@ -1402,15 +1403,18 @@ IDs labelled inside them, and values left out whole are `NULL`, such as WAF's
 `httprequest` and CloudTrail's `useridentity`. Without the key, `--redact`
 writes nothing.
 
-The dashboard works for ALB, Classic Load Balancer, CloudFront, S3 access,
-Nginx/Apache and API Gateway logs, with each one's own columns and words:
-CloudFront shows edge locations and *time taken* per distribution, S3 shows
-operations and *total time* per bucket, Classic shows back-end instances, API
-Gateway shows routes and splits API Gateway's time from the integration's.
-When the logs hold more than one of these, a picker at the top left switches
-between them. AWS WAF and VPC Flow Logs get boards of their own in the same
-picker (below). NLB and CloudTrail logs are SQL only, with their own sample
-queries.
+The dashboard works for ALB, Classic Load Balancer, CloudFront (standard and
+real-time), S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik and
+Cloudflare logs, with each one's own columns and words: CloudFront shows edge
+locations and *time taken* per distribution, S3 shows operations and *total
+time* per bucket, Classic shows back-end instances, API Gateway shows routes
+and splits API Gateway's time from the integration's, Traefik shows routers,
+and Cloudflare shows its data centers and splits its own time from the
+origin's. When the logs hold more than one of these, a picker at the top left
+switches between them. AWS WAF, VPC Flow Logs, Network Firewall, Route 53
+Resolver and NLB logs get boards of their own in the same picker (below).
+CloudTrail, CloudWatch and ALB connection logs are SQL only, with their own
+sample queries; CloudTrail's changes also show on the dashboard's charts.
 
 ### WAF, VPC Flow Logs, Network Firewall, Resolver and NLB boards
 

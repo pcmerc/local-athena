@@ -3333,7 +3333,7 @@ func commas(n int) string {
 // objective's error budget, and ends with exit code 1 if any rule fires.
 func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, asJSON bool) error {
 	if len(alerts) == 0 {
-		return codeError{2, errors.New("nothing to check: the rules apply to HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway) and there are none")}
+		return codeError{2, errors.New("nothing to check: the rules apply to HTTP logs (" + logformat.HTTPLogs + ") and there are none")}
 	}
 	firing := 0
 	type result struct {
