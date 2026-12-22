@@ -116,7 +116,7 @@ func (f *Format) Docs() map[string]string {
 }
 
 // All lists the formats, in the order their tables are listed.
-var All = []*Format{ALB, ALBConnections, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, HAProxy, Envoy, Traefik, Cloudflare,
+var All = []*Format{ALB, ALBConnections, ALBHealthChecks, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, HAProxy, Envoy, Traefik, Cloudflare,
 	VPC, WAF, NetworkFirewall, Resolver, CloudTrail, CloudWatch}
 
 // HTTPLogs names the formats with an HTTP dashboard (a Dash), for messages.
@@ -134,6 +134,8 @@ func ByName(name string) *Format {
 	switch name {
 	case "alb-connection", "alb-connections", "alb-conn-logs", "connection", "connections", "conn", "conn-log", "connlog":
 		name = "alb-conn"
+	case "alb-health-check", "alb-health-checks", "alb-health-logs", "health", "health-check", "health-checks", "healthcheck", "healthchecks":
+		name = "alb-health"
 	case "classic", "classic-elb", "clb":
 		name = "elb"
 	case "s3-access", "s3access":

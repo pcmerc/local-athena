@@ -86,6 +86,10 @@ var boardRules = map[string]*boardAlerts{
 		{key: "failed", cond: connOutcome + " = 'failed'", one: "failed TLS handshake", many: "failed TLS handshakes", who: "tls_verify_error"},
 		{key: "oldtls", cond: "coalesce(tls_protocol " + oldTLS + ", false)", one: "old TLS connection", many: "old TLS connections", who: "client_ip"},
 	}},
+	"alb-health": {name: "ALB health check", unit: "checks", lat: healthTime, latName: "health check", latMany: "checks that passed", metrics: []boardMetric{
+		{key: "failed", cond: healthFailed, one: "failed health check", many: "failed health checks", who: "target_addr"},
+		{key: "timeouts", cond: healthFailed + " AND coalesce(reason_code, '') IN ('TimedOut', 'RequestTimedOut')", one: "health check timeout", many: "health check timeouts", who: "target_addr"},
+	}},
 	"cloudtrail": {name: "CloudTrail", unit: "calls", fresh: "findings", metrics: []boardMetric{
 		{key: "denied", cond: trailOutcome + " = 'denied'", one: "denied call", many: "denied calls", who: "actor"},
 		{key: "failed", cond: trailOutcome + " = 'failed'", one: "failed call", many: "failed calls", who: "actor"},

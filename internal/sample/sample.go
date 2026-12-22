@@ -93,6 +93,9 @@ type albHit struct {
 	port                  int
 	scheme, proto, cipher string
 	connID                string
+	// And how it went, for what the application logged.
+	status string
+	took   time.Duration // what the target took; negative if it never answered
 }
 
 // albLine is line, and the request it logs.
@@ -216,7 +219,7 @@ func albLine(r *rand.Rand, ts time.Time, incident bool) (string, albHit) {
 		`"-"`, `"-"`, `"-"`,
 	}
 	return strings.Join(fields, " "), albHit{at: created, client: client, verb: p.verb, path: p.path, agent: agent, root: root,
-		port: cport, scheme: scheme, proto: proto, cipher: cipher, connID: connID}
+		port: cport, scheme: scheme, proto: proto, cipher: cipher, connID: connID, status: tgtCode, took: time.Duration(secs * float64(time.Second))}
 }
 
 // Options control Write.
@@ -268,6 +271,10 @@ func Write(dir string, o Options) ([]string, error) {
 	// requests came on, under the same conn_trace_id.
 	connLink := slices.Contains(formats, "alb") && slices.Contains(formats, "alb-conn")
 	cr := rand.New(rand.NewSource(o.Seed + 4))
+	// With CloudWatch Logs too, what the applications behind the load
+	// balancer and the API logged about some of the requests, by their IDs.
+	cwLink := slices.Contains(formats, "cloudwatch")
+	wr := rand.New(rand.NewSource(o.Seed + 7))
 	perFile := max(1, o.Rows/(o.Days*o.FilesPerDay))
 	var written []string
 	for _, format := range formats {
@@ -289,6 +296,14 @@ func Write(dir string, o Options) ([]string, error) {
 			}
 			continue
 		}
+		if format == "alb-health" {
+			ps, err := writeHealthLogs(dir, rand.New(rand.NewSource(o.Seed+6)), o, perFile)
+			written = append(written, ps...)
+			if err != nil {
+				return written, err
+			}
+			continue
+		}
 		if format == "alb-conn" {
 			if connLink {
 				continue // written with the access logs
@@ -302,7 +317,15 @@ func Write(dir string, o Options) ([]string, error) {
 		}
 		lay := layouts[format]
 		var hits []albHit
-		if format == "alb" && (link || connLink) {
+		var calls []apiCall
+		if format == "apigw" && cwLink {
+			lay.line = func(r *rand.Rand, ts time.Time, incident bool) string {
+				s, c := apigwEntry(r, ts, incident)
+				calls = append(calls, c)
+				return s
+			}
+		}
+		if format == "alb" && (link || connLink || cwLink) {
 			lay.line = func(r *rand.Rand, ts time.Time, incident bool) string {
 				s, h := albLine(r, ts, incident)
 				hits = append(hits, h)
@@ -359,7 +382,16 @@ func Write(dir string, o Options) ([]string, error) {
 					}
 					written = append(written, p)
 				}
-				hits = hits[:0]
+				if cwLink && len(hits)+len(calls) > 0 {
+					p, err := writeCWLinked(dir, wr, start, i, hits, calls)
+					if err != nil {
+						return written, err
+					}
+					if p != "" {
+						written = append(written, p)
+					}
+				}
+				hits, calls = hits[:0], calls[:0]
 			}
 			if format == "alb" && o.Scanners && d == o.Days-1 {
 				// Their own random numbers, so the other logs stay as they were.

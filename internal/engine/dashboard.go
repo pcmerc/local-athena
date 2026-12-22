@@ -36,7 +36,7 @@ type DashboardFilter struct {
 	Listed string `json:"listed,omitempty"`
 
 	// The boards' own (see boards).
-	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT; firewall: blocked, allowed; Resolver: DNS Firewall's BLOCK, ALERT; NLB, ALB connections, CloudTrail, CloudWatch: how it went
+	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT; firewall: blocked, allowed; Resolver: DNS Firewall's BLOCK, ALERT; NLB, ALB connections, ALB health checks, CloudTrail, CloudWatch: how it went
 	Rule      string `json:"rule,omitempty"`      // WAF: the rule that decided, or a COUNT rule that matched; firewall: a signature, or its ID
 	Label     string `json:"label,omitempty"`     // WAF: a label a rule added
 	Host      string `json:"host,omitempty"`      // WAF: the Host header; firewall: the TLS SNI or HTTP Host
@@ -45,7 +45,7 @@ type DashboardFilter struct {
 	Protocol  string `json:"protocol,omitempty"`  // VPC, firewall: TCP, UDP, ICMP, …
 	Interface string `json:"interface,omitempty"` // VPC: the network interface
 	Domain    string `json:"domain,omitempty"`    // Resolver: a name looked up, and the names under it
-	Rcode     string `json:"rcode,omitempty"`     // Resolver: NOERROR, NXDOMAIN, SERVFAIL, …
+	Rcode     string `json:"rcode,omitempty"`     // Resolver: NOERROR, NXDOMAIN, SERVFAIL, …; ALB health checks: the target's status code, or no answer
 	QType     string `json:"qtype,omitempty"`     // Resolver: A, AAAA, TXT, …
 	Listener  string `json:"listener,omitempty"`  // NLB: a TLS listener's ID
 
@@ -53,12 +53,15 @@ type DashboardFilter struct {
 	Event    string `json:"event,omitempty"`    // CloudTrail: an API call, such as RunInstances
 	Actor    string `json:"actor,omitempty"`    // CloudTrail: who made the call, in short; ALB connections: the client certificate's subject
 	Region   string `json:"region,omitempty"`   // CloudTrail: the region it went to
-	Error    string `json:"error,omitempty"`    // CloudTrail, ALB connections: an error code, such as AccessDenied
+	Error    string `json:"error,omitempty"`    // CloudTrail, ALB connections: an error code, such as AccessDenied; ALB health checks: why they failed
 	Level    string `json:"level,omitempty"`    // CloudWatch: ERROR, WARN, …, or - for none
 	Function string `json:"function,omitempty"` // CloudWatch: a Lambda function
 	Stream   string `json:"stream,omitempty"`   // CloudWatch: a log stream
 	Pattern  string `json:"pattern,omitempty"`  // CloudWatch: a message, as the errors panel shows it
 	Request  string `json:"request,omitempty"`  // CloudWatch: a request ID
+
+	TargetGroup string `json:"target_group,omitempty"` // ALB health checks: a target group's name
+	Node        string `json:"node,omitempty"`         // ALB health checks: the load balancer node that made them
 }
 
 // LatencyEdges split response times, in seconds, into the latency
@@ -310,6 +313,9 @@ type Dashboard struct {
 	// Changes: CloudTrail calls that changed things in the range (the
 	// latest 200), in time order; null without CloudTrail logs or rules.
 	Changes []InfraChange `json:"changes"`
+	// Health: on ALB access logs, when their targets failed health checks
+	// (the longest 50), in time order; null without health check logs.
+	Health []HealthOutage `json:"health"`
 	// SLOs: how each --slo objective stands on this table, over its own
 	// period up to the newest log entry (null when none are set).
 	SLOs []SLOStatus `json:"slos"`
@@ -521,6 +527,7 @@ func (f DashboardFilter) check() error {
 		{"domain", f.Domain}, {"response code", f.Rcode}, {"record type", f.QType}, {"listener", f.Listener},
 		{"service", f.Service}, {"API call", f.Event}, {"caller", f.Actor}, {"region", f.Region}, {"error", f.Error},
 		{"level", f.Level}, {"function", f.Function}, {"log stream", f.Stream}, {"message", f.Pattern}, {"request ID", f.Request},
+		{"target group", f.TargetGroup}, {"load balancer node", f.Node},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err
@@ -1433,6 +1440,10 @@ LIMIT 50`)
 	wg.Go(func() {
 		cs, err := e.infraChanges(ctx, from, to)
 		set("CloudTrail changes", err, func() { d.Changes = cs })
+	})
+	wg.Go(func() {
+		hs, err := e.healthOutages(ctx, tbl.format, req.Filter.Group, req.Filter.Target, from, to)
+		set("health checks", err, func() { d.Health = hs })
 	})
 	if len(e.opts.SLOs) > 0 {
 		wg.Go(func() {

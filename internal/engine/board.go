@@ -21,7 +21,7 @@ import (
 // their own.
 
 // boardLogs names the logs that have a board, for messages.
-const boardLogs = "AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, NLB, ALB connection, CloudTrail and CloudWatch logs"
+const boardLogs = "AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs"
 
 // boardSpec is what a board knows of its table.
 type boardSpec struct {
@@ -42,6 +42,9 @@ type boardSpec struct {
 	// tls is the TLS version as the HTTP logs name it (TLSv1.2), for the
 	// TLS filter (NLB, ALB connections); "" when the logs have none.
 	tls string
+	// target is the target, for the target filter (ALB health checks); ""
+	// when the logs have none.
+	target string
 }
 
 // wafCounted: the request matched a COUNT rule, in the web ACL or a rule
@@ -131,6 +134,7 @@ var boardFilters = []struct{ key, what string }{
 	{"domain", "domain"}, {"rcode", "response code"}, {"qtype", "record type"}, {"listener", "listener"},
 	{"service", "service"}, {"event", "API call"}, {"actor", "caller"}, {"region", "region"}, {"error", "error"},
 	{"level", "level"}, {"function", "function"}, {"stream", "log stream"}, {"pattern", "message"}, {"request", "request ID"},
+	{"target_group", "target group"}, {"node", "load balancer node"},
 }
 
 // boardQueries are the boards' queries, by kind.
@@ -192,6 +196,10 @@ func (f DashboardFilter) boardValue(key string) string {
 		return f.Pattern
 	case "request":
 		return f.Request
+	case "target_group":
+		return f.TargetGroup
+	case "node":
+		return f.Node
 	}
 	return ""
 }
@@ -207,7 +215,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 	for _, hf := range []struct{ what, v string }{
 		{"target", f.Target}, {"status", f.Status}, {"TLS", f.TLS}, {"response-time", f.Latency},
 	} {
-		if hf.v != "" && !(hf.what == "TLS" && b.tls != "") {
+		if hf.v != "" && !(hf.what == "TLS" && b.tls != "") && !(hf.what == "target" && b.target != "") {
 			return nil, fmt.Errorf("the %s filter is for HTTP logs, not %s", hf.what, table)
 		}
 	}
@@ -220,6 +228,9 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 	}
 	if f.Group != "" {
 		w = append(w, b.group+" = "+lit(f.Group))
+	}
+	if f.Target != "" {
+		w = append(w, b.target+" = "+lit(f.Target))
 	}
 	if b.client == "" && (f.ClientIP != "" || f.Country != "" || f.ASN != "") {
 		return nil, errors.New("these logs have no client address to filter by")

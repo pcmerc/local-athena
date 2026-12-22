@@ -74,6 +74,8 @@
           <input type="checkbox" id="ev-deploys"> Mark target changes found in the logs</label>
         <label class="ev-deploys hidden" id="ev-changes-wrap" title="Calls in the CloudTrail logs that changed networking, load balancers, compute, IAM, DNS, certificates or deployments (--cloudtrail-marks picks which)">
           <input type="checkbox" id="ev-changes"> Mark infrastructure changes from CloudTrail</label>
+        <label class="ev-deploys hidden" id="ev-health-wrap" title="When a target of these load balancers began to fail its health checks, three or more, from the health check logs (a new target still starting is left out)">
+          <input type="checkbox" id="ev-health"> Mark failed health checks</label>
         <form class="events-form" id="events-form">
           <label><span>Time <span class="muted">(UTC)</span></span><input type="datetime-local" id="ev-time" step="60" required></label>
           <label>What happened<input type="text" id="ev-label" maxlength="200" required autocomplete="off" placeholder="Deploy v1.4.2"></label>
@@ -196,7 +198,7 @@
     <button class="btn ghost small share" id="trace-link" disabled title="Copy a link to this trace">Copy link</button>
     <form class="trace-find" id="trace-form" role="search">
       <input type="search" id="trace-id" maxlength="1024" spellcheck="false" autocomplete="off"
-        aria-label="Trace or request ID" placeholder="Trace ID (Root=1-…), or a CloudFront, S3, API Gateway, WAF or web server request ID">
+        aria-label="Trace or request ID" placeholder="Trace ID (Root=1-…), or a CloudFront, S3, API Gateway, WAF, web server or Lambda request ID">
       <button class="btn small" type="submit">Find</button>
     </form>
     <span class="spacer"></span>
@@ -209,7 +211,10 @@
       <p>Pick a request on the <b>Dashboard</b> (the <i>Latest requests</i> panel), or paste an ID above.</p>
       <p>A trace shows the request with every field, the same request in every log that names it
         (each load balancer it passed, by its X-Ray trace ID, and the WAF's decision on it),
+        what the application or Lambda function behind it wrote to CloudWatch Logs, when it logs the ID,
         and what the same client did in the minutes around it.</p>
+      <p>It works from the other end too: a Lambda function's request ID, or <b>Trace</b> on the CloudWatch Logs dashboard,
+        finds the request it was for.</p>
     </div>
     <div class="trace-body" id="trace-body"></div>
   </div>

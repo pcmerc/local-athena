@@ -180,14 +180,16 @@ one of them, "What changed" can point at one, and the samples gain
 SELECT log_source(source_file) AS source, count(*) FROM alb_logs GROUP BY 1;
 ```
 
-An Application Load Balancer's access logs and its
-[connection logs](#alb-connection-logs) usually sit side by side, under
-prefixes of their own; give both, each down to the region folder, and they
-go to `alb_logs` and `alb_connection_logs`:
+An Application Load Balancer's access logs, its
+[connection logs](#alb-connection-logs) and its
+[health check logs](#alb-health-check-logs) usually sit side by side, under
+prefixes of their own; give each, down to the region folder, and they
+go to `alb_logs`, `alb_connection_logs` and `alb_health_check_logs`:
 
 ```bash
 local-athena s3://my-alb-logs/access-logs/AWSLogs/123456789012/elasticloadbalancing/us-west-2/ \
              s3://my-alb-logs/connection-logs/AWSLogs/123456789012/elasticloadbalancing/us-west-2/ \
+             s3://my-alb-logs/health-check-logs/AWSLogs/123456789012/elasticloadbalancing/us-west-2/ \
              --since 7d
 ```
 
@@ -482,6 +484,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | `resolver` | `nxdomain`, `servfail`, `blocked` (by DNS Firewall), `queries` |
 | `nlb` | `failed` (TLS handshakes), `alerts` (TLS alerts), `connections` |
 | `alb-conn` | `failed` (TLS handshakes), `oldtls` (TLS 1.0 and 1.1), `p50`, `p95`, `p99` (the TLS handshake's time), `connections` |
+| `alb-health` | `failed` (health checks), `timeouts` (those with no answer in time), `p50`, `p95`, `p99` (how long the checks that passed took), `checks` |
 | each of them | `anomaly`, `stale` |
 
 - Each is a number (`cloudtrail denied>20`) or a share (`waf blocked>10%`),
@@ -937,7 +940,7 @@ local-athena sample ./demo-logs --days 3 --rows 50000
 local-athena ./demo-logs
 ```
 
-That writes ALB logs. `--log-format cloudfront` (or `alb-conn`, `nlb`, `elb`, `s3`,
+That writes ALB logs. `--log-format cloudfront` (or `alb-conn`, `alb-health`, `nlb`, `elb`, `s3`,
 `vpc`, `waf`, `cloudtrail`, `web`, `apigw`, `cloudfront-realtime`,
 `resolver`, `netfw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `cloudwatch`)
 writes another kind, and `--log-format all` writes every kind
@@ -949,7 +952,9 @@ before the incident, marked on the charts. The ALB connection logs have the
 connections the requests came on (under the same `conn_trace_id`), a
 partner on a mutual-TLS listener whose client certificate runs out at 11:00
 on the last day, after which every call fails (`ClientCertExpired`), and a
-scanner trying the same listener with a self-signed one.
+scanner trying the same listener with a self-signed one. The ALB health
+check logs show the incident's target failing its checks from 14:05, and
+each deploy's new targets answering 503 while they start.
 During the incident the WAF logs also show a botnet on the login page and
 the VPC Flow Logs a port scan from 198.51.100.66, an instance at 10.0.3.99
 sends data out over DNS (long, never-seen names under `exfil.example.net` in
@@ -958,7 +963,9 @@ Firewall blocks its calls home, and every day a Bot
 Control rule in COUNT mode flags HTTP libraries, for the WAF board's *What
 COUNT rules would block*. The CloudWatch logs show a Lambda function that
 can't reach its database then, timing out or failing, and the service that
-calls it. The CloudTrail logs hold a break-in on the last night: from 02:14
+calls it, and what the applications behind the load balancer and the API
+logged about the orders placed and the requests that failed, for a
+[trace](#following-a-request-into-the-application-logs) to follow. The CloudTrail logs hold a break-in on the last night: from 02:14
 someone guesses a user's password, signs in without MFA, stops the trail,
 makes an administrator and opens SSH to everyone.
 When there are ALB logs, their last day also has a few suspicious clients
@@ -1346,6 +1353,16 @@ It opens on the **Dashboard**, built for "what just happened?":
     ```
 
     Untick **Mark infrastructure changes** in **Events** to hide them.
+  - **Targets that failed their health checks**: with
+    [ALB health check logs](#alb-health-check-logs) among the sources, each
+    stretch a target kept failing shows on the ALB charts as a red dotted
+    line where it began, next to your 5xx errors, with why it failed, how
+    many checks and for how long in the tooltip and the report. **Checks**,
+    next to it in **Events**, opens that target's health checks. A target
+    has to fail three checks to be marked, a new one that fails for less
+    than 10 minutes while it starts isn't, and at most the 50 longest in
+    the range are. The dashboard's load balancer and target filters apply.
+    Untick **Mark failed health checks** to hide them.
 - **Before/after**: next to each event, deploy and change in **Events**, it
   compares the requests either side of that moment (30 minutes by default,
   from 15 minutes to a day) and says in plain words whether things got
@@ -1399,7 +1416,7 @@ It opens on the **Dashboard**, built for "what just happened?":
     it goes by what was turned away or failed: requests blocked (WAF),
     flows rejected (VPC), events blocked (Network Firewall), lookups that
     failed or DNS Firewall blocked (Resolver), handshakes that failed (NLB
-    and ALB connections),
+    and ALB connections), health checks that failed (ALB health checks),
     calls denied or failed (CloudTrail) or error events (CloudWatch) in
     place of errors, and the
     board's own dimensions. For WAF: action, the rule that decided, client,
@@ -1412,7 +1429,8 @@ It opens on the **Dashboard**, built for "what just happened?":
     (with a GeoIP database, country and network too, on each of these); for
     CloudWatch: level, message, function, log stream and log group; for ALB
     connections: error, client certificate, client, TLS version and
-    listener port. The sample's WAF incident shows the
+    listener port; for ALB health checks: reason, target, target group,
+    code and load balancer node. The sample's WAF incident shows the
     botnet on `/login`: its user agent, its country and the rate rule that
     blocked it; the VPC one, the address running a port scan; the Network
     Firewall one, the instance calling home; the Resolver one, the same
@@ -1525,18 +1543,18 @@ and splits API Gateway's time from the integration's, Traefik shows routers,
 and Cloudflare shows its data centers and splits its own time from the
 origin's. When the logs hold more than one of these, a picker at the top left
 switches between them. AWS WAF, VPC Flow Logs, Network Firewall, Route 53
-Resolver, NLB, ALB connection, CloudTrail and CloudWatch logs get boards of
+Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs get boards of
 their own in the same picker (below); CloudTrail's changes also show on
 every other dashboard's charts.
 
 ### Boards for WAF, network, DNS, CloudTrail and CloudWatch logs
 
 Pick `waf_logs`, `vpc_flow_logs`, `network_firewall_logs`,
-`resolver_query_logs`, `nlb_logs`, `alb_connection_logs`, `cloudtrail_logs`
-or `cloudwatch_logs` at the top left for a board of what the WAF decided,
+`resolver_query_logs`, `nlb_logs`, `alb_connection_logs`,
+`alb_health_check_logs`, `cloudtrail_logs` or `cloudwatch_logs` at the top left for a board of what the WAF decided,
 what the network let through, what the firewall's rules caught, what your
 VPCs looked up in DNS, how a Network Load Balancer's TLS connections went,
-or an Application Load Balancer's, who did what in your
+or an Application Load Balancer's, which of its targets were failing, who did what in your
 AWS account, or what your applications and Lambda functions logged. The time range, **vs**,
 filters, links, events, CloudTrail changes and your pinned panels work as on
 the HTTP dashboard. Click a row in any panel to filter by it.
@@ -1655,6 +1673,29 @@ The **ALB connections** board, for [ALB connection logs](#alb-connection-logs)
 - **Latest failed connections**, or every connection of the outcome you
   pick.
 
+The **ALB health checks** board, for [ALB health check logs](#alb-health-check-logs)
+(a line for each check a load balancer node makes of a target):
+
+- Figures: how many targets are failing now, how many failed a check, the
+  share of checks that failed, how many there were, and how long those that
+  passed took (p95 and median).
+- Checks over time, passed and failed, and how many targets were checked
+  and how many failed one.
+- **Outages**: each stretch a target kept failing, with why, how long, how
+  many of its checks failed and whether it is **still failing**, **passing
+  again** or **no longer checked** (taken out). Those that go on come first.
+  A target that failed when it was added, as while an app starts, says so.
+  One that is down for one load balancer node alone points at the network
+  between them.
+- **Why checks failed**: AWS's reason (`TimedOut`, `ConnectionReset`,
+  `TargetError`, `ResponseCodeMismatch`, …), with the target it happened to
+  most, and the **codes** targets answered with.
+- **Targets**, failing ones first; **target groups**, with how many of
+  their targets were down at once, which is what turns a slow target into an
+  outage; and the **load balancer's nodes**.
+- **Latest failed checks**, or every check of the outcome or target you
+  pick.
+
 The **CloudTrail** board:
 
 - Every call is one of four: **denied** (the caller wasn't allowed, or a
@@ -1696,7 +1737,8 @@ The **CloudWatch** board:
   0 under `before` is a new one.
 - **Lambda functions**: invocations, errors, timeouts, crashes, duration,
   cold starts, peak memory and GB-seconds. **Slowest invocations**: click
-  one to see everything it logged.
+  one to see everything it logged, or **Trace** to see the
+  [request it was for](#following-a-request-into-the-application-logs) too.
 - **Log groups**, **levels**, **log streams**, and the **latest errors and
   warnings**, or every event of the level, message or request you pick.
 - These logs have no client address, so the client, country and network
@@ -1718,7 +1760,9 @@ under it: `example.com` takes in `www.example.com`), **rcode** (`NXDOMAIN`,
 …, `none` for handshakes that didn't finish); on ALB connections,
 **action** is `completed`, `plain` or `failed`, with **error**, **port**
 (the listener's), **tls** and **actor** (the client certificate's subject);
-on CloudTrail, **action** is
+on ALB health checks, **action** is `passed` or `failed`, with **error**
+(the reason), **target**, **target_group**, **node** (the load balancer's)
+and **rcode** (what the target answered); on CloudTrail, **action** is
 the outcome (`read`, `change`, `denied`, `failed`), with **service**
 (`ec2`), **event** (the call, `RunInstances`), **actor** (who made it),
 **region** and **error** (`AccessDenied`); on CloudWatch, **action** is
@@ -1759,12 +1803,15 @@ The **Trace** view follows one request through the logs:
   AWS WAF logs it as `httprequest.requestid`. So a trace shows each hop and the
   WAF's decision on it. CloudFront and S3 requests are matched on their
   request IDs. Classic Load Balancer logs have no request ID, so there it
-  shows only the next part.
+  shows only the last part.
+- **What the application logged**: the lines about it in CloudWatch Logs, when
+  they name it ([below](#following-a-request-into-the-application-logs)).
 - **This client around it**: the same client's requests 5 minutes either
   side, the traced one marked. Click any row to trace that request instead.
 
 Paste an ID into the box to find a request directly: an ALB trace ID (`Root=1-…`,
-`1-…`, or the whole header), or a CloudFront, S3 or WAF request ID. A WAF
+`1-…`, the whole header, or its 32 hex digits as OpenTelemetry writes them),
+a CloudFront, S3, API Gateway or WAF request ID, or a Lambda function's. A WAF
 request ID finds the load balancer's entry when there is one, and the WAF's
 own (a blocked request never reached the load balancer) when there isn't.
 **Back** (or `Esc`) and the browser's Back button return to where you were,
@@ -1772,6 +1819,37 @@ and a trace has a link of its own (`#trace&id=…`) to copy.
 
 CloudFront logs don't carry the ALB trace ID, so a request through CloudFront
 to an ALB isn't joined across the two.
+
+#### Following a request into the application logs
+
+With [CloudWatch Logs](#straight-from-cloudwatch-logs) among the sources, a trace also shows
+**what the application logged** about the request: every line within 16
+minutes of it that names it, and with those, every line that has the same
+request ID, and all that a Lambda function wrote while it handled the request,
+even lines with no ID in them. For a Lambda function, a line above them says
+how long it ran, its cold start and memory, and whether it timed out or
+crashed. So a 504 from API Gateway leads to the function's *Task timed out
+after 30.00 seconds* and what it was waiting for.
+
+It works from the other end too. Paste a Lambda request ID, or click **Trace**
+on the CloudWatch board's slowest invocations and latest errors, and the trace
+is of the request the function was called for. When no log here has that
+request, it shows the function's lines alone.
+
+Lines are found by the request's IDs, so something has to log one:
+
+- **API Gateway to Lambda**: log `$context.integration.requestId` as
+  `integrationRequestId` in the stage's access log format. It is the request
+  ID that Lambda puts on the function's own lines, so the function needs no
+  change. `$context.xrayTraceId` as `xrayTraceId` works too when tracing is
+  on, since Lambda ends each invocation with its trace ID.
+- **An Application Load Balancer's targets**: have the application log the
+  `X-Amzn-Trace-Id` header it is sent, whole or the `1-…` in it, or the trace
+  ID OpenTelemetry's X-Ray propagator reads from it. A second ID the
+  application puts on each of its lines, as `requestId` or `request_id`,
+  brings in the rest.
+- **CloudFront**: log the `X-Amz-Cf-Id` header. **Web servers and proxies**:
+  log the `$request_id` or `X-Request-ID` they pass on.
 
 ### Everything about one client
 
@@ -1795,7 +1873,8 @@ while this run has the address behind it.
   SQL** for the query that finds them all.
 
 It looks in every table: as the client of HTTP logs, either end of VPC
-Flow Logs, NLB and ALB connection logs, Network Firewall's `src_ip` and
+Flow Logs, NLB and ALB connection logs, the target and the load balancer's
+node in ALB health check logs, Network Firewall's `src_ip` and
 `dest_ip`, Resolver's `srcaddr`, CloudTrail's `sourceipaddress`, and, in
 CloudWatch Logs events with no columns of their own, the message text,
 where it must stand as a whole address (`10.1.1.1` doesn't match
@@ -2992,6 +3071,7 @@ mostly run unchanged:
 |---|---|---|
 | Application Load Balancer | `alb_logs` | columns below; text or Parquet |
 | Application Load Balancer connection logs | `alb_connection_logs` | a row per connection: `client_ip`, `listener_port`, `tls_protocol`, `tls_cipher`, `tls_handshake_latency` (seconds), the mutual-TLS client certificate's `leaf_client_cert_subject`, `…_serial_number` and validity (`…_not_before`, `…_not_after`), `tls_verify_status` and `tls_verify_error`, and `conn_trace_id`, which `alb_logs` has too (see [below](#alb-connection-logs)) |
+| Application Load Balancer health check logs | `alb_health_check_logs` | a row per check: `target_addr` (and `target_ip`, `target_port`), `target_group_id`, `status` (`PASS`, `FAIL`), `status_code` (what the target answered), `reason_code` (why it failed), `latency` (seconds), `ip_address` (the load balancer node's) (see [below](#alb-health-check-logs)) |
 | Network Load Balancer (TLS listeners) | `nlb_logs` | `tls_handshake_time_ms`, `tls_protocol_version`, `alpn_*`, … |
 | Classic Load Balancer | `elb_logs` | `elb_name`, `request_ip`, `backend_ip`, `elb_response_code`, … |
 | CloudFront standard logs | `cloudfront_logs` | the `#Fields:` header decides the columns, so logs v1 and v2 (with fields picked and reordered) both read; `date`, `location`, `request_ip`, `status`, `uri`, `time_taken`, `x_edge_result_type`, … |
@@ -3030,7 +3110,7 @@ local-athena ./exports --log-format cloudfront
 
 (It's `--log-format` because `--format` is the terminal's output format.)
 With a single kind of log, `--table` renames its table. The names it takes
-are `alb`, `alb-conn` (ALB connection logs), `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`,
+are `alb`, `alb-conn` (ALB connection logs), `alb-health` (ALB health check logs), `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`,
 `apigw`, `haproxy`, `envoy` (or `istio`), `traefik`, `cloudflare` (or
 `logpush`), `vpc`, `waf`, `netfw` (Network Firewall), `resolver` (Route 53
 Resolver) and `cloudtrail`.
@@ -3085,6 +3165,33 @@ Pick `alb_connection_logs` on the dashboard for a
 same, and watch it with rules such as `alb-conn failed>5%` or
 `alb-conn anomaly` ([Alerts](#alerts)).
 
+### ALB health check logs
+
+With health check logging on (AWS added it in November 2025), an Application
+Load Balancer writes a line for each check it makes of each target, under a
+prefix of its own, in files named like the access logs with
+`health_check_log_` in front. The access logs show a target failing only
+through the requests it fails; these show when each target went down, what
+it answered or that it didn't, and when it came back. Each of the load
+balancer's nodes checks every target on its own, so a target with two nodes
+has twice the checks. `elb` comes from the file's name, as `alb_logs.elb`
+has it:
+
+```sql
+-- Which targets failed, why, and when
+SELECT target_addr, reason_code, status_code, count(*) AS checks, min(time) AS first, max(time) AS last
+FROM alb_health_check_logs
+WHERE status = 'FAIL'
+GROUP BY ALL ORDER BY checks DESC;
+```
+
+Pick `alb_health_check_logs` on the dashboard for a
+[board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) of the
+outages and the reasons for them. When the ALB's access logs are here too,
+the outages are also [marked on its charts](#the-browser-ui), next to the 5xx
+errors they caused. Watch them with rules such as `alb-health failed>10%`
+or `alb-health anomaly` ([Alerts](#alerts)).
+
 ### Web server and API Gateway logs
 
 Nginx and Apache logs are found by their lines, under names like
@@ -3137,7 +3244,9 @@ lines can be the entries as Firehose delivers them (straight from API
 Gateway, one after another), a CloudWatch Logs export (a time, then the
 entry), or CloudWatch Logs subscription records (`DATA_MESSAGE`) from a
 Firehose stream. Log `integrationStatus` to tell API Gateway's own errors
-(throttling, timeouts, authorizers) from your back end's on the dashboard.
+(throttling, timeouts, authorizers) from your back end's on the dashboard,
+and `integrationRequestId` to
+[follow a request into its Lambda function's logs](#following-a-request-into-the-application-logs).
 
 ### HAProxy, Envoy, Traefik and Cloudflare logs
 
@@ -3367,7 +3476,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
 | `--rebuild` | | throw the cache away and import everything again |
 | `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
-| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `waf`, `netfw`, `resolver` or `cloudtrail` |
+| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `waf`, `netfw`, `resolver` or `cloudtrail` |
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cloudfront-realtime-fields` | all 43 | the fields your CloudFront real-time log configuration takes, as `aws cloudfront get-realtime-log-config` lists them (see [CloudFront real-time logs](#cloudfront-real-time-logs)) |

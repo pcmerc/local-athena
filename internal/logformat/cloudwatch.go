@@ -36,6 +36,9 @@ var CloudWatch = func() *Format {
 		lvl("requestId"), lvl("request_id"), lvl("AWSRequestId"), lvl("awsRequestId"), lvl("aws_request_id"), "f->'record'->>'requestId'",
 		`NULLIF(regexp_extract(` + msg + `, '^(?:START|END|REPORT) RequestId: (` + uuid + `)', 1), '')`,
 		`NULLIF(regexp_extract(` + msg + `, '\t(` + uuid + `)\t', 1), '')`,
+		// "Task timed out after 3.00 seconds" and "Error: Runtime exited"
+		// name theirs otherwise, and Java's log4j2 layout puts it after the time.
+		`NULLIF(regexp_extract(` + msg + `, '^(?:RequestId: |\[?\d{4}-\d\d-\d\d[T ][0-9:.,]+Z?\]? +)(` + uuid + `)\b', 1), '')`,
 	}, ", ") + ")"
 	// Lambda's REPORT line, as text or in the JSON log format.
 	report := func(text, key, typ string) string {

@@ -55,6 +55,9 @@ type Trace struct {
 	IDName string // what the ID is called, as a column name
 	XRay   bool   // ID is an X-Amzn-Trace-Id header (Root=1-...;Self=1-...); rows match on any X-Ray ID in it
 	Client string // SQL: the client's IP address
+	// Also are other columns with an ID of the request, which another log
+	// may know it by: a Lambda function's, its X-Ray trace.
+	Also []string
 	// Summary is the select list for a short row: time first.
 	Summary string
 	// Method, URL and UserAgent are SQL for the request as curl would send

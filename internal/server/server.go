@@ -1114,9 +1114,20 @@ func (s *Server) trace(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	t, err := s.Engine.Trace(r.Context(), req)
+	c := callerOf(r)
+	done, err := s.startQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), c)
+	defer cancel()
+	t, err := s.Engine.Trace(ctx, req)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+		return nil, &apiError{http.StatusRequestTimeout, "looking it up took too long", "timeout"}
+	}
 	if errors.Is(err, engine.ErrNotFound) {
-		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs.", "not_found"}
+		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs, and no log line that names it.", "not_found"}
 	}
 	return t, err
 }

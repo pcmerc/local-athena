@@ -201,8 +201,8 @@ func init() {
 	for role, cols := range map[Role][]string{
 		Client: {"client_ip", "client", "clientip", "top_client", "c_ip", "request_ip", "remoteip", "remote_ip", "remote_addr", "srcaddr",
 			"pkt_srcaddr", "src_addr", "src_ip", "source_ip", "sourceipaddress", "top_source", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
-		Target: {"target", "target_ip", "back_end", "backend", "backend_ip", "upstream_addr"},
-		Addr:   {"dest", "dstaddr", "pkt_dstaddr", "dst_addr", "dest_ip"},
+		Target: {"target", "target_ip", "target_addr", "back_end", "backend", "backend_ip", "upstream_addr"},
+		Addr:   {"dest", "dstaddr", "pkt_dstaddr", "dst_addr", "dest_ip", "node", "ip_address"},
 		Path: {"path", "top_path", "uri", "url", "request_url", "request_uri", "key", "redirect_url", "referrer", "referer",
 			"transformed_uri", "route", "cs_uri_stem"},
 		Remove: {"user_agent", "useragent", "cs_user_agent", "http_user_agent", "query", "query_string", "cs_uri_query", "args",
@@ -244,7 +244,7 @@ func FilterRole(key string) Role {
 		return Client
 	case "target":
 		return Target
-	case "dest":
+	case "dest", "node":
 		return Addr
 	case "path":
 		return Path

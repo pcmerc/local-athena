@@ -17,6 +17,8 @@ type Peers struct {
 var peers = map[string]Peers{
 	"alb-conn": {Columns: []string{"client_ip"},
 		Summary: "time, elb, client_port, listener_port, tls_protocol, tls_cipher, tls_handshake_latency, tls_verify_status, conn_trace_id"},
+	"alb-health": {Columns: []string{"target_ip", "ip_address"},
+		Summary: "time, elb, target_group_id, target_addr, status, status_code, reason_code, latency, ip_address"},
 	"nlb": {Columns: []string{"client_ip"},
 		Summary: "time, elb, client_port, listener_id, target_ip, target_port, tls_protocol_version, received_bytes, sent_bytes, incoming_tls_alert"},
 	"vpc": {Columns: []string{"srcaddr", "dstaddr", "pkt_srcaddr", "pkt_dstaddr"},

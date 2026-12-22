@@ -67,6 +67,7 @@ var digestFigures = map[string][]struct {
 	"resolver":   {{"nxdomain", "NXDOMAIN", true}, {"servfail", "SERVFAIL", true}, {"blocked", "blocked by DNS Firewall", false}},
 	"nlb":        {{"failed", "failed handshakes", true}, {"alerts", "TLS alerts", false}},
 	"alb-conn":   {{"failed", "failed handshakes", true}, {"oldtls", "old TLS connections", false}},
+	"alb-health": {{"failed", "failed checks", true}, {"timeouts", "timed out", false}},
 	"cloudtrail": {{"changes", "changes", false}, {"denied", "denied", true}, {"signins", "failed console sign-ins", false}},
 	"cloudwatch": {{"errors", "errors", true}, {"timeouts", "Lambda timeouts", false}, {"crashes", "Lambda crashes", false}},
 }
@@ -80,6 +81,7 @@ var digestTops = map[string]struct{ title, expr, cond string }{
 	"resolver":   {"Most failed lookups", parentZone, "rcode <> 'NOERROR'"},
 	"nlb":        {"Most failed handshakes", "elb", nlbOutcome + " = 'failed'"},
 	"alb-conn":   {"Why handshakes failed", connError, connOutcome + " = 'failed'"},
+	"alb-health": {"Targets that failed most", "target_addr", healthFailed},
 	"cloudtrail": {"Most denied", "actor", trailOutcome + " = 'denied'"},
 	"cloudwatch": {"Most errors", cwPattern, cwIsError},
 }

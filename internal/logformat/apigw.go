@@ -33,6 +33,7 @@ var apigwKeys = []struct {
 	{"response_latency_ms", "DOUBLE", "Milliseconds from request received to response sent ($context.responseLatency)", []string{"responseLatency", "response_latency", "latency", "responseLatencyMs"}},
 	{"integration_latency_ms", "DOUBLE", "Milliseconds the integration (the back end) took", []string{"integrationLatency", "integration_latency", "$.integration.latency"}},
 	{"integration_status", "INTEGER", "Status the integration returned (NULL when API Gateway answered itself)", []string{"integrationStatus", "integration_status", "integrationStatusCode", "$.integration.status"}},
+	{"integration_request_id", "VARCHAR", "The integration's own ID for the request ($context.integration.requestId): for a Lambda function, the invocation's request ID in its logs", []string{"integrationRequestId", "integration_request_id", "awsEndpointRequestId", "aws_endpoint_request_id", "$.integration.requestId"}},
 	{"error_message", "VARCHAR", "API Gateway's error message ($context.error.message)", []string{"errorMessage", "error_message", "$.error.message"}},
 	{"integration_error", "VARCHAR", "The integration's error message", []string{"integrationErrorMessage", "integration_error_message", "integrationError", "$.integration.error"}},
 	{"user_agent", "VARCHAR", "User-Agent header", []string{"userAgent", "user_agent", "$.identity.userAgent"}},
@@ -152,6 +153,7 @@ WHERE line IS NOT NULL AND NOT coalesce(%s, false)
 		},
 		Trace: &Trace{
 			ID: "request_id", IDName: "request_id", Client: "client_ip",
+			Also:      []string{"integration_request_id", "xray_trace_id", "extended_request_id"},
 			Summary:   "time, status, method, path, route, response_latency_ms, integration_status, error_message, request_id",
 			Method:    "method",
 			URL:       "CASE WHEN domain_name IS NULL THEN path ELSE 'https://' || domain_name || coalesce(path, '/') END",
