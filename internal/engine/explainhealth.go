@@ -20,6 +20,8 @@ type ExplainHealth struct {
 	// those of them to requests sent to a failing target.
 	Bad        int64 `json:"bad"`
 	FailingBad int64 `json:"failing_bad"`
+	// Requests is all of them, with any failing.
+	Requests int64 `json:"requests"`
 	// Outages are the stretches of failed checks that went on in it, the
 	// one whose target answered most of the 5xx first. Each may have begun
 	// before the stretch, and ended after it.
@@ -37,15 +39,15 @@ type ExplainOutage struct {
 	Filter string `json:"filter,omitempty"`
 }
 
-// explainHealth says which targets of sc were failing their health checks
-// in [sf, st), and how many of the 5xx then were for requests sent to them.
-// nil when there are no logs of checks then.
-func (e *Engine) explainHealth(ctx context.Context, sc *dashScope, sf, st time.Time) (*ExplainHealth, error) {
-	out := &ExplainHealth{Table: e.healthTable(sc.tbl.format), Outages: []ExplainOutage{}}
+// explainHealth says which of t's targets that f picks were failing their
+// health checks in [sf, st), and how many of the 5xx then were for requests
+// sent to them; an outage is followed back to from, and on to to. nil when
+// there are no logs of checks then.
+func (e *Engine) explainHealth(ctx context.Context, t *tableSet, f DashboardFilter, from, to, sf, st time.Time) (*ExplainHealth, error) {
+	out := &ExplainHealth{Table: e.healthTable(t.format), Outages: []ExplainOutage{}}
 	if out.Table == "" {
 		return nil, nil
 	}
-	f := sc.filter
 	var args sqlArgs
 	where := healthWhere(f.Group, f.Target, sf, st, &args)
 	if err := e.db.QueryRowContext(ctx, fmt.Sprintf("SELECT count(DISTINCT (%s, %s)) FROM %s WHERE %s", healthGroup, healthTarget, out.Table, where), args...).Scan(&out.Checked); err != nil {
@@ -54,7 +56,7 @@ func (e *Engine) explainHealth(ctx context.Context, sc *dashScope, sf, st time.T
 	if out.Checked == 0 {
 		return nil, nil
 	}
-	hs, err := e.healthOutages(ctx, sc.tbl.format, f.Group, f.Target, sc.from, sc.to, sf, st)
+	hs, err := e.healthOutages(ctx, t.format, f.Group, f.Target, from, to, sf, st)
 	if err != nil || len(hs) == 0 {
 		return out, err
 	}
@@ -67,12 +69,13 @@ func (e *Engine) explainHealth(ctx context.Context, sc *dashScope, sf, st time.T
 
 	// The requests sent to each target then, by the dashboard's filters.
 	args = nil
-	conds, err := e.httpConds(sc.spec, sc.tbl.name, f, args.bind)
+	spec := t.format.Dash
+	conds, err := e.httpConds(spec, t.name, f, args.bind)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := e.db.QueryContext(ctx, fmt.Sprintf("SELECT %s, count(*), count(*) FILTER (WHERE %s >= 500) FROM %s WHERE %s GROUP BY 1",
-		sc.spec.Target, sc.spec.Status, sc.tbl.name, strings.Join(append([]string{fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sf), tsLiteral(st))}, conds...), " AND ")), args...)
+		spec.Target, spec.Status, t.name, strings.Join(append([]string{fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sf), tsLiteral(st))}, conds...), " AND ")), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +86,7 @@ func (e *Engine) explainHealth(ctx context.Context, sc *dashScope, sf, st time.T
 		if err := rows.Scan(&target, &n, &bad); err != nil {
 			return nil, err
 		}
+		out.Requests += n
 		out.Bad += bad
 		hit := false
 		for i := range out.Outages {

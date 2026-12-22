@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -128,25 +126,12 @@ func replayRequest(c cli) (engine.ReplayRequest, error) {
 	if strings.EqualFold(strings.Join(req.Methods, ","), "GET,HEAD") {
 		req.Methods = nil // the default, said as such
 	}
-	if len(c.replayFilter) > 0 {
-		f := map[string]string{}
-		for _, kv := range c.replayFilter {
-			k, v, ok := strings.Cut(kv, "=")
-			k = strings.ToLower(strings.TrimSpace(k))
-			if !ok || k == "" || strings.TrimSpace(v) == "" {
-				return req, fmt.Errorf("--filter %q: give key=value, such as status=5xx", kv)
-			}
-			if _, dup := f[k]; dup {
-				return req, fmt.Errorf("--filter %s is given twice", k)
-			}
-			f[k] = strings.TrimSpace(v)
-		}
-		b, _ := json.Marshal(f)
-		dec := json.NewDecoder(bytes.NewReader(b))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req.Filter); err != nil {
-			return req, fmt.Errorf("--filter: %s is not a filter: use path, status, group, target, client_ip, user_agent, ua_kind, country, asn, tls, latency or source", strings.TrimPrefix(err.Error(), "json: unknown field "))
-		}
+	f, err := parseFilters(c.replayFilter)
+	if err != nil {
+		return req, err
+	}
+	if err := decodeFilters(f, &req.Filter); err != nil {
+		return req, fmt.Errorf("--filter: %w: use path, status, group, target, client_ip, user_agent, ua_kind, country, asn, tls, latency or source", err)
 	}
 	return req, nil
 }

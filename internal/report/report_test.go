@@ -1,0 +1,230 @@
+package report
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/redact"
+	"github.com/pcmerc/local-athena/internal/sample"
+	"github.com/pcmerc/local-athena/internal/server"
+)
+
+// open serves dir's logs as the web UI's page.
+func open(t *testing.T, dir string) (Page, engine.LoadStats) {
+	t.Helper()
+	e, err := engine.Open(engine.Options{Source: dir, Redactor: redact.New(bytes.Repeat([]byte{7}, 32))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	st, err := e.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := server.New(e)
+	return Page{Handler: s.Handler(), Token: s.Token, Origin: "http://127.0.0.1:8642"}, st
+}
+
+func samples(t *testing.T, format string, rows int) (Page, engine.LoadStats) {
+	t.Helper()
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: rows, FilesPerDay: 2, Seed: 3, Format: format}); err != nil {
+		t.Fatal(err)
+	}
+	return open(t, dir)
+}
+
+var (
+	address = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
+	style   = regexp.MustCompile(`(?s)<style>.*?</style>`)
+)
+
+// checkPage checks what holds for any report's page.
+func checkPage(t *testing.T, r *Report) {
+	t.Helper()
+	low := strings.ToLower(r.Text)
+	if !strings.HasPrefix(low, "<!doctype html>") || !strings.HasSuffix(strings.TrimSpace(low), "</html>") {
+		t.Errorf("not a whole page: %.60q", r.Text)
+	}
+	for _, bad := range []string{"<script", "javascript:", " onclick=", " onerror=", "<img", "<iframe", "[object ", "undefined", ">nan<"} {
+		if strings.Contains(style.ReplaceAllString(low, ""), bad) {
+			t.Errorf("the page has %q", bad)
+		}
+	}
+	if !strings.Contains(r.Text, "default-src 'none'") {
+		t.Error("the page has no content security policy")
+	}
+}
+
+// checkRedacted checks that r says nothing of who, where or how.
+func checkRedacted(t *testing.T, r *Report) {
+	t.Helper()
+	body := style.ReplaceAllString(r.Text, "")
+	for _, m := range address.FindAllString(body, -1) {
+		if m != "127.0.0.1" { // where the dashboard is
+			t.Errorf("a redacted report has the address %s", m)
+		}
+	}
+	// The logs' folder is named after the test, however its path is written.
+	if name, _, _ := strings.Cut(t.Name(), "/"); strings.Contains(body, name) || strings.Contains(body, "SELECT") {
+		t.Error("a redacted report has its source or its SQL")
+	}
+}
+
+// Every table with a dashboard makes a report, plain and redacted: a page
+// change that needs more of a browser than dom.js has fails here.
+func TestMakeEveryTable(t *testing.T) {
+	page, st := samples(t, "all", 300)
+	n := 0
+	for _, tbl := range st.Tables {
+		if !tbl.Dashboard {
+			continue
+		}
+		n++
+		t.Run(tbl.Table, func(t *testing.T) {
+			t.Parallel()
+			r, err := Make(t.Context(), page, Request{Table: tbl.Table, Last: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkPage(t, r)
+			if !regexp.MustCompile(`^incident-` + tbl.Table + `-[0-9T-]+\.html$`).MatchString(r.Name) {
+				t.Errorf("name: %s", r.Name)
+			}
+			if !strings.Contains(r.Text, "Incident report: "+tbl.Table+",") || !strings.Contains(r.Text, "<svg") || len(r.Missing) > 0 {
+				t.Errorf("no title or charts, or missing %q", r.Missing)
+			}
+			if r, err = Make(t.Context(), page, Request{Table: tbl.Table, Redact: true, Markdown: true}); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(r.Text, "# Incident report: ") || !strings.HasSuffix(r.Name, ".md") {
+				t.Errorf("Markdown: %s: %.60q", r.Name, r.Text)
+			}
+			checkRedacted(t, r)
+		})
+	}
+	if n < 15 {
+		t.Errorf("%d tables with a dashboard", n)
+	}
+}
+
+// What the logs hold is text in the page, whatever it looks like.
+func TestMakeHostile(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	var b strings.Builder
+	for i := range 40 {
+		fmt.Fprintf(&b, "203.0.113.%d - - [%s] \"GET /a</title><script>alert(%d)</script>?q=\\x22'><img/src=x/onerror=alert(1)> HTTP/1.1\" 500 12 \"-\" \"</style><svg/onload=alert(1)> & co\"\n",
+			i%4+1, at.Add(time.Duration(i)*time.Minute).Format("02/Jan/2006:15:04:05 -0700"), i%2)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "access.log"), []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	page, _ := open(t, dir)
+	filter := map[string]string{"user_agent": "</style><svg/onload=alert(1)> & co"}
+	for _, f := range []map[string]string{nil, filter} {
+		r, err := Make(t.Context(), page, Request{Last: -1, Filter: f})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkPage(t, r)
+		if strings.Count(r.Text, "</style>") != 1 || strings.Contains(r.Text, "<svg/") {
+			t.Error("a value from the logs is in the page as markup")
+		}
+		if !strings.Contains(r.Text, "&lt;/style&gt;&lt;svg/onload=alert(1)&gt; &amp; co") {
+			t.Error("the user agent isn't in the page")
+		}
+	}
+}
+
+func TestMakeRequests(t *testing.T) {
+	page, st := samples(t, "alb", 3000)
+	newest, err := engine.ParseTime(fmt.Sprint(st.MaxTime))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := newest.UTC().Truncate(time.Hour)
+	iso := func(back time.Duration) string { return last.Add(-back).Format(time.RFC3339Nano) }
+	from, to := iso(12*time.Hour), iso(0)
+	make := func(r Request) string {
+		t.Helper()
+		rep, err := Make(t.Context(), page, r)
+		if err != nil {
+			t.Fatalf("%+v: %v", r, err)
+		}
+		return rep.Text
+	}
+	full := make(Request{From: from, To: to})
+	if want := last.Add(-12*time.Hour).Format("2006-01-02 15:04") + " – "; !strings.Contains(full, want) {
+		t.Errorf("the range isn't %s", want)
+	}
+	if s := make(Request{From: from, To: to, Compare: "day"}); s == full || !strings.Contains(s, last.Add(-36*time.Hour).Format("2006-01-02 15:04")) {
+		t.Error("not compared with the day before")
+	}
+	if s := make(Request{From: from, To: to, Filter: map[string]string{"status": "5xx", "path": "/orders/{n}"}}); !strings.Contains(s, "/orders/{n}") || strings.Contains(s, ">none<") {
+		t.Error("the filters aren't in the report")
+	}
+	if s := make(Request{From: from, To: to, ExplainFrom: iso(3 * time.Hour), ExplainTo: iso(2 * time.Hour)}); !strings.Contains(s, "Explain ") {
+		t.Error("the stretch isn't explained")
+	}
+	red, err := Make(t.Context(), page, Request{From: from, To: to, Redact: true, Filter: map[string]string{"status": "5xx"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPage(t, red)
+	checkRedacted(t, red)
+	// A range with nothing in it is a report too: it says so.
+	if s := make(Request{From: "2020-01-01T00:00:00Z", To: "2020-01-02T00:00:00Z"}); !strings.Contains(s, "No requests in this range") {
+		t.Error("an empty range's report doesn't say it is empty")
+	}
+
+	for _, c := range []struct {
+		name, want string
+		r          Request
+	}{
+		{"explain all of it", "inside the report's range", Request{From: from, To: to, ExplainFrom: from, ExplainTo: to}},
+		{"explain outside", "inside the report's range", Request{From: from, To: to, ExplainFrom: iso(50 * time.Hour), ExplainTo: iso(49 * time.Hour)}},
+		{"a filter it can't read", "response-time filter", Request{Filter: map[string]string{"latency": "abc"}}},
+	} {
+		if r, err := Make(t.Context(), page, c.r); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, %v", c.name, r != nil, err)
+		}
+	}
+
+	bad := page
+	bad.Token = "wrong"
+	if _, err := Make(t.Context(), bad, Request{}); err == nil {
+		t.Error("a report without the token")
+	}
+	bad.Handler = http.NotFoundHandler()
+	if _, err := Make(t.Context(), bad, Request{}); err == nil || !strings.Contains(err.Error(), "Not Found") {
+		t.Errorf("no page: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Make(ctx, page, Request{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: %v", err)
+	}
+}
+
+// The page asks its own server, and no one else.
+func TestFetchStaysHome(t *testing.T) {
+	b := &browser{ctx: t.Context(), page: Page{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("asked for %s", r.URL)
+	})}}
+	for _, path := range []string{"http://example.com/", "//example.com/", "", "x", "file:///etc/passwd"} {
+		if r := b.fetch("GET", path, "{}", ""); r["status"] != http.StatusBadRequest {
+			t.Errorf("%s: %v", path, r)
+		}
+	}
+}

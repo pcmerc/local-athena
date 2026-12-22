@@ -75,11 +75,11 @@ func (e *Engine) Explain(ctx context.Context, req ExplainRequest) (*Explanation,
 	if err != nil {
 		return nil, err
 	}
-	sf, err := parseDashTime(req.SelFrom)
+	sf, err := ParseTime(req.SelFrom)
 	if err != nil {
 		return nil, err
 	}
-	st, err := parseDashTime(req.SelTo)
+	st, err := ParseTime(req.SelTo)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ WHERE {prev_where}`)), args...).Scan(&n, &bn, &n5, &bn5, &n4, &bn4, &p95, &bp95)
 		httpDims(spec, e.opts.GeoIP != nil, sources), httpFiltered(req.Filter), q); err != nil {
 		return nil, explainErr(ctx, err)
 	}
-	if x.Health, err = e.explainHealth(ctx, sc, sf, st); err != nil {
+	if x.Health, err = e.explainHealth(ctx, sc.tbl, sc.filter, sc.from, sc.to, sf, st); err != nil {
 		return nil, explainErr(ctx, err)
 	}
 	x.Elapsed = float64(time.Since(started).Microseconds()) / 1000

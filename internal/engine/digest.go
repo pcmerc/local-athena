@@ -38,6 +38,8 @@ type DigestTable struct {
 	PrevP95      *float64 `json:"prev_p95_seconds"`
 	// Errors: the paths with the most 5xx, ids folded ({n}, {uuid}).
 	Errors []DigestPath `json:"top_5xx_paths"`
+	// Causes: what was behind the 5xx, as an Alert has them.
+	Causes []string `json:"causes,omitempty"`
 	// Suspects counts the suspicious clients (up to MoreSuspects); Top
 	// says what the first few did.
 	Suspects     int      `json:"suspects"`
@@ -173,6 +175,12 @@ LIMIT `+strconv.Itoa(digestPaths)))
 			return dt, err
 		}
 	}
+	if dt.S5xx > 0 && !e.opts.NoAlertCauses {
+		// The digest stands without them.
+		if dt.Causes, _ = e.causes(ctx, t, "", "5xx", from, to, to.Location()); ctx.Err() != nil {
+			return dt, ctx.Err()
+		}
+	}
 	// (from, to]: near enough [from, to) for a day.
 	sus, err := e.suspectsIn(ctx, t, from, to.Add(-time.Microsecond), false)
 	if err != nil {
@@ -221,9 +229,9 @@ func plainPath(p string) string {
 }
 
 // Lines is the digest as text, a line each: a heading, a few lines for each
-// table, the alerts and the objectives. Paths, which come from the logs,
-// are in backticks (and hold none); all else is local-athena's own words,
-// names and numbers.
+// table, the alerts and the objectives. Paths and messages, which come from
+// the logs, are in backticks (and hold none); all else is local-athena's
+// own words, names and numbers.
 func (d *Digest) Lines() []string {
 	head := fmt.Sprintf("Daily digest, %s to %s", d.From.Format(digestDay), d.To.Format(digestDay+" MST"))
 	out := []string{head}
@@ -259,6 +267,9 @@ func (d *Digest) Lines() []string {
 				ps = append(ps, fmt.Sprintf("`%s` %s", p.Path, commas(p.S5xx)))
 			}
 			out = append(out, "  Most 5xx: "+strings.Join(ps, ", "))
+		}
+		for _, c := range t.Causes {
+			out = append(out, "  "+c)
 		}
 		if t.Suspects > 0 {
 			n := strconv.Itoa(t.Suspects)

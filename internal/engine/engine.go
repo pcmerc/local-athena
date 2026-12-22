@@ -147,6 +147,10 @@ type Options struct {
 	// AlertQuiet is how long an alert must stay clear to be resolved: one
 	// that comes back sooner carries on, reported once.
 	AlertQuiet time.Duration
+	// NoAlertCauses leaves out of the alerts and the digest what is behind
+	// the failed requests: errors the applications logged, and targets
+	// failing their health checks.
+	NoAlertCauses bool
 	// Maintenance windows silence every alert while they last; SilencesPath
 	// is the JSON file the silences set on the page are saved in (sealed
 	// with EventsKey if set), "" for none. See silence.go.

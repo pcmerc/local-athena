@@ -192,6 +192,10 @@ type Alert struct {
 	// Silenced says what holds back its notifications (a silence or a
 	// maintenance window), "" if nothing does.
 	Silenced string `json:"silenced,omitempty"`
+	// Causes say what is behind it while it fires, a line each: the errors
+	// the applications logged for the failed requests, and the targets
+	// failing their health checks. What came from the logs is in backticks.
+	Causes []string `json:"causes,omitempty"`
 }
 
 // An AlertEpisode is one alert, from when it started firing to when it was
@@ -209,7 +213,9 @@ type AlertEpisode struct {
 	Flaps int `json:"flaps,omitempty"`
 	// Silenced: what silenced it when it started, "" if nothing did.
 	Silenced string `json:"silenced,omitempty"`
-	start    time.Time
+	// Causes: what was behind it, as an Alert has them.
+	Causes []string `json:"causes,omitempty"`
+	start  time.Time
 }
 
 const maxAlertHistory = 50
@@ -246,6 +252,11 @@ type alertState struct {
 	upTo time.Time
 	// notified: while firing, whether that was sent (it wasn't silenced).
 	notified bool
+	// causes: what is behind it while it fires, once found, for the
+	// requests from causesFrom on; causesTold, whether a message had them.
+	causes     []string
+	causesFrom time.Time
+	causesTold bool
 }
 
 func alertKey(rule, table string) string { return rule + "\x00" + table }
@@ -270,6 +281,7 @@ func (e *Engine) Alerts() []Alert {
 			if st.firing {
 				a.Since = st.since.UTC().Format(time.RFC3339)
 				a.Clearing = !st.clearSince.IsZero()
+				a.Causes = st.causes
 				if st.episode != nil {
 					a.Peak = st.episode.Peak
 				}
@@ -490,6 +502,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	}
 	costCache := map[key]costNow{}
 	var changes []AlertChange
+	var due []causeDue
 	e.alertMu.Lock()
 	e.alertTables = names
 	if e.alertState == nil {
@@ -642,6 +655,9 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 					firing = true
 				}
 			}
+			class := r.causeClass(text)
+			look := !e.opts.NoAlertCauses && firing && class != "" && !newest.IsZero()
+			cause := causeDue{rule: r, t: t, class: class, to: newest.Add(time.Microsecond), change: -1}
 			if firing != st.firing {
 				st.firing = firing
 				st.clearSince = time.Time{}
@@ -650,6 +666,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 					ep := &AlertEpisode{Rule: r.Text, Table: t.name, Start: now.UTC().Format(time.RFC3339), Value: text, Peak: text, start: now}
 					st.episode, st.peak = ep, v
 					st.fired++
+					st.causes, st.causesTold, st.causesFrom = nil, false, newest.Add(-r.Window)
 					e.alertHistory = append(e.alertHistory, ep)
 					if len(e.alertHistory) > maxAlertHistory {
 						e.alertHistory = e.alertHistory[len(e.alertHistory)-maxAlertHistory:]
@@ -673,6 +690,9 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 					change.Since = now.UTC().Format(time.RFC3339)
 				} else {
 					change.Lasted = now.Sub(st.since)
+					if !st.causesTold {
+						change.Causes = st.causes // found too late to be sent when it started
+					}
 				}
 				msg := fmt.Sprintf("Alert %s: %s, over %s (%s) in %s", r.Text, text, r.threshold(), detail, t.name)
 				switch {
@@ -685,14 +705,22 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 					msg = fmt.Sprintf("Resolved %s after %s: %s (%s) in %s", r.Text, fmtLasted(now.Sub(st.since)), text, detail, t.name)
 				}
 				change.Message = msg
+				if look {
+					cause.change = len(changes)
+					due = append(due, cause)
+				}
 				changes = append(changes, change)
 				e.alertMu.Unlock()
 				e.markAlert(at, msg)
 				continue
 			}
+			if look && len(st.causes) == 0 && now.Sub(st.since) < causesRetry {
+				due = append(due, cause)
+			}
 			e.alertMu.Unlock()
 		}
 	}
+	e.findCauses(ctx, due, changes)
 	changes = e.applySilences(changes, now)
 	for _, c := range changes {
 		if e.opts.OnAlert != nil {

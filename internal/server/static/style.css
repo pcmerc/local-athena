@@ -126,6 +126,7 @@ body {
 .events-list li.silenced .what { color: var(--muted); }
 .events-list li.firing.silenced .what { color: var(--text); }
 .events-list .sub.hush { color: var(--muted); font-style: italic; }
+.events-list .sub.cause { padding-left: 10px; border-left: 2px solid var(--border); margin-top: 3px; overflow-wrap: anywhere; }
 .events-list .silence-sel { margin-left: auto; flex: none; font: inherit; font-size: calc(11px * var(--ts)); padding: 1px 4px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); }
 .events-list li .btn.tiny { margin-left: auto; flex: none; }
 .events-list .sub { display: block; color: var(--muted); font-size: calc(11.5px * var(--ts)); font-weight: 400; }
@@ -566,7 +567,7 @@ select {
 .legend .c-fired { background: var(--danger); opacity: .25; }
 #dash-tip .bt-tip { color: var(--danger); }
 #dash-tip .ev-note { color: var(--muted); white-space: pre-wrap; max-width: 320px; }
-.chart-svg .band { fill: var(--c-band); stroke: none; pointer-events: none; }
+.chart-svg path.band { fill: var(--c-band); stroke: none; pointer-events: none; }
 .chart-svg .out-dot { fill: var(--danger); stroke: var(--panel); stroke-width: 1.5; pointer-events: none; }
 .lg i.c-band, .tip i.c-band { background: var(--c-band-swatch); }
 .tip i.c-band.out { background: var(--danger); }

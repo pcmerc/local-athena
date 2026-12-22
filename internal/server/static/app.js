@@ -1392,6 +1392,7 @@
       for (const a of [...firing, ...alerts.filter((x) => !x.firing)]) {
         const how = a.error ? `can't check: ${a.error}` : a.firing ? `FIRING since ${at(a.since)}: ${a.value || "too few requests to judge now"}` : a.value ? `ok: ${a.value}` : "not enough to judge";
         lines.push(`• ${a.rule} on ${a.table}: ${how}${a.detail ? ` (${a.detail})` : ""}${a.silenced ? ` [${a.silenced}]` : ""}`);
+        for (const c of a.causes || []) lines.push("   " + visible(c.replace(/`/g, "")));
       }
     }
     $("live").title = lines.join("\n");
@@ -1407,6 +1408,9 @@
     $("live").classList.toggle("has-alerts", alerts.length > 0);
     if (!$("alerts-pop").classList.contains("hidden")) renderAlertsPop();
   }
+  // What is behind an alert, a line each; the values from the logs, in
+  // backticks, as code.
+  const causeLines = (causes) => (causes || []).map((c) => el("span", { class: "sub cause" }, ...c.split("`").map((part, i) => (i % 2 ? el("code", { text: part }) : part))));
   // The Alerts popover: every rule now, and the alerts so far.
   let lastStatus = null;
   function renderAlertsPop() {
@@ -1419,7 +1423,7 @@
       const how = a.error ? `can't check: ${a.error}` : a.firing ? (a.clearing ? `clearing, ${a.value || "too few requests"}` : `since ${when(a.since)}: ${a.value || "too few requests to judge now"}`) +
         (a.peak && a.peak !== a.value ? ` · worst ${a.peak}` : "") : a.value ? `ok: ${a.value}` : "not enough requests to judge";
       const li = el("li", { class: (a.firing ? "firing" : "") + (a.silenced ? " silenced" : "") }, el("span", { class: "what" }, `${a.rule} on ${a.table}`,
-        el("span", { class: "sub", text: how + (a.detail ? ` (${a.detail})` : "") }),
+        el("span", { class: "sub", text: how + (a.detail ? ` (${a.detail})` : "") }), ...causeLines(a.causes),
         a.silenced ? el("span", { class: "sub hush", text: "🔕 " + a.silenced }) : ""));
       if (isOwner()) li.append(silenceMenu(`Silence ${a.rule} on ${a.table}`, { rule: a.rule, table: a.table }));
       return li;
@@ -1431,7 +1435,7 @@
       el("span", { class: "what" }, `${h.rule} on ${h.table}`, el("span", { class: "sub", text:
         `${h.end ? "lasted " + lasted(h.seconds) + ", to " + hhmm(parseTs(h.end)) : "firing for " + lasted(h.seconds)} · started at ${h.value}` +
         (h.peak !== h.value ? `, worst ${h.peak}` : "") + (h.flaps ? ` · cleared and came back ${h.flaps}×` : "") +
-        (h.silenced ? ` · not sent: ${h.silenced}` : "") })))));
+        (h.silenced ? ` · not sent: ${h.silenced}` : "") }), ...(h.end ? causeLines(h.causes) : [])))));
     if (!hist.length) list.append(el("li", { class: "none", text: "None since local-athena started." }));
     renderSilences(st, when);
     const q = info && info.alert_quiet_seconds;

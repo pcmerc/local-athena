@@ -242,7 +242,7 @@ func comparison(compare string, from, to time.Time) (mode string, start time.Tim
 		if len(c) > 40 {
 			return "", time.Time{}, "", errors.New("cannot read the time to compare with")
 		}
-		t, err := parseDashTime(c)
+		t, err := ParseTime(c)
 		if err != nil {
 			return "", time.Time{}, "", fmt.Errorf("compare with: %w", err)
 		}
@@ -481,11 +481,11 @@ func tsLiteral(t time.Time) string {
 	return "TIMESTAMP " + alb.SQLString(t.UTC().Format(dashTimeLayout))
 }
 
-// parseDashTime reads the times the UI sends: RFC 3339, or a bare UTC
+// ParseTime reads the times the UI sends: RFC 3339, or a bare UTC
 // timestamp with a space or a T.
 // Times outside 1970-2200 are refused, which keeps a range from a link to
 // a size the charts' buckets can be worked out for.
-func parseDashTime(s string) (time.Time, error) {
+func ParseTime(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	for _, l := range []string{time.RFC3339Nano, "2006-01-02T15:04Z07:00", "2006-01-02T15:04:05.999999", dashTimeLayout, "2006-01-02T15:04", "2006-01-02"} {
 		if t, err := time.Parse(l, s); err == nil {
@@ -692,12 +692,12 @@ func (e *Engine) dashRange(ctx context.Context, t string, req DashboardRequest) 
 		}
 	}
 	if req.Last == 0 && req.From != "" {
-		if from, err = parseDashTime(req.From); err != nil {
+		if from, err = ParseTime(req.From); err != nil {
 			return z, z, z, z, err
 		}
 	}
 	if req.Last == 0 && req.To != "" {
-		if to, err = parseDashTime(req.To); err != nil {
+		if to, err = ParseTime(req.To); err != nil {
 			return z, z, z, z, err
 		}
 	}

@@ -184,6 +184,9 @@ type Message struct {
 	Since  time.Time
 	Lasted time.Duration
 	Peak   string // the worst value, for a resolved one
+	// Causes: what is behind it, a line each, in which what came from the
+	// logs is in backticks and holds none.
+	Causes []string
 	At     time.Time
 	Source string // the logs, as local-athena was given them
 	// For a digest: its text, a line each (the first a heading), in which
@@ -195,19 +198,20 @@ type Message struct {
 
 // payload is the plain JSON body.
 type payload struct {
-	Type          string  `json:"type"` // always "alert"
-	State         string  `json:"state"`
-	Rule          string  `json:"rule,omitempty"`
-	Table         string  `json:"table,omitempty"`
-	Value         string  `json:"value,omitempty"`
-	Detail        string  `json:"detail,omitempty"`
-	Peak          string  `json:"peak,omitempty"`
-	Since         string  `json:"since,omitempty"`
-	LastedSeconds float64 `json:"lasted_seconds,omitempty"`
-	At            string  `json:"at"`
-	Source        string  `json:"source,omitempty"`
-	Message       string  `json:"message"`
-	Digest        any     `json:"digest,omitempty"`
+	Type          string   `json:"type"` // always "alert"
+	State         string   `json:"state"`
+	Rule          string   `json:"rule,omitempty"`
+	Table         string   `json:"table,omitempty"`
+	Value         string   `json:"value,omitempty"`
+	Detail        string   `json:"detail,omitempty"`
+	Peak          string   `json:"peak,omitempty"`
+	Causes        []string `json:"causes,omitempty"`
+	Since         string   `json:"since,omitempty"`
+	LastedSeconds float64  `json:"lasted_seconds,omitempty"`
+	At            string   `json:"at"`
+	Source        string   `json:"source,omitempty"`
+	Message       string   `json:"message"`
+	Digest        any      `json:"digest,omitempty"`
 }
 
 func (m Message) body(k Kind) ([]byte, error) {
@@ -219,7 +223,7 @@ func (m Message) body(k Kind) ([]byte, error) {
 		})
 	}
 	p := payload{Type: "alert", State: m.State, Rule: m.Rule, Table: m.Table, Value: m.Value,
-		Detail: m.Detail, Peak: m.Peak, At: m.At.UTC().Format(time.RFC3339), Source: m.Source, Message: m.Text}
+		Detail: m.Detail, Peak: m.Peak, Causes: m.Causes, At: m.At.UTC().Format(time.RFC3339), Source: m.Source, Message: m.Text}
 	if m.State == "digest" {
 		p.Type, p.Message, p.Digest = "digest", strings.Join(m.Lines, "\n"), m.Data
 	}
@@ -267,6 +271,9 @@ func slackText(m Message) string {
 	default:
 		fmt.Fprintf(&b, ":red_circle: *Alert %s* on %s\n%s", e(m.Rule), e(m.Table), e(strings.TrimPrefix(m.Text, "Alert "+m.Rule+": ")))
 	}
+	for _, c := range m.Causes {
+		b.WriteString("\n• " + e(c))
+	}
 	if m.Source != "" {
 		fmt.Fprintf(&b, "\nLogs: `%s`", strings.ReplaceAll(e(m.Source), "`", "'"))
 	}
@@ -310,6 +317,9 @@ func (m Message) plain() (head string, rest []string) {
 		if !m.Since.IsZero() {
 			rest = append(rest, "Since "+m.Since.UTC().Format("2006-01-02 15:04:05 UTC"))
 		}
+	}
+	for _, c := range m.Causes {
+		rest = append(rest, "• "+c)
 	}
 	if m.Source != "" {
 		rest = append(rest, "Logs: `"+strings.ReplaceAll(m.Source, "`", "'")+"`")

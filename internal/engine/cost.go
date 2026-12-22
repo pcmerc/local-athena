@@ -287,6 +287,16 @@ func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string, arg
 	if err != nil {
 		return nil, err
 	}
+	// Empty lists, not nulls, for a range with nothing in it.
+	if c.Items == nil {
+		c.Items = []CostItem{}
+	}
+	if c.Series == nil {
+		c.Series = []CostHour{}
+	}
+	if c.Assumptions == nil {
+		c.Assumptions = []string{}
+	}
 	sort.SliceStable(c.Items, func(i, j int) bool { return c.Items[i].Total > c.Items[j].Total })
 	for _, it := range c.Items {
 		c.Total += it.Total

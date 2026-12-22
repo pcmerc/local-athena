@@ -121,7 +121,7 @@ func cut(s string, n int) string {
 func (m Message) details() map[string]string {
 	d := map[string]string{}
 	for k, v := range map[string]string{"rule": m.Rule, "table": m.Table, "value": m.Value,
-		"detail": m.Detail, "peak": m.Peak, "logs": m.Source} {
+		"detail": m.Detail, "peak": m.Peak, "logs": m.Source, "causes": strings.Join(m.Causes, "\n")} {
 		if v != "" {
 			d[k] = cut(v, 1000)
 		}

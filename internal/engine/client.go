@@ -149,10 +149,10 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 	var from, to time.Time
 	if req.From != "" || req.To != "" {
 		var err error
-		if from, err = parseDashTime(req.From); err != nil {
+		if from, err = ParseTime(req.From); err != nil {
 			return nil, err
 		}
-		if to, err = parseDashTime(req.To); err != nil {
+		if to, err = ParseTime(req.To); err != nil {
 			return nil, err
 		}
 		if !to.After(from) {
