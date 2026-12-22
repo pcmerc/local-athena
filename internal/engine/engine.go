@@ -567,10 +567,13 @@ func linesRelation(files []string, encoding, compression string, f *logformat.Fo
 	}
 	// One VARCHAR column per line: a delimiter and quote that never occur in
 	// ALB logs, so DuckDB hands over each raw line for the regex to parse.
+	// Each reader sets its buffer aside whole, however small the file, and
+	// DuckDB makes that 16 of the longest line, 256 MiB: a dashboard without
+	// a cache has a dozen readers open. Two hold any line.
 	return "read_csv([" + strings.Join(q, ", ") + "], columns = {'line': 'VARCHAR'}, header = false," +
 		" delim = '\x1f', quote = '', escape = '', auto_detect = false," +
 		" filename = true, strict_mode = false, null_padding = true," +
-		" max_line_size = " + fmt.Sprint(max) + ", compression = " + alb.SQLString(compression) + ", encoding = " + alb.SQLString(encoding) + ")"
+		" max_line_size = " + fmt.Sprint(max) + ", buffer_size = " + fmt.Sprint(2*max) + ", compression = " + alb.SQLString(compression) + ", encoding = " + alb.SQLString(encoding) + ")"
 }
 
 // parquetRelation reads Parquet files, matching their columns by name, with
