@@ -11,11 +11,13 @@ import (
 // The list prices cost estimates use, in US dollars, from the AWS Price
 // List (pricing.us-east-1.amazonaws.com): Elastic Load Balancing's of
 // 2026-12-10 and CloudFront's of 2026-12-18. They are built in, so that an
-// estimate needs no network; --alb-price and --cloudfront-price give others.
+// estimate needs no network; --alb-price, --nlb-price, --elb-price and
+// --cloudfront-price give others.
 const CostPricesAsOf = "December 2026"
 
 // ALBPrice is what an Application Load Balancer costs in a region: each
-// hour it runs, and each LCU-hour it uses.
+// hour it runs, and each LCU-hour it uses; for a Network Load Balancer,
+// each NLCU-hour.
 type ALBPrice struct {
 	Hour float64 `json:"hour"`
 	LCU  float64 `json:"lcu"`
@@ -42,6 +44,48 @@ var albPrices = map[string]ALBPrice{
 
 // albDefaultRegion prices load balancers whose region the logs don't say.
 const albDefaultRegion = "us-east-1"
+
+// nlbPrices are the regions' Network Load Balancer prices: each hour it
+// runs, and each NLCU-hour it uses.
+var nlbPrices = map[string]ALBPrice{
+	"af-south-1": {0.03, 0.0071}, "ap-east-1": {0.0277, 0.0066}, "ap-east-2": {0.0219, 0.006},
+	"ap-northeast-1": {0.0243, 0.006}, "ap-northeast-2": {0.0225, 0.006}, "ap-northeast-3": {0.0243, 0.006},
+	"ap-south-1": {0.0239, 0.006}, "ap-south-2": {0.0239, 0.006}, "ap-southeast-1": {0.0252, 0.006},
+	"ap-southeast-2": {0.0252, 0.006}, "ap-southeast-3": {0.0252, 0.006}, "ap-southeast-4": {0.0252, 0.006},
+	"ap-southeast-5": {0.0227, 0.006}, "ap-southeast-6": {0.02646, 0.0063}, "ap-southeast-7": {0.0227, 0.006},
+	"ca-central-1": {0.02475, 0.0066}, "ca-west-1": {0.02475, 0.0066}, "eu-central-1": {0.027, 0.006},
+	"eu-central-2": {0.0297, 0.0066}, "eu-north-1": {0.02394, 0.0057}, "eu-south-1": {0.0265, 0.0063},
+	"eu-south-2": {0.0252, 0.006}, "eu-west-1": {0.0252, 0.006}, "eu-west-2": {0.02646, 0.006},
+	"eu-west-3": {0.02646, 0.0063}, "il-central-1": {0.02646, 0.0063}, "me-central-1": {0.028224, 0.00672},
+	"me-south-1": {0.02772, 0.0066}, "mx-central-1": {0.023625, 0.0063}, "sa-east-1": {0.034, 0.00825},
+	"sa-west-1": {0.02475, 0.0066}, "us-east-1": {0.0225, 0.006}, "us-east-2": {0.0225, 0.006},
+	"us-gov-east-1": {0.032, 0.0075}, "us-gov-west-1": {0.032, 0.0075}, "us-west-1": {0.0252, 0.006},
+	"us-west-2": {0.0225, 0.006},
+}
+
+// ELBPrice is what a Classic Load Balancer costs in a region: each hour it
+// runs, and each GB it processes.
+type ELBPrice struct {
+	Hour float64 `json:"hour"`
+	GB   float64 `json:"gb"`
+}
+
+// elbPrices are the regions' Classic Load Balancer prices.
+var elbPrices = map[string]ELBPrice{
+	"af-south-1": {0.0333, 0.0095}, "ap-east-1": {0.0308, 0.0088}, "ap-east-2": {0.0243, 0.008},
+	"ap-northeast-1": {0.027, 0.008}, "ap-northeast-2": {0.025, 0.008}, "ap-northeast-3": {0.027, 0.008},
+	"ap-south-1": {0.0266, 0.008}, "ap-south-2": {0.0266, 0.008}, "ap-southeast-1": {0.028, 0.008},
+	"ap-southeast-2": {0.028, 0.008}, "ap-southeast-3": {0.028, 0.008}, "ap-southeast-4": {0.028, 0.008},
+	"ap-southeast-5": {0.0252, 0.008}, "ap-southeast-6": {0.0294, 0.0084}, "ap-southeast-7": {0.0252, 0.008},
+	"ca-central-1": {0.0275, 0.0088}, "ca-west-1": {0.0275, 0.0088}, "eu-central-1": {0.03, 0.008},
+	"eu-central-2": {0.033, 0.0088}, "eu-north-1": {0.0266, 0.0076}, "eu-south-1": {0.0294, 0.0084},
+	"eu-south-2": {0.028, 0.008}, "eu-west-1": {0.028, 0.008}, "eu-west-2": {0.0294, 0.0084},
+	"eu-west-3": {0.0294, 0.0084}, "il-central-1": {0.0294, 0.0084}, "me-central-1": {0.03136, 0.00896},
+	"me-south-1": {0.0308, 0.0088}, "mx-central-1": {0.02625, 0.0084}, "sa-east-1": {0.034, 0.011},
+	"sa-west-1": {0.0275, 0.0088}, "us-east-1": {0.025, 0.008}, "us-east-2": {0.025, 0.008},
+	"us-gov-east-1": {0.032, 0.01}, "us-gov-west-1": {0.032, 0.01}, "us-west-1": {0.028, 0.008},
+	"us-west-2": {0.025, 0.008},
+}
 
 // CloudFrontPrice is what CloudFront costs in one of its pricing regions:
 // data out to viewers by the GB, in tiers by the month's volume, and
@@ -113,6 +157,8 @@ var cfEdges = func() map[string]string {
 // the same. Nil fields keep the list's.
 type CostPrices struct {
 	ALB        *ALBPrice        `json:"alb,omitempty"`
+	NLB        *ALBPrice        `json:"nlb,omitempty"`
+	ELB        *ELBPrice        `json:"elb,omitempty"`
 	CloudFront *CloudFrontPrice `json:"cloudfront,omitempty"`
 }
 
@@ -124,6 +170,26 @@ func ParseALBPrice(s string) (*ALBPrice, error) {
 		return nil, fmt.Errorf("--alb-price: %w: give dollars an hour and an LCU-hour, such as 0.0225,0.008", err)
 	}
 	return &ALBPrice{Hour: v[0], LCU: v[1]}, nil
+}
+
+// ParseNLBPrice reads --nlb-price: dollars an hour and an NLCU-hour,
+// "0.0225,0.006".
+func ParseNLBPrice(s string) (*ALBPrice, error) {
+	v, err := prices(s, 2)
+	if err != nil {
+		return nil, fmt.Errorf("--nlb-price: %w: give dollars an hour and an NLCU-hour, such as 0.0225,0.006", err)
+	}
+	return &ALBPrice{Hour: v[0], LCU: v[1]}, nil
+}
+
+// ParseELBPrice reads --elb-price: dollars an hour and a GB processed,
+// "0.025,0.008".
+func ParseELBPrice(s string) (*ELBPrice, error) {
+	v, err := prices(s, 2)
+	if err != nil {
+		return nil, fmt.Errorf("--elb-price: %w: give dollars an hour and a GB processed, such as 0.025,0.008", err)
+	}
+	return &ELBPrice{Hour: v[0], GB: v[1]}, nil
 }
 
 // ParseCloudFrontPrice reads --cloudfront-price: dollars a GB out, and

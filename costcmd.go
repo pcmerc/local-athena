@@ -22,15 +22,18 @@ const costUsage = `Usage: local-athena cost <folder | file | s3://bucket/prefix/
 Estimates what a range's traffic cost on AWS, from the access logs alone,
 as the dashboard's cost panel does: for an Application Load Balancer its
 hours and its LCUs, with the dimension that set them (new connections,
-active connections, processed bytes or rule evaluations); for CloudFront
+active connections, processed bytes or rule evaluations); for a Network
+Load Balancer the same in NLCUs, of its TLS listeners alone (its access
+logs have no TCP or UDP traffic in them, so that isn't counted); for a
+Classic Load Balancer its hours and the GB it processed; for CloudFront
 its data out to viewers and its requests, by the edge locations' pricing
 regions. Each load balancer or distribution gets a line, and what the
 estimate takes as given is said below them.
 
 The prices are AWS's list prices, built in (nothing is fetched): by the
 load balancer's region, which the logs' ARNs or S3 paths give, and by the
-edge location's region. --alb-price and --cloudfront-price give your own,
-for a discount, say.
+edge location's region. --alb-price, --nlb-price, --elb-price and
+--cloudfront-price give your own, for a discount, say.
 
 The range is the last 24 hours of the logs unless --last, or --from and
 --to, say otherwise; --last all is everything. --filter group=NAME (a load
@@ -47,14 +50,15 @@ Examples:
 Flags:
 `
 
-// costFlags are the cost command's own flags; --alb-price and
-// --cloudfront-price are everyone's, for the web UI's panel too.
+// costFlags are the cost command's own flags; --alb-price, --nlb-price,
+// --elb-price and --cloudfront-price are everyone's, for the web UI's
+// panel too.
 func (c *cli) costFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.replayFrom, "from", "", "the range's start, a UTC `time` such as 2026-12-10T14:00Z (with --to)")
 	fs.StringVar(&c.replayTo, "to", "", "the range's end, a UTC `time` (with --from)")
 	fs.StringVar(&c.replayLast, "last", "", "the range: this much up to the newest log line, such as 6h or 7d, or all (default 24h)")
 	fs.Var(&c.replayFilter, "filter", "narrow the range to one load balancer or distribution, `group=NAME`, or one source, source=NAME; repeatable")
-	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every table of ALB and CloudFront logs)")
+	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every table of ALB, NLB, Classic ELB and CloudFront logs)")
 }
 
 func checkCost(c cli) error {
@@ -126,14 +130,14 @@ func runCost(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 				continue
 			}
 			if !slices.ContainsFunc(tables, func(x string) bool { return strings.EqualFold(x, t) }) {
-				return fmt.Errorf("--tables: %s is not a table of ALB or CloudFront logs (those here: %s)", termsafe.Line(t), orNone(tables))
+				return fmt.Errorf("--tables: %s is not a table of ALB, NLB, Classic ELB or CloudFront logs (those here: %s)", termsafe.Line(t), orNone(tables))
 			}
 			want = append(want, t)
 		}
 		tables = want
 	}
 	if len(tables) == 0 {
-		return errors.New("no ALB or CloudFront logs to estimate the cost of: cost reads alb_logs and cloudfront_logs")
+		return errors.New("no ALB, NLB, Classic ELB or CloudFront logs to estimate the cost of: cost reads alb_logs, nlb_logs, elb_logs and cloudfront_logs")
 	}
 	var out []*engine.Cost
 	for _, t := range tables {
@@ -174,8 +178,11 @@ func writeCost(w io.Writer, c *engine.Cost) {
 	from, _ := time.Parse(time.RFC3339, c.From)
 	to, _ := time.Parse(time.RFC3339, c.To)
 	what := "the load balancers"
-	if c.Kind == "cloudfront" {
+	switch c.Kind {
+	case "cloudfront":
 		what = "CloudFront"
+	case "nlb":
+		what = "the load balancers' TLS listeners"
 	}
 	fmt.Fprintf(w, "What %s in %s cost, %s to %s UTC (%s):\n", what, termsafe.Line(c.Table),
 		from.UTC().Format("2006-01-02 15:04"), to.UTC().Format("2006-01-02 15:04"), costSpan(c.Hours))
@@ -187,28 +194,39 @@ func writeCost(w io.Writer, c *engine.Cost) {
 	var head []string
 	var rows [][]string
 	right := map[int]bool{}
-	if c.Kind == "alb" {
+	switch c.Kind {
+	case "alb", "nlb":
 		head = []string{"LOAD BALANCER", "REGION", "REQUESTS", "LCU-HOURS", "MOST LCUs", "SET BY", "HOUR COST", "LCU COST", "COST"}
+		if c.Kind == "nlb" {
+			head = []string{"LOAD BALANCER", "REGION", "CONNECTIONS", "NLCU-HOURS", "MOST NLCUs", "SET BY", "HOUR COST", "NLCU COST", "COST"}
+		}
 		right = map[int]bool{2: true, 3: true, 4: true, 6: true, 7: true, 8: true}
 		for _, it := range c.Items {
-			rows = append(rows, []string{termsafe.Line(it.Name), it.Region, humanInt(it.Requests),
+			rows = append(rows, []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Requests),
 				figure(it.LCUHours), figure(it.PeakLCU), setBy(it), dollars(it.HourCost), dollars(it.LCUCost), dollars(it.Total)})
 		}
-	} else {
+	case "elb":
+		head = []string{"LOAD BALANCER", "REGION", "REQUESTS", "PROCESSED", "HOUR COST", "DATA COST", "COST"}
+		right = map[int]bool{2: true, 3: true, 4: true, 5: true, 6: true}
+		for _, it := range c.Items {
+			rows = append(rows, []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Requests),
+				s3sync.HumanBytes(it.Bytes), dollars(it.HourCost), dollars(it.DataCost), dollars(it.Total)})
+		}
+	default:
 		head = []string{"DISTRIBUTION", "REQUESTS", "HTTPS", "DATA OUT", "DATA OUT COST", "REQUESTS COST", "COST", "PRICING REGIONS"}
 		right = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
 		for _, it := range c.Items {
 			rows = append(rows, []string{termsafe.Line(it.Name), humanInt(it.Requests), humanInt(it.HTTPS),
-				s3sync.HumanBytes(it.Bytes), dollars(it.TransferCost), dollars(it.RequestCost), dollars(it.Total), it.Region})
+				s3sync.HumanBytes(it.Bytes), dollars(it.TransferCost), dollars(it.RequestCost), dollars(it.Total), termsafe.Line(it.Region)})
 		}
 	}
 	if len(rows) == 0 {
-		fmt.Fprintln(w, "  No requests in the range.")
+		fmt.Fprintf(w, "  No %s in the range.\n", map[bool]string{true: "connections", false: "requests"}[c.Kind == "nlb"])
 	} else {
 		writeColumns(w, head, rows, right)
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "Prices: %s.\n", c.Prices)
+	fmt.Fprintf(w, "Prices: %s.\n", termsafe.Line(c.Prices))
 	fmt.Fprintln(w, "Taken as given:")
 	for _, a := range c.Assumptions {
 		fmt.Fprintf(w, "  - %s\n", termsafe.Line(a))
@@ -272,13 +290,4 @@ func figure(f float64) string {
 
 // dollars is as the web UI writes them: cents, or two significant digits
 // past them under $1.
-func dollars(d float64) string {
-	if d >= 1 || d == 0 {
-		return fmt.Sprintf("$%.2f", d)
-	}
-	digits := 2
-	for x := d; x < 0.1 && digits < 8; x *= 10 {
-		digits++
-	}
-	return fmt.Sprintf("$%.*f", digits, d)
-}
+func dollars(d float64) string { return engine.Dollars(d) }

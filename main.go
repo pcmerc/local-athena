@@ -129,7 +129,7 @@ const backtestUsage = `Usage: local-athena backtest <folder | file | s3://bucket
 
 Replays alert rules over the logs, as --follow would have checked them while
 the logs came in: once a minute of logs (anomaly rules as each 5 minutes
-closes, suspects once a window), each rule over its window up to then, with
+closes; suspects, newpaths and cost once a window), each rule over its window up to then, with
 the same minimum of requests and the same quiet time (--alert-quiet). Says when each would have fired, for how long, how often,
 and the worst it measured: how close it came, if it never fired. An
 objective (--slo) is tested as its fast and slow burn alerts.
@@ -142,6 +142,7 @@ Examples:
   local-athena backtest ./logs --alert '5xx>2%' --alert 'p95>800ms/10m'
   local-athena backtest ./logs --alert '/checkout p95>500ms' --alert-quiet 10m --since 7d
   local-athena backtest ./logs --slo 'availability=99.9%' --format json
+  local-athena backtest ./logs --alert 'cost>2/h' --alert newpaths
 
 Flags:
 `
@@ -272,6 +273,8 @@ type cli struct {
 	athenaCost  bool
 	athenaPrice float64
 	albPrice    string
+	nlbPrice    string
+	elbPrice    string
 	cfPrice     string
 	redact      bool
 
@@ -319,7 +322,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; repeat it or separate rules with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer or distribution costing over $2 an hour over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; repeat it or separate rules with commas")
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack or Teams webhook, or any other HTTPS URL as JSON (slack:, teams: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
@@ -344,6 +347,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl or export: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, and user agents, query strings and cookies are left out")
 	fs.Float64Var(&c.athenaPrice, "athena-price", engine.DefaultAthenaPrice, "Athena's `price` in dollars a TB scanned, for the cost estimates (it differs in some regions)")
 	fs.StringVar(&c.albPrice, "alb-price", "", "the ALB `prices` the cost panel and the cost command use, in dollars an hour and an LCU-hour, such as 0.0225,0.008 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
+	fs.StringVar(&c.nlbPrice, "nlb-price", "", "the NLB `prices` the cost command uses, in dollars an hour and an NLCU-hour, such as 0.0225,0.006 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
+	fs.StringVar(&c.elbPrice, "elb-price", "", "the Classic Load Balancer `prices` the cost panel and the cost command use, in dollars an hour and a GB processed, such as 0.025,0.008 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
 	fs.StringVar(&c.cfPrice, "cloudfront-price", "", "the CloudFront `prices` the cost panel and the cost command use, in dollars a GB out and 10,000 HTTPS and HTTP requests, such as 0.085,0.01,0.0075 (default: AWS's pay-as-you-go list prices of "+engine.CostPricesAsOf+", by each edge location's region and volume)")
 	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or the sign-in that \"ant auth login\" saved")
 	fs.StringVar(&c.teamAddr, "team", "", "team mode: also serve the web UI at this `address` (such as :8643, or 192.168.1.20:8643), over HTTPS only, to the people on the team list (local-athena team add NAME), each with a link of their own and the rights you gave them; every request there goes to an access log")
@@ -1341,15 +1346,26 @@ func (c *cli) exportFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every log table)")
 }
 
-// costPrices are --alb-price and --cloudfront-price, nil for neither.
+// costPrices are --alb-price, --nlb-price, --elb-price and
+// --cloudfront-price, nil for none.
 func (c cli) costPrices() (*engine.CostPrices, error) {
-	if c.albPrice == "" && c.cfPrice == "" {
+	if c.albPrice == "" && c.nlbPrice == "" && c.elbPrice == "" && c.cfPrice == "" {
 		return nil, nil
 	}
 	p := &engine.CostPrices{}
 	var err error
 	if c.albPrice != "" {
 		if p.ALB, err = engine.ParseALBPrice(c.albPrice); err != nil {
+			return nil, err
+		}
+	}
+	if c.nlbPrice != "" {
+		if p.NLB, err = engine.ParseNLBPrice(c.nlbPrice); err != nil {
+			return nil, err
+		}
+	}
+	if c.elbPrice != "" {
+		if p.ELB, err = engine.ParseELBPrice(c.elbPrice); err != nil {
 			return nil, err
 		}
 	}

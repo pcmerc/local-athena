@@ -117,6 +117,12 @@ func TestCostALB(t *testing.T) {
 	if !near(c.Total, 0.5+3*2) || !strings.Contains(c.Prices, "--alb-price") {
 		t.Fatalf("own prices: %+v", c)
 	}
+	// A filter's value is bound, not written into the SQL: one that would
+	// change a query matches nothing.
+	first.Filter.Group = "x' OR '1'='1"
+	if c, err = e.Cost(ctx, first); err != nil || len(c.Items) != 0 {
+		t.Fatalf("a quote in the filter: %+v %v", c, err)
+	}
 }
 
 // costCFLine is a CloudFront standard log line.
@@ -171,6 +177,12 @@ func TestCostCloudFront(t *testing.T) {
 	if !near(c.Total, wantOne+wantTwo) || !near(c.Series[0].Cost+c.Series[1].Cost, c.Total) || !near(c.Series[1].Cost, 0.085+0.01/1e4) {
 		t.Fatalf("totals: %+v", c)
 	}
+	// One distribution.
+	c, err = e.Cost(ctx, DashboardRequest{Table: "cloudfront_logs", From: base.Format(time.RFC3339), To: base.Add(2 * time.Hour).Format(time.RFC3339),
+		Filter: DashboardFilter{Group: d2}})
+	if err != nil || len(c.Items) != 1 || c.Items[0].Name != d2 || !near(c.Total, wantTwo) {
+		t.Fatalf("%s alone: %+v %v", d2, c, err)
+	}
 }
 
 func TestCloudFrontTiers(t *testing.T) {
@@ -215,5 +227,106 @@ func TestParseCostPrices(t *testing.T) {
 	}
 	if _, err := ParseCloudFrontPrice("1,2"); err == nil {
 		t.Error("cloudfront 1,2: no error")
+	}
+}
+
+// costNLBLine is an NLB TLS connection that closed at end, made at made
+// (zero: a version 1.0 line, without the time it was made).
+func costNLBLine(end, made time.Time, elb, client string, connMS int64, recv, sent int64, cert string) string {
+	l := fmt.Sprintf(`tls 2.0 %s %s listener/1 %s 10.0.0.1:443 %d 2 %d %d - %s - ECDHE-RSA-AES128-GCM-SHA256 tlsv12 x25519 ex.com - - -`,
+		end.Format("2006-01-02T15:04:05"), elb, client, connMS, recv, sent, cert)
+	if made.IsZero() {
+		return strings.Replace(l, "tls 2.0", "tls 1.0", 1)[:strings.LastIndex(l, " x25519")] + " - ex.com"
+	}
+	return l + " " + made.Format("2006-01-02T15:04:05")
+}
+
+func TestCostNLB(t *testing.T) {
+	dir := t.TempDir()
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 10, h, m, 0, 0, time.UTC) }
+	cert := "arn:aws:acm:eu-west-1:111111111111:certificate/x"
+	// lb-a, in eu-west-1 by its certificate: a connection made before the
+	// range and closed in it (3 GiB over an hour: 1.5 in the range), and
+	// one over the hour's end (1 GiB, half in each hour).
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/eu-west-1/2026/12/10/1_elasticloadbalancing_eu-west-1_net.nlb-a.1_20261210T1000Z_a.log.gz"),
+		costNLBLine(at(10, 30), at(9, 30), "net/nlb-a/1", "192.0.2.1:1000", 3600000, gib, 2*gib, cert),
+		costNLBLine(at(11, 10), at(10, 50), "net/nlb-a/1", "192.0.2.2:1000", 1200000, gib/2, gib/2, cert))
+	// lb-b: no certificate region, so its folder's; an old line with no
+	// time made, so its end less its 10 minutes.
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-2/2026/12/10/1_elasticloadbalancing_us-east-2_net.nlb-b.2_20261210T1100Z_b.log.gz"),
+		costNLBLine(at(11, 30), time.Time{}, "net/nlb-b/2", "192.0.2.3:1000", 600000, 0, 0, "-"))
+	e := open(t, Options{Source: dir})
+	ctx := context.Background()
+	if _, err := e.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.CostTables(); len(got) != 1 || got[0] != "nlb_logs" {
+		t.Fatalf("cost tables: %v", got)
+	}
+	req := DashboardRequest{Table: "nlb_logs", From: "2026-12-10T10:00:00Z", To: "2026-12-10T12:00:00Z"}
+	c, err := e.Cost(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Kind != "nlb" || len(c.Items) != 2 || !strings.HasPrefix(c.Assumptions[0], "TLS listeners only:") {
+		t.Fatalf("estimate: %+v", c)
+	}
+	a, b := c.Items[0], c.Items[1]
+	// 10:00: 2 GiB, 2 NLCUs; 11:00: 0.5 GiB.
+	if a.Name != "net/nlb-a/1" || a.Region != "eu-west-1" || a.Requests != 2 || !near(a.LCUHours, 2.5) || !near(a.PeakLCU, 2) ||
+		a.Driver != dimBytes || !near(a.HourCost, 2*0.0252) || !near(a.Total, 2*0.0252+2.5*0.006) {
+		t.Errorf("nlb-a: %+v", a)
+	}
+	if b.Name != "net/nlb-b/2" || b.Region != "us-east-2" || b.Driver != dimActive || !near(b.LCUHours, 600.0/3600/3000) ||
+		!near(b.AvgLCU[dimNewConns], 1.0/(50*3600)/2) {
+		t.Errorf("nlb-b: %+v", b)
+	}
+	if len(c.Series) != 2 || !near(c.Series[0].Cost, 0.0252+0.0225+2*0.006) {
+		t.Errorf("series: %+v", c.Series)
+	}
+	// One load balancer, and others' prices.
+	req.Filter = DashboardFilter{Group: "net/nlb-a/1", Status: "5xx"}
+	e.opts.CostPrices = &CostPrices{NLB: &ALBPrice{Hour: 1, LCU: 1}}
+	if c, err = e.Cost(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Items) != 1 || !near(c.Total, 2+2.5) || len(c.Ignored) != 1 || c.Ignored[0] != "status" || !strings.HasPrefix(c.Prices, "--nlb-price") {
+		t.Errorf("filtered: %+v", c)
+	}
+	// Bound, not written into the SQL.
+	req.Filter = DashboardFilter{Group: "x' OR elb IS NOT NULL OR '"}
+	if c, err = e.Cost(ctx, req); err != nil || len(c.Items) != 0 {
+		t.Errorf("a quote in the filter: %+v %v", c, err)
+	}
+}
+
+func TestCostClassic(t *testing.T) {
+	dir := t.TempDir()
+	line := func(at time.Time, recv, sent int64) string {
+		return fmt.Sprintf(`%s my-classic 192.0.2.1:2817 10.0.0.1:80 0.000073 0.001048 0.000057 200 200 %d %d "GET http://ex.com:80/ HTTP/1.1" "curl/8" - -`,
+			at.Format("2006-01-02T15:04:05.000000Z"), recv, sent)
+	}
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 10, h, m, 0, 0, time.UTC) }
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-west-2/2026/12/10/1_elasticloadbalancing_us-west-2_my-classic_20261210T1000Z_10.0.0.1_a.log.gz"),
+		line(at(10, 5), gib, gib/2), line(at(11, 5), 0, gib/2))
+	e := open(t, Options{Source: dir})
+	ctx := context.Background()
+	if _, err := e.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.Cost(ctx, DashboardRequest{Table: "elb_logs", From: "2026-12-10T10:00:00Z", To: "2026-12-10T12:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c == nil || c.Kind != "elb" || len(c.Items) != 1 {
+		t.Fatalf("estimate: %+v", c)
+	}
+	it := c.Items[0]
+	if it.Name != "my-classic" || it.Region != "us-west-2" || it.Requests != 2 || it.Bytes != 2*gib || !near(it.HourCost, 0.05) ||
+		!near(it.DataCost, 0.016) || !near(c.Total, 0.066) || !near(c.PerHour, 0.033) {
+		t.Errorf("classic: %+v", it)
+	}
+	if len(c.Series) != 2 || !near(c.Series[0].Cost, 0.025+1.5*0.008) || !near(c.Series[1].Cost, 0.025+0.5*0.008) {
+		t.Errorf("series: %+v", c.Series)
 	}
 }

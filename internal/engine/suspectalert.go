@@ -41,9 +41,8 @@ func parseSuspectsRule(s string) (AlertRule, bool, error) {
 	}
 	r := AlertRule{Text: "suspects", Metric: "suspects", Above: true, Window: defaultSuspectsWindow}
 	if m[1] != "" {
-		n, _ := strconv.Atoi(m[1])
-		r.Window = time.Duration(n) * map[string]time.Duration{"m": time.Minute, "h": time.Hour}[strings.ToLower(m[2])]
-		if r.Window < time.Minute || r.Window > 24*time.Hour {
+		var ok bool
+		if r.Window, ok = ruleWindow(m[1], m[2]); !ok {
 			return AlertRule{}, true, fmt.Errorf("alert %q: the window is from 1m to 24h", s)
 		}
 		if r.Window != defaultSuspectsWindow {
@@ -200,6 +199,34 @@ func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time
 func (e *Engine) checkSuspects(ctx context.Context, r AlertRule, t *tableSet, now time.Time, changes *[]AlertChange) {
 	list, newest, err := e.newestSuspects(ctx, t, r.Window)
 	win := fmtWindow(r.Window)
+	detail := fmt.Sprintf("%d flagged in the newest %s of logs", len(list), win)
+	if len(list) == 0 {
+		detail = "none flagged in the newest " + win + " of logs"
+	}
+	e.checkFresh(r, t, now, changes, suspectItems(list), newest, err, suspectsText, detail)
+}
+
+// A newItem is one thing a rule that tells of new things found (a
+// suspicious client, a new path): its key, told of once until forgotten,
+// and its words.
+type newItem struct{ key, text string }
+
+func suspectItems(list []suspect) []newItem {
+	out := make([]newItem, len(list))
+	for i, s := range list {
+		out[i] = newItem{key: s.client, text: s.String()}
+	}
+	return out
+}
+
+// checkFresh updates the state of a rule that tells of new things (each
+// one in list it hasn't told of in the last day): it fires while a check
+// finds some, again for every check that finds more, and resolves once a
+// check finds none (after the quiet time). err is the check's error, if
+// it failed; newest, the time of the newest log line it read.
+func (e *Engine) checkFresh(r AlertRule, t *tableSet, now time.Time, changes *[]AlertChange, list []newItem, newest time.Time, err error,
+	describe func([]newItem) string, detail string) {
+	win := fmtWindow(r.Window)
 	e.alertMu.Lock()
 	key := alertKey(r.Text, t.name)
 	st := e.alertState[key]
@@ -221,23 +248,19 @@ func (e *Engine) checkSuspects(ctx context.Context, r AlertRule, t *tableSet, no
 			delete(st.seen, c)
 		}
 	}
-	var fresh []suspect
+	var fresh []newItem
 	for _, s := range list {
-		if _, ok := st.seen[s.client]; !ok {
+		if _, ok := st.seen[s.key]; !ok {
 			fresh = append(fresh, s)
 		}
-		st.seen[s.client] = now
+		st.seen[s.key] = now
 	}
 	if len(st.seen) > maxSuspectsSeen {
 		forgetOldest(st.seen, len(st.seen)-maxSuspectsSeen)
 	}
 
 	n := len(fresh)
-	text := suspectsText(fresh)
-	detail := fmt.Sprintf("%d flagged in the newest %s of logs", len(list), win)
-	if len(list) == 0 {
-		detail = "none flagged in the newest " + win + " of logs"
-	}
+	text := describe(fresh)
 	st.value, st.detail, st.num, st.hasNum = text, detail, float64(n), true
 
 	firing := n > 0
@@ -305,21 +328,27 @@ func (e *Engine) checkSuspects(ctx context.Context, r AlertRule, t *tableSet, no
 
 // suspectsText says what a check found: the first few new suspicious
 // clients by name, and how many more.
-func suspectsText(fresh []suspect) string {
+func suspectsText(fresh []newItem) string {
+	return freshText(fresh, "new suspicious client", "no new suspicious clients", suspectsListed)
+}
+
+// freshText says what a check found: n of noun, the first listed of them
+// by name, and how many more; none if it found none.
+func freshText(fresh []newItem, noun, none string, listed int) string {
 	n := len(fresh)
 	if n == 0 {
-		return "no new suspicious clients"
+		return none
 	}
-	names := make([]string, 0, suspectsListed)
+	names := make([]string, 0, listed)
 	for i, s := range fresh {
-		if i == suspectsListed {
+		if i == listed {
 			break
 		}
-		names = append(names, s.String())
+		names = append(names, s.text)
 	}
-	text := fmt.Sprintf("%s: %s", plural(int64(n), "new suspicious client"), strings.Join(names, ", "))
-	if n > suspectsListed {
-		text += fmt.Sprintf(" and %d more", n-suspectsListed)
+	text := fmt.Sprintf("%s: %s", plural(int64(n), noun), strings.Join(names, ", "))
+	if n > listed {
+		text += fmt.Sprintf(" and %d more", n-listed)
 	}
 	return text
 }

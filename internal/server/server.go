@@ -995,7 +995,7 @@ func (s *Server) backtest(r *http.Request) (any, error) {
 	defer cancel()
 	res, err := s.Engine.Backtest(ctx, rules, o)
 	switch {
-	case errors.Is(err, engine.ErrBacktestTable):
+	case errors.Is(err, engine.ErrBacktestTable), errors.Is(err, engine.ErrBacktestCostTable):
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	case errors.Is(err, engine.ErrBacktestRange):
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "range"}
@@ -1023,8 +1023,8 @@ func (s *Server) suggestRoutes(r *http.Request) (any, error) {
 	return d, err
 }
 
-// cost is what the dashboard range's traffic cost on AWS, for ALB and
-// CloudFront tables: {"cost": null} for the others.
+// cost is what the dashboard range's traffic cost on AWS, for ALB, NLB,
+// Classic ELB and CloudFront tables: {"cost": null} for the others.
 func (s *Server) cost(r *http.Request) (any, error) {
 	var req engine.DashboardRequest
 	if err := decode(r, &req); err != nil {
