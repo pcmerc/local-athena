@@ -46,8 +46,11 @@ type Explanation struct {
 	SQL    string  `json:"sql"`
 	// Few is what the stretch's errors have in common, when it has only a
 	// few of them.
-	Few     *ExplainFew `json:"few,omitempty"`
-	Elapsed float64     `json:"elapsed_ms"`
+	Few *ExplainFew `json:"few,omitempty"`
+	// Health is how the load balancer's targets did in their health checks
+	// in the stretch; nil without logs of any made then.
+	Health  *ExplainHealth `json:"health,omitempty"`
+	Elapsed float64        `json:"elapsed_ms"`
 }
 
 // ExplainFigures are a period's requests, their rate per minute, 5xx and
@@ -152,6 +155,9 @@ WHERE {prev_where}`)), args...).Scan(&n, &bn, &n5, &bn5, &n4, &bn4, &p95, &bp95)
 	}
 	if x.Few, err = e.explainFew(ctx, few, rest, class+" "+unitOf(few, "responses"), "requests", cond,
 		httpDims(spec, e.opts.GeoIP != nil, sources), httpFiltered(req.Filter), q); err != nil {
+		return nil, explainErr(ctx, err)
+	}
+	if x.Health, err = e.explainHealth(ctx, sc, sf, st); err != nil {
 		return nil, explainErr(ctx, err)
 	}
 	x.Elapsed = float64(time.Since(started).Microseconds()) / 1000

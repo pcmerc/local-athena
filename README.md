@@ -1211,6 +1211,27 @@ It opens on the **Dashboard**, built for "what just happened?":
   target fails and every path fails with it, the target is listed, not each
   path. Click a row to filter by it. Over a long range a short spike can be
   lost; drag across it on a chart and pick **Explain this** (below).
+- <a id="application-errors"></a>**Application errors behind the 5xx**: with
+  [CloudWatch Logs](#straight-from-cloudwatch-logs) among the sources, the
+  errors your applications logged for the requests that failed, and how many
+  requests each one is behind. It [follows](#following-a-request-into-the-application-logs)
+  every request with a 5xx into the logs, as a trace does for one, and
+  counts it under the first error logged for it, since the later ones mostly
+  follow from that. Errors that differ only in their numbers and IDs are one
+  row, as on the CloudWatch board. Under a message is the warning that most
+  often came just before it: *Task timed out after # seconds*, after *no
+  answer from inventory.internal*. Click an error to see its lines on the
+  CloudWatch board over the same range, or **Trace** for the newest request
+  with it.
+  - The rows add up to every request that failed. Those with lines but no
+    error in them have a row, and so do those that no line names: the load
+    balancer may have answered itself, or the application doesn't log the
+    request's ID. When that is all of them, the panel says what to log.
+  - The filters pick the requests, so it can be for one path or target. With
+    a 4xx status picked, it is for those.
+  - It reads the newest 5,000 of the requests that failed, and says so when
+    there are more. The panel is there for the logs whose requests have an
+    ID: ALB, API Gateway, CloudFront, S3, Envoy and Cloudflare.
 - **New paths**: paths asked for in the range that no earlier log line went
   to, as the other panels group them (`/orders/{n}`, or your
   [routes](#route-rules)). They come in two groups. **Answered** paths got a
@@ -1404,6 +1425,14 @@ It opens on the **Dashboard**, built for "what just happened?":
   - Above the list, the stretch and the rest of the range side by side:
     requests, requests per minute, 5xx and 4xx rates, and p95, with the
     worse ones marked.
+  - For an ALB with its [health check logs](#alb-health-check-logs) here too,
+    **Health checks** says whether a target was failing them in the stretch,
+    why, since when, and how many of the 5xx were for requests sent to it:
+    *1 of the 3 targets checked in this stretch was failing its health
+    checks: requests sent to it got 30 of the 31 5xx.* When none was, it says
+    that, which rules it out. A single failed check doesn't count, nor does a
+    new target that failed only while it was starting. **Checks** opens the
+    target's own checks.
   - Click a row to filter the dashboard by it; the explanation follows the
     filters. **Zoom in** shows only the stretch, **Open in SQL** takes the
     query to the editor, and × closes it.
@@ -1830,6 +1859,9 @@ even lines with no ID in them. For a Lambda function, a line above them says
 how long it ran, its cold start and memory, and whether it timed out or
 crashed. So a 504 from API Gateway leads to the function's *Task timed out
 after 30.00 seconds* and what it was waiting for.
+
+For every request that failed at once, see
+[Application errors behind the 5xx](#application-errors) on the dashboard.
 
 It works from the other end too. Paste a Lambda request ID, or click **Trace**
 on the CloudWatch board's slowest invocations and latest errors, and the trace
@@ -3189,7 +3221,8 @@ Pick `alb_health_check_logs` on the dashboard for a
 [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) of the
 outages and the reasons for them. When the ALB's access logs are here too,
 the outages are also [marked on its charts](#the-browser-ui), next to the 5xx
-errors they caused. Watch them with rules such as `alb-health failed>10%`
+errors they caused, and [explaining a spike](#explain-a-spike) says which
+targets were failing then and how many of the errors they had. Watch them with rules such as `alb-health failed>10%`
 or `alb-health anomaly` ([Alerts](#alerts)).
 
 ### Web server and API Gateway logs
