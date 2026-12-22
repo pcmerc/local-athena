@@ -116,6 +116,7 @@ Examples:
   local-athena 's3://prod-logs/AWSLogs/111111111111/?profile=prod&label=prod' 's3://stage-logs/AWSLogs/222222222222/?profile=staging&label=staging'
   local-athena --sources accounts.txt --since 1d
   local-athena ./logs --follow --alert '5xx>2%' --maintenance 'Sun 02:00-04:00 Europe/Berlin'
+  local-athena s3://my-bucket/AWSLogs/123456789012/CloudTrail/ --follow --alert 'cloudtrail findings,cloudtrail denied>20' --notify env:SLACK_HOOK
   local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/ --keep 14d,20GB --keep-preview
 
 Flags take one dash or two (--follow and -follow are the same). Every flag
@@ -130,7 +131,7 @@ const backtestUsage = `Usage: local-athena backtest <folder | file | s3://bucket
 
 Replays alert rules over the logs, as --follow would have checked them while
 the logs came in: once a minute of logs (anomaly rules as each 5 minutes
-closes; suspects, newpaths and cost once a window), each rule over its window up to then, with
+closes; suspects, newpaths, findings, newerrors and cost once a window), each rule over its window up to then, with
 the same minimum of requests and the same quiet time (--alert-quiet). Says when each would have fired, for how long, how often,
 and the worst it measured: how close it came, if it never fired. An
 objective (--slo) is tested as its fast and slow burn alerts.
@@ -144,6 +145,7 @@ Examples:
   local-athena backtest ./logs --alert '/checkout p95>500ms' --alert-quiet 10m --since 7d
   local-athena backtest ./logs --slo 'availability=99.9%' --format json
   local-athena backtest ./logs --alert 'cost>2/h' --alert newpaths
+  local-athena backtest ./logs --alert 'cloudtrail findings' --alert 'cloudwatch errors>5%'
 
 Flags:
 `
@@ -328,7 +330,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer or distribution costing over $2 an hour over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; repeat it or separate rules with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer or distribution costing over $2 an hour over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, netfw, resolver or nlb) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%'; repeat it or separate rules with commas")
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack, Teams or Discord webhook, or any other HTTPS URL as JSON (slack:, teams:, discord: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
@@ -1133,6 +1135,9 @@ func runMain(args []string, mode string) error {
 		if err != nil {
 			return err
 		}
+		if len(e.Alerts()) > 0 {
+			warnUnwatched(e, "not checked")
+		}
 		return reportCheck(os.Stdout, e.Alerts(), slos, c.format == "json")
 	}
 
@@ -1299,6 +1304,7 @@ func runMain(args []string, mode string) error {
 				quiet = fmt.Sprintf("; resolved after %s clear.", shortDuration(c.alertQuiet))
 			}
 			eprintf("Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
+			warnUnwatched(e, "not watched yet")
 			for _, m := range e.MaintenanceStatus(time.Now()) {
 				eprintf("Maintenance %s: %s\n", m.Window, maintenanceText(m))
 			}
@@ -3140,7 +3146,16 @@ func runBacktest(ctx context.Context, w io.Writer, e *engine.Engine, c cli) erro
 	if err != nil {
 		return codeError{2, err}
 	}
+	warnUnwatched(e, "not tested")
 	return reportBacktest(w, res, e.AlertQuiet(), c.format == "json")
+}
+
+// warnUnwatched names the rules that no table loaded is watched by, on
+// stderr, so a rule for logs that aren't there doesn't pass for a quiet one.
+func warnUnwatched(e *engine.Engine, what string) {
+	if rules := e.Unwatched(); len(rules) > 0 {
+		eprintf("warning: %s, as none of their logs are loaded: %s\n", what, strings.Join(rules, ", "))
+	}
 }
 
 // backtestListed: how many of a rule's alerts the text report lists, the
@@ -3333,7 +3348,7 @@ func commas(n int) string {
 // objective's error budget, and ends with exit code 1 if any rule fires.
 func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, asJSON bool) error {
 	if len(alerts) == 0 {
-		return codeError{2, errors.New("nothing to check: the rules apply to HTTP logs (" + logformat.HTTPLogs + ") and there are none")}
+		return codeError{2, fmt.Errorf("nothing to check: %w", engine.ErrNoAlertTable)}
 	}
 	firing := 0
 	type result struct {

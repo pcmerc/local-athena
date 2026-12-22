@@ -187,7 +187,7 @@ func (e *Engine) Backtest(ctx context.Context, rules []AlertRule, o BacktestOpti
 	takes := func(t *tableSet) []AlertRule {
 		var out []AlertRule
 		for _, r := range rules {
-			if r.Metric == "cost" && costable(t) || r.Metric != "cost" && t.format.Dash != nil {
+			if r.watches(t) {
 				out = append(out, r)
 			}
 		}
@@ -204,6 +204,11 @@ func (e *Engine) Backtest(ctx context.Context, rules []AlertRule, o BacktestOpti
 	noTable := ErrBacktestTable
 	if !others || len(tables) > 0 {
 		noTable = ErrBacktestCostTable
+	}
+	if len(tables) == 0 && others {
+		if err := noBacktestTable(rules, e.tablesNow(), o.Table); err != nil {
+			return nil, err
+		}
 	}
 	if len(tables) == 0 || costRules && !costTables {
 		if o.Table != "" {
@@ -226,6 +231,7 @@ func (e *Engine) Backtest(ctx context.Context, rules []AlertRule, o BacktestOpti
 type btRun struct {
 	e     *Engine
 	t     *tableSet
+	rules []AlertRule
 	quiet time.Duration
 	// first: the table's first log entry; [from, to): the logs replayed.
 	first, from, to time.Time
@@ -256,7 +262,7 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 	if lo == nil || hi == nil {
 		return fail("no logs"), nil
 	}
-	b := &btRun{e: e, t: t, quiet: e.opts.AlertQuiet, first: lo.UTC(), series: map[string]*minuteSeries{}, thresholds: map[string][]float64{}}
+	b := &btRun{e: e, t: t, rules: rules, quiet: e.opts.AlertQuiet, first: lo.UTC(), series: map[string]*minuteSeries{}, thresholds: map[string][]float64{}}
 	b.from, b.to = b.first, hi.UTC().Add(time.Microsecond)
 	if !o.From.IsZero() && o.From.After(b.from) {
 		b.from = o.From.UTC()
@@ -285,14 +291,14 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 				route := r.slo.Route
 				b.thresholds[route] = append(b.thresholds[route], r.slo.Threshold)
 			}
-		case r.Metric != "stale" && r.Metric != "suspects" && r.Metric != "newpaths" && r.Metric != "anomaly" && r.Metric != "cost":
+		case r.Metric != "stale" && !r.tellsNew() && r.Metric != "anomaly" && r.Metric != "cost":
 			b.lookback = max(b.lookback, r.Window)
 		}
 	}
 	// Every request a minute, for the rules that count them.
 	var all *minuteSeries
 	for _, r := range rules {
-		if r.slo != nil || r.Metric != "suspects" && r.Metric != "newpaths" && r.Metric != "cost" {
+		if r.slo != nil || !r.tellsNew() && r.Metric != "cost" {
 			var err error
 			if all, err = b.minutes(ctx, ""); err != nil {
 				return nil, err
@@ -312,6 +318,8 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 			err = b.replaySuspects(ctx, r, res)
 		case r.Metric == "newpaths":
 			err = b.replayNewPaths(ctx, r, res)
+		case r.Metric == "findings" || r.Metric == "newerrors":
+			err = b.replayBoardFresh(ctx, r, res)
 		case r.Metric == "cost":
 			err = b.replayCost(ctx, r, res)
 		case r.Metric == "anomaly":
@@ -356,9 +364,27 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 	for i := range out {
 		if out[i].Unknown > 0 && out[i].UnknownWhy == "" {
 			out[i].UnknownWhy = "too few requests"
+			if b := boardRules[rules[i].Kind]; b != nil {
+				out[i].UnknownWhy = "too few " + b.unit
+				if m := b.metric(rules[i].Metric); m == nil {
+					out[i].UnknownWhy = "too few " + b.latMany
+				} else if m.of != "" {
+					out[i].UnknownWhy = "too few " + m.ofMany
+				}
+			}
 		}
 	}
 	return out, nil
+}
+
+// tellsNew says whether a rule tells of new things, rather than measures
+// a figure.
+func (r AlertRule) tellsNew() bool {
+	switch r.Metric {
+	case "suspects", "newpaths", "findings", "newerrors":
+		return true
+	}
+	return false
 }
 
 func addNote(res *Backtest, s string) {
@@ -382,6 +408,18 @@ type minuteSeries struct {
 	// lo and hi: for every request's series, each minute's first and last
 	// log entry, µs from the epoch (0 for none).
 	lo, hi []int64
+	// boardOf and boardHits: for the rules with a Kind, by their text, the
+	// rows a share is of and those the rule watches.
+	boardOf, boardHits map[string][]int64
+}
+
+// runningTotals turns counts into the totals before each.
+func runningTotals(v []int64) []int64 {
+	p := make([]int64, len(v)+1)
+	for i, x := range v {
+		p[i+1] = p[i] + x
+	}
+	return p
 }
 
 func unixMinute(t time.Time) int64 { return floorDiv(t.UnixMicro(), 60e6) }
@@ -409,6 +447,13 @@ func (m *minuteSeries) has(x int64) bool { return m.sum(m.n, x, x+1) > 0 }
 func (b *btRun) minutes(ctx context.Context, route string) (*minuteSeries, error) {
 	if ms := b.series[route]; ms != nil {
 		return ms, nil
+	}
+	if b.t.format.Dash == nil {
+		ms, err := b.boardMinutes(ctx)
+		if err == nil {
+			b.series[route] = ms
+		}
+		return ms, err
 	}
 	spec := b.t.format.Dash
 	from := b.from.Add(-b.lookback)
@@ -471,17 +516,10 @@ func (b *btRun) minutes(ctx context.Context, route string) (*minuteSeries, error
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	running := func(v []int64) []int64 {
-		p := make([]int64, len(v)+1)
-		for i, x := range v {
-			p[i+1] = p[i] + x
-		}
-		return p
-	}
-	ms.n, ms.s5, ms.s4, ms.ok, ms.nst = running(raw[0]), running(raw[1]), running(raw[2]), running(raw[3]), running(raw[4])
-	ms.logins, ms.loginFails = running(raw[5]), running(raw[6])
+	ms.n, ms.s5, ms.s4, ms.ok, ms.nst = runningTotals(raw[0]), runningTotals(raw[1]), runningTotals(raw[2]), runningTotals(raw[3]), runningTotals(raw[4])
+	ms.logins, ms.loginFails = runningTotals(raw[5]), runningTotals(raw[6])
 	for k, x := range thr {
-		ms.bad[x] = running(raw[7+k])
+		ms.bad[x] = runningTotals(raw[7+k])
 	}
 	b.series[route] = ms
 	return ms, nil
@@ -639,8 +677,13 @@ func (b *btRun) replayCounts(r AlertRule, ms, all *minuteSeries, res *Backtest) 
 			st.step(now, prev)
 			continue
 		}
-		ws := windowStats{requests: ms.sum(ms.n, s-w, s), s5xx: ms.sum(ms.s5, s-w, s), s4xx: ms.sum(ms.s4, s-w, s), ok: ms.sum(ms.ok, s-w, s),
-			logins: ms.sum(ms.logins, s-w, s), loginFails: ms.sum(ms.loginFails, s-w, s)}
+		var ws windowStats
+		if r.Kind != "" {
+			ws.of, ws.hits = ms.sum(ms.boardOf[r.Text], s-w, s), ms.sum(ms.boardHits[r.Text], s-w, s)
+		} else {
+			ws = windowStats{requests: ms.sum(ms.n, s-w, s), s5xx: ms.sum(ms.s5, s-w, s), s4xx: ms.sum(ms.s4, s-w, s), ok: ms.sum(ms.ok, s-w, s),
+				logins: ms.sum(ms.logins, s-w, s), loginFails: ms.sum(ms.loginFails, s-w, s)}
+		}
 		v, text, _, ok := r.measure(ws, now)
 		prev, have = measurement{v, text, ok}, true
 		st.step(now, prev)
@@ -771,6 +814,9 @@ func (b *btRun) replayPercentiles(ctx context.Context, route string, rules []Ale
 		return nil
 	}
 	spec := b.t.format.Dash
+	if spec == nil {
+		spec = &logformat.Dash{Latency: boardRules[strings.ToLower(b.t.format.Name)].lat}
+	}
 	lat := "(" + spec.Latency + ")"
 	from := minuteTime(ms.start)
 	q, args := b.e.withRouteArg(spec, route, fmt.Sprintf(`SELECT epoch_ms(time) // 60000, %s, count(*)

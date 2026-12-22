@@ -2040,6 +2040,17 @@
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
     "anomaly", "suspects", "newpaths", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+  // The rules to suggest on a board: they start with its kind of log.
+  const BT_BOARD_EXAMPLES = {
+    waf: ["waf blocked>10%", "waf blocked>500/5m", "waf challenged>50", "waf stale>1h"],
+    vpc: ["vpc rejected>20%", "vpc rejected>1000/5m", "vpc stale>1h"],
+    netfw: ["netfw alerts>20", "netfw blocked>0", "netfw stale>1h"],
+    resolver: ["resolver nxdomain>20%", "resolver servfail>5%", "resolver blocked>0", "resolver stale>1h"],
+    nlb: ["nlb failed>5%", "nlb alerts>20", "nlb connections<10/1h", "cost>2/h"],
+    cloudtrail: ["cloudtrail findings", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h"],
+    cloudwatch: ["cloudwatch newerrors", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s"],
+  };
+  const btBoard = () => (dashData && BT_BOARD_EXAMPLES[dashData.kind]) ? dashData.kind : "";
   const btNote = (text, error = true) => { $("bt-note").classList.toggle("error", error); $("bt-note").textContent = text; };
   function btSpans(t0, bucketMs) {
     if (!btShown || !dashData || btShown.table !== dashData.table) return [];
@@ -2054,13 +2065,18 @@
     closeEvents(false);
     const dl = $("bt-rules"), seen = new Set();
     dl.replaceChildren();
-    for (const r of [...((info && info.rules) || []), ...BT_EXAMPLES]) {
-      if (seen.has(r)) continue;
+    const kind = btBoard();
+    $("bt-rule").placeholder = kind ? BT_BOARD_EXAMPLES[kind][0] : "5xx>2%";
+    $("bt-takes").textContent = kind ? `(as --alert takes it, starting with ${kind})` : "(as --alert or --slo takes it)";
+    for (const r of [...((info && info.rules) || []), ...(kind ? BT_BOARD_EXAMPLES[kind] : BT_EXAMPLES)]) {
+      // Only rules that watch these logs: on a board, those of its kind.
+      const of = Object.keys(BT_BOARD_EXAMPLES).find((k) => r.startsWith(k + " ")) || "";
+      if (seen.has(r) || of !== kind && !(kind === "nlb" && r.startsWith("cost"))) continue;
       seen.add(r);
       dl.append(el("option", { value: r }));
     }
     const filters = Object.keys(dash.filter).filter((k) => k !== "source");
-    if (!btBusy && !$("bt-results").childElementCount) btNote(filters.length ? "A rule reads every request (or its route's), not the filters on show." : "", false);
+    if (!btBusy && !$("bt-results").childElementCount) btNote(!filters.length ? "" : kind ? "A rule reads all of these logs, not the filters on show." : "A rule reads every request (or its route's), not the filters on show.", false);
     btPop.classList.remove("hidden");
     btBtn.setAttribute("aria-expanded", "true");
     $("bt-rule").focus();
@@ -2670,9 +2686,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("dash-back").disabled = !dashHistory.length;
     const d = dashData;
     const httpDash = !!d && (!d.kind || d.kind === "http");
-    $("bt-wrap").classList.toggle("hidden", !httpDash);
+    $("bt-wrap").classList.toggle("hidden", !httpDash && !btBoard());
     $("dash-replay").classList.toggle("hidden", !httpDash || !can("sql"));
-    if (!httpDash) closeBT(false);
+    if (!httpDash && !btBoard()) closeBT(false);
     document.querySelectorAll("#dash-presets button").forEach((b) => {
       const last = +b.dataset.last;
       b.classList.toggle("active", dash.last === last);
@@ -3394,8 +3410,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
       if (overlays[id] && overlays[id].length) lg.append(sideLegend({ requests: "requests", errors: "5xx %", latency: "p95" }[id], overlays[id][0].cls));
       if (id === "latency" && dashData.approx) lg.append(el("span", { class: "lg muted", title: APPROX_NOTE, text: "≈ from per-minute summaries" }));
-      if (id === "errors" && spans.length) lg.append(el("span", { class: "lg", title: "When the rule tested (Test an alert) would have been firing" },
-        el("i", { class: "c-fired" }), "would have fired: " + btShown.rule));
+      if (id === "errors" && spans.length) lg.append(firedLegend());
     }
     let peak = -1;
     pts.forEach((p, i) => { if (p.s5xx > 0 && (peak < 0 || p.r5 > pts[peak].r5)) peak = i; });
@@ -3404,6 +3419,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     charts.pts = pts;
     charts.bucketMs = bucketMs;
   }
+
+  // The legend's entry for the shading of Test an alert.
+  const firedLegend = () => el("span", { class: "lg", title: "When the rule tested (Test an alert) would have been firing" },
+    el("i", { class: "c-fired" }), "would have fired: " + btShown.rule);
 
   // The legend's entry for side by side's dashed line of what, in its
   // colour (cls) when it is one series'.
@@ -4260,17 +4279,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const bucketMs = d.bucket_seconds * 1000;
     const t0 = pts.length ? pts[0].t.getTime() : 0;
     const marks = currentMarks().map((m) => ({ ...m, pos: (m.time.getTime() - t0) / bucketMs })).filter((m) => m.pos >= 0 && m.pos < pts.length);
+    const spans = btSpans(t0, bucketMs).filter((s) => s.b > 0 && s.a < pts.length);
     $("board-a-title").textContent = spec.stackTitle;
     $("board-a-sub").textContent = spec.stackSub;
     $("board-b-title").textContent = spec.lineTitle;
     // Side by side: the total, and each line, dashed.
     const overA = sideLine(pts, "total", "c-side"), overB = spec.line.flatMap((x) => sideLine(pts, x.key, x.cls));
-    charts.push(drawChart($("chart-board-a"), pts, spec.stack, { stacked: true, fmt: fmtCompact, marks, markLabels: true, overlay: overA }));
-    charts.push(drawChart($("chart-board-b"), pts, spec.line, { fmt: spec.lineFmt, marks, overlay: overB }));
+    charts.push(drawChart($("chart-board-a"), pts, spec.stack, { stacked: true, fmt: fmtCompact, marks, markLabels: true, spans, overlay: overA }));
+    charts.push(drawChart($("chart-board-b"), pts, spec.line, { fmt: spec.lineFmt, marks, spans, overlay: overB }));
     for (const [id, series, over, what] of [["board-a", spec.stack, overA, spec.stackTitle.toLowerCase()], ["board-b", spec.line, overB, spec.line.map((x) => x.label).join(", ")]]) {
       const lg = document.querySelector(`.legend[data-for="${id}"]`);
       lg.replaceChildren(...series.map((x) => el("span", { class: "lg" }, el("i", { class: x.cls }), x.label)));
       if (over.length) lg.append(sideLegend(what, over.length === 1 ? over[0].cls : ""));
+      if (id === "board-b" && spans.length) lg.append(firedLegend());
     }
     const worst = spec.worst;
     let peak = -1;
@@ -4376,6 +4397,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const total = [label, p[key] || 0];
     showTip(ev,
       el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
+      ...(btFiring(p.t, end) ? [el("div", { class: "bt-tip", text: "Would have fired: " + btShown.rule })] : []),
       tipRow("", total[0], fmtInt(total[1])),
       ...spec.stack.filter((x) => p[x.key]).map((x) => tipRow(x.cls, x.label, fmtInt(p[x.key]))),
       ...spec.line.map((x) => tipRow(x.cls, x.label, spec.lineFmt(p[x.key]))),

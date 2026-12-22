@@ -115,3 +115,27 @@ func TestCategory(t *testing.T) {
 		t.Error("read past MaxURL")
 	}
 }
+
+func TestMaskText(t *testing.T) {
+	for in, want := range map[string]string{
+		"payment failed for order #":                              "payment failed for order #",
+		"password=hunter2 for bob":                                "password={secret} for bob",
+		"db_password: \"two words\", next":                        "db_password: {secret}, next",
+		`{"api_key":"k-123","user":"bob"}`:                        `{"api_key":{secret},"user":"bob"}`,
+		`{"clientSecret": 'x y' }`:                                `{"clientSecret": {secret} }`,
+		"GET /x?token=abc&page=2":                                 "GET /x?token={secret}&page=2",
+		"Authorization: Bearer abc.def.ghi rejected":              "Authorization: {secret} rejected",
+		"sent Bearer abcdefgh#ij to upstream":                     "sent Bearer {secret} to upstream",
+		"dial postgres://app:s3cret@db.internal:5432/shop failed": "dial postgres://app:{secret}@db.internal:5432/shop failed",
+		// Numbers may be # by now.
+		"key AKIAIOSFODNN#EXAMPLE is not valid":                "key {secret} is not valid",
+		"bad key wJalrXUtnFEMI#K#MDENGbPxRfiCYEXAMPLEKEY":      "bad key {secret}",
+		"NoSuchElementException in OrderServiceImplementation": "NoSuchElementException in OrderServiceImplementation",
+		"Task timed out after #.# seconds":                     "Task timed out after #.# seconds",
+		"":                                                     "",
+	} {
+		if got := MaskText(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

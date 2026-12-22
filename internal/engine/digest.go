@@ -13,12 +13,14 @@ import (
 
 // Digest is a day of logs in brief, for the daily digest: for each HTTP
 // table the requests, 5xx rate and p95 against the period before, the
-// paths with the most 5xx, the suspicious clients and the deploys; then the
+// paths with the most 5xx, the suspicious clients and the deploys; for each
+// table with a board, its own figures (digestboard.go); then the
 // period's alerts and how the objectives stand.
 type Digest struct {
 	From   time.Time      `json:"from"`
 	To     time.Time      `json:"to"`
 	Tables []DigestTable  `json:"tables"`
+	Boards []DigestBoard  `json:"boards,omitempty"`
 	Alerts []AlertEpisode `json:"alerts"`
 	SLOs   []SLOStatus    `json:"slos,omitempty"`
 }
@@ -45,6 +47,9 @@ type DigestTable struct {
 	Error        string   `json:"error,omitempty"`
 }
 
+// digestDay is how a digest writes a time.
+const digestDay = "Mon 2 Jan 15:04"
+
 // DigestPath is a path and its 5xx.
 type DigestPath struct {
 	Path     string `json:"path"`
@@ -58,7 +63,7 @@ const (
 	maxDigestPath  = 80 // runes of a path a digest shows
 )
 
-// Digest sums up [from, to) of every HTTP table, comparing it with as long
+// Digest sums up [from, to) of every table with a dashboard, comparing it with as long
 // a period before. A table that can't be read says why in its Error, and
 // the rest still come.
 func (e *Engine) Digest(ctx context.Context, from, to time.Time) (*Digest, error) {
@@ -68,6 +73,17 @@ func (e *Engine) Digest(ctx context.Context, from, to time.Time) (*Digest, error
 	d := &Digest{From: from, To: to, Tables: []DigestTable{}, Alerts: []AlertEpisode{}}
 	for _, t := range e.tablesNow() {
 		if t.format.Dash == nil {
+			if boardRules[strings.ToLower(t.format.Name)] == nil {
+				continue
+			}
+			db, err := e.digestBoard(ctx, t, from, to)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				db.Error = err.Error()
+			}
+			d.Boards = append(d.Boards, db)
 			continue
 		}
 		dt, err := e.digestTable(ctx, t, from, to)
@@ -209,11 +225,10 @@ func plainPath(p string) string {
 // are in backticks (and hold none); all else is local-athena's own words,
 // names and numbers.
 func (d *Digest) Lines() []string {
-	const day = "Mon 2 Jan 15:04"
-	head := fmt.Sprintf("Daily digest, %s to %s", d.From.Format(day), d.To.Format(day+" MST"))
+	head := fmt.Sprintf("Daily digest, %s to %s", d.From.Format(digestDay), d.To.Format(digestDay+" MST"))
 	out := []string{head}
-	if len(d.Tables) == 0 {
-		out = append(out, "No HTTP logs to sum up. The digest covers "+logformat.HTTPLogs+" logs.")
+	if len(d.Tables) == 0 && len(d.Boards) == 0 {
+		out = append(out, "No logs to sum up. The digest covers "+logformat.HTTPLogs+", "+boardLogs+".")
 	}
 	for _, t := range d.Tables {
 		switch {
@@ -221,11 +236,7 @@ func (d *Digest) Lines() []string {
 			out = append(out, fmt.Sprintf("%s: can't sum it up: %s", t.Table, oneLine(t.Error)))
 			continue
 		case t.Requests == 0:
-			newest := "none at all"
-			if at, err := time.Parse(time.RFC3339, t.Newest); err == nil {
-				newest = "the newest is from " + at.In(d.To.Location()).Format(day+" MST")
-			}
-			out = append(out, fmt.Sprintf("%s: no logs in this period (%s)", t.Table, newest))
+			out = append(out, noLogsLine(t.Table, t.Newest, d.To.Location()))
 			continue
 		}
 		parts := []string{commas(t.Requests) + " requests" + change(t.Requests, t.PrevRequests)}
@@ -266,6 +277,9 @@ func (d *Digest) Lines() []string {
 		if t.Deploys > 0 {
 			out = append(out, "  "+plural(int64(t.Deploys), "target change")+" (deploys, scaling or failing health checks)")
 		}
+	}
+	for _, b := range d.Boards {
+		out = append(out, b.lines(d.To.Location())...)
 	}
 	if len(d.Alerts) == 0 {
 		out = append(out, "No alerts.")

@@ -461,6 +461,54 @@ the route's requests in it. `stale` and `suspects` are about a whole table,
 so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
 (84 timed requests to /checkout in the newest 5 min of logs) in alb_logs`)
 
+**Other logs.** The rules above watch HTTP logs. For the logs with
+[boards of their own](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs),
+put the kind of log before the rule, with a space:
+
+```bash
+local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/lambda/*' --since 7d --follow \
+  --alert 'cloudtrail findings,cloudtrail denied>20,cloudwatch newerrors,cloudwatch errors>5%'
+```
+
+| Logs | What a rule can watch |
+|---|---|
+| `cloudtrail` | `findings`, `denied`, `failed`, `changes`, `root` (calls by the root user), `signins` (failed console sign-ins), `calls` |
+| `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events` |
+| `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `requests` |
+| `vpc` | `rejected`, `flows` |
+| `netfw` | `alerts`, `blocked`, `events` |
+| `resolver` | `nxdomain`, `servfail`, `blocked` (by DNS Firewall), `queries` |
+| `nlb` | `failed` (TLS handshakes), `alerts` (TLS alerts), `connections` |
+
+- Each is a number (`cloudtrail denied>20`) or a share (`waf blocked>10%`),
+  with a window after a slash (`vpc rejected>1000/5m`). A share needs 20 log
+  lines to judge, and is of all the logs of that kind, except that
+  `signins` is of the console sign-ins and `timeouts` and `crashes` are of
+  the Lambda invocations.
+- The window is **15 minutes** unless you give one, not 5: AWS delivers
+  these logs later and in larger batches.
+- `stale` works for each too (`cloudtrail stale>2h`).
+- `cloudtrail findings` tells of each new call that the board's **Worth a
+  look** lists: the root user, logging or detection turned off, a security
+  group opened to everyone, a console sign-in without MFA, and changes to
+  credentials, permissions, bucket access or keys. It says what, who and
+  from where, once a day for the same call by the same caller. A failed
+  sign-in alone isn't one: `signins` counts those.
+- `cloudwatch newerrors` tells of each error message that no earlier log
+  line has, with numbers and IDs taken out (`#`), so it needs logs from
+  before to compare with: `--since 7d` rather than `1d`. What looks like a
+  password, key or token in a message is hidden (`{secret}`), but the rest
+  is what your application logged, so mind where `--notify` sends it.
+- Both look back an hour (`cloudtrail findings/24h` for longer), and always
+  to an hour before the last check, so a file that comes late, or a laptop
+  that slept, doesn't hide one.
+- A rule for logs that aren't loaded isn't watched, and local-athena says
+  so at the start.
+
+```text
+Alert cloudtrail findings: 1 new finding: logging or detection turned off (`StopLogging` on `main-trail` by `alice` from 203.0.113.50), in the newest 1 h of logs in cloudtrail_logs
+```
+
 #### Silences and maintenance windows
 
 A deploy, a migration or a known outage brings alerts you already expect.
@@ -660,6 +708,20 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   [objective](#objectives-and-error-budgets) stands. A table with no logs in
   the day says when its newest entry is from, which is how a stopped log
   delivery shows.
+- For each table with a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs):
+  how many log lines, the figures its [alert rules](#alerts) know (what the
+  WAF blocked, denied calls, errors…) against the day before, and what most
+  of them were. CloudTrail adds the calls worth a look, and CloudWatch the
+  errors that no earlier log line has:
+
+  ```text
+  cloudtrail_logs: 5,016 calls (as many as the day before) · 646 changes (was 676) · denied 13.1% (was 12.6%) · 6 failed console sign-ins (was 0)
+    Most denied: `audit-bot` 649, `alice` 6
+    Worth a look: root user (`ConsoleLogin` from 198.51.100.77); logging or detection turned off (`StopLogging` on `main-trail` by `alice` from 203.0.113.50); …; and 2 more
+  cloudwatch_logs: 5,013 events (as many as the day before) · errors 0.7% (was 0.1%) · 9 Lambda timeouts (was 0) · 2 Lambda crashes (was 0) · Lambda p95 1.17 s (was 999 ms)
+    Most errors: `checkout failed: invocation of checkout timed out or failed` 11, `Task timed out after # seconds` 9, `Error: card declined for order #` 7
+    4 new errors: `checkout failed: invocation of checkout timed out or failed` (11 in `/ecs/demo-app`); `Task timed out after # seconds` (9 in `/aws/lambda/checkout`); …; and 1 more
+  ```
 - The time is `HH:MM` on this machine's clock, or with a time zone after it
   (`'18:30 UTC'`, `'09:00 America/New_York'`). The day runs from that time
   yesterday to that time today, 23 or 25 hours when the clocks change. A
@@ -671,9 +733,10 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   terminal prints it too. Slack and Teams get it as a message, email as a
   mail; JSON webhooks get `"type": "digest"`, the text in `message`, and
   the figures in `digest`.
-- Like alerts, it carries no request from the logs: counts, names, and
-  addresses only, with paths in backticks (where Slack makes no links or
-  mentions of them). In Docker, `LOCAL_ATHENA_DIGEST='09:00 Europe/Berlin'`.
+- Like alerts, it carries no log line whole: counts, names and addresses,
+  with paths, callers and error messages in backticks (where Slack makes no
+  links or mentions of them), cut short, and with what looks like a
+  password, key or token in a message hidden. In Docker, `LOCAL_ATHENA_DIGEST='09:00 Europe/Berlin'`.
 
 #### Checking from a script
 
@@ -734,6 +797,8 @@ Here a 2% threshold would have paged all week (the sample runs at about 3%
 - Every kind of rule can be tested: counts and percentiles, per route
   (`/checkout p95>500ms`), `stale`, `anomaly`, `suspects`, and objectives:
   `--slo 'availability=99.9%'` is tested as its fast and slow burn alerts.
+  So can the rules for other logs (`cloudtrail denied>20`, `cloudwatch
+  newerrors`); `findings` and `newerrors` are checked as `suspects` is.
 - Percentiles are worked out from a fine histogram, within 1% of the exact
   figure. `anomaly` rules are checked as each 5 minutes of logs closes,
   against the same normal ranges a live check reads. `suspects` is checked
@@ -1337,6 +1402,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   fired, for how long, and how close it came if it never did. The rules you
   run with are suggested. Each time it would have fired is listed, and
   shaded on the charts (and named in the tooltip); click one to zoom to it.
+  On the [boards](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs)
+  it takes the rules for their kind of log, such as `waf blocked>10%`.
   A rule reads every request of the table (or of its route), whatever the
   filters on show. One test runs at a time, for at most 2 minutes.
 - **Report** saves the dashboard as on show for a postmortem or a ticket:

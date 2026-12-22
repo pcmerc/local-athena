@@ -226,6 +226,35 @@ func Mask(raw string) string {
 	return b.String()
 }
 
+var (
+	// A credential named before its value, as messages and dumps write
+	// one: password=…, "api_key": "…", Authorization: Bearer ….
+	namedRe = regexp.MustCompile(`(?i)([A-Za-z0-9_.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?|cookie|session[_-]?id)["']?\s*[:=]\s*)` +
+		`("[^"]*"?|'[^']*'?|(?:Bearer|Basic|Digest)\s+[^\s"',;]+|[^\s"',;&]+)`)
+	bearerRe = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9+/_=.#-]{8,}`)
+	userRe   = regexp.MustCompile(`(://[^\s/:@]*:)[^\s/@]+@`)
+	awsRe    = regexp.MustCompile(`\b(AKIA|ASIA|ABIA|ACCA)[A-Z0-9#]{4,}`)
+	wordRe   = regexp.MustCompile(`[A-Za-z0-9+=_#-]{20,}`)
+)
+
+// MaskText is a line of text, such as a log's message, with what looks like
+// a credential in it hidden: a value after a name such as password or
+// token, a URL's password, a key known by its look, and any long run of
+// upper and lower case letters with digits among them. Numbers may have
+// been written as # already.
+func MaskText(s string) string {
+	s = userRe.ReplaceAllString(s, "${1}"+Masked+"@")
+	s = namedRe.ReplaceAllString(s, "${1}"+Masked)
+	s = bearerRe.ReplaceAllString(s, "${1} "+Masked)
+	s = awsRe.ReplaceAllLiteralString(maskLook(s), Masked)
+	return wordRe.ReplaceAllStringFunc(s, func(w string) string {
+		if strings.ContainsAny(w, "0123456789#") && strings.ContainsFunc(w, unicode.IsUpper) && strings.ContainsFunc(w, unicode.IsLower) {
+			return Masked
+		}
+		return w
+	})
+}
+
 // maskLook hides the keys and tokens s holds by their look.
 func maskLook(s string) string {
 	s = jwtRe.ReplaceAllLiteralString(s, Masked)
