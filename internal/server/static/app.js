@@ -1879,6 +1879,8 @@
     const secs = (parseTs(h.until) - parseTs(h.time)) / 1000;
     return [h.reason, h.target_group, `${fmtInt(h.failed)} checks${secs >= 60 ? " over " + fmtSpan(secs) : ""}${h.nodes === 1 ? ", from one load balancer node" : ""}`, h.state].filter(Boolean).join(" · ");
   }
+  // openChecks shows an outage's target on the health check board.
+  const openChecks = (h) => setDash({ ...DASH_DEFAULT, table: h.table, from: dashData.from, to: dashData.to, filter: { target: h.target } });
   // How a mark is drawn: found in the logs, a CloudTrail change, failed
   // health checks, or from a link.
   const markClass = (m) => m.cloudtrail ? " detected infra" : m.health ? " detected health" : m.detected ? " detected" : m.link ? " link" : "";
@@ -1936,7 +1938,7 @@
           li.classList.add("health");
           what.append(el("span", { class: "sub", text: m.detail }));
           li.append(el("button", { type: "button", text: "Checks", title: "Open this target's health checks in this range",
-            onclick: () => { closeEvents(false); setDash({ ...DASH_DEFAULT, table: m.health.table, from: dashData.from, to: dashData.to, filter: { target: m.health.target } }); } }));
+            onclick: () => { closeEvents(false); openChecks(m.health); } }));
         } else li.append(el("span", { class: "src", text: markSource(m), title: m.detail }));
       } else if (m.link) {
         li.append(el("span", { class: "src", text: "from the link" }));
@@ -2403,7 +2405,15 @@
   function explainPanels() {
     const box = $("explain");
     if (!xData || !dash.xfrom || box.classList.contains("hidden")) return [];
-    const few = xData.few, out = [explainPanel(box)];
+    const few = xData.few, health = xData.health, out = [explainPanel(box)];
+    if (health) {
+      const raw = healthRows(health).map((o) => HEALTH_COLS.map(([k]) => o[k]));
+      const cols = HEALTH_COLS.map(([k, n], i) => ({ name: n, i, numeric: ["failed", "bad", "requests"].includes(k) }));
+      out.push({
+        id: "explain-health", wide: true, title: "Health checks in the stretch explained", hint: health.outages.length ? healthSentence(health) : "", empty: healthSentence(health),
+        cols, rows: raw.map((r) => r.map((v) => panelCell(v))), bars: -1, raw, sql: "", columns: HEALTH_COLS.map(([k]) => k), cell: panelCell,
+      });
+    }
     if (few) {
       const f = few.result || { columns: [], types: [], rows: [] }, hide = f.columns.indexOf("filter_key"), names = fewNames(xData);
       const cols = f.columns.map((c, i) => ({ name: names[c] || c, i, numeric: false })).filter((c) => c.i !== hide);
@@ -3570,6 +3580,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       empty: () => num(rowsOf(dashData.panels.totals.result)[0].prev_requests) ?
         `Nothing stands out against ${compareName(dashData, true)}.` + " To look at a spike, drag across it on a chart and pick Explain this: it is compared with the rest of the range." :
         `There are no logs in ${compareName(dashData, true)} to compare this range with.` },
+    { id: "app_errors", title: () => `Application errors behind the ${failedName()}`, valueCol: "pattern", wide: true, wrap: "pattern", sub: "warning_before",
+      subText: (v) => v === "-" ? "" : "after the warning: " + v, hide: ["found", "time", "client_ip", "trace_id", "request_id", "requestid"],
+      hint: () => `The first error the applications logged for each request that failed (${failedName()}), from the CloudWatch Logs lines that name it by one of its IDs. Each request counts once.` +
+        appErrorsMore() + " Click an error to see its lines on the CloudWatch board, or Trace for all that was logged about the newest request with it.",
+      note: () => appErrorsNote(), open: (res, r) => openAppError(res, r), rowAct: { on: () => true, button: (res, r) => traceButton(res, r) },
+      empty: () => `No request failed (${failedName()}) in this range${Object.values(dash.filter).some(Boolean) ? ", with these filters" : ""}.` },
     { id: "errors", title: "Errors by status and reason", key: "status",
       hint: "Click a row to see only that status code" },
     { id: "paths", title: "Paths with the most errors", key: "path", hint: () => pathsHint(),
@@ -3624,6 +3640,28 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
 
+  // Application errors: what counts as failed follows the status filter.
+  const failedName = () => /^4/.test(dash.filter.status || "") ? "4xx" : "5xx";
+  // When there are more failed requests than it looks at (appErrorRequests).
+  function appErrorsMore() {
+    const t = dashData.panels.totals && rowsOf(dashData.panels.totals.result)[0];
+    const n = t ? num(t.s5xx) + (failedName() === "4xx" ? num(t.s4xx) : 0) : 0;
+    return n > 5000 ? ` Read from the newest 5,000 of the ${fmtInt(n)}.` : "";
+  }
+  // When no log line names any of them: what would make one.
+  function appErrorsNote() {
+    const res = dashData.panels.app_errors && dashData.panels.app_errors.result;
+    if (!res || !res.rows.length || res.rows.some((r) => r[res.columns.indexOf("found")] !== "no line")) return null;
+    return el("p", { class: "panel-note", role: "note", text: "None of these requests can be followed into the applications' logs. " + logIDHint(dashData.table) });
+  }
+  // A message opens on the CloudWatch board, over the same range.
+  function openAppError(res, r) {
+    if (r[res.columns.indexOf("found")] !== "error") return null;
+    const table = (dashData.tables || []).find((t) => t.startsWith("cloudwatch_logs"));
+    if (!table) return null;
+    return { title: "See this error's lines on the CloudWatch board",
+      go: () => setDash({ ...DASH_DEFAULT, table, from: dashData.from, to: dashData.to, filter: { pattern: String(r[res.columns.indexOf("pattern")]) } }) };
+  }
   // What New paths compares with, and what counts as answered.
   function newPathsHint() {
     const before = dashData.data_from ? (parseTs(dashData.from) - parseTs(dashData.data_from)) / 1000 : 0;
@@ -3731,7 +3769,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // latest entries, which starts with the time: valueCol names its column.
     const keyIdx = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
     const keyCol = p.rowKey ? res.columns.indexOf("value") : p.valueCol ? Math.max(0, res.columns.indexOf(p.valueCol)) : 0;
-    // sub: a column shown as a second line under the row's value.
+    // sub: a column shown as a second line under the row's value, as
+    // subText words it.
     const subIdx = p.sub ? res.columns.indexOf(p.sub) : -1;
     // hide: columns only for the page; group: a column whose value heads
     // each run of rows, as groupText words it.
@@ -3762,8 +3801,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const known = !p.rowKey || LINK_FILTERS.includes(key);
       const active = !p.trace && dash.filter[key] === String(value);
       const doc = tips && tips[String(value)] ? `${value}: ${tips[String(value)]}. ` : "";
+      const open = p.open && p.open(res, r);
       const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
-        p.static || (value == null && !p.rowKey) ? el("tr", { class: "static" }) :
+        open ? el("tr", { title: open.title, onclick: open.go }) :
+        p.static || p.open || (value == null && !p.rowKey) ? el("tr", { class: "static" }) :
         el("tr", { class: active ? "active" : "", title: doc + (active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`),
           onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
       r.forEach((v, i) => {
@@ -3772,7 +3813,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
         if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
         if (t.length > 60) td.title = visible(t);
-        if (i === keyCol && subIdx >= 0 && r[subIdx] != null && r[subIdx] !== "") td.append(el("div", { class: "sub", text: String(r[subIdx]) }));
+        const sub = i === keyCol && subIdx >= 0 && r[subIdx] != null ? (p.subText ? p.subText(String(r[subIdx])) : String(r[subIdx])) : "";
+        if (sub) td.append(el("div", { class: "sub", text: sub }));
         tr.append(td);
       });
       if (p.curl) {
@@ -3943,6 +3985,34 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return el("div", { class: "mini-wrap" }, el("table", { class: "mini" },
       el("thead", {}, el("tr", {}, ...show.map(([k, n]) => el("th", { class: right.includes(k) ? "n" : "", text: n })))), body));
   }
+  // How the load balancer's targets did in their health checks in a stretch
+  // (d.health): in a sentence, and the outages that went on in it.
+  function healthSentence(h) {
+    if (!h.failing) return `No target was failing its health checks in this stretch (${fmtInt(h.checked)} ${h.checked === 1 ? "was" : "were"} checked).`;
+    const one = h.failing === 1;
+    const errs = !h.bad ? "" : h.failing_bad ? `: requests sent to ${one ? "it" : "them"} got ${h.failing_bad === h.bad ? (h.bad === 1 ? "the one" : `all ${fmtInt(h.bad)}`) : `${fmtInt(h.failing_bad)} of the ${fmtInt(h.bad)}`} 5xx` :
+      `, but no 5xx was for a request sent to ${one ? "it" : "them"}`;
+    const who = h.checked === 1 ? "The one target" : h.failing === h.checked ? `All ${fmtInt(h.checked)} targets` : `${fmtInt(h.failing)} of the ${fmtInt(h.checked)} targets`;
+    return `${who} checked in this stretch ${one ? "was" : "were"} failing ${one ? "its" : "their"} health checks${errs}.`;
+  }
+  const HEALTH_COLS = [["target", "Target"], ["target_group", "Target group"], ["error", "Why"], ["began", "First failed check"], ["until", "Last"], ["failed", "Failed checks"], ["bad", "5xx"], ["requests", "Requests"], ["note", "Since then"]];
+  const healthRows = (h) => h.outages.map((o) => ({ ...o, error: o.reason, began: fmtWhen(parseTs(o.time), true), until: fmtWhen(parseTs(o.until), true), note: o.state }));
+  function explainHealth(d) {
+    const h = d.health, out = [el("div", { class: "panel-head few-head" }, el("h4", { text: "Health checks" })), el("p", { class: h.failing ? "trace-warn" : "panel-hint", role: "note", text: healthSentence(h) })];
+    if (!h.outages.length) return out;
+    const right = ["failed", "bad", "requests"], body = el("tbody");
+    for (const o of healthRows(h)) {
+      const active = o.filter && dash.filter.target === o.filter;
+      body.append(el("tr", { class: active ? "active" : o.filter ? "" : "static", title: active ? "Already filtered by this" : o.filter ? `Filter by target ${o.filter}` : "",
+        onclick: () => { if (o.filter && !active) addFilter("target", o.filter); } },
+        ...HEALTH_COLS.map(([k]) => el("td", { class: right.includes(k) ? "n" : "", text: typeof o[k] === "number" ? fmtInt(o[k]) : String(o[k]) })),
+        el("td", { class: "act" }, el("button", { type: "button", class: "btn ghost tiny", text: "Checks", title: "Open this target's health checks in this range",
+          onclick: (e) => { e.stopPropagation(); openChecks(o); } }))));
+    }
+    out.push(el("div", { class: "mini-wrap" }, el("table", { class: "mini" },
+      el("thead", {}, el("tr", {}, ...HEALTH_COLS.map(([k, n]) => el("th", { class: right.includes(k) ? "n" : "", text: n })), el("th", { class: "act" }))), body)));
+    return out;
+  }
   function renderExplain(d) {
     const box = $("explain");
     box.setAttribute("aria-busy", "false");
@@ -3973,6 +4043,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         `Against the rest of the range on show (${rangeSpan}), with the same filters: ${d.bad_name} rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the ${unit} far off the usual. Click a row to filter by it.` :
         `Against the rest of the range on show (${rangeSpan}), with the same filters: error and slow rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the requests far off the usual. Click a row to filter by it.` }),
       el("div", { class: "mini-wrap" }, grid)];
+    if (d.health) {
+      parts.push(...explainHealth(d));
+      // What follows is the rest of the answer, under a heading of its own.
+      if (d.result && d.result.rows.length) parts.push(el("div", { class: "panel-head few-head" }, el("h4", { text: "What stands out" })));
+    }
     const res = d.result, few = [];
     if (d.few) {
       few.push(el("div", { class: "panel-head few-head" }, el("h4", { text: fewTitle(d) }),
@@ -4208,11 +4283,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   };
   const latestTitle = (what, all) => () => dash.filter.action ? `Latest ${all}` : `Latest ${what}`;
   // Trace, on a CloudWatch board's row that has a request ID.
-  const LOG_TRACE = { on: () => true, button: (res, r) => {
-    const t = requestOf(res, r);
-    return t.id ? el("button", { type: "button", class: "btn ghost tiny", text: "Trace", title: "Everything logged for this request, and the request itself in the other logs",
-      onclick: (e) => { e.stopPropagation(); openTrace(t); } }) : null;
-  } };
+  const LOG_TRACE = { on: () => true, button: (res, r) => traceButton(res, r) };
   const BOARD_PANELS = {
     waf: [
       { id: "rules", title: "Rules that blocked or challenged", key: "rule", wide: true,
@@ -5563,6 +5634,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return { table, id: idc ? at(idc) : "", time: at("time"), client: client != null ? client : at("client_ip") };
   }
 
+  // traceButton opens the trace of a row's request; null if it has no ID.
+  function traceButton(res, r) {
+    const t = requestOf(res, r);
+    return t.id ? el("button", { type: "button", class: "btn ghost tiny", text: "Trace", title: "Everything logged for this request, and the request itself in the other logs",
+      onclick: (e) => { e.stopPropagation(); openTrace(t); } }) : null;
+  }
+
   // openTrace shows the trace of t. push: a new browser history entry, so
   // Back returns to where you were.
   function openTrace(t, push = true) {
@@ -5687,6 +5765,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     cloudfront_logs: "CloudFront sends each request on with its ID in the X-Amz-Cf-Id header: an application that logs the header can be followed.",
     apigw_logs: "Put $context.integration.requestId in the API's access log format as integrationRequestId: it is the request ID in the Lambda function's own logs. A function that logs event.requestContext.requestId can be followed too.",
   };
+  const logIDHint = (table) => LOG_ID_HINTS[table.replace("_realtime", "")] || "An application that logs the request's ID can be followed.";
 
   // traceLogLines is what the applications logged about the request.
   function traceLogLines(d) {
@@ -5695,7 +5774,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       n ? `${g.table} · ${fmtInt(n)} ${n === 1 ? "line" : "lines"}${g.lines.result.truncated || n >= 500 ? " (the first " + fmtInt(n) + ")" : ""}` : g.table, g.lines && g.lines.sql);
     if (!n) {
       const unanswered = d.request && ["target_status_code", "backend_status_code"].some((c) => { const i = d.request.result.columns.indexOf(c); return i >= 0 && d.request.result.rows[0] && d.request.result.rows[0][i] == null; });
-      const hint = (unanswered ? "The target never answered this request, so it may have nothing to say about it. " : "") + (LOG_ID_HINTS[d.table.replace("_realtime", "")] || "An application that logs the request's ID can be followed.");
+      const hint = (unanswered ? "The target never answered this request, so it may have nothing to say about it. " : "") + logIDHint(d.table);
       card.append(el("div", { class: "panel-empty", text: g.looked.length ? `No line within ${Math.round(g.window_seconds / 60)} minutes of the request names it.` : "This request has no ID to look for in the application's logs." }),
         el("div", { class: "panel-hint", text: hint }));
       return card;

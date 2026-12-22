@@ -72,7 +72,7 @@ var healthNow = `byhour AS (
 // {where}, with healthNow's.
 var healthSpells = healthNow + `, bad AS (
   SELECT time, ` + healthLB + ` AS lb, ` + healthGroup + ` AS tg, ` + healthTarget + ` AS target,
-         ip_address AS node, ` + healthReason + ` AS reason, status_code AS code
+         ip_address AS node, ` + healthReason + ` AS reason, status_code AS code, ` + healthAddr + ` AS addr
   FROM {t}
   WHERE {where} AND ` + healthFailed + `
 ), f AS (
@@ -83,7 +83,8 @@ var healthSpells = healthNow + `, bad AS (
   FROM f
 ), s AS (
   SELECT lb, tg, target, spell, min(time) AS began, max(time) AS ended, count(*) AS failed,
-         count(DISTINCT node) AS nodes, mode(reason) AS reason, mode(code) AS code
+         count(DISTINCT node) AS nodes, mode(reason) AS reason, mode(code) AS code,
+         any_value(addr) AS addr
   FROM n
   GROUP BY lb, tg, target, spell
 )`
@@ -299,6 +300,8 @@ type HealthOutage struct {
 	Nodes  int64  `json:"nodes"`  // the load balancer's, whose checks failed
 	State  string `json:"state"`  // passing again, still failing or no longer checked
 	Table  string `json:"table"`  // the health check log table it is in
+
+	addr string // the target as the access logs write it, or ""
 }
 
 const (
@@ -312,42 +315,59 @@ const (
 	healthStarting = "INTERVAL 10 MINUTE"
 )
 
-// healthOutages are the outages of an ALB dashboard's targets in [from,
-// to), oldest first; nil without health check logs. Those of a target that
-// failed only while it was starting are left out: every deploy has them.
-func (e *Engine) healthOutages(ctx context.Context, format *logformat.Format, group, target string, from, to time.Time) ([]HealthOutage, error) {
-	if format != logformat.ALB {
-		return nil, nil
-	}
-	table := ""
-	for _, t := range e.tablesNow() {
-		if t.format == logformat.ALBHealthChecks {
-			table = t.name // there is one table per format
+// healthAddr is a target as the access logs write it, brackets or not.
+const healthAddr = "coalesce(target_ip || ':' || CAST(target_port AS VARCHAR), target_addr)"
+
+// healthTable is the table of an ALB dashboard's health check logs, or "".
+func (e *Engine) healthTable(format *logformat.Format) string {
+	if format == logformat.ALB {
+		for _, t := range e.tablesNow() {
+			if t.format == logformat.ALBHealthChecks {
+				return t.name // there is one table per format
+			}
 		}
 	}
-	if table == "" {
-		return nil, nil
-	}
-	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
-	where := inRange
-	// The filters come from the request: bound, never SQL text.
-	var args sqlArgs
+	return ""
+}
+
+// healthWhere is the checks of an ALB dashboard's targets, by its filters,
+// which come from the request: bound, never SQL text.
+func healthWhere(group, target string, from, to time.Time, args *sqlArgs) string {
+	where := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
 	if group != "" {
 		where += " AND elb = " + args.bind(group)
 	}
 	if target != "" {
-		// As the access logs' target is written, brackets or not.
-		where += " AND coalesce(target_ip || ':' || CAST(target_port AS VARCHAR), target_addr) = " + args.bind(target)
+		where += " AND " + healthAddr + " = " + args.bind(target)
+	}
+	return where
+}
+
+// healthOutages are the outages of an ALB dashboard's targets in [from,
+// to), oldest first; nil without health check logs. Those of a target that
+// failed only while it was starting are left out: every deploy has them.
+// With during, only those that went on in it.
+func (e *Engine) healthOutages(ctx context.Context, format *logformat.Format, group, target string, from, to time.Time, during ...time.Time) ([]HealthOutage, error) {
+	table := e.healthTable(format)
+	if table == "" {
+		return nil, nil
+	}
+	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
+	var args sqlArgs
+	where := healthWhere(group, target, from, to, &args)
+	then := "true"
+	if len(during) == 2 {
+		then = fmt.Sprintf("s.began < %s AND s.ended >= %s", tsLiteral(during[1]), tsLiteral(during[0]))
 	}
 	rows, err := e.db.QueryContext(ctx, strings.NewReplacer("{t}", table, "{where}", where, "{in_range}", inRange, "{from}", tsLiteral(from)).Replace(
 		`WITH `+healthSpells+`, marks AS (
   SELECT s.*, `+healthState+` AS state
   FROM s JOIN seen USING (lb, tg, target), newest
-  WHERE s.failed >= `+fmt.Sprint(minHealthMark)+` AND NOT (`+healthNew+` AND `+healthState+` = 'passing again' AND s.ended - s.began < `+healthStarting+`)
+  WHERE s.failed >= `+fmt.Sprint(minHealthMark)+` AND `+then+` AND NOT (`+healthNew+` AND `+healthState+` = 'passing again' AND s.ended - s.began < `+healthStarting+`)
   ORDER BY s.ended - s.began DESC, s.failed DESC, s.began, s.target
   LIMIT `+fmt.Sprint(maxHealthMarks)+`
 )
-SELECT began, ended, left(target, 300), left(tg, 300), left(reason, 100), failed, nodes, state
+SELECT began, ended, left(target, 300), left(tg, 300), left(reason, 100), failed, nodes, state, coalesce(addr, '')
 FROM marks
 ORDER BY began, target`), args...)
 	if err != nil {
@@ -358,7 +378,7 @@ ORDER BY began, target`), args...)
 	for rows.Next() {
 		var began, ended sql.NullTime
 		o := HealthOutage{Table: table}
-		if err := rows.Scan(&began, &ended, &o.Target, &o.Group, &o.Reason, &o.Failed, &o.Nodes, &o.State); err != nil {
+		if err := rows.Scan(&began, &ended, &o.Target, &o.Group, &o.Reason, &o.Failed, &o.Nodes, &o.State, &o.addr); err != nil {
 			return nil, err
 		}
 		if !began.Valid || !ended.Valid {

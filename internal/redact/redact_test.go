@@ -162,7 +162,7 @@ func TestColumnsAndBatch(t *testing.T) {
 		"client_ip": Client, "REMOTEIP": Client, "srcaddr": Client, "target": Target, "back_end": Target, "dstaddr": Addr,
 		"request_url": Path, "top_path": Path, "user_agent": Remove, "query_string": Remove, "cookie": Remove,
 		"httprequest": Remove, "status": Text, "requests": Text, "source_file": Source, "actor": Person,
-		"certificate": Person, "top_certificate": Person, "top_client": Client, "message": Message, "pattern": Message,
+		"certificate": Person, "top_certificate": Person, "top_client": Client, "message": Message, "pattern": Message, "warning_before": Message,
 	} {
 		if got := ColumnRole(col); got != want {
 			t.Errorf("ColumnRole(%q) = %v, want %v", col, got, want)

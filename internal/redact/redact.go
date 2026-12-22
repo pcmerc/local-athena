@@ -220,7 +220,7 @@ func init() {
 			"certificate", "top_certificate", "top_actor", "on_user"},
 		Source: {"source_file"},
 		// What an application logged, which may be anything.
-		Message: {"message", "pattern"},
+		Message: {"message", "pattern", "warning_before"},
 	} {
 		for _, c := range cols {
 			columnRoles[c] = role

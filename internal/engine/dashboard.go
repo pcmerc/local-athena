@@ -817,7 +817,7 @@ type PanelUpdate struct {
 
 // listPanels are the dashboard's lists, in the order the page shows them.
 // A stream sends them after the figures and charts.
-var listPanels = []string{"changes", "errors", "paths", "targets", "slow_paths", "time_paths", "new_paths",
+var listPanels = []string{"changes", "app_errors", "errors", "paths", "targets", "slow_paths", "time_paths", "new_paths",
 	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "attacks", "logins", "url_secrets",
 	"tls", "tls_policy", "tls_clients", "requests"}
 
@@ -1342,6 +1342,12 @@ LIMIT 10`)
 	}
 	if c := changesSQL(spec, req.Filter, geo, e.severalSources(), false); c != "" {
 		queries["changes"] = q(c)
+	}
+
+	// What the applications logged about the requests that failed, when they
+	// have an ID to find it by.
+	if logs := e.logTable(); logs != nil && tbl.format.Trace != nil && tbl.format.Trace.ID != "" {
+		queries["app_errors"] = q(appErrorsSQL(logs.name, tbl.format.Trace, failedClass(sc.filter), from, to))
 	}
 
 	// The newest requests, one by one, to open in the trace view.
