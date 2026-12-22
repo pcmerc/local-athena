@@ -171,14 +171,32 @@ func TestCacheCopy(t *testing.T) {
 			if st, err = e.Load(context.Background()); err != nil || st.FilesLoadedNow != 1 || countRows(t, e) != 3*copyRows {
 				t.Errorf("a new file: %v, %d new", err, st.FilesLoadedNow)
 			}
+			gone := func() {
+				t.Helper()
+				if err := e.Close(); err != nil {
+					t.Error(err)
+				}
+				if left, _ := filepath.Glob(filepath.Join(copies, ".copy-*")); len(left) > 0 {
+					t.Errorf("left behind: %v", left)
+				}
+			}
 			if encrypted {
-				noPlain(t, cache, "my-loadbalancer")
-			}
-			if err := e.Close(); err != nil {
-				t.Error(err)
-			}
-			if left, _ := filepath.Glob(filepath.Join(copies, ".copy-*")); len(left) > 0 {
-				t.Errorf("left behind: %v", left)
+				if runtime.GOOS != "windows" {
+					noPlain(t, cache, "my-loadbalancer")
+				}
+				// Windows lets nobody read an open database, so there the
+				// copy is read once it is closed: this keeps it for that.
+				kept := e.copyDir
+				e.copyDir = ""
+				if err := e.Close(); err != nil {
+					t.Error(err)
+				}
+				noPlain(t, kept, "my-loadbalancer")
+				if err := os.RemoveAll(kept); err != nil {
+					t.Error(err)
+				}
+			} else {
+				gone()
 			}
 
 			// A rebuild leaves the other's alone.
@@ -190,6 +208,7 @@ func TestCacheCopy(t *testing.T) {
 			if st, err := e.Load(context.Background()); err != nil || e.CacheCopy().Fresh != "--rebuild" || st.FilesLoadedNow != 3 {
 				t.Errorf("rebuild: %v, %+v, %d new", err, e.CacheCopy(), st.FilesLoadedNow)
 			}
+			gone()
 		})
 	}
 }
