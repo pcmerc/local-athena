@@ -57,7 +57,7 @@ func parseCostRule(s string) (r AlertRule, ok bool, err error) {
 
 // costWindow is the estimate for t's logs in [to-w, to): no filters.
 func (e *Engine) costWindow(ctx context.Context, t *tableSet, to time.Time, w time.Duration) (*Cost, error) {
-	return e.costOf(ctx, &costTarget{tbl: t, spec: t.format.Dash, from: to.Add(-w), to: to}, nil)
+	return e.costOf(ctx, &costTarget{tbl: t, spec: t.format.Dash, from: to.Add(-w), to: to}, nil, nil)
 }
 
 // costNow is the estimate for the newest window of t's logs, with when

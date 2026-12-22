@@ -117,6 +117,12 @@ func TestCostALB(t *testing.T) {
 	if !near(c.Total, 0.5+3*2) || !strings.Contains(c.Prices, "--alb-price") {
 		t.Fatalf("own prices: %+v", c)
 	}
+	// A filter's value is bound, not written into the SQL: one that would
+	// change a query matches nothing.
+	first.Filter.Group = "x' OR '1'='1"
+	if c, err = e.Cost(ctx, first); err != nil || len(c.Items) != 0 {
+		t.Fatalf("a quote in the filter: %+v %v", c, err)
+	}
 }
 
 // costCFLine is a CloudFront standard log line.
@@ -170,6 +176,12 @@ func TestCostCloudFront(t *testing.T) {
 	}
 	if !near(c.Total, wantOne+wantTwo) || !near(c.Series[0].Cost+c.Series[1].Cost, c.Total) || !near(c.Series[1].Cost, 0.085+0.01/1e4) {
 		t.Fatalf("totals: %+v", c)
+	}
+	// One distribution.
+	c, err = e.Cost(ctx, DashboardRequest{Table: "cloudfront_logs", From: base.Format(time.RFC3339), To: base.Add(2 * time.Hour).Format(time.RFC3339),
+		Filter: DashboardFilter{Group: d2}})
+	if err != nil || len(c.Items) != 1 || c.Items[0].Name != d2 || !near(c.Total, wantTwo) {
+		t.Fatalf("%s alone: %+v %v", d2, c, err)
 	}
 }
 
@@ -280,6 +292,11 @@ func TestCostNLB(t *testing.T) {
 	}
 	if len(c.Items) != 1 || !near(c.Total, 2+2.5) || len(c.Ignored) != 1 || c.Ignored[0] != "status" || !strings.HasPrefix(c.Prices, "--nlb-price") {
 		t.Errorf("filtered: %+v", c)
+	}
+	// Bound, not written into the SQL.
+	req.Filter = DashboardFilter{Group: "x' OR elb IS NOT NULL OR '"}
+	if c, err = e.Cost(ctx, req); err != nil || len(c.Items) != 0 {
+		t.Errorf("a quote in the filter: %+v %v", c, err)
 	}
 }
 

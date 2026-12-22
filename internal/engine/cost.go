@@ -184,9 +184,9 @@ type costTarget struct {
 }
 
 // costScope works out req's table and range, and the load balancer (or
-// distribution) and source filters as conditions on the table: those an
-// estimate applies.
-func (e *Engine) costScope(ctx context.Context, req DashboardRequest) (*costTarget, []string, error) {
+// distribution) and source filters as conditions on the table, those an
+// estimate applies, with their values bound as parameters in args.
+func (e *Engine) costScope(ctx context.Context, req DashboardRequest, args *sqlArgs) (*costTarget, []string, error) {
 	// NLB logs have no dashboard: their own range and filters.
 	for _, t := range e.tablesNow() {
 		if req.Table == "" || !strings.EqualFold(req.Table, t.name) || t.format.Dash != nil || !costable(t) {
@@ -201,9 +201,9 @@ func (e *Engine) costScope(ctx context.Context, req DashboardRequest) (*costTarg
 		}
 		var conds []string
 		if req.Filter.Group != "" {
-			conds = append(conds, "elb = "+quote(req.Filter.Group))
+			conds = append(conds, "elb = "+args.bind(req.Filter.Group))
 		}
-		if conds, err = e.sourceCond(conds, req.Filter.Source, quote); err != nil {
+		if conds, err = e.sourceCond(conds, req.Filter.Source, args.bind); err != nil {
 			return nil, nil, err
 		}
 		return &costTarget{tbl: t, from: from, to: to, filter: req.Filter}, conds, nil
@@ -216,7 +216,7 @@ func (e *Engine) costScope(ctx context.Context, req DashboardRequest) (*costTarg
 		return nil, nil, nil
 	}
 	keep := DashboardFilter{Group: sc.filter.Group, Source: sc.filter.Source}
-	conds, err := e.filterConds(sc.spec, nil, sc.tbl.name, keep, quote)
+	conds, err := e.filterConds(sc.spec, nil, sc.tbl.name, keep, args.bind)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -228,15 +228,17 @@ func (e *Engine) costScope(ctx context.Context, req DashboardRequest) (*costTarg
 // that filter (and the source) is applied: the rest are named in Ignored.
 // It is nil, with no error, for a table with no estimate.
 func (e *Engine) Cost(ctx context.Context, req DashboardRequest) (*Cost, error) {
-	sc, conds, err := e.costScope(ctx, req)
+	var args sqlArgs
+	sc, conds, err := e.costScope(ctx, req, &args)
 	if err != nil || sc == nil {
 		return nil, err
 	}
-	return e.costOf(ctx, sc, conds)
+	return e.costOf(ctx, sc, conds, args)
 }
 
-// costOf is the estimate for sc's table and range, of the rows conds keep.
-func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string) (*Cost, error) {
+// costOf is the estimate for sc's table and range, of the rows conds keep;
+// args are the values conds bind, in order.
+func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string, args sqlArgs) (*Cost, error) {
 	kind := CostKind(sc.tbl.format.Name)
 	c := &Cost{Kind: kind, Table: sc.tbl.name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339),
 		Hours: sc.to.Sub(sc.from).Hours(), Ignored: ignoredFilters(sc.filter)}
@@ -244,13 +246,13 @@ func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string) (*C
 	var err error
 	switch kind {
 	case "alb":
-		err = e.albCost(ctx, c, sc, where)
+		err = e.albCost(ctx, c, sc, where, args)
 	case "nlb":
-		err = e.nlbCost(ctx, c, sc, where)
+		err = e.nlbCost(ctx, c, sc, where, args)
 	case "elb":
-		err = e.elbCost(ctx, c, sc, where)
+		err = e.elbCost(ctx, c, sc, where, args)
 	case "cloudfront":
-		err = e.cloudFrontCost(ctx, c, sc, where)
+		err = e.cloudFrontCost(ctx, c, sc, where, args)
 	}
 	if err != nil {
 		return nil, err
@@ -309,7 +311,7 @@ func rangeHours(from, to time.Time) []time.Time {
 }
 
 // albCost fills c in for an ALB table.
-func (e *Engine) albCost(ctx context.Context, c *Cost, sc *costTarget, where string) error {
+func (e *Engine) albCost(ctx context.Context, c *Cost, sc *costTarget, where string, args sqlArgs) error {
 	t := sc.tbl.name
 	// Each hour of each load balancer: its requests, bytes (to targets
 	// other than Lambda, and to Lambda), the rule evaluations past the free
@@ -348,7 +350,7 @@ GROUP BY r.elb, r.hour
 ORDER BY r.elb, r.hour`, t, where, int(albIdle.Seconds()), albFree,
 		lbRegion(`NULLIF(regexp_extract(target_group_arn, '^arn:[a-z-]+:elasticloadbalancing:([a-z0-9-]+):', 1), '')`,
 			`NULLIF(regexp_extract(chosen_cert_arn, '^arn:[a-z-]+:acm:([a-z0-9-]+):', 1), '')`))
-	rows, err := e.db.QueryContext(ctx, q)
+	rows, err := e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
@@ -525,7 +527,7 @@ func lbRegion(arns ...string) string {
 // when it was made (tls_connection_creation_time, else its end less its
 // duration) to then; each hour of the range gets the time it was open in
 // it, and its bytes in that share of its whole time open.
-func (e *Engine) nlbCost(ctx context.Context, c *Cost, sc *costTarget, where string) error {
+func (e *Engine) nlbCost(ctx context.Context, c *Cost, sc *costTarget, where string, args sqlArgs) error {
 	q := fmt.Sprintf(`WITH c AS (
   SELECT elb, time AS t1,
          coalesce(tls_connection_creation_time,
@@ -554,7 +556,7 @@ FROM o
 GROUP BY elb, hour
 ORDER BY elb, hour`, sc.tbl.name, where, lbRegion(`NULLIF(regexp_extract(cert_arn, '^arn:[a-z-]+:acm:([a-z0-9-]+):', 1), '')`),
 		tsLiteral(sc.from), tsLiteral(sc.to))
-	rows, err := e.db.QueryContext(ctx, q)
+	rows, err := e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
@@ -602,14 +604,14 @@ ORDER BY elb, hour`, sc.tbl.name, where, lbRegion(`NULLIF(regexp_extract(cert_ar
 
 // elbCost fills c in for a Classic Load Balancer table: each load
 // balancer's hours, and the GB it processed (received and sent).
-func (e *Engine) elbCost(ctx context.Context, c *Cost, sc *costTarget, where string) error {
+func (e *Engine) elbCost(ctx context.Context, c *Cost, sc *costTarget, where string, args sqlArgs) error {
 	q := fmt.Sprintf(`SELECT elb_name, time_bucket(INTERVAL 1 HOUR, time) AS hour, mode(%[3]s) AS region, count(*) AS requests,
        coalesce(sum(coalesce(received_bytes, 0) + coalesce(sent_bytes, 0)), 0)::BIGINT AS bytes
 FROM %[1]s
 WHERE %[2]s AND elb_name IS NOT NULL
 GROUP BY ALL
 ORDER BY 1, 2`, sc.tbl.name, where, lbRegion())
-	rows, err := e.db.QueryContext(ctx, q)
+	rows, err := e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
@@ -700,7 +702,7 @@ ORDER BY 1, 2`, sc.tbl.name, where, lbRegion())
 }
 
 // cloudFrontCost fills c in for a CloudFront table.
-func (e *Engine) cloudFrontCost(ctx context.Context, c *Cost, sc *costTarget, where string) error {
+func (e *Engine) cloudFrontCost(ctx context.Context, c *Cost, sc *costTarget, where string, args sqlArgs) error {
 	t := sc.tbl.name
 	group := sc.spec.Group
 	q := fmt.Sprintf(`SELECT coalesce(CAST(%[3]s AS VARCHAR), '') AS dist, upper(left(location, 3)) AS edge,
@@ -711,7 +713,7 @@ func (e *Engine) cloudFrontCost(ctx context.Context, c *Cost, sc *costTarget, wh
 FROM %[1]s
 WHERE %[2]s
 GROUP BY ALL`, t, where, group)
-	rows, err := e.db.QueryContext(ctx, q)
+	rows, err := e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
