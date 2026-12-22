@@ -527,7 +527,8 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 			if tg := d.Panels["targets"].Result; tg.Columns[0] != c.target {
 				t.Errorf("%s: targets panel columns %v", d.Table, tg.Columns)
 			}
-			if len(d.Tables) != 8 || d.Labels.Group == "" || d.Kind != "http" {
+			// nlb_logs is on its board.
+			if len(d.Tables) != 9 || d.Labels.Group == "" || d.Kind != "http" {
 				t.Errorf("%s: tables %v labels %+v", d.Table, d.Tables, d.Labels)
 			}
 		}
@@ -618,8 +619,8 @@ func TestSampleEveryFormat(t *testing.T) {
 		}
 		tot := d.Panels["totals"].Result
 		// The boards' incidents: a botnet the WAF blocks, a port scan, an
-		// instance's calls home the firewall blocks, and the same instance
-		// sending data out in DNS lookups.
+		// instance's calls home the firewall blocks, the same instance
+		// sending data out in DNS lookups, and an NLB's expired certificate.
 		bad, all := "s5xx", "requests"
 		switch d.Kind {
 		case "waf":
@@ -630,6 +631,8 @@ func TestSampleEveryFormat(t *testing.T) {
 			bad, all = "blocked", "events"
 		case "resolver":
 			bad, all = "nxdomain", "queries"
+		case "nlb":
+			bad, all = "failed", "connections"
 		}
 		if n, of := col(t, tot, 0, bad), col(t, tot, 0, all); n == "0" || of == "0" {
 			t.Errorf("%s: no incident in the dashboard: %s %s of %s", ts.Table, n, bad, of)

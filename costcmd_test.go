@@ -72,6 +72,13 @@ func TestCostPricesFlags(t *testing.T) {
 	if _, err := (cli{elbPrice: "0.03"}).costPrices(); err == nil || !strings.Contains(err.Error(), "--elb-price") {
 		t.Fatalf("bad elb: %v", err)
 	}
+	p, err = (cli{apigwPrice: "3,0.9,0.8"}).costPrices()
+	if err != nil || p.APIGW.REST[0].PerMillion != 3 || p.APIGW.HTTP[0].PerMillion != 0.9 || p.APIGW.Messages[0].PerMillion != 0.8 {
+		t.Fatalf("apigw: %+v %v", p, err)
+	}
+	if _, err := (cli{apigwPrice: "3"}).costPrices(); err == nil || !strings.Contains(err.Error(), "--apigw-price") {
+		t.Fatalf("bad apigw: %v", err)
+	}
 }
 
 func TestDollars(t *testing.T) {
@@ -104,7 +111,9 @@ func TestCostCommand(t *testing.T) {
 	s := buf.String()
 	for _, want := range []string{"What the load balancers in alb_logs cost", "What CloudFront in cloudfront_logs cost", "LOAD BALANCER", "DISTRIBUTION",
 		"What the load balancers' TLS listeners in nlb_logs cost", "NLCU-HOURS", "What the load balancers in elb_logs cost", "PROCESSED",
-		"TLS listeners only:", "us-east-1", "a month at this rate", "Prices: AWS list prices of", "Taken as given:"} {
+		"TLS listeners only:", "us-east-1", "a month at this rate", "Prices: AWS list prices of", "Taken as given:",
+		"What CloudFront in cloudfront_realtime_logs cost", "LOG LINES", "Every request is taken to be in the real-time logs",
+		"What API Gateway in apigw_logs cost", "A MILLION", "api.example.com", "REST", "Requests only."} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the text lacks %q:\n%s", want, s)
 		}
@@ -119,7 +128,7 @@ func TestCostCommand(t *testing.T) {
 		t.Fatalf("json: %v %s", err, buf.String())
 	}
 	c.tablesOnly = "waf_logs"
-	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "not a table of ALB, NLB, Classic ELB or CloudFront logs") {
+	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "not a table of ALB, NLB, Classic ELB, CloudFront or API Gateway logs") {
 		t.Fatalf("waf_logs: %v", err)
 	}
 }

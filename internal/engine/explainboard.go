@@ -21,6 +21,7 @@ var boardBad = map[string]struct{ sql, name, unit string }{
 	"vpc":      {"action = 'REJECT'", "rejected", "flows"},
 	"netfw":    {"action = 'blocked'", "blocked", "events"},
 	"resolver": {"(rcode <> 'NOERROR' OR firewall_rule_action = 'BLOCK')", "failed", "queries"},
+	"nlb":      {nlbOutcome + " <> 'completed'", "failed or alerted", "connections"},
 }
 
 // boardDims are what a board's explanation looks at the change in. A dim
@@ -67,6 +68,15 @@ var boardDims = map[string][]changeDim{
 		{key: "qtype", label: "Record type", expr: "query_type", rates: true},
 		{key: "group", label: "VPC", expr: "{group}", rates: true},
 	},
+	"nlb": {
+		{key: "action", label: "Outcome", expr: nlbOutcome},
+		{key: "host", label: "Server name", expr: "coalesce(domain_name, '-')", rates: true},
+		{key: "client_ip", label: "Client", expr: "CAST(client_ip AS VARCHAR)", rates: true},
+		{key: "tls", label: "TLS version", expr: "coalesce(" + nlbTLS + ", 'none')", rates: true},
+		{key: "dest", label: "Target", expr: "coalesce(CAST(target_ip AS VARCHAR), '-')", rates: true},
+		{key: "listener", label: "Listener", expr: "listener_id", rates: true},
+		{key: "group", label: "Load balancer", expr: "{group}", rates: true},
+	},
 }
 
 // boardFiltered says which of a board's dims f filters by already: every
@@ -78,6 +88,7 @@ func boardFiltered(f DashboardFilter) map[string]bool {
 		"dest": f.Dest != "", "port": f.Port != "", "protocol": f.Protocol != "", "interface": f.Interface != "",
 		"asn": f.ASN != "", "source": f.Source != "",
 		"domain": f.Domain != "", "rcode": f.Rcode != "", "qtype": f.QType != "",
+		"tls": f.TLS != "", "listener": f.Listener != "",
 	}
 }
 

@@ -714,6 +714,7 @@ func TestRedactAndCostFlags(t *testing.T) {
 		{redact: true, repl: true, athenaPrice: 5},
 		{redact: true, export: true, athenaPrice: 6.25},
 		{athenaPrice: 1000},
+		{athenaPrice: 5, rtSampling: 1}, {athenaPrice: 5, rtSampling: 100},
 	} {
 		if err := checkRedactAndCost(c); err != nil {
 			t.Errorf("%+v: %v", c, err)
@@ -724,6 +725,7 @@ func TestRedactAndCostFlags(t *testing.T) {
 		{redact: true, check: true, athenaPrice: 5},
 		{redact: true, suggest: true, athenaPrice: 5},
 		{athenaPrice: 0}, {athenaPrice: -1}, {athenaPrice: 1001}, {athenaPrice: math.NaN()}, {athenaPrice: math.Inf(1)},
+		{athenaPrice: 5, rtSampling: -1}, {athenaPrice: 5, rtSampling: 101},
 	} {
 		if err := checkRedactAndCost(c); err == nil {
 			t.Errorf("%+v: want an error", c)

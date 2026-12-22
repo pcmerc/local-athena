@@ -139,16 +139,41 @@ var layouts = map[string]layout{
 			return filepath.Join(dayDirs(filepath.Join("AWSLogs", account, "elasticloadbalancing", region), day),
 				fmt.Sprintf("%s_elasticloadbalancing_%s_net.demo-nlb.c6e77e28c25b2234_%s_%08x.log.gz", account, region, start.Format("20060102T1504Z"), r.Uint32()))
 		},
+		// MQTT and an API over TLS. In the incident the MQTT name's
+		// certificate has expired: handshakes are slow, and a quarter of
+		// them fail with the client's certificate_expired alert. A few old
+		// clients still speak TLS 1.0. The choices beyond the shared random
+		// numbers come from the line's time, so the logs after these come
+		// out as they did before.
 		line: func(r *rand.Rand, ts time.Time, incident bool) string {
 			hs := 2 + r.Intn(20)
 			if incident {
 				hs *= 10
 			}
 			proto := pick(r, []string{"tlsv12", "tlsv13", "tlsv13"})
-			return fmt.Sprintf(`tls 2.0 %s net/demo-nlb/c6e77e28c25b2234 g3d4b5e8bb8464cd %d.%d.%d.%d:%d %s:443 %d %d %d %d - %s - ECDHE-RSA-AES128-GCM-SHA256 %s x25519 mqtt.example.com - - - %s`,
+			h := mix64(uint64(ts.UnixNano()))
+			cipher, domain, alert := "ECDHE-RSA-AES128-GCM-SHA256", "mqtt.example.com", "-"
+			if proto == "tlsv13" {
+				cipher = "TLS_AES_128_GCM_SHA256"
+			}
+			if h%10 < 3 {
+				domain = "api.example.com"
+			}
+			if h>>8%100 < 2 {
+				proto, cipher = "tlsv1", "ECDHE-RSA-AES128-SHA"
+			}
+			line := fmt.Sprintf(`tls 2.0 %s net/demo-nlb/c6e77e28c25b2234 g3d4b5e8bb8464cd %d.%d.%d.%d:%d %s:443 %d %d %d %d %%s %s - %%s %%s x25519 %%s - - - %s`,
 				ts.UTC().Format("2006-01-02T15:04:05"), 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254), 1024+r.Intn(64512),
-				pick(r, targetsAt(ts)), 1000+r.Intn(600000), hs, 100+r.Intn(5000), 100+r.Intn(50000), cert, proto,
+				pick(r, targetsAt(ts)), 1000+r.Intn(600000), hs, 100+r.Intn(5000), 100+r.Intn(50000), cert,
 				ts.Add(-time.Duration(r.Intn(600))*time.Second).UTC().Format("2006-01-02T15:04:05"))
+			if incident && domain == "mqtt.example.com" && h>>16%4 == 0 {
+				// The handshake stops at the certificate: no version, no
+				// cipher, nothing sent.
+				f := strings.Fields(fmt.Sprintf(line, "0x2d", "-", "-", domain))
+				f[7], f[8], f[9], f[10] = "40", "-1", "0", "0" // connection ms, handshake ms, bytes in, out
+				return strings.Join(f, " ")
+			}
+			return fmt.Sprintf(line, alert, cipher, proto, domain)
 		},
 	},
 	"cloudfront": {gzip: true, header: []string{"#Version: 1.0", "#Fields: " + cfFields},
@@ -385,4 +410,13 @@ func wafJSON(r *rand.Rand, ts time.Time, q request, country, action, rule, ruleT
 	return fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d","terminatingRuleId":"%s","terminatingRuleType":"%s","action":"%s","terminatingRuleMatchDetails":[],"httpSourceName":"ALB","httpSourceId":"%s-%s","ruleGroupList":[%s],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[],"requestHeadersInserted":null,"responseCodeSent":null,"httpRequest":{"clientIp":"%s","country":"%s","headers":[{"name":"Host","value":"shop.example.com"},{"name":"User-Agent","value":"%s"}],"uri":"%s","args":"%s","httpVersion":"HTTP/1.1","httpMethod":"%s","requestId":"%s"}%s,"ja3Fingerprint":"%032x"}`,
 		ts.UnixMilli(), region, account, webACL, rule, ruleType, action, account, lb, groups, q.client, country, q.agent, uri, args, q.verb,
 		requestID, labels, r.Uint64())
+}
+
+// mix64 scrambles x (splitmix64's finalizer): a number for choices that
+// must not draw on a log's shared random numbers.
+func mix64(x uint64) uint64 {
+	x += 0x9e3779b97f4a7c15
+	x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
+	x = (x ^ x>>27) * 0x94d049bb133111eb
+	return x ^ x>>31
 }

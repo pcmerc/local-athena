@@ -14,7 +14,7 @@ import (
 // costs more than $2 an hour: its estimate (as the cost panel and the cost
 // command work it out) over the rule's window, the newest hour of logs
 // unless it says otherwise (cost>2/h/30m), as an hourly rate. It watches
-// ALB, NLB, Classic ELB and CloudFront logs; the alert names the costliest
+// ALB, NLB, Classic ELB, CloudFront and API Gateway logs; the alert names the costliest
 // one, and how many more are over.
 
 var (
@@ -83,8 +83,11 @@ func (e *Engine) costNow(ctx context.Context, t *tableSet, w time.Duration) (c *
 // load balancer or distribution's hourly rate, and what it says.
 func (r AlertRule) measureCost(c *Cost) (v float64, text, detail string) {
 	what, whats := "load balancer", "load balancers"
-	if c.Kind == "cloudfront" {
+	switch c.Kind {
+	case "cloudfront":
 		what, whats = "distribution", "distributions"
+	case "apigw":
+		what, whats = "API", "APIs"
 	}
 	if len(c.Items) == 0 || c.Hours <= 0 {
 		return 0, "$0 an hour", fmt.Sprintf("no traffic in the newest %s of logs", fmtWindow(r.Window))

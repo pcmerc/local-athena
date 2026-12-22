@@ -138,7 +138,7 @@ body {
 .live.alerting i { background: #fff; }
 .live.failing { color: var(--danger); border-color: var(--danger); }
 .dash-auto { color: var(--muted); display: flex; align-items: center; gap: 5px; font-size: calc(12px * var(--ts)); white-space: nowrap; }
-.dash-auto input { margin: 0; accent-color: var(--accent); }
+.dash-auto select { font-size: calc(12px * var(--ts)); padding: 2px 4px; }
 @media (prefers-reduced-motion: reduce) { .live i { transition: none; } }
 
 .layout { flex: 1; display: flex; min-height: 0; }

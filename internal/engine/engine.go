@@ -103,6 +103,10 @@ type Options struct {
 	// CostPrices, if set, are prices Cost uses in place of the list
 	// prices (--alb-price, --cloudfront-price).
 	CostPrices *CostPrices
+	// RealtimeSampling is the percent of requests CloudFront's real-time
+	// logs hold (--realtime-sampling), for Cost to count them up; zero is
+	// all of them.
+	RealtimeSampling int
 	// AthenaPrice is the dollars a TB scanned that AthenaCost uses; zero
 	// is DefaultAthenaPrice.
 	AthenaPrice float64
