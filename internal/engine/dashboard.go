@@ -818,6 +818,39 @@ var listPanels = []string{"changes", "errors", "paths", "targets", "slow_paths",
 // core already, so more at once would only finish them all later.
 const listWorkers = 2
 
+// lazyWorkers: how many of a dashboard's queries run at once with Lazy. Each
+// one reads and parses the files itself, up to six times over with both
+// GeoIP filters, and holds a buffer for each: all of them together can run
+// into DuckDB's memory limit on a few small files.
+const lazyWorkers = 2
+
+// queryGroup runs a dashboard's queries together: all at once, or with Lazy
+// lazyWorkers at a time.
+type queryGroup struct {
+	wg    sync.WaitGroup
+	slots chan struct{} // nil: no limit
+}
+
+func (e *Engine) newQueryGroup() *queryGroup {
+	g := &queryGroup{}
+	if e.opts.Lazy {
+		g.slots = make(chan struct{}, lazyWorkers)
+	}
+	return g
+}
+
+func (g *queryGroup) Go(f func()) {
+	g.wg.Go(func() {
+		if g.slots != nil {
+			g.slots <- struct{}{}
+			defer func() { <-g.slots }()
+		}
+		f()
+	})
+}
+
+func (g *queryGroup) Wait() { g.wg.Wait() }
+
 // dashStream is where DashboardStream sends what it has.
 type dashStream struct {
 	first func(*Dashboard) error
@@ -1376,7 +1409,7 @@ LIMIT 50`)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
-		wg       sync.WaitGroup
+		wg       = e.newQueryGroup()
 		mu       sync.Mutex
 		firstErr error
 	)

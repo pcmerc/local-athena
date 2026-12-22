@@ -682,7 +682,7 @@ LIMIT 50`, "{group}", b.group))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
-		wg       sync.WaitGroup
+		wg       = e.newQueryGroup()
 		mu       sync.Mutex
 		firstErr error
 	)
@@ -692,9 +692,7 @@ LIMIT 50`, "{group}", b.group))
 			cancel()
 		}
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		cs, err := e.infraChanges(ctx, from, to)
 		mu.Lock()
 		defer mu.Unlock()
@@ -703,11 +701,9 @@ LIMIT 50`, "{group}", b.group))
 			return
 		}
 		d.Changes = cs
-	}()
+	})
 	for name, q := range queries {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			res, err := e.Query(ctx, q, 10000, "")
 			mu.Lock()
 			defer mu.Unlock()
@@ -716,7 +712,7 @@ LIMIT 50`, "{group}", b.group))
 				return
 			}
 			d.Panels[name] = &DashboardPanel{SQL: q + ";", Result: res}
-		}()
+		})
 	}
 	wg.Wait()
 	if firstErr != nil {
