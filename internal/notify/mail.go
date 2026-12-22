@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -142,7 +143,7 @@ func (m Message) messageID() string {
 }
 
 // mail is m as a plain-text message (no HTML, so nothing in it runs or
-// links anywhere by itself).
+// links anywhere by itself), with its files attached.
 func (m Message) mail(from *mail.Address, to []*mail.Address) []byte {
 	var b bytes.Buffer
 	h := func(k, v string) { b.WriteString(k + ": " + v + "\r\n") }
@@ -166,13 +167,21 @@ func (m Message) mail(from *mail.Address, to []*mail.Address) []byte {
 	}
 	h("Message-ID", id)
 	h("MIME-Version", "1.0")
-	h("Content-Type", "text/plain; charset=utf-8")
-	h("Content-Transfer-Encoding", "quoted-printable")
 	// Sent by a program: out-of-office replies should leave it be.
 	h("Auto-Submitted", "auto-generated")
 	h("X-Auto-Response-Suppress", "All")
+	boundary := ""
+	if len(m.Files) > 0 {
+		// Nothing in the parts can end them: the text is quoted-printable,
+		// in which = is written =3D, and the files are base64.
+		boundary = "=_" + randomKey() + randomKey()
+		h("Content-Type", `multipart/mixed; boundary="`+boundary+`"`)
+		b.WriteString("\r\n--" + boundary + "\r\n")
+	}
+	h("Content-Type", "text/plain; charset=utf-8")
+	h("Content-Transfer-Encoding", "quoted-printable")
 	b.WriteString("\r\n")
-	head, rest := m.plain()
+	head, rest := m.plainText(true)
 	q := quotedprintable.NewWriter(&b)
 	fmt.Fprintf(q, "%s\n\n", head)
 	for _, l := range rest {
@@ -180,10 +189,39 @@ func (m Message) mail(from *mail.Address, to []*mail.Address) []byte {
 	}
 	fmt.Fprint(q, "\n-- \nSent by local-athena (--notify).\n")
 	_ = q.Close()
+	for _, f := range m.Files {
+		name := fileName(f.Name)
+		b.WriteString("\r\n--" + boundary + "\r\n")
+		h("Content-Type", mime.FormatMediaType(f.Type, map[string]string{"charset": "utf-8", "name": name}))
+		h("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+		h("Content-Transfer-Encoding", "base64")
+		b.WriteString("\r\n")
+		for s := base64.StdEncoding.EncodeToString([]byte(f.Text)); s != ""; {
+			n := min(len(s), 76)
+			b.WriteString(s[:n] + "\r\n")
+			s = s[n:]
+		}
+	}
+	if boundary != "" {
+		b.WriteString("\r\n--" + boundary + "--\r\n")
+	}
 	return b.Bytes()
 }
 
-const mailTimeout = 30 * time.Second
+// fileName keeps of an attachment's name what any system can save it as.
+func fileName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '.' || r == '-' || r == '_' || r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' {
+			return r
+		}
+		return '-'
+	}, s)
+}
+
+const (
+	mailTimeout        = 30 * time.Second
+	mailBytesPerSecond = 100 << 10
+)
 
 // sendMail delivers m to t's addresses. Its errors name the server and
 // what it said, never the password.
@@ -201,7 +239,9 @@ func (n *Notifier) sendMail(ctx context.Context, t Target, m Message) error {
 		return errRetry{err: fmt.Errorf("could not reach %s: %v", mc.host, plainErr(err))}
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(mailTimeout))
+	body := m.mail(mc.from, mc.to)
+	// A mail with files gets the time a slow line takes for them.
+	_ = conn.SetDeadline(time.Now().Add(mailTimeout + time.Duration(len(body)/mailBytesPerSecond)*time.Second))
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	cfg := &tls.Config{ServerName: mc.host, MinVersion: tls.VersionTLS12, RootCAs: n.opts.RootCAs}
@@ -244,16 +284,46 @@ func (n *Notifier) sendMail(ctx context.Context, t Target, m Message) error {
 	}
 	w, err := c.Data()
 	if err != nil {
-		return mailErr(ctx, mc.host, err)
+		return bodyErr(mailErr(ctx, mc.host, err))
 	}
-	if _, err := w.Write(m.mail(mc.from, mc.to)); err != nil {
-		return mailErr(ctx, mc.host, err)
+	if _, err := w.Write(body); err != nil {
+		return bodyErr(mailErr(ctx, mc.host, err))
 	}
 	if err := w.Close(); err != nil {
-		return mailErr(ctx, mc.host, err)
+		return bodyErr(mailErr(ctx, mc.host, err))
 	}
 	_ = c.Quit()
 	return nil
+}
+
+// deliverMail sends m, and without its files if the server takes everything
+// but them: too much for it, or a kind of file it doesn't let through. The
+// alert counts for more than its report.
+func (n *Notifier) deliverMail(ctx context.Context, t Target, m Message) error {
+	err := n.retry(ctx, func() error { return n.sendMail(ctx, t, m) })
+	var body errBody
+	if len(m.Files) == 0 || !errors.As(err, &body) || ctx.Err() != nil {
+		return err
+	}
+	m.Files, m.NoFile = nil, "the mail server didn't take the mail with it attached"
+	if again := n.retry(ctx, func() error { return n.sendMail(ctx, t, m) }); again != nil {
+		return again
+	}
+	n.opts.Logf("the report was left out of the mail to %s: %v", t.Label, err)
+	return nil
+}
+
+// errBody is an error from handing over the mail itself, the server having
+// taken who it is from and to.
+type errBody struct{ error }
+
+func bodyErr(err error) error {
+	var re errRetry
+	if errors.As(err, &re) {
+		re.err = errBody{re.err}
+		return re
+	}
+	return errBody{err}
 }
 
 // mailErr says why a mail wasn't sent, and whether to try again: the server

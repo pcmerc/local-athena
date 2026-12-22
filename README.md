@@ -666,12 +666,14 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
    "peak": "5xx 21.2%", "since": "2026-12-19T09:20:20Z", "lasted_seconds": 20,
    "at": "2026-12-19T09:20:40Z", "source": "s3://my-bucket/AWSLogs/…",
    "message": "Resolved 5xx>2% after 20 s: …",
-   "causes": ["40 of the 59 requests with a 5xx: `query failed: canceling statement due to lock timeout`, logged by `/ecs/demo-app`"]}
+   "causes": ["40 of the 59 requests with a 5xx: `query failed: canceling statement due to lock timeout`, logged by `/ecs/demo-app`"],
+   "reports": ["/srv/reports/incident-alb_logs-2026-12-19T08-20-2026-12-19T09-21-5xx-over-2.html"]}
   ```
 
   `causes` is there when the logs say [what is behind
   it](#causes-in-alerts); the other destinations get the same lines under the
-  message. `state` is `firing`, `resolved`, or `test` from `notify-test` (and
+  message. `reports` is there with [`--alert-report-dir`](#a-report-with-each-alert).
+  `state` is `firing`, `resolved`, or `test` from `notify-test` (and
   `digest` for the [daily digest](#daily-digest)). Put
   `slack:` or `json:` in front of the URL to pick the format yourself (for a
   Slack-compatible service, or JSON to a Slack workflow).
@@ -721,12 +723,55 @@ local-athena ./logs --follow --alert '5xx>2%' --notify email:ops@example.com,onc
   own). Nothing is sent, the password least of all, when it isn't. Only a
   mail server on this machine (`localhost`) is used without TLS, as nothing
   leaves the machine then.
-- The mail is plain text, up to 20 addresses (a mailing list can take
+- The mail is plain text, with the [report](#a-report-with-each-alert)
+  attached if you ask for it, to up to 20 addresses (a mailing list can take
   more). The subject says what happened (`[local-athena] Alert 5xx>2% on
   alb_logs: 5xx 3.4%`); the mail for its end answers the first, so mail
   programs put them together. It is marked as sent by a program, so
   out-of-office replies leave it be.
 - It connects to the mail server directly: `HTTPS_PROXY` doesn't apply.
+
+#### A report with each alert
+
+`--alert-report` makes the [incident report](#reports-from-the-command-line)
+for each alert, when it starts and when it resolves, and attaches it to the
+email. Say whether it shows everything as logged (`full`) or is
+[redacted](#redacted-copies) (`redacted`); there is no default, as it leaves
+this machine:
+
+```bash
+local-athena ./logs --follow --alert '5xx>2%' --notify email:ops@example.com --alert-report redacted
+local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-report full --alert-report-dir /srv/reports
+```
+
+- **Slack, Teams, Discord and JSON** can't carry a file. With
+  `--alert-report-dir` the reports are kept in that folder, and their
+  messages name the file (`Report: /srv/reports/incident-….html`). It works
+  with email too, or with no `--notify` at all.
+- **PagerDuty and Opsgenie** are told at once, without a report.
+- **What it covers**: the alert's table, and its route if the rule has one,
+  from about eleven times what the rule looks at (an hour at least, a day at
+  most) before the alert to the newest log line, compared with the time
+  before. The stretch the alert is about is
+  [explained](#explain-a-spike) first. For a resolved alert that is the
+  whole of it, from its start.
+- **The [daily digest](#daily-digest)** gets one for each table that had logs
+  that day, over the digest's day. One mail carries up to 7 MB of them, and
+  says when some were left out.
+- **An alert comes first.** It waits for its report a minute at most (a
+  report usually takes a few seconds), then goes without, and says so. A
+  mail the server refuses with the report attached (too large, or no HTML
+  allowed: try `redacted,md`) is sent again without it. Silenced alerts get
+  no report.
+- **The files** are yours alone (`0600`, in a `0700` folder if local-athena
+  makes it) and hold what the logs do. local-athena never removes them, and
+  [`--encrypt-cache`](#encrypting-the-cache) doesn't cover them.
+- `redacted` covers the report. The message around it is the alert as it
+  always was, with the paths, callers and addresses its rule names.
+- In Docker, mount a folder for them that the container can write to:
+  `-v "$PWD/reports:/reports" --user "$(id -u):$(id -g)"` and
+  `--alert-report-dir /reports`. The messages name the path inside the
+  container.
 
 #### Daily digest
 
@@ -1994,6 +2039,10 @@ there):
 ```text
 5 6 * * *  local-athena report s3://my-bucket/AWSLogs/... --since 2d --last 24h --slo availability=99.9\% --out /srv/reports/ 2>>/var/log/local-athena-report.log
 ```
+
+It works while the web UI is open on the same logs, too
+([how](#commands-while-the-web-ui-is-open)). For a report on each alert, sent
+with it, see [below the alerts](#a-report-with-each-alert).
 
 The command runs the page's own script in an interpreter built into
 local-athena ([goja](https://github.com/dop251/goja)), so the report is the
@@ -3609,6 +3658,8 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once; up to `24h`) |
 | `--alert-causes` | on | with `--alert`, `--slo` or `--digest`: say [what is behind](#causes-in-alerts) 5xx, 4xx and slow requests, from the application's and the health check logs loaded with them; `--alert-causes=false` leaves it out |
+| `--alert-report` | | with `--follow` and `--alert`, `--slo` or `--digest`: an [incident report with each alert](#a-report-with-each-alert) and the digest, `full` or `redacted`, attached to email; `,md` after it for Markdown |
+| `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, named in the messages that can't carry one |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
@@ -3637,7 +3688,38 @@ disappeared (or now fall outside `--since`/`--until`) are removed from the
 table, so the table always matches what is on disk. The cache is a regular
 DuckDB database, so you can open it with the `duckdb` CLI as well (an
 encrypted one with `ATTACH 'file' AS logs (ENCRYPTION_KEY '…')`). Only one
-process can have it open for writing at a time.
+process can have it open for writing at a time; what a command does while the
+web UI has it is [below](#commands-while-the-web-ui-is-open).
+
+### Commands while the web UI is open
+
+The web UI keeps its cache open for as long as it runs. `report`, `check`,
+`backtest`, `cost`, `export`, `routes`, `replay`, `-e` and `--repl` on the
+same logs then read a copy of it, so a scheduled report works next to a
+running `--follow`:
+
+```bash
+local-athena ./logs --follow --alert '5xx>2%'    # left running
+local-athena report ./logs --last 3h             # in another terminal, or from cron
+```
+
+```text
+Another local-athena has this cache open, so this one reads a copy of it (30.5 MB), removed at the end.
+```
+
+- The copy is taken while the other one isn't writing, and holds what it has
+  imported; logs that came since are read as on any run. What the command
+  imports stays in its copy: the web UI's cache isn't touched.
+- It sits in the cache folder for as long as the command runs, so it needs
+  room for the cache a second time. One that a killed command left behind
+  goes at a later start. A copy of an [encrypted
+  cache](#encrypting-the-cache) is encrypted too.
+- When the web UI imports without a pause for 30 seconds, and always on
+  Windows, where one program can't read another's open database, the command
+  reads the logs again instead, and says so. That takes as long as a first
+  run.
+- A second web UI on the same logs is still refused: give it another `--db`,
+  or `--no-cache`.
 
 ### Big tables: summaries
 
@@ -3890,8 +3972,8 @@ roles).
 **What stays in plain text:**
 
 - what you write out yourself: `export` files, `replay` scripts, the
-  REPL's `.output`, and the downloads and reports you save from the
-  browser;
+  REPL's `.output`, the reports in `--alert-report-dir`, and the downloads
+  and reports you save from the browser;
 - saved queries, the allowlist, and the team list and its access log
   (which holds the SQL teammates ran);
 - the [redaction key](#redacted-copies) and the `--keep-token` token,

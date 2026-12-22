@@ -228,6 +228,39 @@ type AlertChange struct {
 	// long it fired.
 	Started time.Time
 	Lasted  time.Duration
+	// From and To are the stretch of the logs it is about, by their own
+	// times: from the start of what the rule looked at when it started
+	// firing to just past the newest log entry now. Zero when unknown.
+	// Metric is the rule's, Window how much it looks at each time, and Route
+	// the path it is about, "" for every request.
+	// Nth is the rule's place among them, from 1.
+	From, To time.Time
+	Nth      int
+	Metric   string
+	Window   time.Duration
+	Route    string
+}
+
+// addStretches fills in what changes are about.
+func (e *Engine) addStretches(changes []AlertChange) {
+	e.alertMu.Lock()
+	defer e.alertMu.Unlock()
+	for i, c := range changes {
+		for n, r := range e.opts.Alerts {
+			if r.Text != c.Rule {
+				continue
+			}
+			changes[i].Nth = n + 1
+			changes[i].Metric, changes[i].Window, changes[i].Route = r.Metric, r.Window, r.Route
+			if r.slo != nil {
+				changes[i].Route = r.slo.Route
+			}
+			break
+		}
+		if st := e.alertState[alertKey(c.Rule, c.Table)]; st != nil && !st.logTo.IsZero() {
+			changes[i].From, changes[i].To = st.logFrom, st.logTo.Add(time.Microsecond)
+		}
+	}
 }
 
 type alertState struct {
@@ -252,6 +285,9 @@ type alertState struct {
 	upTo time.Time
 	// notified: while firing, whether that was sent (it wasn't silenced).
 	notified bool
+	// logFrom is the start of the logs it looked at when it started firing,
+	// and logTo the newest log line at the last check.
+	logFrom, logTo time.Time
 	// causes: what is behind it while it fires, once found, for the
 	// requests from causesFrom on; causesTold, whether a message had them.
 	causes     []string
@@ -628,7 +664,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				e.alertMu.Unlock()
 				continue
 			}
-			st.value, st.num, st.hasNum = text, v, true
+			st.value, st.num, st.hasNum, st.logTo = text, v, true, newest
 			firing := v > r.Threshold
 			if !r.Above {
 				firing = v < r.Threshold
@@ -666,6 +702,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 					ep := &AlertEpisode{Rule: r.Text, Table: t.name, Start: now.UTC().Format(time.RFC3339), Value: text, Peak: text, start: now}
 					st.episode, st.peak = ep, v
 					st.fired++
+					st.logFrom = newest.Add(-r.Window)
 					st.causes, st.causesTold, st.causesFrom = nil, false, newest.Add(-r.Window)
 					e.alertHistory = append(e.alertHistory, ep)
 					if len(e.alertHistory) > maxAlertHistory {
@@ -722,6 +759,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	}
 	e.findCauses(ctx, due, changes)
 	changes = e.applySilences(changes, now)
+	e.addStretches(changes)
 	for _, c := range changes {
 		if e.opts.OnAlert != nil {
 			e.opts.OnAlert(c)

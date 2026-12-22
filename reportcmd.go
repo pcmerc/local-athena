@@ -20,7 +20,6 @@ import (
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/report"
-	"github.com/pcmerc/local-athena/internal/server"
 	"github.com/pcmerc/local-athena/internal/termsafe"
 )
 
@@ -254,15 +253,11 @@ func runReport(ctx context.Context, w io.Writer, e *engine.Engine, saved *querie
 			}
 		}
 	}
-	// The page is loaded from the web UI's server in this process, by calling
-	// it: it listens on no port.
-	srv := server.New(e)
-	srv.Queries, srv.Version = saved, version
 	port := c.port
 	if port == 0 {
 		port = 8642
 	}
-	page := report.Page{Handler: srv.Handler(), Token: srv.Token, Origin: "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+	page := reportPage(e, saved, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	failed := 0
 	for _, t := range tables {
 		r := req
@@ -312,13 +307,15 @@ func runReport(ctx context.Context, w io.Writer, e *engine.Engine, saved *querie
 func writeReport(out string, rep *report.Report) (string, error) {
 	path := out
 	if out == "" || reportFolder(out) {
-		// The page's own name for it: letters, digits, dots, - and _.
-		path = filepath.Join(out, filepath.Base(rep.Name))
+		dir := "."
 		if out != "" {
+			dir = out
 			if err := os.MkdirAll(out, 0o700); err != nil {
 				return "", err
 			}
 		}
+		// The page's own name for it: letters, digits, dots, - and _.
+		return saveReport(dir, rep.Name, rep.Text)
 	}
 	// 0600: it holds what the logs do.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)

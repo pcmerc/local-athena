@@ -194,6 +194,37 @@ type Message struct {
 	// as data, for the JSON payload's digest field.
 	Lines []string
 	Data  any
+	// Files go with it: mail has them attached, and nothing else can. Saved
+	// are the files kept on this machine, which every message but a page to
+	// PagerDuty or Opsgenie names; NoFile says why there is none.
+	Files  []File
+	Saved  []string
+	NoFile string
+}
+
+// A File is an attachment.
+type File struct {
+	Name string // letters, digits, dots, - and _
+	Type string // text/html or text/markdown; it is UTF-8
+	Text string
+}
+
+// fileLines name the message's files, a line each: attached is whether they
+// are on it.
+func (m Message) fileLines(attached bool) []string {
+	var out []string
+	if attached {
+		for _, f := range m.Files {
+			out = append(out, "Attached: `"+strings.ReplaceAll(f.Name, "`", "'")+"`")
+		}
+	}
+	for _, p := range m.Saved {
+		out = append(out, "Report: `"+strings.ReplaceAll(p, "`", "'")+"`")
+	}
+	if m.NoFile != "" {
+		out = append(out, "No report: "+m.NoFile)
+	}
+	return out
 }
 
 // payload is the plain JSON body.
@@ -212,6 +243,7 @@ type payload struct {
 	Source        string   `json:"source,omitempty"`
 	Message       string   `json:"message"`
 	Digest        any      `json:"digest,omitempty"`
+	Reports       []string `json:"reports,omitempty"` // the files kept
 }
 
 func (m Message) body(k Kind) ([]byte, error) {
@@ -223,7 +255,7 @@ func (m Message) body(k Kind) ([]byte, error) {
 		})
 	}
 	p := payload{Type: "alert", State: m.State, Rule: m.Rule, Table: m.Table, Value: m.Value,
-		Detail: m.Detail, Peak: m.Peak, Causes: m.Causes, At: m.At.UTC().Format(time.RFC3339), Source: m.Source, Message: m.Text}
+		Detail: m.Detail, Peak: m.Peak, Causes: m.Causes, At: m.At.UTC().Format(time.RFC3339), Source: m.Source, Message: m.Text, Reports: m.Saved}
 	if m.State == "digest" {
 		p.Type, p.Message, p.Digest = "digest", strings.Join(m.Lines, "\n"), m.Data
 	}
@@ -274,16 +306,22 @@ func slackText(m Message) string {
 	for _, c := range m.Causes {
 		b.WriteString("\n• " + e(c))
 	}
+	for _, l := range m.fileLines(false) {
+		b.WriteString("\n" + e(l))
+	}
 	if m.Source != "" {
 		fmt.Fprintf(&b, "\nLogs: `%s`", strings.ReplaceAll(e(m.Source), "`", "'"))
 	}
 	return b.String()
 }
 
-// plain is m as plain text, for mail and Teams: a heading, then a line
+// plain is m as plain text, for Teams and Discord: a heading, then a line
 // each of what follows it. What came from the logs is in backticks, as in
 // the digest's lines.
-func (m Message) plain() (head string, rest []string) {
+func (m Message) plain() (head string, rest []string) { return m.plainText(false) }
+
+// plainText is plain, for a message that has its files attached or not.
+func (m Message) plainText(attached bool) (head string, rest []string) {
 	switch m.State {
 	case "digest":
 		if len(m.Lines) > 0 {
@@ -321,6 +359,7 @@ func (m Message) plain() (head string, rest []string) {
 	for _, c := range m.Causes {
 		rest = append(rest, "• "+c)
 	}
+	rest = append(rest, m.fileLines(attached)...)
 	if m.Source != "" {
 		rest = append(rest, "Logs: `"+strings.ReplaceAll(m.Source, "`", "'")+"`")
 	}
@@ -423,7 +462,10 @@ func New(targets []Target, opts Options) *Notifier {
 
 // Send queues m for every target, without waiting. A target that is too far
 // behind, or past its messages a minute, misses it, and the terminal says so.
-func (n *Notifier) Send(m Message) {
+func (n *Notifier) Send(m Message) { n.SendTo(func(Kind) bool { return true }, m) }
+
+// SendTo is Send to the targets of the kinds that to picks only.
+func (n *Notifier) SendTo(to func(Kind) bool, m Message) {
 	if n == nil {
 		return
 	}
@@ -434,7 +476,7 @@ func (n *Notifier) Send(m Message) {
 	}
 	now := time.Now()
 	for _, w := range n.workers {
-		if m.State == "digest" && !w.t.Kind.TakesDigest() {
+		if !to(w.t.Kind) || m.State == "digest" && !w.t.Kind.TakesDigest() {
 			continue
 		}
 		w.mu.Lock()
@@ -534,7 +576,7 @@ func (e errRetry) Error() string { return e.err.Error() }
 
 func (n *Notifier) deliver(ctx context.Context, t Target, m Message) error {
 	if t.Kind == Email {
-		return n.retry(ctx, func() error { return n.sendMail(ctx, t, m) })
+		return n.deliverMail(ctx, t, m)
 	}
 	reqs, err := t.requests(m)
 	if err != nil {

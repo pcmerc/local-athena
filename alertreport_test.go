@@ -1,0 +1,450 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/mail"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/notify"
+	"github.com/pcmerc/local-athena/internal/redact"
+	"github.com/pcmerc/local-athena/internal/sample"
+)
+
+func TestParseAlertReport(t *testing.T) {
+	for v, want := range map[string]alertReportSpec{
+		"":              {},
+		"full":          {on: true},
+		"Redacted":      {on: true, redact: true},
+		"redacted, md":  {on: true, redact: true, markdown: true},
+		"html,full":     {on: true},
+		"markdown,full": {on: true, markdown: true},
+	} {
+		if got, err := parseAlertReport(v); err != nil || got != want {
+			t.Errorf("%q: %+v %v", v, got, err)
+		}
+	}
+	// What leaves the machine is never a default.
+	for _, v := range []string{"on", "md", "html", "full,redacted", "full,md,html", "pdf,full"} {
+		if got, err := parseAlertReport(v); err == nil {
+			t.Errorf("%q: %+v", v, got)
+		}
+	}
+}
+
+func testTargets(t *testing.T, specs ...string) []notify.Target {
+	t.Helper()
+	var out []notify.Target
+	for _, s := range specs {
+		tg, err := notify.Parse(s, func(k string) string {
+			return map[string]string{notify.EnvSMTPHost: "127.0.0.1", notify.EnvSMTPFrom: "a@example.com"}[k]
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, tg)
+	}
+	return out
+}
+
+func TestCheckAlertReport(t *testing.T) {
+	mail, hook := testTargets(t, "email:ops@example.com"), testTargets(t, "https://hooks.example.com/x")
+	watch := cli{follow: true, alerts: alertFlags{engine.AlertRule{}}}
+	with := func(c cli, report, dir string) cli { c.alertReport, c.alertReportDir = report, dir; return c }
+	for name, c := range map[string]struct {
+		c  cli
+		to []notify.Target
+		ok bool
+	}{
+		"none":             {watch, hook, true},
+		"mail":             {with(watch, "full", ""), mail, true},
+		"mail and a hook":  {with(watch, "redacted", ""), append(hook, mail...), true},
+		"a hook, a folder": {with(watch, "full", "reports"), hook, true},
+		"a folder only":    {with(watch, "full", "reports"), nil, true},
+		"digest":           {with(cli{follow: true, digest: "09:00"}, "full", ""), mail, true},
+		"objective":        {with(cli{follow: true, slos: sloFlags{engine.SLO{}}}, "full", ""), mail, true},
+		"a hook alone":     {with(watch, "full", ""), hook, false},
+		"no destination":   {with(watch, "full", ""), nil, false},
+		"a folder, unsaid": {with(watch, "", "reports"), mail, false},
+		"nothing watched":  {with(cli{follow: true}, "full", ""), mail, false},
+		"no follow":        {with(cli{check: true, alerts: watch.alerts}, "full", ""), mail, false},
+	} {
+		if _, err := checkAlertReport(c.c, c.to); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestSlug(t *testing.T) {
+	for in, want := range map[string]string{
+		"5xx>2%/15m": "5xx-2-15m", "5xx[/api/{n}]>0.5%": "5xx-api-n-0.5", "../../etc/passwd": "etc-passwd", "…": "",
+		strings.Repeat("ab ", 40): strings.TrimSuffix(strings.Repeat("ab-", 20), "-"),
+	} {
+		if got := slug(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSaveReport(t *testing.T) {
+	dir, other := t.TempDir(), filepath.Join(t.TempDir(), "mine")
+	if err := os.WriteFile(other, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A link by the report's name is replaced, not written through.
+	if err := os.Symlink(other, filepath.Join(dir, "r.html")); err != nil && runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"one", "two"} {
+		p, err := saveReport(dir, "../x/r.html", text)
+		b, _ := os.ReadFile(filepath.Join(dir, "r.html"))
+		if err != nil || p != filepath.Join(dir, "r.html") || string(b) != text {
+			t.Errorf("%s: %s %v: %q", text, p, err, b)
+		}
+	}
+	if b, _ := os.ReadFile(other); string(b) != "mine" {
+		t.Errorf("wrote through a link: %q", b)
+	}
+	if fi, err := os.Lstat(filepath.Join(dir, "r.html")); err != nil || runtime.GOOS != "windows" && fi.Mode() != 0o600 {
+		t.Errorf("mode %v %v", fi.Mode(), err)
+	}
+	if es, _ := os.ReadDir(dir); len(es) != 1 {
+		t.Errorf("left behind: %v", es)
+	}
+	if _, err := saveReport(filepath.Join(dir, "none"), "r.html", "x"); err == nil {
+		t.Error("no folder: no error")
+	}
+}
+
+// mailSink is a mail server on this machine that keeps what it is sent.
+type mailSink struct {
+	addr string
+	mu   sync.Mutex
+	got  []string
+}
+
+func newMailSink(t *testing.T) *mailSink {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	s := &mailSink{addr: ln.Addr().String()}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go s.serve(c)
+		}
+	}()
+	return s
+}
+
+func (s *mailSink) serve(c net.Conn) {
+	defer c.Close()
+	r := bufio.NewReader(c)
+	io.WriteString(c, "220 sink\r\n")
+	for {
+		l, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		switch strings.ToUpper(strings.Fields(l + " .")[0]) {
+		case "DATA":
+			io.WriteString(c, "354 go\r\n")
+			var b strings.Builder
+			for {
+				l, err := r.ReadString('\n')
+				if err != nil {
+					return
+				}
+				if l == ".\r\n" {
+					break
+				}
+				b.WriteString(strings.TrimPrefix(l, "."))
+			}
+			s.mu.Lock()
+			s.got = append(s.got, b.String())
+			s.mu.Unlock()
+			io.WriteString(c, "250 ok\r\n")
+		case "QUIT":
+			io.WriteString(c, "221 bye\r\n")
+			return
+		default:
+			io.WriteString(c, "250 ok\r\n")
+		}
+	}
+}
+
+// attachments are a mail's text and its files, by name.
+func attachments(t *testing.T, raw string) (string, map[string]string) {
+	t.Helper()
+	m, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, p, _ := mime.ParseMediaType(m.Header.Get("Content-Type"))
+	if p["boundary"] == "" {
+		b, _ := io.ReadAll(m.Body)
+		return string(b), nil
+	}
+	text, files := "", map[string]string{}
+	for r := multipart.NewReader(m.Body, p["boundary"]); ; {
+		part, err := r.NextPart()
+		if err == io.EOF {
+			return text, files
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if part.FileName() == "" {
+			b, _ := io.ReadAll(part)
+			text = string(b)
+			continue
+		}
+		b, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[part.FileName()] = string(b)
+	}
+}
+
+func TestAlertReports(t *testing.T) {
+	logs, kept := t.TempDir(), filepath.Join(t.TempDir(), "new", "reports")
+	if _, err := sample.Write(logs, sample.Options{Days: 1, Rows: 3000, Seed: 3, FilesPerDay: 2}); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var posted []map[string]any
+	hook := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var v map[string]any
+		json.NewDecoder(r.Body).Decode(&v)
+		mu.Lock()
+		posted = append(posted, v)
+		mu.Unlock()
+	}))
+	defer hook.Close()
+	sink := newMailSink(t)
+	targets := testTargets(t, "json:"+hook.URL+"/x")
+	tg, err := notify.Parse("email:ops@example.com", func(k string) string {
+		return map[string]string{notify.EnvSMTPHost: sink.addr, notify.EnvSMTPFrom: "a@example.com"}[k]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets = append(targets, tg)
+	var rules alertFlags
+	if err := rules.Set("p95>1ms/1h,p99>1ms/2h"); err != nil {
+		t.Fatal(err)
+	}
+	rd, err := redact.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, spec := range []alertReportSpec{{on: true}, {on: true, redact: true, markdown: true}} {
+		n := notify.New(targets, notify.Options{Client: hook.Client(), PerMinute: 100})
+		reports, err := newAlertReports(spec, kept, targets, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := engine.Open(engine.Options{Source: logs, Alerts: rules, Redactor: rd, OnAlert: func(a engine.AlertChange) {
+			reports.send(a, alertMessage(a, "the logs", time.Now()))
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := e.Load(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		reports.start(e, nil, "http://127.0.0.1:8642")
+		// Let the alerts through before the digest.
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+			sink.mu.Lock()
+			got := len(sink.got)
+			sink.mu.Unlock()
+			if got == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d mails", got)
+			}
+		}
+		newest, err := engine.ParseTime(st.Tables[0].MaxTime.(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := e.Digest(context.Background(), newest.Add(-24*time.Hour), newest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reports.sendDigest(context.Background(), d, digestMessage(d, d.Lines(), "the logs", time.Now()))
+		reports.close()
+		n.Close(context.Background())
+		e.Close()
+
+		sink.mu.Lock()
+		mails := sink.got
+		sink.got = nil
+		sink.mu.Unlock()
+		mu.Lock()
+		hooks := posted
+		posted = nil
+		mu.Unlock()
+		if len(mails) != 3 || len(hooks) != 3 {
+			t.Fatalf("%+v: %d mails, %d posts", spec, len(mails), len(hooks))
+		}
+		ext, starts, suffixes := ".html", "<!DOCTYPE html>", []string{"-p95-over-1ms-1h", "-p99-over-1ms-2h", ""}
+		if spec.markdown {
+			ext, starts, suffixes = ".md", "# Incident report: ", []string{"-alert-1-p95", "-alert-2-p99", ""}
+		}
+		for i, suffix := range suffixes {
+			text, files := attachments(t, mails[i])
+			if len(files) != 1 {
+				t.Fatalf("mail %d: %d files: %s", i, len(files), text)
+			}
+			for name, body := range files {
+				path := filepath.Join(kept, name)
+				b, err := os.ReadFile(path)
+				if err != nil || string(b) != body || !strings.HasPrefix(body, starts) || !strings.HasSuffix(name, suffix+ext) {
+					t.Errorf("mail %d: %s: %v, %.60q", i, name, err, body)
+				}
+				if got, _ := hooks[i]["reports"].([]any); !slices.Equal(got, []any{path}) {
+					t.Errorf("post %d names %v, not %s", i, got, path)
+				}
+				// Redacted, it has none of the clients' addresses, nor the
+				// folder.
+				if full := strings.Contains(body, "TestAlertReports"); full == spec.redact {
+					t.Errorf("mail %d: the logs' folder is there: %v", i, full)
+				}
+				if explained := strings.Contains(body, "Explain "); explained == (suffix == "") {
+					t.Errorf("mail %d: explained: %v", i, explained)
+				}
+			}
+		}
+	}
+}
+
+// Alerts go out without a report when there's no time to make one, and in
+// the order they came.
+func TestAlertReportsStopped(t *testing.T) {
+	sink := newMailSink(t)
+	tg, err := notify.Parse("email:ops@example.com", func(k string) string {
+		return map[string]string{notify.EnvSMTPHost: sink.addr, notify.EnvSMTPFrom: "a@example.com"}[k]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := []notify.Target{tg}
+	n := notify.New(targets, notify.Options{PerMinute: 100})
+	r, err := newAlertReports(alertReportSpec{on: true}, "", targets, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"one", "two"} {
+		r.send(engine.AlertChange{}, notify.Message{State: "firing", Rule: rule, Table: "t"})
+	}
+	r.close()
+	r.close()
+	r.send(engine.AlertChange{}, notify.Message{State: "firing", Rule: "three", Table: "t"})
+	n.Close(context.Background())
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.got) != 3 {
+		t.Fatalf("%d mails", len(sink.got))
+	}
+	for i, rule := range []string{"one", "two", "three"} {
+		if !strings.Contains(sink.got[i], "Alert "+rule+" on t") {
+			t.Errorf("mail %d isn't %s", i, rule)
+		}
+	}
+	(*alertReports)(nil).start(nil, nil, "")
+	(*alertReports)(nil).close()
+
+	if _, err := newAlertReports(alertReportSpec{on: true}, filepath.Join(sinkFile(t), "sub"), targets, n); err == nil {
+		t.Error("a folder in a file: no error")
+	}
+}
+
+func sinkFile(t *testing.T) string {
+	p := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestAlertReportRequest(t *testing.T) {
+	e, err := engine.Open(engine.Options{Source: sampleLogs(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r := &alertReports{alertReportSpec: alertReportSpec{on: true, redact: true}, ready: make(chan struct{})}
+	at := func(s string) time.Time { x, _ := time.Parse(time.RFC3339, s); return x }
+	a := engine.AlertChange{Alert: engine.Alert{Rule: "x", Table: "alb_logs"}, Metric: "5xx", Window: 5 * time.Minute, Route: "/api/{n}",
+		From: at("2026-12-10T14:00:30Z"), To: at("2026-12-10T14:05:30Z")}
+	if _, ok := r.request(a); ok {
+		t.Error("a request before the web UI is up")
+	}
+	r.stats = e.Stats
+	close(r.ready)
+	q, ok := r.request(a)
+	if !ok || q.From != "2026-12-10T13:05:00Z" || q.To != "2026-12-10T14:06:00Z" || q.ExplainFrom != "2026-12-10T14:00:00Z" || q.ExplainTo != q.To ||
+		q.Filter["path"] != "/api/{n}" || !q.Redact || q.Markdown || q.Table != "alb_logs" {
+		t.Errorf("%+v %v", q, ok)
+	}
+	a.Window, a.Route = 6*time.Hour, ""
+	if q, _ = r.request(a); q.From != "2026-12-09T15:00:00Z" || q.Filter != nil {
+		t.Errorf("a long window: %+v", q)
+	}
+	a.Metric = "stale"
+	if q, _ = r.request(a); q.ExplainFrom != "" || q.From == "" {
+		t.Errorf("stale: %+v", q)
+	}
+	a.From, a.To = time.Time{}, time.Time{}
+	if q, ok = r.request(a); !ok || q.From != "" || q.Last != 0 {
+		t.Errorf("no times: %+v", q)
+	}
+	a.Table = "events"
+	if _, ok = r.request(a); ok {
+		t.Error("a table with no dashboard")
+	}
+	// What a message says went wrong has nothing from the logs in it.
+	r.ctx = context.Background()
+	if s := r.why(context.Background(), "x", errors.New("secret")); strings.Contains(s, "secret") {
+		t.Error(s)
+	}
+}
+
+func sampleLogs(t *testing.T) string {
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 200, Seed: 3, FilesPerDay: 1}); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}

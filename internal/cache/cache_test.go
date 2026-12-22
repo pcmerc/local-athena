@@ -288,3 +288,36 @@ func TestGroupName(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneCopies(t *testing.T) {
+	dir := t.TempDir()
+	if err := PruneCopies(dir, time.Now()); err != nil {
+		t.Errorf("no caches yet: %v", err)
+	}
+	now := time.Now()
+	old := now.Add(-2 * MinAge)
+	db := filepath.Join(dir, "db")
+	left, used, other := filepath.Join(db, CopyPrefix+"left"), filepath.Join(db, CopyPrefix+"used"), filepath.Join(db, "mine")
+	for _, d := range []string{left, used, other} {
+		write(t, filepath.Join(d, "logs.duckdb"), 10, old)
+		write(t, filepath.Join(d, "logs.duckdb.tmp", "spill"), 10, old)
+	}
+	cp := filepath.Join(db, "logs.duckdb")
+	write(t, cp, 10, old)
+	if err := Use(dir, filepath.Join(used, "logs.duckdb"), nil, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{left, used, other} {
+		for _, p := range []string{filepath.Join(d, "logs.duckdb.tmp"), d} {
+			if err := os.Chtimes(p, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := PruneCopies(dir, now); err != nil {
+		t.Fatal(err)
+	}
+	if exists(left) || !exists(used) || !exists(other) || !exists(cp) {
+		t.Errorf("left %v, used %v, another folder %v, the cache %v", exists(left), exists(used), exists(other), exists(cp))
+	}
+}

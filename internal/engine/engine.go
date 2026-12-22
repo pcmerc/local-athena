@@ -61,6 +61,10 @@ type Options struct {
 	// DBPath is the DuckDB file that caches parsed rows. "" keeps everything
 	// in memory, so every start re-reads every file.
 	DBPath string
+	// CopyDir, if set, is where a run that finds DBPath open in another
+	// process puts a copy of it to work on, for as long as it runs; without
+	// it, that is an error. See cachecopy.go.
+	CopyDir string
 	// EncryptionKey, if set, encrypts DBPath (and its write-ahead log)
 	// with AES-GCM, DuckDB's own encryption, and the temporary files
 	// DuckDB spills to with a key of their own. DuckDB writes encrypted
@@ -344,6 +348,10 @@ type Engine struct {
 	// encrypted cache, and every later one fails as it did (encrypt.go).
 	encOnce sync.Once
 	encErr  error
+	// With Options.CopyDir: the copy of the cache this engine opened, and
+	// the folder it is in.
+	copied  *CacheCopy
+	copyDir string
 	// The files of Remote sources this Load listed, by path, and the
 	// first bytes read of those whose name doesn't say what they are.
 	// Load's.
@@ -363,6 +371,14 @@ var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Open creates an Engine. Call Load before querying.
 func Open(opts Options) (*Engine, error) {
+	e, err := openEngine(opts)
+	if err != nil && opts.CopyDir != "" && errors.As(err, &inUseError{}) {
+		return openCopy(opts)
+	}
+	return e, err
+}
+
+func openEngine(opts Options) (*Engine, error) {
 	if opts.Table != "" && !identRe.MatchString(opts.Table) {
 		return nil, fmt.Errorf("table name must be a plain identifier: %q", opts.Table)
 	}
@@ -537,7 +553,11 @@ func (e *Engine) Close() error {
 		r.cancel()
 	}
 	e.runMu.Unlock()
-	return e.db.Close()
+	err := e.db.Close()
+	if e.copyDir != "" {
+		err = errors.Join(err, os.RemoveAll(e.copyDir))
+	}
+	return err
 }
 
 // DB exposes the database for tests and tools.
