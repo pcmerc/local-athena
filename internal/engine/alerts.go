@@ -14,14 +14,17 @@ import (
 // "5xx>2%" (the 5xx rate over the newest 5 minutes of logs), "p95>800ms/10m",
 // "requests<100/10m", or "stale>20m" (no new log entry for 20 minutes).
 // With a route before it, "/checkout p95>500ms", it is measured on that
-// route's requests alone.
+// route's requests alone; with a kind of log before it, "cloudtrail
+// denied>20", on those logs (boardalert.go).
 type AlertRule struct {
 	Text      string        `json:"rule"`
 	Route     string        `json:"route,omitempty"` // a path as the dashboard groups it; "" for every request
+	Kind      string        `json:"kind,omitempty"`  // the logs it watches, as boardRules names them; "" for HTTP logs
 	Metric    string        `json:"metric"`          // 5xx, 4xx, p50, p95, p99, requests, logins, stale, burn, suspects, newpaths, cost or anomaly
 	Above     bool          `json:"above"`           // > rather than <
 	Threshold float64       `json:"threshold"`
 	Window    time.Duration `json:"-"`
+	Share     bool          `json:"share,omitempty"` // with a Kind: the threshold is a percentage
 	// For a burn rule (BurnRules): the objective, and which burn alert.
 	slo  *SLO
 	burn int
@@ -51,6 +54,9 @@ func ParseAlertRule(s string) (AlertRule, error) {
 	if err != nil || route == "" {
 		if err != nil {
 			return AlertRule{}, err
+		}
+		if r, ok, err := parseBoardRule(s); ok {
+			return r, err
 		}
 		return parseAlertRule(s)
 	}
@@ -87,6 +93,9 @@ func parseAlertRule(s string) (AlertRule, error) {
 	}
 	m := alertRe.FindStringSubmatch(s)
 	if m == nil {
+		if hint := boardRuleHint(s); hint != "" {
+			return AlertRule{}, fmt.Errorf("alert %q: %s", s, hint)
+		}
 		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, suspects, newpaths or anomaly", s)
 	}
 	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
@@ -132,6 +141,9 @@ func parseAlertRule(s string) (AlertRule, error) {
 		r.Text = "stale>" + m[3] + unit
 		return r, nil
 	default:
+		if hint := boardRuleHint(s); hint != "" {
+			return bad(hint)
+		}
 		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, suspects for new scanners, newpaths for new paths answered and anomaly for figures outside the normal range)")
 	}
 	r.Threshold = v
@@ -229,6 +241,9 @@ type alertState struct {
 	fired  int
 	// seen: for a suspects rule, the clients it flagged, and when last.
 	seen map[string]time.Time
+	// upTo: for a findings or newerrors rule, the newest log line of the
+	// last check.
+	upTo time.Time
 	// notified: while firing, whether that was sent (it wasn't silenced).
 	notified bool
 }
@@ -286,6 +301,10 @@ type windowStats struct {
 	logins, loginFails       int64 // login attempts, and the failed ones
 	p50, p95, p99            *float64
 	newest                   time.Time
+	// For a rule with a Kind: the rows its share is of, those it watches,
+	// and what most of those have in common.
+	of, hits int64
+	who      string
 }
 
 func (e *Engine) windowStats(ctx context.Context, t *tableSet, window time.Duration, route string) (windowStats, error) {
@@ -324,6 +343,9 @@ func fmtWindow(d time.Duration) string {
 // measure works out a rule's value on a table. ok is false when there is
 // too little in the window to say.
 func (r AlertRule) measure(w windowStats, now time.Time) (v float64, text, detail string, ok bool) {
+	if r.Kind != "" && r.Metric != "stale" {
+		return r.measureBoard(w)
+	}
 	win := fmtWindow(r.Window)
 	reqs, timed := "requests", "timed requests"
 	if r.Route != "" {
@@ -398,6 +420,13 @@ func fmtAge(d time.Duration) string {
 }
 
 func (r AlertRule) threshold() string {
+	if r.Kind != "" && r.Metric != "stale" && !(boardRules[r.Kind].lat != "" && strings.HasPrefix(r.Metric, "p")) {
+		s := strconv.FormatFloat(r.Threshold, 'f', -1, 64)
+		if r.Share {
+			s += "%"
+		}
+		return s
+	}
 	switch r.Metric {
 	case "5xx", "4xx":
 		return strconv.FormatFloat(r.Threshold, 'f', -1, 64) + "%"
@@ -417,8 +446,7 @@ func (r AlertRule) threshold() string {
 	return fmtSeconds(r.Threshold)
 }
 
-// checkAlerts measures every rule on every table that has a dashboard (a
-// cost rule, on every table with a cost estimate), and reports the rules
+// checkAlerts measures every rule on every table it watches, and reports the rules
 // that started or stopped firing: on the terminal (via
 // Options.OnAlert) and as events on the charts, at the time of the newest
 // log entry they were measured on.
@@ -429,15 +457,19 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	var tables []*tableSet
 	var names []string
 	for _, t := range e.tablesNow() {
-		if t.format.Dash != nil || costable(t) {
-			tables = append(tables, t)
-			names = append(names, t.name)
+		for _, r := range e.opts.Alerts {
+			if r.watches(t) {
+				tables = append(tables, t)
+				names = append(names, t.name)
+				break
+			}
 		}
 	}
 	type key struct {
 		t     *tableSet
 		w     time.Duration
 		route string
+		rule  string // for a rule with a Kind, its text
 	}
 	cache := map[key]windowStats{}
 	errs := map[key]error{}
@@ -465,11 +497,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	e.alertMu.Unlock()
 	for _, r := range e.opts.Alerts {
 		for _, t := range tables {
-			if r.Metric == "cost" {
-				if !costable(t) {
-					continue
-				}
-			} else if t.format.Dash == nil {
+			if !r.watches(t) {
 				continue
 			}
 			switch r.Metric {
@@ -478,6 +506,9 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				continue
 			case "newpaths":
 				e.checkNewPaths(ctx, r, t, now, &changes)
+				continue
+			case "findings", "newerrors":
+				e.checkBoardFresh(ctx, r, t, now, &changes)
 				continue
 			}
 			var (
@@ -488,7 +519,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				measureErr   error
 			)
 			if r.Metric == "cost" {
-				k := key{t, r.Window, ""}
+				k := key{t: t, w: r.Window}
 				cn, seen := costCache[k]
 				if !seen {
 					cn.c, cn.newest, cn.unknown, cn.err = e.costNow(ctx, t, r.Window)
@@ -504,7 +535,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 					ok = true
 				}
 			} else if r.Metric == "anomaly" {
-				k := key{t, r.Window, r.Route}
+				k := key{t: t, w: r.Window, route: r.Route}
 				st, seen := anomalyCache[k]
 				if !seen {
 					var err error
@@ -530,14 +561,22 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				v, text, detail, ok = r.measureBurn(st)
 				newest = st.at
 			} else {
-				k := key{t, r.Window, r.Route}
+				k := key{t: t, w: r.Window, route: r.Route}
 				if r.Metric == "stale" {
 					k.w = time.Minute // any window: only the newest time is used
+				}
+				if r.Kind != "" {
+					k.rule = r.Text
 				}
 				w, seen := cache[k]
 				if !seen && errs[k] == nil {
 					var err error
-					if w, err = e.windowStats(ctx, t, k.w, r.Route); err != nil {
+					if r.Kind != "" {
+						w, err = e.boardStats(ctx, t, r)
+					} else {
+						w, err = e.windowStats(ctx, t, k.w, r.Route)
+					}
+					if err != nil {
 						errs[k] = err
 					}
 					cache[k] = w

@@ -347,7 +347,9 @@ func (e *Engine) AddSilence(in SilenceInput) (Silence, error) {
 	if in.Table != "" {
 		known := false
 		for _, t := range e.tablesNow() {
-			known = known || (t.name == in.Table && t.format.Dash != nil)
+			for _, r := range e.opts.Alerts {
+				known = known || t.name == in.Table && r.watches(t)
+			}
 		}
 		if !known {
 			return Silence{}, errors.New("no alert rule watches that table")
