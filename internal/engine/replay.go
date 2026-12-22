@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,7 +18,9 @@ import (
 
 // A replay turns a time range's requests into a k6 script
 // (https://k6.io), to send them again as a load test, at the pace they
-// came, in the order they came, with the user agents that sent them.
+// came, in the order they came, with the user agents that sent them; or
+// into targets for vegeta (https://github.com/tsenart/vegeta), which
+// sends the same requests in the same order at one steady rate.
 // local-athena only writes the script: whoever runs k6 picks when and
 // where it goes.
 
@@ -38,12 +41,29 @@ type ReplayRequest struct {
 	// Max is how many requests the script holds (DefaultReplayMax when 0).
 	// A range with more is sampled: every nth, sent at the full pace.
 	Max int `json:"max,omitempty"`
+	// Tool is what runs it: ReplayK6 (the default) for a k6 script, or
+	// ReplayVegeta for a vegeta targets file.
+	Tool string `json:"tool,omitempty"`
 }
+
+// The tools a replay is written for.
+const (
+	ReplayK6     = "k6"
+	ReplayVegeta = "vegeta"
+)
 
 // Replay is the script, and what it holds.
 type Replay struct {
+	// Script is the k6 script, or vegeta's targets: a JSON object a line
+	// (vegeta attack -format=json).
 	Script string `json:"script"`
 	File   string `json:"file"` // a name for it: replay-alb_logs-20261210-1000.js
+	Tool   string `json:"tool"` // ReplayK6 or ReplayVegeta
+	// Command runs it, for the file named File; Rate and Duration are
+	// vegeta's -rate and -duration.
+	Command  string `json:"command"`
+	Rate     string `json:"rate,omitempty"`
+	Duration string `json:"duration,omitempty"`
 	// Notes say what was left out or what to check before running it.
 	Notes    []string `json:"notes"`
 	Table    string   `json:"table"`
@@ -103,7 +123,7 @@ func ParseReplayBase(s string) (string, error) {
 	case u.Host == "" || u.Hostname() == "":
 		return "", errors.New("the base URL needs a host: https://staging.example.com")
 	case u.User != nil:
-		return "", errors.New("leave the user name and password out of the base URL: the script would hold them; add an Authorization header to its HEADERS instead")
+		return "", errors.New("leave the user name and password out of the base URL: the script would hold them; add an Authorization header to the k6 script's HEADERS, or give vegeta attack -header, instead")
 	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(s, "#"):
 		return "", errors.New("the base URL takes no query or #fragment: the logged paths bring their own")
 	case u.Opaque != "":
@@ -240,6 +260,14 @@ func printable(s string, n int) string {
 
 // Replay builds a k6 script that sends req's requests to req.Base.
 func (e *Engine) Replay(ctx context.Context, req ReplayRequest) (*Replay, error) {
+	tool := strings.ToLower(strings.TrimSpace(req.Tool))
+	switch tool {
+	case "":
+		tool = ReplayK6
+	case ReplayK6, ReplayVegeta:
+	default:
+		return nil, errors.New("a replay is written for k6 or vegeta")
+	}
 	base, err := ParseReplayBase(req.Base)
 	if err != nil {
 		return nil, err
@@ -443,7 +471,11 @@ SELECT m, u, a, g FROM n WHERE (rn - 1) %% %d = 0 ORDER BY rn LIMIT %d`, method,
 		if size > maxReplayBytes {
 			// Rather than a script that repeats its first part for the rest
 			// of the range.
-			return nil, fmt.Errorf("the script would be over %d MB: hold fewer requests (they are sampled to fit), leave out the query strings, or pick a shorter range", max(maxReplayBytes>>20, 1))
+			what := "script"
+			if tool == ReplayVegeta {
+				what = "targets"
+			}
+			return nil, fmt.Errorf("the %s would be over %d MB: hold fewer requests (they are sampled to fit), leave out the query strings, or pick a shorter range", what, max(maxReplayBytes>>20, 1))
 		}
 		reqs = append(reqs, r)
 	}
@@ -460,6 +492,10 @@ SELECT m, u, a, g FROM n WHERE (rn - 1) %% %d = 0 ORDER BY rn LIMIT %d`, method,
 		Seconds: nb * int(bucket/time.Second),
 		File:    fmt.Sprintf("replay-%s-%s.js", t, sc.from.Format("20060102-1504")),
 		Notes:   []string{},
+		Tool:    tool,
+	}
+	if tool == ReplayVegeta {
+		out.File = strings.TrimSuffix(out.File, ".js") + ".json"
 	}
 	if methods == nil {
 		out.Methods = []string{"*"}
@@ -518,7 +554,11 @@ SELECT m, u, a, g FROM n WHERE (rn - 1) %% %d = 0 ORDER BY rn LIMIT %d`, method,
 		if len(names) > 4 {
 			names = append(names[:4], "…")
 		}
-		note("The requests name %d hosts (%s) and all go to %s: if the target routes by host, set a Host header in HEADERS, or replay one host at a time.", len(hosts), strings.Join(names, ", "), baseHost)
+		how := "set a Host header in HEADERS"
+		if tool == ReplayVegeta {
+			how = "add -header 'Host: …' to vegeta attack"
+		}
+		note("The requests name %d hosts (%s) and all go to %s: if the target routes by host, %s, or replay one host at a time.", len(hosts), strings.Join(names, ", "), baseHost, how)
 	}
 	if sc.tbl.format.Name == "s3" {
 		note("S3 requests are signed: without your credentials most of these will get 403 AccessDenied.")
@@ -529,12 +569,15 @@ SELECT m, u, a, g FROM n WHERE (rn - 1) %% %d = 0 ORDER BY rn LIMIT %d`, method,
 		note("The script holds the logged paths, query strings and user agents: keep it as you keep the logs.")
 	}
 	note("Logs keep no cookies, other headers or bodies, so the responses may differ from what the clients got. Redirects aren't followed: a client's next request is in the logs, and in the script.")
-
-	// VUs: enough for the peak pace at the recorded p95, with room.
 	var peak int64
 	for _, n := range pace {
 		peak = max64(peak, n)
 	}
+	if tool == ReplayVegeta {
+		return vegetaTargets(out, req, base, agents, reqs, kept, peak, bucket)
+	}
+
+	// VUs: enough for the peak pace at the recorded p95, with room.
 	perSec := float64(peak) / bucket.Seconds()
 	lat := 1.0
 	if p95.Valid && p95.Float64 > 0 {
@@ -552,7 +595,89 @@ SELECT m, u, a, g FROM n WHERE (rn - 1) %% %d = 0 ORDER BY rn LIMIT %d`, method,
 		sum.file = req.FileName
 	}
 	out.Script = replayScript(sum, out.Notes, agents, routes, reqs, pace, pre, maxVUs)
+	out.Command = "k6 run " + sum.file
 	return out, nil
+}
+
+// vegetaTarget is a request as vegeta reads it with -format=json.
+type vegetaTarget struct {
+	Method string              `json:"method"`
+	URL    string              `json:"url"`
+	Header map[string][]string `json:"header,omitempty"`
+}
+
+// vegetaTargets makes out vegeta's targets: the same requests, a JSON
+// object a line. vegeta sends at one rate, not the recorded pace, so the
+// command it gets is the range's average rate, for the range's length;
+// the busiest stretch is said in a note.
+func vegetaTargets(out *Replay, req ReplayRequest, base string, agents []string, reqs []replayReq, kept, peak int64, bucket time.Duration) (*Replay, error) {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	for _, r := range reqs {
+		t := vegetaTarget{Method: cmp.Or(r.method, "GET"), URL: base + r.path}
+		if r.agent >= 0 {
+			t.Header = map[string][]string{"User-Agent": {agents[r.agent]}}
+		}
+		if err := enc.Encode(t); err != nil {
+			return nil, err
+		}
+		if b.Len() > maxReplayBytes {
+			return nil, fmt.Errorf("the targets would be over %d MB: hold fewer requests (they are sampled to fit), leave out the query strings, or pick a shorter range", max(maxReplayBytes>>20, 1))
+		}
+	}
+	out.Script = b.String()
+	sec := max(out.Seconds, 1)
+	avg := float64(kept) / float64(sec)
+	if avg >= 1 {
+		out.Rate = fmt.Sprintf("%d/1s", int(math.Round(avg)))
+	} else {
+		out.Rate = fmt.Sprintf("%d/1m", max(int(math.Round(avg*60)), 1))
+	}
+	file := out.File
+	if fileNameOK(req.FileName) {
+		file = req.FileName
+	}
+	out.Duration = goDuration(time.Duration(sec) * time.Second)
+	out.Command = VegetaCommand(file, out.Rate, out.Duration)
+	busiest := float64(peak) / bucket.Seconds()
+	stretch := map[time.Duration]string{10 * time.Second: "10 seconds", time.Minute: "minute", 5 * time.Minute: "5 minutes"}[bucket]
+	if stretch == "" {
+		stretch = fmtDur(bucket)
+	}
+	out.Notes = append(out.Notes, fmt.Sprintf("vegeta sends at one steady rate, not the pace the requests came at: the command's -rate is the range's average, %s a second; its busiest %s had %s a second. vegeta sends the targets in the order they came, and starts again from the first if it runs out.",
+		rateText(avg), stretch, rateText(busiest)))
+	return out, nil
+}
+
+// VegetaCommand is the vegeta command line that sends a targets file at a
+// rate for a duration.
+func VegetaCommand(file, rate, duration string) string {
+	return fmt.Sprintf("vegeta attack -format=json -targets=%s -rate=%s -duration=%s -redirects=-1 | vegeta report", file, rate, duration)
+}
+
+// rateText is requests a second, to a sensible precision.
+func rateText(r float64) string {
+	switch {
+	case r >= 10:
+		return commas(int64(math.Round(r)))
+	case r >= 1:
+		return strconv.FormatFloat(math.Round(r*10)/10, 'f', -1, 64)
+	}
+	return strconv.FormatFloat(math.Round(r*100)/100, 'f', -1, 64)
+}
+
+// goDuration is d as a Go duration, the way vegeta's -duration takes it:
+// 1h, 15m, 50s.
+func goDuration(d time.Duration) string {
+	sec := int(d / time.Second)
+	switch {
+	case sec >= 3600 && sec%3600 == 0:
+		return fmt.Sprintf("%dh", sec/3600)
+	case sec >= 60 && sec%60 == 0:
+		return fmt.Sprintf("%dm", sec/60)
+	}
+	return fmt.Sprintf("%ds", sec)
 }
 
 func (e *Engine) replayErr(ctx context.Context, err error) error {

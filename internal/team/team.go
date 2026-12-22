@@ -1,6 +1,7 @@
 // Package team keeps the people a local-athena web UI is shared with in
-// team mode (--team): each has a link of their own, with a token in it,
-// and the rights the person running local-athena gave them.
+// team mode (--team): each has a link of their own, with a token in it, or
+// signs in with single sign-on as the email address on the list, and has
+// the rights the person running local-athena gave them.
 //
 // Only a SHA-256 hash of each token is kept, so the folder never holds a
 // working link: a link is shown once, when it is made, and a lost one is
@@ -19,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"sort"
@@ -64,16 +66,28 @@ var (
 	ErrNotFound = errors.New("no one on the team has that name")
 	// ErrExists is for adding a name someone already has.
 	ErrExists = errors.New("someone on the team already has that name")
+	// ErrEmailTaken is for an email address someone else on the team has.
+	ErrEmailTaken = errors.New("someone else on the team has that email address")
 )
+
+// MaxEmail is the longest email address, in bytes.
+const MaxEmail = 254
 
 // Person is someone the UI is shared with.
 type Person struct {
 	Name string   `json:"name"`
 	Can  []string `json:"can"`
-	// Hash is the hex SHA-256 of their link's token; "" once revoked.
-	Hash    string    `json:"hash,omitempty"`
+	// Hash is the hex SHA-256 of their link's token; "" once revoked, and
+	// for someone who signs in.
+	Hash string `json:"hash,omitempty"`
+	// Email: they sign in with single sign-on as this address (lower
+	// case), and have no link. Subject is the identity provider's own
+	// name for the account that first signed in as it (issuer, a space,
+	// subject), so that another account given the address later can't.
+	Email   string    `json:"email,omitempty"`
+	Subject string    `json:"sso_subject,omitempty"`
 	Added   time.Time `json:"added"`
-	Linked  time.Time `json:"linked"` // when their current link was made
+	Linked  time.Time `json:"linked"` // when their current link or email was set
 	Revoked time.Time `json:"revoked,omitzero"`
 }
 
@@ -87,8 +101,37 @@ func (p Person) Has(right string) bool {
 	return false
 }
 
-// Active reports whether p's link works.
-func (p Person) Active() bool { return p.Hash != "" && p.Revoked.IsZero() }
+// Active reports whether p's link works, or they may sign in.
+func (p Person) Active() bool { return p.Revoked.IsZero() && (p.Hash != "" || p.Email != "") }
+
+// SignsIn reports whether p signs in with single sign-on, rather than
+// with a link.
+func (p Person) SignsIn() bool { return p.Email != "" }
+
+// CleanEmail is email as the team list keeps it, lower case, or why it
+// can't be one: a plain address (no name, no <>), at most MaxEmail bytes,
+// with a domain that has a dot in it.
+func CleanEmail(email string) (string, error) {
+	e := strings.ToLower(strings.TrimSpace(email))
+	bad := fmt.Errorf("%q is not an email address such as alice@example.com", email)
+	if e == "" || len(e) > MaxEmail || !utf8.ValidString(e) {
+		return "", bad
+	}
+	a, err := mail.ParseAddress(e)
+	if err != nil || a.Name != "" || a.Address != e {
+		return "", bad
+	}
+	local, domain, ok := strings.Cut(e, "@")
+	if !ok || local == "" || len(local) > 64 || !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") {
+		return "", bad
+	}
+	for _, r := range e {
+		if r <= ' ' || r == 0x7f || unicode.IsSpace(r) || !unicode.IsPrint(r) {
+			return "", bad
+		}
+	}
+	return e, nil
+}
 
 // ParseRights reads rights as written on the command line: some of sql,
 // notes, queries and whois, comma-separated; "all" for all of them; or "view"
@@ -253,7 +296,7 @@ func (s *Store) reload() error {
 	s.d, s.mtime, s.size, s.readAt = d, fi.ModTime(), fi.Size(), readAt
 	s.hashes = s.hashes[:0]
 	for _, p := range d.People {
-		if h, err := hex.DecodeString(p.Hash); err == nil && p.Active() && len(h) == sha256.Size {
+		if h, err := hex.DecodeString(p.Hash); err == nil && p.Active() && !p.SignsIn() && len(h) == sha256.Size {
 			s.hashes = append(s.hashes, h)
 		}
 	}
@@ -314,11 +357,44 @@ func (s *Store) Lookup(token string) (Person, bool) {
 	}
 	want := hex.EncodeToString(s.hashes[found])
 	for _, p := range s.d.People {
-		if p.Hash == want && p.Active() {
+		if p.Hash == want && p.Active() && !p.SignsIn() {
 			return p, true
 		}
 	}
 	return Person{}, false
+}
+
+// ByEmail returns the person who signs in as email (in any case), if they
+// are on the team and not revoked.
+func (s *Store) ByEmail(email string) (Person, bool) {
+	e, err := CleanEmail(email)
+	if err != nil {
+		return Person{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reload(); err != nil {
+		return Person{}, false
+	}
+	for _, p := range s.d.People {
+		if p.Active() && p.Email == e {
+			return p, true
+		}
+	}
+	return Person{}, false
+}
+
+// emailTaken reports whether someone on the team other than name, not
+// revoked, has email.
+// emailTaken is an ErrEmailTaken naming who else on the team signs in
+// as email, or nil.
+func emailTaken(people []Person, email, name string) error {
+	for _, p := range people {
+		if p.Active() && p.Email == email && !strings.EqualFold(p.Name, name) {
+			return fmt.Errorf("%w: %s signs in as %s", ErrEmailTaken, p.Name, email)
+		}
+	}
+	return nil
 }
 
 // Get returns the person called name (in any case).
@@ -352,9 +428,10 @@ func newToken() (token, hash string) {
 	return token, hex.EncodeToString(sum[:])
 }
 
-// Add puts name on the team with rights, and returns their link's token.
-// Someone revoked can be added again, with a new link.
-func (s *Store) Add(name string, rights []string) (Person, string, error) {
+// Add puts name on the team with rights, and returns their link's token;
+// with an email, they sign in as it instead, and there is no link ("").
+// Someone revoked can be added again.
+func (s *Store) Add(name string, rights []string, email string) (Person, string, error) {
 	if err := CheckName(name); err != nil {
 		return Person{}, "", err
 	}
@@ -362,11 +439,24 @@ func (s *Store) Add(name string, rights []string) (Person, string, error) {
 	if err != nil {
 		return Person{}, "", err
 	}
+	if email != "" {
+		if email, err = CleanEmail(email); err != nil {
+			return Person{}, "", err
+		}
+	}
 	token, hash := newToken()
+	if email != "" {
+		token, hash = "", ""
+	}
 	var out Person
 	err = s.edit(func(d *data) error {
 		now := time.Now().UTC().Truncate(time.Second)
-		p := Person{Name: name, Can: rights, Hash: hash, Added: now, Linked: now}
+		p := Person{Name: name, Can: rights, Hash: hash, Email: email, Added: now, Linked: now}
+		if email != "" {
+			if err := emailTaken(d.People, email, name); err != nil {
+				return err
+			}
+		}
 		if i := find(d.People, name); i >= 0 {
 			if d.People[i].Active() {
 				return ErrExists
@@ -399,6 +489,10 @@ func (s *Store) NewLink(name string) (Person, string, error) {
 		if !d.People[i].Active() {
 			return fmt.Errorf("%s was revoked; add them again to give them a link", d.People[i].Name)
 		}
+		if d.People[i].SignsIn() {
+			return fmt.Errorf("%s signs in as %s, so has no link; to give them one instead, take the email address off (local-athena team email %q none)",
+				d.People[i].Name, d.People[i].Email, d.People[i].Name)
+		}
 		d.People[i].Hash = hash
 		d.People[i].Linked = time.Now().UTC().Truncate(time.Second)
 		out = d.People[i]
@@ -408,6 +502,78 @@ func (s *Store) NewLink(name string) (Person, string, error) {
 		return Person{}, "", err
 	}
 	return out, token, nil
+}
+
+// SetEmail makes name sign in as email from now on: their link, if they
+// had one, stops working, and so does a sign-in as their old address. With
+// email "", they get a link instead, whose token it returns.
+func (s *Store) SetEmail(name, email string) (Person, string, error) {
+	var err error
+	if email != "" {
+		if email, err = CleanEmail(email); err != nil {
+			return Person{}, "", err
+		}
+	}
+	token, hash := "", ""
+	if email == "" {
+		token, hash = newToken()
+	}
+	var out Person
+	err = s.edit(func(d *data) error {
+		i := find(d.People, name)
+		if i < 0 {
+			return ErrNotFound
+		}
+		p := &d.People[i]
+		if !p.Revoked.IsZero() {
+			return fmt.Errorf("%s was revoked; add them again", p.Name)
+		}
+		if email != "" {
+			if err := emailTaken(d.People, email, p.Name); err != nil {
+				return err
+			}
+		}
+		p.Email, p.Hash, p.Subject = email, hash, ""
+		p.Linked = time.Now().UTC().Truncate(time.Second)
+		out = *p
+		return nil
+	})
+	if err != nil {
+		return Person{}, "", err
+	}
+	return out, token, nil
+}
+
+// ErrOtherAccount is for a sign-in as someone's email address from an
+// account other than the one that first signed in as it.
+var ErrOtherAccount = errors.New("another account signed in as this email address before")
+
+// SignedIn records that subject (the identity provider's issuer, a space,
+// and its name for the account) signed in as name's email address: the
+// first account to do so is the only one that may from then on, until the
+// address is set again.
+func (s *Store) SignedIn(name, email, subject string) (Person, error) {
+	if subject == "" {
+		return Person{}, errors.New("the sign-in has no subject")
+	}
+	var out Person
+	err := s.edit(func(d *data) error {
+		i := find(d.People, name)
+		if i < 0 || !d.People[i].Active() || d.People[i].Email == "" || d.People[i].Email != email {
+			return ErrNotFound
+		}
+		p := &d.People[i]
+		switch p.Subject {
+		case "":
+			p.Subject = subject
+		case subject:
+		default:
+			return ErrOtherAccount
+		}
+		out = *p
+		return nil
+	})
+	return out, err
 }
 
 // SetRights changes what name can do.
@@ -429,8 +595,8 @@ func (s *Store) SetRights(name string, rights []string) (Person, error) {
 	return out, err
 }
 
-// Revoke stops name's link from working. They stay on the list, so the
-// access log still says who they were.
+// Revoke stops name's link, or their signing in, from working. They stay
+// on the list, so the access log still says who they were.
 func (s *Store) Revoke(name string) (Person, error) {
 	var out Person
 	err := s.edit(func(d *data) error {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -350,4 +351,86 @@ console.log(JSON.stringify({ Sent: sent, Stages: sc.stages.length, TimeUnit: sc.
 		t.Fatalf("node said %s: %v", out, err)
 	}
 	return &r
+}
+
+func TestReplayVegeta(t *testing.T) {
+	e := replayFixture(t)
+	ctx := context.Background()
+	win := DashboardRequest{From: "2026-12-10T10:00:00Z", To: "2026-12-10T10:10:00Z"}
+	if _, err := e.Replay(ctx, ReplayRequest{DashboardRequest: win, Base: "https://staging.example.com", Tool: "jmeter"}); err == nil {
+		t.Error("jmeter: want an error")
+	}
+	r, err := e.Replay(ctx, ReplayRequest{DashboardRequest: win, Base: "https://staging.example.com/", Tool: "Vegeta", FileName: "t.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Tool != ReplayVegeta || r.Requests != 61 || r.File != "replay-alb_logs-20261210-1000.json" {
+		t.Fatalf("replay: %+v", r)
+	}
+	// 62 recorded in 600 s is about one every 10 s: under one a second,
+	// so the rate is a minute's.
+	if r.Rate != "6/1m" || r.Command != "vegeta attack -format=json -targets=t.json -rate=6/1m -duration=10m -redirects=-1 | vegeta report" {
+		t.Errorf("rate %q, command %q", r.Rate, r.Command)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	for _, want := range []string{"one steady rate", "average, 0.1 a second", "busiest 10 seconds had 0.5 a second", "add -header 'Host: …' to vegeta attack"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("notes lack %q:\n%s", want, notes)
+		}
+	}
+	if strings.Contains(notes, "HEADERS") {
+		t.Errorf("a k6 note in vegeta's: %s", notes)
+	}
+	lines := strings.Split(strings.TrimSuffix(r.Script, "\n"), "\n")
+	if len(lines) != 61 {
+		t.Fatalf("%d targets", len(lines))
+	}
+	var got []vegetaTarget
+	for _, l := range lines {
+		var v vegetaTarget
+		dec := json.NewDecoder(strings.NewReader(l))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("%s: %v", l, err)
+		}
+		got = append(got, v)
+	}
+	want := []vegetaTarget{
+		{"GET", "https://staging.example.com/orders/100?page=0", map[string][]string{"User-Agent": {"Mozilla/5.0"}}},
+		{"GET", "https://staging.example.com/orders/100?page=1", map[string][]string{"User-Agent": {"curl/8.1"}}},
+		{"GET", "https://staging.example.com/orders/100?page=2", map[string][]string{"User-Agent": {"</script><script>alert(1)</script>"}}},
+		{"GET", "https://staging.example.com/orders/100?page=3", map[string][]string{"User-Agent": {"evil???`${globalThis.x}`\\"}}},
+		{"GET", "https://staging.example.com/orders/100?page=4", nil},
+		{"HEAD", "https://staging.example.com/health", map[string][]string{"User-Agent": {"probe/1"}}},
+	}
+	for i, w := range want {
+		if !reflect.DeepEqual(got[i], w) {
+			t.Errorf("target %d: %+v, want %+v", i, got[i], w)
+		}
+	}
+	// A user agent can't add a header line or end the JSON early.
+	for _, l := range lines {
+		if strings.ContainsAny(l, "\r\u2028") {
+			t.Errorf("raw control in %q", l)
+		}
+	}
+	old := maxReplayBytes
+	maxReplayBytes = 500
+	defer func() { maxReplayBytes = old }()
+	if _, err := e.Replay(ctx, ReplayRequest{DashboardRequest: win, Base: "https://staging.example.com", Tool: ReplayVegeta}); err == nil || !strings.Contains(err.Error(), "the targets would be over") {
+		t.Errorf("too big: %v", err)
+	}
+}
+
+func TestGoDuration(t *testing.T) {
+	for d, want := range map[time.Duration]string{time.Hour: "1h", 2 * time.Hour: "2h", 15 * time.Minute: "15m", 50 * time.Second: "50s", 90 * time.Second: "90s"} {
+		if got := goDuration(d); got != want {
+			t.Errorf("%s: %s, want %s", d, got, want)
+		}
+	}
+	for r, want := range map[float64]string{0.1033: "0.1", 0.5: "0.5", 2.46: "2.5", 37.6: "38", 1234.4: "1,234"} {
+		if got := rateText(r); got != want {
+			t.Errorf("%v: %s, want %s", r, got, want)
+		}
+	}
 }

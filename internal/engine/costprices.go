@@ -205,20 +205,37 @@ func ParseCloudFrontPrice(s string) (*CloudFrontPrice, error) {
 }
 
 // ParseAPIGWPrice reads --apigw-price: dollars a million REST API
-// requests, HTTP API requests and WebSocket messages, "3.5,1,1".
+// requests, HTTP API requests and WebSocket messages, "3.5,1,1"; then, if
+// given, a million WebSocket connection minutes and a GB of data out,
+// "3.5,1,1,0.25,0.09". What isn't given is the region's list price.
 func ParseAPIGWPrice(s string) (*APIGWPrice, error) {
-	v, err := prices(s, 3)
+	v, err := pricesBetween(s, 3, 5)
 	if err != nil {
-		return nil, fmt.Errorf("--apigw-price: %w: give dollars a million REST API requests, HTTP API requests and WebSocket messages, such as 3.5,1,1", err)
+		return nil, fmt.Errorf("--apigw-price: %w: give dollars a million REST API requests, HTTP API requests and WebSocket messages, such as 3.5,1,1; "+
+			"then, if you like, a million connection minutes and a GB of data out, such as 3.5,1,1,0.25,0.09", err)
 	}
-	return &APIGWPrice{REST: []APIGWTier{{PerMillion: v[0]}}, HTTP: []APIGWTier{{PerMillion: v[1]}}, Messages: []APIGWTier{{PerMillion: v[2]}}}, nil
+	p := &APIGWPrice{REST: []APIGWTier{{PerMillion: v[0]}}, HTTP: []APIGWTier{{PerMillion: v[1]}}, Messages: []APIGWTier{{PerMillion: v[2]}}}
+	if len(v) > 3 {
+		p.Minutes, p.minutesGiven = v[3], true
+	}
+	if len(v) > 4 {
+		p.DataOut = []CFTier{{PerGB: v[4]}}
+	}
+	return p, nil
 }
 
-func prices(s string, n int) ([]float64, error) {
+func prices(s string, n int) ([]float64, error) { return pricesBetween(s, n, n) }
+
+// pricesBetween reads lo to hi prices, comma-separated.
+func pricesBetween(s string, lo, hi int) ([]float64, error) {
 	parts := strings.Split(s, ",")
-	if len(parts) != n {
-		return nil, fmt.Errorf("%q is not %d prices", s, n)
+	if len(parts) < lo || len(parts) > hi {
+		if lo == hi {
+			return nil, fmt.Errorf("%q is not %d prices", s, lo)
+		}
+		return nil, fmt.Errorf("%q is not %d to %d prices", s, lo, hi)
 	}
+	n := len(parts)
 	out := make([]float64, n)
 	for i, p := range parts {
 		f, err := strconv.ParseFloat(strings.TrimPrefix(strings.TrimSpace(p), "$"), 64)
@@ -231,15 +248,19 @@ func prices(s string, n int) ([]float64, error) {
 }
 
 // perGB is what a GB costs, on average, in a month that sends monthGB.
-func (p *CloudFrontPrice) perGB(monthGB float64) float64 {
-	if len(p.Tiers) == 0 {
+func (p *CloudFrontPrice) perGB(monthGB float64) float64 { return tieredPerGB(p.Tiers, monthGB) }
+
+// tieredPerGB is what a GB costs, on average, at tiers, in a month that
+// sends monthGB.
+func tieredPerGB(tiers []CFTier, monthGB float64) float64 {
+	if len(tiers) == 0 {
 		return 0
 	}
 	if monthGB <= 0 {
-		return p.Tiers[0].PerGB
+		return tiers[0].PerGB
 	}
 	cost, done := 0.0, 0.0
-	for _, t := range p.Tiers {
+	for _, t := range tiers {
 		end := t.UpTo
 		if end == 0 || end > monthGB {
 			end = monthGB
@@ -257,14 +278,17 @@ func (p *CloudFrontPrice) perGB(monthGB float64) float64 {
 
 // APIGWPrice is what API Gateway costs in a region: REST API requests,
 // HTTP API requests and WebSocket messages, each a million, in tiers by
-// the month's count; and WebSocket connection minutes a million, which an
-// estimate doesn't count. A region without HTTP or WebSocket APIs has
-// none of their prices.
+// the month's count; and WebSocket connection minutes a million. A region
+// without HTTP or WebSocket APIs has none of their prices. DataOut is
+// only --apigw-price's: the list price of data out is dataOutPrices'.
 type APIGWPrice struct {
 	REST     []APIGWTier `json:"rest"`
 	HTTP     []APIGWTier `json:"http,omitempty"`
 	Messages []APIGWTier `json:"messages,omitempty"`
 	Minutes  float64     `json:"minutes,omitempty"`
+	DataOut  []CFTier    `json:"data_out,omitempty"`
+	// minutesGiven: --apigw-price gave Minutes (which may be 0).
+	minutesGiven bool
 }
 
 // APIGWTier is a price a million for a month's count up to UpTo million
@@ -353,4 +377,49 @@ var apigwPrices = map[string]APIGWPrice{
 	"us-gov-west-1":  {REST: []APIGWTier{{333, 3.5}, {1000, 3.36}, {20000, 2.86}, {0, 1.81}}, HTTP: []APIGWTier{{300, 1.26}, {0, 1.13}}, Messages: []APIGWTier{{1000, 1.2}, {0, 1}}, Minutes: 0.3},
 	"us-west-1":      {REST: []APIGWTier{{333, 3.5}, {1000, 3.47}, {20000, 2.95}, {0, 1.87}}, HTTP: []APIGWTier{{300, 1.17}, {0, 1.05}}, Messages: []APIGWTier{{1000, 1.24}, {0, 1.04}}, Minutes: 0.31},
 	"us-west-2":      {REST: []APIGWTier{{333, 3.5}, {1000, 2.8}, {20000, 2.38}, {0, 1.51}}, HTTP: []APIGWTier{{300, 1}, {0, 0.9}}, Messages: []APIGWTier{{1000, 1}, {0, 0.8}}, Minutes: 0.25},
+}
+
+// dataOutPrices are the prices a GB of data out to the internet from each
+// region, in tiers by the month's GB, which API Gateway's data out is
+// billed at: generated from the AWS Price List's AWSDataTransfer offer
+// (published 2026-12-16), the usage type DataTransfer-Out-Bytes. The first
+// 100 GB a month across an account are free, which an estimate leaves out.
+var dataOutPrices = map[string][]CFTier{
+	"af-south-1":     {{10240, 0.154}, {51200, 0.147}, {153600, 0.126}, {0, 0.112}},
+	"ap-east-1":      {{10240, 0.12}, {51200, 0.085}, {153600, 0.082}, {0, 0.08}},
+	"ap-east-2":      {{10240, 0.1083}, {51200, 0.08455}, {153600, 0.0817}, {0, 0.0798}},
+	"ap-northeast-1": {{10240, 0.114}, {51200, 0.089}, {153600, 0.086}, {0, 0.084}},
+	"ap-northeast-2": {{10240, 0.126}, {51200, 0.122}, {153600, 0.117}, {0, 0.108}},
+	"ap-northeast-3": {{10240, 0.114}, {51200, 0.089}, {153600, 0.086}, {0, 0.084}},
+	"ap-south-1":     {{10240, 0.1093}, {51200, 0.085}, {153600, 0.082}, {0, 0.08}},
+	"ap-south-2":     {{10240, 0.1093}, {51200, 0.085}, {153600, 0.082}, {0, 0.08}},
+	"ap-southeast-1": {{10240, 0.12}, {51200, 0.085}, {153600, 0.082}, {0, 0.08}},
+	"ap-southeast-2": {{10240, 0.114}, {51200, 0.098}, {153600, 0.094}, {0, 0.092}},
+	"ap-southeast-3": {{10240, 0.132}, {51200, 0.1}, {153600, 0.095}, {0, 0.09}},
+	"ap-southeast-4": {{10240, 0.114}, {51200, 0.098}, {153600, 0.094}, {0, 0.092}},
+	"ap-southeast-5": {{10240, 0.108}, {51200, 0.0765}, {153600, 0.0738}, {0, 0.072}},
+	"ap-southeast-6": {{10240, 0.114}, {51200, 0.098}, {153600, 0.094}, {0, 0.092}},
+	"ap-southeast-7": {{10240, 0.108}, {51200, 0.0765}, {153600, 0.0738}, {0, 0.072}},
+	"ca-central-1":   {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"ca-west-1":      {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"eu-central-1":   {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"eu-central-2":   {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"eu-north-1":     {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"eu-south-1":     {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"eu-south-2":     {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"eu-west-1":      {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"eu-west-2":      {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"eu-west-3":      {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"il-central-1":   {{10240, 0.11}, {51200, 0.085}, {153600, 0.077}, {0, 0.055}},
+	"me-central-1":   {{10240, 0.11}, {51200, 0.085}, {153600, 0.077}, {0, 0.055}},
+	"me-south-1":     {{10240, 0.117}, {51200, 0.1105}, {153600, 0.091}, {0, 0.065}},
+	"mx-central-1":   {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"sa-east-1":      {{10240, 0.15}, {51200, 0.138}, {153600, 0.126}, {0, 0.114}},
+	"sa-west-1":      {{10240, 0.15}, {51200, 0.138}, {153600, 0.126}, {0, 0.114}},
+	"us-east-1":      {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"us-east-2":      {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"us-gov-east-1":  {{10240, 0.155}, {51200, 0.115}, {153600, 0.09}, {0, 0.065}},
+	"us-gov-west-1":  {{10240, 0.155}, {51200, 0.115}, {153600, 0.09}, {0, 0.065}},
+	"us-west-1":      {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
+	"us-west-2":      {{10240, 0.09}, {51200, 0.085}, {153600, 0.07}, {0, 0.05}},
 }

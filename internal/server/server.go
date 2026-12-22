@@ -28,6 +28,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
+	"github.com/pcmerc/local-athena/internal/sso"
 	"github.com/pcmerc/local-athena/internal/team"
 	"github.com/pcmerc/local-athena/internal/whois"
 )
@@ -74,6 +75,9 @@ type Server struct {
 	// ParseKeep reads a --keep as the command line does (an age, a size,
 	// or both), for the owner's Preview a --keep; nil turns it off.
 	ParseKeep func(string) (age time.Duration, bytes int64, err error)
+	// SSO, if set, signs teammates in with an identity provider on the
+	// team address (--sso-issuer; see sso.go).
+	SSO *sso.Provider
 
 	token    atomic.Pointer[string] // set by SetToken, in place of Token
 	bindHost string
@@ -87,6 +91,9 @@ type Server struct {
 	badLinks     badLinkCounter
 	teamMu       sync.Mutex
 	teamRunning  map[string]int // queries running, by teammate
+	ssoStarts    badLinkCounter // sign-ins started, by address
+	ssoOnce      sync.Once
+	ssoSessions  *sso.Sessions
 	// savingQueries: a teammate's save or delete is checked against who
 	// saved the query, then done, with nothing in between.
 	savingQueries sync.Mutex
@@ -254,6 +261,11 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/queries/{name}", s.api(anyone, s.getQuery))
 	mux.HandleFunc("PUT /api/queries/{name}", s.api(canQueries, s.saveQuery))
 	mux.HandleFunc("DELETE /api/queries/{name}", s.api(canQueries, s.deleteQuery))
+	if !owner && s.SSO != nil {
+		mux.HandleFunc("GET /sso/login", s.ssoLogin)
+		mux.HandleFunc("GET /sso/callback", s.ssoCallback)
+		mux.HandleFunc("POST /api/signout", s.api(anyone, s.signOut))
+	}
 	if owner {
 		mux.HandleFunc("GET /api/team", s.api(ownerOnly, s.teamInfo))
 		mux.HandleFunc("POST /api/team", s.api(ownerOnly, s.teamChange))
@@ -463,6 +475,8 @@ func (s *Server) info(r *http.Request) (any, error) {
 	type meInfo struct {
 		Name string   `json:"name"`
 		Can  []string `json:"can"`
+		// Email: they signed in, as this address (not with a link).
+		Email string `json:"email,omitempty"`
 	}
 	type teamInfo struct {
 		URL         string `json:"url"`
@@ -500,6 +514,9 @@ func (s *Server) info(r *http.Request) (any, error) {
 		// Where things are kept on this computer is no one else's business.
 		v.DBPath = ""
 		v.Me = &meInfo{Name: c.Person.Name, Can: c.Person.Can}
+		if c.SignedIn {
+			v.Me.Email = c.Person.Email
+		}
 	} else if s.teamListener != nil {
 		v.Team = &teamInfo{URL: s.TeamURL(), Fingerprint: s.teamCert.Fingerprint}
 	}
@@ -1126,9 +1143,8 @@ func (s *Server) client(r *http.Request) (any, error) {
 	return out, err
 }
 
-// curl builds a curl command that sends a logged request again.
-// replay writes a k6 script that sends a range's requests again; it sends
-// nothing itself.
+// replay writes a k6 script or vegeta targets that send a range's requests
+// again; it sends nothing itself.
 func (s *Server) replay(r *http.Request) (any, error) {
 	var req engine.ReplayRequest
 	if err := decode(r, &req); err != nil {
@@ -1154,6 +1170,7 @@ func (s *Server) replay(r *http.Request) (any, error) {
 	return out, err
 }
 
+// curl builds a curl command that sends a logged request again.
 func (s *Server) curl(r *http.Request) (any, error) {
 	var req struct {
 		engine.TraceRequest

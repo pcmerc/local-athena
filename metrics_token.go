@@ -74,20 +74,47 @@ func (c cli) metricsTokenFor(getenv func(string) string) (tok, from string, made
 // readTokenFile reads a token from a plain file (a link to one is fine:
 // Docker and Kubernetes secrets are links), refusing one every user can
 // change, since whoever changes it picks the token.
-func readTokenFile(name string) (string, error) {
+func readTokenFile(name string) (string, error) { return readSecretFile(name, "token") }
+
+// readSecretFile is readTokenFile for a secret called what.
+func readSecretFile(name, what string) (string, error) {
 	b, err := plainfile.ReadFile(name, 4096)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", errors.New("no file by that name; give env:NAME or the path of a file that holds the token (not the token itself, which ps and your shell history would show)")
+		return "", fmt.Errorf("no file by that name; give env:NAME or the path of a file that holds the %s (not the %s itself, which ps and your shell history would show)", what, what)
 	case err != nil:
 		return "", errors.New("the file given can't be read as a plain file of at most 4 KB")
 	}
 	if runtime.GOOS != "windows" {
 		if fi, err := os.Stat(name); err == nil && fi.Mode().Perm()&0o002 != 0 {
-			return "", errors.New("every user on this machine can change the token file; run chmod o-w on it")
+			return "", fmt.Errorf("every user on this machine can change the %s file; run chmod o-w on it", what)
 		}
 	}
 	return strings.TrimSpace(string(b)), nil
+}
+
+// secretFrom reads a secret given as env:NAME or a file (flag says which
+// flag it was, for errors): never the value, which errors don't repeat.
+func secretFrom(flag, spec, what string, getenv func(string) string) (string, error) {
+	spec = strings.TrimSpace(spec)
+	if name, ok := strings.CutPrefix(spec, "env:"); ok {
+		if !envVarName.MatchString(name) {
+			return "", fmt.Errorf("%s env:NAME: give the name of an environment variable", flag)
+		}
+		v := strings.TrimSpace(getenv(name))
+		if v == "" {
+			return "", fmt.Errorf("%s: $%s is not set", flag, name)
+		}
+		return v, nil
+	}
+	v, err := readSecretFile(spec, what)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", flag, err)
+	}
+	if v == "" {
+		return "", fmt.Errorf("%s: the file given is empty", flag)
+	}
+	return v, nil
 }
 
 // tokenFileReadable reports whether users other than the owner and group

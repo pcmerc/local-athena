@@ -12,6 +12,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sqs v1.55.2
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.1
 	github.com/aws/smithy-go v1.31.2
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/klauspost/compress v1.21.0
 	github.com/mattn/go-runewidth v0.0.33
@@ -19,6 +20,7 @@ require (
 	github.com/oschwald/maxminddb-golang/v2 v2.10.0
 	github.com/peterh/liner v1.2.3
 	github.com/zalando/go-keyring v0.2.9
+	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )
@@ -43,6 +45,7 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/duckdb/duckdb-go-bindings v0.20001.0 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.8 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect

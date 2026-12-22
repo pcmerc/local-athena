@@ -64,8 +64,9 @@ var version = "dev"
 const usage = `local-athena: query AWS logs with SQL, locally: load balancer (ALB,
 NLB, Classic), CloudFront (standard and real-time), S3 server access, API
 Gateway, VPC Flow Logs, WAF, Network Firewall, Route 53 Resolver and
-CloudTrail, and Nginx and Apache access logs: from folders, S3, or
-CloudWatch Logs log groups.
+CloudTrail; Nginx and Apache access logs; and HAProxy, Envoy (Istio),
+Traefik and Cloudflare logs: from folders, S3, or CloudWatch Logs log
+groups.
 
 Usage:
   local-athena [flags] <folder | file | s3://bucket/prefix | cloudwatch:GROUP>...
@@ -90,7 +91,7 @@ into a cache; later runs import only new files. Each file's format is
 worked out from its name or first lines, and each format gets its own
 table: alb_logs, alb_connection_logs, nlb_logs, elb_logs, cloudfront_logs,
 cloudfront_realtime_logs, s3_access_logs, web_logs, apigw_logs,
-vpc_flow_logs, waf_logs, network_firewall_logs, resolver_query_logs and
+haproxy_logs, envoy_logs, traefik_logs, cloudflare_logs, vpc_flow_logs, waf_logs, network_firewall_logs, resolver_query_logs and
 cloudtrail_logs; a log group of any other kind goes to cloudwatch_logs.
 cloudwatch:GROUP reads a log group, cloudwatch:PREFIX* every group whose
 name starts with PREFIX, in --region (or the AWS profile's region): new
@@ -235,6 +236,7 @@ type cli struct {
 	overwrite bool
 
 	replayBase, replayFrom, replayTo, replayLast, replayMethods, replayOut string
+	replayTool                                                             string
 	replayDropQuery                                                        bool
 	replayMax                                                              int
 	replayFilter                                                           listFlag
@@ -284,6 +286,8 @@ type cli struct {
 	teamCert string
 	teamKey  string
 	teamDir  string
+	// Single sign-on on the team address (see internal/sso).
+	ssoIssuer, ssoClientID, ssoClientSecret, ssoURL, ssoClaim string
 }
 
 func (c *cli) flags(fs *flag.FlagSet) {
@@ -327,7 +331,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer or distribution costing over $2 an hour over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; repeat it or separate rules with commas")
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
-	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack or Teams webhook, or any other HTTPS URL as JSON (slack:, teams: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
+	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack, Teams or Discord webhook, or any other HTTPS URL as JSON (slack:, teams:, discord: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
 	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
 	fs.StringVar(&c.routes, "routes", "", "group the dashboard's paths by your app's routes: a `file` of patterns, one per line, such as /users/{id}/orders ({id} is one segment, a * at the end the rest), or an OpenAPI description (JSON or YAML); paths no route matches keep {n} and {uuid}")
@@ -352,13 +356,19 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.nlbPrice, "nlb-price", "", "the NLB `prices` the cost command uses, in dollars an hour and an NLCU-hour, such as 0.0225,0.006 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
 	fs.StringVar(&c.elbPrice, "elb-price", "", "the Classic Load Balancer `prices` the cost panel and the cost command use, in dollars an hour and a GB processed, such as 0.025,0.008 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
 	fs.StringVar(&c.cfPrice, "cloudfront-price", "", "the CloudFront `prices` the cost panel and the cost command use, in dollars a GB out and 10,000 HTTPS and HTTP requests, such as 0.085,0.01,0.0075 (default: AWS's pay-as-you-go list prices of "+engine.CostPricesAsOf+", by each edge location's region and volume)")
-	fs.StringVar(&c.apigwPrice, "apigw-price", "", "the API Gateway `prices` the cost panel and the cost command use, in dollars a million REST API requests, HTTP API requests and WebSocket messages, such as 3.5,1,1 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each API's region and the month's count)")
+	fs.StringVar(&c.apigwPrice, "apigw-price", "", "the API Gateway `prices` the cost panel and the cost command use, in dollars a million REST API requests, HTTP API requests and WebSocket messages, such as 3.5,1,1; "+
+		"then, if you like, a million WebSocket connection minutes and a GB of data out, such as 3.5,1,1,0.25,0.09 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each API's region and the month's count)")
 	fs.IntVar(&c.rtSampling, "realtime-sampling", 0, "the `percent` of requests CloudFront's real-time logs sample (their configuration's sampling rate, 1 to 100), so the cost panel and the cost command count them up: with 10, each line is 10 requests (default: they hold every request)")
 	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or the sign-in that \"ant auth login\" saved")
 	fs.StringVar(&c.teamAddr, "team", "", "team mode: also serve the web UI at this `address` (such as :8643, or 192.168.1.20:8643), over HTTPS only, to the people on the team list (local-athena team add NAME), each with a link of their own and the rights you gave them; every request there goes to an access log")
 	fs.StringVar(&c.teamCert, "team-cert", "", "with --team: the certificate `file` (PEM) to serve, from your CA or mkcert, say, with --team-key (default: a self-signed one kept in --team-dir, whose fingerprint is printed for teammates to check)")
 	fs.StringVar(&c.teamKey, "team-key", "", "with --team-cert: its private key `file` (PEM)")
 	fs.StringVar(&c.teamDir, "team-dir", team.DefaultDir(), "`folder` the team list, its access log and the self-signed certificate are kept in")
+	fs.StringVar(&c.ssoIssuer, "sso-issuer", "", "with --team: sign teammates in with single sign-on, from this OpenID Connect `issuer` (Okta, Entra ID, Google and the like: see the README), as the email address the team list has for them (team add NAME --email ADDRESS); people with no address keep using links")
+	fs.StringVar(&c.ssoClientID, "sso-client-id", "", "with --sso-issuer: the client `id` the provider gave local-athena's app")
+	fs.StringVar(&c.ssoClientSecret, "sso-client-secret", "", "with --sso-issuer: where the app's client `secret` comes from: env:NAME or a file holding it (never the secret itself, which ps would show); leave it out for a provider that takes PKCE alone")
+	fs.StringVar(&c.ssoURL, "sso-url", "", "with --sso-issuer: the team address as browsers reach it, such as https://athena.example.com:8643/ (default: the team address printed); its sso/callback is the redirect URI to give the provider")
+	fs.StringVar(&c.ssoClaim, "sso-verified-claim", "email_verified", "with --sso-issuer: the ID token `claim` that says the email address is verified (Entra ID: xms_edov)")
 	fs.BoolVar(&c.verbose, "v", false, "log each HTTP request")
 	fs.BoolVar(&c.showVersion, "version", false, "print the version and exit")
 }
@@ -1196,6 +1206,12 @@ func runMain(args []string, mode string) error {
 	}
 	var teamSetup *teamStart
 	if c.teamAddr != "" {
+		// The name browsers reach the team address by, for sign-ins: the
+		// web UI answers to it, and a self-signed certificate is for it.
+		if c.ssoURL != "" {
+			u, _ := url.Parse(c.ssoURL) // checked by checkTeam
+			srv.AllowedHosts = append(srv.AllowedHosts, u.Hostname())
+		}
 		if teamSetup, err = startTeam(c, srv, opts.Sources); err != nil {
 			return err
 		}
@@ -1211,6 +1227,9 @@ func runMain(args []string, mode string) error {
 	}
 	if teamSetup != nil {
 		if err := teamSetup.listen(c.teamAddr); err != nil {
+			return err
+		}
+		if err := teamSetup.startSSO(c, os.Getenv); err != nil {
 			return err
 		}
 	}
@@ -2047,7 +2066,7 @@ func runNotifyTest(args []string) error {
 		fmt.Fprint(fs.Output(), `Usage: local-athena notify-test <destination>...
 
 Sends a test message to each destination, as --notify would send an alert:
-a webhook URL (slack:, teams: or json: in front to pick the format),
+a webhook URL (slack:, teams:, discord: or json: in front to pick the format),
 pagerduty:KEY, opsgenie:KEY, or email:ADDRESS, and env:NAME in place of
 the URL or key. With none given, uses LOCAL_ATHENA_NOTIFY.
 
@@ -2337,14 +2356,32 @@ func parseRollups(s string) (int64, error) {
 	return 0, fmt.Errorf("--rollups %q: give auto, on or off", s)
 }
 
-// checkTeam checks the team flags: --team is for the web UI, and a
-// certificate comes with its key.
+// checkTeam checks the team flags: --team is for the web UI, a
+// certificate comes with its key, and single sign-on is for --team.
 func checkTeam(c cli) error {
+	sso := c.ssoIssuer != "" || c.ssoClientID != "" || c.ssoClientSecret != "" || c.ssoURL != ""
 	if c.teamAddr == "" {
 		if c.teamCert != "" || c.teamKey != "" {
 			return errors.New("--team-cert and --team-key are for --team")
 		}
+		if sso && !(c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.execute != "" || c.repl) {
+			return errors.New("--sso-issuer and the other --sso flags are for --team: single sign-on is how teammates reach the team address")
+		}
 		return nil
+	}
+	if sso {
+		if c.ssoIssuer == "" || c.ssoClientID == "" {
+			return errors.New("single sign-on needs --sso-issuer and --sso-client-id (and --sso-client-secret, for most providers): see the README's Single sign-on")
+		}
+		if c.ssoURL != "" {
+			u, err := url.Parse(c.ssoURL)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+				return errors.New("--sso-url: give the team address as browsers reach it, such as https://athena.example.com:8643/")
+			}
+		}
+		if c.ssoClaim != "" && !claimName.MatchString(c.ssoClaim) {
+			return errors.New("--sso-verified-claim: give the name of a claim, such as email_verified or xms_edov")
+		}
 	}
 	if c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.execute != "" || c.repl {
 		return errors.New("--team shares the web UI: leave it out with check, backtest, export, routes, replay, cost, -e and --repl")

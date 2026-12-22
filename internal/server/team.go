@@ -52,6 +52,8 @@ const (
 type caller struct {
 	Owner  bool
 	Person team.Person
+	// SignedIn: they signed in with single sign-on, not a link.
+	SignedIn bool
 }
 
 // author is the caller as the author of a note or a saved query: "" for
@@ -89,7 +91,12 @@ func callerOf(r *http.Request) caller {
 	return caller{}
 }
 
-const teamTokenMessage = "missing, bad or revoked link: open the link you were given (it ends in #token=…), or ask the person running local-athena for a new one"
+const (
+	teamTokenMessage = "missing, bad or revoked link: open the link you were given (it ends in #token=…), or ask the person running local-athena for a new one"
+	// With single sign-on, the page offers to sign in.
+	teamSignInMessage  = "sign in to see this. Or, if you were given a link (it ends in #token=…), open it"
+	signInEndedMessage = "your sign-in has ended (they last twelve hours, end when local-athena restarts, and end when the team list changes for you): sign in again"
+)
 
 // identify checks the token a request came with, for the address it came
 // in on.
@@ -120,8 +127,21 @@ func (s *Server) identify(r *http.Request, token string) (caller, error) {
 			ri.who, ri.entry.Who = &c, p.Name
 			return c, nil
 		}
+		if c, ok, ended := s.sessionCaller(token); ok {
+			ri.who, ri.entry.Who = &c, c.Person.Name
+			return c, nil
+		} else if ended {
+			// Not a guess: it was a session, which ran out or which the
+			// team list no longer backs.
+			ri.entry.Note = "sign-in ended"
+			return caller{}, &apiError{http.StatusForbidden, signInEndedMessage, "sso"}
+		}
 	}
-	s.badLinks.add(ip, time.Now())
+	// No token isn't a guess (a page opened before signing in asks with
+	// none), so only a wrong one counts towards holding the address off.
+	if token != "" {
+		s.badLinks.add(ip, time.Now())
+	}
 	if s.tokenOK(token) {
 		ri.entry.Note = "the owner's link, on the team address"
 		return caller{}, &apiError{http.StatusForbidden,
@@ -131,6 +151,9 @@ func (s *Server) identify(r *http.Request, token string) (caller, error) {
 		ri.entry.Note = "no link"
 	} else {
 		ri.entry.Note = "bad link"
+	}
+	if s.SSO != nil {
+		return caller{}, &apiError{http.StatusForbidden, teamSignInMessage, "sso"}
 	}
 	return caller{}, &apiError{http.StatusForbidden, teamTokenMessage, "token"}
 }
@@ -338,7 +361,7 @@ func (s *Server) TeamHandler() http.Handler {
 		ri := &reqInfo{team: true, entry: ent}
 		sw := &statusWriter{ResponseWriter: w}
 		mux.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), reqKey{}, ri)))
-		if !strings.HasPrefix(r.URL.Path, "/api/") {
+		if !strings.HasPrefix(r.URL.Path, "/api/") && !(s.SSO != nil && r.URL.Path == "/sso/callback") {
 			return
 		}
 		ent.Status, ent.MS = sw.code(), time.Since(started).Milliseconds()
@@ -414,6 +437,7 @@ func (s *Server) serveTeam(ctx context.Context) error {
 type teamPerson struct {
 	Name     string    `json:"name"`
 	Can      []string  `json:"can"`
+	Email    string    `json:"email,omitempty"` // they sign in as this
 	Active   bool      `json:"active"`
 	Added    time.Time `json:"added"`
 	Linked   time.Time `json:"linked"`
@@ -422,7 +446,7 @@ type teamPerson struct {
 }
 
 func showPerson(p team.Person, seen map[string]time.Time) teamPerson {
-	return teamPerson{Name: p.Name, Can: p.Can, Active: p.Active(), Added: p.Added, Linked: p.Linked,
+	return teamPerson{Name: p.Name, Can: p.Can, Email: p.Email, Active: p.Active(), Added: p.Added, Linked: p.Linked,
 		Revoked: p.Revoked, LastSeen: seen[strings.ToLower(p.Name)]}
 }
 
@@ -448,17 +472,30 @@ func (s *Server) teamInfo(r *http.Request) (any, error) {
 		NotAfter    time.Time    `json:"not_after"`
 		Rights      []string     `json:"rights"`
 		People      []teamPerson `json:"people"`
+		// SSO: single sign-on is on, with this provider.
+		SSO *ssoInfo `json:"sso,omitempty"`
 	}{URL: s.TeamURL(), Fingerprint: s.teamCert.Fingerprint, SelfSigned: s.teamCert.SelfSigned,
 		NotAfter: s.teamCert.NotAfter, Rights: team.Rights, People: []teamPerson{}}
+	if s.SSO != nil {
+		out.SSO = &ssoInfo{Issuer: s.SSO.Issuer(), RedirectURL: s.SSO.RedirectURL(), Signins: s.sessions().Count()}
+	}
 	for _, p := range people {
 		out.People = append(out.People, showPerson(p, seen))
 	}
 	return out, nil
 }
 
-// teamChange adds someone ({"action":"add","name":…,"can":[…]}), gives
-// them a new link ("link"), changes their rights ("rights") or revokes
-// them ("revoke"). A link comes back once, with add and link.
+// ssoInfo is single sign-on, as the owner's Team dialog shows it.
+type ssoInfo struct {
+	Issuer      string `json:"issuer"`
+	RedirectURL string `json:"redirect_url"`
+	Signins     int    `json:"signed_in"` // sessions open
+}
+
+// teamChange adds someone ({"action":"add","name":…,"can":[…]}, and
+// "email" for someone who signs in), gives them a new link ("link"),
+// changes their rights ("rights") or address ("email": "" gives them a
+// link instead) or revokes them ("revoke"). A link comes back once.
 func (s *Server) teamChange(r *http.Request) (any, error) {
 	if s.Team == nil || s.teamListener == nil {
 		return nil, s.teamOff()
@@ -467,6 +504,7 @@ func (s *Server) teamChange(r *http.Request) (any, error) {
 		Action string   `json:"action"`
 		Name   string   `json:"name"`
 		Can    []string `json:"can"`
+		Email  string   `json:"email"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -474,23 +512,33 @@ func (s *Server) teamChange(r *http.Request) (any, error) {
 	var p team.Person
 	var token string
 	var err error
+	if s.SSO == nil && strings.TrimSpace(req.Email) != "" && (req.Action == "add" || req.Action == "email") {
+		return nil, badRequest("single sign-on is off, so no one could sign in as an address: start local-athena with --sso-issuer and the rest (see the README's Single sign-on), or make them a link")
+	}
 	switch req.Action {
 	case "add":
-		p, token, err = s.Team.Add(req.Name, req.Can)
+		p, token, err = s.Team.Add(req.Name, req.Can, req.Email)
 	case "link":
 		p, token, err = s.Team.NewLink(req.Name)
 	case "rights":
 		p, err = s.Team.SetRights(req.Name, req.Can)
+	case "email":
+		p, token, err = s.Team.SetEmail(req.Name, req.Email)
 	case "revoke":
 		p, err = s.Team.Revoke(req.Name)
 	default:
-		return nil, badRequest(`action must be "add", "link", "rights" or "revoke"`)
+		return nil, badRequest(`action must be "add", "link", "rights", "email" or "revoke"`)
+	}
+	if err == nil && (req.Action == "email" || req.Action == "revoke") {
+		s.sessions().EndFor(p.Name)
 	}
 	switch {
 	case errors.Is(err, team.ErrNotFound):
 		return nil, &apiError{http.StatusNotFound, err.Error(), "not_found"}
 	case errors.Is(err, team.ErrExists):
 		return nil, &apiError{http.StatusConflict, err.Error() + `: give them a new link instead`, "exists"}
+	case errors.Is(err, team.ErrEmailTaken):
+		return nil, &apiError{http.StatusConflict, err.Error(), "exists"}
 	case err != nil:
 		return nil, badRequest(err.Error())
 	}

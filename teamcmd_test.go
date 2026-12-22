@@ -121,3 +121,95 @@ func TestOutsideSources(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamCommandSignIn(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "team")
+	run := func(args ...string) (string, error) {
+		var b bytes.Buffer
+		err := runTeam(append(args, "--team-dir", dir), &b)
+		return b.String(), err
+	}
+	out, err := run("add", "dave", "--email", "Dave@Example.com", "--can", "sql")
+	if err != nil || strings.Contains(out, "#token=") || !strings.Contains(out, "sign in at the team address") || !strings.Contains(out, "as dave@example.com") {
+		t.Fatalf("add with --email: %v\n%s", err, out)
+	}
+	if _, err := run("add", "dave2", "--email", "dave@example.com"); err == nil || !strings.Contains(err.Error(), "dave@example.com") {
+		t.Errorf("the same address twice: %v", err)
+	}
+	if _, err := run("add", "x", "--email", "not an address"); err == nil {
+		t.Error("a bad address was taken")
+	}
+	if _, err := run("link", "dave"); err == nil || !strings.Contains(err.Error(), "team email") {
+		t.Errorf("a link for someone who signs in: %v", err)
+	}
+	if out, err = run("email", "dave", "none"); err != nil || !strings.Contains(out, "#token=") || !strings.Contains(out, "no longer signs in") {
+		t.Errorf("email none: %v\n%s", err, out)
+	}
+	if out, err = run("email", "dave", "dave@example.org"); err != nil || !strings.Contains(out, "now signs in as dave@example.org") {
+		t.Errorf("email: %v\n%s", err, out)
+	}
+	if _, err = run("add", "ann"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run("list")
+	if err != nil || !strings.Contains(out, "signs in as dave@example.org (not yet)") || !strings.Contains(out, "LINK OR SIGN-IN") {
+		t.Errorf("list:\n%s", out)
+	}
+	if out, err = run("revoke", "dave"); err != nil || !strings.Contains(out, "can no longer sign in as dave@example.org") {
+		t.Errorf("revoke: %v\n%s", err, out)
+	}
+	for _, args := range [][]string{{"email", "ann"}, {"email", "ann", ""}, {"link", "ann", "--email", "a@example.com"}, {"email", "nobody", "n@example.com"}, {"email", "dave", "d@example.com"}} {
+		if _, err := run(args...); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+}
+
+func TestCheckTeamSSO(t *testing.T) {
+	sso := func(c cli) cli {
+		c.ssoIssuer, c.ssoClientID = "https://idp.example.com", "id"
+		return c
+	}
+	for _, c := range []struct {
+		c  cli
+		ok bool
+	}{
+		{sso(cli{teamAddr: ":8643"}), true},
+		{sso(cli{teamAddr: ":8643", ssoURL: "https://athena.example.com:8643/"}), true},
+		{sso(cli{}), false},                   // no --team
+		{sso(cli{execute: "SELECT 1"}), true}, // set in the environment for the web UI runs
+		{cli{teamAddr: ":8643", ssoIssuer: "https://idp.example.com"}, false},
+		{cli{teamAddr: ":8643", ssoClientID: "id"}, false},
+		{sso(cli{teamAddr: ":8643", ssoURL: "http://athena.example.com:8643/"}), false},
+		{sso(cli{teamAddr: ":8643", ssoURL: "https://athena.example.com/?x=1"}), false},
+		{sso(cli{teamAddr: ":8643", ssoURL: "https://u:p@athena.example.com/"}), false},
+		{sso(cli{teamAddr: ":8643", ssoClaim: "email verified"}), false},
+		{sso(cli{teamAddr: ":8643", ssoClaim: "xms_edov"}), true},
+	} {
+		if err := checkTeam(c.c); (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c.c, err)
+		}
+	}
+}
+
+func TestSecretFrom(t *testing.T) {
+	env := map[string]string{"CS": " s3cret \n"}
+	getenv := func(k string) string { return env[k] }
+	if v, err := secretFrom("--sso-client-secret", "env:CS", "client secret", getenv); err != nil || v != "s3cret" {
+		t.Errorf("env: %q %v", v, err)
+	}
+	file := filepath.Join(t.TempDir(), "secret")
+	os.WriteFile(file, []byte("from-a-file\n"), 0o600)
+	if v, err := secretFrom("--sso-client-secret", file, "client secret", getenv); err != nil || v != "from-a-file" {
+		t.Errorf("file: %q %v", v, err)
+	}
+	empty := filepath.Join(t.TempDir(), "empty")
+	os.WriteFile(empty, nil, 0o600)
+	// Errors never repeat what was given: it may be the secret itself.
+	for _, spec := range []string{"env:NOPE", "env:1BAD", "the-secret-itself", empty} {
+		_, err := secretFrom("--sso-client-secret", spec, "client secret", getenv)
+		if err == nil || strings.Contains(err.Error(), "the-secret-itself") {
+			t.Errorf("%s: %v", spec, err)
+		}
+	}
+}

@@ -34,6 +34,13 @@ type teamFixture struct {
 
 func newTeamFixture(t *testing.T, mods ...func(*engine.Options)) *teamFixture {
 	t.Helper()
+	return newTeamFixtureWith(t, nil, mods...)
+}
+
+// newTeamFixtureWith is newTeamFixture, with setup run on the server
+// before it serves.
+func newTeamFixtureWith(t *testing.T, setup func(*teamFixture), mods ...func(*engine.Options)) *teamFixture {
+	t.Helper()
 	dir := t.TempDir()
 	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 200, FilesPerDay: 1}); err != nil {
 		t.Fatal(err)
@@ -58,13 +65,13 @@ func newTeamFixture(t *testing.T, mods ...func(*engine.Options)) *teamFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, f.alice, err = store.Add("alice", team.Rights); err != nil {
+	if _, f.alice, err = store.Add("alice", team.Rights, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, f.bob, err = store.Add("bob", nil); err != nil {
+	if _, f.bob, err = store.Add("bob", nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, f.carol, err = store.Add("carol", []string{team.Notes}); err != nil {
+	if _, f.carol, err = store.Add("carol", []string{team.Notes}, ""); err != nil {
 		t.Fatal(err)
 	}
 	log, err := team.OpenLog(f.teamDir)
@@ -83,6 +90,10 @@ func newTeamFixture(t *testing.T, mods ...func(*engine.Options)) *teamFixture {
 	}
 	if err := s.ListenTeam("127.0.0.1:0", cert); err != nil {
 		t.Fatal(err)
+	}
+	f.s, f.teamURL = s, strings.TrimSuffix(s.TeamURL(), "/")
+	if setup != nil {
+		setup(f)
 	}
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(ctx) }()
@@ -588,6 +599,14 @@ func TestTeamManage(t *testing.T) {
 		}
 	}
 
+	// A page with no link yet asks with none: that isn't a guess, and
+	// doesn't count.
+	for range maxBadLinks + 5 {
+		f.do(t, f.teamURL, "GET", "/api/info", "", "")
+	}
+	if code, out := f.do(t, f.teamURL, "GET", "/api/info", alice, ""); code != 200 {
+		t.Errorf("after requests with no link: %d %v", code, out)
+	}
 	// An address that sends bad links is held off, good links and all.
 	for range maxBadLinks {
 		f.do(t, f.teamURL, "GET", "/api/info", "wrong", "")

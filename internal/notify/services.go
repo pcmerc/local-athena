@@ -84,6 +84,8 @@ func (t Target) requests(m Message) ([]request, error) {
 		return t.opsgenie(m)
 	case Teams:
 		body, err = teamsBody(m)
+	case Discord:
+		body, err = discordBody(m)
 	default:
 		body, err = m.body(t.Kind)
 	}
