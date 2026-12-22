@@ -15,13 +15,13 @@ import (
 // Boards are the dashboard of logs that aren't HTTP responses: what AWS WAF
 // decided about each request, which network flows a VPC accepted or
 // rejected, what Network Firewall's rules alerted on, the DNS lookups Route
-// 53 Resolver answered, the API calls CloudTrail recorded and the events in
-// CloudWatch Logs. They share the HTTP dashboard's time range, comparison,
+// 53 Resolver answered, the connections load balancers took, the API calls
+// CloudTrail recorded and the events in CloudWatch Logs. They share the HTTP dashboard's time range, comparison,
 // filters, links, events and pinned panels; their figures and panels are
 // their own.
 
 // boardLogs names the logs that have a board, for messages.
-const boardLogs = "AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, NLB, CloudTrail and CloudWatch logs"
+const boardLogs = "AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, NLB, ALB connection, CloudTrail and CloudWatch logs"
 
 // boardSpec is what a board knows of its table.
 type boardSpec struct {
@@ -40,7 +40,7 @@ type boardSpec struct {
 	ua      string // the user agent (WAF)
 	country string // a country column the logs have (WAF), else GeoIP's
 	// tls is the TLS version as the HTTP logs name it (TLSv1.2), for the
-	// TLS filter (NLB); "" when the logs have none.
+	// TLS filter (NLB, ALB connections); "" when the logs have none.
 	tls string
 }
 
@@ -610,6 +610,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	// placeholder.
 	fields := strings.NewReplacer("{counted}", wafCounted, "{latest}", latest, "{path}", e.pathSQL(b.path), "{zone}", parentZone,
 		"{outcome}", nlbOutcome, "{nlb_tls}", nlbTLS, "{alert_name}", nlbAlertName, "{bytes}", nlbBytes,
+		"{conn_outcome}", connOutcome, "{conn_error}", connError, "{conn_ms}", connMS,
 		"{trail_outcome}", trailOutcome, "{trail_root}", trailRoot, "{trail_signin}", trailSignIn, "{trail_nomfa}", trailNoMFA,
 		"{trail_finding}", trailFinding, "{trail_rank}", trailRank, "{trail_resource}", trailResource, "{trail_on_user}", trailOnUser,
 		"{cw_kind}", cwKind, "{cw_pattern}", cwPattern, "{cw_report}", cwReport, "{cw_timeout}", cwTimeout, "{cw_crash}", cwCrash)

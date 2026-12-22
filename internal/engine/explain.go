@@ -42,9 +42,12 @@ type Explanation struct {
 	Rest     ExplainFigures `json:"rest"`
 	// Result has the what changed panel's columns: what, value, change,
 	// before (the rest of the range), now (the stretch), impact, filter_key.
-	Result  *Result `json:"result"`
-	SQL     string  `json:"sql"`
-	Elapsed float64 `json:"elapsed_ms"`
+	Result *Result `json:"result"`
+	SQL    string  `json:"sql"`
+	// Few is what the stretch's errors have in common, when it has only a
+	// few of them.
+	Few     *ExplainFew `json:"few,omitempty"`
+	Elapsed float64     `json:"elapsed_ms"`
 }
 
 // ExplainFigures are a period's requests, their rate per minute, 5xx and
@@ -141,6 +144,15 @@ WHERE {prev_where}`)), args...).Scan(&n, &bn, &n5, &bn5, &n4, &bn4, &p95, &bp95)
 		if x.Result, err = e.Query(ctx, x.SQL, 100, ""); err != nil {
 			return nil, explainErr(ctx, err)
 		}
+	}
+	// The few 5xx; without any, the few 4xx.
+	few, rest, class, cond := n5, bn5, "5xx", "{status} >= 500"
+	if n5 == 0 {
+		few, rest, class, cond = n4, bn4, "4xx", "{status} BETWEEN 400 AND 499"
+	}
+	if x.Few, err = e.explainFew(ctx, few, rest, class+" "+unitOf(few, "responses"), "requests", cond,
+		httpDims(spec, e.opts.GeoIP != nil, sources), httpFiltered(req.Filter), q); err != nil {
+		return nil, explainErr(ctx, err)
 	}
 	x.Elapsed = float64(time.Since(started).Microseconds()) / 1000
 	return x, nil

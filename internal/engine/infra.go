@@ -152,12 +152,13 @@ func callRulesWhere(rules []CallRule) string {
 // mark it.
 type InfraChange struct {
 	Time    string `json:"time"`
-	Label   string `json:"label"`   // the call and the service
-	Actor   string `json:"actor"`   // who made it
-	Target  string `json:"target"`  // what it changed, when that is plain
-	Region  string `json:"region"`  // the region it went to
-	Account string `json:"account"` // the account it was logged for
-	Table   string `json:"table"`   // the CloudTrail table it is in
+	Label   string `json:"label"`             // the call and the service
+	Actor   string `json:"actor"`             // who made it
+	Target  string `json:"target"`            // what it changed, when that is plain
+	OnUser  bool   `json:"on_user,omitempty"` // Target is a user: a redacted copy labels it as one
+	Region  string `json:"region"`            // the region it went to
+	Account string `json:"account"`           // the account it was logged for
+	Table   string `json:"table"`             // the CloudTrail table it is in
 }
 
 // maxDashChanges is the most changes the dashboard marks: the latest.
@@ -193,7 +194,7 @@ func (e *Engine) infraChanges(ctx context.Context, from, to time.Time) ([]InfraC
 	}
 	clip := func(x string) string { return "left(coalesce(" + x + ", ''), 300)" }
 	q := fmt.Sprintf(`SELECT * FROM (
-  SELECT time, %s AS service, %s AS eventname, %s AS actor, %s AS target, %s AS region, %s AS account
+  SELECT time, %s AS service, %s AS eventname, %s AS actor, %s AS target, %s AS on_user, %s AS region, %s AS account
   FROM %s
   WHERE time >= %s AND time < %s
     AND errorcode IS NULL
@@ -203,7 +204,7 @@ func (e *Engine) infraChanges(ctx context.Context, from, to time.Time) ([]InfraC
     AND %s
   ORDER BY time DESC
   LIMIT %d
-) ORDER BY time`, clip("service"), clip("eventname"), clip("actor"), clip(changeTarget), clip("awsregion"), clip("recipientaccountid"),
+) ORDER BY time`, clip("service"), clip("eventname"), clip("actor"), clip(changeTarget), "coalesce("+changeTarget+" = ("+trailOnUser+"), false)", clip("awsregion"), clip("recipientaccountid"),
 		table, tsLiteral(from), tsLiteral(to), alb.SQLString(logformat.ReadOnlyName()), callRulesWhere(e.opts.CallRules), maxDashChanges)
 	rows, err := e.db.QueryContext(ctx, q)
 	if err != nil {
@@ -215,7 +216,7 @@ func (e *Engine) infraChanges(ctx context.Context, from, to time.Time) ([]InfraC
 		var at sql.NullTime
 		var c InfraChange
 		var svc, name string
-		if err := rows.Scan(&at, &svc, &name, &c.Actor, &c.Target, &c.Region, &c.Account); err != nil {
+		if err := rows.Scan(&at, &svc, &name, &c.Actor, &c.Target, &c.OnUser, &c.Region, &c.Account); err != nil {
 			return nil, err
 		}
 		if !at.Valid {

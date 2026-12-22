@@ -184,8 +184,8 @@ func init() {
 	boardLatest["cloudwatch"] = cwKind + " <> 'other'"
 	boardBad["cloudwatch"] = boardMeasure{cwKind + " = 'error'", "error", "events"}
 	boardDims["cloudwatch"] = []changeDim{
-		{key: "action", label: "Kind", expr: cwKind},
-		{key: "level", label: "Level", expr: "coalesce(level, '-')"},
+		{key: "action", label: "Kind", expr: cwKind, trivial: true},
+		{key: "level", label: "Level", expr: "coalesce(level, '-')", trivial: true},
 		{key: "pattern", label: "Message", expr: "CASE WHEN " + cwKind + " <> 'other' THEN " + cwPattern + " END"},
 		{key: "function", label: "Function", expr: "function_name", rates: true},
 		{key: "stream", label: "Stream", expr: "log_stream", rates: true},

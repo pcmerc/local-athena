@@ -263,7 +263,7 @@
   // be redacted is not made.
   let redactOn = false;
   const REDACTED_NOTE = "IP addresses are labels (client-…, target-…, ip-…: the same address, the same label), and so are user names, " +
-    "e-mail addresses and AWS account IDs; query strings and user agents are left out, paths are patterns ({n}, {uuid}, {token}), and so is the SQL.";
+    "e-mail addresses and AWS account IDs; what looks like a password, key or token in a logged message is hidden, and the rest of the message kept; query strings and user agents are left out, paths are patterns ({n}, {uuid}, {token}), and so is the SQL.";
   function showRedact() {
     const ok = !!(info && info.redact);
     $("redact-btn").classList.toggle("hidden", !ok);
@@ -330,7 +330,7 @@
       } else if (m.change) {
         const c = { ...m.change };
         if (c.actor) add({ col: "actor", value: c.actor }, (v) => (c.actor = v));
-        text(c.target, (v) => (c.target = v));
+        if (c.target) add({ col: c.on_user ? "actor" : "", value: c.target }, (v) => (c.target = v));
         text(c.account, (v) => (c.account = v));
         finish.push(() => (ev.label = `${m.label} (${changeDetail(c)})`));
       } else {
@@ -353,11 +353,13 @@
       const raw = p.raw.map((row) => [...row]);
       // What changed (and an explanation): a value is a client, a path… as
       // its filter says.
-      const fk = p.id === "changes" || p.id === "explain" ? p.columns.indexOf("filter_key") : -1;
+      const fk = p.id === "changes" || p.id === "explain" || p.id === "explain-few" ? p.columns.indexOf("filter_key") : -1;
       raw.forEach((row) => p.cols.forEach((c) => {
         const v = row[c.i];
         if (v == null || typeof v === "number" || typeof v === "boolean") return;
-        const col = fk >= 0 && c.name === "value" ? String(row[fk] || "") : c.name;
+        // By the column's own name: c.name is its heading.
+        const own = p.columns[c.i] || c.name;
+        const col = fk >= 0 && own === "value" ? String(row[fk] || "") : own;
         add({ col, value: typeof v === "object" ? JSON.stringify(v) : v }, (x) => (row[c.i] = x));
       }));
       finish.push(() => { p.raw = raw; p.rows = raw.map((row) => p.cols.map((c) => p.cell(row[c.i], c.i))); });
@@ -451,12 +453,12 @@
     stats.replaceChildren();
     const add = (label, value, cls, title) => stats.append(el("span", { class: cls || "", title: title || "" }, el("b", { text: value }), " " + label));
     const tables = s.tables || [];
-    // ALB connection logs are SQL only. The lists of formats below match
+    // The lists of formats below match
     // logformat.HTTPLogs (a test checks).
     noDashboard = tables.length > 0 && !tables.some((t) => t.dashboard);
     const db = document.querySelector('.view-btn[data-view="dashboard"]');
     db.disabled = noDashboard;
-    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik, Cloudflare), AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, NLB, CloudTrail and CloudWatch logs. These logs are for SQL." : "";
+    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik, Cloudflare), AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, NLB, ALB connection, CloudTrail and CloudWatch logs. These logs are for SQL." : "";
     noTrace = tables.length > 0 && !tables.some((t) => t.traceable);
     const tb = document.querySelector('.view-btn[data-view="trace"]');
     tb.disabled = noTrace;
@@ -1639,7 +1641,9 @@
     level: "Level", function: "Function", stream: "Log stream", pattern: "Message", request: "Request ID" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
-  const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
+  // What a board calls a filter others use for something else.
+  const BOARD_FILTER_LABELS = { "alb-conn": { actor: "Client certificate", port: "Listener port" } };
+  const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : (dashData && BOARD_FILTER_LABELS[dashData.kind] || {})[k] || FILTER_LABELS[k] || k;
   // A filter's value for people: a response-time range reads as times.
   const filterValue = (k, v) => {
     if (k === "listed") return LISTED_NAMES[String(v).toLowerCase()] || v;
@@ -2042,13 +2046,14 @@
     "anomaly", "suspects", "newpaths", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
-    waf: ["waf blocked>10%", "waf blocked>500/5m", "waf challenged>50", "waf stale>1h"],
-    vpc: ["vpc rejected>20%", "vpc rejected>1000/5m", "vpc stale>1h"],
-    netfw: ["netfw alerts>20", "netfw blocked>0", "netfw stale>1h"],
-    resolver: ["resolver nxdomain>20%", "resolver servfail>5%", "resolver blocked>0", "resolver stale>1h"],
-    nlb: ["nlb failed>5%", "nlb alerts>20", "nlb connections<10/1h", "cost>2/h"],
-    cloudtrail: ["cloudtrail findings", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h"],
-    cloudwatch: ["cloudwatch newerrors", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s"],
+    waf: ["waf blocked>10%", "waf anomaly", "waf blocked>500/5m", "waf challenged>50", "waf stale>1h"],
+    vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "vpc stale>1h"],
+    netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw stale>1h"],
+    resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver stale>1h"],
+    nlb: ["nlb failed>5%", "nlb anomaly", "nlb alerts>20", "nlb connections<10/1h", "cost>2/h"],
+    "alb-conn": ["alb-conn failed>5%", "alb-conn anomaly", "alb-conn failed>20", "alb-conn oldtls>0/1h", "alb-conn p95>100ms"],
+    cloudtrail: ["cloudtrail findings", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h"],
+    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s"],
   };
   const btBoard = () => (dashData && BT_BOARD_EXAMPLES[dashData.kind]) ? dashData.kind : "";
   const btNote = (text, error = true) => { $("bt-note").classList.toggle("error", error); $("bt-note").textContent = text; };
@@ -2273,7 +2278,7 @@
   const rangeText = (from, to) => `${isoMin(from)} – ${isoDay(from) === isoDay(to) ? isoMin(to).slice(11) : isoMin(to)} UTC`;
   const isoDay = (d) => d.toISOString().slice(0, 10);
   // Panel hints say what to click or drag; a report cannot be clicked.
-  const staticHint = (h) => (h || "").split(/(?<=\.)\s+/).filter((x) => !/\b(click|drag)\b/i.test(x)).join(" ");
+  const staticHint = (h) => (h || "").replace(/\s*\(pick [^)]*\)/g, "").split(/(?<=\.)\s+/).filter((x) => !/\b(click|drag)\b/i.test(x)).join(" ");
 
   // reportData is everything both reports show, as plain strings.
   function reportData() {
@@ -2285,7 +2290,8 @@
     // Copies of the tiles and charts as on show, less the parts that only
     // work with a pointer.
     const charts = [];
-    for (const f of $("dash-charts").querySelectorAll("figure.chart")) {
+    const board = !!d.kind && d.kind !== "http";
+    for (const f of $(board ? "board-charts" : "dash-charts").querySelectorAll("figure.chart")) {
       if (f.classList.contains("hidden")) continue;
       const c = f.cloneNode(true);
       c.querySelectorAll(".guide, .selection, .hit").forEach((n) => n.remove());
@@ -2296,34 +2302,36 @@
       label: k.querySelector(".label").textContent, value: k.querySelector(".value").textContent,
       sub: k.querySelector(".sub").textContent, delta: (k.querySelector(".delta") || {}).textContent || "",
     }));
-    const slos = [...$("dash-slos").querySelectorAll(".slo")].map((k) => ({
+    const slos = board ? [] : [...$("dash-slos").querySelectorAll(".slo")].map((k) => ({
       label: k.querySelector(".label span").textContent, value: k.querySelector(".value").textContent,
       sub: k.querySelector(".sub").textContent, state: (k.querySelector(".slo-state") || {}).textContent || "ok",
       burn: [...k.querySelectorAll(".burn")].map((b) => b.textContent).join(", "),
     }));
     const panels = [];
     // The explanation on show, first: it is what the report is about.
-    const xp = explainPanel();
-    if (xp) panels.push(xp);
-    for (const p of PANELS) {
+    panels.push(...explainPanels());
+    for (const p of board ? BOARD_PANELS[d.kind] : PANELS) {
       const panel = d.panels[p.id], failed = d.panel_errors && d.panel_errors[p.id];
-      if (failed != null && !panel && !p.trace) {
+      // An HTTP log's single requests are for the trace view. A board's
+      // latest rows are what happened: they go in.
+      const single = p.trace && !board;
+      if (failed != null && !panel && !single) {
         panels.push({ id: p.id, wide: !!p.wide, title: typeof p.title === "function" ? p.title() : p.title, hint: "",
           empty: "This list failed: " + sentence(failed), cols: [], rows: [], bars: -1, raw: [], sql: "", columns: [], cell: panelCell });
         continue;
       }
-      if (!panel || p.trace) continue; // single requests: open them in the trace view
+      if (!panel || single) continue;
       const res = panel.result;
       const hide = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
       const cols = res.columns.map((c, i) => ({ name: c, i, numeric: NUMERIC.test(res.types[i]) })).filter((c) => c.i !== hide && !(p.hide || []).includes(c.name));
       const approx = approxCols(panel);
-      const cell = (v, i) => (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v) || "(empty)");
+      const cell = (v, i) => (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !isID(res.columns[i]) ? fmtInt(v) : String(v)) : String(v) || "(empty)");
       panels.push({
-        id: p.id, wide: !!p.wide, title: typeof p.title === "function" ? p.title() : p.title,
+        id: p.id, wide: !!(p.wide || p.latest || p.trace), title: typeof p.title === "function" ? p.title() : p.title,
         hint: withNote(staticHint(typeof p.hint === "function" ? p.hint() : p.hint), panel.approx && LIST_APPROX_NOTE),
         empty: p.empty ? staticHint(p.empty()) : "Nothing in this range.",
         cols, rows: res.rows.map((r) => cols.map((c) => cell(r[c.i], c.i))),
-        bars: res.columns.indexOf("requests"), raw: res.rows, sql: panel.sql, columns: res.columns, cell,
+        bars: res.columns.indexOf(p.bar || "requests"), raw: res.rows, sql: panel.sql, columns: res.columns, cell,
       });
     }
     // What the traffic cost, if the dashboard showed it.
@@ -2352,18 +2360,31 @@
       bucket: fmtBucket(d.bucket_seconds),
       // [label, value for people, key, value]
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), filterValue(k, d.filter[k]), k, d.filter[k]]),
-      peak: $("dash-peak").textContent, link, linkState, linkMarks, nodes, kpis, slos, panels, generated: new Date(), approx: !!d.approx,
+      peak: board ? $("board-peak").textContent : (($("dash-peak").textContent && "Error rate, ") + $("dash-peak").textContent), link, linkState, linkMarks, nodes, kpis, slos, panels, generated: new Date(), approx: !!d.approx,
       events: currentMarks().map((m) => ({ mark: m, when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, note: m.note || "",
         source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || (m.author ? "by " + m.author : "") })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
   }
-  // explainPanel is the explanation on show as a report's panel: the
-  // stretch's figures against the rest of the range's, then what stands
-  // out, as on the page. null when none is open.
-  function explainPanel() {
+  // explainPanels are the explanation on show as a report's panels: the
+  // stretch's figures against the rest of the range's and what stands out,
+  // then what its few errors have in common, as on the page. None when none
+  // is open.
+  function explainPanels() {
     const box = $("explain");
-    if (!xData || !dash.xfrom || box.classList.contains("hidden")) return null;
+    if (!xData || !dash.xfrom || box.classList.contains("hidden")) return [];
+    const few = xData.few, out = [explainPanel(box)];
+    if (few) {
+      const f = few.result || { columns: [], types: [], rows: [] }, hide = f.columns.indexOf("filter_key"), names = fewNames(xData);
+      const cols = f.columns.map((c, i) => ({ name: names[c] || c, i, numeric: false })).filter((c) => c.i !== hide);
+      out.push({
+        id: "explain-few", wide: true, title: fewTitle(xData), hint: fewHint(xData), empty: fewEmpty(xData),
+        cols, rows: f.rows.map((r) => cols.map((c) => panelCell(r[c.i]))), bars: -1, raw: f.rows, sql: few.sql || "", columns: f.columns, cell: panelCell,
+      });
+    }
+    return out;
+  }
+  function explainPanel(box) {
     const d = xData, res = d.result || { columns: [], types: [], rows: [] };
     const hide = res.columns.indexOf("filter_key");
     const names = { before: "rest of the range", now: "this stretch" };
@@ -2373,7 +2394,8 @@
     return {
       id: "explain", wide: true, title: box.querySelector("h3").textContent,
       hint: staticHint((box.querySelector(".panel-hint") || {}).textContent || ""),
-      empty: (box.querySelector(".panel-empty") || {}).textContent || "Nothing stands out in this stretch against the rest of the range.",
+      empty: !d.selected.requests ? `There are no ${d.unit || "requests"} in this stretch.` :
+        `Nothing ${d.few ? "else " : ""}stands out in this stretch against the rest of the range.`,
       cols, rows: res.rows.map((r) => cols.map((c) => panelCell(r[c.i]))), bars: -1, raw: res.rows, sql: d.sql || "",
       columns: res.columns, cell: panelCell, figRows,
       figure: grid ? el("div", { class: "mini-wrap" }, grid.cloneNode(true)) : null,
@@ -2419,7 +2441,7 @@
 
     if (r.events.length) {
       const tb = el("tbody"), notes = r.events.some((ev) => ev.note);
-      for (const ev of r.events) tb.append(el("tr", {}, el("td", { text: ev.when + " UTC" }), el("td", { class: "wrap", text: ev.label }),
+      for (const ev of r.events) tb.append(el("tr", {}, el("td", { class: "when", text: ev.when + " UTC" }), el("td", { class: "wrap", text: ev.label }),
         ...(notes ? [el("td", { class: "wrap note", text: ev.note })] : []), el("td", { text: ev.source })));
       body.append(el("h2", { text: "Events" }), el("section", { class: "panel" }, el("div", { class: "mini-wrap" },
         el("table", { class: "mini" }, el("thead", {}, el("tr", {}, el("th", { text: "time" }), el("th", { text: "what happened" }),
@@ -2446,7 +2468,7 @@
         const tb = el("tbody");
         p.rows.forEach((cells, ri) => tb.append(el("tr", {}, ...cells.map((t, ci) => {
           const c = p.cols[ci];
-          const td = el("td", { class: (c.numeric ? "n" : "") + (p.raw[ri][c.i] == null ? " null" : ""), text: t });
+          const td = el("td", { class: (c.numeric ? "n" : c.name === "time" ? "when" : "") + (p.raw[ri][c.i] == null ? " null" : ""), text: t });
           if (c.i === p.bars && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Math.abs(Number(p.raw[ri][c.i]) || 0)) / max).toFixed(1) + "%"); }
           return td;
         }))));
@@ -2458,6 +2480,8 @@
       grid.append(card);
     }
     body.append(grid);
+    // Only a long value breaks inside a word, not an address or a time.
+    body.querySelectorAll(".mini td").forEach((n) => { if (/\S{17}/.test(n.textContent)) n.classList.add("long"); });
     // Ids belong to the app's page; in a copy they would only clash.
     body.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
     // The stylesheet goes in as text: a <style> made here would fall under
@@ -2477,7 +2501,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 .report a { color: var(--accent); }
 .report .chart-svg { width: 100%; height: auto; }
 .report .kpi .sub { white-space: normal; }
-.report .mini td { white-space: normal; overflow-wrap: anywhere; }
+.report .mini td { white-space: normal; }
+.report .mini td.long { overflow-wrap: anywhere; }
+.report .mini td.n, .report .mini td.when { white-space: nowrap; }
 .report .mini td.note { white-space: pre-wrap; min-width: 16em; }
 .report .mini tbody tr { cursor: default; }
 .report .mini tbody tr:hover td { background: none; }
@@ -2489,6 +2515,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   body.report { padding: 0; max-width: none; }
   .report .dash-panels { grid-template-columns: 1fr; }
   .report .kpi, .report .chart { break-inside: avoid; }
+  .report .mini td { overflow-wrap: anywhere; }
 }`;
 
   // Markdown escapes, so a value from the logs stays text: the marks that
@@ -2535,7 +2562,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
     }
     out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
-    if (r.peak) out.push(`Error rate, ${mdEsc(r.peak)}`, "");
+    if (r.peak) out.push(mdEsc(r.peak.replace(/^./, (c) => c.toUpperCase())), "");
     out.push("The charts are in the HTML report.", "");
     if (r.slos.length) out.push("## Objectives", "", mdTable(["Objective", "Error budget", "Requests", "State", "Burn rate"], r.slos.map((k) => [k.label, k.value, k.sub, k.state, k.burn])), "");
     for (const p of r.panels) {
@@ -2769,8 +2796,6 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const board = d.kind && d.kind !== "http";
     $("dash-charts").classList.toggle("hidden", board);
     $("board-charts").classList.toggle("hidden", !board);
-    repBtn.disabled = board;
-    repBtn.title = board ? "Reports cover HTTP logs: pick an HTTP table" : "Save what is on show as a report";
     if (board) { loadCompare(); loadExplain(); return renderBoard(); }
     renderDashControls();
     $("lat-title").textContent = L().latency_chart;
@@ -2830,6 +2855,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const LIST_APPROX_NOTE = "≈ within a few percent: read from hourly summaries of the logs, as the range is long. The counts are exact.";
   // withNote is a hint, as a sentence, and then note, if any.
   const withNote = (hint, note) => !note ? hint || "" : !hint ? note : hint.replace(/([^.!?])$/, "$1.") + " " + note;
+  // Port numbers and IDs are names, not amounts: no thousands separators.
+  const isID = (col) => /(port|sid|_id)$/.test(col);
   const approxCols = (panel) => panel.result.columns.map((c) => !!panel.approx && /^p\d\d_s$/.test(c));
 
   function renderKpis(t, seconds) {
@@ -3711,8 +3738,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
       r.forEach((v, i) => {
         if (!shown[i]) return;
-        // Port numbers and IDs are names, not amounts: no thousands separators.
-        const t = (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !/(port|sid|_id)$/.test(res.columns[i]) ? fmtInt(v) : String(v)) : String(v));
+        const t = (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !isID(res.columns[i]) ? fmtInt(v) : String(v)) : String(v));
         const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
         if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
         if (t.length > 60) td.title = visible(t);
@@ -3807,7 +3833,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const xRange = () => ({ table: dashData.table, last: 0, from: parseTs(dashData.from).toISOString(), to: parseTs(dashData.to).toISOString(), filter: dash.filter });
   async function loadExplain() {
     const box = $("explain");
-    if (!dash.xfrom || !dashData) { box.classList.add("hidden"); return; }
+    if (!dash.xfrom || !dashData) {
+      box.classList.add("hidden");
+      // One on its way has no stretch to show for any more.
+      if (xCtrl) { xCtrl.abort(); xCtrl = null; xKey = ""; }
+      return;
+    }
     // A range that no longer holds the stretch, or holds only it (zoomed
     // in on it): there is nothing left to explain it against.
     const rf = parseTs(dashData.from).getTime(), rt = parseTs(dashData.to).getTime();
@@ -3835,6 +3866,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     } finally {
       if (ctrl === xCtrl) xCtrl = null;
     }
+    // Another table was picked meanwhile: its dashboard is on its way.
+    if (!dash.xfrom) { xKey = ""; return; }
     xData = d;
     renderExplain(d);
   }
@@ -3850,6 +3883,35 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         ...(d && d.sql ? [el("button", { type: "button", class: "btn ghost small", text: "Open in SQL", title: "Open this comparison's query in the SQL editor",
           onclick: () => { setView("sql"); openSql(d.sql, "Explain " + span, true); } })] : []),
         el("button", { type: "button", class: "dlg-close", text: "×", "aria-label": "Close the explanation", title: "Close", onclick: closeExplain })));
+  }
+  // What the few errors in a stretch have in common, when it has only a few
+  // (d.few): too little for rates to say anything.
+  const fewTitle = (d) => d.few.count === 1 ? `The one ${d.few.name}` : `What the ${d.few.count} ${d.few.name} have in common`;
+  const fewNames = (d) => ({ what: "What", value: "Value", few: d.few.count === 1 ? "Has it" : "How many", usual: "Usually", before: "In the rest of the range" });
+  const fewHint = (d) => (d.few.count === 1 ? `What it was, less what most ${d.unit || "requests"} are` : `What half of them or more share, and by more than chance would have it`) +
+    `. Usually: how common that is in the whole range. In the rest of the range: how many of the ${fmtInt(d.few.rest)} there have it.`;
+  const fewEmpty = (d) => d.few.count === 1 ? `Nothing sets it apart from most ${d.unit || "requests"}.` : "Nothing in particular: they look unrelated.";
+  // explainTable is a list of values an explanation names, whose rows
+  // filter by them; show: the columns, [name, heading].
+  function explainTable(res, show, right = []) {
+    const c = (n) => res.columns.indexOf(n);
+    const body = el("tbody");
+    for (const row of res.rows) {
+      const key = String(row[c("filter_key")]), value = row[c("value")] == null ? "" : String(row[c("value")]);
+      const known = LINK_FILTERS.includes(key);
+      const active = dash.filter[key] === value;
+      body.append(el("tr", { class: active ? "active" : known ? "" : "static",
+        title: active ? "Already filtered by this" : known ? `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}` : "",
+        onclick: () => { if (!active && known) addFilter(key, value); } },
+        ...show.map(([k]) => {
+          const v = row[c(k)], t = v == null ? "–" : typeof v === "number" ? fmtInt(v) : String(v);
+          const td = el("td", { class: right.includes(k) ? "n" : "", text: t === "" ? "(empty)" : t });
+          if (t.length > 60) td.title = visible(t);
+          return td;
+        })));
+    }
+    return el("div", { class: "mini-wrap" }, el("table", { class: "mini" },
+      el("thead", {}, el("tr", {}, ...show.map(([k, n]) => el("th", { class: right.includes(k) ? "n" : "", text: n })))), body));
   }
   function renderExplain(d) {
     const box = $("explain");
@@ -3881,29 +3943,21 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         `Against the rest of the range on show (${rangeSpan}), with the same filters: ${d.bad_name} rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the ${unit} far off the usual. Click a row to filter by it.` :
         `Against the rest of the range on show (${rangeSpan}), with the same filters: error and slow rates that rose above both their own rate in the rest of the range and everything's in this stretch, and shares of the requests far off the usual. Click a row to filter by it.` }),
       el("div", { class: "mini-wrap" }, grid)];
-    const res = d.result;
+    const res = d.result, few = [];
+    if (d.few) {
+      few.push(el("div", { class: "panel-head few-head" }, el("h4", { text: fewTitle(d) }),
+        ...(d.few.sql ? [el("span", { class: "panel-tools" }, el("button", { type: "button", class: "btn ghost small", text: "Open in SQL", title: "Open this list's query in the SQL editor",
+          onclick: () => { setView("sql"); openSql(d.few.sql, fewTitle(d), true); } }))] : [])),
+        el("div", { class: "panel-hint", text: fewHint(d) }),
+        d.few.result && d.few.result.rows.length ? explainTable(d.few.result, Object.entries(fewNames(d)), ["few", "usual", "before"]) :
+          el("div", { class: "panel-empty", text: fewEmpty(d) }));
+    }
     if (!res || !res.rows.length) {
-      parts.push(el("div", { class: "panel-empty", text: !s.requests ? `There are no ${unit} in this stretch.` : "Nothing stands out in this stretch against the rest of the range." }));
+      // For a rare event, what it was is the answer.
+      parts.push(...few);
+      if (!few.length) parts.push(el("div", { class: "panel-empty", text: !s.requests ? `There are no ${unit} in this stretch.` : "Nothing stands out in this stretch against the rest of the range." }));
     } else {
-      const c = (n) => res.columns.indexOf(n);
-      const show = [["what", "What"], ["value", "Value"], ["change", "Change"], ["before", "Rest of the range"], ["now", "This stretch"], ["impact", "Impact"]];
-      const body = el("tbody");
-      for (const row of res.rows) {
-        const key = String(row[c("filter_key")]), value = row[c("value")] == null ? "" : String(row[c("value")]);
-        const known = LINK_FILTERS.includes(key);
-        const active = dash.filter[key] === value;
-        body.append(el("tr", { class: active ? "active" : known ? "" : "static",
-          title: active ? "Already filtered by this" : known ? `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}` : "",
-          onclick: () => { if (!active && known) addFilter(key, value); } },
-          ...show.map(([k]) => {
-            const v = row[c(k)], t = v == null ? "–" : String(v);
-            const td = el("td", { class: k === "before" || k === "now" ? "n" : "", text: t === "" ? "(empty)" : t });
-            if (t.length > 60) td.title = visible(t);
-            return td;
-          })));
-      }
-      parts.push(el("div", { class: "mini-wrap" }, el("table", { class: "mini" },
-        el("thead", {}, el("tr", {}, ...show.map(([k, n]) => el("th", { class: k === "before" || k === "now" ? "n" : "", text: n })))), body)));
+      parts.push(explainTable(res, [["what", "What"], ["value", "Value"], ["change", "Change"], ["before", "Rest of the range"], ["now", "This stretch"], ["impact", "Impact"]], ["before", "now"]), ...few);
     }
     box.replaceChildren(...parts);
   }
@@ -4090,6 +4144,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       lineTitle: "TLS handshake time", lineFmt: (v) => v == null ? "–" : `${+Number(v).toFixed(v < 10 ? 1 : 0)} ms`,
       worst: "failed", none: "no handshake failed", most: "most failed",
     },
+    "alb-conn": {
+      stack: [{ key: "completed", label: "over TLS", cls: "c-2xx" }, { key: "plain", label: "not encrypted", cls: "c-4xx" },
+        { key: "failed", label: "failed", cls: "c-5xx" }],
+      stackTitle: "Connections", stackSub: "by how they went",
+      line: [{ key: "p50_handshake_ms", label: "median", cls: "c-p50" }, { key: "p95_handshake_ms", label: "p95", cls: "c-p95" }],
+      lineTitle: "TLS handshake time", lineFmt: (v) => v == null ? "–" : `${+Number(v).toFixed(v < 10 ? 1 : 0)} ms`,
+      worst: "failed", none: "no connection failed", most: "most failed",
+    },
     cloudtrail: {
       stack: [{ key: "reads", label: "reads", cls: "c-2xx" }, { key: "changes", label: "changes", cls: "c-p95" },
         { key: "failed", label: "failed", cls: "c-4xx" }, { key: "denied", label: "denied", cls: "c-5xx" }],
@@ -4184,6 +4246,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "listeners", title: "Listeners", key: "listener", bar: "connections" },
       { id: "countries", title: "Countries", key: "country", bar: "connections", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
       { id: "requests", title: latestTitle("failed connections and alerts", "connections"), key: "client_ip", valueCol: "client_ip", latest: true,
+        hint: "Newest first, with the range and filters above (pick an outcome to see the rest). Click a row to see only that client." },
+    ],
+    "alb-conn": [
+      { id: "failures", title: "Why connections failed", key: "error", wide: true, bar: "connections",
+        hint: "AWS's error for each failed TLS handshake. ClientCertExpired, ClientCertNotYetValid: check the certificate's dates; ClientCertUntrusted: it isn't from an authority in the listener's trust store; ClientCertCrlHit: it was revoked; UnmappedConnectionError: an error AWS has no code for. Click one to see only those connections.",
+        empty: () => "No connection failed in this range." },
+      { id: "certs", title: "Client certificates", key: "actor", valueCol: "certificate", wide: true, bar: "connections",
+        hint: "The certificates clients showed on listeners with mutual TLS, those that got in first, and the soonest to run out at the top. expires is the newest seen, so a renewed one shows its new date. Click one to see only its connections.",
+        empty: () => "No client showed a certificate in this range: they are only asked for one on a listener with mutual TLS." },
+      { id: "tls", title: "TLS versions and ciphers", key: "tls", wide: true, bar: "connections",
+        hint: "What clients connected with. TLS 1.0 and 1.1 are old protocols; on TLS 1.2, a cipher without ECDHE has no forward secrecy and one without GCM or ChaCha20 is CBC, which strict policies drop. Click a row to see only that TLS version." },
+      { id: "tls_policy", title: "What a stricter TLS policy would turn away", static: true, wide: true,
+        hint: "Connections in this range that each kind of listener security policy would refuse, and from how many clients. Before you tighten the policy, look at who they are: filter by a TLS version." },
+      { id: "clients", title: "Top clients", key: "client_ip", wide: true, bar: "connections",
+        hint: "The clients whose connections failed most, then with the most on old TLS versions, then the busiest. Click one to see only its connections." },
+      { id: "listeners", title: "Listeners", key: "port", wide: true, bar: "connections", hint: "By port. Click one to see only its connections." },
+      { id: "countries", title: "Countries", key: "country", bar: "connections", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
+      { id: "requests", title: latestTitle("failed connections", "connections"), key: "client_ip", valueCol: "client_ip", latest: true,
         hint: "Newest first, with the range and filters above (pick an outcome to see the rest). Click a row to see only that client." },
     ],
     cloudtrail: [
@@ -4339,6 +4419,21 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         delta(num(t.bytes_in) + num(t.bytes_out), num(t.prev_bytes), "rel", 0));
       return;
     }
+    if (dashData.kind === "alb-conn") {
+      const c = num(t.connections), prev = num(t.prev_connections);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const rf = rate(num(t.failed), c), pf = rate(num(t.prev_failed), prev);
+      const expired = num(t.expired_certs), soon = num(t.expiring_certs);
+      tile("Connections", fmtCompact(c), `${(c / seconds).toFixed(c / seconds < 10 ? 2 : 0)} per second · ${many(num(t.clients), "client", "clients")}`, delta(c, prev, "rel", 0));
+      tile("Failed", fmtPct(rf), `${many(num(t.failed), "connection", "connections")} · ${many(num(t.failed_clients), "client", "clients")}`, delta(rf, pf, "pts", 1), rf >= 5 ? "alert" : "");
+      tile("TLS handshake", t.p95_handshake_ms == null ? "–" : `${fmtInt(Math.round(num(t.p95_handshake_ms)))} ms`,
+        t.p50_handshake_ms == null ? "p95" : `p95 · median ${fmtInt(Math.round(num(t.p50_handshake_ms)))} ms`, delta(num(t.p95_handshake_ms), num(t.prev_p95_handshake_ms), "rel", 1));
+      tile("Old TLS", fmtCompact(num(t.old_tls)), `on TLS 1.0 or 1.1 · ${many(num(t.old_tls_clients), "client", "clients")}`, delta(num(t.old_tls), num(t.prev_old_tls), "rel", 0));
+      tile("Not encrypted", fmtCompact(num(t.plain)), `${share(num(t.plain), c)} of connections`, el("span", { class: "delta" }));
+      tile("Client certificates", fmtCompact(num(t.certs)), !num(t.certs) ? "none got in" : [expired ? `${fmtInt(expired)} expired` : "", soon ? `${fmtInt(soon)} within 30 days of it` : ""].filter(Boolean).join(" · ") || "none expire within 30 days",
+        el("span", { class: "delta" }), expired || soon ? "alert" : "");
+      return;
+    }
     if (dashData.kind === "resolver") {
       const q = num(t.queries), prev = num(t.prev_queries);
       const { delta, tile } = kpiKit($("dash-kpis"), prev);
@@ -4392,7 +4487,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   function boardTip(ev, p, end) {
     const spec = BOARD_SERIES[dashData.kind];
-    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"],
+    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"], "alb-conn": ["Connections", "connections"],
       cloudtrail: ["Calls", "calls"], cloudwatch: ["Events", "events"] }[dashData.kind] || ["", ""];
     const total = [label, p[key] || 0];
     showTip(ev,

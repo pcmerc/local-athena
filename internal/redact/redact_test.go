@@ -113,7 +113,10 @@ func TestText(t *testing.T) {
 		"Firefox/1.2.3.4.5 and Chrome/126.0.6478.126":                             "Firefox/1.2.3.4.5 and Chrome/126.0.6478.126",
 		"Mozilla/5.0 (X11; Linux x86_64)":                                         Removed,
 		"3 targets in: +10.0.1.52:8080 -10.0.1.15:8080":                           "3 targets in: +" + r.Value(Addr, "10.0.1.52") + ":8080 -" + r.Value(Addr, "10.0.1.15") + ":8080",
-		"plain words stay":                                                        "plain words stay",
+		"new finding: access key (`CreateAccessKey` for `bob` by `ops/alice` from 198.51.100.7), logging off (`StopLogging` on `main-trail` by `ali…": "new finding: access key (`CreateAccessKey` for `" + r.label("user", "user", "bob") + "` by `ops/" +
+			r.label("session", "session", "alice") + "` from " + r.Value(Addr, "198.51.100.7") + "), logging off (`StopLogging` on `main-trail` by `" + r.label("user", "user", "ali…"),
+		"root user, most by `root`; 9 blocked requests, most by rule `RateLimit`": "root user, most by `root`; 9 blocked requests, most by rule `RateLimit`",
+		"plain words stay": "plain words stay",
 		// AWS joins a log file's name with _, which doesn't hide its parts.
 		"123456789012_elasticloadbalancing_us-east-1_app.web_20261215T0000Z_10.0.0.10_f3af53d2.log.gz": acct + "_elasticloadbalancing_us-east-1_app.web_20261215T0000Z_" + r.Value(Addr, "10.0.0.10") + "_f3af53d2.log.gz",
 		// Longer runs of digits, and ones inside words, are no account.
@@ -138,6 +141,14 @@ func TestText(t *testing.T) {
 			t.Errorf("Person %q = %q, want %q", in, got, want)
 		}
 	}
+	// A logged message: as text, and what looks like a secret in it hidden.
+	if got, want := r.Value(Message, "login for bob@example.com from 198.51.100.7 failed: password=hunter2secret"),
+		"login for "+r.label("email", "email", "bob@example.com")+" from "+r.Value(Addr, "198.51.100.7")+" failed: password="; !strings.HasPrefix(got, want) || strings.Contains(got, "hunter2") {
+		t.Errorf("Message: %q, want %q…", got, want)
+	}
+	if got := r.Value(Message, "Task timed out after # seconds"); got != "Task timed out after # seconds" {
+		t.Errorf("a plain message: %q", got)
+	}
 	if got := r.Value(Source, "s3://logs-bucket/AWSLogs/123456789012/elasticloadbalancing, /Users/alice/logs/alb"); got != "s3://logs-bucket/AWSLogs/{n}/elasticloadbalancing, …/alb" {
 		t.Errorf("Source: %q", got)
 	}
@@ -151,6 +162,7 @@ func TestColumnsAndBatch(t *testing.T) {
 		"client_ip": Client, "REMOTEIP": Client, "srcaddr": Client, "target": Target, "back_end": Target, "dstaddr": Addr,
 		"request_url": Path, "top_path": Path, "user_agent": Remove, "query_string": Remove, "cookie": Remove,
 		"httprequest": Remove, "status": Text, "requests": Text, "source_file": Source, "actor": Person,
+		"certificate": Person, "top_certificate": Person, "top_client": Client, "message": Message, "pattern": Message,
 	} {
 		if got := ColumnRole(col); got != want {
 			t.Errorf("ColumnRole(%q) = %v, want %v", col, got, want)

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/sample"
 )
 
 func TestParseCallRules(t *testing.T) {
@@ -100,6 +102,36 @@ func TestInfraChanges(t *testing.T) {
 	}
 	if d, err := e.Dashboard(ctx, req); err != nil || d.Changes != nil {
 		t.Errorf("no CloudTrail: %v %v", err, d.Changes)
+	}
+}
+
+// A change made to a user says so, for a redacted copy to label the name.
+func TestInfraChangeOnUser(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 2, Rows: 4000, FilesPerDay: 2, Format: "cloudtrail"}); err != nil {
+		t.Fatal(err)
+	}
+	e := open(t, Options{Source: dir, CallRules: DefaultCallRules})
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.Dashboard(context.Background(), DashboardRequest{Last: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, others := 0, 0
+	for _, c := range d.Changes {
+		if want := strings.HasSuffix(c.Label, "(iam)") && c.Target == "backup-admin"; c.OnUser != want {
+			t.Errorf("%s on %q: on a user: %v", c.Label, c.Target, c.OnUser)
+		}
+		if c.OnUser {
+			users++
+		} else {
+			others++
+		}
+	}
+	if users == 0 || others == 0 {
+		t.Errorf("%d changes to users, %d others", users, others)
 	}
 }
 

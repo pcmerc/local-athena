@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -527,8 +526,9 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 			if tg := d.Panels["targets"].Result; tg.Columns[0] != c.target {
 				t.Errorf("%s: targets panel columns %v", d.Table, tg.Columns)
 			}
-			// nlb_logs and cloudtrail_logs are on their boards.
-			if len(d.Tables) != 10 || d.Labels.Group == "" || d.Kind != "http" {
+			// Those with boards of their own (alb_connection_logs, nlb_logs,
+			// cloudtrail_logs…) are in the picker too.
+			if len(d.Tables) != 11 || d.Labels.Group == "" || d.Kind != "http" {
 				t.Errorf("%s: tables %v labels %+v", d.Table, d.Tables, d.Labels)
 			}
 		}
@@ -587,7 +587,7 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 	if d, err := e3.Dashboard(ctx, DashboardRequest{}); err != nil || d.Kind != "cloudtrail" {
 		t.Errorf("CloudTrail-only dashboard: %v", err)
 	}
-	// ALB connection logs are for SQL.
+	// And ALB connection logs on their own.
 	connOnly := t.TempDir()
 	if _, err := sample.Write(connOnly, sample.Options{Days: 1, Rows: 20, FilesPerDay: 1, Format: "alb-conn"}); err != nil {
 		t.Fatal(err)
@@ -596,7 +596,7 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 	if _, err := e4.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e4.Dashboard(ctx, DashboardRequest{}); !errors.Is(err, ErrNoDashboard) {
+	if d, err := e4.Dashboard(ctx, DashboardRequest{}); err != nil || d.Kind != "alb-conn" {
 		t.Errorf("dashboard of ALB connection logs: %v", err)
 	}
 }
@@ -632,7 +632,8 @@ func TestSampleEveryFormat(t *testing.T) {
 		tot := d.Panels["totals"].Result
 		// The boards' incidents: a botnet the WAF blocks, a port scan, an
 		// instance's calls home the firewall blocks, the same instance
-		// sending data out in DNS lookups, an NLB's expired certificate, calls
+		// sending data out in DNS lookups, an NLB's expired certificate, a
+		// client's on the ALB, calls
 		// an account may not make, and a function that can't reach its
 		// database.
 		bad, all := "s5xx", "requests"
@@ -645,7 +646,7 @@ func TestSampleEveryFormat(t *testing.T) {
 			bad, all = "blocked", "events"
 		case "resolver":
 			bad, all = "nxdomain", "queries"
-		case "nlb":
+		case "nlb", "alb-conn":
 			bad, all = "failed", "connections"
 		case "cloudtrail":
 			bad, all = "denied", "calls"

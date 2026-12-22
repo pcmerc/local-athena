@@ -33,7 +33,7 @@ var boardBad = map[string]boardMeasure{
 // the rule that decided) only change in number.
 var boardDims = map[string][]changeDim{
 	"waf": {
-		{key: "action", label: "Action", expr: "action"},
+		{key: "action", label: "Action", expr: "action", trivial: true},
 		{key: "rule", label: "Rule", expr: "terminatingruleid"},
 		{key: "client_ip", label: "Client", expr: "CAST(client_ip AS VARCHAR)", rates: true},
 		{key: "country", label: "Country", expr: "coalesce(country, '-')", rates: true},
@@ -43,7 +43,7 @@ var boardDims = map[string][]changeDim{
 		{key: "group", label: "Web ACL", expr: "{group}", rates: true},
 	},
 	"vpc": {
-		{key: "action", label: "Action", expr: "action"},
+		{key: "action", label: "Action", expr: "action", trivial: true},
 		{key: "client_ip", label: "Source", expr: "CAST(srcaddr AS VARCHAR)", rates: true},
 		{key: "dest", label: "Destination", expr: "CAST(dstaddr AS VARCHAR)", rates: true},
 		{key: "port", label: "Port", expr: "CAST(dstport AS VARCHAR)", rates: true},
@@ -52,7 +52,7 @@ var boardDims = map[string][]changeDim{
 		{key: "group", label: "Flow log", expr: "{group}", rates: true},
 	},
 	"netfw": {
-		{key: "action", label: "Action", expr: "action"},
+		{key: "action", label: "Action", expr: "action", trivial: true},
 		{key: "rule", label: "Signature", expr: "coalesce(signature, CAST(signature_id AS VARCHAR))"},
 		{key: "client_ip", label: "Source", expr: "CAST(src_ip AS VARCHAR)", rates: true},
 		{key: "dest", label: "Destination", expr: "CAST(dest_ip AS VARCHAR)", rates: true},
@@ -73,10 +73,10 @@ var boardDims = map[string][]changeDim{
 		{key: "group", label: "VPC", expr: "{group}", rates: true},
 	},
 	"nlb": {
-		{key: "action", label: "Outcome", expr: nlbOutcome},
+		{key: "action", label: "Outcome", expr: nlbOutcome, trivial: true},
 		{key: "host", label: "Server name", expr: "coalesce(domain_name, '-')", rates: true},
 		{key: "client_ip", label: "Client", expr: "CAST(client_ip AS VARCHAR)", rates: true},
-		{key: "tls", label: "TLS version", expr: "coalesce(" + nlbTLS + ", 'none')", rates: true},
+		{key: "tls", label: "TLS version", expr: "coalesce(" + nlbTLS + ", 'none')", rates: true, unsaid: "none"},
 		{key: "dest", label: "Target", expr: "coalesce(CAST(target_ip AS VARCHAR), '-')", rates: true},
 		{key: "listener", label: "Listener", expr: "listener_id", rates: true},
 		{key: "group", label: "Load balancer", expr: "{group}", rates: true},
@@ -142,11 +142,16 @@ WHERE {prev_where}`)), args...).Scan(&n, &bn, &nb, &bnb)
 	x.Selected = boardFigures(n, nb, selMin)
 	x.Rest = boardFigures(bn, bnb, restMin)
 
-	if c := boardChangesSQL(b.kind, req.Filter, e.opts.GeoIP != nil && b.client != "", e.severalSources()); c != "" && n > 0 && bn > 0 {
+	geo, sources := e.opts.GeoIP != nil && b.client != "", e.severalSources()
+	if c := boardChangesSQL(b.kind, req.Filter, geo, sources); c != "" && n > 0 && bn > 0 {
 		x.SQL = q(c)
 		if x.Result, err = e.Query(ctx, x.SQL, 100, ""); err != nil {
 			return nil, explainErr(ctx, err)
 		}
+	}
+	if x.Few, err = e.explainFew(ctx, nb, bnb, bad.name+" "+unitOf(nb, bad.unit), bad.unit, bad.sql,
+		boardDimsOf(b.kind, geo, sources), boardFiltered(req.Filter), q); err != nil {
+		return nil, explainErr(ctx, err)
 	}
 	x.Elapsed = float64(time.Since(started).Microseconds()) / 1000
 	return x, nil
@@ -166,16 +171,18 @@ func boardFigures(n, bad int64, minutes float64) ExplainFigures {
 	return f
 }
 
-// boardChangesSQL is the board's explanation query, with the placeholders
-// of explainBoard: {cur} the stretch, {prev_where} the whole range, and
-// {bad} what was turned away. Its columns are the what changed panel's.
-func boardChangesSQL(kind string, f DashboardFilter, geo, sources bool) string {
-	bad := boardBad[kind]
+// boardGeoCountry says whether a board's clients get GeoIP's country: WAF
+// has one in its logs, and Resolver's are inside a VPC.
+func boardGeoCountry(kind string) bool {
+	return kind == "vpc" || kind == "netfw" || kind == "nlb" || kind == "alb-conn" || kind == "cloudtrail"
+}
+
+// boardDimsOf are the board's dims, with where its clients are and the
+// source when there are several.
+func boardDimsOf(kind string, geo, sources bool) []changeDim {
 	dims := append([]changeDim(nil), boardDims[kind]...)
-	// WAF has the country in its logs; the others' sources get GeoIP's.
-	geoCountry := kind == "vpc" || kind == "netfw" || kind == "cloudtrail"
 	if geo {
-		if geoCountry {
+		if boardGeoCountry(kind) {
 			dims = append(dims, changeDim{key: "country", label: "Country", rates: true})
 		}
 		dims = append(dims, changeDim{key: "asn", label: "Network", rates: true})
@@ -183,6 +190,16 @@ func boardChangesSQL(kind string, f DashboardFilter, geo, sources bool) string {
 	if sources {
 		dims = append(dims, changeDim{key: "source", label: "Source", expr: "log_source(source_file)", rates: true})
 	}
+	return dims
+}
+
+// boardChangesSQL is the board's explanation query, with the placeholders
+// of explainBoard: {cur} the stretch, {prev_where} the whole range, and
+// {bad} what was turned away. Its columns are the what changed panel's.
+func boardChangesSQL(kind string, f DashboardFilter, geo, sources bool) string {
+	bad := boardBad[kind]
+	dims := boardDimsOf(kind, geo, sources)
+	geoCountry := boardGeoCountry(kind)
 	set := boardFiltered(f)
 	var cols, sets, keys, values, rates, labels []string
 	for _, d := range dims {

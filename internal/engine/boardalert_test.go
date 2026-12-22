@@ -41,6 +41,7 @@ func TestParseBoardRule(t *testing.T) {
 		"netfw alerts>5":             "netfw alerts>5|netfw|alerts|true|5|false|15m0s",
 		"resolver queries<100":       "resolver queries<100|resolver|queries|false|100|false|15m0s",
 		"nlb failed>5%":              "nlb failed>5%|nlb|failed|true|5|true|15m0s",
+		"ALB-conn failed > 5%":       "alb-conn failed>5%|alb-conn|failed|true|5|true|15m0s",
 	} {
 		r, err := ParseAlertRule(in)
 		if err != nil {
@@ -135,6 +136,10 @@ func TestBoardRulesOnSamples(t *testing.T) {
 			}
 			if b.fresh != "" {
 				add(b.fresh + "/24h")
+			}
+			add("anomaly")
+			for _, f := range b.anomalyFigures() {
+				add("anomaly:" + f + "/24h")
 			}
 			e.opts.Alerts = rules
 			_ = e.checkAlerts(ctx, time.Now())
