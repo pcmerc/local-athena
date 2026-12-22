@@ -333,6 +333,11 @@
         if (c.target) add({ col: c.on_user ? "actor" : "", value: c.target }, (v) => (c.target = v));
         text(c.account, (v) => (c.account = v));
         finish.push(() => (ev.label = `${m.label} (${changeDetail(c)})`));
+      } else if (m.health) {
+        const h = { ...m.health };
+        add({ col: "target", value: h.target }, (v) => (h.target = v));
+        text(h.target_group, (v) => (h.target_group = v));
+        finish.push(() => (ev.label = `${healthLabel(h)} (${healthDetail(h)})`));
       } else {
         text(ev.label, (v) => (ev.label = v));
         text(ev.note, (v) => (ev.note = v));
@@ -462,7 +467,7 @@
     noTrace = tables.length > 0 && !tables.some((t) => t.traceable);
     const tb = document.querySelector('.view-btn[data-view="trace"]');
     tb.disabled = noTrace;
-    tb.title = noTrace ? "Traces follow requests (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik, Cloudflare and WAF logs). These logs are for SQL." : "";
+    tb.title = noTrace ? "Traces follow requests (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik, Cloudflare and WAF logs) and the CloudWatch Logs lines about them. These logs are for SQL." : "";
     if ((noDashboard && view === "dashboard") || (noTrace && view === "trace")) setView(view);
     add(tables.length > 1 ? `rows in ${tables.length} tables` : "rows", fmtInt(s.rows), "",
       tables.map((t) => `${t.table}: ${fmtInt(t.rows)} rows from ${fmtInt(t.files)} files (${t.title})`).join("\n"));
@@ -1638,11 +1643,12 @@
     action: "Action", rule: "Rule", label: "Label", host: "Host", dest: "Destination", port: "Port", protocol: "Protocol", interface: "Interface",
     domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener",
     service: "Service", event: "Call", actor: "Who", region: "Region", error: "Error",
-    level: "Level", function: "Function", stream: "Log stream", pattern: "Message", request: "Request ID" };
+    level: "Level", function: "Function", stream: "Log stream", pattern: "Message", request: "Request ID",
+    target_group: "Target group", node: "Load balancer node" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   // What a board calls a filter others use for something else.
-  const BOARD_FILTER_LABELS = { "alb-conn": { actor: "Client certificate", port: "Listener port" } };
+  const BOARD_FILTER_LABELS = { "alb-conn": { actor: "Client certificate", port: "Listener port" }, "alb-health": { error: "Reason" } };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : (dashData && BOARD_FILTER_LABELS[dashData.kind] || {})[k] || FILTER_LABELS[k] || k;
   // A filter's value for people: a response-time range reads as times.
   const filterValue = (k, v) => {
@@ -1684,7 +1690,7 @@
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
     "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype", "listener",
-    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request"];
+    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -1861,12 +1867,22 @@
     const detected = showDeploys ? (dashData.deploys || []).map((d) => ({ time: parseTs(d.time), label: d.label, detected: true, detail: deployDetail(d), deploy: d })) : [];
     // Calls in CloudTrail that changed something (--cloudtrail-marks).
     const changes = showChanges ? (dashData.changes || []).map((c) => ({ time: parseTs(c.time), label: c.label, detected: true, cloudtrail: true, detail: changeDetail(c), change: c })) : [];
-    return [...saved, ...fromLink, ...detected, ...changes].sort((a, b) => a.time - b.time);
+    // Targets that failed their health checks, from the health check logs.
+    const health = showHealth ? (dashData.health || []).map((h) => ({ time: parseTs(h.time), label: healthLabel(h), detected: true, detail: healthDetail(h), health: h })) : [];
+    return [...saved, ...fromLink, ...detected, ...changes, ...health].sort((a, b) => a.time - b.time);
   }
   let showDeploys = store.get("deploys", true) !== false;
   let showChanges = store.get("changes", true) !== false;
-  // How a mark is drawn: found in the logs, a CloudTrail change, or from a link.
-  const markClass = (m) => m.cloudtrail ? " detected infra" : m.detected ? " detected" : m.link ? " link" : "";
+  let showHealth = store.get("health", true) !== false;
+  const healthLabel = (h) => `${h.target} failed health checks`;
+  function healthDetail(h) {
+    const secs = (parseTs(h.until) - parseTs(h.time)) / 1000;
+    return [h.reason, h.target_group, `${fmtInt(h.failed)} checks${secs >= 60 ? " over " + fmtSpan(secs) : ""}${h.nodes === 1 ? ", from one load balancer node" : ""}`, h.state].filter(Boolean).join(" · ");
+  }
+  // How a mark is drawn: found in the logs, a CloudTrail change, failed
+  // health checks, or from a link.
+  const markClass = (m) => m.cloudtrail ? " detected infra" : m.health ? " detected health" : m.detected ? " detected" : m.link ? " link" : "";
+  const markSource = (m) => m.cloudtrail ? "CloudTrail" : m.health ? "health checks" : "from the logs";
   const changeDetail = (c) => [c.actor && "by " + c.actor, c.target, c.region, c.account && (/^account-/.test(c.account) ? c.account : "account " + c.account)].filter(Boolean).join(" · ");
   function deployDetail(d) {
     const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
@@ -1882,6 +1898,12 @@
   $("ev-changes").addEventListener("change", (e) => {
     showChanges = e.target.checked;
     store.set("changes", showChanges);
+    renderEvents();
+    renderCharts();
+  });
+  $("ev-health").addEventListener("change", (e) => {
+    showHealth = e.target.checked;
+    store.set("health", showHealth);
     renderEvents();
     renderCharts();
   });
@@ -1910,7 +1932,12 @@
       if (m.detected) {
         li.classList.add("detected");
         if (m.cloudtrail) li.classList.add("infra");
-        li.append(el("span", { class: "src", text: m.cloudtrail ? "CloudTrail" : "from the logs", title: m.detail }));
+        if (m.health) {
+          li.classList.add("health");
+          what.append(el("span", { class: "sub", text: m.detail }));
+          li.append(el("button", { type: "button", text: "Checks", title: "Open this target's health checks in this range",
+            onclick: () => { closeEvents(false); setDash({ ...DASH_DEFAULT, table: m.health.table, from: dashData.from, to: dashData.to, filter: { target: m.health.target } }); } }));
+        } else li.append(el("span", { class: "src", text: markSource(m), title: m.detail }));
       } else if (m.link) {
         li.append(el("span", { class: "src", text: "from the link" }));
         if (evEditable()) li.append(el("button", { type: "button", text: "Save", title: "Keep this event here",
@@ -1927,6 +1954,8 @@
     $("ev-deploys").checked = showDeploys;
     $("ev-changes-wrap").classList.toggle("hidden", !dashData || dashData.changes == null);
     $("ev-changes").checked = showChanges;
+    $("ev-health-wrap").classList.toggle("hidden", !dashData || dashData.health == null);
+    $("ev-health").checked = showHealth;
     const ev = (info && info.events) || {};
     $("events-form").classList.toggle("hidden", !evEditable());
     const note = $("events-note");
@@ -2052,6 +2081,7 @@
     resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver stale>1h"],
     nlb: ["nlb failed>5%", "nlb anomaly", "nlb alerts>20", "nlb connections<10/1h", "cost>2/h"],
     "alb-conn": ["alb-conn failed>5%", "alb-conn anomaly", "alb-conn failed>20", "alb-conn oldtls>0/1h", "alb-conn p95>100ms"],
+    "alb-health": ["alb-health failed>5%", "alb-health anomaly", "alb-health failed>10", "alb-health timeouts>0", "alb-health p95>1s", "alb-health stale>20m"],
     cloudtrail: ["cloudtrail findings", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h"],
     cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s"],
   };
@@ -2362,7 +2392,7 @@
       filters: LINK_FILTERS.filter((k) => d.filter[k]).map((k) => [filterLabel(k), filterValue(k, d.filter[k]), k, d.filter[k]]),
       peak: board ? $("board-peak").textContent : (($("dash-peak").textContent && "Error rate, ") + $("dash-peak").textContent), link, linkState, linkMarks, nodes, kpis, slos, panels, generated: new Date(), approx: !!d.approx,
       events: currentMarks().map((m) => ({ mark: m, when: isoMin(m.time), label: m.detected ? `${m.label} (${m.detail})` : m.label, note: m.note || "",
-        source: m.cloudtrail ? "CloudTrail" : m.detected ? "from the logs" : m.link ? "from a link" : m.source || (m.author ? "by " + m.author : "") })),
+        source: m.detected ? markSource(m) : m.link ? "from a link" : m.source || (m.author ? "by " + m.author : "") })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
   }
@@ -4152,6 +4182,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       lineTitle: "TLS handshake time", lineFmt: (v) => v == null ? "–" : `${+Number(v).toFixed(v < 10 ? 1 : 0)} ms`,
       worst: "failed", none: "no connection failed", most: "most failed",
     },
+    "alb-health": {
+      stack: [{ key: "passed", label: "passed", cls: "c-2xx" }, { key: "failed", label: "failed", cls: "c-5xx" }],
+      stackTitle: "Health checks", stackSub: "by how they went",
+      line: [{ key: "targets", label: "targets checked", cls: "c-p50" }, { key: "failed_targets", label: "targets that failed a check", cls: "c-5xx" }],
+      lineTitle: "Targets", lineFmt: (v) => v == null ? "–" : fmtCompact(v),
+      worst: "failed", none: "no check failed", most: "most failed",
+    },
     cloudtrail: {
       stack: [{ key: "reads", label: "reads", cls: "c-2xx" }, { key: "changes", label: "changes", cls: "c-p95" },
         { key: "failed", label: "failed", cls: "c-4xx" }, { key: "denied", label: "denied", cls: "c-5xx" }],
@@ -4170,6 +4207,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     },
   };
   const latestTitle = (what, all) => () => dash.filter.action ? `Latest ${all}` : `Latest ${what}`;
+  // Trace, on a CloudWatch board's row that has a request ID.
+  const LOG_TRACE = { on: () => true, button: (res, r) => {
+    const t = requestOf(res, r);
+    return t.id ? el("button", { type: "button", class: "btn ghost tiny", text: "Trace", title: "Everything logged for this request, and the request itself in the other logs",
+      onclick: (e) => { e.stopPropagation(); openTrace(t); } }) : null;
+  } };
   const BOARD_PANELS = {
     waf: [
       { id: "rules", title: "Rules that blocked or challenged", key: "rule", wide: true,
@@ -4266,6 +4309,23 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "requests", title: latestTitle("failed connections", "connections"), key: "client_ip", valueCol: "client_ip", latest: true,
         hint: "Newest first, with the range and filters above (pick an outcome to see the rest). Click a row to see only that client." },
     ],
+    "alb-health": [
+      { id: "outages", title: "Outages", key: "target", wide: true, bar: "failed",
+        hint: "Each stretch a target kept failing its checks, those that go on first (one is over once there was time for five checks with no failure), then the longest. minutes: from the first failed check to the last. failed %: of all checks made of it in that time. nodes: how many of the load balancer's nodes saw it fail; a target down for one node alone points at the network between them. new target: it was failing when it was added, as while an app starts. Click one to see only that target.",
+        empty: () => "No check failed in this range." },
+      { id: "failures", title: "Why checks failed", key: "error", wide: true, bar: "checks",
+        hint: "AWS's reason. TimedOut: no connection, or no answer in time (a security group, a slow or overloaded target); ConnectionReset: the target closed the connection; TargetError: it answered 5xx; ResponseCodeMismatch, ResponseStringMismatch: it answered something the target group's settings don't count as healthy; InternalError: the load balancer's own. Click one to see only those checks.",
+        empty: () => "No check failed in this range." },
+      { id: "targets", title: "Targets", key: "target", wide: true, bar: "checks",
+        hint: "Those that failed most checks first. now: how it stood at the end of the range, failing if any load balancer node's last check failed. p95_ms: of the checks that passed. Click one to see only its checks." },
+      { id: "target_groups", title: "Target groups", key: "target_group", wide: true, bar: "checks",
+        hint: "down_at_once: the most targets that passed no check in the same five minutes, of those checked. When all of a group's targets are down, the load balancer sends requests to them anyway. Click one to see only its checks." },
+      { id: "nodes", title: "Load balancer nodes", key: "node", bar: "checks",
+        hint: "Each of the load balancer's nodes checks the targets for itself: one node with failures the others don't have points at its zone or subnet, not at the targets. Click one to see only its checks." },
+      { id: "codes", title: "Response codes", key: "rcode", bar: "checks", hint: "What targets answered; no answer: the check got none. Click one to see only those checks." },
+      { id: "requests", title: latestTitle("failed checks", "checks"), key: "target", valueCol: "target", latest: true,
+        hint: "Newest first, with the range and filters above (pick an outcome to see the rest). Click a row to see only that target." },
+    ],
     cloudtrail: [
       { id: "findings", title: "Worth a look", key: "actor", valueCol: "actor", wide: true, bar: "calls",
         hint: "Calls that worked and open the account up, hand out access or hide tracks, and sign-ins that failed: most serious kind first. Many are routine when you know who made them. Click one to see everything that caller did.",
@@ -4297,12 +4357,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "Those with the most timeouts and crashes first. ms: how long invocations took. gb_seconds: what Lambda bills by. Peak memory near 100% means the function needs more. Click one to see only its events.",
         empty: () => "No Lambda function's logs in this range." },
       { id: "slowest", title: "Slowest invocations", key: "request", wide: true, bar: "duration_ms",
-        hint: "The Lambda invocations that took longest. Click one to see everything it logged.",
+        hint: "The Lambda invocations that took longest. Click one to see everything it logged, or Trace to see the request it was for.", rowAct: LOG_TRACE,
         empty: () => "No Lambda invocation in this range." },
       { id: "log_groups", title: "Log groups", key: "group", bar: "events", hint: "The most errors first. Click one to see only its events." },
       { id: "levels", title: "Levels", key: "level", bar: "events", hint: "- is an event that names no level, such as Lambda's own" },
       { id: "streams", title: "Log streams", key: "stream", wide: true, bar: "events", hint: "One container, or one copy of a function: errors in only one point at it, not at the code" },
-      { id: "requests", title: () => ["action", "level", "pattern", "request"].some((k) => dash.filter[k]) ? "Latest events" : "Latest errors and warnings", static: true, latest: true, wrap: "message",
+      { id: "requests", title: () => ["action", "level", "pattern", "request"].some((k) => dash.filter[k]) ? "Latest events" : "Latest errors and warnings", static: true, latest: true, wrap: "message", rowAct: LOG_TRACE,
         hint: "Newest first, with the range and filters above (pick a level or a message to see others). Long messages are cut: open it in SQL for all of one." },
     ],
   };
@@ -4434,6 +4494,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         el("span", { class: "delta" }), expired || soon ? "alert" : "");
       return;
     }
+    if (dashData.kind === "alb-health") {
+      const c = num(t.checks), prev = num(t.prev_checks);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const rf = rate(num(t.failed), c), pf = rate(num(t.prev_failed), prev);
+      const now = num(t.failing_now), targets = num(t.targets);
+      const ms = (v) => v == null ? "–" : `${+num(v).toFixed(num(v) < 10 ? 1 : 0)} ms`;
+      tile("Failing now", fmtInt(now), now ? `${now === 1 ? "target fails" : "targets fail"} checks at the end of the range` : "every target's last checks passed", el("span", { class: "delta" }), now ? "alert" : "");
+      tile("Targets that failed", fmtInt(num(t.failed_targets)), `of ${many(targets, "target", "targets")} in ${many(num(t.target_groups), "target group", "target groups")}`, delta(num(t.failed_targets), num(t.prev_failed_targets), "rel", 1));
+      tile("Failed checks", fmtPct(rf), many(num(t.failed), "check", "checks"), delta(rf, pf, "pts", 1), rf >= 5 ? "alert" : "");
+      tile("Checks", fmtCompact(c), `from ${many(num(t.nodes), "load balancer node", "load balancer nodes")}`, delta(c, prev, "rel", 0));
+      tile("Check time", ms(t.p95_ms), `p95 of those that passed · median ${ms(t.p50_ms)}`, delta(num(t.p95_ms), num(t.prev_p95_ms), "rel", 1));
+      return;
+    }
     if (dashData.kind === "resolver") {
       const q = num(t.queries), prev = num(t.prev_queries);
       const { delta, tile } = kpiKit($("dash-kpis"), prev);
@@ -4487,7 +4560,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   function boardTip(ev, p, end) {
     const spec = BOARD_SERIES[dashData.kind];
-    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"], "alb-conn": ["Connections", "connections"],
+    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"], "alb-conn": ["Connections", "connections"], "alb-health": ["Checks", "checks"],
       cloudtrail: ["Calls", "calls"], cloudwatch: ["Events", "events"] }[dashData.kind] || ["", ""];
     const total = [label, p[key] || 0];
     showTip(ev,
@@ -5606,12 +5679,64 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return el("div", { class: "mini-wrap" }, table);
   }
 
+  // What makes an application's log lines name a request, by the log the
+  // request is in.
+  const LOG_ID_HINTS = {
+    alb_logs: "The load balancer sends each request on with its trace ID in the X-Amzn-Trace-Id header: an application that logs the header can be followed.",
+    elb_logs: "Classic ELB gives requests no ID.",
+    cloudfront_logs: "CloudFront sends each request on with its ID in the X-Amz-Cf-Id header: an application that logs the header can be followed.",
+    apigw_logs: "Put $context.integration.requestId in the API's access log format as integrationRequestId: it is the request ID in the Lambda function's own logs. A function that logs event.requestContext.requestId can be followed too.",
+  };
+
+  // traceLogLines is what the applications logged about the request.
+  function traceLogLines(d) {
+    const g = d.logs, n = g.lines ? g.lines.result.rows.length : 0;
+    const card = tracePanel("What the application logged",
+      n ? `${g.table} · ${fmtInt(n)} ${n === 1 ? "line" : "lines"}${g.lines.result.truncated || n >= 500 ? " (the first " + fmtInt(n) + ")" : ""}` : g.table, g.lines && g.lines.sql);
+    if (!n) {
+      const unanswered = d.request && ["target_status_code", "backend_status_code"].some((c) => { const i = d.request.result.columns.indexOf(c); return i >= 0 && d.request.result.rows[0] && d.request.result.rows[0][i] == null; });
+      const hint = (unanswered ? "The target never answered this request, so it may have nothing to say about it. " : "") + (LOG_ID_HINTS[d.table.replace("_realtime", "")] || "An application that logs the request's ID can be followed.");
+      card.append(el("div", { class: "panel-empty", text: g.looked.length ? `No line within ${Math.round(g.window_seconds / 60)} minutes of the request names it.` : "This request has no ID to look for in the application's logs." }),
+        el("div", { class: "panel-hint", text: hint }));
+      return card;
+    }
+    card.append(el("div", { class: "panel-hint", text: `Lines that name ${g.ids.join(" or ")}, and the rest of what was logged under the same request ID or by the same Lambda invocation.` }));
+    for (const r of g.runs) {
+      const how = r.timed_out ? "timed out" : r.crashed ? "crashed" : r.errors ? `logged ${plural(r.errors, "error", "errors")}` : "";
+      const facts = [r.duration_ms != null && `ran ${fmtMs(r.duration_ms)}`, how, r.cold_ms != null && `cold start ${fmtMs(r.cold_ms)}`,
+        r.memory_mb != null && r.memory_size_mb != null && `${r.memory_mb} of ${r.memory_size_mb} MB used`].filter(Boolean);
+      card.append(el("p", { class: how ? "trace-warn" : "trace-run", role: "note" }, el("b", { text: r.function }), ` ${facts.join(" · ") || "no REPORT line yet"} · request ${r.request_id}`));
+    }
+    const res = g.lines.result, at = (c) => res.columns.indexOf(c);
+    const [ti, li, vi, mi, ri, si] = ["time", "log", "level", "message", "request_id", "log_stream"].map(at);
+    const body = el("tbody");
+    for (const r of res.rows) {
+      // Without the time, request ID and level Lambda's Node.js runtime puts
+      // first: they are in columns of their own.
+      const msg = String(r[mi] == null ? "" : r[mi]).trimEnd().replace(/^\d{4}-\d\d-\d\dT[0-9:.]+Z\t[0-9a-f-]{36}\t[A-Z]+\t/, "");
+      const bad = /^(ERROR|FATAL|PANIC|SEVERE|ALERT|EMERG|EMERGENCY|50|60)$/.test(r[vi] || "") || (r[vi] == null && /Task timed out after |Runtime exited /.test(msg));
+      body.append(el("tr", { class: bad ? "bad" : "", title: visible([r[ri] && "request " + r[ri], "stream " + r[si]].filter(Boolean).join(", ")) },
+        el("td", { class: "at", text: String(r[ti]) }), el("td", { text: String(r[li]) }), el("td", { class: r[vi] == null ? "null" : "", text: r[vi] == null ? "–" : String(r[vi]) }),
+        el("td", { class: "msg", text: msg.length > 4000 ? msg.slice(0, 4000) + "… (cut: open it in SQL for the rest)" : msg })));
+    }
+    card.append(el("div", { class: "mini-wrap" }, el("table", { class: "mini log-lines" },
+      el("thead", {}, el("tr", {}, ...["time", "log", "level", "message"].map((c) => el("th", { text: c })))), body)));
+    return card;
+  }
+
   function renderTrace() {
     const d = traceData;
     const box = $("trace-body");
     box.replaceChildren();
     $("trace-intro").classList.add("hidden");
     $("trace-status").textContent = `${d.title} · ${d.time} UTC · ${fmtMs(d.elapsed_ms)}`;
+
+    if (!d.request) {
+      box.append(el("div", { class: "panel" }, el("p", { class: "panel-hint", text:
+        `These log lines name ${d.id}, but no request in the other logs here has an ID that is in them: it was called another way, or by a request whose log isn't loaded.` })));
+      if (d.logs) box.append(traceLogLines(d));
+      return;
+    }
 
     // The request, every field.
     const res = d.request.result;
@@ -5650,7 +5775,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       rel.append(el("div", { class: "panel-hint", text: "This request has no trace ID, so it can't be followed into other logs." }));
     } else {
       rel.append(el("div", { class: "panel-hint", text: d.xray_ids.length ?
-        `Matched on the X-Ray trace ID ${d.xray_ids[0]}${d.xray_ids.length > 1 ? " (and " + d.xray_ids.slice(1).join(", ") + ")" : ""}: each load balancer the request passed logs it, and WAF logs it as the request ID.` :
+        d.xray_ids.some((x) => d.id.toLowerCase().includes(x)) ?
+          `Matched on the X-Ray trace ID ${d.xray_ids[0]}${d.xray_ids.length > 1 ? " (and " + d.xray_ids.slice(1).join(", ") + ")" : ""}: each load balancer the request passed logs it, and WAF logs it as the request ID.` :
+          `Matched on the request ID and the X-Ray trace ID ${d.xray_ids.join(", ")}.` :
         "Matched on the request ID." }));
       if (d.related.length === 1 && d.related[0].result.rows.length === 1) {
         rel.append(el("div", { class: "panel-empty", text: "No other log has an entry with this ID." }));
@@ -5666,6 +5793,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
     }
     box.append(rel);
+    if (d.logs) box.append(traceLogLines(d));
 
     // The client, a few minutes either side.
     if (d.nearby) {

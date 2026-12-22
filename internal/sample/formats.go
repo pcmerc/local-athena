@@ -3,6 +3,7 @@ package sample
 import (
 	"compress/gzip"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"math"
 	"math/rand"
@@ -336,6 +337,21 @@ var apigwRoutes = map[string]string{"/api/items/42": "/items/{id}", "/api/search
 // latencies and integration status added. The incident's failing back end
 // is the integration timing out or erroring.
 func apigwLine(r *rand.Rand, ts time.Time, incident bool) string {
+	s, _ := apigwEntry(r, ts, incident)
+	return s
+}
+
+// apiCall is a request to the API as the Lambda function behind it saw it.
+type apiCall struct {
+	at          time.Time
+	id, integID string // the API's request ID, and the invocation's
+	xray        string
+	verb, route string
+	status      int
+	ms          float64 // what the function took
+}
+
+func apigwEntry(r *rand.Rand, ts time.Time, incident bool) (string, apiCall) {
 	q := newRequest(r, ts, incident)
 	path, _, _ := strings.Cut(strings.TrimPrefix(q.path, "/api"), "?")
 	if path == "" {
@@ -358,8 +374,22 @@ func apigwLine(r *rand.Rand, ts time.Time, incident bool) string {
 		status, integ, lat, errMsg = 429, "-", "1", "Too Many Requests"
 	}
 	id := fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", r.Uint32(), r.Intn(1<<16), r.Intn(1<<16), r.Intn(1<<16), r.Int63n(1<<48))
-	return fmt.Sprintf(`{"requestId":"%s","ip":"%s","caller":"-","user":"-","requestTime":"%s","requestTimeEpoch":"%d","httpMethod":"%s","resourcePath":"%s","path":"%s","status":"%d","protocol":"HTTP/1.1","responseLength":"%d","responseLatency":"%s","integrationLatency":"%s","integrationStatus":"%s","errorMessage":"%s","userAgent":"%s","domainName":"api.example.com","apiId":"a1b2c3d4e5","stage":"prod"}`,
-		id, q.client, q.ts.UTC().Format("02/Jan/2006:15:04:05 -0700"), q.ts.UnixMilli(), q.verb, route, path, status, q.bytes, lat, ilat, integ, errMsg, q.agent)
+	// Its other IDs come from this one, not from draws: the rest of the
+	// logs stay as they were.
+	h := fnv.New128a()
+	h.Write([]byte(id))
+	x := h.Sum(nil)
+	c := apiCall{at: q.ts, id: id, integID: "-", verb: q.verb, route: route, status: status, ms: q.latency * 1000,
+		xray: fmt.Sprintf("1-%08x-%x", q.ts.Unix(), x[4:])}
+	switch {
+	case status == 504:
+		c.ms = 30000 // the function goes on after the API gave up
+		fallthrough
+	case q.backend != 0:
+		c.integID = fmt.Sprintf("%x-%x-4%03x-8%03x-%x", x[:4], x[4:6], (int(x[6])<<8|int(x[7]))&0xfff, (int(x[8])<<8|int(x[9]))&0xfff, x[10:])
+	}
+	return fmt.Sprintf(`{"requestId":"%s","ip":"%s","caller":"-","user":"-","requestTime":"%s","requestTimeEpoch":"%d","httpMethod":"%s","resourcePath":"%s","path":"%s","status":"%d","protocol":"HTTP/1.1","responseLength":"%d","responseLatency":"%s","integrationLatency":"%s","integrationStatus":"%s","integrationRequestId":"%s","xrayTraceId":"%s","errorMessage":"%s","userAgent":"%s","domainName":"api.example.com","apiId":"a1b2c3d4e5","stage":"prod"}`,
+		id, q.client, q.ts.UTC().Format("02/Jan/2006:15:04:05 -0700"), q.ts.UnixMilli(), q.verb, route, path, status, q.bytes, lat, ilat, integ, c.integID, c.xray, errMsg, q.agent), c
 }
 
 // writeFile writes a format's header and a line per stamp; those inside

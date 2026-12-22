@@ -181,3 +181,80 @@ func writeCWFile(path string, evs []cwLine) error {
 	}
 	return f.Close()
 }
+
+const apiGroup = "/aws/lambda/shop-api"
+
+// writeCWLinked writes what the applications logged about the orders
+// placed and the requests that failed: the Lambda function behind
+// the API (calls), whose request ID the API's log has, and the service
+// behind the load balancer (hits), by the X-Ray trace ID it was sent. ""
+// when there is nothing to write.
+func writeCWLinked(dir string, r *rand.Rand, start time.Time, i int, hits []albHit, calls []apiCall) (string, error) {
+	var evs []cwLine
+	pull := "app"
+	for _, h := range hits {
+		if h.took < 0 || h.verb != "POST" && h.status != "500" {
+			continue // it never reached the service, or says nothing
+		}
+		evs = append(evs, appRequest(r, h)...)
+	}
+	for _, c := range calls {
+		pull = "api"
+		if c.integID == "-" || c.verb != "POST" && c.status < 500 {
+			continue
+		}
+		evs = append(evs, apiRun(r, c)...)
+	}
+	if len(evs) == 0 {
+		return "", nil
+	}
+	sort.SliceStable(evs, func(a, b int) bool { return evs[a].at.Before(evs[b].at) })
+	p := filepath.Join(dir, "cloudwatch", start.Format("2006/01/02"), logformat.ChunkName(start, pull, i+1, logformat.CloudWatch))
+	return p, writeCWFile(p, evs)
+}
+
+// appRequest is what the service logs about a request: it writes the trace
+// ID from the load balancer's X-Amzn-Trace-Id header on the first line, and
+// its own request ID on each.
+func appRequest(r *rand.Rand, h albHit) []cwLine {
+	id, stream := cwUUID(r), fmt.Sprintf("web/web/%032x", 0xa0+r.Intn(3))
+	line := func(at time.Time, level, msg string, more map[string]any) cwLine {
+		f := map[string]any{"level": level, "time": at.Format("2006-01-02T15:04:05.000Z"), "msg": msg, "requestId": id}
+		for k, v := range more {
+			f[k] = v
+		}
+		b, _ := json.Marshal(f)
+		return cwLine{at: at, group: appGroup, stream: stream, msg: string(b)}
+	}
+	end := h.at.Add(h.took)
+	out := []cwLine{line(h.at.Add(h.took/20), "info", h.verb+" "+h.path, map[string]any{"traceId": h.root})}
+	if h.status == "500" {
+		return append(out, line(end.Add(-h.took/10), "error", "query failed: canceling statement due to lock timeout", map[string]any{"table": "stock"}),
+			line(end, "error", "request failed", map[string]any{"status": 500, "ms": h.took.Milliseconds()}))
+	}
+	return append(out, line(end, "info", "request served", map[string]any{"status": h.status, "ms": h.took.Milliseconds()}))
+}
+
+// apiRun is the invocation that answered a request to the API, with the
+// request's X-Ray trace on its REPORT line.
+func apiRun(r *rand.Rand, c apiCall) []cwLine {
+	start := c.at.Add(3 * time.Millisecond)
+	node := func(after float64, level, msg string) cwLine {
+		t := start.Add(time.Duration(after * float64(time.Millisecond)))
+		return cwLine{at: t, msg: fmt.Sprintf("%s\t%s\t%s\t%s", t.Format("2006-01-02T15:04:05.000Z"), c.integID, level, msg)}
+	}
+	body := []cwLine{node(1, "INFO", fmt.Sprintf(`{"msg":"%s %s","apiRequestId":"%s"}`, c.verb, c.route, c.id))}
+	status := ""
+	switch {
+	case c.status == 504:
+		t := start.Add(30 * time.Second)
+		body = append(body, node(5000, "WARN", "no answer from inventory.internal after 5000 ms, trying again"),
+			cwLine{at: t, msg: fmt.Sprintf("%s %s Task timed out after 30.00 seconds", t.Format("2006-01-02T15:04:05.000Z"), c.integID)})
+		status = "Status: timeout"
+	case c.status >= 500:
+		body = append(body, node(c.ms*0.9, "ERROR", "Error: inventory.internal answered 503"))
+	default:
+		body = append(body, node(c.ms*0.9, "INFO", fmt.Sprintf(`{"msg":"done","status":%d}`, c.status)))
+	}
+	return lambdaRun(r, start, apiGroup, c.integID, c.ms, 512, 90+r.Intn(60), status+"\nXRAY TraceId: "+c.xray+"\tSegmentId: "+fmt.Sprintf("%016x", r.Int63())+"\tSampled: true", body)
+}

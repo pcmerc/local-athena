@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,28 @@ type TraceRequest struct {
 	ID     string `json:"id"`
 	Time   string `json:"time"`
 	Client string `json:"client"`
+}
+
+// check trims the request and says what is wrong with it, and reads its time.
+func (r *TraceRequest) check() (at time.Time, err error) {
+	r.ID, r.Client = strings.TrimSpace(r.ID), strings.TrimSpace(r.Client)
+	if len(r.ID) > traceMaxID || len(r.Client) > 256 || len(r.Table) > 256 {
+		return at, errors.New("that ID is too long to be one")
+	}
+	for _, v := range []struct{ what, s string }{{"ID", r.ID}, {"client", r.Client}, {"table", r.Table}, {"time", r.Time}} {
+		if err := checkText(v.what, v.s); err != nil {
+			return at, err
+		}
+	}
+	if r.Time != "" {
+		if at, err = parseDashTime(r.Time); err != nil {
+			return at, err
+		}
+	}
+	if !usableID(r.ID) && (at.IsZero() || r.Client == "") {
+		return at, errors.New("give a trace or request ID, or a time and a client")
+	}
+	return at, nil
 }
 
 // TracePart is one table's rows in a trace.
@@ -55,7 +78,9 @@ type Trace struct {
 	ClientBad string `json:"client_bad,omitempty"`
 	ClientTor bool   `json:"client_tor,omitempty"`
 	Time      string `json:"time"` // as the result rows show it
-	// Request is the request itself, every column.
+	// Request is the request itself, every column. nil when only log lines
+	// have the ID asked for, and no request is known by any ID in them:
+	// then Logs is all there is.
 	Request *TracePart `json:"request"`
 	// Related are the rows with the same ID, per table: the request in each
 	// load balancer it passed (by X-Ray root) and the WAF's decision on it.
@@ -63,6 +88,9 @@ type Trace struct {
 	// Nearby is the same client's requests just before and after it.
 	Nearby        *TracePart `json:"nearby"`
 	WindowSeconds int        `json:"window_seconds"`
+	// Logs is what the applications behind it logged about it, in
+	// CloudWatch Logs; nil when there are no such logs here.
+	Logs *TraceLogs `json:"logs"`
 	// Curl repeats the request with curl, where its log says how (nil if not).
 	Curl      *Curl   `json:"curl,omitempty"`
 	ElapsedMS float64 `json:"elapsed_ms"`
@@ -105,25 +133,46 @@ func xrayIDs(s string) []string {
 	return out
 }
 
+// otelID is a trace ID as OpenTelemetry and W3C's traceparent write it: an
+// X-Ray one's hex digits alone, when X-Ray made it.
+var otelID = regexp.MustCompile(`\b[0-9a-f]{32}\b`)
+
+// allXRayIDs is xrayIDs, with those in s that OpenTelemetry wrote.
+func allXRayIDs(s string) []string {
+	out := xrayIDs(s)
+	for _, id := range otelID.FindAllString(s, 16) {
+		if x := "1-" + id[:8] + "-" + id[8:]; !slices.Contains(out, x) && len(out) < 16 {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 // usableID is an ID worth matching on: ALB writes "-" when there is none.
 func usableID(s string) bool {
 	s = strings.TrimSpace(s)
 	return s != "" && s != "-"
 }
 
-// idMatch is the condition for rows of t carrying the request id or one of
-// the X-Ray ids; "" when t has no IDs or there is nothing to match. val
+// idMatch is the condition for rows of t carrying one of the request ids or
+// of the X-Ray ids; "" when t has no IDs or there is nothing to match. val
 // puts a value in the SQL: a placeholder for what the user typed, a quoted
 // literal for values from the logs (shown in Open in SQL).
-func idMatch(t *tableSet, id string, xray []string, val func(string) string) string {
+func idMatch(t *tableSet, ids, xray []string, val func(string) string) string {
 	tr := t.format.Trace
 	if tr == nil || tr.ID == "" {
 		return ""
 	}
 	col := "CAST(" + tr.ID + " AS VARCHAR)"
 	var or []string
-	if usableID(id) {
+	for _, id := range ids {
+		if !usableID(id) {
+			continue
+		}
 		or = append(or, col+" = "+val(id))
+		for _, c := range tr.Also {
+			or = append(or, c+" = "+val(id))
+		}
 	}
 	for _, x := range xray {
 		if tr.XRay {
@@ -132,6 +181,9 @@ func idMatch(t *tableSet, id string, xray []string, val func(string) string) str
 			or = append(or, "contains(lower("+col+"), "+val(x)+")")
 		} else {
 			or = append(or, "lower("+col+") = "+val(x))
+		}
+		for _, c := range tr.Also {
+			or = append(or, "contains(lower("+c+"), "+val(x)+")")
 		}
 	}
 	if len(or) == 0 {
@@ -148,49 +200,37 @@ type found struct {
 	at     time.Time
 }
 
-// findRequest finds the row req names: the first in time that matches.
-func (e *Engine) findRequest(ctx context.Context, req TraceRequest) (*found, error) {
-	req.ID = strings.TrimSpace(req.ID)
-	req.Client = strings.TrimSpace(req.Client)
-	if len(req.ID) > traceMaxID || len(req.Client) > 256 || len(req.Table) > 256 {
-		return nil, errors.New("that ID is too long to be one")
-	}
-	for _, v := range []struct{ what, s string }{{"ID", req.ID}, {"client", req.Client}, {"table", req.Table}, {"time", req.Time}} {
-		if err := checkText(v.what, v.s); err != nil {
-			return nil, err
-		}
-	}
-	var at time.Time
-	if req.Time != "" {
-		t, err := parseDashTime(req.Time)
-		if err != nil {
-			return nil, err
-		}
-		at = t
-	}
-	if !usableID(req.ID) && (at.IsZero() || req.Client == "") {
-		return nil, errors.New("give a trace or request ID, or a time and a client")
-	}
-
-	// Tables of requests, those the dashboard charts first: a root found in
-	// both an ALB and a WAF log is the ALB's request.
+// requestTables are the tables of requests, those the dashboard charts
+// first: a root found in both an ALB and a WAF log is the ALB's request.
+func (e *Engine) requestTables() []*tableSet {
 	var tables, rest []*tableSet
-	var names []string
 	for _, t := range e.tablesNow() {
-		if t.format.Trace == nil {
-			continue
-		}
-		names = append(names, t.name)
-		if req.Table != "" && !strings.EqualFold(req.Table, t.name) {
-			continue
-		}
-		if t.format.Dash != nil {
+		switch {
+		case t.format.Trace == nil:
+		case t.format.Dash != nil:
 			tables = append(tables, t)
-		} else {
+		default:
 			rest = append(rest, t)
 		}
 	}
-	tables = append(tables, rest...)
+	return append(tables, rest...)
+}
+
+// findRequest finds the row req names: the first in time that matches.
+func (e *Engine) findRequest(ctx context.Context, req TraceRequest) (*found, error) {
+	at, err := req.check()
+	if err != nil {
+		return nil, err
+	}
+	all := e.requestTables()
+	var tables []*tableSet
+	var names []string
+	for _, t := range all {
+		names = append(names, t.name)
+		if req.Table == "" || strings.EqualFold(req.Table, t.name) {
+			tables = append(tables, t)
+		}
+	}
 	if len(tables) == 0 {
 		if req.Table != "" {
 			return nil, fmt.Errorf("%q has no requests to trace: use one of %s", req.Table, strings.Join(names, ", "))
@@ -198,7 +238,7 @@ func (e *Engine) findRequest(ctx context.Context, req TraceRequest) (*found, err
 		return nil, errors.New("these logs have no requests to trace (" + logformat.HTTPLogs + " or WAF logs)")
 	}
 
-	reqXRay := xrayIDs(req.ID)
+	reqXRay := allXRayIDs(req.ID)
 	for _, t := range tables {
 		tr := t.format.Trace
 		// What the user sent goes in as query parameters, never as SQL.
@@ -206,7 +246,7 @@ func (e *Engine) findRequest(ctx context.Context, req TraceRequest) (*found, err
 		param := func(v string) string { args = append(args, v); return "?" }
 		var conds []string
 		if usableID(req.ID) {
-			c := idMatch(t, req.ID, reqXRay, param)
+			c := idMatch(t, []string{req.ID}, reqXRay, param)
 			if c == "" {
 				continue // a table without IDs cannot hold this one
 			}
@@ -268,10 +308,53 @@ func (f *found) pin() []string {
 	return pin
 }
 
-// Trace finds one request and the rows about it in every table.
+// otherIDs are the IDs in t's Also columns, of the rows where holds: the
+// first few rows' only.
+func (e *Engine) otherIDs(ctx context.Context, t *tableSet, where string) ([]string, error) {
+	if len(t.format.Trace.Also) == 0 {
+		return nil, nil
+	}
+	rows, err := e.db.QueryContext(ctx, fmt.Sprintf("SELECT DISTINCT unnest([%s]) FROM (SELECT * FROM %s WHERE %s ORDER BY time LIMIT 5) ORDER BY 1",
+		strings.Join(t.format.Trace.Also, ", "), t.name, where))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id sql.NullString
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if usableID(id.String) {
+			out = append(out, id.String)
+		}
+	}
+	return out, rows.Err()
+}
+
+// Trace finds one request and the rows about it in every table, and what
+// was logged while it was handled. An ID only log lines have, as a Lambda
+// invocation's, finds those, and the request they were for.
 func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 	started := time.Now()
-	f, err := e.findRequest(ctx, req)
+	if _, err := req.check(); err != nil {
+		return nil, err
+	}
+	logs := e.logTable()
+	inLogs := logs != nil && strings.EqualFold(req.Table, logs.name) // asked for a log line's
+	var f *found
+	var line *logLine
+	err := ErrNotFound
+	if !inLogs {
+		f, err = e.findRequest(ctx, req)
+	}
+	if logs != nil && usableID(req.ID) && (inLogs || req.Table == "") &&
+		(errors.Is(err, ErrNotFound) || err != nil && len(e.requestTables()) == 0) {
+		if line, f, err = e.findInLogs(ctx, logs, req); err == nil && f == nil {
+			return e.logsOnly(ctx, logs, line, started)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +380,18 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 			}
 		}
 	}
-	out.XRayIDs = xrayIDs(out.ID)
+	// Its other IDs are as good to find it by.
+	ids := []string{out.ID}
+	also, err := e.otherIDs(ctx, anchor, strings.Join(f.pin(), " AND "))
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range also {
+		if len(xrayIDs(id)) == 0 {
+			ids = append(ids, id)
+		}
+	}
+	out.XRayIDs = xrayIDs(strings.Join(append([]string{out.ID}, also...), " "))
 	if out.XRayIDs == nil {
 		out.XRayIDs = []string{}
 	}
@@ -328,7 +422,7 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 		if t.format.Trace == nil {
 			continue
 		}
-		c := idMatch(t, out.ID, out.XRayIDs, alb.SQLString)
+		c := idMatch(t, ids, out.XRayIDs, alb.SQLString)
 		if c == "" {
 			continue
 		}
@@ -336,8 +430,27 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(p.Result.Rows) > 0 {
-			out.Related = append(out.Related, p)
+		if len(p.Result.Rows) == 0 {
+			continue
+		}
+		out.Related = append(out.Related, p)
+		if t != anchor {
+			// The WAF's own trace leads to the API's request, and that to the
+			// function's.
+			more, err := e.otherIDs(ctx, t, c)
+			if err != nil {
+				return nil, err
+			}
+			also = append(also, more...)
+		}
+	}
+	if logs != nil {
+		look := append([]string{out.ID}, also...)
+		if line != nil {
+			look = append(look, line.id, line.run)
+		}
+		if out.Logs, err = e.traceLogs(ctx, logs, logIDs(look), aTime); err != nil {
+			return nil, err
 		}
 	}
 

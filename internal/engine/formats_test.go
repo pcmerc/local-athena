@@ -27,6 +27,15 @@ var (
 		`2026-12-01T00:00:23Z 198.51.100.7 50000 80 - - - - - - -`,
 		`2026-12-01T00:00:24Z not a connection`,
 	}
+	// Checks as the first logs had them, of a target on IPv6, of a Lambda
+	// function, and with the load balancer, its node and a field to come.
+	healthLines = []string{
+		`http 2026-03-01T01:40:45.498155Z 0.001397553 172.31.1.138:80 test-alb-tg PASS 200 -`,
+		`http 2026-03-01T01:45:15.739468Z 0.001020884 172.31.1.138:80 test-alb-tg FAIL 502 TargetError`,
+		`https 2026-03-01T01:45:16Z 5.000912 [2001:db8::7]:8443 test-alb-tg FAIL - TimedOut app/other/aa11 10.0.0.9 new`,
+		`lambda 2026-03-01T01:45:17.5Z - arn:aws:lambda:us-east-1:123456789012:function:status fn FAIL 404 ResponseCodeMismatch`,
+		`http 2026-03-01T01:45:18Z not a check`,
+	}
 	nlbLines = []string{
 		`tls 2.0 2018-12-20T02:59:40 net/my-network-loadbalancer/c6e77e28c25b2234 g3d4b5e8bb8464cd 72.21.218.154:51341 172.100.100.185:443 5 2 98 246 - arn:aws:acm:us-east-2:671290407336:certificate/2a108f19-aded-46b0-8493-c63eb1ef4a99 - ECDHE-RSA-AES128-SHA tlsv12 - my-network-loadbalancer-c6e77e28c25b2234.elb.us-east-2.amazonaws.com h2 h2 "h2","http/1.1" 2020-04-01T08:51:42`,
 		`tls 1.0 2018-12-20T02:59:40 net/my-network-loadbalancer/c6e77e28c25b2234 g3d4b5e8bb8464cd 72.21.218.154:51341 172.100.100.185:443 5 2 98 246 - arn:aws:acm:us-east-2:671290407336:certificate/2a108f19-aded-46b0-8493-c63eb1ef4a99 - ECDHE-RSA-AES128-SHA tlsv12 - my-network-loadbalancer-c6e77e28c25b2234.elb.us-east-2.amazonaws.com`,
@@ -405,6 +414,70 @@ func testCacheMovesMisreadFiles(t *testing.T, prefix string, rebuild bool) {
 	}
 }
 
+// TestHealthLogs: a health check log is told by its name or its lines, and
+// a cache made before there was a table for them, which has every line as an
+// ALB access log's it can't read, moves them to theirs.
+func TestHealthLogs(t *testing.T) {
+	dir := t.TempDir()
+	const name = "health_check_log_1_elasticloadbalancing_us-east-1_app.web.50dc_20260301T0145Z_10.0.0.1_d.log.gz"
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/03/01", name), healthLines...)
+	writeGz(t, filepath.Join(dir, "misc/checks.log.gz"), healthLines[1]) // a name that says nothing
+	writeGz(t, filepath.Join(dir, "1_elasticloadbalancing_us-east-1_app.web.50dc_20260301T0145Z_10.0.0.1_a.log.gz"), lineFull)
+	db := filepath.Join(t.TempDir(), "c.duckdb")
+	ctx := context.Background()
+	e := open(t, Options{Source: dir, DBPath: db})
+	st, err := e.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Tables) != 2 || st.Tables[1].Table != "alb_health_check_logs" || st.Tables[1].Rows != 5 || st.UnparsedRows != 1 {
+		t.Fatalf("loaded %+v", st)
+	}
+	res, err := e.Query(ctx, `SELECT "type", time, latency, target_addr, target_ip, target_port, target_group_id, status, status_code, reason_code, elb, ip_address, extra, day
+FROM alb_health_check_logs ORDER BY time, elb NULLS LAST`, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"http 2026-03-01 01:40:45.498155 0.001397553 172.31.1.138:80 172.31.1.138 80 test-alb-tg PASS 200 <nil> app/web/50dc 10.0.0.1 <nil> 2026-03-01",
+		"http 2026-03-01 01:45:15.739468 0.001020884 172.31.1.138:80 172.31.1.138 80 test-alb-tg FAIL 502 TargetError app/web/50dc 10.0.0.1 <nil> 2026-03-01",
+		"http 2026-03-01 01:45:15.739468 0.001020884 172.31.1.138:80 172.31.1.138 80 test-alb-tg FAIL 502 TargetError <nil> <nil> <nil> 2026-03-01",
+		"https 2026-03-01 01:45:16 5.000912 [2001:db8::7]:8443 2001:db8::7 8443 test-alb-tg FAIL <nil> TimedOut app/other/aa11 10.0.0.9 new 2026-03-01",
+		"lambda 2026-03-01 01:45:17.5 <nil> arn:aws:lambda:us-east-1:123456789012:function:status <nil> <nil> fn FAIL 404 ResponseCodeMismatch app/web/50dc 10.0.0.1 <nil> 2026-03-01",
+	}
+	for i, w := range want {
+		if i >= len(res.Rows) {
+			t.Fatalf("%d rows", len(res.Rows))
+		}
+		if got := strings.TrimSpace(strings.TrimSuffix(fmt.Sprintln(res.Rows[i]...), "\n")); got != w {
+			t.Errorf("row %d:\n%s\nwant\n%s", i, got, w)
+		}
+	}
+	for _, q := range []string{
+		"INSERT INTO alb_logs_unparsed (source_file, line) SELECT source_file, 'unparsed' FROM alb_health_check_logs",
+		"DROP TABLE alb_health_check_logs", "DROP TABLE alb_health_check_logs_unparsed",
+		"UPDATE " + filesTable + " SET format = 'alb'",
+	} {
+		if _, err := e.DB().Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	e.Close()
+	e2 := open(t, Options{Source: dir, DBPath: db})
+	if _, err := e2.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for q, want := range map[string]string{
+		"SELECT count(*) FROM alb_health_check_logs WHERE elb = 'app/web/50dc'":                    "3",
+		"SELECT count(*) FROM alb_logs":                                                            "1",
+		"SELECT format FROM " + filesTable + " WHERE starts_with(parse_filename(path), 'health_')": "alb-health",
+	} {
+		if got := fmt.Sprint(one(t, e2, q)...); got != want {
+			t.Errorf("%s: %s, want %s", q, got, want)
+		}
+	}
+}
+
 // TestRebuildTellsFormatsAgain: --rebuild reads every file again, and
 // tells its format again too, whatever the cache had it as.
 func TestRebuildTellsFormatsAgain(t *testing.T) {
@@ -431,11 +504,13 @@ func TestRebuildTellsFormatsAgain(t *testing.T) {
 
 func TestDetect(t *testing.T) {
 	for name, want := range map[string]string{
-		"123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq62m3.log.gz":      "alb",
-		"conn_log.123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq.log.gz": "alb-conn",
-		"conn_log_123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq.log.gz": "alb-conn",
-		"123_elasticloadbalancing_us-east-1_net.my-nlb.c6e77e28c25b2234_20261201T2045Z_1a2b.log.gz":                   "nlb",
-		"123_elasticloadbalancing_us-west-2_my-loadbalancer_20140215T2340Z_172.160.001.192_20sg8hgm.log":              "elb",
+		"123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq62m3.log.gz":              "alb",
+		"conn_log.123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq.log.gz":         "alb-conn",
+		"conn_log_123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq.log.gz":         "alb-conn",
+		"health_check_log_123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq.log.gz": "alb-health",
+		"health_check_log.123_elasticloadbalancing_us-east-1_app.my-alb.50dc6c495c0c9188_20261201T2045Z_10.0.0.1_17tq.log.gz": "alb-health",
+		"123_elasticloadbalancing_us-east-1_net.my-nlb.c6e77e28c25b2234_20261201T2045Z_1a2b.log.gz":                           "nlb",
+		"123_elasticloadbalancing_us-west-2_my-loadbalancer_20140215T2340Z_172.160.001.192_20sg8hgm.log":                      "elb",
 		"E2EXAMPLE123.2019-11-14-20.f0d49c9b.gz":                                        "cloudfront",
 		"2019-02-06-00-00-38-E568B2907131C0C0":                                          "s3",
 		"123_vpcflowlogs_us-east-1_fl-1234abcd_20180620T1620Z_fe123456.log.gz":          "vpc",
@@ -457,7 +532,7 @@ func TestDetect(t *testing.T) {
 		lines []string
 		want  string
 	}{
-		{[]string{lineFull}, "alb"}, {connLines, "alb-conn"}, {connLines[2:], "alb-conn"}, {elbLines, "elb"}, {nlbLines, "nlb"}, {s3Lines, "s3"},
+		{[]string{lineFull}, "alb"}, {connLines, "alb-conn"}, {connLines[2:], "alb-conn"}, {healthLines, "alb-health"}, {healthLines[2:3], "alb-health"}, {healthLines[3:4], "alb-health"}, {healthLines[4:], ""}, {elbLines, "elb"}, {nlbLines, "nlb"}, {s3Lines, "s3"},
 		{cloudFrontLines, "cloudfront"}, {vpcLines, "vpc"}, {vpcCustomLines, "vpc"}, {wafLines, "waf"},
 		{cloudTrailLines, "cloudtrail"}, {cloudTrailOther, "cloudtrail"}, {cloudTrailDigest, ""},
 		{webLines, "web"}, {webLines[3:], "web"}, {apigwLines, "apigw"}, {apigwExport, "apigw"}, {apigwRecords, "apigw"},
@@ -633,7 +708,7 @@ func TestSampleEveryFormat(t *testing.T) {
 		// The boards' incidents: a botnet the WAF blocks, a port scan, an
 		// instance's calls home the firewall blocks, the same instance
 		// sending data out in DNS lookups, an NLB's expired certificate, a
-		// client's on the ALB, calls
+		// client's on the ALB, a target that fails its health checks, calls
 		// an account may not make, and a function that can't reach its
 		// database.
 		bad, all := "s5xx", "requests"
@@ -648,6 +723,8 @@ func TestSampleEveryFormat(t *testing.T) {
 			bad, all = "nxdomain", "queries"
 		case "nlb", "alb-conn":
 			bad, all = "failed", "connections"
+		case "alb-health":
+			bad, all = "failed", "checks"
 		case "cloudtrail":
 			bad, all = "denied", "calls"
 		case "cloudwatch":

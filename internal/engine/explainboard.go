@@ -95,6 +95,7 @@ func boardFiltered(f DashboardFilter) map[string]bool {
 		"tls": f.TLS != "", "listener": f.Listener != "",
 		"service": f.Service != "", "event": f.Event != "", "actor": f.Actor != "", "region": f.Region != "", "error": f.Error != "",
 		"level": f.Level != "", "function": f.Function != "", "stream": f.Stream != "", "pattern": f.Pattern != "",
+		"target": f.Target != "", "target_group": f.TargetGroup != "", "node": f.Node != "",
 	}
 }
 
