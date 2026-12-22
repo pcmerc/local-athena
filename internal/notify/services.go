@@ -129,6 +129,9 @@ func (m Message) details() map[string]string {
 	if !m.Since.IsZero() {
 		d["since"] = m.Since.UTC().Format(time.RFC3339)
 	}
+	if m.Link != "" {
+		d["dashboard"] = m.Link
+	}
 	return d
 }
 
@@ -164,7 +167,7 @@ func (t Target) pagerDuty(m Message) ([]request, error) {
 	case "resolved":
 		v = map[string]any{"routing_key": t.key, "event_action": "resolve", "dedup_key": alertKey(m)}
 	case "firing":
-		v = map[string]any{
+		p := map[string]any{
 			"routing_key":  t.key,
 			"event_action": "trigger",
 			"dedup_key":    alertKey(m),
@@ -180,6 +183,10 @@ func (t Target) pagerDuty(m Message) ([]request, error) {
 				"custom_details": m.details(),
 			},
 		}
+		if m.Link != "" {
+			p["links"] = []map[string]string{{"href": m.Link, "text": linkText}}
+		}
+		v = p
 	default:
 		return nil, nil // the digest isn't an incident
 	}
@@ -200,7 +207,7 @@ func (t Target) opsgenie(m Message) ([]request, error) {
 		u.RawQuery = "identifierType=alias"
 		return u.String()
 	}
-	head, rest := m.plain()
+	head, rest := m.plainText(false, true)
 	switch m.State {
 	case "test":
 		alias := "local-athena-test-" + randomKey()
@@ -272,6 +279,9 @@ func teamsBody(m Message) ([]byte, error) {
 		"version": "1.4",
 		"body":    body,
 		"msteams": map[string]any{"width": "Full"},
+	}
+	if m.Link != "" {
+		card["actions"] = []any{map[string]any{"type": "Action.OpenUrl", "title": linkText, "url": m.Link}}
 	}
 	return json.Marshal(map[string]any{
 		"type": "message",

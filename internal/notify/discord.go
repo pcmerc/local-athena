@@ -79,10 +79,15 @@ func discordText(m Message) string {
 	for _, l := range rest {
 		lines = append(lines, discordLine(l))
 	}
+	// <…> around the address: nothing in it ends the link, and no preview.
+	link := ""
+	if m.Link != "" && len(m.Link) <= discordMax/2 {
+		link = "\n[" + linkText + "](<" + m.Link + ">)"
+	}
 	var b strings.Builder
 	for i, l := range lines {
 		more := fmt.Sprintf("\n… and %d more lines", len(lines)-i)
-		if i > 0 && utf8.RuneCountInString(b.String())+1+utf8.RuneCountInString(l)+len(more) > discordMax {
+		if i > 0 && utf8.RuneCountInString(b.String())+1+utf8.RuneCountInString(l)+len(more)+len(link) > discordMax {
 			b.WriteString(more)
 			break
 		}
@@ -91,7 +96,7 @@ func discordText(m Message) string {
 		}
 		b.WriteString(l)
 	}
-	return b.String()
+	return b.String() + link
 }
 
 func discordBody(m Message) ([]byte, error) {

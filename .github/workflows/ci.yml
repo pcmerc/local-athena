@@ -135,3 +135,24 @@ jobs:
           grep -q "local-athena" <<< "$(curl -fsS http://localhost:8643/)"
           grep -q "rows from" <<< "$(docker compose logs)"
           docker compose down -v
+      - name: Alerts in docker-compose.yml
+        env:
+          IMAGE: local-athena:ci
+          LOGS: ${{ runner.temp }}/demo
+          PORT: "8643"
+          ALERT: requests>0/1h, stale>20m
+          ALERT_REPORT: redacted
+          REPORTS: ${{ runner.temp }}/reports
+        run: |
+          # As the README says: a folder this user's group shares with the container.
+          mkdir -p "$REPORTS" && chmod 2770 "$REPORTS"
+          REPORTS_GROUP="$(id -g)"
+          export REPORTS_GROUP
+          docker compose up -d --no-build
+          for _ in $(seq 60); do compgen -G "$REPORTS/incident-*.html" > /dev/null && break; sleep 1; done
+          docker compose logs
+          grep -q "<!DOCTYPE html>" "$REPORTS"/incident-*.html
+          # The same rules, checked beside it: they fire, which is exit 1.
+          code=0; docker compose exec -T local-athena /usr/local/bin/local-athena check || code=$?
+          test "$code" = 1
+          docker compose down -v

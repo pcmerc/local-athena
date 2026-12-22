@@ -198,7 +198,8 @@ func runTeam(args []string, w io.Writer) error {
 
 // rightsText says what someone with rights can do.
 func rightsText(rights []string) string {
-	words := map[string]string{team.SQL: "run their own SQL", team.Notes: "add timeline notes", team.Queries: "save queries for everyone"}
+	words := map[string]string{team.SQL: "run their own SQL", team.Notes: "add timeline notes", team.Queries: "save queries for everyone",
+		team.Whois: "look up who holds an address (whois)"}
 	parts := []string{"see the dashboards"}
 	for _, r := range rights {
 		parts = append(parts, words[r])

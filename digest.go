@@ -113,7 +113,7 @@ const digestTimeout = 5 * time.Minute
 
 // sendDigest makes the digest of [from, to), prints it, and sends it to
 // the webhooks.
-func sendDigest(parent context.Context, e *engine.Engine, n *notify.Notifier, reports *alertReports, from, to time.Time, source string) {
+func sendDigest(parent context.Context, e *engine.Engine, n *notify.Notifier, reports *alertReports, links alertLinks, from, to time.Time, source string) {
 	ctx, cancel := context.WithTimeout(parent, digestTimeout)
 	defer cancel()
 	d, err := e.Digest(ctx, from, to)
@@ -127,6 +127,7 @@ func sendDigest(parent context.Context, e *engine.Engine, n *notify.Notifier, re
 	lines := d.Lines()
 	eprintf("%s %s\n", stamp, strings.Join(lines, "\n"+strings.Repeat(" ", len(stamp)+1)))
 	m := digestMessage(d, lines, source, time.Now())
+	m.Link = links.digest(d)
 	if reports != nil {
 		reports.sendDigest(parent, d, m)
 	} else {

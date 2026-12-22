@@ -37,12 +37,12 @@ func TestFlagsFromEnv(t *testing.T) {
 		"LOCAL_ATHENA_E":          "SELECT 1",
 	}
 	c, fs := newFlags()
-	if err := flagsFromEnv(fs, func(k string) string { return env[k] }); err != nil {
-		t.Fatal(err)
-	}
-	// The command line still wins over the environment.
+	// The command line wins over the environment.
 	pos, err := parseArgs(fs, []string{"/data", "--port", "8000"})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.fromEnv(fs, func(k string) string { return env[k] }); err != nil {
 		t.Fatal(err)
 	}
 	if c.host != "0.0.0.0" || !c.noBrowser || c.cacheDir != "/cache" || c.port != 8000 {
@@ -55,8 +55,8 @@ func TestFlagsFromEnv(t *testing.T) {
 		t.Fatalf("pos = %v", pos)
 	}
 
-	_, fs = newFlags()
-	err = flagsFromEnv(fs, func(k string) string {
+	c, fs = newFlags()
+	err = c.fromEnv(fs, func(k string) string {
 		if k == "LOCAL_ATHENA_PORT" {
 			return "lots"
 		}
@@ -515,7 +515,7 @@ func TestCheckExport(t *testing.T) {
 	fs := flag.NewFlagSet("x", flag.ContinueOnError)
 	var c cli
 	c.exportFlags(fs)
-	if err := flagsFromEnv(fs, func(k string) string {
+	if err := c.fromEnv(fs, func(k string) string {
 		return map[string]string{"LOCAL_ATHENA_OVERWRITE": "true", "LOCAL_ATHENA_TO": "d"}[k]
 	}); err != nil {
 		t.Fatal(err)

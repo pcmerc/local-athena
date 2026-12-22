@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"mime"
 	"mime/multipart"
 	"net"
@@ -447,4 +448,26 @@ func sampleLogs(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestSharedReportFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no modes there")
+	}
+	for mode, want := range map[fs.FileMode]fs.FileMode{0o700: 0o600, 0o775: 0o600, 0o755 | fs.ModeSetgid: 0o600, 0o770 | fs.ModeSetgid: 0o640} {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if fi, _ := os.Stat(dir); fi.Mode()&fs.ModeSetgid != mode&fs.ModeSetgid {
+			continue // not one of this user's groups
+		}
+		path, err := saveReport(dir, "a.html", "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("folder %v: %v, %v; want %v", mode, fi.Mode(), err, want)
+		}
+	}
 }

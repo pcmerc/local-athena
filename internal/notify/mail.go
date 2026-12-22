@@ -181,7 +181,7 @@ func (m Message) mail(from *mail.Address, to []*mail.Address) []byte {
 	h("Content-Type", "text/plain; charset=utf-8")
 	h("Content-Transfer-Encoding", "quoted-printable")
 	b.WriteString("\r\n")
-	head, rest := m.plainText(true)
+	head, rest := m.plainText(true, true)
 	q := quotedprintable.NewWriter(&b)
 	fmt.Fprintf(q, "%s\n\n", head)
 	for _, l := range rest {

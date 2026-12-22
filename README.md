@@ -468,7 +468,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 - The checks run in the local-athena process: the browser doesn't need to be
   open. Nothing is sent anywhere else unless you add `--notify` (below), to
   Slack, Teams, Discord, PagerDuty, Opsgenie, email or a webhook. In
-  Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
+  Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`; with Docker Compose,
+  [`ALERT` in `.env`](#alerts-with-docker-compose).
 
 **One route.** Put a route before a rule, with a space, and it watches the
 requests to that route alone:
@@ -667,12 +668,14 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
    "at": "2026-12-19T09:20:40Z", "source": "s3://my-bucket/AWSLogs/…",
    "message": "Resolved 5xx>2% after 20 s: …",
    "causes": ["40 of the 59 requests with a 5xx: `query failed: canceling statement due to lock timeout`, logged by `/ecs/demo-app`"],
-   "reports": ["/srv/reports/incident-alb_logs-2026-12-19T08-20-2026-12-19T09-21-5xx-over-2.html"]}
+   "reports": ["/srv/reports/incident-alb_logs-2026-12-19T08-20-2026-12-19T09-21-5xx-over-2.html"],
+   "link": "https://athena.example.com:8643/#dashboard&table=alb_logs&from=…&to=…&xfrom=…&xto=…"}
   ```
 
   `causes` is there when the logs say [what is behind
   it](#causes-in-alerts); the other destinations get the same lines under the
-  message. `reports` is there with [`--alert-report-dir`](#a-report-with-each-alert).
+  message. `reports` is there with [`--alert-report-dir`](#a-report-with-each-alert),
+  and `link` with [an address to link to](#a-link-to-the-dashboard).
   `state` is `firing`, `resolved`, or `test` from `notify-test` (and
   `digest` for the [daily digest](#daily-digest)). Put
   `slack:` or `json:` in front of the URL to pick the format yourself (for a
@@ -698,7 +701,8 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
   (longer if the server asks with `Retry-After`), then the terminal says it
   wasn't sent. At most 10 messages a minute go to each destination; past
   that, the terminal says so and they resume once the minute allows.
-- Repeat `--notify` for more than one destination. It needs `--follow`, and
+- Repeat `--notify` for more than one destination (in `LOCAL_ATHENA_NOTIFY`,
+  put a space between them). It needs `--follow`, and
   `--alert`, `--slo` or `--digest`; `check` doesn't send anything, its exit
   code is for your script.
 - `notify-test` sends each destination a test message. For PagerDuty that
@@ -730,6 +734,35 @@ local-athena ./logs --follow --alert '5xx>2%' --notify email:ops@example.com,onc
   programs put them together. It is marked as sent by a program, so
   out-of-office replies leave it be.
 - It connects to the mail server directly: `HTTPS_PROXY` doesn't apply.
+
+#### A link to the dashboard
+
+In [team mode](#team-mode), each alert and digest ends with a link that opens
+the dashboard at what it is about: the alert's table, its route if the rule
+has one, the stretch it fired over [explained](#explain-a-spike), and enough
+time before it to compare with. A digest's opens on its day.
+
+```bash
+local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%' --notify env:SLACK_HOOK --team :8643
+```
+
+- **It holds no token.** A teammate opens it with the link or the sign-in
+  they already have, in a browser that has used it before; anyone else gets a
+  page that shows nothing until they sign in, and then opens what the link was
+  about. That goes for you too: your own link works only on this computer, so
+  add yourself to the team to open the ones in your alerts.
+- **Where it goes**: the team address, or `--sso-url` if you give one.
+  `--alert-link https://athena.example.com:8643/` says otherwise, when people
+  reach it by another name or through a proxy. Without team mode there is no
+  link unless you give an address: `--alert-link http://localhost:8642/` is
+  for alerts only you get. Any other address must be `https://`, as a page
+  opened over plain HTTP would send its token unencrypted.
+- `--alert-link off` leaves it out.
+- Slack, Discord and Teams show it as *Open the dashboard*, PagerDuty as a
+  link on the incident, email and Opsgenie as the address, and JSON has it in
+  `link`. [Reports](#a-report-with-each-alert) link back to the same address.
+- A container can't tell what address it is reached at, so in Docker team
+  mode has no link until `--sso-url` or `--alert-link` says.
 
 #### A report with each alert
 
@@ -764,14 +797,22 @@ local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-re
   allowed: try `redacted,md`) is sent again without it. Silenced alerts get
   no report.
 - **The files** are yours alone (`0600`, in a `0700` folder if local-athena
-  makes it) and hold what the logs do. local-athena never removes them, and
+  makes it; a folder made to share with a group, `chmod 2770`, has files that
+  group can read) and hold what the logs do. local-athena never removes them, and
   [`--encrypt-cache`](#encrypting-the-cache) doesn't cover them.
 - `redacted` covers the report. The message around it is the alert as it
   always was, with the paths, callers and addresses its rule names.
-- In Docker, mount a folder for them that the container can write to:
-  `-v "$PWD/reports:/reports" --user "$(id -u):$(id -g)"` and
-  `--alert-report-dir /reports`. The messages name the path inside the
-  container.
+- In Docker, make a folder your group shares with the container, and mount it
+  (or let [Docker Compose](#alerts-with-docker-compose) do it):
+
+  ```bash
+  mkdir -p reports && chmod 2770 reports
+  docker run --rm -p 127.0.0.1:8642:8642 -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+    -v "$PWD/reports:/reports" --group-add "$(id -g)" \
+    ghcr.io/pcmerc/local-athena --follow --alert '5xx>2%' --alert-report redacted --alert-report-dir /reports
+  ```
+
+  The messages name the path inside the container.
 
 #### Daily digest
 
@@ -1178,7 +1219,10 @@ Good to know:
   `LOCAL_ATHENA_NO_BROWSER=true`, `LOCAL_ATHENA_CACHE_DIR=/cache`,
   `LOCAL_ATHENA_QUERIES=/cache/queries`,
   `LOCAL_ATHENA_ALLOWLIST=/cache/allowlist.txt`). Every
-  flag works that way, e.g. `-e LOCAL_ATHENA_MEMORY_LIMIT=4GB`.
+  flag works that way, e.g. `-e LOCAL_ATHENA_MEMORY_LIMIT=4GB`. A command run
+  in the same container (`docker exec NAME /usr/local/bin/local-athena check`)
+  leaves the settings of the web UI (following, alerts to send, the digest,
+  team mode…) to it, and takes the rest.
 
 ### Docker Compose
 
@@ -1209,6 +1253,65 @@ cloud lists, and `ipranges download known-bad tor` the known-bad and Tor
 exit lists.
 
 To build the image yourself: `docker build -t local-athena .`
+
+#### Alerts with Docker Compose
+
+[Alerts](#alerts), the [daily digest](#daily-digest) and [reports](#a-report-with-each-alert)
+are settings in `.env`, next to `docker-compose.yml`:
+
+```ini
+SOURCE=s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/
+SINCE=1d
+ALERT=5xx>2%, stale>20m
+NOTIFY=https://hooks.slack.com/services/T000/B000/XXXX email:ops@example.com
+DIGEST=09:00 Europe/Berlin
+SMTP_HOST=smtp.example.com:587
+SMTP_USER=alerts@example.com
+SMTP_PASSWORD='…'
+ALERT_REPORT=redacted
+REPORTS=./reports
+RESTART=unless-stopped
+```
+
+```bash
+docker compose run --rm local-athena notify-test    # a test message to each NOTIFY
+```
+
+```bash
+docker compose up -d
+```
+
+| Setting | |
+| --- | --- |
+| `ALERT`, `SLO`, `MAINTENANCE` | the rules, objectives and quiet hours, as `--alert`, `--slo` and `--maintenance` take them, separated by commas |
+| `NOTIFY` | where to send them, as [`--notify`](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook) takes it, with a space between several |
+| `DIGEST` | the time of the [daily digest](#daily-digest); UTC unless it names a zone |
+| `ALERT_LINK` | the address the [messages' links](#a-link-to-the-dashboard) open: `http://localhost:8642/` (or your `PORT`) if they are for you alone |
+| `ALERT_REPORT` | `redacted` or `full`: an [incident report](#a-report-with-each-alert) with each, attached to email |
+| `REPORTS` | a folder on your machine to keep those reports in |
+| `REPORTS_GROUP` | the group that folder is shared with, on Linux (below) |
+| `SMTP_HOST`, `SMTP_FROM`, `SMTP_USER`, `SMTP_PASSWORD` | the mail server for `email:`, the `LOCAL_ATHENA_SMTP_…` [variables](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook) |
+| `FOLLOW`, `FOLLOW_EVERY` | looking for new logs: on with `ALERT`, `NOTIFY` or `DIGEST` unless `FOLLOW=false`, every minute unless `FOLLOW_EVERY` says otherwise |
+| `RESTART` | `unless-stopped` starts it again after a crash or a reboot (Compose's own setting; `no` by default) |
+
+- `.env` then holds secrets: git ignores it here, and `chmod 600 .env` keeps it
+  from others on the machine. Put single quotes around a value with a `$` or a
+  `#` in it. The webhook goes in as it is, not as `env:NAME`, which would name
+  a variable the container doesn't have.
+- On Linux the container runs as a user of its own (65532), so make the
+  reports folder first, for your group to share with it. You can then read
+  what it writes there, and others can't:
+
+  ```bash
+  mkdir -p reports && chmod 2770 reports && echo "REPORTS_GROUP=$(id -g)" >> .env
+  ```
+
+  Docker Desktop on macOS and Windows needs no `REPORTS_GROUP`.
+- `docker compose logs` shows the rules being watched, where they are sent,
+  and every alert. A setting that can't be right stops the container (with
+  `RESTART`, again and again), and the log says which and why.
+- `docker compose exec local-athena /usr/local/bin/local-athena check` checks
+  the same rules at once, next to the running one.
 
 ## The browser UI
 
@@ -3101,6 +3204,9 @@ the team list and its log, and [`/metrics`](#prometheus-metrics). Your own
 link works only on `127.0.0.1`, and teammates' links only on the team
 address, so a link that leaks from one can't be used on the other.
 
+[Alerts](#a-link-to-the-dashboard) sent with `--notify` link to the team
+address, at the moment, table and route they are about.
+
 **The access log** is `access.log` in the team folder, one JSON line per
 request: the time, who, their IP address, the request, its status and how
 long it took, with the SQL a query ran (cut at 4 KB). The page's own
@@ -3658,6 +3764,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once; up to `24h`) |
 | `--alert-causes` | on | with `--alert`, `--slo` or `--digest`: say [what is behind](#causes-in-alerts) 5xx, 4xx and slow requests, from the application's and the health check logs loaded with them; `--alert-causes=false` leaves it out |
+| `--alert-link` | the team address, with `--team` | with `--notify`: the web UI's address as those who get the messages reach it, for the [link to the dashboard](#a-link-to-the-dashboard) in each; `off` for none |
 | `--alert-report` | | with `--follow` and `--alert`, `--slo` or `--digest`: an [incident report with each alert](#a-report-with-each-alert) and the digest, `full` or `redacted`, attached to email; `,md` after it for Markdown |
 | `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, named in the messages that can't carry one |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
