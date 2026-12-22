@@ -38,7 +38,7 @@ func (r *TraceRequest) check() (at time.Time, err error) {
 		}
 	}
 	if r.Time != "" {
-		if at, err = parseDashTime(r.Time); err != nil {
+		if at, err = ParseTime(r.Time); err != nil {
 			return at, err
 		}
 	}

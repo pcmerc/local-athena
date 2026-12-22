@@ -524,7 +524,8 @@ func (e *Engine) applySilences(changes []AlertChange, now time.Time) []AlertChan
 			if st.episode != nil {
 				st.episode.Silenced = "" // sent after all
 			}
-			a := Alert{Rule: r.Text, Table: t, Firing: true, Value: st.value, Detail: st.detail, Since: st.since.UTC().Format(time.RFC3339)}
+			a := Alert{Rule: r.Text, Table: t, Firing: true, Value: st.value, Detail: st.detail, Since: st.since.UTC().Format(time.RFC3339), Causes: st.causes}
+			st.causesTold = len(st.causes) > 0
 			if st.episode != nil {
 				a.Peak = st.episode.Peak
 			}

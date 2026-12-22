@@ -77,6 +77,7 @@ Usage:
   local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
   local-athena replay <source> --base URL > replay.js  a k6 load test that sends a range's requests again
   local-athena cost <source> [flags]                  what load balancers', CloudFront's or API Gateway's traffic cost on AWS, at list prices
+  local-athena report <source> [flags]                write the web UI's incident report to a file, without a browser
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download [LISTS]...           fetch crawler and cloud IP ranges, and known-bad and Tor exit lists
@@ -235,6 +236,7 @@ type cli struct {
 	suggest   bool // the routes command: draft a routes file, then exit
 	replay    bool // the replay command: write a k6 script, then exit
 	cost      bool // the cost command: print what the traffic cost on AWS, then exit
+	report    bool // the report command: write the web UI's incident report, then exit
 	exportTo  string
 	overwrite bool
 
@@ -243,6 +245,7 @@ type cli struct {
 	replayDropQuery                                                        bool
 	replayMax                                                              int
 	replayFilter                                                           listFlag
+	reportCompare, reportExplain, reportAs                                 string
 	compression                                                            string
 	tablesOnly                                                             string
 	followEvery                                                            time.Duration
@@ -251,6 +254,7 @@ type cli struct {
 	ctMarks                                                                string
 	alerts                                                                 alertFlags
 	alertQuiet                                                             time.Duration
+	alertCauses                                                            bool
 	maintenance                                                            maintFlags
 	notify                                                                 listFlag
 	slos                                                                   sloFlags
@@ -293,6 +297,12 @@ type cli struct {
 	ssoIssuer, ssoClientID, ssoClientSecret, ssoURL, ssoClaim string
 }
 
+// command is whether this run is one of the commands that do one thing and
+// exit, rather than the web UI or the terminal.
+func (c cli) command() bool {
+	return c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.report
+}
+
 func (c *cli) flags(fs *flag.FlagSet) {
 	fs.IntVar(&c.port, "port", 8642, "port for the web UI (the next free one is used if taken)")
 	fs.StringVar(&c.host, "host", "127.0.0.1", "address to listen on; keep it on loopback unless you mean to share")
@@ -332,6 +342,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
 	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer or distribution costing over $2 an hour over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); repeat it or separate rules with commas")
+	fs.BoolVar(&c.alertCauses, "alert-causes", true, "with --alert, --slo or --digest: an alert on 5xx, 4xx or latency, and the digest, also say what is behind the failed or slow requests, when those logs are here too: the errors your applications logged for them in CloudWatch Logs (cut short, and what looks like a secret hidden), and the targets failing their health checks; --alert-causes=false leaves it out, here and in what --notify sends")
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack, Teams or Discord webhook, or any other HTTPS URL as JSON (slack:, teams:, discord: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
@@ -353,7 +364,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.metrics, "metrics", false, "serve Prometheus metrics at /metrics (web UI only), behind a bearer token of their own that reads nothing else")
 	fs.StringVar(&c.metricsToken, "metrics-token", "", "where /metrics' bearer `token` comes from: env:NAME or a file holding it (default: a new one each run, printed at start); turns on --metrics")
 	fs.BoolVar(&c.athenaCost, "athena-cost", false, "with -e or --repl: after each query, print about what it would cost on Amazon Athena over the same files in S3 (the web UI always shows it)")
-	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl or export: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, and user agents, query strings and cookies are left out")
+	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl, export or report: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, and user agents, query strings and cookies are left out")
 	fs.Float64Var(&c.athenaPrice, "athena-price", engine.DefaultAthenaPrice, "Athena's `price` in dollars a TB scanned, for the cost estimates (it differs in some regions)")
 	fs.StringVar(&c.albPrice, "alb-price", "", "the ALB `prices` the cost panel and the cost command use, in dollars an hour and an LCU-hour, such as 0.0225,0.008 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
 	fs.StringVar(&c.nlbPrice, "nlb-price", "", "the NLB `prices` the cost command uses, in dollars an hour and an NLCU-hour, such as 0.0225,0.006 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
@@ -517,6 +528,8 @@ func run(args []string) error {
 			return runMain(args[1:], "replay")
 		case "cost":
 			return runMain(args[1:], "cost")
+		case "report":
+			return runMain(args[1:], "report")
 		case "cache":
 			return runCache(args[1:])
 		case "notify-test":
@@ -551,9 +564,9 @@ func runBacktestCommand(args []string) error {
 }
 
 // runMain runs local-athena in mode: "" (the UI or the terminal), "check",
-// "backtest", "export", "routes", "replay" or "cost".
+// "backtest", "export", "routes", "replay", "cost" or "report".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", replay: mode == "replay", cost: mode == "cost"}
+	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", replay: mode == "replay", cost: mode == "cost", report: mode == "report"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -598,6 +611,14 @@ func runMain(args []string, mode string) error {
 			printFlags(fs)
 		}
 		c.costFlags(fs)
+	}
+	if c.report {
+		fs.Init("local-athena report", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), reportUsage)
+			printFlags(fs)
+		}
+		c.reportFlags(fs)
 	}
 	if err := flagsFromEnv(fs, os.Getenv); err != nil {
 		return err
@@ -739,6 +760,10 @@ func runMain(args []string, mode string) error {
 		if err := checkCost(c); err != nil {
 			return err
 		}
+	case c.report:
+		if err := checkReport(c); err != nil {
+			return err
+		}
 	case c.follow || len(c.alerts) > 0 || c.digest != "":
 		if err := checkFollow(c, dates, time.Now()); err != nil {
 			return err
@@ -789,17 +814,19 @@ func runMain(args []string, mode string) error {
 		MemoryLimit: c.memoryLimit,
 		Alerts:      c.alerts,
 		AlertQuiet:  c.alertQuiet,
-		Maintenance: c.maintenance,
-		SLOs:        c.slos,
-		CallRules:   callRules,
-		RollupRows:  rollupRows,
+
+		NoAlertCauses: !c.alertCauses,
+		Maintenance:   c.maintenance,
+		SLOs:          c.slos,
+		CallRules:     callRules,
+		RollupRows:    rollupRows,
 		OnAlert: func(a engine.AlertChange) {
 			if a.Silenced != "" {
 				// Shown here and on the page, but not sent.
-				eprintf("%s %s (silenced: %s)\n", time.Now().Format("15:04:05"), a.Message, a.Silenced)
+				eprintf("%s %s (silenced: %s)%s\n", time.Now().Format("15:04:05"), a.Message, a.Silenced, causeLines(a.Causes))
 				return
 			}
-			eprintf("%s %s\n", time.Now().Format("15:04:05"), a.Message)
+			eprintf("%s %s%s\n", time.Now().Format("15:04:05"), a.Message, causeLines(a.Causes))
 			notifier.Send(alertMessage(a, notifySource, time.Now()))
 		},
 	}
@@ -1009,7 +1036,9 @@ func runMain(args []string, mode string) error {
 		opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".sealed")
 		opts.SilencesPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".silences.sealed")
 	}
-	if c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.keepPreview {
+	if c.report {
+		opts.OnAlert = nil // the events here are in the report
+	} else if c.command() || c.keepPreview {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil
 	}
@@ -1060,7 +1089,7 @@ func runMain(args []string, mode string) error {
 	}
 	// The web UI's redacted copies are labelled with a key of this user's
 	// own, in the cache folder; made the first time.
-	if c.execute == "" && !c.repl && !c.check && !c.backtest && !c.export && !c.suggest && !c.replay && !c.cost && !c.keepPreview {
+	if c.execute == "" && !c.repl && !c.command() && !c.keepPreview {
 		rd, err := redact.Open(c.cacheDir)
 		if err != nil {
 			eprintf("Redacted reports, downloads and links are off: %v\n", err)
@@ -1127,6 +1156,9 @@ func runMain(args []string, mode string) error {
 	}
 	if c.cost {
 		return runCost(ctx, os.Stdout, e, c)
+	}
+	if c.report {
+		return runReport(ctx, os.Stdout, e, saved, st, c)
 	}
 	if c.backtest {
 		return runBacktest(ctx, os.Stdout, e, c)
@@ -1416,8 +1448,8 @@ func (c cli) costPrices() (*engine.CostPrices, error) {
 
 // checkRedactAndCost checks --redact and --athena-price.
 func checkRedactAndCost(c cli) error {
-	if c.redact && c.execute == "" && !c.repl && !c.export {
-		return errors.New("--redact is for -e, --repl and export: in the web UI, reports, downloads and links have a Redacted choice of their own")
+	if c.redact && c.execute == "" && !c.repl && !c.export && !c.report {
+		return errors.New("--redact is for -e, --repl, export and report: in the web UI, reports, downloads and links have a Redacted choice of their own")
 	}
 	if !(c.athenaPrice > 0 && c.athenaPrice <= 1000) {
 		return errors.New("--athena-price: dollars a TB scanned, more than 0 and at most 1000")
@@ -1788,8 +1820,8 @@ func checkKeepPreview(c cli, keep keepSpec) error {
 		return nil
 	case !keep.on():
 		return errors.New("--keep-preview shows what a --keep would delete: give one too, as --keep 14d, --keep 20GB or --keep 14d,20GB")
-	case c.check || c.backtest || c.export || c.suggest || c.replay || c.cost:
-		return errors.New("--keep-preview is a run of its own: leave it out with check, backtest, export, routes, replay and cost")
+	case c.command():
+		return errors.New("--keep-preview is a run of its own: leave it out with check, backtest, export, routes, replay, cost and report")
 	case c.follow || c.execute != "" || c.repl || c.digest != "" || c.teamAddr != "" || c.ask:
 		return errors.New("--keep-preview reports and stops: leave out --follow, --digest, -e, --repl, --team and --ask")
 	case c.rebuild:
@@ -2058,11 +2090,21 @@ func sendingTo(targets []notify.Target, alerts, digest bool) string {
 // alertMessage is an alert change as a notification.
 func alertMessage(a engine.AlertChange, source string, now time.Time) notify.Message {
 	m := notify.Message{State: "resolved", Rule: a.Rule, Table: a.Table, Value: a.Value, Detail: a.Detail,
-		Text: a.Message, Since: a.Started, Lasted: a.Lasted, Peak: a.Peak, At: now, Source: source}
+		Text: a.Message, Since: a.Started, Lasted: a.Lasted, Peak: a.Peak, Causes: a.Causes, At: now, Source: source}
 	if a.Firing {
 		m.State = "firing"
 	}
 	return m
+}
+
+// causeLines is what is behind an alert, for the terminal: a line each,
+// under the alert's own.
+func causeLines(causes []string) string {
+	var b strings.Builder
+	for _, c := range causes {
+		b.WriteString("\n         " + c)
+	}
+	return b.String()
 }
 
 // runNotifyTest sends a test message to each destination given, or to the
@@ -2371,7 +2413,7 @@ func checkTeam(c cli) error {
 		if c.teamCert != "" || c.teamKey != "" {
 			return errors.New("--team-cert and --team-key are for --team")
 		}
-		if sso && !(c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.execute != "" || c.repl) {
+		if sso && !(c.command() || c.execute != "" || c.repl) {
 			return errors.New("--sso-issuer and the other --sso flags are for --team: single sign-on is how teammates reach the team address")
 		}
 		return nil
@@ -2390,8 +2432,8 @@ func checkTeam(c cli) error {
 			return errors.New("--sso-verified-claim: give the name of a claim, such as email_verified or xms_edov")
 		}
 	}
-	if c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.execute != "" || c.repl {
-		return errors.New("--team shares the web UI: leave it out with check, backtest, export, routes, replay, cost, -e and --repl")
+	if c.command() || c.execute != "" || c.repl {
+		return errors.New("--team shares the web UI: leave it out with check, backtest, export, routes, replay, cost, report, -e and --repl")
 	}
 	if (c.teamCert == "") != (c.teamKey == "") {
 		return errors.New("--team-cert and --team-key go together: the certificate and its key")
@@ -2401,8 +2443,8 @@ func checkTeam(c cli) error {
 
 // checkAsk refuses --ask where there is no web UI to ask from.
 func checkAsk(c cli) error {
-	if c.ask && (c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.execute != "" || c.repl) {
-		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, replay, cost, -e and --repl")
+	if c.ask && (c.command() || c.execute != "" || c.repl) {
+		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, replay, cost, report, -e and --repl")
 	}
 	return nil
 }
@@ -3402,6 +3444,9 @@ func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, as
 				what += "; " + r.Silenced
 			}
 			fmt.Fprintln(w, termsafe.Line(fmt.Sprintf("%-7s %s on %s: %s", strings.ToUpper(r.Status), r.Rule, r.Table, what)))
+			for _, c := range r.Causes {
+				fmt.Fprintln(w, termsafe.Line("        "+c))
+			}
 		}
 		for _, st := range slos {
 			fmt.Fprintln(w, termsafe.Line(fmt.Sprintf("%-7s %s over %s on %s: %s", "BUDGET", st.Name, days(st.PeriodDays), st.Table, budgetText(st))))

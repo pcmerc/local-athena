@@ -404,6 +404,28 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   HAProxy, Envoy, Traefik and Cloudflare logs); `cost` for each table with a
   [cost estimate](#what-the-traffic-cost-on-aws) (ALB, NLB, Classic ELB, CloudFront and API Gateway logs). Repeat `--alert`, or
   separate rules with commas.
+- <a id="causes-in-alerts"></a>**What is behind it**: an alert on a count, share or percentile of
+  HTTP logs (`5xx`, `4xx`, `p95`…, `anomaly`), and on an
+  [objective](#objectives-and-error-budgets), says under the message what the
+  other logs here know of the cause:
+
+  ```text
+  Alert 5xx>2%: 5xx 21.2%, over 2% (59 of 278 requests in the newest 5 min of logs) in alb_logs
+    40 of the 59 requests with a 5xx: `query failed: canceling statement due to lock timeout`, logged by `/ecs/demo-app`
+    `10.0.3.74:8080` in `demo-targets` has been failing its health checks since 14:05 UTC (`TimedOut`); requests sent to it had 52 of the 59 5xx
+  ```
+
+  First, for 5xx and 4xx, what the application logged for those requests (the
+  three commonest errors), from
+  [CloudWatch logs](#following-a-request-into-the-application-logs) loaded
+  next to the load balancer's or API's. Then, for 5xx and slow requests, an
+  ALB's targets that were failing their health checks, from its
+  [health check logs](#alb-health-check-logs). Without those logs the alert
+  is as before. When they arrive after the alert was sent, as they often do,
+  the message for its end carries them.
+  Numbers and IDs are taken out of messages, and what looks like a password,
+  key or token is hidden, but the rest is your application's own words: mind
+  where `--notify` sends it. `--alert-causes=false` leaves causes out.
 - `suspects` flags clients as the dashboard's **Suspicious clients**
   [panel](#the-browser-ui) does, but only the sure signs: a scanning tool's
   user agent, three or more probe paths (`/.env`, `/wp-login.php`…), an
@@ -643,10 +665,13 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
    "value": "5xx 0.4%", "detail": "85 of 20400 requests in the newest 5 min of logs",
    "peak": "5xx 21.2%", "since": "2026-12-19T09:20:20Z", "lasted_seconds": 20,
    "at": "2026-12-19T09:20:40Z", "source": "s3://my-bucket/AWSLogs/…",
-   "message": "Resolved 5xx>2% after 20 s: …"}
+   "message": "Resolved 5xx>2% after 20 s: …",
+   "causes": ["40 of the 59 requests with a 5xx: `query failed: canceling statement due to lock timeout`, logged by `/ecs/demo-app`"]}
   ```
 
-  `state` is `firing`, `resolved`, or `test` from `notify-test` (and
+  `causes` is there when the logs say [what is behind
+  it](#causes-in-alerts); the other destinations get the same lines under the
+  message. `state` is `firing`, `resolved`, or `test` from `notify-test` (and
   `digest` for the [daily digest](#daily-digest)). Put
   `slack:` or `json:` in front of the URL to pick the format yourself (for a
   Slack-compatible service, or JSON to a Slack workflow).
@@ -728,6 +753,10 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   [objective](#objectives-and-error-budgets) stands. A table with no logs in
   the day says when its newest entry is from, which is how a stopped log
   delivery shows.
+- Under a table's 5xx, [what was behind them](#causes-in-alerts) over the day,
+  when the application's logs or the load balancer's health check logs are
+  here too: the errors logged for most of them, and the targets that failed
+  their health checks.
 - For each table with a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs):
   how many log lines, the figures its [alert rules](#alerts) know (what the
   WAF blocked, denied calls, errors…) against the day before, and what most
@@ -774,7 +803,9 @@ OK      p95>800ms/10m on alb_logs: p95 212 ms (1449 timed requests in the newest
 ```
 
 A rule with too few requests to judge prints `UNKNOWN` and doesn't fail
-the check. `--format json` prints the results as JSON instead. It takes
+the check. Under a rule that fires, the check says [what is behind
+it](#causes-in-alerts), as an alert does. `--format json` prints the results
+as JSON instead. It takes
 the usual flags (`--since`, `--cache-dir`, `--profile`…), imports what is
 new into the cache, and leaves no events behind. `stale>20m` checks against
 the clock: no new logs for 20 minutes.
@@ -1490,7 +1521,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   the stretch and the rest of the range. The
   [boards](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) have
   it too, there with the latest rows (up to 50): what was blocked, denied
-  or logged is often the point.
+  or logged is often the point. `local-athena report` writes the same file
+  [without a browser](#reports-from-the-command-line).
   - **Download HTML** is one file that opens in any browser, offline: the
     charts are drawn in it (SVG), and it has no script and loads nothing
     (its own Content-Security-Policy says so).
@@ -1544,7 +1576,9 @@ looks like a word, stays, so give a report a last look before it goes out.
 
 From the terminal, `--redact` does the same to what `-e`, `--repl` and
 [`export`](#converting-to-parquet) write, by each column's name, with the
-same key: an address gets the label it gets in the browser.
+same key: an address gets the label it gets in the browser. A
+[`report`](#reports-from-the-command-line) takes it too, and is then the
+browser's redacted one.
 
 ```bash
 local-athena ./logs --redact --format csv -e "SELECT client_ip, request_url, user_agent, elb_status_code FROM alb_logs" > share.csv
@@ -1913,6 +1947,59 @@ where it must stand as a whole address (`10.1.1.1` doesn't match
 `10.1.1.10`). The range on the dashboard is not applied: it is the whole
 of the logs. A view has a link of its own (`#client&ip=…`), redacted when
 **Redact** is on; **Back** (or `Esc`) returns to where you were.
+
+### Reports from the command line
+
+`local-athena report` writes the file that **Report** on the dashboard
+downloads, without opening a browser: attach it to a ticket, or schedule
+one.
+
+```bash
+local-athena report ./logs                                   # the last 24 hours, in this folder
+local-athena report ./logs --from 2026-12-10T14:00Z --to 2026-12-10T15:00Z --explain 2026-12-10T14:20Z/2026-12-10T14:35Z
+local-athena report ./logs --last 3h --redact --out ticket.md   # Markdown, to paste
+```
+
+```text
+The incident report (231.2 KB) took 1.8s:
+incident-alb_logs-2026-12-10T14-00-2026-12-10T15-00.html
+```
+
+- **The range** is the last 24 hours of the logs, or `--last` (`3h`, `7d`,
+  `all`), or `--from` and `--to` in UTC. `--filter key=value` narrows it as
+  the dashboard's filters do, by the names in the dashboard's address
+  (`path=/orders/{n}`, `status=5xx`, `group=…`, `source=…`; repeatable), and
+  `--compare` picks what it is compared with: `previous` (the default),
+  `day`, `week`, or a time.
+- **`--explain START/END`** puts [Explain](#explain-a-spike) for that
+  stretch of the range first among the report's panels, with the health
+  checks that failed in it.
+- **`--tables`** picks the logs, such as `waf_logs`; several, or `all`, make
+  a report each. Without it, it is the ones the dashboard opens with.
+- **The file** goes in the current folder, named after the logs and the
+  range, or where `--out` says: a file, a folder (ending in `/`, made if it
+  isn't there), or `-` for stdout. It is a page (HTML), or Markdown with
+  `--as md` or an `--out` that ends in `.md`. Only you can read a new one
+  (`0600`), as it holds what the logs do; [`--redact`](#redacted-copies)
+  makes one to hand to someone outside. Its name is all that goes to stdout,
+  so a script can pick it up.
+- What the web UI takes from flags, the report does too: objectives
+  (`--slo`), `--events`, `--routes`, `--allowlist`, your prices,
+  [pinned queries](#saved-queries), and the events you added on the page for
+  the same logs.
+
+A report every morning, with cron, of the day before (`%` needs a backslash
+there):
+
+```text
+5 6 * * *  local-athena report s3://my-bucket/AWSLogs/... --since 2d --last 24h --slo availability=99.9\% --out /srv/reports/ 2>>/var/log/local-athena-report.log
+```
+
+The command runs the page's own script in an interpreter built into
+local-athena ([goja](https://github.com/dop251/goja)), so the report is the
+browser's, panel for panel. The script is the one local-athena serves; it
+gets no files and no network, only this program's own answers, and the web
+UI isn't served while it runs.
 
 ### Replaying a range as a load test
 
@@ -3497,7 +3584,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--sso-url` | the team address | with `--sso-issuer`: the team address as browsers reach it, such as `https://athena.example.com:8643/`; its `sso/callback` is the redirect URI |
 | `--sso-verified-claim` | `email_verified` | with `--sso-issuer`: the ID token claim that says the address is verified (Entra ID: `xms_edov`) |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
-| `--redact` | off | redact what `-e`, `--repl` and `export` write, as the browser's [redacted copies](#redacted-copies) are |
+| `--redact` | off | redact what `-e`, `--repl`, `export` and `report` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
 | `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out) |
@@ -3521,6 +3608,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--routes` | | a file of route patterns (`/users/{id}/orders`, one per line) or an OpenAPI description (JSON or YAML) to group the dashboard's paths by (see [Route rules](#route-rules)) |
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once; up to `24h`) |
+| `--alert-causes` | on | with `--alert`, `--slo` or `--digest`: say [what is behind](#causes-in-alerts) 5xx, 4xx and slow requests, from the application's and the health check logs loaded with them; `--alert-causes=false` leaves it out |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
@@ -3841,7 +3929,10 @@ Layout: `internal/alb` (log format and parsing SQL), `internal/engine`
 (DuckDB, import, queries), `internal/s3sync`, `internal/server` (HTTP API and
 the embedded UI in `static/`), `internal/repl`, `internal/sample`,
 `internal/geoip` (`.mmdb` lookups and the DB-IP download), `internal/useragent`
-(User-Agent parsing with ua-parser's bundled rules).
+(User-Agent parsing with ua-parser's bundled rules), `internal/report` (the
+`report` command: the UI's own script, run without a browser on the small
+stand-in for one in `dom.js`, so a page change that uses something new of the
+browser's may need it there too; its tests say so).
 
 ### Releases
 

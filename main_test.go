@@ -197,7 +197,8 @@ func TestCheckCheck(t *testing.T) {
 
 func TestReportCheck(t *testing.T) {
 	alerts := []engine.Alert{
-		{Rule: "5xx>2%", Table: "alb_logs", Firing: true, Value: "5xx 6.1%", Detail: "31 of 509 requests in the newest 5 min of logs"},
+		{Rule: "5xx>2%", Table: "alb_logs", Firing: true, Value: "5xx 6.1%", Detail: "31 of 509 requests in the newest 5 min of logs",
+			Causes: []string{"20 of the 31 requests with a 5xx: `no stock\x1b[2J`, logged by `orders`"}},
 		{Rule: "p95>800ms", Table: "alb_logs", Value: "p95 120 ms", Detail: "498 timed requests in the newest 5 min of logs"},
 		{Rule: "p99>2s", Table: "alb_logs", Detail: "3 timed requests in the newest 5 min of logs"},
 	}
@@ -208,6 +209,7 @@ func TestReportCheck(t *testing.T) {
 		t.Fatalf("firing: %v", err)
 	}
 	want := "FIRING  5xx>2% on alb_logs: 5xx 6.1% (31 of 509 requests in the newest 5 min of logs)\n" +
+		"        20 of the 31 requests with a 5xx: `no stock␛[2J`, logged by `orders`\n" +
 		"OK      p95>800ms on alb_logs: p95 120 ms (498 timed requests in the newest 5 min of logs)\n" +
 		"UNKNOWN p99>2s on alb_logs: too few requests to judge (3 timed requests in the newest 5 min of logs)\n"
 	if b.String() != want {
@@ -419,10 +421,10 @@ func TestNotifyTargets(t *testing.T) {
 
 func TestAlertMessage(t *testing.T) {
 	start := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
-	a := engine.AlertChange{Alert: engine.Alert{Rule: "5xx>2%", Table: "alb_logs", Value: "5xx 0.2%", Peak: "5xx 7.0%"},
+	a := engine.AlertChange{Alert: engine.Alert{Rule: "5xx>2%", Table: "alb_logs", Value: "5xx 0.2%", Peak: "5xx 7.0%", Causes: []string{"a", "b"}},
 		Message: "Resolved 5xx>2% after 12 min: …", Started: start, Lasted: 12 * time.Minute}
 	m := alertMessage(a, "s3://b/p", start.Add(12*time.Minute))
-	if m.State != "resolved" || m.Peak != "5xx 7.0%" || m.Lasted != 12*time.Minute || m.Source != "s3://b/p" || !m.Since.Equal(start) {
+	if m.State != "resolved" || m.Peak != "5xx 7.0%" || m.Lasted != 12*time.Minute || m.Source != "s3://b/p" || !m.Since.Equal(start) || len(m.Causes) != 2 {
 		t.Errorf("%+v", m)
 	}
 	a.Firing = true

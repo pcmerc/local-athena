@@ -86,7 +86,7 @@ var ErrNotHTTP = errors.New("before-and-after comparisons are for HTTP logs: pic
 // else all of them.
 func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*DeployComparison, error) {
 	started := time.Now()
-	at, err := parseDashTime(req.At)
+	at, err := ParseTime(req.At)
 	if err != nil {
 		return nil, err
 	}
