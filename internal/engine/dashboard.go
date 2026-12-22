@@ -591,6 +591,9 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo, routed bool
 			return nil, fmt.Errorf("TLS filter %q: use SSLv3, TLSv1, TLSv1.1, TLSv1.2, TLSv1.3 or none", f.TLS)
 		}
 		w = append(w, tlsExpr(d.TLSProtocol)+" "+cond)
+		if d.TLSKnown != "" {
+			w = append(w, "coalesce("+d.TLSKnown+", false)")
+		}
 	}
 	if f.Latency != "" {
 		lo, hi, hasLo, hasHi, err := latencyRange(f.Latency)
@@ -1275,7 +1278,12 @@ LIMIT 10`)
 		}
 	}
 	if spec.TLSProtocol != "" {
-		tq := strings.NewReplacer("{tls_proto}", tlsExpr(spec.TLSProtocol), "{tls_cipher}", tlsExpr(spec.TLSCipher))
+		reps := []string{"{tls_proto}", tlsExpr(spec.TLSProtocol), "{tls_cipher}", tlsExpr(spec.TLSCipher)}
+		if spec.TLSKnown != "" {
+			// Only the rows that say whether they were over TLS.
+			reps = append(reps, "{where}", "{where} AND coalesce("+spec.TLSKnown+", false)")
+		}
+		tq := strings.NewReplacer(reps...)
 		queries["tls"] = q(tq.Replace(tlsSQL))
 		queries["tls_policy"] = q(tq.Replace(tlsPolicySQL))
 		queries["tls_clients"] = q(tq.Replace(tlsClientsSQL))

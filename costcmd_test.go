@@ -113,7 +113,7 @@ func TestCostCommand(t *testing.T) {
 		"What the load balancers' TLS listeners in nlb_logs cost", "NLCU-HOURS", "What the load balancers in elb_logs cost", "PROCESSED",
 		"TLS listeners only:", "us-east-1", "a month at this rate", "Prices: AWS list prices of", "Taken as given:",
 		"What CloudFront in cloudfront_realtime_logs cost", "LOG LINES", "Every request is taken to be in the real-time logs",
-		"What API Gateway in apigw_logs cost", "A MILLION", "api.example.com", "REST", "Requests only."} {
+		"What API Gateway in apigw_logs cost", "A MILLION", "api.example.com", "REST", "DATA OUT COST", "at the region's internet data-out price"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the text lacks %q:\n%s", want, s)
 		}

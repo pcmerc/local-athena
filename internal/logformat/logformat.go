@@ -116,7 +116,13 @@ func (f *Format) Docs() map[string]string {
 }
 
 // All lists the formats, in the order their tables are listed.
-var All = []*Format{ALB, ALBConnections, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, VPC, WAF, NetworkFirewall, Resolver, CloudTrail, CloudWatch}
+var All = []*Format{ALB, ALBConnections, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, HAProxy, Envoy, Traefik, Cloudflare,
+	VPC, WAF, NetworkFirewall, Resolver, CloudTrail, CloudWatch}
+
+// detectFirst are the formats whose lines another's would also match, so
+// they are looked for first: Traefik's common format is the combined
+// format with more after it.
+var detectFirst = []*Format{Traefik}
 
 // ByName finds a format by its short name or an alias.
 func ByName(name string) *Format {
@@ -144,6 +150,12 @@ func ByName(name string) *Format {
 		name = "resolver"
 	case "cw", "cloudwatch-logs", "cwlogs", "logs":
 		name = "cloudwatch"
+	case "hap", "ha-proxy":
+		name = "haproxy"
+	case "istio", "envoy-proxy":
+		name = "envoy"
+	case "cloudflare-http", "logpush":
+		name = "cloudflare"
 	}
 	for _, f := range All {
 		if f.Name == name {
@@ -242,7 +254,7 @@ func Detect(path string) (*Format, error) {
 
 // FromLines returns the format whose lines these are, or nil.
 func FromLines(lines []string) *Format {
-	for _, f := range All {
+	for _, f := range append(detectFirst[:len(detectFirst):len(detectFirst)], All...) {
 		if f.byLines != nil && f.byLines(lines) {
 			return f
 		}

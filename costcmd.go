@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -31,7 +32,8 @@ regions, from its standard or its real-time logs (with the real-time
 logs' own charge for each line; --realtime-sampling N says they hold N%
 of the requests, and counts them up); for API Gateway its requests, or a
 WebSocket API's messages, at the price of the kind of API the logs show
-(REST, HTTP or WebSocket). Each load balancer, distribution or API gets a
+(REST, HTTP or WebSocket), its responses' data out, and a WebSocket
+API's connection minutes. Each load balancer, distribution or API gets a
 line, and what the estimate takes as given is said below them.
 
 The prices are AWS's list prices, built in (nothing is fetched): by the
@@ -221,15 +223,42 @@ func writeCost(w io.Writer, c *engine.Cost) {
 				s3sync.HumanBytes(it.Bytes), dollars(it.HourCost), dollars(it.DataCost), dollars(it.Total)})
 		}
 	case "apigw":
-		head = []string{"API", "KIND", "REGION", "REQUESTS", "BILLED", "A MILLION", "COST"}
-		right = map[int]bool{3: true, 4: true, 5: true, 6: true}
+		// Data out and connection minutes only when an API has some.
+		data, minutes := false, false
+		for _, it := range c.Items {
+			data = data || it.Bytes > 0
+			minutes = minutes || it.Connections > 0
+		}
+		head = []string{"API", "KIND", "REGION", "REQUESTS", "BILLED", "A MILLION", "REQUESTS COST"}
+		if data {
+			head = append(head, "DATA OUT", "DATA OUT COST")
+		}
+		if minutes {
+			head = append(head, "CONN. MINUTES", "MINUTES COST")
+		}
+		head = append(head, "COST")
+		right = map[int]bool{}
+		for i := 3; i < len(head); i++ {
+			right[i] = true
+		}
 		for _, it := range c.Items {
 			kind := it.APIType
 			if it.KindGuessed {
 				kind += " (taken as)"
 			}
-			rows = append(rows, []string{termsafe.Line(it.Name), kind, termsafe.Line(it.Region), humanInt(it.Requests),
-				humanInt(it.Billed), dollars(it.PerMillion), dollars(it.Total)})
+			row := []string{termsafe.Line(it.Name), kind, termsafe.Line(it.Region), humanInt(it.Requests),
+				humanInt(it.Billed), dollars(it.PerMillion), dollars(it.RequestCost)}
+			if data {
+				row = append(row, s3sync.HumanBytes(it.Bytes), dollars(it.TransferCost))
+			}
+			if minutes {
+				m := ""
+				if it.Connections > 0 {
+					m = humanInt(int64(math.Round(it.ConnMinutes)))
+				}
+				row = append(row, m, dollars(it.MinuteCost))
+			}
+			rows = append(rows, append(row, dollars(it.Total)))
 		}
 	default:
 		head = []string{"DISTRIBUTION", "REQUESTS", "HTTPS", "DATA OUT", "DATA OUT COST", "REQUESTS COST", "COST", "PRICING REGIONS"}

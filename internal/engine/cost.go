@@ -156,12 +156,18 @@ type CostItem struct {
 
 	// API Gateway: the kind of API (REST, HTTP or WebSocket), whether the
 	// logs didn't say and it is priced as REST, what is billed (requests,
-	// or a WebSocket API's messages) and its price a million, on average.
-	// The cost is RequestCost.
+	// or a WebSocket API's messages) and its price a million, on average,
+	// and the cost of that, RequestCost.
 	APIType     string  `json:"api_type,omitempty"`
 	KindGuessed bool    `json:"kind_guessed,omitempty"`
 	Billed      int64   `json:"billed,omitempty"`
 	PerMillion  float64 `json:"per_million,omitempty"`
+	// API Gateway also: Bytes is the responses' bytes to the internet and
+	// TransferCost theirs; a WebSocket API's connections, the minutes
+	// they were open, and their cost.
+	Connections int64   `json:"connections,omitempty"`
+	ConnMinutes float64 `json:"connection_minutes,omitempty"`
+	MinuteCost  float64 `json:"minute_cost,omitempty"`
 }
 
 // CostRegion is a distribution's traffic from one CloudFront pricing region.

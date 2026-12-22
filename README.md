@@ -6,8 +6,8 @@ browser. It reads Application,
 Network and Classic Load Balancer access logs, CloudFront standard and
 real-time logs, S3 server access logs, API Gateway access logs, VPC Flow Logs,
 AWS WAF, AWS Network Firewall, Route 53 Resolver query logs and CloudTrail
-logs, and Nginx and Apache access logs too, and works out which is which by
-itself. It works like Athena, without the Glue table, partitions or per-query
+logs, and Nginx, Apache, HAProxy, Envoy (and Istio), Traefik and Cloudflare
+logs too, and works out which is which by itself. It works like Athena, without the Glue table, partitions or per-query
 bill.
 
 ```bash
@@ -441,7 +441,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
     on another address.
 - The checks run in the local-athena process: the browser doesn't need to be
   open. Nothing is sent anywhere else unless you add `--notify` (below), to
-  Slack, Teams, PagerDuty, Opsgenie, email or a webhook. In
+  Slack, Teams, Discord, PagerDuty, Opsgenie, email or a webhook. In
   Docker, `LOCAL_ATHENA_ALERT='5xx>2%,stale>20m'`.
 
 **One route.** Put a route before a rule, with a space, and it watches the
@@ -474,7 +474,7 @@ local-athena s3://my-bucket/AWSLogs/... --follow --alert '5xx>2%,stale>20m' \
 
 - A silenced alert still shows on the page, in the alerts so far and as a
   marker on the charts, with what silences it. What it holds back is the
-  sending: no [`--notify`](#sending-alerts-slack-teams-pagerduty-opsgenie-email-or-a-webhook)
+  sending: no [`--notify`](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook)
   message and no desktop notification, and the terminal line ends
   `(silenced: …)`. While every alert that fires is silenced, the **Live**
   badge says so (`Live · silenced`) rather than turning red.
@@ -546,7 +546,7 @@ local-athena ./logs --slo 'availability=99.9%,latency=p95<500ms/7d'
 - Each burn rate needs 20 requests in both of its windows to judge; with
   fewer, the alert stays as it was.
 
-#### Sending alerts: Slack, Teams, PagerDuty, Opsgenie, email or a webhook
+#### Sending alerts: Slack, Teams, Discord, PagerDuty, Opsgenie, email or a webhook
 
 `--notify` also sends each alert, and its end, somewhere:
 
@@ -560,6 +560,7 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
 | --- | --- |
 | `https://hooks.slack.com/…` | a Slack [incoming webhook](https://api.slack.com/messaging/webhooks): a readable message with the rule, the table, the value against the threshold, and for the end how long it lasted and the worst it got |
 | `teams:https://…` | a Microsoft Teams channel, through the Teams workflow *Post to a channel when a webhook request is received*: the same as a card. `teams:` can be left out for a workflow address on `*.api.powerplatform.com` |
+| `https://discord.com/api/webhooks/…` | a Discord channel's [webhook](https://support.discord.com/hc/en-us/articles/228383668) (channel settings, *Integrations*, *Webhooks*): the same message as Slack's. It pings no one, whatever the logs hold (`@everyone` and mentions are switched off), links get no preview, and paths and other text from the logs can't turn into links or formatting. `discord:` in front is for a relay on another host |
 | `pagerduty:KEY` | PagerDuty: an alert triggers an incident, and its end resolves it. The key is the *Integration Key* of an Events API v2 integration on the service |
 | `opsgenie:KEY` | Opsgenie: an alert opens an alert (P3), and its end closes it. The key is that of an Opsgenie *API* integration |
 | `email:ops@example.com,…` | email, through your mail server (below): one when an alert starts, and a reply to it when it ends |
@@ -855,7 +856,7 @@ local-athena ./demo-logs
 
 That writes ALB logs. `--log-format cloudfront` (or `alb-conn`, `nlb`, `elb`, `s3`,
 `vpc`, `waf`, `cloudtrail`, `web`, `apigw`, `cloudfront-realtime`,
-`resolver`, `netfw`) writes another kind, and `--log-format all` writes every kind
+`resolver`, `netfw`, `haproxy`, `envoy`, `traefik`, `cloudflare`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow,
@@ -1620,12 +1621,29 @@ k6 run replay.js
 k6 run -e BASE_URL=https://other.example.com -e RATE=2 replay.js   # elsewhere, at twice the pace
 ```
 
+**vegeta** ([vegeta](https://github.com/tsenart/vegeta)) is the other
+choice: pick *vegeta targets* in the dialog, or give `--tool vegeta`. You
+get the same requests, in the same order and with the same user agents, as
+vegeta's JSON targets (an object a line), and the command to send them:
+
+```bash
+local-athena replay ./logs --base https://staging.example.com --last 15m --tool vegeta --out replay.json
+vegeta attack -format=json -targets=replay.json -rate=38/1s -duration=15m -redirects=-1 | vegeta report
+```
+
+vegeta sends at one steady rate, so the command's `-rate` is the range's
+average, and the notes say how busy its busiest stretch was, to raise the
+rate for a peak. vegeta goes through the targets in order and starts again
+from the first if it runs out. `-redirects=-1` keeps it from following
+redirects, as with k6. Each value from the logs is a JSON string in the
+file, so a user agent can't add a header line or another target.
+
 - **The command's flags:** `--base` (required), the range as `--from` and
   `--to` or `--last` (the last hour of the logs by default), `--filter
   key=value` as the dashboard's filters (`path=/orders/{n}`, `status=5xx`,
   `client_ip=…`, `source=…`; repeatable), `--tables` for the table,
-  `--methods`, `--drop-query`, `--max`, and `--out FILE` in place of stdout
-  (a new file is made `0600`).
+  `--methods`, `--drop-query`, `--max`, `--tool k6` or `--tool vegeta`, and
+  `--out FILE` in place of stdout (a new file is made `0600`).
 - **Pace:** the script keeps how many requests came in each 10 seconds of
   the range (for ranges up to 15 minutes), each minute (up to 3 hours) or
   each 5 minutes (up to 24 hours, the most a replay covers), and k6's
@@ -1737,13 +1755,34 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   priced as REST, the costliest, and the estimate says so: log
   `$context.resourcePath` or `$context.routeKey` to tell. Its region comes
   from an `execute-api` domain name or the CloudWatch log group the logs
-  came from. **Requests only:** data transfer out, the API cache's hours
-  and what the integrations cost aren't counted, nor are WebSocket
-  connection minutes or messages sent to clients through the `@connections`
-  API (they aren't in the access logs). An HTTP API request over 512 KB,
-  and a WebSocket message over 32 KB, is billed as more than one; the logs
-  don't give a request's size, so each counts once. Requests refused with
-  401, 403 or 429 are counted, and the estimate says how many.
+  came from (a private API's `….execute-api.REGION.vpce.amazonaws.com`
+  name too). An HTTP API request over 512 KB, and a WebSocket message over
+  32 KB, is billed as more than one; the logs don't give a request's size,
+  so each counts once. Requests refused with 401, 403 or 429 are counted,
+  and the estimate says how many. Messages sent to clients through the
+  `@connections` API aren't in the access logs, so aren't counted.
+  - **Data out** is the response bodies the logs give
+    (`$context.responseLength`), at the region's internet data-out price
+    (us-east-1: $0.09 a GB for the first 10 TB a month, then less), in
+    tiers by this range's rate over a month. AWS's tiers add up an
+    account's data out across its services, so at high volume the
+    estimate may be a little high; the responses' headers aren't in their
+    size, so it may be a little low. A private API called by its VPC
+    endpoint's name has no data-out charge and isn't counted. Without
+    `responseLength` in the logs, data out isn't counted, and the estimate
+    says so.
+  - **Connection minutes** (a WebSocket API's, $0.25 a million in
+    us-east-1) run from each connection's `CONNECT` to its `DISCONNECT`, to
+    the second, as `$context.eventType` and `$context.connectionId` give
+    them. A connection opened before the range is counted from the API's
+    first entry in it, one still open at its end to its last, and none for
+    more than 2 hours, the longest API Gateway keeps one open. AWS may
+    round each connection up to a minute. Without connection IDs or
+    connect and disconnect events in the logs, they aren't counted, and
+    the estimate says so.
+  - **Not counted:** data in (free), the first 100 GB of data out a month
+    (free across an account), the API cache's hours, the free tier, and
+    what the integrations cost.
 - **The prices are AWS's list prices, built in**, as of December 2026:
   nothing is fetched. A load balancer's region comes from the target group
   or certificate ARNs in its logs, or the S3 path they were read from, and
@@ -1753,7 +1792,9 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   (`0.0225,0.006`), `--elb-price HOUR,GB` (`0.025,0.008`),
   `--cloudfront-price GB,HTTPS,HTTP` (dollars a GB out, and 10,000 HTTPS
   and HTTP requests) and `--apigw-price REST,HTTP,MESSAGES` (dollars a
-  million, such as `3.5,1,1`); every region then gets them.
+  million, such as `3.5,1,1`, and if you like a million connection
+  minutes and a GB of data out after them, `3.5,1,1,0.25,0.09`: what you
+  leave off is the list price); every region then gets them.
 - **Filters:** a load balancer is billed for all it carries, so only the
   load balancer (distribution, API) and source filters apply; the panel
   names the others it leaves out, and the command refuses them.
@@ -2542,7 +2583,8 @@ it, so leave secrets out of it.
 ### Team mode
 
 `--team` serves the same web UI to a few people on your network, each with a
-link of their own and only the rights you give them. Your own page stays on
+link of their own (or signing in with [single sign-on](#single-sign-on)) and
+only the rights you give them. Your own page stays on
 `127.0.0.1` as before. The team gets a second address, served over HTTPS
 only, and every request there is written to an access log.
 
@@ -2631,6 +2673,91 @@ computer's names and addresses, plus `--allow-host`), and refuses plain
 HTTP. `--team 127.0.0.1:8643` keeps it on this computer, to try it out.
 `--team` is for the web UI: `check`, `export`, `-e` and `--repl` refuse it.
 
+#### Single sign-on
+
+With `--sso-issuer`, teammates sign in with your identity provider instead of
+using links. That can be Okta, Microsoft Entra ID, Google or any other OpenID
+Connect provider. The team list still decides who gets in: give someone an
+email address, and they sign in as that address.
+
+```bash
+local-athena team add "Alice Ng" --email alice@example.com --can sql
+local-athena team email Bob bob@example.com    # Bob's link stops working; he signs in instead
+SSO_SECRET=… local-athena ./logs --team :8643 \
+  --sso-issuer https://example.okta.com \
+  --sso-client-id 0oa1b2c3d4e5 --sso-client-secret env:SSO_SECRET \
+  --sso-url https://athena.example.com:8643/
+```
+
+At start, local-athena prints the redirect URI to register with the
+provider. It is `--sso-url` (by default, the team address it prints) followed
+by `sso/callback`. Register local-athena with the provider as a web app (the
+authorization code flow) with that redirect URI and the `openid`, `email` and
+`profile` scopes. local-athena asks the provider for its settings and keys at
+the first sign-in, and again after a failure, so it starts even when the
+provider can't be reached.
+
+How a sign-in is checked:
+
+- The browser goes to the provider with PKCE (S256), a nonce, and a state
+  held in a cookie that only this browser has. The cookie is `HttpOnly`,
+  `Secure`, `SameSite=Lax`, for `/sso/` only, and lasts ten minutes. A
+  sign-in is refused if it finishes in another browser, finishes a second
+  time, or takes longer than that.
+- local-athena exchanges the code with the provider itself, then checks the
+  ID token. The token must:
+  - be signed by one of the provider's keys (RSA, ECDSA or Ed25519, never
+    `none` or a shared secret);
+  - come from the issuer;
+  - be for this client (with more than one audience, issued to it: `azp`);
+  - not have expired;
+  - carry this sign-in's nonce.
+- The token must give an email address and say it is verified, in
+  `email_verified` or the claim `--sso-verified-claim` names. The address
+  must belong to someone on the team list who isn't revoked.
+- The first account that signs in as an address (the issuer and its `sub`)
+  is the only one that can from then on. If the address passes to someone
+  else, such as a renamed or reused mailbox, their sign-in is refused until
+  you set the address again with `team email`.
+
+A sign-in lasts twelve hours, or until local-athena stops. Sign-ins are kept
+in memory, as hashes. Each request checks the team list again, so revoking
+someone, or changing their address or rights, takes effect at their next
+request. **Sign out** in the top bar ends a sign-in. The access log gets
+every sign-in and every refusal, with its reason. Refusals count toward
+holding an address off, as bad links do.
+
+People with no address keep using links, so you can move the team over one
+person at a time. `team email NAME none` gives someone a link again, and
+the Team dialog does the same as these commands. Your own page on
+`127.0.0.1` is unchanged: single sign-on is for the team address only.
+
+**The client secret** comes from `env:NAME` or a file, never the command
+line itself, which `ps` would show. A file that every user can change is
+refused. Leave `--sso-client-secret` out for a provider that registers
+local-athena as a public client with PKCE alone.
+
+**Providers:**
+
+- **Okta**: create an OIDC web application. The issuer is your Okta domain,
+  `https://example.okta.com` (the org authorization server), or a custom
+  authorization server, such as `https://example.okta.com/oauth2/default`.
+  It must match the issuer in the tokens exactly.
+- **Microsoft Entra ID**: register an app with a Web redirect URI. The
+  issuer is your tenant's, `https://login.microsoftonline.com/TENANT-ID/v2.0`.
+  The multi-tenant `common` and `organizations` endpoints aren't supported,
+  as any tenant could sign in through them. Entra's ID tokens don't carry
+  `email_verified`. Under Token configuration, add the optional claims
+  `email` and `xms_edov`, and run with `--sso-verified-claim xms_edov`.
+  `xms_edov` says whether the email domain's owner has been verified, and
+  comes only with `email`.
+- **Google**: create an OAuth client ID of type Web application. The issuer
+  is `https://accounts.google.com`. Google takes only https redirect URIs on
+  a host name, not an IP address (localhost aside). So give the team address
+  a DNS name, with `--sso-url https://athena.example.com:8643/`. The team
+  address then answers to that name, and its self-signed certificate
+  covers it.
+
 ## The terminal
 
 ```bash
@@ -2671,6 +2798,10 @@ mostly run unchanged:
 | CloudFront real-time logs | `cloudfront_realtime_logs` | as Firehose writes them to S3 from the logs' Kinesis stream; the same columns as `cloudfront_logs` (and the same dashboard), plus `cache_behavior_path_pattern`, `origin_fbl` and `origin_lbl` (seconds to the origin's first and last byte), `c_country`, `asn`, the CMCD fields, … (see [below](#cloudfront-real-time-logs)) |
 | S3 server access logs | `s3_access_logs` | `bucket_name`, `operation`, `key`, `httpstatus`, `errorcode`, `totaltime` (ms), … |
 | Nginx and Apache access logs | `web_logs` | the same columns whatever the layout, `NULL` where it doesn't log that: `client_ip`, `method`, `url`, `path`, `query`, `status`, `bytes_sent`, `referrer`, `user_agent`, `request_time` and `upstream_time` (seconds), `upstream_addr`, `upstream_status`, `host`, `request_id`, and `fields` for the rest (see [below](#web-server-and-api-gateway-logs)) |
+| HAProxy | `haproxy_logs` | `option httplog` and `httpslog` lines, from syslog or standard output: the web table's columns (`client_ip`, `method`, `url`, `path`, `status`, `bytes_sent`, `request_time`, `upstream_time`, `upstream_addr`, `upstream_status`, `host`, `ssl_protocol`, …) and HAProxy's own: `frontend`, `backend`, `server`, the timers (`time_queue_ms`, `time_connect_ms`, …), `termination_state`, the connection counts and queues, and the captured headers (see [below](#haproxy-envoy-traefik-and-cloudflare-logs)) |
+| Envoy and Istio access logs | `envoy_logs` | Envoy's default line, Istio's, or JSON with Istio's names: the web table's columns and `response_flags`, `response_code_details`, `upstream_cluster`, `route_name`, `sni`, the addresses, and for JSON the whole entry as `record` |
+| Traefik access logs | `traefik_logs` | the common format or JSON: the web table's columns and `router`, `service`, `service_url`, `entrypoint`, `retries`, `request_count`, and for JSON the whole entry as `record` |
+| Cloudflare HTTP requests (Logpush) | `cloudflare_logs` | a JSON object a line, whatever fields the job picked: the web table's columns and `request_id` (the Ray ID), `colo`, `cache_status`, `security_action`, `security_rule_id`, `bot_score`, `country`, `asn`, `zone`, …, and the whole entry as `record` |
 | API Gateway access logs | `apigw_logs` | JSON, by the field names AWS's examples use: `request_id`, `client_ip`, `method`, `path`, `route`, `status`, `response_latency_ms`, `integration_latency_ms`, `integration_status`, `error_message`, `domain_name`, `stage`, …, and the whole entry as `record` (`record->>'yourField'`) |
 | VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, plus `protocol_name` and `end_time` |
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
@@ -2700,7 +2831,8 @@ local-athena ./exports --log-format cloudfront
 (It's `--log-format` because `--format` is the terminal's output format.)
 With a single kind of log, `--table` renames its table. The names it takes
 are `alb`, `alb-conn` (ALB connection logs), `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`,
-`apigw`, `vpc`, `waf`, `netfw` (Network Firewall), `resolver` (Route 53
+`apigw`, `haproxy`, `envoy` (or `istio`), `traefik`, `cloudflare` (or
+`logpush`), `vpc`, `waf`, `netfw` (Network Firewall), `resolver` (Route 53
 Resolver) and `cloudtrail`.
 
 ### CloudFront real-time logs
@@ -2802,6 +2934,62 @@ Gateway, one after another), a CloudWatch Logs export (a time, then the
 entry), or CloudWatch Logs subscription records (`DATA_MESSAGE`) from a
 Firehose stream. Log `integrationStatus` to tell API Gateway's own errors
 (throttling, timeouts, authorizers) from your back end's on the dashboard.
+
+### HAProxy, Envoy, Traefik and Cloudflare logs
+
+Each gets its own table, with the web table's column names wherever a value
+means the same (`time`, `client_ip`, `method`, `url`, `path`, `query`,
+`status`, `bytes_sent`, `user_agent`, `request_time` and `upstream_time` in
+seconds, `upstream_addr`, `upstream_status`, `host`, `request_id`,
+`ssl_protocol`, `ssl_cipher`), so the dashboard, the trace view, the client
+page and the queries you write carry across, and then that proxy's own
+fields. The lines can be as the proxy wrote them, or as a container runtime
+keeps them: behind Kubernetes' `2026-12-01T10:00:00Z stdout F ` or inside
+Docker's `{"log": "…", "stream": "stdout"}`. All four are found by their
+lines, whatever the files are called.
+
+- **HAProxy** (`haproxy_logs`): `option httplog` lines, from a syslog file
+  (`… haproxy[812]: 10.0.1.2:33317 [06/Feb/2009:12:14:14.655] …`) or
+  `log stdout format raw`, and `option httpslog`'s, whose SNI, TLS version
+  and cipher fill `sni`, `ssl_protocol` and `ssl_cipher`. HAProxy writes
+  its own local time without an offset; it's read as UTC. A `~` after the
+  frontend's name says the client came over TLS (`tls`). The timers give
+  "Where the time goes" five parts (receiving the request, the queue,
+  connecting, the server, sending), and `termination_state` (`sH--`,
+  `SC--`, …) is the dashboard's detail column. HAProxy's own answers (no
+  server, a timeout, a refused connection) have no `upstream_status`, so
+  the dashboard tells them from your servers'. Captured headers are kept
+  in `request_headers` and `response_headers`; a captured Host, User-Agent
+  and Referer are found among them by their look. HAProxy's TCP log lines
+  aren't requests and are counted as lines that didn't parse.
+- **Envoy and Istio** (`envoy_logs`): Envoy's default line, Istio's (with
+  `response_code_details`, the cluster, the addresses, SNI and route), or
+  JSON with Istio's field names. `client_ip` is the downstream remote
+  address. When that address is another hop in your own network (private,
+  `100.64.0.0/10`, loopback or link-local, such as an Istio ingress
+  gateway's), or isn't logged, `client_ip` is X-Forwarded-For's last entry
+  instead: the one that hop added. The other entries came from the client
+  and can be anything. `downstream_remote_address` and `x_forwarded_for`
+  keep both as logged. `response_flags`
+  (`UH`, `UF`, `UT`, `NR`, …) and `response_code_details` say when Envoy
+  answered itself. The text lines don't log TLS; JSON with
+  `downstream_tls_version` does.
+- **Traefik** (`traefik_logs`): the common format (`… "router@docker"
+  "http://172.18.0.3:80" 3ms`) or JSON. The common format doesn't log the
+  server's own status, so there a request that reached a server is taken to
+  have its status unless it's a 502 or 504, taken to be Traefik's; JSON's
+  `OriginStatus` says for sure, and JSON also has the host, the TLS version
+  (`TLSv1.3`), the server's time and, if you keep headers, the user agent
+  and request ID. Only JSON lines count on the TLS panels.
+- **Cloudflare** (`cloudflare_logs`): Logpush's `http_requests` dataset, a
+  JSON object a line, with whatever fields the job picked; times can be
+  RFC 3339 or Unix seconds, milliseconds or nanoseconds. `request_id` is
+  the Ray ID. `request_time` is the edge's start to end (or the time to the
+  first byte, where the job's times are to the second). Answers from the
+  cache, a security rule or Cloudflare's own errors (`521`, `524`, …) have
+  no `upstream_status`. The dashboard's targets are Cloudflare's data
+  centers (`colo`), and its detail column the security action or cache
+  status.
 
 ### CloudWatch Logs events
 
@@ -2958,11 +3146,14 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--team` | off | also serve the web UI at this address (`:8643`, `192.168.1.20:8643`), over HTTPS only, to the people on the team list, each with their own link and rights; every request there is logged (see [Team mode](#team-mode)) |
 | `--team-cert`, `--team-key` | a self-signed certificate | with `--team`, the certificate and key (PEM) to serve |
 | `--team-dir` | `local-athena/team` in your config folder | where the team list, its access log and the self-signed certificate are kept |
+| `--sso-issuer`, `--sso-client-id`, `--sso-client-secret` | off | with `--team`: teammates with an email address on the team list sign in with this OpenID Connect provider instead of a link; the secret from `env:NAME` or a file (see [Single sign-on](#single-sign-on)) |
+| `--sso-url` | the team address | with `--sso-issuer`: the team address as browsers reach it, such as `https://athena.example.com:8643/`; its `sso/callback` is the redirect URI |
+| `--sso-verified-claim` | `email_verified` | with `--sso-issuer`: the ID token claim that says the address is verified (Entra ID: `xms_edov`) |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
 | `--redact` | off | redact what `-e`, `--repl` and `export` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
-| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway |
+| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out) |
 | `--realtime-sampling` | all logged | the percent of requests CloudFront's real-time logs sample (1 to 100), so the cost estimate counts them up |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
@@ -2971,7 +3162,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
 | `--rebuild` | | throw the cache away and import everything again |
 | `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
-| `--log-format` | detected per file | read every file as `alb`, `nlb`, `elb`, `cloudfront`, `s3`, `web`, `apigw`, `vpc`, `waf` or `cloudtrail` |
+| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `waf`, `netfw`, `resolver` or `cloudtrail` |
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cloudfront-realtime-fields` | all 43 | the fields your CloudFront real-time log configuration takes, as `aws cloudfront get-realtime-log-config` lists them (see [CloudFront real-time logs](#cloudfront-real-time-logs)) |
@@ -2987,7 +3178,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
-| `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack or Teams webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-pagerduty-opsgenie-email-or-a-webhook)); repeatable |
+| `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack, Teams or Discord webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)); an `s3://` source's `?queue=` has them fetched as they land |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits); `off` to disable |

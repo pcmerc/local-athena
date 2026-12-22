@@ -2,6 +2,7 @@ package team
 
 import (
 	"crypto/x509"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -59,7 +60,7 @@ func TestStore(t *testing.T) {
 			t.Errorf("folder: %v %v", fi.Mode(), err)
 		}
 	}
-	alice, tok, err := s.Add("alice", Rights)
+	alice, tok, err := s.Add("alice", Rights, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,10 +76,10 @@ func TestStore(t *testing.T) {
 			t.Errorf("people.json is %v", fi.Mode().Perm())
 		}
 	}
-	if _, _, err := s.Add("ALICE", nil); err != ErrExists {
+	if _, _, err := s.Add("ALICE", nil, ""); err != ErrExists {
 		t.Errorf("same name: %v", err)
 	}
-	bob, btok, err := s.Add("bob", []string{Notes})
+	bob, btok, err := s.Add("bob", []string{Notes}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +123,7 @@ func TestStore(t *testing.T) {
 		t.Errorf("new link for no one: %v", err)
 	}
 	// Adding someone revoked again gives them a new link.
-	bob2, btok2, err := s.Add("bob", nil)
+	bob2, btok2, err := s.Add("bob", nil, "")
 	if err != nil || !bob2.Active() || len(bob2.Can) != 0 {
 		t.Fatalf("re-add: %+v %v", bob2, err)
 	}
@@ -189,7 +190,7 @@ func TestStoreUnsafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, tok, err := s.Add("alice", nil)
+	_, tok, err := s.Add("alice", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,5 +330,86 @@ func TestLoadCert(t *testing.T) {
 	}
 	if _, err := LoadCert(filepath.Join(dir, "nope.pem"), filepath.Join(dir, keyFile)); err == nil {
 		t.Error("loaded a missing certificate")
+	}
+}
+
+func TestSignIn(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "team"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "alice", "alice@localhost", "Alice <alice@example.com>", "a b@example.com", "alice@example.com.", "alice@@example.com", "alice@exa\x00mple.com", strings.Repeat("a", 65) + "@example.com"} {
+		if _, err := CleanEmail(bad); err == nil {
+			t.Errorf("CleanEmail(%q) took it", bad)
+		}
+	}
+	alice, tok, err := s.Add("alice", Rights, " Alice@Example.COM ")
+	if err != nil || tok != "" || alice.Email != "alice@example.com" || alice.Hash != "" || !alice.Active() || !alice.SignsIn() {
+		t.Fatalf("add with email: %+v %q %v", alice, tok, err)
+	}
+	if _, _, err := s.Add("alice2", nil, "alice@example.com"); !errors.Is(err, ErrEmailTaken) || !strings.Contains(err.Error(), "alice signs in as") {
+		t.Errorf("a second person with the address: %v", err)
+	}
+	if _, _, err := s.NewLink("alice"); err == nil || !strings.Contains(err.Error(), "signs in as alice@example.com") {
+		t.Errorf("a link for someone who signs in: %v", err)
+	}
+	if p, ok := s.ByEmail("ALICE@example.com"); !ok || p.Name != "alice" {
+		t.Errorf("by email: %+v %v", p, ok)
+	}
+	// The first account to sign in is the one that may.
+	if _, err := s.SignedIn("alice", "alice@example.com", "https://idp.example.com 00u1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SignedIn("alice", "alice@example.com", "https://idp.example.com 00u1"); err != nil {
+		t.Errorf("the same account again: %v", err)
+	}
+	if _, err := s.SignedIn("alice", "alice@example.com", "https://idp.example.com 00u2"); err != ErrOtherAccount {
+		t.Errorf("another account: %v", err)
+	}
+	// bob has a link; an address replaces it.
+	_, btok, err := s.Add("bob", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, tok, err := s.SetEmail("bob", "bob@example.com")
+	if err != nil || tok != "" || !bob.SignsIn() {
+		t.Fatalf("set email: %+v %v", bob, err)
+	}
+	if _, ok := s.Lookup(btok); ok {
+		t.Error("bob's link still works after he was given an address")
+	}
+	if _, _, err := s.SetEmail("bob", "alice@example.com"); !errors.Is(err, ErrEmailTaken) {
+		t.Errorf("bob given alice's address: %v", err)
+	}
+	// Setting the address again lets a new account sign in as it.
+	if _, _, err := s.SetEmail("alice", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SignedIn("alice", "alice@example.com", "https://idp.example.com 00u2"); err != nil {
+		t.Errorf("a new account after the address was set again: %v", err)
+	}
+	// Taking the address off gives a link.
+	bob, tok, err = s.SetEmail("bob", "")
+	if err != nil || tok == "" || bob.SignsIn() || !bob.Active() {
+		t.Fatalf("take the address off: %+v %q %v", bob, tok, err)
+	}
+	if p, ok := s.Lookup(tok); !ok || p.Name != "bob" {
+		t.Error("bob's new link doesn't work")
+	}
+	if _, ok := s.ByEmail("bob@example.com"); ok {
+		t.Error("bob's old address still signs in")
+	}
+	// Revoked: no sign-in.
+	if _, err := s.Revoke("alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.ByEmail("alice@example.com"); ok {
+		t.Error("alice signs in after she was revoked")
+	}
+	if _, err := s.SignedIn("alice", "alice@example.com", "https://idp.example.com 00u2"); err != ErrNotFound {
+		t.Errorf("sign-in recorded for someone revoked: %v", err)
+	}
+	if _, _, err := s.Add("carol", nil, "alice@example.com"); err != nil {
+		t.Errorf("a revoked person's address given to someone new: %v", err)
 	}
 }

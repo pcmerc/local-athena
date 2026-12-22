@@ -8,12 +8,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/server"
+	"github.com/pcmerc/local-athena/internal/sso"
 	"github.com/pcmerc/local-athena/internal/team"
 	"github.com/pcmerc/local-athena/internal/termsafe"
 )
@@ -39,12 +41,23 @@ keeps the rights they had: team rights NAME --can all gives the new one. Reloadi
 the team list are yours alone. Changes reach a running local-athena at
 once: a revoked link stops working at its next request.
 
+With single sign-on (local-athena --team :8643 --sso-issuer …; see the
+README), someone given an email address (--email) signs in with your
+identity provider as that address, which it must say is verified, instead
+of using a link; they have no link. The first account that signs in as an
+address is the only one that can, until the address is set again.
+Revoking them, or changing their address or rights, ends their sign-in.
+
 Commands:
-  local-athena team add NAME [--can RIGHTS]     put NAME on the team and make their link
+  local-athena team add NAME [--can RIGHTS] [--email ADDRESS]
+                                                put NAME on the team and make their link, or,
+                                                with --email, have them sign in as ADDRESS
   local-athena team list                        everyone, their rights and when they were last seen
   local-athena team link NAME                   a new link for NAME; their old one stops working
   local-athena team rights NAME --can RIGHTS    change what NAME can do
-  local-athena team revoke NAME                 NAME's link stops working
+  local-athena team email NAME ADDRESS|none     have NAME sign in as ADDRESS (their link stops
+                                                working), or, with none, give them a link instead
+  local-athena team revoke NAME                 NAME's link, or sign-in, stops working
   local-athena team log [--who NAME] [-n 50]    the newest requests on the team address
 
 Flags:
@@ -60,6 +73,7 @@ func runTeam(args []string, w io.Writer) error {
 	can := fs.String("can", "all", "what they can do on top of seeing: some of sql, notes, queries and whois (comma-separated), all, or view for none")
 	who := fs.String("who", "", "log: only this person's requests")
 	n := fs.Int("n", 50, "log: how many of the newest requests")
+	email := fs.String("email", "", "add: the `address` they sign in as with single sign-on, in place of a link")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), teamUsage)
 		printFlags(fs)
@@ -70,18 +84,31 @@ func runTeam(args []string, w io.Writer) error {
 	}
 	if len(pos) == 0 {
 		fs.Usage()
-		return errors.New("give a command: add, list, link, rights, revoke or log")
+		return errors.New("give a command: add, list, link, rights, email, revoke or log")
 	}
-	canSet := false
-	fs.Visit(func(f *flag.Flag) { canSet = canSet || f.Name == "can" })
+	canSet, emailSet := false, false
+	fs.Visit(func(f *flag.Flag) {
+		canSet = canSet || f.Name == "can"
+		emailSet = emailSet || f.Name == "email"
+	})
 	cmd, rest := pos[0], pos[1:]
-	name := ""
+	name, address := "", ""
 	switch cmd {
 	case "add", "link", "rights", "revoke":
 		if len(rest) != 1 {
 			return fmt.Errorf("team %s takes one name (in quotes if it has spaces)", cmd)
 		}
 		name = rest[0]
+	case "email":
+		if len(rest) != 2 {
+			return errors.New("team email takes a name and an address, or none: local-athena team email NAME ADDRESS|none")
+		}
+		name, address = rest[0], rest[1]
+		if strings.EqualFold(address, "none") {
+			address = ""
+		} else if address == "" {
+			return errors.New("team email: give an address, or none to give them a link instead")
+		}
 	case "list", "log":
 		if len(rest) != 0 {
 			return fmt.Errorf("team %s takes no names: %s", cmd, strings.Join(rest, " "))
@@ -96,6 +123,9 @@ func runTeam(args []string, w io.Writer) error {
 	if cmd == "rights" && !canSet {
 		return errors.New("team rights needs --can: what they can do now")
 	}
+	if emailSet && cmd != "add" {
+		return fmt.Errorf("--email is for team add; local-athena team email %s ADDRESS changes someone's address", quoteName(name))
+	}
 	store, err := team.Open(*dir)
 	if err != nil {
 		return err
@@ -106,7 +136,7 @@ func runTeam(args []string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		p, token, err := store.Add(name, rights)
+		p, token, err := store.Add(name, rights, *email)
 		if errors.Is(err, team.ErrExists) {
 			return fmt.Errorf("%s is on the team already; local-athena team link %q makes them a new link", name, name)
 		}
@@ -114,6 +144,10 @@ func runTeam(args []string, w io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(w, "Added %s, who can %s.\n", p.Name, rightsText(p.Can))
+		if p.SignsIn() {
+			printSignIn(w, store, p)
+			return nil
+		}
 		printLink(w, store, token)
 	case "link":
 		p, token, err := store.NewLink(name)
@@ -132,10 +166,26 @@ func runTeam(args []string, w io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(w, "%s can now %s.\n", p.Name, rightsText(p.Can))
+	case "email":
+		p, token, err := store.SetEmail(name, address)
+		if err != nil {
+			return err
+		}
+		if p.SignsIn() {
+			fmt.Fprintf(w, "%s now signs in as %s; their link, if they had one, no longer works.\n", p.Name, p.Email)
+			printSignIn(w, store, p)
+			return nil
+		}
+		fmt.Fprintf(w, "%s no longer signs in; they have a link instead.\n", p.Name)
+		printLink(w, store, token)
 	case "revoke":
 		p, err := store.Revoke(name)
 		if err != nil {
 			return err
+		}
+		if p.Email != "" {
+			fmt.Fprintf(w, "Revoked %s: they can no longer sign in as %s, and are signed out. The access log keeps what they did.\n", p.Name, p.Email)
+			return nil
 		}
 		fmt.Fprintf(w, "Revoked %s: their link no longer works. The access log keeps what they did.\n", p.Name)
 	case "list":
@@ -157,6 +207,24 @@ func rightsText(rights []string) string {
 		return parts[0] + " (and nothing more)"
 	}
 	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
+}
+
+// printSignIn says how p, who signs in, reaches the team address.
+func printSignIn(w io.Writer, store *team.Store, p team.Person) {
+	addr := store.Address()
+	if addr == "" {
+		addr = "the team address (local-athena prints it when started with --team)"
+	}
+	fmt.Fprintf(w, "They sign in at %s with single sign-on, as %s, which the identity provider must say is verified.\n", addr, p.Email)
+	fmt.Fprintln(w, "(local-athena --team needs --sso-issuer and the rest for that: see the README's Single sign-on.)")
+}
+
+// quoteName is name quoted for a command line, or NAME if there is none.
+func quoteName(name string) string {
+	if name == "" {
+		return "NAME"
+	}
+	return fmt.Sprintf("%q", name)
 }
 
 func printLink(w io.Writer, store *team.Store, token string) {
@@ -181,7 +249,7 @@ func listTeam(w io.Writer, store *team.Store, now time.Time) error {
 	}
 	seen := team.LastSeen(store.Dir())
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tCAN\tADDED\tLAST SEEN\tLINK")
+	fmt.Fprintln(tw, "NAME\tCAN\tADDED\tLAST SEEN\tLINK OR SIGN-IN")
 	for _, p := range people {
 		can := "view"
 		if len(p.Can) > 0 {
@@ -192,8 +260,13 @@ func listTeam(w io.Writer, store *team.Store, now time.Time) error {
 			last = ago(now, t)
 		}
 		link := "works (made " + p.Linked.Local().Format("2006-01-02") + ")"
-		if !p.Active() {
+		switch {
+		case !p.Active():
 			link = "revoked " + p.Revoked.Local().Format("2006-01-02")
+		case p.SignsIn() && p.Subject == "":
+			link = "signs in as " + p.Email + " (not yet)"
+		case p.SignsIn():
+			link = "signs in as " + p.Email
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.Name, can, p.Added.Local().Format("2006-01-02"), last, link)
 	}
@@ -250,6 +323,8 @@ type teamStart struct {
 	log   *team.Log
 	cert  *team.Cert
 	addr  string
+	// ssoSecretFile: the client secret's file is readable by others.
+	ssoSecretFile bool
 }
 
 // startTeam opens the team folder, its access log and the certificate,
@@ -338,6 +413,37 @@ func (t *teamStart) listen(addr string) error {
 	return t.store.SaveAddress(t.srv.TeamURL())
 }
 
+// claimName is the name of a claim in an ID token.
+var claimName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$`)
+
+// startSSO turns on single sign-on for the team address, as the --sso
+// flags say. The provider is asked for its keys at the first sign-in, so
+// local-athena starts while it can't be reached.
+func (t *teamStart) startSSO(c cli, getenv func(string) string) error {
+	if c.ssoIssuer == "" {
+		return nil
+	}
+	secret := ""
+	if c.ssoClientSecret != "" {
+		var err error
+		if secret, err = secretFrom("--sso-client-secret", c.ssoClientSecret, "client secret", getenv); err != nil {
+			return err
+		}
+	}
+	base := c.ssoURL
+	if base == "" {
+		base = t.srv.TeamURL()
+	}
+	p, err := sso.New(sso.Config{Issuer: c.ssoIssuer, ClientID: c.ssoClientID, ClientSecret: secret,
+		RedirectURL: strings.TrimSuffix(base, "/") + "/sso/callback", VerifiedClaim: c.ssoClaim})
+	if err != nil {
+		return err
+	}
+	t.srv.SSO = p
+	t.ssoSecretFile = c.ssoClientSecret != "" && !strings.HasPrefix(strings.TrimSpace(c.ssoClientSecret), "env:") && tokenFileReadable(strings.TrimSpace(c.ssoClientSecret))
+	return nil
+}
+
 func (t *teamStart) report() {
 	url := t.srv.TeamURL()
 	eprintf("\nTeam address: %s (HTTPS only; access log in %s)\n", url, filepath.Join(t.store.Dir(), "access.log"))
@@ -365,16 +471,31 @@ func (t *teamStart) report() {
 			}
 		}
 	}
+	if p := t.srv.SSO; p != nil {
+		eprintf("  Single sign-on with %s, as the email address on the team list. The redirect URI to give the provider:\n    %s\n", p.Issuer(), p.RedirectURL())
+		if t.ssoSecretFile {
+			eprintln("  warning: other users on this machine can read the client secret's file; run chmod o-r on it")
+		}
+	}
 	people, err := t.store.People()
 	if err != nil {
 		eprintln("  warning: " + err.Error())
 		return
 	}
-	var active []string
+	var active, signIn []string
 	for _, p := range people {
 		if p.Active() {
 			active = append(active, p.Name)
+			if p.SignsIn() {
+				signIn = append(signIn, p.Name)
+			}
 		}
+	}
+	switch {
+	case t.srv.SSO == nil && len(signIn) > 0:
+		eprintf("  note: %s sign in with single sign-on, which is off (no --sso-issuer), so can't reach the team address; local-athena team email NAME none gives one a link instead\n", strings.Join(signIn, ", "))
+	case t.srv.SSO != nil && len(signIn) == 0:
+		eprintln("  note: no one on the team has an email address, so no one signs in yet: local-athena team email NAME ADDRESS, or team add NAME --email ADDRESS")
 	}
 	if len(active) == 0 {
 		eprintln("  No one is on the team yet: add someone with the Team button, or local-athena team add NAME, which makes their link.")

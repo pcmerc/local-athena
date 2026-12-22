@@ -33,7 +33,11 @@ type Dash struct {
 	// "-" or empty when it wasn't over TLS; "" if the format doesn't log them.
 	TLSProtocol string
 	TLSCipher   string
-	Labels      DashLabels
+	// TLSKnown is SQL for whether a row says if it was over TLS, for a
+	// format some of whose lines don't ("" if every line does): the TLS
+	// panels and filter leave the others out, rather than call them plain.
+	TLSKnown string
+	Labels   DashLabels
 }
 
 // A Phase is one part of a request's time: its name, a short column name

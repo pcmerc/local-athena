@@ -71,16 +71,19 @@
     let data;
     try { data = await res.json(); } catch { data = { error: res.statusText } }
     if (!res.ok) {
-      if (data.kind === "token") tokenBanner(data.error);
+      if (data.kind === "token" || data.kind === "sso") tokenBanner(data.error, data.kind);
       const e = new Error(data.error || res.statusText); e.kind = data.kind; throw e;
     }
     return data;
   }
   // tokenBanner says the page's link is missing or wrong, in the server's
   // words: the owner's address and the team address say different things.
-  function tokenBanner(msg) {
+  // With single sign-on on the team address (kind "sso"), it offers to
+  // sign in: the sign-in comes back to this page with a token of its own.
+  function tokenBanner(msg, kind) {
     const b = $("token-banner");
     if (msg) b.textContent = msg.charAt(0).toUpperCase() + msg.slice(1) + ".";
+    if (kind === "sso") b.append(" ", el("a", { class: "btn small", href: "/sso/login", text: "Sign in" }));
     b.classList.remove("hidden");
   }
 
@@ -168,10 +171,10 @@
     conn.down = false;
     clearTimeout(conn.timer);
     clearInterval(conn.tick);
-    if (refused && refused.kind === "token") {
+    if (refused && (refused.kind === "token" || refused.kind === "sso")) {
       conn.back = false;
       showConn();
-      tokenBanner(refused.error);
+      tokenBanner(refused.error, refused.kind);
       return;
     }
     conn.back = true;
@@ -220,7 +223,7 @@
     if (!res.ok) {
       let data;
       try { data = await res.json(); } catch { data = { error: res.statusText } }
-      if (data.kind === "token") tokenBanner(data.error);
+      if (data.kind === "token" || data.kind === "sso") tokenBanner(data.error, data.kind);
       const e = new Error(data.error || res.statusText); e.kind = data.kind; throw e;
     }
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -405,10 +408,18 @@
     $("team-btn").classList.toggle("hidden", !info.team);
     $("reload").classList.toggle("hidden", !!info.me);
     if (info.me) {
-      me.replaceChildren(el("b", { text: info.me.name }), " · team link");
       const more = info.me.can.map((r) => RIGHTS[r]).filter(Boolean);
-      me.title = `You are signed in as ${info.me.name}, by your own team link. You can see the dashboards, boards, traces and saved queries` +
+      const what = " You can see the dashboards, boards, traces and saved queries" +
         (more.length ? ", and " + more.join(", ") + "." : ".") + " What you do here is in the access log of whoever runs local-athena.";
+      if (info.me.email) {
+        const out = el("button", { type: "button", class: "btn ghost tiny", text: "Sign out", title: "End this sign-in; you sign in again to come back" });
+        out.addEventListener("click", signOut);
+        me.replaceChildren(el("b", { text: info.me.name }), " · signed in ", out);
+        me.title = `You are signed in as ${info.me.name} (${info.me.email}), with single sign-on.` + what;
+      } else {
+        me.replaceChildren(el("b", { text: info.me.name }), " · team link");
+        me.title = `You are signed in as ${info.me.name}, by your own team link.` + what;
+      }
     }
     const run = $("run");
     if (!can("sql")) {
@@ -417,6 +428,14 @@
       $("download").title = run.title;
       $("status").textContent = "Your team link shows the dashboards, boards, traces and saved queries; running SQL of your own isn't part of it.";
     }
+  }
+  // signOut ends this sign-in, here and on local-athena, and offers
+  // another.
+  async function signOut() {
+    try { await api("/api/signout", {}); } catch (e) { if (e.kind !== "sso") return alert(e.message); }
+    try { localStorage.removeItem(TOKEN_KEY); } catch {}
+    tokenBanner("you are signed out", "sso");
+    $("me").classList.add("hidden");
   }
   async function loadInfo() {
     info = await api("/api/info");
@@ -4304,9 +4323,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
     const out = [];
     out.push(el("p", { class: "team-addr" }, "Teammates open ", el("code", { text: t.url }),
-      " with the link you give each of them. It is HTTPS only; the certificate (" + (t.self_signed ? "self-signed" : "yours") +
+      t.sso ? " and sign in, or use the link you give them. It is HTTPS only;" : " with the link you give each of them. It is HTTPS only; the certificate (" + (t.self_signed ? "self-signed" : "yours") +
       ") has the SHA-256 fingerprint ", el("code", { text: t.fingerprint }),
       t.self_signed ? ". Their browser warns about it once: have them check it shows this fingerprint before they go on." : "."));
+    if (t.sso) {
+      out.push(el("p", { class: "team-addr" }, "Single sign-on with ", el("code", { text: t.sso.issuer }),
+        ": someone given an email address signs in as it, instead of using a link (" + plural(t.sso.signed_in, "sign-in", "sign-ins") + " now). The redirect URI the provider has: ",
+        el("code", { text: t.sso.redirect_url }), "."));
+    }
     if (made) {
       const input = el("input", { type: "text", readonly: "", value: made.link, "aria-label": "Link for " + made.name, spellcheck: "false" });
       const copy = el("button", { type: "button", class: "btn small", text: "Copy" });
@@ -4327,6 +4351,16 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     };
     const table = el("table", { class: "team-table" },
       el("tr", {}, el("th", { text: "Name" }), el("th", { text: "Can" }), el("th", { text: "Added" }), el("th", { text: "Last seen" }), el("th", {})));
+    // setEmail asks for p's address: they sign in as it, and their link
+    // stops working; none gives them a link instead.
+    const setEmail = (p) => {
+      const v = prompt(p.email
+        ? `${p.name} signs in as ${p.email}. Their new address (setting it again lets another account sign in as it), or leave it empty to give them a link instead:`
+        : `The address ${p.name} signs in as with single sign-on. Their link stops working:`, p.email || "");
+      if (v === null) return;
+      if (!v.trim() && !p.email) return;
+      change({ action: "email", name: p.name, email: v.trim() });
+    };
     for (const p of t.people) {
       const can = el("td", { class: "can" });
       for (const r of t.rights) {
@@ -4341,11 +4375,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
       const acts = el("td", { class: "acts" });
       if (p.active) {
-        acts.append(
-          el("button", { type: "button", class: "btn ghost small", text: "New link", title: `Make ${p.name} a new link; the old one stops working`,
-            onclick: () => { if (confirm(`Make ${p.name} a new link? Their old one stops working.`)) change({ action: "link", name: p.name }); } }),
-          el("button", { type: "button", class: "btn ghost small", text: "Revoke", title: `${p.name}'s link stops working at once`,
-            onclick: () => { if (confirm(`Revoke ${p.name}'s link? It stops working at once.`)) change({ action: "revoke", name: p.name }); } }));
+        if (p.email) {
+          acts.append(el("span", { class: "muted signs-in", text: "signs in as " + p.email, title: `${p.name} signs in with single sign-on, as ${p.email}; they have no link` }), " ");
+          if (t.sso) acts.append(el("button", { type: "button", class: "btn ghost small", text: "Address…", title: `Change the address ${p.name} signs in as, or give them a link instead`, onclick: () => setEmail(p) }));
+          else acts.append(el("button", { type: "button", class: "btn ghost small", text: "Give a link", title: "Single sign-on is off, so they can't sign in: give them a link instead",
+            onclick: () => { if (confirm(`Give ${p.name} a link instead of signing in as ${p.email}?`)) change({ action: "email", name: p.name, email: "" }); } }));
+        } else {
+          acts.append(el("button", { type: "button", class: "btn ghost small", text: "New link", title: `Make ${p.name} a new link; the old one stops working`,
+            onclick: () => { if (confirm(`Make ${p.name} a new link? Their old one stops working.`)) change({ action: "link", name: p.name }); } }));
+          if (t.sso) acts.append(el("button", { type: "button", class: "btn ghost small", text: "Sign in instead…", title: `Have ${p.name} sign in with single sign-on instead of their link`, onclick: () => setEmail(p) }));
+        }
+        acts.append(el("button", { type: "button", class: "btn ghost small", text: "Revoke", title: `${p.name} can no longer reach the team address, from now on`,
+          onclick: () => { if (confirm(`Revoke ${p.name}? ${p.email ? "Their sign-in ends" : "Their link stops working"} at once.`)) change({ action: "revoke", name: p.name }); } }));
       } else {
         acts.append(el("span", { class: "muted", text: "revoked " + fmtDay(p.revoked) }));
       }
@@ -4361,16 +4402,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       b.checked = true;
       return b;
     });
-    const add = el("form", { class: "team-add" }, name,
-      ...boxes.map((b) => el("label", { title: RIGHT_TITLES[b.value] }, b, " " + RIGHT_LABELS[b.value])),
-      el("button", { type: "submit", class: "btn small", text: "Add and make a link" }));
+    // With single sign-on, someone can be added by address, to sign in.
+    const email = el("input", { type: "email", maxlength: "254", placeholder: "Email, to sign in (optional)", title: "Leave it empty to make them a link instead", "aria-label": "Email address they sign in as", autocomplete: "off", spellcheck: "false" });
+    const submit = el("button", { type: "submit", class: "btn small", text: "Add and make a link" });
+    email.addEventListener("input", () => { submit.textContent = email.value.trim() ? "Add, to sign in" : "Add and make a link"; });
+    const add = el("form", { class: "team-add" }, name, ...(t.sso ? [email] : []),
+      ...boxes.map((b) => el("label", { title: RIGHT_TITLES[b.value] }, b, " " + RIGHT_LABELS[b.value])), submit);
     add.addEventListener("submit", (e) => {
       e.preventDefault();
       if (!name.value.trim()) return name.focus();
-      change({ action: "add", name: name.value.trim(), can: boxes.filter((b) => b.checked).map((b) => b.value) });
+      change({ action: "add", name: name.value.trim(), email: t.sso ? email.value.trim() : "", can: boxes.filter((b) => b.checked).map((b) => b.value) });
     });
     out.push(add, el("p", { class: "muted", text: "Everyone can see the dashboards, boards, traces and saved queries. " +
-      "Reloading the logs, the Ask box and this list are yours alone. On the command line: local-athena team add|list|link|rights|revoke|log." }));
+      "Reloading the logs, the Ask box and this list are yours alone. On the command line: local-athena team add|list|link|rights|email|revoke|log." }));
 
     out.push(el("div", { class: "pop-title", text: "Access log (newest first)" }));
     if (!lg.entries.length) out.push(el("p", { class: "muted", text: "No requests on the team address yet." }));
@@ -4817,10 +4861,25 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       placeholder: "https://staging.example.com", value: store.get("replayBase", "") });
     const all = el("input", { type: "checkbox", id: "replay-all" });
     const dropQ = el("input", { type: "checkbox", id: "replay-dropq" });
+    const tool = el("select", { id: "replay-tool", "aria-label": "What runs it" },
+      el("option", { value: "k6", text: "a k6 script" }),
+      el("option", { value: "vegeta", text: "vegeta targets" }));
+    tool.value = store.get("replayTool", "k6") === "vegeta" ? "vegeta" : "k6";
     const go = el("button", { class: "btn small", type: "submit", text: "Make the script" });
+    const toolNote = el("p", { class: "muted replay-tool-note" });
+    const showTool = () => {
+      go.textContent = tool.value === "vegeta" ? "Make the targets" : "Make the script";
+      toolNote.textContent = tool.value === "vegeta"
+        ? "vegeta sends the same requests in the same order, at one steady rate: the range's average."
+        : "k6 sends them at the pace they came, 10 seconds, a minute or 5 minutes at a time.";
+    };
+    tool.addEventListener("change", showTool);
+    showTool();
     const out = el("div", { "aria-live": "polite" });
     const form = el("form", { class: "replay-form" },
       el("label", {}, el("span", { text: "Send them to " }), el("span", { class: "muted", text: "(the base URL: each logged path goes after it)" }), base),
+      el("label", {}, el("span", { text: "As " }), tool),
+      toolNote,
       el("div", { class: "opts" },
         el("label", { title: "Logs keep no request bodies, so a POST or PUT goes without its own: most will be refused, and some may change things" }, all, " Every method, not only GET and HEAD"),
         el("label", {}, dropQ, " Leave out query strings")),
@@ -4831,8 +4890,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       out.replaceChildren(el("p", { class: "muted", text: "Reading the requests…" }));
       try {
         const r = await api("/api/replay", { table: d.table, from: d.from, to: d.to, filter,
-          base: base.value, methods: all.checked ? ["*"] : [], drop_query: dropQ.checked });
+          base: base.value, methods: all.checked ? ["*"] : [], drop_query: dropQ.checked, tool: tool.value });
         store.set("replayBase", base.value.trim());
+        store.set("replayTool", tool.value);
         out.replaceChildren(...replayResult(r));
       } catch (err) {
         out.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(err.message) }));
@@ -4841,8 +4901,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
     });
     $("replay-body").replaceChildren(
-      el("p", { text: `A script for k6 that sends the requests of ${rangeText(parseTs(d.from), parseTs(d.to))}${fl ? " (" + fl + ")" : ""} again: ` +
-        "in the order they came, at the pace they came, with the user agents that sent them. local-athena sends nothing: you run the script, against the host you choose." }),
+      el("p", { text: `A load test that sends the requests of ${rangeText(parseTs(d.from), parseTs(d.to))}${fl ? " (" + fl + ")" : ""} again, ` +
+        "for k6 or vegeta: in the order they came, with the user agents that sent them. local-athena sends nothing: you run it, against the host you choose." }),
       form, out);
     if (!replayDlg.open) replayDlg.showModal();
     base.focus();
@@ -4856,12 +4916,16 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const live = notes.findIndex((x) => x.includes("the site these logs came from"));
     if (live >= 0) parts.push(el("div", { class: "dlg-warn", role: "alert", text: notes.splice(live, 1)[0] }));
     if (notes.length) parts.push(el("ul", { class: "replay-notes" }, ...notes.map((x) => el("li", { text: x }))));
-    const cmd = `k6 run ${r.file}\nk6 run -e RATE=2 ${r.file}    # twice the pace`;
+    const vegeta = r.tool === "vegeta";
+    const cmd = vegeta ? r.command : `k6 run ${r.file}\nk6 run -e RATE=2 ${r.file}    # twice the pace`;
     const copy = el("button", { class: "btn ghost small", text: "Copy", title: "Copy the commands" });
     copy.addEventListener("click", () => copyText(copy, cmd, "Copy the commands:"));
+    const type = vegeta ? "application/x-ndjson;charset=utf-8" : "text/javascript;charset=utf-8";
+    const how = vegeta ? "Then send them with vegeta (github.com/tsenart/vegeta), from a machine that can reach the target:"
+      : "Then run it with k6 (k6.io), from a machine that can reach the target:";
     parts.push(el("ul", { class: "dlg-files" }, el("li", {},
-      el("button", { class: "btn small", text: "Download", title: `Save ${r.file}`, onclick: () => download(r.file, "text/javascript;charset=utf-8", r.script) }),
-      el("span", {}, el("code", { text: r.file }), el("br"), el("span", { class: "what", text: "Then run it with k6 (k6.io), from a machine that can reach the target:" })))),
+      el("button", { class: "btn small", text: "Download", title: `Save ${r.file}`, onclick: () => download(r.file, type, r.script) }),
+      el("span", {}, el("code", { text: r.file }), el("br"), el("span", { class: "what", text: how })))),
       el("div", { class: "dlg-cmds" }, el("pre", { text: cmd }), copy));
     return parts;
   }
@@ -4930,9 +4994,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       return { cols, rows };
     }
     if (c.kind === "apigw") {
-      const cols = [["API", ""], ["Kind", ""], ["Region", ""], ["Requests", "n"], ["Billed", "n"], ["A million", "n"], ["Cost", "n"]];
+      // Data out and connection minutes only when an API has some.
+      const data = c.items.some((it) => it.bytes > 0), minutes = c.items.some((it) => it.connections > 0);
+      const cols = [["API", ""], ["Kind", ""], ["Region", ""], ["Requests", "n"], ["Billed", "n"], ["A million", "n"], ["Requests cost", "n"],
+        ...(data ? [["Data out", "n"], ["Data out cost", "n"]] : []), ...(minutes ? [["Connection minutes", "n"], ["Minutes cost", "n"]] : []), ["Cost", "n"]];
       const rows = c.items.map((it) => [it.name, it.api_type + (it.kind_guessed ? " (taken as)" : ""), it.region, fmtInt(it.requests), fmtInt(it.billed || 0),
-        fmtDollars(it.per_million || 0), fmtDollars(it.total)]);
+        fmtDollars(it.per_million || 0), fmtDollars(it.request_cost || 0),
+        ...(data ? [fmtBytes(it.bytes || 0), fmtDollars(it.transfer_cost || 0)] : []),
+        ...(minutes ? [it.connections ? fmtInt(Math.round(it.connection_minutes || 0)) : "", fmtDollars(it.minute_cost || 0)] : []), fmtDollars(it.total)]);
       return { cols, rows };
     }
     const cols = [["Distribution", ""], ["Pricing regions", ""], ["Requests", "n"], ["HTTPS", "n"], ["Data out", "n"], ["Data out cost", "n"], ["Requests cost", "n"],

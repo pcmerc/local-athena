@@ -27,6 +27,12 @@ order they came, at the pace they came (10 seconds, a minute or 5 minutes
 at a time), with the user agents that sent them. local-athena sends
 nothing: you run the script with k6, against the host you chose.
 
+With --tool vegeta it writes targets for vegeta
+(https://github.com/tsenart/vegeta) instead: the same requests in the
+same order, a JSON object a line, and the vegeta attack command to run
+them with. vegeta sends at one steady rate, so the command's rate is the
+range's average, and the busiest stretch is said beside it.
+
 The range is the last hour of the logs unless --last, or --from and --to,
 say otherwise, and it can be up to 24 hours; --filter narrows it as the
 dashboard's filters do. Only GET and HEAD are replayed unless --methods
@@ -43,6 +49,7 @@ Examples:
   local-athena replay ./logs --base http://localhost:8080 --last 15m --filter 'path=/orders/{n}' --methods GET,HEAD,OPTIONS > replay.js
   k6 run replay.js
   k6 run -e BASE_URL=https://other.example.com -e RATE=2 replay.js
+  local-athena replay ./logs --base https://staging.example.com --tool vegeta --out replay.json
 
 Flags:
 `
@@ -59,6 +66,7 @@ func (c *cli) replayFlags(fs *flag.FlagSet) {
 	fs.Var(&c.replayFilter, "filter", "narrow the range as the dashboard does, as `key=value`: path=/orders/{n}, status=5xx, group, target, client_ip, user_agent, ua_kind, country, source…; repeatable")
 	fs.StringVar(&c.replayOut, "out", "", "write the script to this `file` (default: stdout)")
 	fs.StringVar(&c.tablesOnly, "tables", "", "the `table` to replay (default: the first table of HTTP logs)")
+	fs.StringVar(&c.replayTool, "tool", engine.ReplayK6, "what runs it: k6 for a k6 script, or vegeta for vegeta's targets (a JSON object a line) and the vegeta attack command")
 }
 
 func checkReplay(c cli) error {
@@ -73,8 +81,11 @@ func checkReplay(c cli) error {
 		return errors.New("give the range as --last, or as --from and --to, not both")
 	case (c.replayFrom == "") != (c.replayTo == ""):
 		return errors.New("--from and --to go together")
+	case c.replayTool != "" && !strings.EqualFold(c.replayTool, engine.ReplayK6) && !strings.EqualFold(c.replayTool, engine.ReplayVegeta):
+		return fmt.Errorf("--tool %s: give k6 or vegeta", termsafe.Line(c.replayTool))
 	case c.replayOut == "" && term.IsTerminal(int(os.Stdout.Fd())):
-		return errors.New("the script goes to stdout: send it to a file (> replay.js) or give --out replay.js")
+		f := replayFile(c)
+		return fmt.Errorf("the script goes to stdout: send it to a file (> %s) or give --out %s", f, f)
 	}
 	if _, err := engine.ParseReplayBase(c.replayBase); err != nil {
 		return fmt.Errorf("--base: %w", err)
@@ -90,6 +101,7 @@ func replayRequest(c cli) (engine.ReplayRequest, error) {
 	req := engine.ReplayRequest{
 		DashboardRequest: engine.DashboardRequest{Table: strings.TrimSpace(c.tablesOnly), From: c.replayFrom, To: c.replayTo},
 		Base:             c.replayBase, DropQuery: c.replayDropQuery, Max: c.replayMax,
+		Tool: strings.ToLower(strings.TrimSpace(c.replayTool)),
 	}
 	if c.replayMax < 1 || c.replayMax > engine.MaxReplayMax {
 		return req, fmt.Errorf("--max: 1 to %d requests", engine.MaxReplayMax)
@@ -145,7 +157,7 @@ func runReplay(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error 
 	if err != nil {
 		return err
 	}
-	req.FileName = "replay.js"
+	req.FileName = replayFile(c)
 	if c.replayOut != "" {
 		req.FileName = filepath.Base(c.replayOut)
 	}
@@ -173,18 +185,35 @@ func runReplay(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error 
 	}
 	from, _ := time.Parse(time.RFC3339, r.From)
 	to, _ := time.Parse(time.RFC3339, r.To)
-	eprintf("A k6 script with %s from %s, %s to %s UTC (a %s test), to %s.\n",
-		plural(r.Requests, "request"), r.Table, from.Format("2006-01-02 15:04:05"), to.Format("2006-01-02 15:04:05"),
+	what := "A k6 script"
+	if r.Tool == engine.ReplayVegeta {
+		what = "vegeta targets"
+	}
+	eprintf("%s with %s from %s, %s to %s UTC (a %s test), to %s.\n",
+		what, plural(r.Requests, "request"), r.Table, from.Format("2006-01-02 15:04:05"), to.Format("2006-01-02 15:04:05"),
 		testLength(r.Seconds), termsafe.Line(where))
 	for _, n := range r.Notes {
 		eprintln("  " + termsafe.Line(n))
 	}
-	file := "replay.js"
+	file := replayFile(c)
 	if c.replayOut != "" {
 		file = c.replayOut
 	}
-	eprintln("Run it with: k6 run " + termsafe.Line(file))
+	// The command names the file as given to --out, path and all.
+	cmd := "k6 run " + file
+	if r.Tool == engine.ReplayVegeta {
+		cmd = engine.VegetaCommand(file, r.Rate, r.Duration)
+	}
+	eprintln("Run it with: " + termsafe.Line(cmd))
 	return nil
+}
+
+// replayFile is the file the output is called when --out doesn't name one.
+func replayFile(c cli) string {
+	if strings.EqualFold(strings.TrimSpace(c.replayTool), engine.ReplayVegeta) {
+		return "replay.json"
+	}
+	return "replay.js"
 }
 
 // testLength is how long a test runs: 1-hour, 15-minute, 50-second.

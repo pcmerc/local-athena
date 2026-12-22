@@ -698,6 +698,14 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .team-table th { font-weight: 600; color: var(--muted); font-size: calc(12px * var(--ts)); border-top: 0; }
 .team-table td.can label { margin-right: 10px; white-space: nowrap; }
 .team-table td.acts { white-space: nowrap; text-align: right; }
+.team-table .signs-in { font-size: calc(12px * var(--ts)); }
+.me .btn.tiny { margin-left: 4px; }
+.token-banner .btn { margin-left: 6px; text-decoration: none; }
+/* The page a sign-in ends on when it doesn't work. */
+body.sso-page { display: block; overflow: auto; }
+.sso-page main { max-width: 560px; margin: 12vh auto; padding: 0 20px; }
+.sso-page h1 { font-size: calc(20px * var(--ts)); margin: 0 0 10px; }
+.sso-page a.btn { display: inline-block; text-decoration: none; }
 .team-table tr.revoked td { color: var(--muted); }
 .team-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0 4px; }
 .team-add input[type=text] { padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); }
@@ -712,6 +720,9 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .replay-form input[type=url] { width: 100%; box-sizing: border-box; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--panel); color: var(--text); font-family: var(--mono); font-size: calc(12px * var(--ts)); }
 .replay-form .opts { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.replay-form select { padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text);
+  font-size: calc(12px * var(--ts)); }
+.replay-form .replay-tool-note { margin: -4px 0 0; font-size: calc(12px * var(--ts)); }
 .replay-notes { margin: 8px 0; padding-left: 18px; }
 .replay-notes li { margin: 3px 0; }
 .keep-form { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
@@ -725,12 +736,14 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .dlg-files .btn { flex: none; }
 .dlg-files .what { color: var(--muted); font-size: calc(12px * var(--ts)); }
 .dlg-files code, .dlg-skipped code { font-family: var(--mono); font-size: calc(12px * var(--ts)); }
-.dlg-cmds { position: relative; }
+/* The Copy button sits beside the commands, so a long one scrolls clear of it. */
+.dlg-cmds { display: flex; gap: 8px; align-items: flex-start; }
 .dlg-cmds pre {
-  margin: 6px 0 0; padding: 10px calc(64px * var(--ts)) 10px 12px; background: var(--panel-2); border-radius: 8px; overflow-x: auto;
+  flex: 1; min-width: 0;
+  margin: 6px 0 0; padding: 10px 12px; background: var(--panel-2); border-radius: 8px; overflow-x: auto;
   font: calc(12px * var(--ts))/1.5 var(--mono); white-space: pre;
 }
-.dlg-cmds .btn { position: absolute; top: 6px; right: 6px; }
+.dlg-cmds .btn { flex: none; margin-top: 10px; }
 .dlg-cmds pre.routes-draft { max-height: 50vh; overflow: auto; }
 .dlg-skipped { color: var(--muted); font-size: calc(12px * var(--ts)); margin: 6px 0 0; padding-left: 18px; }
 .dash-panels.custom.loading { opacity: .55; transition: opacity .2s; }

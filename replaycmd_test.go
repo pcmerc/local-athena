@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -105,5 +106,28 @@ func TestReplayCommand(t *testing.T) {
 	}
 	if fi, err := os.Stat(out); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("the script's mode: %v %v", fi.Mode(), err)
+	}
+
+	// The same range as vegeta's targets: a JSON object a line.
+	vout := filepath.Join(t.TempDir(), "load.json")
+	args = []string{dir, "--cache-dir", t.TempDir(), "--base", "https://staging.example.com/", "--last", "2h", "--out", vout, "--filter", "status=200", "--tool", "vegeta"}
+	if err := runMain(args, "replay"); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(vout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	var first struct{ Method, URL string }
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil || first.Method == "" || !strings.HasPrefix(first.URL, "https://staging.example.com/") {
+		t.Errorf("first target %q: %+v %v", lines[0], first, err)
+	}
+	if fi, err := os.Stat(vout); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Errorf("the targets' mode: %v %v", fi.Mode(), err)
+	}
+	args[len(args)-1] = "jmeter"
+	if err := runMain(args, "replay"); err == nil || !strings.Contains(err.Error(), "give k6 or vegeta") {
+		t.Errorf("--tool jmeter: %v", err)
 	}
 }

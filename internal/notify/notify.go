@@ -1,5 +1,5 @@
-// Package notify sends alerts: to a Slack or Microsoft Teams webhook, any
-// HTTPS URL as plain JSON, PagerDuty, Opsgenie, or by email.
+// Package notify sends alerts: to a Slack, Microsoft Teams or Discord
+// webhook, any HTTPS URL as plain JSON, PagerDuty, Opsgenie, or by email.
 //
 // A webhook URL, a service's key and a mail password are secrets (anyone
 // who has one can post), so they are never printed, logged or put in an
@@ -30,6 +30,7 @@ const (
 	Slack     Kind = "slack"
 	JSON      Kind = "json"
 	Teams     Kind = "teams"
+	Discord   Kind = "discord"
 	PagerDuty Kind = "pagerduty"
 	Opsgenie  Kind = "opsgenie"
 	Email     Kind = "email"
@@ -61,12 +62,13 @@ var prefixes = []struct {
 }{
 	{"pagerduty-eu:", PagerDuty, true}, {"opsgenie-eu:", Opsgenie, true},
 	{"pagerduty:", PagerDuty, false}, {"opsgenie:", Opsgenie, false},
-	{"slack:", Slack, false}, {"json:", JSON, false}, {"teams:", Teams, false}, {"email:", Email, false},
+	{"slack:", Slack, false}, {"json:", JSON, false}, {"teams:", Teams, false}, {"discord:", Discord, false},
+	{"email:", Email, false},
 }
 
-// Parse reads a --notify value: a webhook URL, with slack:, teams: or json:
-// in front to pick the format (without one, a Slack or Teams host picks
-// that and anything else means JSON); pagerduty: and a routing key;
+// Parse reads a --notify value: a webhook URL, with slack:, teams:,
+// discord: or json: in front to pick the format (without one, a Slack,
+// Teams or Discord host picks that and anything else means JSON); pagerduty: and a routing key;
 // opsgenie: and an API key (-eu after either for the EU service region);
 // or email: and the addresses to send to, through the mail server that
 // LOCAL_ATHENA_SMTP_HOST names. env:NAME in place of the URL, key or
@@ -123,9 +125,14 @@ func Parse(spec string, getenv func(string) string) (Target, error) {
 			kind = Slack
 		case isTeamsHost(host):
 			kind = Teams
+		case isDiscordHost(host):
+			kind = Discord
 		}
 	}
-	name := map[Kind]string{Slack: "Slack", JSON: "JSON", Teams: "Teams"}[kind]
+	if kind == Discord && !strings.Contains(u.Path, "/webhooks/") {
+		return Target{}, fmt.Errorf("--notify%s: a Discord webhook's address has /api/webhooks/ in it: copy it from the channel's Integrations, Webhooks", from)
+	}
+	name := map[Kind]string{Slack: "Slack", JSON: "JSON", Teams: "Teams", Discord: "Discord"}[kind]
 	return Target{Kind: kind, url: u, Label: name + " (" + host + ")"}, nil
 }
 
@@ -140,6 +147,15 @@ func isSlackHost(h string) bool {
 func isTeamsHost(h string) bool {
 	h = strings.ToLower(h)
 	return strings.HasSuffix(h, ".api.powerplatform.com") || strings.HasSuffix(h, ".webhook.office.com")
+}
+
+// isDiscordHost: Discord's own, and its test builds'.
+func isDiscordHost(h string) bool {
+	switch strings.ToLower(h) {
+	case "discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com":
+		return true
+	}
+	return false
 }
 
 func envName(s string) bool {
