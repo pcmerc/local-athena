@@ -35,9 +35,8 @@ type DashboardFilter struct {
 	// exit), known-bad (on a known-bad list) or none (on neither).
 	Listed string `json:"listed,omitempty"`
 
-	// The boards' own: AWS WAF, VPC Flow Logs, Network Firewall and Route 53
-	// Resolver.
-	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT; firewall: blocked, allowed; Resolver: DNS Firewall's BLOCK, ALERT
+	// The boards' own (see boards).
+	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT; firewall: blocked, allowed; Resolver: DNS Firewall's BLOCK, ALERT; NLB, CloudTrail, CloudWatch: how it went
 	Rule      string `json:"rule,omitempty"`      // WAF: the rule that decided, or a COUNT rule that matched; firewall: a signature, or its ID
 	Label     string `json:"label,omitempty"`     // WAF: a label a rule added
 	Host      string `json:"host,omitempty"`      // WAF: the Host header; firewall: the TLS SNI or HTTP Host
@@ -49,6 +48,17 @@ type DashboardFilter struct {
 	Rcode     string `json:"rcode,omitempty"`     // Resolver: NOERROR, NXDOMAIN, SERVFAIL, …
 	QType     string `json:"qtype,omitempty"`     // Resolver: A, AAAA, TXT, …
 	Listener  string `json:"listener,omitempty"`  // NLB: a TLS listener's ID
+
+	Service  string `json:"service,omitempty"`  // CloudTrail: ec2, iam, …
+	Event    string `json:"event,omitempty"`    // CloudTrail: an API call, such as RunInstances
+	Actor    string `json:"actor,omitempty"`    // CloudTrail: who made the call, in short
+	Region   string `json:"region,omitempty"`   // CloudTrail: the region it went to
+	Error    string `json:"error,omitempty"`    // CloudTrail: an error code, such as AccessDenied
+	Level    string `json:"level,omitempty"`    // CloudWatch: ERROR, WARN, …, or - for none
+	Function string `json:"function,omitempty"` // CloudWatch: a Lambda function
+	Stream   string `json:"stream,omitempty"`   // CloudWatch: a log stream
+	Pattern  string `json:"pattern,omitempty"`  // CloudWatch: a message, as the errors panel shows it
+	Request  string `json:"request,omitempty"`  // CloudWatch: a request ID
 }
 
 // LatencyEdges split response times, in seconds, into the latency
@@ -433,7 +443,7 @@ HAVING count(*) >= %[3]d
 ORDER BY bucket`, baselineDays+1, baselineDays, minBaselineDays)
 
 // ErrNoDashboard means no table has HTTP logs to chart.
-var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (" + logformat.HTTPLogs + "), AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver and NLB logs: use SQL for these")
+var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (" + logformat.HTTPLogs + "), " + boardLogs + ": use SQL for these")
 
 // bucketSizes are the chart resolutions, smallest first.
 var bucketSizes = []int{60, 300, 600, 900, 1800, 3600, 10800, 21600, 43200, 86400}
@@ -509,6 +519,8 @@ func (f DashboardFilter) check() error {
 		{"action", f.Action}, {"rule", f.Rule}, {"label", f.Label}, {"host", f.Host}, {"destination", f.Dest},
 		{"port", f.Port}, {"protocol", f.Protocol}, {"network interface", f.Interface},
 		{"domain", f.Domain}, {"response code", f.Rcode}, {"record type", f.QType}, {"listener", f.Listener},
+		{"service", f.Service}, {"API call", f.Event}, {"caller", f.Actor}, {"region", f.Region}, {"error", f.Error},
+		{"level", f.Level}, {"function", f.Function}, {"log stream", f.Stream}, {"message", f.Pattern}, {"request ID", f.Request},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err
@@ -805,6 +817,39 @@ var listPanels = []string{"changes", "errors", "paths", "targets", "slow_paths",
 // listWorkers: how many lists a stream runs at once. Each query uses every
 // core already, so more at once would only finish them all later.
 const listWorkers = 2
+
+// lazyWorkers: how many of a dashboard's queries run at once with Lazy. Each
+// one reads and parses the files itself, up to six times over with both
+// GeoIP filters, and holds a buffer for each: all of them together can run
+// into DuckDB's memory limit on a few small files.
+const lazyWorkers = 2
+
+// queryGroup runs a dashboard's queries together: all at once, or with Lazy
+// lazyWorkers at a time.
+type queryGroup struct {
+	wg    sync.WaitGroup
+	slots chan struct{} // nil: no limit
+}
+
+func (e *Engine) newQueryGroup() *queryGroup {
+	g := &queryGroup{}
+	if e.opts.Lazy {
+		g.slots = make(chan struct{}, lazyWorkers)
+	}
+	return g
+}
+
+func (g *queryGroup) Go(f func()) {
+	g.wg.Go(func() {
+		if g.slots != nil {
+			g.slots <- struct{}{}
+			defer func() { <-g.slots }()
+		}
+		f()
+	})
+}
+
+func (g *queryGroup) Wait() { g.wg.Wait() }
 
 // dashStream is where DashboardStream sends what it has.
 type dashStream struct {
@@ -1364,7 +1409,7 @@ LIMIT 50`)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
-		wg       sync.WaitGroup
+		wg       = e.newQueryGroup()
 		mu       sync.Mutex
 		firstErr error
 	)

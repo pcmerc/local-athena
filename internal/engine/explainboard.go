@@ -15,8 +15,12 @@ import (
 // requests, rejected flows) in place of errors, and the board's own
 // dimensions (rules, hosts, ports, interfaces…) in place of targets.
 
-// boardBad is what a board counts as turned away, and its name.
-var boardBad = map[string]struct{ sql, name, unit string }{
+// boardMeasure is what a board counts as turned away, its name, and what
+// the board counts.
+type boardMeasure struct{ sql, name, unit string }
+
+// boardBad is each board's measure.
+var boardBad = map[string]boardMeasure{
 	"waf":      {"action = 'BLOCK'", "blocked", "requests"},
 	"vpc":      {"action = 'REJECT'", "rejected", "flows"},
 	"netfw":    {"action = 'blocked'", "blocked", "events"},
@@ -89,6 +93,8 @@ func boardFiltered(f DashboardFilter) map[string]bool {
 		"asn": f.ASN != "", "source": f.Source != "",
 		"domain": f.Domain != "", "rcode": f.Rcode != "", "qtype": f.QType != "",
 		"tls": f.TLS != "", "listener": f.Listener != "",
+		"service": f.Service != "", "event": f.Event != "", "actor": f.Actor != "", "region": f.Region != "", "error": f.Error != "",
+		"level": f.Level != "", "function": f.Function != "", "stream": f.Stream != "", "pattern": f.Pattern != "",
 	}
 }
 
@@ -136,7 +142,7 @@ WHERE {prev_where}`)), args...).Scan(&n, &bn, &nb, &bnb)
 	x.Selected = boardFigures(n, nb, selMin)
 	x.Rest = boardFigures(bn, bnb, restMin)
 
-	if c := boardChangesSQL(b.kind, req.Filter, e.opts.GeoIP != nil, e.severalSources()); c != "" && n > 0 && bn > 0 {
+	if c := boardChangesSQL(b.kind, req.Filter, e.opts.GeoIP != nil && b.client != "", e.severalSources()); c != "" && n > 0 && bn > 0 {
 		x.SQL = q(c)
 		if x.Result, err = e.Query(ctx, x.SQL, 100, ""); err != nil {
 			return nil, explainErr(ctx, err)
@@ -167,7 +173,7 @@ func boardChangesSQL(kind string, f DashboardFilter, geo, sources bool) string {
 	bad := boardBad[kind]
 	dims := append([]changeDim(nil), boardDims[kind]...)
 	// WAF has the country in its logs; the others' sources get GeoIP's.
-	geoCountry := kind == "vpc" || kind == "netfw"
+	geoCountry := kind == "vpc" || kind == "netfw" || kind == "cloudtrail"
 	if geo {
 		if geoCountry {
 			dims = append(dims, changeDim{key: "country", label: "Country", rates: true})

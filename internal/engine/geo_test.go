@@ -137,3 +137,21 @@ func TestNoGeoIP(t *testing.T) {
 		t.Errorf("trace: %+v %v", tr, err)
 	}
 }
+
+// Without a cache every panel reads the files itself, several times over with
+// both GeoIP filters: what those readers set aside has to fit a small memory
+// limit when the logs are small. More threads than cores open more readers at
+// once, as slower file access does.
+func TestLazyMemory(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/10/1_elasticloadbalancing_us-east-1_app.lb-a.50dc_20261210T1000Z_10.0.0.1_a.log.gz"),
+		traceALB(at, "lb-a", "198.51.100.9:4000", "/de", "-"))
+	e := open(t, Options{Source: dir, Lazy: true, GeoIP: testGeoDB(t), MemoryLimit: "1GB", Threads: 16})
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Dashboard(context.Background(), DashboardRequest{Last: -1, Filter: DashboardFilter{Country: "DE", ASN: "-"}}); err != nil {
+		t.Error(err)
+	}
+}

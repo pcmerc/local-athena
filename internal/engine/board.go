@@ -14,15 +14,19 @@ import (
 
 // Boards are the dashboard of logs that aren't HTTP responses: what AWS WAF
 // decided about each request, which network flows a VPC accepted or
-// rejected, what Network Firewall's rules alerted on, and the DNS lookups
-// Route 53 Resolver answered. They share the HTTP dashboard's time range, comparison,
+// rejected, what Network Firewall's rules alerted on, the DNS lookups Route
+// 53 Resolver answered, the API calls CloudTrail recorded and the events in
+// CloudWatch Logs. They share the HTTP dashboard's time range, comparison,
 // filters, links, events and pinned panels; their figures and panels are
 // their own.
 
+// boardLogs names the logs that have a board, for messages.
+const boardLogs = "AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, NLB, CloudTrail and CloudWatch logs"
+
 // boardSpec is what a board knows of its table.
 type boardSpec struct {
-	kind   string // the format's name: waf, vpc, netfw, resolver
-	client string // the client's address
+	kind   string // the format's name: waf, vpc, netfw, resolver, …
+	client string // the client's address; "" when the logs have none (CloudWatch)
 	group  string // what the group picker lists
 	labels logformat.DashLabels
 	// base is a condition every row counted meets: VPC's NODATA and
@@ -125,6 +129,21 @@ var boardFilters = []struct{ key, what string }{
 	{"action", "action"}, {"rule", "rule"}, {"label", "label"}, {"host", "host"},
 	{"dest", "destination"}, {"port", "port"}, {"protocol", "protocol"}, {"interface", "network interface"},
 	{"domain", "domain"}, {"rcode", "response code"}, {"qtype", "record type"}, {"listener", "listener"},
+	{"service", "service"}, {"event", "API call"}, {"actor", "caller"}, {"region", "region"}, {"error", "error"},
+	{"level", "level"}, {"function", "function"}, {"stream", "log stream"}, {"pattern", "message"}, {"request", "request ID"},
+}
+
+// boardQueries are the boards' queries, by kind.
+var boardQueries = map[string]map[string]string{
+	"waf": wafQueries, "vpc": vpcQueries, "netfw": netfwQueries, "resolver": resolverQueries, "nlb": nlbQueries,
+}
+
+// boardLatest is what the latest panel keeps to, by kind: what was turned
+// away or went wrong.
+var boardLatest = map[string]string{
+	"waf": "action <> 'ALLOW'", "vpc": "action = 'REJECT'", "netfw": "log_type = 'alert'",
+	"resolver": "(rcode <> 'NOERROR' OR firewall_rule_action IS NOT NULL)",
+	"nlb":      nlbOutcome + " <> 'completed'",
 }
 
 func (f DashboardFilter) boardValue(key string) string {
@@ -153,6 +172,26 @@ func (f DashboardFilter) boardValue(key string) string {
 		return f.QType
 	case "listener":
 		return f.Listener
+	case "service":
+		return f.Service
+	case "event":
+		return f.Event
+	case "actor":
+		return f.Actor
+	case "region":
+		return f.Region
+	case "error":
+		return f.Error
+	case "level":
+		return f.Level
+	case "function":
+		return f.Function
+	case "stream":
+		return f.Stream
+	case "pattern":
+		return f.Pattern
+	case "request":
+		return f.Request
 	}
 	return ""
 }
@@ -181,6 +220,9 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 	}
 	if f.Group != "" {
 		w = append(w, b.group+" = "+lit(f.Group))
+	}
+	if b.client == "" && (f.ClientIP != "" || f.Country != "" || f.ASN != "") {
+		return nil, errors.New("these logs have no client address to filter by")
 	}
 	if f.ClientIP != "" {
 		w = append(w, "CAST("+b.client+" AS VARCHAR) = "+lit(f.ClientIP))
@@ -229,7 +271,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 			return nil, fmt.Errorf("the %s filter is not for %s", bf.what, table)
 		}
 		switch bf.key {
-		case "action", "protocol", "rcode", "qtype":
+		case "action", "protocol", "rcode", "qtype", "level":
 			w = append(w, "upper("+col+") = "+lit(strings.ToUpper(strings.TrimSpace(v))))
 		case "port":
 			n, err := strconv.Atoi(strings.TrimSpace(v))
@@ -264,7 +306,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 func (f DashboardFilter) boardOnly() error {
 	for _, bf := range boardFilters {
 		if f.boardValue(bf.key) != "" {
-			return fmt.Errorf("the %s filter is for the boards of AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver and NLB logs", bf.what)
+			return fmt.Errorf("the %s filter is for the boards of "+boardLogs, bf.what)
 		}
 	}
 	return nil
@@ -559,19 +601,18 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	prevWhere := strings.Join(append([]string{both}, sc.conds...), "\n  AND ")
 	// The latest panel shows what was turned away, unless an action is
-	// picked.
+	// picked, or something as narrow: one call, message or request.
 	latest := ""
-	if req.Filter.Action == "" && req.Filter.Rcode == "" {
-		latest = map[string]string{
-			"waf": "\n  AND action <> 'ALLOW'", "vpc": "\n  AND action = 'REJECT'", "netfw": "\n  AND log_type = 'alert'",
-			"resolver": "\n  AND (rcode <> 'NOERROR' OR firewall_rule_action IS NOT NULL)",
-			"nlb":      "\n  AND " + nlbOutcome + " <> 'completed'",
-		}[b.kind]
+	if f := req.Filter; f.Action == "" && f.Rcode == "" && f.Event == "" && f.Level == "" && f.Pattern == "" && f.Request == "" {
+		latest = "\n  AND " + boardLatest[b.kind]
 	}
 	// Two passes, so a filter value (filled last) is never read as a
 	// placeholder.
 	fields := strings.NewReplacer("{counted}", wafCounted, "{latest}", latest, "{path}", e.pathSQL(b.path), "{zone}", parentZone,
-		"{outcome}", nlbOutcome, "{nlb_tls}", nlbTLS, "{alert_name}", nlbAlertName, "{bytes}", nlbBytes)
+		"{outcome}", nlbOutcome, "{nlb_tls}", nlbTLS, "{alert_name}", nlbAlertName, "{bytes}", nlbBytes,
+		"{trail_outcome}", trailOutcome, "{trail_root}", trailRoot, "{trail_signin}", trailSignIn, "{trail_nomfa}", trailNoMFA,
+		"{trail_finding}", trailFinding, "{trail_rank}", trailRank, "{trail_resource}", trailResource, "{trail_on_user}", trailOnUser,
+		"{cw_kind}", cwKind, "{cw_pattern}", cwPattern, "{cw_report}", cwReport, "{cw_timeout}", cwTimeout, "{cw_crash}", cwCrash)
 	// fillFor fills in the rows: the range's, or side by side's.
 	fillFor := func(where, shift string) *strings.Replacer {
 		return strings.NewReplacer(
@@ -584,7 +625,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	fill := fillFor(where, "")
 	q := func(s string) string { return fill.Replace(fields.Replace(s)) }
-	src := map[string]map[string]string{"waf": wafQueries, "vpc": vpcQueries, "netfw": netfwQueries, "resolver": resolverQueries, "nlb": nlbQueries}[b.kind]
+	src := boardQueries[b.kind]
 	queries := make(map[string]string, len(src)+3)
 	for k, s := range src {
 		queries[k] = q(s)
@@ -641,7 +682,7 @@ LIMIT 50`, "{group}", b.group))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
-		wg       sync.WaitGroup
+		wg       = e.newQueryGroup()
 		mu       sync.Mutex
 		firstErr error
 	)
@@ -651,9 +692,7 @@ LIMIT 50`, "{group}", b.group))
 			cancel()
 		}
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		cs, err := e.infraChanges(ctx, from, to)
 		mu.Lock()
 		defer mu.Unlock()
@@ -662,11 +701,9 @@ LIMIT 50`, "{group}", b.group))
 			return
 		}
 		d.Changes = cs
-	}()
+	})
 	for name, q := range queries {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			res, err := e.Query(ctx, q, 10000, "")
 			mu.Lock()
 			defer mu.Unlock()
@@ -675,7 +712,7 @@ LIMIT 50`, "{group}", b.group))
 				return
 			}
 			d.Panels[name] = &DashboardPanel{SQL: q + ";", Result: res}
-		}()
+		})
 	}
 	wg.Wait()
 	if firstErr != nil {

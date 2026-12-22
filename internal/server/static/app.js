@@ -451,12 +451,12 @@
     stats.replaceChildren();
     const add = (label, value, cls, title) => stats.append(el("span", { class: cls || "", title: title || "" }, el("b", { text: value }), " " + label));
     const tables = s.tables || [];
-    // CloudTrail, CloudWatch and ALB connection logs are SQL only. The lists
-    // of formats below match logformat.HTTPLogs (a test checks).
+    // ALB connection logs are SQL only. The lists of formats below match
+    // logformat.HTTPLogs (a test checks).
     noDashboard = tables.length > 0 && !tables.some((t) => t.dashboard);
     const db = document.querySelector('.view-btn[data-view="dashboard"]');
     db.disabled = noDashboard;
-    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik, Cloudflare), AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver and NLB logs. These logs are for SQL." : "";
+    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik, Cloudflare), AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, NLB, CloudTrail and CloudWatch logs. These logs are for SQL." : "";
     noTrace = tables.length > 0 && !tables.some((t) => t.traceable);
     const tb = document.querySelector('.view-btn[data-view="trace"]');
     tb.disabled = noTrace;
@@ -1634,7 +1634,9 @@
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
   const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", listed: "Listed as", tls: "TLS", source: "Source", latency: "Response time",
     action: "Action", rule: "Rule", label: "Label", host: "Host", dest: "Destination", port: "Port", protocol: "Protocol", interface: "Interface",
-    domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener" };
+    domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener",
+    service: "Service", event: "Call", actor: "Who", region: "Region", error: "Error",
+    level: "Level", function: "Function", stream: "Log stream", pattern: "Message", request: "Request ID" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
@@ -1677,7 +1679,8 @@
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
-    "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype", "listener"];
+    "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype", "listener",
+    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -2788,7 +2791,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (!prevTotal || cur == null || prev == null) return el("span", { class: "delta muted", text: dashData.compare === "previous" ? "nothing before to compare" : "no logs then to compare" });
       let diff, text;
       if (kind === "pts") { diff = cur - prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff).toFixed(2)} pts`; }
-      else { if (!prev) return el("span", { class: "delta muted", text: "new" }); diff = (cur - prev) / prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff * 100).toFixed(0)}%`; }
+      else { if (!prev) return el("span", { class: "delta muted", text: cur ? "new" : "none " + compareName() }); diff = (cur - prev) / prev; text = `${diff >= 0 ? "+" : "−"}${Math.abs(diff * 100).toFixed(0)}%`; }
       const small = Math.abs(diff) < 0.05; // under 0.05 points, or under 5%
       const cls = small ? "muted" : bad === 0 ? "" : (diff > 0) === (bad > 0) ? "bad" : "good";
       return el("span", { class: "delta " + cls, title: "Compared with " + compareName(dashData, true), text: text + " " + compareName() });
@@ -3684,7 +3687,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const active = !p.trace && dash.filter[key] === String(value);
       const doc = tips && tips[String(value)] ? `${value}: ${tips[String(value)]}. ` : "";
       const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
-        p.static ? el("tr", { class: "static" }) :
+        p.static || (value == null && !p.rowKey) ? el("tr", { class: "static" }) :
         el("tr", { class: active ? "active" : "", title: doc + (active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`),
           onclick: () => { if (!active && known) addFilter(key, value === "" ? "" : value); } });
       r.forEach((v, i) => {
@@ -3707,7 +3710,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         tr.append(b ? el("td", { class: "act" }, b) : el("td", { class: "act" }));
       }
       if (whoisCol) {
-        const ip = key === "client_ip" && value != null && value !== "" ? String(value) : "";
+        // CloudTrail names an AWS service where it made the call: no address.
+        const ip = key === "client_ip" && value != null && value !== "" && !/\.amazonaws\.com$|^AWS Internal$/.test(value) ? String(value) : "";
         tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...(whoisOn() ? [whoisButton(ip)] : [])] : [])));
       }
       if (p.mark) p.mark(tr, res, r);
@@ -4023,8 +4027,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   // ------------------------------------------------------------ boards
-  // AWS WAF, VPC Flow Logs, Network Firewall and Route 53 Resolver logs:
-  // their own figures, charts and panels, on the dashboard's range, filters
+  // The logs that aren't HTTP requests (AWS WAF, VPC Flow Logs, CloudTrail
+  // and the others below): their own figures, charts and panels, on the dashboard's range, filters
   // and events. worst is the series the peak note under the charts names.
   const BOARD_SERIES = {
     waf: {
@@ -4066,6 +4070,22 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       line: [{ key: "p50_handshake_ms", label: "median", cls: "c-p50" }, { key: "p95_handshake_ms", label: "p95", cls: "c-p95" }],
       lineTitle: "TLS handshake time", lineFmt: (v) => v == null ? "–" : `${+Number(v).toFixed(v < 10 ? 1 : 0)} ms`,
       worst: "failed", none: "no handshake failed", most: "most failed",
+    },
+    cloudtrail: {
+      stack: [{ key: "reads", label: "reads", cls: "c-2xx" }, { key: "changes", label: "changes", cls: "c-p95" },
+        { key: "failed", label: "failed", cls: "c-4xx" }, { key: "denied", label: "denied", cls: "c-5xx" }],
+      stackTitle: "Calls", stackSub: "by how they went",
+      line: [{ key: "rDenied", label: "denied %", cls: "c-5xx" }, { key: "rFailed", label: "failed %", cls: "c-4xx" }],
+      lineTitle: "Denied and failed", lineFmt: (v) => fmtPct(v),
+      worst: "denied", none: "nothing denied", most: "most denied",
+    },
+    cloudwatch: {
+      stack: [{ key: "other", label: "other events", cls: "c-2xx" }, { key: "warnings", label: "warnings", cls: "c-4xx" },
+        { key: "errors", label: "errors", cls: "c-5xx" }],
+      stackTitle: "Events", stackSub: "by how serious they are",
+      line: [{ key: "rErrors", label: "errors %", cls: "c-5xx" }, { key: "rWarnings", label: "warnings %", cls: "c-4xx" }],
+      lineTitle: "Error rate", lineFmt: (v) => fmtPct(v),
+      worst: "errors", none: "no errors", most: "most errors",
     },
   };
   const latestTitle = (what, all) => () => dash.filter.action ? `Latest ${all}` : `Latest ${what}`;
@@ -4147,6 +4167,45 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "requests", title: latestTitle("failed connections and alerts", "connections"), key: "client_ip", valueCol: "client_ip", latest: true,
         hint: "Newest first, with the range and filters above (pick an outcome to see the rest). Click a row to see only that client." },
     ],
+    cloudtrail: [
+      { id: "findings", title: "Worth a look", key: "actor", valueCol: "actor", wide: true, bar: "calls",
+        hint: "Calls that worked and open the account up, hand out access or hide tracks, and sign-ins that failed: most serious kind first. Many are routine when you know who made them. Click one to see everything that caller did.",
+        empty: () => "No root use, sign-in trouble, or change to logging, access or keys in this range." },
+      { id: "changes", title: "What changed", key: "event", wide: true, bar: "calls",
+        hint: "Calls that changed something, by who made them, with how many things they changed and the one changed most. Click one to see only that call." },
+      { id: "denied", title: "Denied calls", key: "actor", wide: true, bar: "calls",
+        hint: "Calls their caller isn't allowed to make: a missing permission, or someone trying what they can reach. Click one to see only that caller.",
+        empty: () => "No call was denied in this range." },
+      { id: "actors", title: "Who made the calls", key: "actor", wide: true, bar: "calls",
+        hint: "A user, a role and its session, root, or an AWS service: those with the most changes first. Click one to see only its calls." },
+      { id: "errors", title: "Errors", key: "error", bar: "calls", hint: "Why calls were denied or failed. Click one to see only those calls.",
+        empty: () => "No call failed in this range." },
+      { id: "outcomes", title: "How calls went", key: "action", bar: "calls", hint: "Click one to see only those calls. Reads are left out of the latest calls until you do." },
+      { id: "services", title: "Services", key: "service", bar: "calls" },
+      { id: "events", title: "Calls", key: "event", bar: "calls" },
+      { id: "sources", title: "Where calls came from", key: "client_ip", wide: true, bar: "calls",
+        hint: "Addresses, or the AWS service that made the call for someone: the most denied first. Click one to see only its calls." },
+      { id: "regions", title: "Regions", key: "region", bar: "calls", hint: "Calls in a region you don't use are worth a look. IAM and other global services are in us-east-1." },
+      { id: "countries", title: "Countries", key: "country", bar: "calls", hint: () => geoHint("Where the addresses are, by GeoIP; - is private or unknown. Calls AWS services made are left out") },
+      { id: "requests", title: latestTitle("changes, sign-ins and failed calls", "calls"), key: "actor", valueCol: "actor", latest: true,
+        hint: "Newest first, with the range and filters above (pick an outcome or a call to see reads). Click a row to see only that caller." },
+    ],
+    cloudwatch: [
+      { id: "errors", title: "Errors and warnings", key: "pattern", wide: true, bar: "events", wrap: "pattern",
+        hint: "What events say, with # for numbers and IDs, so the same message is one row. before: how many there were in the period compared with, so 0 is new. Click one to see only its events.",
+        empty: () => "No errors or warnings in this range." },
+      { id: "functions", title: "Lambda functions", key: "function", wide: true, bar: "invocations",
+        hint: "Those with the most timeouts and crashes first. ms: how long invocations took. gb_seconds: what Lambda bills by. Peak memory near 100% means the function needs more. Click one to see only its events.",
+        empty: () => "No Lambda function's logs in this range." },
+      { id: "slowest", title: "Slowest invocations", key: "request", wide: true, bar: "duration_ms",
+        hint: "The Lambda invocations that took longest. Click one to see everything it logged.",
+        empty: () => "No Lambda invocation in this range." },
+      { id: "log_groups", title: "Log groups", key: "group", bar: "events", hint: "The most errors first. Click one to see only its events." },
+      { id: "levels", title: "Levels", key: "level", bar: "events", hint: "- is an event that names no level, such as Lambda's own" },
+      { id: "streams", title: "Log streams", key: "stream", wide: true, bar: "events", hint: "One container, or one copy of a function: errors in only one point at it, not at the code" },
+      { id: "requests", title: () => ["action", "level", "pattern", "request"].some((k) => dash.filter[k]) ? "Latest events" : "Latest errors and warnings", static: true, latest: true, wrap: "message",
+        hint: "Newest first, with the range and filters above (pick a level or a message to see others). Long messages are cut: open it in SQL for all of one." },
+    ],
   };
 
   function boardPoints() {
@@ -4161,6 +4220,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (dashData.kind === "resolver") {
         p.rNx = rate(p.nxdomain, p.queries);
         p.rServ = rate(p.servfail, p.queries);
+      }
+      if (dashData.kind === "cloudtrail") {
+        p.rDenied = rate(p.denied, p.calls);
+        p.rFailed = rate(p.failed, p.calls);
+      }
+      if (dashData.kind === "cloudwatch") {
+        p.rErrors = rate(p.errors, p.events);
+        p.rWarnings = rate(p.warnings, p.events);
       }
       p.total = spec.stack.reduce((a, x) => a + (p[x.key] || 0), 0); // the stack's height
 
@@ -4263,6 +4330,36 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       tile("DNS Firewall", fmtCompact(num(t.blocked)), `blocked · ${fmtInt(num(t.alerted))} flagged`, delta(num(t.blocked), num(t.prev_blocked), "rel", 0));
       return;
     }
+    if (dashData.kind === "cloudtrail") {
+      const c = num(t.calls), prev = num(t.prev_calls);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const rd = rate(num(t.denied), c), pd = rate(num(t.prev_denied), prev);
+      const signins = [num(t.failed_signins) ? `${fmtInt(num(t.failed_signins))} failed` : "", num(t.nomfa_signins) ? `${fmtInt(num(t.nomfa_signins))} without MFA` : ""].filter(Boolean);
+      tile("Calls", fmtCompact(c), `${many(num(t.actors), "caller", "callers")} · ${many(num(t.services), "service", "services")}`, delta(c, prev, "rel", 0));
+      tile("Changes", fmtCompact(num(t.changes)), `by ${many(num(t.changers), "caller", "callers")}`, delta(num(t.changes), num(t.prev_changes), "rel", 0));
+      tile("Denied", fmtPct(rd), `${many(num(t.denied), "call", "calls")} · ${many(num(t.denied_actors), "caller", "callers")}`, delta(rd, pd, "pts", 1), rd >= 10 ? "alert" : "");
+      tile("Other failures", fmtCompact(num(t.failed)), `${share(num(t.failed), c)} of calls`, delta(num(t.failed), num(t.prev_failed), "rel", 1));
+      tile("Root user", fmtCompact(num(t.root)), num(t.root) ? "calls: use a role instead" : "not used", delta(num(t.root), num(t.prev_root), "rel", 1), num(t.root) ? "alert" : "");
+      tile("Console sign-ins", fmtCompact(num(t.signins)), signins.length ? signins.join(" · ") : "none failed", delta(num(t.signins), num(t.prev_signins), "rel", 0), num(t.nomfa_signins) ? "alert" : "");
+      return;
+    }
+    if (dashData.kind === "cloudwatch") {
+      const ev = num(t.events), prev = num(t.prev_events);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const re = rate(num(t.errors), ev), pe = rate(num(t.prev_errors), prev);
+      tile("Events", fmtCompact(ev), `${many(num(t.log_groups), "log group", "log groups")}`, delta(ev, prev, "rel", 0));
+      tile("Errors", fmtCompact(num(t.errors)), `${fmtPct(re)} of events · ${many(num(t.error_groups), "log group", "log groups")}`, delta(re, pe, "pts", 1), re >= 5 ? "alert" : "");
+      tile("Warnings", fmtCompact(num(t.warnings)), `${share(num(t.warnings), ev)} of events`, delta(num(t.warnings), num(t.prev_warnings), "rel", 1));
+      tile("Messages", fmtBytes(num(t.bytes)), "of text", delta(num(t.bytes), num(t.prev_bytes), "rel", 0));
+      if (num(t.invocations)) {
+        const bad = num(t.timeouts) + num(t.crashes);
+        const ms = (v) => v == null ? "–" : fmtMs(num(v));
+        tile("Lambda invocations", fmtCompact(num(t.invocations)), `${many(num(t.functions), "function", "functions")} · ${many(num(t.cold_starts), "cold start", "cold starts")}`, delta(num(t.invocations), num(t.prev_invocations), "rel", 0));
+        tile("Lambda duration", ms(t.p95_ms), `p95 · median ${ms(t.p50_ms)}`, delta(num(t.p95_ms), num(t.prev_p95_ms), "rel", 1));
+        tile("Timeouts and crashes", fmtCompact(bad), `${many(num(t.timeouts), "timeout", "timeouts")} · ${many(num(t.crashes), "crash", "crashes")}`, delta(bad, num(t.prev_lambda_failed), "rel", 1), bad ? "alert" : "");
+      }
+      return;
+    }
     const flows = num(t.flows), prev = num(t.prev_flows);
     const { delta, tile } = kpiKit($("dash-kpis"), prev);
     const rr = rate(num(t.rejected), flows), pr = rate(num(t.prev_rejected), prev);
@@ -4274,7 +4371,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   function boardTip(ev, p, end) {
     const spec = BOARD_SERIES[dashData.kind];
-    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"] }[dashData.kind] || ["", ""];
+    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"],
+      cloudtrail: ["Calls", "calls"], cloudwatch: ["Events", "events"] }[dashData.kind] || ["", ""];
     const total = [label, p[key] || 0];
     showTip(ev,
       el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
@@ -4286,6 +4384,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...(p.alert_sources ? [tipRow("", "sources raising alerts", fmtInt(p.alert_sources))] : []),
       ...(p.nxdomain_clients ? [tipRow("", "clients getting NXDOMAIN", fmtInt(p.nxdomain_clients))] : []),
       ...(p.failed_clients ? [tipRow("", "clients whose handshakes failed", fmtInt(p.failed_clients))] : []),
+      ...(p.denied_actors ? [tipRow("", "callers denied", fmtInt(p.denied_actors))] : []),
+      ...(p.invocations ? [tipRow("", "Lambda invocations", fmtInt(p.invocations) + (p.p95_ms == null ? "" : `, p95 ${fmtMs(p.p95_ms)}`))] : []),
       ...sideTip(p, p.side ? [[label, fmtInt(p.side[key] || 0)], ...spec.stack.filter((x) => p.side[x.key]).map((x) => [x.label, fmtInt(p.side[x.key])]),
         ...spec.line.map((x) => [x.label, spec.lineFmt(p.side[x.key])])] : []),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)

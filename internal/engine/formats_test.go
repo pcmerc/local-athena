@@ -527,14 +527,14 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 			if tg := d.Panels["targets"].Result; tg.Columns[0] != c.target {
 				t.Errorf("%s: targets panel columns %v", d.Table, tg.Columns)
 			}
-			// nlb_logs is on its board.
-			if len(d.Tables) != 9 || d.Labels.Group == "" || d.Kind != "http" {
+			// nlb_logs and cloudtrail_logs are on their boards.
+			if len(d.Tables) != 10 || d.Labels.Group == "" || d.Kind != "http" {
 				t.Errorf("%s: tables %v labels %+v", d.Table, d.Tables, d.Labels)
 			}
 		}
 	}
-	if _, err := e.Dashboard(ctx, DashboardRequest{Table: "cloudtrail_logs"}); err == nil || !strings.Contains(err.Error(), "cloudfront_logs") {
-		t.Errorf("dashboard of a CloudTrail table: %v", err)
+	if _, err := e.Dashboard(ctx, DashboardRequest{Table: "no_logs"}); err == nil || !strings.Contains(err.Error(), "cloudfront_logs") {
+		t.Errorf("dashboard of a table there isn't: %v", err)
 	}
 
 	// With summaries, a long range reads them, in every format, to the
@@ -584,8 +584,20 @@ func TestDashboardEveryHTTPFormat(t *testing.T) {
 	if _, err := e3.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e3.Dashboard(ctx, DashboardRequest{}); !errors.Is(err, ErrNoDashboard) {
+	if d, err := e3.Dashboard(ctx, DashboardRequest{}); err != nil || d.Kind != "cloudtrail" {
 		t.Errorf("CloudTrail-only dashboard: %v", err)
+	}
+	// ALB connection logs are for SQL.
+	connOnly := t.TempDir()
+	if _, err := sample.Write(connOnly, sample.Options{Days: 1, Rows: 20, FilesPerDay: 1, Format: "alb-conn"}); err != nil {
+		t.Fatal(err)
+	}
+	e4 := open(t, Options{Source: connOnly})
+	if _, err := e4.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e4.Dashboard(ctx, DashboardRequest{}); !errors.Is(err, ErrNoDashboard) {
+		t.Errorf("dashboard of ALB connection logs: %v", err)
 	}
 }
 
@@ -620,7 +632,9 @@ func TestSampleEveryFormat(t *testing.T) {
 		tot := d.Panels["totals"].Result
 		// The boards' incidents: a botnet the WAF blocks, a port scan, an
 		// instance's calls home the firewall blocks, the same instance
-		// sending data out in DNS lookups, and an NLB's expired certificate.
+		// sending data out in DNS lookups, an NLB's expired certificate, calls
+		// an account may not make, and a function that can't reach its
+		// database.
 		bad, all := "s5xx", "requests"
 		switch d.Kind {
 		case "waf":
@@ -633,6 +647,10 @@ func TestSampleEveryFormat(t *testing.T) {
 			bad, all = "nxdomain", "queries"
 		case "nlb":
 			bad, all = "failed", "connections"
+		case "cloudtrail":
+			bad, all = "denied", "calls"
+		case "cloudwatch":
+			bad, all = "timeouts", "events"
 		}
 		if n, of := col(t, tot, 0, bad), col(t, tot, 0, all); n == "0" || of == "0" {
 			t.Errorf("%s: no incident in the dashboard: %s %s of %s", ts.Table, n, bad, of)
