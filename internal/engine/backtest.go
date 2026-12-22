@@ -38,7 +38,7 @@ var (
 	ErrBacktestTable = errors.New("alert rules are tested on HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway)")
 	// ErrBacktestCostTable is returned when there are no logs with a cost
 	// estimate to test a cost rule on.
-	ErrBacktestCostTable = errors.New("cost rules are tested on ALB, NLB, Classic ELB and CloudFront logs")
+	ErrBacktestCostTable = errors.New("cost rules are tested on ALB, NLB, Classic ELB, CloudFront and API Gateway logs")
 	// ErrBacktestRange: the stretch to replay ends before it starts.
 	ErrBacktestRange = errors.New("the stretch to test over ends before it starts")
 )

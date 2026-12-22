@@ -46,17 +46,21 @@ import (
 //
 // CloudFront bills the bytes it sends to viewers, at the price of the edge
 // location's region and in tiers by the month's volume, and every HTTP and
-// HTTPS request.
+// HTTPS request. Its real-time logs are estimated the same way, scaled up
+// by --realtime-sampling, with the charge for each log line.
+//
+// API Gateway bills requests and WebSocket messages: see apigwCost.
 
 // costKinds are the tables a cost estimate knows, by format.
-var costKinds = map[string]string{"alb": "alb", "nlb": "nlb", "elb": "elb", "cloudfront": "cloudfront"}
+var costKinds = map[string]string{"alb": "alb", "nlb": "nlb", "elb": "elb", "cloudfront": "cloudfront",
+	"cloudfront-realtime": "cloudfront", "apigw": "apigw"}
 
 // CostKind is the estimate a table of this format gets ("alb", "nlb",
-// "elb" or "cloudfront"), or "".
+// "elb", "cloudfront" or "apigw"), or "".
 func CostKind(format string) string { return costKinds[format] }
 
 // CostTables are the tables a cost estimate is made for: ALB, NLB, Classic
-// ELB and CloudFront logs.
+// ELB, CloudFront (and its real-time) and API Gateway logs.
 func (e *Engine) CostTables() []string {
 	var out []string
 	for _, t := range e.tablesNow() {
@@ -85,7 +89,7 @@ const (
 
 // Cost is an estimate of what the traffic in a range cost.
 type Cost struct {
-	Kind  string `json:"kind"` // alb, nlb, elb or cloudfront
+	Kind  string `json:"kind"` // alb, nlb, elb, cloudfront or apigw
 	Table string `json:"table"`
 	From  string `json:"from"`
 	To    string `json:"to"`
@@ -106,6 +110,10 @@ type Cost struct {
 	// Ignored are filters the estimate leaves out: a load balancer is
 	// billed for all it carries.
 	Ignored []string `json:"ignored,omitempty"`
+	// Realtime: from CloudFront's real-time logs; Sampling is the percent
+	// of requests they hold, as --realtime-sampling gives it (0: all).
+	Realtime bool `json:"realtime,omitempty"`
+	Sampling int  `json:"sampling,omitempty"`
 }
 
 // CostItem is one load balancer's or distribution's cost.
@@ -141,6 +149,19 @@ type CostItem struct {
 	TransferCost float64      `json:"transfer_cost,omitempty"`
 	RequestCost  float64      `json:"request_cost,omitempty"`
 	Regions      []CostRegion `json:"regions,omitempty"`
+
+	// CloudFront real-time logs: the log lines, and their cost.
+	LogLines int64   `json:"log_lines,omitempty"`
+	LogCost  float64 `json:"log_cost,omitempty"`
+
+	// API Gateway: the kind of API (REST, HTTP or WebSocket), whether the
+	// logs didn't say and it is priced as REST, what is billed (requests,
+	// or a WebSocket API's messages) and its price a million, on average.
+	// The cost is RequestCost.
+	APIType     string  `json:"api_type,omitempty"`
+	KindGuessed bool    `json:"kind_guessed,omitempty"`
+	Billed      int64   `json:"billed,omitempty"`
+	PerMillion  float64 `json:"per_million,omitempty"`
 }
 
 // CostRegion is a distribution's traffic from one CloudFront pricing region.
@@ -187,7 +208,8 @@ type costTarget struct {
 // distribution) and source filters as conditions on the table, those an
 // estimate applies, with their values bound as parameters in args.
 func (e *Engine) costScope(ctx context.Context, req DashboardRequest, args *sqlArgs) (*costTarget, []string, error) {
-	// NLB logs have no dashboard: their own range and filters.
+	// NLB logs have a board, not the HTTP dashboard: their own range, and
+	// only the load balancer and source filters.
 	for _, t := range e.tablesNow() {
 		if req.Table == "" || !strings.EqualFold(req.Table, t.name) || t.format.Dash != nil || !costable(t) {
 			continue
@@ -253,6 +275,8 @@ func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string, arg
 		err = e.elbCost(ctx, c, sc, where, args)
 	case "cloudfront":
 		err = e.cloudFrontCost(ctx, c, sc, where, args)
+	case "apigw":
+		err = e.apigwCost(ctx, c, sc, where, args)
 	}
 	if err != nil {
 		return nil, err
@@ -705,14 +729,27 @@ ORDER BY 1, 2`, sc.tbl.name, where, lbRegion())
 func (e *Engine) cloudFrontCost(ctx context.Context, c *Cost, sc *costTarget, where string, args sqlArgs) error {
 	t := sc.tbl.name
 	group := sc.spec.Group
+	// Real-time logs have the fields their configuration picked, NULL for
+	// the rest: a request whose protocol isn't logged is priced as HTTPS.
+	// The lines are a sample, at the rate --realtime-sampling gives.
+	realtime := sc.tbl.format.Name == "cloudfront-realtime"
+	https, scale := "lower(request_protocol) IN ('https', 'wss')", 1.0
+	if realtime {
+		https = "coalesce(lower(request_protocol), 'https') IN ('https', 'wss')"
+		c.Realtime = true
+		if n := e.opts.RealtimeSampling; n > 0 && n < 100 {
+			c.Sampling, scale = n, 100/float64(n)
+		}
+	}
 	q := fmt.Sprintf(`SELECT coalesce(CAST(%[3]s AS VARCHAR), '') AS dist, upper(left(location, 3)) AS edge,
        time_bucket(INTERVAL 1 HOUR, time) AS hour,
        count(*) AS requests,
-       count(*) FILTER (WHERE lower(request_protocol) IN ('https', 'wss')) AS https,
-       coalesce(sum(bytes), 0)::BIGINT AS bytes
+       count(*) FILTER (WHERE %[4]s) AS https,
+       coalesce(sum(bytes), 0)::BIGINT AS bytes,
+       count(bytes) AS with_bytes, count(request_protocol) AS with_protocol
 FROM %[1]s
 WHERE %[2]s
-GROUP BY ALL`, t, where, group)
+GROUP BY ALL`, t, where, group, https)
 	rows, err := e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
@@ -725,16 +762,26 @@ GROUP BY ALL`, t, where, group)
 	}
 	totals := map[key]*cfAgg{}
 	perHour := map[hourKey]*cfAgg{}
-	unknown := int64(0)
+	unknown, noEdge := int64(0), int64(0)
 	var unknownEdges []string
 	seenEdge := map[string]bool{}
+	var lines, withBytes, withProtocol int64
 	for rows.Next() {
 		var dist string
 		var edge *string
 		var hour time.Time
 		var a cfAgg
-		if err := rows.Scan(&dist, &edge, &hour, &a.requests, &a.https, &a.bytes); err != nil {
+		var wb, wp int64
+		if err := rows.Scan(&dist, &edge, &hour, &a.requests, &a.https, &a.bytes, &wb, &wp); err != nil {
 			return err
+		}
+		lines, withBytes, withProtocol = lines+a.requests, withBytes+wb, withProtocol+wp
+		if realtime {
+			// Each line is 1/scale of the requests, and their bytes.
+			a.lines = a.requests
+			a.requests = int64(math.Round(float64(a.requests) * scale))
+			a.https = int64(math.Round(float64(a.https) * scale))
+			a.bytes = int64(math.Round(float64(a.bytes) * scale))
 		}
 		code := ""
 		if edge != nil {
@@ -742,7 +789,11 @@ GROUP BY ALL`, t, where, group)
 		}
 		if code == "" {
 			code = cfDefaultRegion
-			unknown += a.requests
+			if realtime && (edge == nil || *edge == "") {
+				noEdge += a.lines
+			} else {
+				unknown += a.requests
+			}
 			if edge != nil && *edge != "" && !seenEdge[*edge] && len(unknownEdges) < 10 {
 				seenEdge[*edge] = true
 				unknownEdges = append(unknownEdges, *edge)
@@ -753,6 +804,7 @@ GROUP BY ALL`, t, where, group)
 			m.requests += a.requests
 			m.https += a.https
 			m.bytes += a.bytes
+			m.lines += a.lines
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -805,7 +857,9 @@ GROUP BY ALL`, t, where, group)
 		it.Bytes += a.bytes
 		it.TransferCost += tr
 		it.RequestCost += rq
-		it.Total += tr + rq
+		it.LogLines += a.lines
+		it.LogCost += float64(a.lines) * cfLogLine
+		it.Total += tr + rq + float64(a.lines)*cfLogLine
 	}
 	sort.Strings(order)
 	for _, d := range order {
@@ -827,7 +881,7 @@ GROUP BY ALL`, t, where, group)
 	for k, a := range perHour {
 		if i, ok := idx[k.hour]; ok {
 			tr, rq := cost(k.region, a)
-			c.Series[i].Cost += tr + rq
+			c.Series[i].Cost += tr + rq + float64(a.lines)*cfLogLine
 		}
 	}
 
@@ -841,7 +895,11 @@ GROUP BY ALL`, t, where, group)
 		"Data out is the bytes sent to viewers, priced by the region of the edge location that sent them.",
 		"The volume tier is the one this rate would reach in a month (730 hours) of one region's data out; with more traffic in the account, a GB costs less.",
 		"WebSocket traffic (ws, wss) is priced as HTTP and HTTPS requests.",
-		"Not counted: the free 1 TB and 10,000,000 requests a month, flat-rate plans and savings bundles, data to the origin, invalidations, functions, Lambda@Edge, Origin Shield, field-level encryption and real-time logs.",
+	}
+	if !realtime {
+		c.Assumptions = append(c.Assumptions, "Not counted: the free 1 TB and 10,000,000 requests a month, flat-rate plans and savings bundles, data to the origin, invalidations, functions, Lambda@Edge, Origin Shield, field-level encryption and real-time logs.")
+	} else {
+		c.Assumptions = append(c.Assumptions, realtimeNotes(c.Sampling, lines, withBytes, withProtocol, noEdge)...)
 	}
 	if unknown > 0 {
 		s := fmt.Sprintf("%d requests came from edge locations not in the built-in list (%s): priced as %s.", unknown, strings.Join(unknownEdges, ", "), cfPrices[cfDefaultRegion].Name)
@@ -850,8 +908,38 @@ GROUP BY ALL`, t, where, group)
 	return nil
 }
 
-// cfAgg is CloudFront traffic: requests, the HTTPS of them, bytes out.
-type cfAgg struct{ requests, https, bytes int64 }
+// cfLogLine is what CloudFront charges a real-time log line: $0.01 a
+// million.
+const cfLogLine = 0.01 / 1e6
+
+// realtimeNotes are what an estimate from real-time logs takes as given:
+// the sampling, what lines (of lines) had no bytes (with only withBytes
+// having them), no protocol, or no edge location.
+func realtimeNotes(sampling int, lines, withBytes, withProtocol, noEdge int64) []string {
+	var out []string
+	if sampling > 0 {
+		out = append(out, fmt.Sprintf("--realtime-sampling %d: the real-time logs hold %d%% of the requests, so each line counts as %s requests, its bytes as many times.",
+			sampling, sampling, strings.TrimSuffix(fmt.Sprintf("%.2f", 100/float64(sampling)), ".00")))
+	} else {
+		out = append(out, "Every request is taken to be in the real-time logs. If their configuration samples (a sampling rate under 100%), this is low: give the rate with --realtime-sampling.")
+	}
+	if lines > 0 && withBytes == 0 {
+		out = append(out, "The real-time logs have no sc-bytes, so data out isn't counted: add sc-bytes to the real-time log configuration to count it.")
+	} else if withBytes < lines {
+		out = append(out, fmt.Sprintf("%s of the %s lines have no sc-bytes: their data out isn't counted.", commas(lines-withBytes), commas(lines)))
+	}
+	if withProtocol < lines {
+		out = append(out, fmt.Sprintf("%s of the %s lines have no cs-protocol: priced as HTTPS, the costlier.", commas(lines-withProtocol), commas(lines)))
+	}
+	if noEdge > 0 {
+		out = append(out, fmt.Sprintf("%s of the lines have no x-edge-location: priced as %s.", commas(noEdge), cfPrices[cfDefaultRegion].Name))
+	}
+	return append(out, "Real-time logs cost $0.01 a million lines, counted here. Not counted: the Kinesis data stream they go to, the free 1 TB and 10,000,000 requests a month, flat-rate plans and savings bundles, data to the origin, invalidations, functions, Lambda@Edge, Origin Shield and field-level encryption.")
+}
+
+// cfAgg is CloudFront traffic: requests, the HTTPS of them, bytes out;
+// and for real-time logs, the lines they came to.
+type cfAgg struct{ requests, https, bytes, lines int64 }
 
 func get[K comparable](m map[K]*cfAgg, k K) *cfAgg {
 	a := m[k]

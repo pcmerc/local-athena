@@ -75,7 +75,7 @@ Usage:
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
   local-athena replay <source> --base URL > replay.js  a k6 load test that sends a range's requests again
-  local-athena cost <source> [flags]                  what an ALB's or CloudFront's traffic cost on AWS, at list prices
+  local-athena cost <source> [flags]                  what load balancers', CloudFront's or API Gateway's traffic cost on AWS, at list prices
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download [LISTS]...           fetch crawler and cloud IP ranges, and known-bad and Tor exit lists
@@ -276,6 +276,8 @@ type cli struct {
 	nlbPrice    string
 	elbPrice    string
 	cfPrice     string
+	apigwPrice  string
+	rtSampling  int
 	redact      bool
 
 	teamAddr string
@@ -350,6 +352,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.nlbPrice, "nlb-price", "", "the NLB `prices` the cost command uses, in dollars an hour and an NLCU-hour, such as 0.0225,0.006 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
 	fs.StringVar(&c.elbPrice, "elb-price", "", "the Classic Load Balancer `prices` the cost panel and the cost command use, in dollars an hour and a GB processed, such as 0.025,0.008 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
 	fs.StringVar(&c.cfPrice, "cloudfront-price", "", "the CloudFront `prices` the cost panel and the cost command use, in dollars a GB out and 10,000 HTTPS and HTTP requests, such as 0.085,0.01,0.0075 (default: AWS's pay-as-you-go list prices of "+engine.CostPricesAsOf+", by each edge location's region and volume)")
+	fs.StringVar(&c.apigwPrice, "apigw-price", "", "the API Gateway `prices` the cost panel and the cost command use, in dollars a million REST API requests, HTTP API requests and WebSocket messages, such as 3.5,1,1 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each API's region and the month's count)")
+	fs.IntVar(&c.rtSampling, "realtime-sampling", 0, "the `percent` of requests CloudFront's real-time logs sample (their configuration's sampling rate, 1 to 100), so the cost panel and the cost command count them up: with 10, each line is 10 requests (default: they hold every request)")
 	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or the sign-in that \"ant auth login\" saved")
 	fs.StringVar(&c.teamAddr, "team", "", "team mode: also serve the web UI at this `address` (such as :8643, or 192.168.1.20:8643), over HTTPS only, to the people on the team list (local-athena team add NAME), each with a link of their own and the rights you gave them; every request there goes to an access log")
 	fs.StringVar(&c.teamCert, "team-cert", "", "with --team: the certificate `file` (PEM) to serve, from your CA or mkcert, say, with --team-key (default: a self-signed one kept in --team-dir, whose fingerprint is printed for teammates to check)")
@@ -786,6 +790,8 @@ func runMain(args []string, mode string) error {
 			notifier.Send(alertMessage(a, notifySource, time.Now()))
 		},
 	}
+	// --realtime-sampling: the percent the real-time logs hold.
+	opts.RealtimeSampling = c.rtSampling
 	interactive := term.IsTerminal(int(os.Stderr.Fd()))
 	specs, err := parseSourceSpecs(pos)
 	if err != nil {
@@ -1346,10 +1352,10 @@ func (c *cli) exportFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every log table)")
 }
 
-// costPrices are --alb-price, --nlb-price, --elb-price and
-// --cloudfront-price, nil for none.
+// costPrices are --alb-price, --nlb-price, --elb-price,
+// --cloudfront-price and --apigw-price, nil for none.
 func (c cli) costPrices() (*engine.CostPrices, error) {
-	if c.albPrice == "" && c.nlbPrice == "" && c.elbPrice == "" && c.cfPrice == "" {
+	if c.albPrice == "" && c.nlbPrice == "" && c.elbPrice == "" && c.cfPrice == "" && c.apigwPrice == "" {
 		return nil, nil
 	}
 	p := &engine.CostPrices{}
@@ -1374,6 +1380,11 @@ func (c cli) costPrices() (*engine.CostPrices, error) {
 			return nil, err
 		}
 	}
+	if c.apigwPrice != "" {
+		if p.APIGW, err = engine.ParseAPIGWPrice(c.apigwPrice); err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
 }
 
@@ -1384,6 +1395,9 @@ func checkRedactAndCost(c cli) error {
 	}
 	if !(c.athenaPrice > 0 && c.athenaPrice <= 1000) {
 		return errors.New("--athena-price: dollars a TB scanned, more than 0 and at most 1000")
+	}
+	if c.rtSampling < 0 || c.rtSampling > 100 {
+		return errors.New("--realtime-sampling: the percent of requests the real-time logs sample, 1 to 100")
 	}
 	return nil
 }

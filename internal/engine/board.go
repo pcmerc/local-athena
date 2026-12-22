@@ -35,6 +35,9 @@ type boardSpec struct {
 	path    string // the request path (WAF), for the path filter
 	ua      string // the user agent (WAF)
 	country string // a country column the logs have (WAF), else GeoIP's
+	// tls is the TLS version as the HTTP logs name it (TLSv1.2), for the
+	// TLS filter (NLB); "" when the logs have none.
+	tls string
 }
 
 // wafCounted: the request matched a COUNT rule, in the web ACL or a rule
@@ -88,6 +91,20 @@ var boards = map[string]*boardSpec{
 			"protocol": "proto",
 		},
 	},
+	"nlb": {
+		kind:   "nlb",
+		client: "client_ip",
+		group:  "elb",
+		labels: logformat.DashLabels{Group: "Load balancer", GroupAll: "All load balancers"},
+		filters: map[string]string{
+			"action":   nlbOutcome, // completed, failed or alert
+			"host":     "coalesce(domain_name, '-')",
+			"dest":     "coalesce(CAST(target_ip AS VARCHAR), '-')",
+			"port":     "target_port",
+			"listener": "listener_id",
+		},
+		tls: nlbTLS,
+	},
 	"resolver": {
 		kind:   "resolver",
 		client: "srcaddr",
@@ -107,7 +124,7 @@ var boards = map[string]*boardSpec{
 var boardFilters = []struct{ key, what string }{
 	{"action", "action"}, {"rule", "rule"}, {"label", "label"}, {"host", "host"},
 	{"dest", "destination"}, {"port", "port"}, {"protocol", "protocol"}, {"interface", "network interface"},
-	{"domain", "domain"}, {"rcode", "response code"}, {"qtype", "record type"},
+	{"domain", "domain"}, {"rcode", "response code"}, {"qtype", "record type"}, {"listener", "listener"},
 }
 
 func (f DashboardFilter) boardValue(key string) string {
@@ -134,6 +151,8 @@ func (f DashboardFilter) boardValue(key string) string {
 		return f.Rcode
 	case "qtype":
 		return f.QType
+	case "listener":
+		return f.Listener
 	}
 	return ""
 }
@@ -149,9 +168,16 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 	for _, hf := range []struct{ what, v string }{
 		{"target", f.Target}, {"status", f.Status}, {"TLS", f.TLS}, {"response-time", f.Latency},
 	} {
-		if hf.v != "" {
+		if hf.v != "" && !(hf.what == "TLS" && b.tls != "") {
 			return nil, fmt.Errorf("the %s filter is for HTTP logs, not %s", hf.what, table)
 		}
+	}
+	if f.TLS != "" {
+		cond, ok := tlsVersions[f.TLS]
+		if !ok {
+			return nil, fmt.Errorf("TLS filter %q: use SSLv3, TLSv1, TLSv1.1, TLSv1.2, TLSv1.3 or none", f.TLS)
+		}
+		w = append(w, "("+b.tls+") "+cond)
 	}
 	if f.Group != "" {
 		w = append(w, b.group+" = "+lit(f.Group))
@@ -238,7 +264,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 func (f DashboardFilter) boardOnly() error {
 	for _, bf := range boardFilters {
 		if f.boardValue(bf.key) != "" {
-			return fmt.Errorf("the %s filter is for the boards of AWS WAF, VPC Flow Logs, Network Firewall and Route 53 Resolver logs", bf.what)
+			return fmt.Errorf("the %s filter is for the boards of AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver and NLB logs", bf.what)
 		}
 	}
 	return nil
@@ -539,11 +565,13 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 		latest = map[string]string{
 			"waf": "\n  AND action <> 'ALLOW'", "vpc": "\n  AND action = 'REJECT'", "netfw": "\n  AND log_type = 'alert'",
 			"resolver": "\n  AND (rcode <> 'NOERROR' OR firewall_rule_action IS NOT NULL)",
+			"nlb":      "\n  AND " + nlbOutcome + " <> 'completed'",
 		}[b.kind]
 	}
 	// Two passes, so a filter value (filled last) is never read as a
 	// placeholder.
-	fields := strings.NewReplacer("{counted}", wafCounted, "{latest}", latest, "{path}", e.pathSQL(b.path), "{zone}", parentZone)
+	fields := strings.NewReplacer("{counted}", wafCounted, "{latest}", latest, "{path}", e.pathSQL(b.path), "{zone}", parentZone,
+		"{outcome}", nlbOutcome, "{nlb_tls}", nlbTLS, "{alert_name}", nlbAlertName, "{bytes}", nlbBytes)
 	// fillFor fills in the rows: the range's, or side by side's.
 	fillFor := func(where, shift string) *strings.Replacer {
 		return strings.NewReplacer(
@@ -556,7 +584,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	fill := fillFor(where, "")
 	q := func(s string) string { return fill.Replace(fields.Replace(s)) }
-	src := map[string]map[string]string{"waf": wafQueries, "vpc": vpcQueries, "netfw": netfwQueries, "resolver": resolverQueries}[b.kind]
+	src := map[string]map[string]string{"waf": wafQueries, "vpc": vpcQueries, "netfw": netfwQueries, "resolver": resolverQueries, "nlb": nlbQueries}[b.kind]
 	queries := make(map[string]string, len(src)+3)
 	for k, s := range src {
 		queries[k] = q(s)

@@ -1328,11 +1328,18 @@
   // /api/status (cheap: it runs no query) to see when, then catches up: the
   // figures at the top, the table list if it changed, and a dashboard whose
   // range ends at the newest log. A fixed range (from … to) is left alone.
-  let dataGen = 0, pollTimer = null, polling = false, freshTimer;
-  const autoRefresh = () => store.get("auto-refresh", true) !== false;
-  $("dash-auto").checked = autoRefresh();
+  let dataGen = 0, pollTimer = null, polling = false, freshTimer, autoTimer = null, lastDashLoad = 0;
+  // Auto-refresh: -1 off, 0 as new logs come in, else at most every so
+  // many seconds. It was on or off once, and stored as true or false.
+  const AUTO_EVERY = [-1, 0, 30, 60, 300, 900];
+  const autoEvery = () => {
+    const v = store.get("auto-refresh", 0);
+    const n = v === false ? -1 : v === true ? 0 : Number(v);
+    return AUTO_EVERY.includes(n) ? n : 0;
+  };
+  $("dash-auto").value = String(autoEvery());
   $("dash-auto").addEventListener("change", (e) => {
-    store.set("auto-refresh", e.target.checked);
+    store.set("auto-refresh", AUTO_EVERY.includes(Number(e.target.value)) ? Number(e.target.value) : 0);
     catchUpDashboard();
   });
   const hms = (d) => hhmm(d) + ":" + pad2(d.getUTCSeconds());
@@ -1559,7 +1566,17 @@
   const dashBusy = () => !$("dash-tip").classList.contains("hidden") || !$("report-menu").classList.contains("hidden") ||
     !!document.querySelector("#dash-charts .selection:not(.hidden)");
   function catchUpDashboard() {
-    if (!dashStale || view !== "dashboard" || !autoRefresh() || !followsNewest() || dashCtrl || dashBusy()) return;
+    clearTimeout(autoTimer);
+    autoTimer = null;
+    const every = autoEvery();
+    if (!dashStale || view !== "dashboard" || every < 0 || !followsNewest() || dashCtrl || dashBusy()) return;
+    // At most every so often: wait out the rest of the time since the last
+    // load, then look again.
+    const wait = every * 1000 - (Date.now() - lastDashLoad);
+    if (every > 0 && wait > 0) {
+      autoTimer = setTimeout(catchUpDashboard, wait + 50);
+      return;
+    }
     loadDashboard(true);
   }
 
@@ -1597,7 +1614,7 @@
   const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
   const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", listed: "Listed as", tls: "TLS", source: "Source", latency: "Response time",
     action: "Action", rule: "Rule", label: "Label", host: "Host", dest: "Destination", port: "Port", protocol: "Protocol", interface: "Interface",
-    domain: "Domain", rcode: "Response code", qtype: "Record type" };
+    domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : FILTER_LABELS[k] || k;
@@ -1640,7 +1657,7 @@
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
-    "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype"];
+    "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype", "listener"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -2569,6 +2586,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // quiet: an auto-refresh, which leaves the status line as it is.
   async function loadDashboard(quiet = false) {
     dashStale = false;
+    lastDashLoad = Date.now();
     if (dashCtrl) dashCtrl.abort();
     const ctrl = (dashCtrl = new AbortController());
     $("dash-progress").classList.remove("hidden");
@@ -4021,6 +4039,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       lineTitle: "Failure rate", lineFmt: (v) => fmtPct(v),
       worst: "nxdomain", none: "no NXDOMAIN", most: "most NXDOMAIN",
     },
+    nlb: {
+      stack: [{ key: "completed", label: "completed", cls: "c-2xx" }, { key: "alerts", label: "TLS alert after the handshake", cls: "c-4xx" },
+        { key: "failed", label: "handshake failed", cls: "c-5xx" }],
+      stackTitle: "Connections", stackSub: "over TLS, by how they went, when they closed",
+      line: [{ key: "p50_handshake_ms", label: "median", cls: "c-p50" }, { key: "p95_handshake_ms", label: "p95", cls: "c-p95" }],
+      lineTitle: "TLS handshake time", lineFmt: (v) => v == null ? "–" : `${+Number(v).toFixed(v < 10 ? 1 : 0)} ms`,
+      worst: "failed", none: "no handshake failed", most: "most failed",
+    },
   };
   const latestTitle = (what, all) => () => dash.filter.action ? `Latest ${all}` : `Latest ${what}`;
   const BOARD_PANELS = {
@@ -4081,6 +4107,25 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         empty: () => "DNS Firewall blocked or flagged nothing in this range (or it isn't on for this VPC)." },
       { id: "requests", title: latestTitle("failed and blocked lookups", "lookups"), key: "client_ip", valueCol: "client_ip", latest: true,
         hint: "Newest first, with the range and filters above (pick a response code to see others). Click a row to see only that client." },
+    ],
+    nlb: [
+      { id: "alerts", title: "What went wrong", key: "host", valueCol: "host", wide: true, bar: "connections",
+        hint: "Connections whose TLS handshake didn't finish, or after which the client sent a TLS alert, by the alert and the server name. unknown_ca, bad_certificate, certificate_expired: the client turned the certificate down; protocol_version, handshake_failure: no TLS version or cipher in common; none: the client stopped (or never connected). Click one to see only that name.",
+        empty: () => "Every TLS handshake finished, and no client sent an alert, in this range." },
+      { id: "names", title: "Server names (SNI)", key: "host", bar: "connections",
+        hint: "The names clients asked for in the handshake (- when they sent none), with how many failed. Click one to see only its connections." },
+      { id: "targets", title: "Targets", key: "dest", bar: "connections", wide: true,
+        hint: "Where the load balancer sent the connections, and how long they stayed open (median_s, p95_s: seconds). Click one to see only its connections." },
+      { id: "tls", title: "TLS versions and ciphers", key: "tls", wide: true, bar: "connections",
+        hint: "What clients connected with, of the handshakes that finished. TLS 1.0 and 1.1 are old protocols; on TLS 1.2, a cipher without ECDHE has no forward secrecy and one without GCM or ChaCha20 is CBC, which strict policies drop. Click a row to see only that TLS version." },
+      { id: "tls_policy", title: "What a stricter TLS policy would turn away", static: true, wide: true,
+        hint: "Connections in this range that each kind of listener security policy would refuse, and from how many clients. Before you tighten the policy, look at who they are: filter by a TLS version." },
+      { id: "clients", title: "Top clients", key: "client_ip", wide: true, bar: "connections",
+        hint: "The clients whose handshakes failed most, then with the most alerts, then the busiest. Click one to see only its connections." },
+      { id: "listeners", title: "Listeners", key: "listener", bar: "connections" },
+      { id: "countries", title: "Countries", key: "country", bar: "connections", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
+      { id: "requests", title: latestTitle("failed connections and alerts", "connections"), key: "client_ip", valueCol: "client_ip", latest: true,
+        hint: "Newest first, with the range and filters above (pick an outcome to see the rest). Click a row to see only that client." },
     ],
   };
 
@@ -4172,6 +4217,20 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       tile("Traffic", fmtBytes(t.bytes), "in the flow logs", delta(num(t.bytes), num(t.prev_bytes), "rel", 0));
       return;
     }
+    if (dashData.kind === "nlb") {
+      const c = num(t.connections), prev = num(t.prev_connections);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const rf = rate(num(t.failed), c), pf = rate(num(t.prev_failed), prev);
+      tile("Connections", fmtCompact(c), `${(c / seconds).toFixed(c / seconds < 10 ? 2 : 0)} per second · ${many(num(t.clients), "client", "clients")}`, delta(c, prev, "rel", 0));
+      tile("Handshakes failed", fmtPct(rf), `${many(num(t.failed), "connection", "connections")} · ${many(num(t.failed_clients), "client", "clients")}`, delta(rf, pf, "pts", 1), rf >= 5 ? "alert" : "");
+      tile("TLS handshake", t.p95_handshake_ms == null ? "–" : `${fmtInt(Math.round(num(t.p95_handshake_ms)))} ms`,
+        t.p50_handshake_ms == null ? "p95" : `p95 · median ${fmtInt(Math.round(num(t.p50_handshake_ms)))} ms`, delta(num(t.p95_handshake_ms), num(t.prev_p95_handshake_ms), "rel", 1));
+      tile("TLS alerts", fmtCompact(num(t.alerts)), "after the handshake", delta(num(t.alerts), num(t.prev_alerts), "rel", 0));
+      tile("Old TLS", fmtCompact(num(t.old_tls)), `${share(num(t.old_tls), c)} on TLS 1.0 or 1.1`, delta(num(t.old_tls), num(t.prev_old_tls), "rel", 0));
+      tile("Traffic", fmtBytes(num(t.bytes_in) + num(t.bytes_out)), `${fmtBytes(t.bytes_in)} in · ${fmtBytes(t.bytes_out)} out`,
+        delta(num(t.bytes_in) + num(t.bytes_out), num(t.prev_bytes), "rel", 0));
+      return;
+    }
     if (dashData.kind === "resolver") {
       const q = num(t.queries), prev = num(t.prev_queries);
       const { delta, tile } = kpiKit($("dash-kpis"), prev);
@@ -4195,7 +4254,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   function boardTip(ev, p, end) {
     const spec = BOARD_SERIES[dashData.kind];
-    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"] }[dashData.kind] || ["", ""];
+    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"] }[dashData.kind] || ["", ""];
     const total = [label, p[key] || 0];
     showTip(ev,
       el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
@@ -4206,6 +4265,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...(p.rejected_sources ? [tipRow("", "sources rejected", fmtInt(p.rejected_sources))] : []),
       ...(p.alert_sources ? [tipRow("", "sources raising alerts", fmtInt(p.alert_sources))] : []),
       ...(p.nxdomain_clients ? [tipRow("", "clients getting NXDOMAIN", fmtInt(p.nxdomain_clients))] : []),
+      ...(p.failed_clients ? [tipRow("", "clients whose handshakes failed", fmtInt(p.failed_clients))] : []),
       ...sideTip(p, p.side ? [[label, fmtInt(p.side[key] || 0)], ...spec.stack.filter((x) => p.side[x.key]).map((x) => [x.label, fmtInt(p.side[x.key])]),
         ...spec.line.map((x) => [x.label, spec.lineFmt(p.side[x.key])])] : []),
       ...currentMarks().filter((m) => m.time >= p.t && m.time < end).slice(0, 5)
@@ -4811,7 +4871,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // CloudFront tables, as the server works it out from the logs at list
   // prices. (NLB logs have no dashboard: their estimate is the cost
   // command's.)
-  const COST_FORMATS = ["alb", "elb", "cloudfront"];
+  const COST_FORMATS = ["alb", "nlb", "elb", "cloudfront", "cloudfront-realtime", "apigw"];
   let costData = null; // the estimate on show, { cost, key }, for a report
   const LCU_RATES = {
     "new connections": "25 new connections a second",
@@ -4860,7 +4920,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const cols = [["Load balancer", ""], ["Region", ""], [c.kind === "nlb" ? "Connections" : "Requests", "n"], [n + "-hours", "n"], [`Most ${n}s`, "n"],
         ["Set by", ""], ["Hour cost", "n"], [n + " cost", "n"], ["Cost", "n"]];
       const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), +(it.lcu_hours || 0).toFixed(3) + "", +(it.peak_lcu || 0).toFixed(3) + "",
-        driverText(it), fmtDollars(it.hour_cost || 0), fmtDollars(it.lcu_cost || 0), fmtDollars(it.total)]);
+        driverText(it, n), fmtDollars(it.hour_cost || 0), fmtDollars(it.lcu_cost || 0), fmtDollars(it.total)]);
       return { cols, rows };
     }
     if (c.kind === "elb") {
@@ -4869,12 +4929,21 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         fmtDollars(it.hour_cost || 0), fmtDollars(it.data_cost || 0), fmtDollars(it.total)]);
       return { cols, rows };
     }
-    const cols = [["Distribution", ""], ["Pricing regions", ""], ["Requests", "n"], ["HTTPS", "n"], ["Data out", "n"], ["Data out cost", "n"], ["Requests cost", "n"], ["Cost", "n"]];
-    const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), fmtInt(it.https || 0), fmtBytes(it.bytes), fmtDollars(it.transfer_cost || 0), fmtDollars(it.request_cost || 0), fmtDollars(it.total)]);
+    if (c.kind === "apigw") {
+      const cols = [["API", ""], ["Kind", ""], ["Region", ""], ["Requests", "n"], ["Billed", "n"], ["A million", "n"], ["Cost", "n"]];
+      const rows = c.items.map((it) => [it.name, it.api_type + (it.kind_guessed ? " (taken as)" : ""), it.region, fmtInt(it.requests), fmtInt(it.billed || 0),
+        fmtDollars(it.per_million || 0), fmtDollars(it.total)]);
+      return { cols, rows };
+    }
+    const cols = [["Distribution", ""], ["Pricing regions", ""], ["Requests", "n"], ["HTTPS", "n"], ["Data out", "n"], ["Data out cost", "n"], ["Requests cost", "n"],
+      ...(c.realtime ? [["Log lines", "n"], ["Log cost", "n"]] : []), ["Cost", "n"]];
+    const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), fmtInt(it.https || 0), fmtBytes(it.bytes), fmtDollars(it.transfer_cost || 0), fmtDollars(it.request_cost || 0),
+      ...(c.realtime ? [fmtInt(it.log_lines || 0), fmtDollars(it.log_cost || 0)] : []), fmtDollars(it.total)]);
     return { cols, rows };
   }
-  const isLB = (c) => c.kind !== "cloudfront";
-  const costTitle = (c) => c.kind === "nlb" ? "What the load balancers' TLS listeners cost" : isLB(c) ? "What the load balancers cost" : "What CloudFront cost";
+  const isLB = (c) => c.kind === "alb" || c.kind === "nlb" || c.kind === "elb";
+  const costTitle = (c) => c.kind === "nlb" ? "What the load balancers' TLS listeners cost" : isLB(c) ? "What the load balancers cost" :
+    c.kind === "apigw" ? "What API Gateway cost" : c.sampling ? `What CloudFront cost, counted up from a ${c.sampling}% sample` : "What CloudFront cost";
   const costPeak = (c) => c.series.reduce((m, h) => (h.cost > m.cost ? h : m), { cost: 0 });
   // The estimate's words: the total, the rate and the costliest hour.
   const costSum = (c) => {
@@ -4882,7 +4951,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return `${fmtDollars(c.total)} in ${fmtHours(c.hours)}: ${fmtDollars(c.per_hour)} an hour, about ${fmtDollars(c.per_month)} a month at this rate.` +
       (peak.cost > 0 && c.series.length > 1 ? ` The costliest hour, ${fmtWhen(parseTs(peak.hour))} UTC, came to ${fmtDollars(peak.cost)}.` : "");
   };
-  const costWhat = (c) => (isLB(c) ? "load balancer" : "distribution");
+  const costWhat = (c) => (isLB(c) ? "load balancer" : c.kind === "apigw" ? "API" : "distribution");
   const costIgnored = (c) => c.ignored && c.ignored.length ?
     `Left out: the ${c.ignored.map((k) => filterLabel(k).toLowerCase()).join(", ")} ${c.ignored.length === 1 ? "filter" : "filters"}. A ${costWhat(c)} is billed for all it carries, so only the ${costWhat(c)} and source filters apply.` : "";
   const costEmpty = (c) => `No ${c.kind === "nlb" ? "connections" : "requests"} in this range${isLB(c) ? ": each load balancer still costs " + fmtDollars(albHourly(c)) + " an hour it runs." : "."}`;
@@ -4890,6 +4959,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       Object.values(LCU_RATES).join("; ") + ", each of which makes one LCU."
     : c.kind === "nlb" ? "An NLB is billed for each hour it runs and for its NLCUs each hour: for a TLS listener, the most, that hour, of " +
       Object.values(NLCU_RATES).join("; ") + ", each of which makes one NLCU."
+    : c.kind === "apigw" ? "Billed is what API Gateway bills: each request to a REST or HTTP API, each message to a WebSocket API. A million is the price a million of them came to, on average, by the API's kind and region, in the tier this range's rate would reach in a month."
     : "";
 
   function costPanel(c) {
@@ -4912,7 +4982,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const tr = el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${what} ${it.name}`,
           onclick: () => { if (!active) addFilter("group", it.name); } },
           ...rows[k].map((t, i) => el("td", { class: cols[i][1], text: t })));
-        if (c.kind === "alb" || c.kind === "nlb") tr.title += "\n" + lcuText(it, c.kind === "nlb" ? NLCU_RATES : LCU_RATES);
+        if (c.kind === "alb" || c.kind === "nlb") tr.title += "\n" + (c.kind === "nlb" ? lcuText(it, NLCU_RATES, "NLCU") : lcuText(it, LCU_RATES));
         body.append(tr);
       });
       card.append(el("div", { class: "mini-wrap" }, el("table", { class: "mini cost-grid" },
@@ -4947,15 +5017,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   };
 
   // What set a load balancer's LCUs, and how often.
-  function driverText(it) {
+  function driverText(it, unit = "LCU") {
     if (!it.lcu_hours) return "–";
     const share = it.drivers[it.driver] || 0;
-    return share >= 0.995 ? it.driver : `${it.driver} (${Math.round(share * 100)}% of LCU-hours)`;
+    return share >= 0.995 ? it.driver : `${it.driver} (${Math.round(share * 100)}% of ${unit}-hours)`;
   }
 
   // Each dimension's LCUs on average, for a row's tooltip.
-  function lcuText(it, rates) {
-    return "LCUs on average: " + Object.keys(rates).map((d) => `${d} ${+((it.avg_lcu || {})[d] || 0).toPrecision(3)}`).join(", ");
+  function lcuText(it, rates, unit = "LCU") {
+    return unit + "s on average: " + Object.keys(rates).map((d) => `${d} ${+((it.avg_lcu || {})[d] || 0).toPrecision(3)}`).join(", ");
   }
 
   // ------------------------------------------------- pinned saved queries

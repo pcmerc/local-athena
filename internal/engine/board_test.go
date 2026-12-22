@@ -138,7 +138,7 @@ func TestBoards(t *testing.T) {
 		{"waf_logs", DashboardFilter{Port: "22"}, "not for waf_logs"},
 		{"waf_logs", DashboardFilter{Latency: "1-"}, "for HTTP logs"},
 		{"waf_logs", DashboardFilter{Action: "BL\x00CK"}, "control character"},
-		{"alb_logs", DashboardFilter{Action: "BLOCK"}, "for the boards of AWS WAF, VPC Flow Logs, Network Firewall and Route 53 Resolver logs"},
+		{"alb_logs", DashboardFilter{Action: "BLOCK"}, "for the boards of AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver and NLB logs"},
 	} {
 		_, err := e.Dashboard(ctx, DashboardRequest{Table: c.table, Last: -1, Filter: c.f})
 		if err == nil || !strings.Contains(err.Error(), c.want) {

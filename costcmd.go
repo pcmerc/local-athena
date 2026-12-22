@@ -27,18 +27,23 @@ Load Balancer the same in NLCUs, of its TLS listeners alone (its access
 logs have no TCP or UDP traffic in them, so that isn't counted); for a
 Classic Load Balancer its hours and the GB it processed; for CloudFront
 its data out to viewers and its requests, by the edge locations' pricing
-regions. Each load balancer or distribution gets a line, and what the
-estimate takes as given is said below them.
+regions, from its standard or its real-time logs (with the real-time
+logs' own charge for each line; --realtime-sampling N says they hold N%
+of the requests, and counts them up); for API Gateway its requests, or a
+WebSocket API's messages, at the price of the kind of API the logs show
+(REST, HTTP or WebSocket). Each load balancer, distribution or API gets a
+line, and what the estimate takes as given is said below them.
 
 The prices are AWS's list prices, built in (nothing is fetched): by the
-load balancer's region, which the logs' ARNs or S3 paths give, and by the
-edge location's region. --alb-price, --nlb-price, --elb-price and
---cloudfront-price give your own, for a discount, say.
+load balancer's or API's region, which the logs' ARNs, S3 paths, domain
+names or log groups give, and by the edge location's region.
+--alb-price, --nlb-price, --elb-price, --cloudfront-price and
+--apigw-price give your own, for a discount, say.
 
 The range is the last 24 hours of the logs unless --last, or --from and
 --to, say otherwise; --last all is everything. --filter group=NAME (a load
-balancer or distribution) and source=NAME narrow it: no other filter does,
-as a load balancer is billed for all it carries.
+balancer, distribution or API) and source=NAME narrow it: no other filter
+does, as a load balancer is billed for all it carries.
 
 Examples:
   local-athena cost ./logs
@@ -46,19 +51,20 @@ Examples:
   local-athena cost s3://my-alb-logs/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --last all
   local-athena cost ./logs --from 2026-12-01T00:00Z --to 2026-12-08T00:00Z --filter group=app/my-alb/50dc6c495c0c9188
   local-athena cost ./logs --alb-price 0.0225,0.006
+  local-athena cost ./realtime-logs --realtime-sampling 10
 
 Flags:
 `
 
 // costFlags are the cost command's own flags; --alb-price, --nlb-price,
-// --elb-price and --cloudfront-price are everyone's, for the web UI's
-// panel too.
+// --elb-price, --cloudfront-price, --apigw-price and --realtime-sampling
+// are everyone's, for the web UI's panel too.
 func (c *cli) costFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.replayFrom, "from", "", "the range's start, a UTC `time` such as 2026-12-10T14:00Z (with --to)")
 	fs.StringVar(&c.replayTo, "to", "", "the range's end, a UTC `time` (with --from)")
 	fs.StringVar(&c.replayLast, "last", "", "the range: this much up to the newest log line, such as 6h or 7d, or all (default 24h)")
-	fs.Var(&c.replayFilter, "filter", "narrow the range to one load balancer or distribution, `group=NAME`, or one source, source=NAME; repeatable")
-	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every table of ALB, NLB, Classic ELB and CloudFront logs)")
+	fs.Var(&c.replayFilter, "filter", "narrow the range to one load balancer, distribution or API, `group=NAME`, or one source, source=NAME; repeatable")
+	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every table of ALB, NLB, Classic ELB, CloudFront and API Gateway logs)")
 }
 
 func checkCost(c cli) error {
@@ -130,14 +136,14 @@ func runCost(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 				continue
 			}
 			if !slices.ContainsFunc(tables, func(x string) bool { return strings.EqualFold(x, t) }) {
-				return fmt.Errorf("--tables: %s is not a table of ALB, NLB, Classic ELB or CloudFront logs (those here: %s)", termsafe.Line(t), orNone(tables))
+				return fmt.Errorf("--tables: %s is not a table of ALB, NLB, Classic ELB, CloudFront or API Gateway logs (those here: %s)", termsafe.Line(t), orNone(tables))
 			}
 			want = append(want, t)
 		}
 		tables = want
 	}
 	if len(tables) == 0 {
-		return errors.New("no ALB, NLB, Classic ELB or CloudFront logs to estimate the cost of: cost reads alb_logs, nlb_logs, elb_logs and cloudfront_logs")
+		return errors.New("no ALB, NLB, Classic ELB, CloudFront or API Gateway logs to estimate the cost of: cost reads alb_logs, nlb_logs, elb_logs, cloudfront_logs, cloudfront_realtime_logs and apigw_logs")
 	}
 	var out []*engine.Cost
 	for _, t := range tables {
@@ -183,6 +189,8 @@ func writeCost(w io.Writer, c *engine.Cost) {
 		what = "CloudFront"
 	case "nlb":
 		what = "the load balancers' TLS listeners"
+	case "apigw":
+		what = "API Gateway"
 	}
 	fmt.Fprintf(w, "What %s in %s cost, %s to %s UTC (%s):\n", what, termsafe.Line(c.Table),
 		from.UTC().Format("2006-01-02 15:04"), to.UTC().Format("2006-01-02 15:04"), costSpan(c.Hours))
@@ -212,12 +220,31 @@ func writeCost(w io.Writer, c *engine.Cost) {
 			rows = append(rows, []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Requests),
 				s3sync.HumanBytes(it.Bytes), dollars(it.HourCost), dollars(it.DataCost), dollars(it.Total)})
 		}
+	case "apigw":
+		head = []string{"API", "KIND", "REGION", "REQUESTS", "BILLED", "A MILLION", "COST"}
+		right = map[int]bool{3: true, 4: true, 5: true, 6: true}
+		for _, it := range c.Items {
+			kind := it.APIType
+			if it.KindGuessed {
+				kind += " (taken as)"
+			}
+			rows = append(rows, []string{termsafe.Line(it.Name), kind, termsafe.Line(it.Region), humanInt(it.Requests),
+				humanInt(it.Billed), dollars(it.PerMillion), dollars(it.Total)})
+		}
 	default:
 		head = []string{"DISTRIBUTION", "REQUESTS", "HTTPS", "DATA OUT", "DATA OUT COST", "REQUESTS COST", "COST", "PRICING REGIONS"}
 		right = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
+		if c.Realtime {
+			head = slices.Insert(head, 6, "LOG LINES", "LOG COST")
+			right = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true}
+		}
 		for _, it := range c.Items {
-			rows = append(rows, []string{termsafe.Line(it.Name), humanInt(it.Requests), humanInt(it.HTTPS),
-				s3sync.HumanBytes(it.Bytes), dollars(it.TransferCost), dollars(it.RequestCost), dollars(it.Total), termsafe.Line(it.Region)})
+			row := []string{termsafe.Line(it.Name), humanInt(it.Requests), humanInt(it.HTTPS),
+				s3sync.HumanBytes(it.Bytes), dollars(it.TransferCost), dollars(it.RequestCost), dollars(it.Total), termsafe.Line(it.Region)}
+			if c.Realtime {
+				row = slices.Insert(row, 6, humanInt(it.LogLines), dollars(it.LogCost))
+			}
+			rows = append(rows, row)
 		}
 	}
 	if len(rows) == 0 {

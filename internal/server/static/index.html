@@ -108,7 +108,11 @@
     <button class="btn ghost small hidden" id="dash-replay" aria-haspopup="dialog"
       title="A k6 script that sends this range's requests again, at the same pace and mix, to a host you choose: local-athena sends nothing">Load test</button>
     <label class="dash-auto hidden" id="dash-auto-wrap"
-      title="Reload the dashboard when new logs come in, for a range that ends at the newest log (Last 15m … All)"><input type="checkbox" id="dash-auto"> Auto-refresh</label>
+      title="Reload the dashboard when new logs come in, for a range that ends at the newest log (Last 15m … All): as they arrive, or at most every 30 seconds to 15 minutes">Auto-refresh
+      <select id="dash-auto" aria-label="Auto-refresh">
+        <option value="-1">Off</option><option value="0">As logs arrive</option><option value="30">Every 30 s</option>
+        <option value="60">Every 1 min</option><option value="300">Every 5 min</option><option value="900">Every 15 min</option>
+      </select></label>
     <div class="seg" id="dash-presets" role="group" aria-label="Time range">
       <button data-last="900">15m</button><button data-last="3600">1h</button><button data-last="21600">6h</button><button data-last="86400">24h</button><button data-last="604800">7d</button><button data-last="-1">All</button>
     </div>

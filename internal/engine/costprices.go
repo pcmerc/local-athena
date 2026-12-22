@@ -9,10 +9,11 @@ import (
 )
 
 // The list prices cost estimates use, in US dollars, from the AWS Price
-// List (pricing.us-east-1.amazonaws.com): Elastic Load Balancing's of
-// 2026-12-10 and CloudFront's of 2026-12-18. They are built in, so that an
-// estimate needs no network; --alb-price, --nlb-price, --elb-price and
-// --cloudfront-price give others.
+// List (pricing.us-east-1.amazonaws.com): Elastic Load Balancing's and
+// API Gateway's of 2026-12-10, and CloudFront's of 2026-12-18. They are
+// built in, so that an estimate needs no network; --alb-price,
+// --nlb-price, --elb-price, --cloudfront-price and --apigw-price give
+// others.
 const CostPricesAsOf = "December 2026"
 
 // ALBPrice is what an Application Load Balancer costs in a region: each
@@ -160,6 +161,7 @@ type CostPrices struct {
 	NLB        *ALBPrice        `json:"nlb,omitempty"`
 	ELB        *ELBPrice        `json:"elb,omitempty"`
 	CloudFront *CloudFrontPrice `json:"cloudfront,omitempty"`
+	APIGW      *APIGWPrice      `json:"apigw,omitempty"`
 }
 
 // ParseALBPrice reads --alb-price: dollars an hour and an LCU-hour,
@@ -202,6 +204,16 @@ func ParseCloudFrontPrice(s string) (*CloudFrontPrice, error) {
 	return &CloudFrontPrice{Name: "--cloudfront-price", HTTPS: v[1], HTTP: v[2], Tiers: []CFTier{{PerGB: v[0]}}}, nil
 }
 
+// ParseAPIGWPrice reads --apigw-price: dollars a million REST API
+// requests, HTTP API requests and WebSocket messages, "3.5,1,1".
+func ParseAPIGWPrice(s string) (*APIGWPrice, error) {
+	v, err := prices(s, 3)
+	if err != nil {
+		return nil, fmt.Errorf("--apigw-price: %w: give dollars a million REST API requests, HTTP API requests and WebSocket messages, such as 3.5,1,1", err)
+	}
+	return &APIGWPrice{REST: []APIGWTier{{PerMillion: v[0]}}, HTTP: []APIGWTier{{PerMillion: v[1]}}, Messages: []APIGWTier{{PerMillion: v[2]}}}, nil
+}
+
 func prices(s string, n int) ([]float64, error) {
 	parts := strings.Split(s, ",")
 	if len(parts) != n {
@@ -241,4 +253,104 @@ func (p *CloudFrontPrice) perGB(monthGB float64) float64 {
 		}
 	}
 	return cost / monthGB
+}
+
+// APIGWPrice is what API Gateway costs in a region: REST API requests,
+// HTTP API requests and WebSocket messages, each a million, in tiers by
+// the month's count; and WebSocket connection minutes a million, which an
+// estimate doesn't count. A region without HTTP or WebSocket APIs has
+// none of their prices.
+type APIGWPrice struct {
+	REST     []APIGWTier `json:"rest"`
+	HTTP     []APIGWTier `json:"http,omitempty"`
+	Messages []APIGWTier `json:"messages,omitempty"`
+	Minutes  float64     `json:"minutes,omitempty"`
+}
+
+// APIGWTier is a price a million for a month's count up to UpTo million
+// (0: no end).
+type APIGWTier struct {
+	UpTo       float64 `json:"up_to_millions,omitempty"`
+	PerMillion float64 `json:"per_million"`
+}
+
+// tiers are the price of an API kind: rest, http or websocket.
+func (p *APIGWPrice) tiers(kind string) []APIGWTier {
+	switch kind {
+	case "http":
+		return p.HTTP
+	case "websocket":
+		return p.Messages
+	}
+	return p.REST
+}
+
+// perMillion is what a million cost, on average, in a month of month
+// million at tiers.
+func perMillion(tiers []APIGWTier, month float64) float64 {
+	if len(tiers) == 0 {
+		return 0
+	}
+	if month <= 0 {
+		return tiers[0].PerMillion
+	}
+	cost, done := 0.0, 0.0
+	for _, t := range tiers {
+		end := t.UpTo
+		if end == 0 || end > month {
+			end = month
+		}
+		if end > done {
+			cost += (end - done) * t.PerMillion
+			done = end
+		}
+		if done >= month {
+			break
+		}
+	}
+	return cost / month
+}
+
+// apigwPrices are API Gateway's list prices by region, generated from the
+// AWS Price List's AmazonApiGateway offer: the usage types
+// ApiGatewayRequest (REST), ApiGatewayHttpRequest (HTTP),
+// ApiGatewayMessage and ApiGatewayMinute (WebSocket).
+var apigwPrices = map[string]APIGWPrice{
+	"af-south-1":     {REST: []APIGWTier{{333, 4.17}, {1000, 3.8}, {20000, 3.22}, {0, 2.05}}, HTTP: []APIGWTier{{300, 1.32}, {0, 1.19}}, Messages: []APIGWTier{{1000, 1.36}, {0, 1.12}}, Minutes: 0.34},
+	"ap-east-1":      {REST: []APIGWTier{{333, 4.675}, {1000, 3.883}, {20000, 3.3}, {0, 2.101}}, HTTP: []APIGWTier{{300, 1.38}, {0, 1.24}}, Messages: []APIGWTier{{1000, 1.265}, {0, 1.045}}, Minutes: 0.3168},
+	"ap-east-2":      {REST: []APIGWTier{{333, 3.825}, {1000, 3.177}, {20000, 2.7}, {0, 1.719}}, HTTP: []APIGWTier{{300, 1.161}, {0, 1.062}}, Messages: []APIGWTier{{1000, 1.134}, {0, 0.954}}, Minutes: 0.2835},
+	"ap-northeast-1": {REST: []APIGWTier{{333, 4.25}, {1000, 3.53}, {20000, 3}, {0, 1.91}}, HTTP: []APIGWTier{{300, 1.29}, {0, 1.18}}, Messages: []APIGWTier{{1000, 1.26}, {0, 1.06}}, Minutes: 0.315},
+	"ap-northeast-2": {REST: []APIGWTier{{333, 3.5}, {1000, 3.19}, {20000, 2.71}, {0, 1.72}}, HTTP: []APIGWTier{{300, 1.23}, {0, 1.11}}, Messages: []APIGWTier{{1000, 1.14}, {0, 0.94}}, Minutes: 0.285},
+	"ap-northeast-3": {REST: []APIGWTier{{333, 4.25}, {1000, 3.53}, {20000, 3}, {0, 1.91}}, HTTP: []APIGWTier{{300, 1.29}, {0, 1.18}}, Messages: []APIGWTier{{1000, 1.26}, {0, 1.06}}, Minutes: 0.315},
+	"ap-south-1":     {REST: []APIGWTier{{333, 3.5}, {1000, 2.8}, {20000, 2.38}, {0, 1.51}}, HTTP: []APIGWTier{{300, 1.05}, {0, 0.95}}, Messages: []APIGWTier{{1000, 1}, {0, 0.8}}, Minutes: 0.25},
+	"ap-south-2":     {REST: []APIGWTier{{333, 3.5}, {1000, 2.8}, {20000, 2.38}, {0, 1.51}}, HTTP: []APIGWTier{{300, 1.05}, {0, 0.95}}, Messages: []APIGWTier{{1000, 1}, {0, 0.8}}, Minutes: 0.25},
+	"ap-southeast-1": {REST: []APIGWTier{{333, 4.25}, {1000, 3.53}, {20000, 3}, {0, 1.91}}, HTTP: []APIGWTier{{300, 1.25}, {0, 1.13}}, Messages: []APIGWTier{{1000, 1.15}, {0, 0.95}}, Minutes: 0.288},
+	"ap-southeast-2": {REST: []APIGWTier{{1000, 3.5}, {20000, 2.98}, {0, 1.89}}, HTTP: []APIGWTier{{300, 1.29}, {0, 1.18}}, Messages: []APIGWTier{{1000, 1.3}, {0, 1.1}}, Minutes: 0.325},
+	"ap-southeast-3": {REST: []APIGWTier{{333, 4.25}, {1000, 3.53}, {20000, 3}, {0, 1.91}}, HTTP: []APIGWTier{{300, 1.29}, {0, 1.18}}, Messages: []APIGWTier{{1000, 1.26}, {0, 1.06}}, Minutes: 0.315},
+	"ap-southeast-4": {REST: []APIGWTier{{1000, 3.5}, {20000, 2.98}, {0, 1.89}}, HTTP: []APIGWTier{{300, 1.29}, {0, 1.18}}, Messages: []APIGWTier{{1000, 1.3}, {0, 1.1}}, Minutes: 0.325},
+	"ap-southeast-5": {REST: []APIGWTier{{333, 3.825}, {1000, 3.177}, {20000, 2.7}, {0, 1.719}}, HTTP: []APIGWTier{{300, 1.125}, {0, 1.017}}, Messages: []APIGWTier{{1000, 1.035}, {0, 0.855}}, Minutes: 0.2592},
+	"ap-southeast-6": {REST: []APIGWTier{{1000, 3.675}, {20000, 3.129}, {0, 1.9845}}, HTTP: []APIGWTier{{300, 1.3545}, {0, 1.239}}, Messages: []APIGWTier{{1000, 1.365}, {0, 1.155}}, Minutes: 0.3413},
+	"ap-southeast-7": {REST: []APIGWTier{{333, 3.825}, {1000, 3.177}, {20000, 2.7}, {0, 1.719}}, HTTP: []APIGWTier{{300, 1.125}, {0, 1.017}}, Messages: []APIGWTier{{1000, 1.035}, {0, 0.855}}, Minutes: 0.2592},
+	"ca-central-1":   {REST: []APIGWTier{{333, 3.5}, {1000, 3.08}, {20000, 2.62}, {0, 1.66}}, HTTP: []APIGWTier{{300, 1.11}, {0, 1}}, Messages: []APIGWTier{{1000, 1.1}, {0, 0.9}}, Minutes: 0.275},
+	"ca-west-1":      {REST: []APIGWTier{{333, 3.5}, {1000, 3.08}, {20000, 2.62}, {0, 1.66}}, HTTP: []APIGWTier{{300, 1.11}, {0, 1}}, Messages: []APIGWTier{{1000, 1.1}, {0, 0.9}}, Minutes: 0.275},
+	"eu-central-1":   {REST: []APIGWTier{{333, 3.7}, {1000, 3.19}, {20000, 2.71}, {0, 1.72}}, HTTP: []APIGWTier{{300, 1.2}, {0, 1.08}}, Messages: []APIGWTier{{1000, 1.14}, {0, 0.94}}, Minutes: 0.285},
+	"eu-central-2":   {REST: []APIGWTier{{333, 4.07}, {1000, 3.509}, {20000, 2.981}, {0, 1.892}}, HTTP: []APIGWTier{{300, 1.32}, {0, 1.188}}, Messages: []APIGWTier{{1000, 1.254}, {0, 1.034}}, Minutes: 0.3135},
+	"eu-north-1":     {REST: []APIGWTier{{333, 3.5}, {1000, 3.03}, {20000, 2.58}, {0, 1.64}}, HTTP: []APIGWTier{{300, 1.06}, {0, 0.96}}, Messages: []APIGWTier{{1000, 1.083}, {0, 0.893}}, Minutes: 0.271},
+	"eu-south-1":     {REST: []APIGWTier{{333, 3.68}, {1000, 3.35}, {20000, 2.85}, {0, 1.81}}, HTTP: []APIGWTier{{300, 1.17}, {0, 1.05}}, Messages: []APIGWTier{{1000, 1.2}, {0, 0.99}}, Minutes: 0.3},
+	"eu-south-2":     {REST: []APIGWTier{{333, 3.5}, {1000, 3.19}, {20000, 2.71}, {0, 1.72}}, HTTP: []APIGWTier{{300, 1.11}, {0, 1}}, Messages: []APIGWTier{{1000, 1.14}, {0, 0.94}}, Minutes: 0.285},
+	"eu-west-1":      {REST: []APIGWTier{{333, 3.5}, {1000, 3.19}, {20000, 2.71}, {0, 1.72}}, HTTP: []APIGWTier{{300, 1.11}, {0, 1}}, Messages: []APIGWTier{{1000, 1.14}, {0, 0.94}}, Minutes: 0.285},
+	"eu-west-2":      {REST: []APIGWTier{{333, 3.5}, {1000, 3.33}, {20000, 2.83}, {0, 1.8}}, HTTP: []APIGWTier{{300, 1.16}, {0, 1.04}}, Messages: []APIGWTier{{1000, 1.19}, {0, 0.99}}, Minutes: 0.297},
+	"eu-west-3":      {REST: []APIGWTier{{333, 3.5}, {1000, 3.33}, {20000, 2.83}, {0, 1.8}}, HTTP: []APIGWTier{{300, 1.17}, {0, 1.05}}, Messages: []APIGWTier{{1000, 1.19}, {0, 0.99}}, Minutes: 0.297},
+	"il-central-1":   {REST: []APIGWTier{{333, 3.85}, {1000, 3.509}, {20000, 2.981}, {0, 1.892}}, HTTP: []APIGWTier{{300, 1.22}, {0, 1.1}}, Messages: []APIGWTier{{1000, 1.254}, {0, 1.034}}, Minutes: 0.3135},
+	"me-central-1":   {REST: []APIGWTier{{333, 3.85}, {1000, 3.51}, {20000, 2.98}, {0, 1.89}}, HTTP: []APIGWTier{{300, 1.22}, {0, 1.1}}, Messages: []APIGWTier{{1000, 1.25}, {0, 1.03}}, Minutes: 0.314},
+	"me-south-1":     {REST: []APIGWTier{{333, 3.85}, {1000, 3.509}, {20000, 2.981}, {0, 1.892}}, HTTP: []APIGWTier{{300, 1.23}, {0, 1.11}}, Messages: []APIGWTier{{1000, 1.254}, {0, 1.034}}, Minutes: 0.3135},
+	"mx-central-1":   {REST: []APIGWTier{{333, 3.675}, {1000, 2.94}, {20000, 2.499}, {0, 1.5855}}, HTTP: []APIGWTier{{300, 1.05}, {0, 0.945}}, Messages: []APIGWTier{{1000, 1.05}, {0, 0.84}}, Minutes: 0.2625},
+	"sa-east-1":      {REST: []APIGWTier{{1000, 4.25}, {20000, 3.61}, {0, 2.29}}, HTTP: []APIGWTier{{300, 1.59}, {0, 1.43}}, Messages: []APIGWTier{{1000, 1.55}, {0, 1.35}}, Minutes: 0.388},
+	"sa-west-1":      {REST: []APIGWTier{{333, 3.85}, {1000, 3.08}, {20000, 2.618}, {0, 1.661}}, HTTP: nil, Messages: nil, Minutes: 0},
+	"us-east-1":      {REST: []APIGWTier{{333, 3.5}, {1000, 2.8}, {20000, 2.38}, {0, 1.51}}, HTTP: []APIGWTier{{300, 1}, {0, 0.9}}, Messages: []APIGWTier{{1000, 1}, {0, 0.8}}, Minutes: 0.25},
+	"us-east-2":      {REST: []APIGWTier{{333, 3.5}, {1000, 2.8}, {20000, 2.38}, {0, 1.51}}, HTTP: []APIGWTier{{300, 1}, {0, 0.9}}, Messages: []APIGWTier{{1000, 1}, {0, 0.8}}, Minutes: 0.25},
+	"us-gov-east-1":  {REST: []APIGWTier{{333, 3.5}, {1000, 3.36}, {20000, 2.86}, {0, 1.81}}, HTTP: []APIGWTier{{300, 1}, {0, 0.9}}, Messages: []APIGWTier{{1000, 1.2}, {0, 1}}, Minutes: 0.3},
+	"us-gov-west-1":  {REST: []APIGWTier{{333, 3.5}, {1000, 3.36}, {20000, 2.86}, {0, 1.81}}, HTTP: []APIGWTier{{300, 1.26}, {0, 1.13}}, Messages: []APIGWTier{{1000, 1.2}, {0, 1}}, Minutes: 0.3},
+	"us-west-1":      {REST: []APIGWTier{{333, 3.5}, {1000, 3.47}, {20000, 2.95}, {0, 1.87}}, HTTP: []APIGWTier{{300, 1.17}, {0, 1.05}}, Messages: []APIGWTier{{1000, 1.24}, {0, 1.04}}, Minutes: 0.31},
+	"us-west-2":      {REST: []APIGWTier{{333, 3.5}, {1000, 2.8}, {20000, 2.38}, {0, 1.51}}, HTTP: []APIGWTier{{300, 1}, {0, 0.9}}, Messages: []APIGWTier{{1000, 1}, {0, 0.8}}, Minutes: 0.25},
 }

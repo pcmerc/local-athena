@@ -48,6 +48,7 @@ type DashboardFilter struct {
 	Domain    string `json:"domain,omitempty"`    // Resolver: a name looked up, and the names under it
 	Rcode     string `json:"rcode,omitempty"`     // Resolver: NOERROR, NXDOMAIN, SERVFAIL, …
 	QType     string `json:"qtype,omitempty"`     // Resolver: A, AAAA, TXT, …
+	Listener  string `json:"listener,omitempty"`  // NLB: a TLS listener's ID
 }
 
 // LatencyEdges split response times, in seconds, into the latency
@@ -432,7 +433,7 @@ HAVING count(*) >= %[3]d
 ORDER BY bucket`, baselineDays+1, baselineDays, minBaselineDays)
 
 // ErrNoDashboard means no table has HTTP logs to chart.
-var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway), AWS WAF and VPC Flow Logs: use SQL for these")
+var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway), AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver and NLB logs: use SQL for these")
 
 // bucketSizes are the chart resolutions, smallest first.
 var bucketSizes = []int{60, 300, 600, 900, 1800, 3600, 10800, 21600, 43200, 86400}
@@ -507,7 +508,7 @@ func (f DashboardFilter) check() error {
 		{"source", f.Source}, {"response-time", f.Latency}, {"listed", f.Listed},
 		{"action", f.Action}, {"rule", f.Rule}, {"label", f.Label}, {"host", f.Host}, {"destination", f.Dest},
 		{"port", f.Port}, {"protocol", f.Protocol}, {"network interface", f.Interface},
-		{"domain", f.Domain}, {"response code", f.Rcode}, {"record type", f.QType},
+		{"domain", f.Domain}, {"response code", f.Rcode}, {"record type", f.QType}, {"listener", f.Listener},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err
@@ -686,16 +687,24 @@ func (e *Engine) dashRange(ctx context.Context, t string, req DashboardRequest) 
 
 // scope works out req's table, range and filters.
 func (e *Engine) scope(ctx context.Context, req DashboardRequest) (*dashScope, error) {
-	var tbl *tableSet
+	var tbl, firstBoard *tableSet
 	var charted []string
 	for _, t := range e.tablesNow() {
 		if t.format.Dash == nil && boards[t.format.Name] == nil {
 			continue
 		}
 		charted = append(charted, t.name)
-		if tbl == nil && (req.Table == "" || strings.EqualFold(req.Table, t.name)) {
+		// With no table named, HTTP logs come first (NLB logs are listed
+		// before Classic ELB and CloudFront), then the boards.
+		if tbl == nil && (req.Table == "" && t.format.Dash != nil || req.Table != "" && strings.EqualFold(req.Table, t.name)) {
 			tbl = t
 		}
+		if firstBoard == nil && t.format.Dash == nil {
+			firstBoard = t
+		}
+	}
+	if tbl == nil && req.Table == "" {
+		tbl = firstBoard
 	}
 	if tbl == nil {
 		if req.Table != "" && len(charted) > 0 {

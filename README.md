@@ -316,8 +316,11 @@ local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/
   in, and one when checks fail, not every minute.
 - The dashboard reloads itself when new logs come in, for a range that ends
   at the newest log (*15m* to *All*). A fixed range (From … to) stays as it
-  is. Untick **Auto-refresh** to keep the dashboard still while you read it.
-  It also waits while you are dragging across a chart or reading a tooltip.
+  is. The **Auto-refresh** menu sets how often: *As logs arrive* (the
+  default), at most *Every 30 s*, *1 min*, *5 min* or *15 min* (for a busy
+  feed, or a heavy dashboard), or *Off* to keep the dashboard still while you
+  read it. The choice is kept in the browser. The dashboard also waits while
+  you are dragging across a chart or reading a tooltip.
   The SQL editor never re-runs a query by itself.
 - The page checks for news every few seconds (a cheap request that runs no
   query), and not at all while its tab is hidden.
@@ -397,7 +400,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 - Each rule is checked after every import, for each table with a dashboard
   (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache and API Gateway
   logs); `cost` for each table with a [cost estimate](#what-the-traffic-cost-on-aws)
-  (ALB, NLB, Classic ELB and CloudFront logs). Repeat `--alert`, or
+  (ALB, NLB, Classic ELB, CloudFront and API Gateway logs). Repeat `--alert`, or
   separate rules with commas.
 - `suspects` flags clients as the dashboard's **Suspicious clients**
   [panel](#the-browser-ui) does, but only the sure signs: a scanning tool's
@@ -1408,12 +1411,13 @@ between them. AWS WAF and VPC Flow Logs get boards of their own in the same
 picker (below). NLB and CloudTrail logs are SQL only, with their own sample
 queries.
 
-### WAF, VPC Flow Logs, Network Firewall and Resolver boards
+### WAF, VPC Flow Logs, Network Firewall, Resolver and NLB boards
 
-Pick `waf_logs`, `vpc_flow_logs`, `network_firewall_logs` or
-`resolver_query_logs` at the top left for a board of what the WAF decided,
-what the network let through, what the firewall's rules caught, or what
-your VPCs looked up in DNS. The time range, **vs**,
+Pick `waf_logs`, `vpc_flow_logs`, `network_firewall_logs`,
+`resolver_query_logs` or `nlb_logs` at the top left for a board of what the
+WAF decided, what the network let through, what the firewall's rules
+caught, what your VPCs looked up in DNS, or how a Network Load Balancer's
+TLS connections went. The time range, **vs**,
 filters, links, events, CloudTrail changes and your pinned panels work as on
 the HTTP dashboard. Click a row in any panel to filter by it.
 
@@ -1485,6 +1489,30 @@ The **Resolver** board, for Route 53 Resolver query logs:
 - **Latest failed and blocked lookups**, or every lookup of the response
   code you pick.
 
+The **NLB** board, for Network Load Balancer access logs (a line for each
+connection to a TLS listener, written when it closed; TCP and UDP
+listeners aren't logged):
+
+- Figures: connections and clients, the share whose TLS handshake failed
+  (marked past 5%) and from how many clients, the TLS handshake time (p95
+  and median), TLS alerts after the handshake, connections on TLS 1.0 or
+  1.1, and the bytes in and out.
+- Connections over time by how they went (completed, a TLS alert after
+  the handshake, handshake failed), and the handshake time: an expired or
+  wrong certificate shows as failures and a slower handshake.
+- **What went wrong**: the failed handshakes and alerts by the alert
+  (`certificate_expired`, `unknown_ca`, `protocol_version`, …; *none* when
+  the client stopped) and the server name, with the clients and the one
+  failing most.
+- **Server names (SNI)**, **targets** (with how long connections stayed
+  open), **TLS versions and ciphers** and **what a stricter TLS policy would
+  turn away**, as on the HTTP dashboards, **top clients** (failures first),
+  **listeners** and, with GeoIP, where the clients are.
+- **Latest failed connections and alerts**, or every connection of the
+  outcome you pick.
+- **What the TLS listeners cost**: the NLB [cost estimate](#what-the-traffic-cost-on-aws)
+  for the range.
+
 Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
 `CHALLENGE`; `ACCEPT`, `REJECT`; `allowed`, `blocked`; DNS Firewall's
 `BLOCK`, `ALERT`), **rule**, **label** and **host** (WAF, and **rule** and
@@ -1492,9 +1520,13 @@ Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
 **dest**, **port** and **protocol** (`TCP`, `UDP`, …) on VPC and Network
 Firewall, and **interface** (VPC); **domain** (the name and every name
 under it: `example.com` takes in `www.example.com`), **rcode** (`NXDOMAIN`,
-`SERVFAIL`, …) and **qtype** (`A`, `TXT`, …) on Resolver. Records with no
+`SERVFAIL`, …) and **qtype** (`A`, `TXT`, …) on Resolver; on NLB,
+**action** is the outcome (`completed`, `alert`, `failed`), with **host**
+(the server name), **dest**, **port**, **listener** and **tls** (`TLSv1.2`,
+…, `none` for handshakes that didn't finish). Records with no
 flow in them (`NODATA`, `SKIPDATA`) aren't counted. The group picker lists
-web ACLs, flow logs by the ID in their file names, firewalls, or VPCs.
+web ACLs, flow logs by the ID in their file names, firewalls, VPCs, or
+load balancers.
 
 `local-athena sample` stages a 30-minute outage at 14:05 UTC on its last day
 (one target failing, the rest slowing down) to try this on.
@@ -1631,14 +1663,14 @@ k6 run -e BASE_URL=https://other.example.com -e RATE=2 replay.js   # elsewhere, 
 
 ### What the traffic cost on AWS
 
-The ALB, Classic ELB and CloudFront dashboards have a panel above the lists
-that estimates what the range's traffic cost on AWS, from the access logs
-alone: the total, the cost an hour and a month at that rate, and a line for
-each load balancer or distribution, which you click to filter by it. An
+The ALB, Classic ELB, CloudFront (standard and real-time) and API Gateway
+dashboards, and the NLB board, have a panel above the lists that estimates
+what the range's traffic cost on AWS, from the access logs alone: the
+total, the cost an hour and a month at that rate, and a line for each load
+balancer, distribution or API, which you click to filter by it. An
 incident report of the dashboard (**Report**) carries the panel too, with
 what it takes as given. `local-athena cost` prints the same for a range, as
-text or JSON, and for Network Load Balancer logs as well, which have no
-dashboard.
+text or JSON.
 
 ```bash
 local-athena cost ./logs                       # the last 24 hours of the logs
@@ -1686,18 +1718,45 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   pricing region of the edge location that sent them (`IAD89-C1` is in the
   US, `FRA56-P2` in Europe), and in volume tiers: the tier is the one this
   rate would reach in a month. Each HTTP and HTTPS request is billed too.
+- **CloudFront real-time logs** are estimated the same way, with their own
+  charge, $0.01 a million log lines. A real-time log configuration can
+  sample: give its sampling rate with `--realtime-sampling 10` (10% of
+  requests logged), and each line counts as 10 requests, its bytes as many
+  times; without it, every request is taken to be logged, and the estimate
+  says it is low if they were sampled. Fields the configuration leaves out
+  are said too: without `sc-bytes` data out isn't counted, without
+  `cs-protocol` a request is priced as HTTPS, without `x-edge-location` as
+  the US.
+- **API Gateway** is billed for each request to a REST or HTTP API and each
+  message to a WebSocket API, by the million, in tiers by the month's count
+  in a region (REST in us-east-1: $3.50 a million for the first 333
+  million, then less; HTTP: $1.00; WebSocket: $1.00). Each API's kind is
+  read from what its logs log: a WebSocket API's `eventType` or
+  `connectionId`, an HTTP API's `routeKey` (`GET /items`), a REST API's
+  `resourcePath` (`/items/{id}`). An API whose logs say none of them is
+  priced as REST, the costliest, and the estimate says so: log
+  `$context.resourcePath` or `$context.routeKey` to tell. Its region comes
+  from an `execute-api` domain name or the CloudWatch log group the logs
+  came from. **Requests only:** data transfer out, the API cache's hours
+  and what the integrations cost aren't counted, nor are WebSocket
+  connection minutes or messages sent to clients through the `@connections`
+  API (they aren't in the access logs). An HTTP API request over 512 KB,
+  and a WebSocket message over 32 KB, is billed as more than one; the logs
+  don't give a request's size, so each counts once. Requests refused with
+  401, 403 or 429 are counted, and the estimate says how many.
 - **The prices are AWS's list prices, built in**, as of December 2026:
   nothing is fetched. A load balancer's region comes from the target group
   or certificate ARNs in its logs, or the S3 path they were read from, and
   is taken as `us-east-1` (and said so) when none gives it. Give your own
   prices, for a discount, say, with `--alb-price HOUR,LCU` (dollars an hour
   and an LCU-hour, such as `0.0225,0.006`), `--nlb-price HOUR,NLCU`
-  (`0.0225,0.006`), `--elb-price HOUR,GB` (`0.025,0.008`) and
+  (`0.0225,0.006`), `--elb-price HOUR,GB` (`0.025,0.008`),
   `--cloudfront-price GB,HTTPS,HTTP` (dollars a GB out, and 10,000 HTTPS
-  and HTTP requests); every region then gets them.
+  and HTTP requests) and `--apigw-price REST,HTTP,MESSAGES` (dollars a
+  million, such as `3.5,1,1`); every region then gets them.
 - **Filters:** a load balancer is billed for all it carries, so only the
-  load balancer (or distribution) and source filters apply; the panel names
-  the others it leaves out, and the command refuses them.
+  load balancer (distribution, API) and source filters apply; the panel
+  names the others it leaves out, and the command refuses them.
 - **What isn't counted:** free tiers, LCU reservations, CloudFront's
   flat-rate plans and savings bundles, data transfer out of the region,
   data to the origin, AWS WAF, invalidations, CloudFront Functions,
@@ -1724,8 +1783,8 @@ What the load balancers in elb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
 
 #### An alert on cost
 
-`--alert 'cost>2/h'` fires when one load balancer or distribution costs more
-than $2 an hour: its estimate over the newest hour of logs, as the panel
+`--alert 'cost>2/h'` fires when one load balancer, distribution or API costs
+more than $2 an hour: its estimate over the newest hour of logs, as the panel
 works it out, as an hourly rate. `cost>2/h/30m` takes the newest 30 minutes
 instead (a window from 1m to 24h). It watches every table with an estimate,
 NLB logs too, and the alert names the costliest one and how many more are
@@ -2903,7 +2962,8 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--redact` | off | redact what `-e`, `--repl` and `export` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
-| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront |
+| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway |
+| `--realtime-sampling` | all logged | the percent of requests CloudFront's real-time logs sample (1 to 100), so the cost estimate counts them up |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
