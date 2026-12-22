@@ -433,7 +433,7 @@ HAVING count(*) >= %[3]d
 ORDER BY bucket`, baselineDays+1, baselineDays, minBaselineDays)
 
 // ErrNoDashboard means no table has HTTP logs to chart.
-var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway), AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver and NLB logs: use SQL for these")
+var ErrNoDashboard = errors.New("the dashboard charts HTTP logs (" + logformat.HTTPLogs + "), AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver and NLB logs: use SQL for these")
 
 // bucketSizes are the chart resolutions, smallest first.
 var bucketSizes = []int{60, 300, 600, 900, 1800, 3600, 10800, 21600, 43200, 86400}

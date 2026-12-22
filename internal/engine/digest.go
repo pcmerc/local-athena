@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
 // Digest is a day of logs in brief, for the daily digest: for each HTTP
@@ -211,7 +213,7 @@ func (d *Digest) Lines() []string {
 	head := fmt.Sprintf("Daily digest, %s to %s", d.From.Format(day), d.To.Format(day+" MST"))
 	out := []string{head}
 	if len(d.Tables) == 0 {
-		out = append(out, "No HTTP logs to sum up: the digest covers ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache and API Gateway logs.")
+		out = append(out, "No HTTP logs to sum up. The digest covers "+logformat.HTTPLogs+" logs.")
 	}
 	for _, t := range d.Tables {
 		switch {

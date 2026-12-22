@@ -12,6 +12,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/ipranges"
+	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
 // A backtest replays alert rules (--alert, and each --slo's fast and slow
@@ -35,7 +36,7 @@ import (
 
 var (
 	// ErrBacktestTable is returned when there are no logs to test rules on.
-	ErrBacktestTable = errors.New("alert rules are tested on HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway)")
+	ErrBacktestTable = errors.New("alert rules are tested on HTTP logs (" + logformat.HTTPLogs + ")")
 	// ErrBacktestCostTable is returned when there are no logs with a cost
 	// estimate to test a cost rule on.
 	ErrBacktestCostTable = errors.New("cost rules are tested on ALB, NLB, Classic ELB, CloudFront and API Gateway logs")
