@@ -31,6 +31,7 @@ import (
 	"strings"
 
 	"github.com/pcmerc/local-athena/internal/private"
+	"github.com/pcmerc/local-athena/internal/urlsecrets"
 )
 
 // KeyFile is the key's file name in the cache folder.
@@ -185,6 +186,9 @@ const (
 	// Source is where logs came from: an s3:// location keeps its bucket,
 	// a folder on this computer only its last name.
 	Source
+	// Message is a line an application logged: as Text, and what looks like
+	// a password, key or token in it is hidden.
+	Message
 	// Keep keeps the value as it is.
 	Keep
 )
@@ -195,7 +199,7 @@ var columnRoles = map[string]Role{}
 
 func init() {
 	for role, cols := range map[Role][]string{
-		Client: {"client_ip", "client", "clientip", "c_ip", "request_ip", "remoteip", "remote_ip", "remote_addr", "srcaddr",
+		Client: {"client_ip", "client", "clientip", "top_client", "c_ip", "request_ip", "remoteip", "remote_ip", "remote_addr", "srcaddr",
 			"pkt_srcaddr", "src_addr", "src_ip", "source_ip", "sourceipaddress", "top_source", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
 		Target: {"target", "target_ip", "back_end", "backend", "backend_ip", "upstream_addr"},
 		Addr:   {"dest", "dstaddr", "pkt_dstaddr", "dst_addr", "dest_ip"},
@@ -213,8 +217,10 @@ func init() {
 		// And its subject, the client it was issued to: a label, the same
 		// for the same certificate.
 		Person: {"actor", "remote_user", "user", "caller", "username", "user_name", "leaf_client_cert_subject",
-			"top_actor", "on_user"},
+			"certificate", "top_certificate", "top_actor", "on_user"},
 		Source: {"source_file"},
+		// What an application logged, which may be anything.
+		Message: {"message", "pattern"},
 	} {
 		for _, c := range cols {
 			columnRoles[c] = role
@@ -246,6 +252,8 @@ func FilterRole(key string) Role {
 		return Agent
 	case "actor":
 		return Person
+	case "pattern":
+		return Message
 	}
 	return Text
 }
@@ -272,6 +280,8 @@ func (r *Redactor) value(role Role, v string, s seen) string {
 		return r.path(v, s)
 	case Person:
 		return r.person(v, s)
+	case Message:
+		return r.text(urlsecrets.MaskText(v), s, "")
 	case Source:
 		parts := strings.Split(v, ", ")
 		for i, p := range parts {
@@ -493,7 +503,10 @@ var (
 	// A path in text, from a slash at the start or after a space, quote,
 	// bracket, = or comma.
 	textPathRe = regexp.MustCompile(`(^|[\s"'(\[=,])(/[^\s"'<>,)\]]*)`)
-	arnRe      = regexp.MustCompile(`\barn:(aws[a-z-]*):([a-z0-9-]*):([a-z0-9-]*):([0-9]{12})?:([^\s"',]+)`)
+	// byRe is a person an alert's text names, in a code span after "by" or
+	// "for" (made by, done for); a label cut short may lack its end.
+	byRe  = regexp.MustCompile("\\b(by|for) `([^`]+)(`|$)")
+	arnRe = regexp.MustCompile(`\barn:(aws[a-z-]*):([a-z0-9-]*):([a-z0-9-]*):([0-9]{12})?:([^\s"',]+)`)
 	// No \b around these two: Go counts _ as a word character, and AWS
 	// joins the parts of its log files' names with _
 	// (123456789012_elasticloadbalancing_…_10.0.0.10_….log.gz). Whole
@@ -515,6 +528,12 @@ func (r *Redactor) text(v string, s seen, ipPrefix string) string {
 	}
 	if strings.HasPrefix(v, "Mozilla/") {
 		return Removed // a user agent, whatever the column's name
+	}
+	if strings.Contains(v, "`") {
+		v = byRe.ReplaceAllStringFunc(v, func(m string) string {
+			p := byRe.FindStringSubmatch(m)
+			return p[1] + " `" + r.person(p[2], s) + p[3]
+		})
 	}
 	if strings.Contains(v, "://") {
 		v = urlRe.ReplaceAllStringFunc(v, func(u string) string { return r.url(u, s) })

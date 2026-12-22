@@ -24,6 +24,8 @@ import (
 //	vpc stale>1h               no new flow for an hour
 //	cloudtrail findings        each new call worth a look
 //	cloudwatch newerrors       each error message no earlier log line has
+//	waf anomaly                more than normal for the time of day (see
+//	                           boardanomaly.go)
 //
 // A rule without a kind watches HTTP logs alone, as it always has.
 
@@ -39,6 +41,9 @@ type boardMetric struct {
 	// who: what most of them share (the caller, the rule), as an alert
 	// names it.
 	who string
+	// quiet: no bad news in itself, so an anomaly rule watches it only
+	// when it names it.
+	quiet bool
 }
 
 // boardAlerts is what a board's rules can watch.
@@ -48,6 +53,7 @@ type boardAlerts struct {
 	metrics []boardMetric
 	// lat is a duration in seconds, for p50, p95 and p99; "" for none.
 	lat, latMany string
+	latName      string // what it is of, for the digest: Lambda
 	// fresh is the rule that tells of new things, "" for none.
 	fresh string
 }
@@ -58,7 +64,7 @@ var boardRules = map[string]*boardAlerts{
 	"waf": {name: "AWS WAF", unit: "requests", metrics: []boardMetric{
 		{key: "blocked", cond: "action = 'BLOCK'", one: "blocked request", many: "blocked requests", who: "terminatingruleid"},
 		{key: "challenged", cond: "action IN ('CAPTCHA', 'CHALLENGE')", one: "challenged request", many: "challenged requests", who: "terminatingruleid"},
-		{key: "counted", cond: "action <> 'BLOCK' AND " + wafCounted, one: "request a COUNT rule matched", many: "requests a COUNT rule matched"},
+		{key: "counted", cond: "action <> 'BLOCK' AND " + wafCounted, one: "request a COUNT rule matched", many: "requests a COUNT rule matched", quiet: true},
 	}},
 	"vpc": {name: "VPC Flow Logs", unit: "flows", metrics: []boardMetric{
 		{key: "rejected", cond: "action = 'REJECT'", one: "rejected flow", many: "rejected flows", who: "srcaddr"},
@@ -76,15 +82,19 @@ var boardRules = map[string]*boardAlerts{
 		{key: "failed", cond: nlbOutcome + " = 'failed'", one: "failed TLS handshake", many: "failed TLS handshakes", who: "elb"},
 		{key: "alerts", cond: nlbOutcome + " = 'alert'", one: "TLS alert", many: "TLS alerts", who: "elb"},
 	}},
+	"alb-conn": {name: "ALB connection", unit: "connections", lat: "tls_handshake_latency", latName: "TLS handshake", latMany: "TLS handshakes", metrics: []boardMetric{
+		{key: "failed", cond: connOutcome + " = 'failed'", one: "failed TLS handshake", many: "failed TLS handshakes", who: "tls_verify_error"},
+		{key: "oldtls", cond: "coalesce(tls_protocol " + oldTLS + ", false)", one: "old TLS connection", many: "old TLS connections", who: "client_ip"},
+	}},
 	"cloudtrail": {name: "CloudTrail", unit: "calls", fresh: "findings", metrics: []boardMetric{
 		{key: "denied", cond: trailOutcome + " = 'denied'", one: "denied call", many: "denied calls", who: "actor"},
 		{key: "failed", cond: trailOutcome + " = 'failed'", one: "failed call", many: "failed calls", who: "actor"},
-		{key: "changes", cond: trailOutcome + " = 'change'", one: "change", many: "changes", who: "actor"},
+		{key: "changes", cond: trailOutcome + " = 'change'", one: "change", many: "changes", who: "actor", quiet: true},
 		{key: "root", cond: trailRoot, one: "call by the root user", many: "calls by the root user", who: "eventname"},
 		{key: "signins", cond: "coalesce(" + trailSignIn + " = 'Failure', false)", one: "failed console sign-in", many: "failed console sign-ins",
 			of: trailSignIn + " IS NOT NULL", ofMany: "console sign-ins", who: "sourceipaddress"},
 	}},
-	"cloudwatch": {name: "CloudWatch", unit: "events", fresh: "newerrors", lat: "duration_ms / 1000", latMany: "Lambda invocations", metrics: []boardMetric{
+	"cloudwatch": {name: "CloudWatch", unit: "events", fresh: "newerrors", lat: "duration_ms / 1000", latName: "Lambda", latMany: "Lambda invocations", metrics: []boardMetric{
 		{key: "errors", cond: cwKind + " = 'error'", one: "error", many: "errors", who: "log_group"},
 		{key: "warnings", cond: cwKind + " = 'warning'", one: "warning", many: "warnings", who: "log_group"},
 		{key: "timeouts", cond: cwTimeout, one: "Lambda timeout", many: "Lambda timeouts", of: cwReport, ofMany: "Lambda invocations", who: "function_name"},
@@ -104,7 +114,7 @@ const (
 )
 
 var (
-	boardRulePrefix = regexp.MustCompile(`^\s*([A-Za-z]+)\s+(\S.*)$`)
+	boardRulePrefix = regexp.MustCompile(`^\s*([A-Za-z]+(?:-[A-Za-z]+)*)\s+(\S.*)$`)
 	boardFreshRe    = regexp.MustCompile(`(?i)^\s*(findings|newerrors)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 )
 
@@ -140,7 +150,7 @@ func (b *boardAlerts) takes() string {
 	if b.fresh != "" {
 		out = append(out, b.fresh)
 	}
-	return strings.Join(out, ", ")
+	return strings.Join(append(out, "anomaly"), ", ")
 }
 
 // parseBoardRule reads a rule that starts with a kind of log; ok says
@@ -176,6 +186,11 @@ func parseBoardRule(s string) (r AlertRule, ok bool, err error) {
 				r.Text += "/" + m[2] + strings.ToLower(m[3])
 			}
 		}
+		return r, true, nil
+	}
+	if r, ok, err := parseBoardAnomaly(kind, pm[2]); err != nil {
+		return bad(err.Error())
+	} else if ok {
 		return r, true, nil
 	}
 	m := alertRe.FindStringSubmatch(pm[2])
@@ -246,6 +261,8 @@ func boardRuleHint(s string) string {
 	if m := boardFreshRe.FindStringSubmatch(s); m != nil {
 		name = strings.ToLower(m[1])
 	} else if m := alertRe.FindStringSubmatch(s); m != nil {
+		name = strings.ToLower(m[1])
+	} else if m := boardAnomalyRe.FindStringSubmatch(s); m != nil {
 		name = strings.ToLower(m[1])
 	}
 	if name == "" {
@@ -377,16 +394,8 @@ func (r AlertRule) measureBoard(w windowStats) (v float64, text, detail string, 
 	}
 	of := commas(w.of) + " " + unitOf(w.of, ofMany)
 	most := ""
-	if w.hits > 0 && w.who != "" && w.who != "-" {
-		most = ", most by `"
-		if m.who == "log_group" || m.who == "elb" || m.who == "function_name" {
-			most = ", most in `"
-		} else if m.who == "sourceipaddress" || m.who == "srcaddr" {
-			most = ", most from `"
-		} else if m.who == "eventname" {
-			most = ", most often `"
-		}
-		most += plainPath(w.who) + "`"
+	if w.hits > 0 {
+		most = m.most(w.who)
 	}
 	if r.Share {
 		detail = commas(w.hits) + " of " + of + " " + in + most
@@ -401,6 +410,26 @@ func (r AlertRule) measureBoard(w windowStats) (v float64, text, detail string, 
 		what = m.one
 	}
 	return float64(w.hits), commas(w.hits) + " " + what, "of " + of + " " + in + most, true
+}
+
+// most says what most of a metric's rows share, who: "" for nothing.
+func (m *boardMetric) most(who string) string {
+	if who == "" || who == "-" {
+		return ""
+	}
+	by := "by"
+	switch m.who {
+	case "log_group", "elb", "function_name":
+		by = "in"
+	case "sourceipaddress", "srcaddr", "client_ip":
+		by = "from"
+	case "eventname", "tls_verify_error":
+		by = "often"
+	case "terminatingruleid", "signature":
+		// "by" and a name alone is a person: redaction goes by it.
+		by = "by rule"
+	}
+	return ", most " + by + " `" + plainPath(who) + "`"
 }
 
 // unitOf is many, or its singular for one of them.

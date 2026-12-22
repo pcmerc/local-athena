@@ -27,16 +27,20 @@ type changeDim struct {
 	expr  string // SQL, over the table, giving the value the filter takes
 	rates bool   // rate changes (5xx, 4xx) apply, not just request counts
 	slow  bool   // and the share of slow responses
+	// trivial: what makes a board's row count as turned away, so of no
+	// interest as something those have in common.
+	trivial bool
+	// unsaid is a value that says only that there was none to log, as a
+	// failed handshake's TLS version.
+	unsaid string
 }
 
 // minPrev is how many requests a value needs before for its own error rate
 // to be its baseline; below that, the whole range's rate before is.
 const minPrev = 20
 
-// changesSQL is the panel's query, with the dashboard's placeholders. With
-// shares, request counts are shown as shares of all requests: for periods
-// of different lengths, as a spike against the rest of the range.
-func changesSQL(spec *logformat.Dash, f DashboardFilter, geo, sources, shares bool) string {
+// httpDims are the things the HTTP dashboard's lists of changes look at.
+func httpDims(spec *logformat.Dash, geo, sources bool) []changeDim {
 	dims := []changeDim{
 		{key: "path", label: "Path", expr: "{path}", rates: true, slow: true},
 		{key: "target", label: spec.Labels.Target, expr: "CAST({target} AS VARCHAR)", rates: true, slow: true},
@@ -55,11 +59,23 @@ func changesSQL(spec *logformat.Dash, f DashboardFilter, geo, sources, shares bo
 	if sources {
 		dims = append(dims, changeDim{key: "source", label: "Source", expr: "log_source(source_file)", rates: true, slow: true})
 	}
-	set := map[string]bool{
+	return dims
+}
+
+// httpFiltered says which of them f filters by already.
+func httpFiltered(f DashboardFilter) map[string]bool {
+	return map[string]bool{
 		"path": f.Path != "", "target": f.Target != "", "group": f.Group != "", "client_ip": f.ClientIP != "",
 		"user_agent": f.UserAgent != "", "status": f.Status != "", "country": f.Country != "", "asn": f.ASN != "",
 		"source": f.Source != "", "ua_kind": f.UAKind != "" || f.UserAgent != "",
 	}
+}
+
+// changesSQL is the panel's query, with the dashboard's placeholders. With
+// shares, request counts are shown as shares of all requests: for periods
+// of different lengths, as a spike against the rest of the range.
+func changesSQL(spec *logformat.Dash, f DashboardFilter, geo, sources, shares bool) string {
+	dims, set := httpDims(spec, geo, sources), httpFiltered(f)
 	var cols, sets, keys, values, rates, slow []string
 	for _, d := range dims {
 		col := "d_" + d.key

@@ -36,12 +36,12 @@ type DashboardFilter struct {
 	Listed string `json:"listed,omitempty"`
 
 	// The boards' own (see boards).
-	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT; firewall: blocked, allowed; Resolver: DNS Firewall's BLOCK, ALERT; NLB, CloudTrail, CloudWatch: how it went
+	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT; firewall: blocked, allowed; Resolver: DNS Firewall's BLOCK, ALERT; NLB, ALB connections, CloudTrail, CloudWatch: how it went
 	Rule      string `json:"rule,omitempty"`      // WAF: the rule that decided, or a COUNT rule that matched; firewall: a signature, or its ID
 	Label     string `json:"label,omitempty"`     // WAF: a label a rule added
 	Host      string `json:"host,omitempty"`      // WAF: the Host header; firewall: the TLS SNI or HTTP Host
 	Dest      string `json:"dest,omitempty"`      // VPC, firewall: the destination address
-	Port      string `json:"port,omitempty"`      // VPC, firewall: the destination port
+	Port      string `json:"port,omitempty"`      // VPC, firewall: the destination port; ALB connections: the listener's
 	Protocol  string `json:"protocol,omitempty"`  // VPC, firewall: TCP, UDP, ICMP, …
 	Interface string `json:"interface,omitempty"` // VPC: the network interface
 	Domain    string `json:"domain,omitempty"`    // Resolver: a name looked up, and the names under it
@@ -51,9 +51,9 @@ type DashboardFilter struct {
 
 	Service  string `json:"service,omitempty"`  // CloudTrail: ec2, iam, …
 	Event    string `json:"event,omitempty"`    // CloudTrail: an API call, such as RunInstances
-	Actor    string `json:"actor,omitempty"`    // CloudTrail: who made the call, in short
+	Actor    string `json:"actor,omitempty"`    // CloudTrail: who made the call, in short; ALB connections: the client certificate's subject
 	Region   string `json:"region,omitempty"`   // CloudTrail: the region it went to
-	Error    string `json:"error,omitempty"`    // CloudTrail: an error code, such as AccessDenied
+	Error    string `json:"error,omitempty"`    // CloudTrail, ALB connections: an error code, such as AccessDenied
 	Level    string `json:"level,omitempty"`    // CloudWatch: ERROR, WARN, …, or - for none
 	Function string `json:"function,omitempty"` // CloudWatch: a Lambda function
 	Stream   string `json:"stream,omitempty"`   // CloudWatch: a log stream

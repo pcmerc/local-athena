@@ -976,9 +976,21 @@ func (b *btRun) replayAnomaly(ctx context.Context, r AlertRule, all *minuteSerie
 		tooShort(res, r.Window)
 		return nil
 	}
-	stats, statsFrom, err := b.anomalyBuckets(ctx, r.Route, e0-nw, e1)
-	if err != nil {
-		return err
+	var measure func(e int64) measurement
+	if r.Kind != "" {
+		var err error
+		if measure, err = b.replayBoardAnomaly(ctx, r, e0, nw, e1); err != nil {
+			return err
+		}
+	} else {
+		stats, statsFrom, err := b.anomalyBuckets(ctx, r.Route, e0-nw, e1)
+		if err != nil {
+			return err
+		}
+		measure = func(e int64) measurement {
+			v, text, _, ok := r.measureAnomaly(anomalyStats{buckets: stats[e-nw-statsFrom : e-statsFrom]})
+			return measurement{v, text, ok}
+		}
 	}
 	// A bucket of the table with logs in it: what moves a live check on.
 	hasLogs := func(e int64) bool { return all.sum(all.n, e*bk, (e+1)*bk) > 0 }
@@ -991,8 +1003,7 @@ func (b *btRun) replayAnomaly(ctx context.Context, r AlertRule, all *minuteSerie
 			st.step(now, prev)
 			continue
 		}
-		v, text, _, ok := r.measureAnomaly(anomalyStats{buckets: stats[e-nw-statsFrom : e-statsFrom]})
-		prev, have = measurement{v, text, ok}, true
+		prev, have = measure(e), true
 		st.step(now, prev)
 	}
 	st.finish(bucketStart(e1))

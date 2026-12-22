@@ -22,7 +22,8 @@ type DigestBoard struct {
 	Count   int64          `json:"count"`
 	Prev    int64          `json:"prev_count"`
 	Figures []DigestFigure `json:"figures"`
-	// P95 is Lambda's 95th percentile duration.
+	// P95 is the 95th percentile of the durations the logs have: Lambda's,
+	// or TLS handshakes'.
 	P95     *float64 `json:"p95_seconds,omitempty"`
 	PrevP95 *float64 `json:"prev_p95_seconds,omitempty"`
 	// Top is what most of the figure TopWhat was: rules, ports, messages.
@@ -65,6 +66,7 @@ var digestFigures = map[string][]struct {
 	"netfw":      {{"alerts", "firewall alerts", false}, {"blocked", "blocked", false}},
 	"resolver":   {{"nxdomain", "NXDOMAIN", true}, {"servfail", "SERVFAIL", true}, {"blocked", "blocked by DNS Firewall", false}},
 	"nlb":        {{"failed", "failed handshakes", true}, {"alerts", "TLS alerts", false}},
+	"alb-conn":   {{"failed", "failed handshakes", true}, {"oldtls", "old TLS connections", false}},
 	"cloudtrail": {{"changes", "changes", false}, {"denied", "denied", true}, {"signins", "failed console sign-ins", false}},
 	"cloudwatch": {{"errors", "errors", true}, {"timeouts", "Lambda timeouts", false}, {"crashes", "Lambda crashes", false}},
 }
@@ -77,6 +79,7 @@ var digestTops = map[string]struct{ title, expr, cond string }{
 	"netfw":      {"Most alerts", "signature", "log_type = 'alert'"},
 	"resolver":   {"Most failed lookups", parentZone, "rcode <> 'NOERROR'"},
 	"nlb":        {"Most failed handshakes", "elb", nlbOutcome + " = 'failed'"},
+	"alb-conn":   {"Why handshakes failed", connError, connOutcome + " = 'failed'"},
 	"cloudtrail": {"Most denied", "actor", trailOutcome + " = 'denied'"},
 	"cloudwatch": {"Most errors", cwPattern, cwIsError},
 }
@@ -224,7 +227,7 @@ func (d DigestBoard) lines(loc *time.Location) []string {
 		parts = append(parts, s)
 	}
 	if d.P95 != nil {
-		s := "Lambda p95 " + fmtSeconds(*d.P95)
+		s := boardRules[d.Kind].latName + " p95 " + fmtSeconds(*d.P95)
 		if d.PrevP95 != nil {
 			s += " (was " + fmtSeconds(*d.PrevP95) + ")"
 		}

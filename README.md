@@ -427,6 +427,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   quiet. (`Alert anomaly: 5xx 6.1% (normal up to 0.4%), outside the normal
   range for 15 min (the newest 15 min of logs, to 10:45 UTC, against the
   same time on the previous 7 days) in alb_logs`)
+  For the logs with boards, put the kind first: see
+  [below](#anomaly-rules-for-other-logs).
 - When an alert starts, and when it is resolved:
   - the terminal prints a line (`Alert 5xx>2%: 5xx 6.1%, over 2% (31 of 509 requests in the newest 5m of logs) in alb_logs`);
   - an [event marker](#the-browser-ui) is added at that time, so the chart
@@ -479,6 +481,8 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | `netfw` | `alerts`, `blocked`, `events` |
 | `resolver` | `nxdomain`, `servfail`, `blocked` (by DNS Firewall), `queries` |
 | `nlb` | `failed` (TLS handshakes), `alerts` (TLS alerts), `connections` |
+| `alb-conn` | `failed` (TLS handshakes), `oldtls` (TLS 1.0 and 1.1), `p50`, `p95`, `p99` (the TLS handshake's time), `connections` |
+| each of them | `anomaly`, `stale` |
 
 - Each is a number (`cloudtrail denied>20`) or a share (`waf blocked>10%`),
   with a window after a slash (`vpc rejected>1000/5m`). A share needs 20 log
@@ -488,6 +492,19 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 - The window is **15 minutes** unless you give one, not 5: AWS delivers
   these logs later and in larger batches.
 - `stale` works for each too (`cloudtrail stale>2h`).
+- <a id="anomaly-rules-for-other-logs"></a>`anomaly` needs no threshold here
+  either: `cloudtrail anomaly` fires when there are more denied calls,
+  failed calls, root calls or failed sign-ins than usual, and `cloudwatch
+  anomaly`, `waf anomaly` and the rest go by their own figures. It counts
+  the newest 15 minutes (`/1h` for an hour) and compares them with the same
+  time of day on the previous 7 days, give or take up to an hour, so it
+  needs logs from at least 3 of them: `--since 7d` or more. A figure is out
+  when it is well above the most of any of those days, by at least 5, and
+  its share of the logs is above normal too, so a busier hour alone is no
+  alert. A slow Lambda p95 counts as well. Changes, COUNT-rule matches and
+  how many log lines there are only count when named (`cloudtrail
+  anomaly:changes`), and the last goes both ways (`waf anomaly:requests`):
+  a drop fires it too.
 - `cloudtrail findings` tells of each new call that the board's **Worth a
   look** lists: the root user, logging or detection turned off, a security
   group opened to everyone, a console sign-in without MFA, and changes to
@@ -798,7 +815,8 @@ Here a 2% threshold would have paged all week (the sample runs at about 3%
   (`/checkout p95>500ms`), `stale`, `anomaly`, `suspects`, and objectives:
   `--slo 'availability=99.9%'` is tested as its fast and slow burn alerts.
   So can the rules for other logs (`cloudtrail denied>20`, `cloudwatch
-  newerrors`); `findings` and `newerrors` are checked as `suspects` is.
+  newerrors`, `waf anomaly`); `findings` and `newerrors` are checked as
+  `suspects` is.
 - Percentiles are worked out from a fine histogram, within 1% of the exact
   figure. `anomaly` rules are checked as each 5 minutes of logs closes,
   against the same normal ranges a live check reads. `suspects` is checked
@@ -1380,7 +1398,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   - On the [boards of the logs that aren't HTTP requests](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs)
     it goes by what was turned away or failed: requests blocked (WAF),
     flows rejected (VPC), events blocked (Network Firewall), lookups that
-    failed or DNS Firewall blocked (Resolver), handshakes that failed (NLB),
+    failed or DNS Firewall blocked (Resolver), handshakes that failed (NLB
+    and ALB connections),
     calls denied or failed (CloudTrail) or error events (CloudWatch) in
     place of errors, and the
     board's own dimensions. For WAF: action, the rule that decided, client,
@@ -1391,11 +1410,22 @@ It opens on the **Dashboard**, built for "what just happened?":
     Firewall action, zone, client, record type and VPC; for CloudTrail:
     outcome, error, call, service, caller, where from, region and account
     (with a GeoIP database, country and network too, on each of these); for
-    CloudWatch: level, message, function, log stream and log group. The sample's WAF incident shows the
+    CloudWatch: level, message, function, log stream and log group; for ALB
+    connections: error, client certificate, client, TLS version and
+    listener port. The sample's WAF incident shows the
     botnet on `/login`: its user agent, its country and the rate rule that
     blocked it; the VPC one, the address running a port scan; the Network
     Firewall one, the instance calling home; the Resolver one, the same
     instance's lookups under `exfil.example.net`.
+  - **When there are only a few** errors, rates say little: four 502s or two
+    Lambda crashes aren't a spike. So for 20 or fewer (5xx, or 4xx when
+    there is no 5xx; on a board, what it counts as turned away or failed),
+    a second list says what they have in common: each value at least half of
+    them share, and more of them than chance would explain. *Usually* is how
+    common the value is in the whole range, and the last column how many of
+    the other errors in the range have it. For a single one, it says what it
+    was, less what most requests are. `Nothing in particular` means they
+    look unrelated.
 - **Test an alert** replays a rule (as `--alert` or `--slo` takes it) over
   the range on show, or all the logs, as
   [`backtest`](#testing-a-rule-against-the-logs) does: when it would have
@@ -1410,7 +1440,10 @@ It opens on the **Dashboard**, built for "what just happened?":
   the range and what it is compared with, the filters, the events, the
   figures, the charts and every panel but *Latest requests*, each with its
   SQL. An explanation open on the page goes first, with its figures for
-  the stretch and the rest of the range.
+  the stretch and the rest of the range. The
+  [boards](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) have
+  it too, there with the latest rows (up to 50): what was blocked, denied
+  or logged is often the point.
   - **Download HTML** is one file that opens in any browser, offline: the
     charts are drawn in it (SVG), and it has no script and loads nothing
     (its own Content-Security-Policy says so).
@@ -1435,7 +1468,11 @@ are; the buttons that share say *redacted* while it is on.
   `target-1b2c3d4e:8080` or `ip-…`: the same address gets the same label
   everywhere in a report and in every report, so you can still tell one
   client from another. So do user names (`user-…`, CloudTrail's *who*),
-  e-mail addresses, AWS account IDs and access key IDs.
+  e-mail addresses, AWS account IDs and access key IDs, the callers an
+  alert or a chart's event names, the users a call changed, and client
+  certificates' subjects.
+- **Logged messages** (CloudWatch) keep their words, with addresses and the
+  like as labels and what looks like a password, key or token hidden.
 - **Query strings and user agents are left out**, and so are cookies,
   headers, WAF match details and CloudTrail's request parameters.
 - **Paths are patterns**: `/orders/{n}`, `/u/{uuid}/avatar`,
@@ -1488,18 +1525,18 @@ and splits API Gateway's time from the integration's, Traefik shows routers,
 and Cloudflare shows its data centers and splits its own time from the
 origin's. When the logs hold more than one of these, a picker at the top left
 switches between them. AWS WAF, VPC Flow Logs, Network Firewall, Route 53
-Resolver, NLB, CloudTrail and CloudWatch logs get boards of their own in the
-same picker (below); CloudTrail's changes also show on every other
-dashboard's charts. ALB connection logs are SQL only, with their own sample
-queries.
+Resolver, NLB, ALB connection, CloudTrail and CloudWatch logs get boards of
+their own in the same picker (below); CloudTrail's changes also show on
+every other dashboard's charts.
 
 ### Boards for WAF, network, DNS, CloudTrail and CloudWatch logs
 
 Pick `waf_logs`, `vpc_flow_logs`, `network_firewall_logs`,
-`resolver_query_logs`, `nlb_logs`, `cloudtrail_logs` or `cloudwatch_logs` at
-the top left for a board of what the WAF decided, what the network let
-through, what the firewall's rules caught, what your VPCs looked up in DNS,
-how a Network Load Balancer's TLS connections went, who did what in your
+`resolver_query_logs`, `nlb_logs`, `alb_connection_logs`, `cloudtrail_logs`
+or `cloudwatch_logs` at the top left for a board of what the WAF decided,
+what the network let through, what the firewall's rules caught, what your
+VPCs looked up in DNS, how a Network Load Balancer's TLS connections went,
+or an Application Load Balancer's, who did what in your
 AWS account, or what your applications and Lambda functions logged. The time range, **vs**,
 filters, links, events, CloudTrail changes and your pinned panels work as on
 the HTTP dashboard. Click a row in any panel to filter by it.
@@ -1596,6 +1633,28 @@ listeners aren't logged):
 - **What the TLS listeners cost**: the NLB [cost estimate](#what-the-traffic-cost-on-aws)
   for the range.
 
+The **ALB connections** board, for [ALB connection logs](#alb-connection-logs)
+(a line for each connection a client opened, before any request):
+
+- Figures: connections and clients, the share that failed (marked past 5%)
+  and from how many clients, the TLS handshake time (p95 and median),
+  connections on TLS 1.0 or 1.1, those not encrypted (a plain HTTP
+  listener), and the client certificates that got in, with those expired or
+  within 30 days of it (marked if there are any).
+- Connections over time by how they went (over TLS, not encrypted, failed),
+  and the handshake time.
+- **Why connections failed**: AWS's error for each failed handshake
+  (`ClientCertExpired`, `ClientCertUntrusted`, …), with the client and the
+  certificate it happened to most. None of these reach the access logs.
+- **Client certificates** (mutual TLS): when each runs out, soonest first,
+  with how many connections used it and how many failed. A renewed one
+  shows its new date.
+- **TLS versions and ciphers** and **what a stricter TLS policy would turn
+  away**, **top clients** (failures first, then old TLS), **listeners** by
+  port and, with GeoIP, where the clients are.
+- **Latest failed connections**, or every connection of the outcome you
+  pick.
+
 The **CloudTrail** board:
 
 - Every call is one of four: **denied** (the caller wasn't allowed, or a
@@ -1656,7 +1715,10 @@ under it: `example.com` takes in `www.example.com`), **rcode** (`NXDOMAIN`,
 `SERVFAIL`, …) and **qtype** (`A`, `TXT`, …) on Resolver; on NLB,
 **action** is the outcome (`completed`, `alert`, `failed`), with **host**
 (the server name), **dest**, **port**, **listener** and **tls** (`TLSv1.2`,
-…, `none` for handshakes that didn't finish); on CloudTrail, **action** is
+…, `none` for handshakes that didn't finish); on ALB connections,
+**action** is `completed`, `plain` or `failed`, with **error**, **port**
+(the listener's), **tls** and **actor** (the client certificate's subject);
+on CloudTrail, **action** is
 the outcome (`read`, `change`, `denied`, `failed`), with **service**
 (`ec2`), **event** (the call, `RunInstances`), **actor** (who made it),
 **region** and **error** (`AccessDenied`); on CloudWatch, **action** is
@@ -3018,6 +3080,10 @@ GROUP BY ALL ORDER BY connections DESC;
 
 The samples also chart TLS versions, slow handshakes per listener, clients
 still on TLS 1.0 and 1.1, and client certificates by how soon they expire.
+Pick `alb_connection_logs` on the dashboard for a
+[board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) of the
+same, and watch it with rules such as `alb-conn failed>5%` or
+`alb-conn anomaly` ([Alerts](#alerts)).
 
 ### Web server and API Gateway logs
 

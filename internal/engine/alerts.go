@@ -420,7 +420,7 @@ func fmtAge(d time.Duration) string {
 }
 
 func (r AlertRule) threshold() string {
-	if r.Kind != "" && r.Metric != "stale" && !(boardRules[r.Kind].lat != "" && strings.HasPrefix(r.Metric, "p")) {
+	if r.Kind != "" && r.Metric != "stale" && r.Metric != "anomaly" && !(boardRules[r.Kind].lat != "" && strings.HasPrefix(r.Metric, "p")) {
 		s := strconv.FormatFloat(r.Threshold, 'f', -1, 64)
 		if r.Share {
 			s += "%"
@@ -481,6 +481,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	sloErrs := map[sloKey]error{}
 	anomalyCache := map[key]anomalyStats{}
 	anomalyErrs := map[key]error{}
+	boardAnomalies := map[key]boardAnomalyRead{}
 	type costNow struct {
 		c       *Cost
 		newest  time.Time
@@ -534,6 +535,17 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 					v, text, detail = r.measureCost(cn.c)
 					ok = true
 				}
+			} else if r.Metric == "anomaly" && r.Kind != "" {
+				k := key{t: t, w: r.Window}
+				st, seen := boardAnomalies[k]
+				if !seen {
+					st, anomalyErrs[k] = e.readBoardAnomaly(ctx, t, r)
+					boardAnomalies[k] = st
+				}
+				if measureErr = anomalyErrs[k]; measureErr == nil {
+					v, text, detail, ok, measureErr = e.checkBoardAnomaly(ctx, t, r, st)
+				}
+				newest = st.newest
 			} else if r.Metric == "anomaly" {
 				k := key{t: t, w: r.Window, route: r.Route}
 				st, seen := anomalyCache[k]

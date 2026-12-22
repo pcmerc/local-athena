@@ -42,6 +42,9 @@ func parseAnomalyRule(s string) (AlertRule, bool, error) {
 	m := anomalyRe.FindStringSubmatch(s)
 	if m == nil {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "anomaly") {
+			if hint := boardRuleHint(s); hint != "" {
+				return AlertRule{}, true, fmt.Errorf("alert %q: %s", s, hint)
+			}
 			return AlertRule{}, true, fmt.Errorf("alert %q: write it as anomaly, anomaly:5xx, anomaly:p95 or anomaly:requests, with /30m or /1h for how long", s)
 		}
 		return AlertRule{}, false, nil

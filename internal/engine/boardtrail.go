@@ -262,7 +262,7 @@ func init() {
 	boardLatest["cloudtrail"] = "(" + trailOutcome + " <> 'read' OR eventname = 'ConsoleLogin')"
 	boardBad["cloudtrail"] = boardMeasure{trailOutcome + " IN ('denied', 'failed')", "failed or denied", "calls"}
 	boardDims["cloudtrail"] = []changeDim{
-		{key: "action", label: "Outcome", expr: trailOutcome},
+		{key: "action", label: "Outcome", expr: trailOutcome, trivial: true},
 		{key: "error", label: "Error", expr: "errorcode"},
 		{key: "event", label: "Call", expr: "eventname", rates: true},
 		{key: "service", label: "Service", expr: "service", rates: true},

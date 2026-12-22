@@ -780,6 +780,8 @@ body.sso-page { display: block; overflow: auto; }
 .explain { padding-bottom: 8px; }
 .explain .panel-head .panel-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .explain .cmp-grid { margin-bottom: 8px; }
+.explain .few-head { margin-top: 8px; }
+.explain .few-head h4 { margin: 0; font-size: calc(12.5px * var(--ts)); font-weight: 650; }
 /* The menu after a drag across a chart, at the pointer. */
 .sel-menu { position: fixed; right: auto; top: auto; z-index: 30; min-width: calc(150px * var(--ts)); }
 .deploy-cmp .panel-head .panel-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
