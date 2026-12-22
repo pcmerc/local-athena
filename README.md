@@ -856,7 +856,8 @@ local-athena ./demo-logs
 
 That writes ALB logs. `--log-format cloudfront` (or `alb-conn`, `nlb`, `elb`, `s3`,
 `vpc`, `waf`, `cloudtrail`, `web`, `apigw`, `cloudfront-realtime`,
-`resolver`, `netfw`, `haproxy`, `envoy`, `traefik`, `cloudflare`) writes another kind, and `--log-format all` writes every kind
+`resolver`, `netfw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `cloudwatch`)
+writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow,
@@ -872,7 +873,11 @@ sends data out over DNS (long, never-seen names under `exfil.example.net` in
 the Resolver logs, for the *Possible DNS tunneling* query) while the Network
 Firewall blocks its calls home, and every day a Bot
 Control rule in COUNT mode flags HTTP libraries, for the WAF board's *What
-COUNT rules would block*.
+COUNT rules would block*. The CloudWatch logs show a Lambda function that
+can't reach its database then, timing out or failing, and the service that
+calls it. The CloudTrail logs hold a break-in on the last night: from 02:14
+someone guesses a user's password, signs in without MFA, stops the trail,
+makes an administrator and opens SSH to everyone.
 When there are ALB logs, their last day also has a few suspicious clients
 to find: a scanning tool probing for secrets, a client guessing
 passwords, a burst, and at 11:05 UTC someone at 198.51.100.66 trying SQL
@@ -1061,10 +1066,10 @@ It opens on the **Dashboard**, built for "what just happened?":
   **the period compared with**, moved onto the same times, so this afternoon
   and the same hours yesterday (or last week) share one axis; or **another
   load balancer** (bucket, distribution, API, host; on the boards, web ACL,
-  flow log, firewall or VPC) over the same range and filters. The request
+  flow log, firewall, VPC, account or log group) over the same range and filters. The request
   chart gets the other's total, the error rate chart its 5xx rate and the
-  response time chart its p95; on the WAF, VPC, Network Firewall and
-  Resolver boards, the total and each line. Hovering a bucket shows both.
+  response time chart its p95; on the boards of the other logs, the total
+  and each line. Hovering a bucket shows both.
   Pick the load balancer to look at in the picker beside it, and the one to
   compare it with here: with **All load balancers** picked, it is all of
   them beside one. Links keep the choice (`side=compare` or
@@ -1307,17 +1312,21 @@ It opens on the **Dashboard**, built for "what just happened?":
     holds the stretch, or holds nothing else.
   - The sample's last-day incident (about 14:05 to 14:35 UTC) shows one
     target answering with 502s and 504s.
-  - On the [WAF, VPC Flow Logs, Network Firewall and Resolver boards](#waf-vpc-flow-logs-network-firewall-and-resolver-boards)
+  - On the [boards of the logs that aren't HTTP requests](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs)
     it goes by what was turned away or failed: requests blocked (WAF),
-    flows rejected (VPC), events blocked (Network Firewall) or lookups that
-    failed or DNS Firewall blocked (Resolver) in place of errors, and the
+    flows rejected (VPC), events blocked (Network Firewall), lookups that
+    failed or DNS Firewall blocked (Resolver), handshakes that failed (NLB),
+    calls denied or failed (CloudTrail) or error events (CloudWatch) in
+    place of errors, and the
     board's own dimensions. For WAF: action, the rule that decided, client,
     country, path, host, user agent and web ACL; for VPC: source,
     destination, port, protocol, network interface, action and flow log;
     for Network Firewall: action, signature, source, destination, port,
     protocol, server name and firewall; for Resolver: response code, DNS
-    Firewall action, zone, client, record type and VPC (with a GeoIP
-    database, country and network too). The sample's WAF incident shows the
+    Firewall action, zone, client, record type and VPC; for CloudTrail:
+    outcome, error, call, service, caller, where from, region and account
+    (with a GeoIP database, country and network too, on each of these); for
+    CloudWatch: level, message, function, log stream and log group. The sample's WAF incident shows the
     botnet on `/login`: its user agent, its country and the rate rule that
     blocked it; the VPC one, the address running a port scan; the Network
     Firewall one, the instance calling home; the Resolver one, the same
@@ -1412,17 +1421,19 @@ and splits API Gateway's time from the integration's, Traefik shows routers,
 and Cloudflare shows its data centers and splits its own time from the
 origin's. When the logs hold more than one of these, a picker at the top left
 switches between them. AWS WAF, VPC Flow Logs, Network Firewall, Route 53
-Resolver and NLB logs get boards of their own in the same picker (below).
-CloudTrail, CloudWatch and ALB connection logs are SQL only, with their own
-sample queries; CloudTrail's changes also show on the dashboard's charts.
+Resolver, NLB, CloudTrail and CloudWatch logs get boards of their own in the
+same picker (below); CloudTrail's changes also show on every other
+dashboard's charts. ALB connection logs are SQL only, with their own sample
+queries.
 
-### WAF, VPC Flow Logs, Network Firewall, Resolver and NLB boards
+### Boards for WAF, network, DNS, CloudTrail and CloudWatch logs
 
 Pick `waf_logs`, `vpc_flow_logs`, `network_firewall_logs`,
-`resolver_query_logs` or `nlb_logs` at the top left for a board of what the
-WAF decided, what the network let through, what the firewall's rules
-caught, what your VPCs looked up in DNS, or how a Network Load Balancer's
-TLS connections went. The time range, **vs**,
+`resolver_query_logs`, `nlb_logs`, `cloudtrail_logs` or `cloudwatch_logs` at
+the top left for a board of what the WAF decided, what the network let
+through, what the firewall's rules caught, what your VPCs looked up in DNS,
+how a Network Load Balancer's TLS connections went, who did what in your
+AWS account, or what your applications and Lambda functions logged. The time range, **vs**,
 filters, links, events, CloudTrail changes and your pinned panels work as on
 the HTTP dashboard. Click a row in any panel to filter by it.
 
@@ -1518,6 +1529,56 @@ listeners aren't logged):
 - **What the TLS listeners cost**: the NLB [cost estimate](#what-the-traffic-cost-on-aws)
   for the range.
 
+The **CloudTrail** board:
+
+- Every call is one of four: **denied** (the caller wasn't allowed, or a
+  console sign-in failed), **failed** (any other error), a **change** that
+  worked, or a **read**.
+- Figures: calls, callers and services, changes and who made them, the
+  share denied (marked past 10%), other failures, calls by the root user
+  (marked if there are any), and console sign-ins, with those that failed
+  or used no MFA. AWS services acting as root aren't counted as root, nor
+  is single sign-on without MFA: that is your identity provider's to know.
+- Calls over time by how they went, and the denied and failed rates.
+- **Worth a look**: root use; logging or detection turned off (CloudTrail,
+  VPC Flow Logs, GuardDuty, Config, Security Hub); a security group opened
+  to everyone; console sign-ins without MFA; new users, access keys and
+  passwords, and MFA turned off; permissions changed; bucket access
+  changed; encryption keys disabled; and failed sign-ins. Many are routine
+  once you know who made them. Only calls that worked are listed, other
+  than the sign-ins; an attempt that was turned away is under Denied calls.
+- **What changed** (the call, who made it, and the thing it changed most),
+  **denied calls**, **who made the calls**, **errors**, **services**,
+  **calls**, **regions**, **where calls came from** and, with GeoIP, the
+  countries.
+- **Latest changes, sign-ins and failed calls**: pick an outcome or a call to list
+  reads as well.
+
+The **CloudWatch** board:
+
+- An event is an **error** or a **warning** by its level. One with no level
+  is an error when it starts as an exception or a crash does (`Traceback`,
+  `ValueError: …`, `panic: …`), or is Lambda's word that a function timed
+  out or died.
+- Figures: events and log groups, errors (marked past 5%), warnings and how
+  much text there is; with Lambda logs, also the invocations and cold
+  starts, how long they took, and the timeouts and crashes (marked if there
+  are any).
+- Events over time by how serious they are, and the error rate.
+- **Errors and warnings**, with numbers and IDs shown as `#` so the same
+  message is one row, and how many there were in the period compared with:
+  0 under `before` is a new one.
+- **Lambda functions**: invocations, errors, timeouts, crashes, duration,
+  cold starts, peak memory and GB-seconds. **Slowest invocations**: click
+  one to see everything it logged.
+- **Log groups**, **levels**, **log streams**, and the **latest errors and
+  warnings**, or every event of the level, message or request you pick.
+- These logs have no client address, so the client, country and network
+  filters aren't for them. Messages hold whatever your code writes:
+  [redaction](#redacted-copies) labels addresses, emails, ARNs
+  and keys in them, but can't know a name when it sees one, so read a
+  redacted download through before you share it.
+
 Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
 `CHALLENGE`; `ACCEPT`, `REJECT`; `allowed`, `blocked`; DNS Firewall's
 `BLOCK`, `ALERT`), **rule**, **label** and **host** (WAF, and **rule** and
@@ -1528,10 +1589,16 @@ under it: `example.com` takes in `www.example.com`), **rcode** (`NXDOMAIN`,
 `SERVFAIL`, …) and **qtype** (`A`, `TXT`, …) on Resolver; on NLB,
 **action** is the outcome (`completed`, `alert`, `failed`), with **host**
 (the server name), **dest**, **port**, **listener** and **tls** (`TLSv1.2`,
-…, `none` for handshakes that didn't finish). Records with no
+…, `none` for handshakes that didn't finish); on CloudTrail, **action** is
+the outcome (`read`, `change`, `denied`, `failed`), with **service**
+(`ec2`), **event** (the call, `RunInstances`), **actor** (who made it),
+**region** and **error** (`AccessDenied`); on CloudWatch, **action** is
+`error`, `warning` or `other`, with **level** (`ERROR`, …, `-` for none),
+**function**, **stream**, **pattern** (a message as the board shows it) and
+**request** (a request ID). Records with no
 flow in them (`NODATA`, `SKIPDATA`) aren't counted. The group picker lists
-web ACLs, flow logs by the ID in their file names, firewalls, VPCs, or
-load balancers.
+web ACLs, flow logs by the ID in their file names, firewalls, VPCs,
+load balancers, accounts, or log groups.
 
 `local-athena sample` stages a 30-minute outage at 14:05 UTC on its last day
 (one target failing, the rest slowing down) to try this on.
@@ -3023,7 +3090,8 @@ SELECT time, level, message FROM cloudwatch_logs
 WHERE request_id = '0b4c7a3e-1111-4a7b-9c1d-2e3f4a5b6c7d' ORDER BY time;
 ```
 
-The table is for SQL: it has no dashboard of its own.
+The dashboard has a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs)
+for these logs: the most common errors, and how your Lambda functions do.
 
 ### ALB columns
 

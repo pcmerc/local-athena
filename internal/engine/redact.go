@@ -86,11 +86,16 @@ func (e *Engine) unlabel(ctx context.Context, t string, spec *logformat.Dash, bo
 			{&f.ClientIP, redact.Client, board.client, "client"},
 			{&f.UserAgent, redact.Agent, board.ua, "user agent"},
 			{&f.Dest, redact.Addr, board.filters["dest"], "destination"},
+			{&f.Actor, redact.Person, board.filters["actor"], "caller"},
 		}
 	}
 	for _, fd := range fields {
 		l := *fd.v
-		if fd.col == "" || !redact.LabelRe.MatchString(l) || !strings.HasPrefix(l, labelPrefix(fd.role)+"-") {
+		if fd.role == redact.Person {
+			if fd.col == "" || !redact.PersonRe.MatchString(l) {
+				continue
+			}
+		} else if fd.col == "" || !redact.LabelRe.MatchString(l) || !strings.HasPrefix(l, labelPrefix(fd.role)+"-") {
 			continue
 		}
 		v, err := e.findLabel(ctx, t, fd.col, fd.role, l, from, to)

@@ -253,7 +253,7 @@ func Write(dir string, o Options) ([]string, error) {
 	case o.Format == "all":
 		formats = Formats
 	case o.Format != "":
-		if _, ok := layouts[o.Format]; !ok && o.Format != "cloudtrail" {
+		if _, ok := layouts[o.Format]; !ok && !slices.Contains(Formats, o.Format) {
 			return nil, fmt.Errorf("no sample for log format %q: use one of %s, or all", o.Format, strings.Join(Formats, ", "))
 		}
 		formats = []string{o.Format}
@@ -275,6 +275,14 @@ func Write(dir string, o Options) ([]string, error) {
 			// One JSON document a file. Its own random numbers keep the
 			// other logs as they were.
 			ps, err := writeCloudTrail(dir, rand.New(rand.NewSource(o.Seed+3)), o, perFile)
+			written = append(written, ps...)
+			if err != nil {
+				return written, err
+			}
+			continue
+		}
+		if format == "cloudwatch" {
+			ps, err := writeCloudWatch(dir, rand.New(rand.NewSource(o.Seed+5)), o, perFile)
 			written = append(written, ps...)
 			if err != nil {
 				return written, err

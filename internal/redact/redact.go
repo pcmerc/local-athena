@@ -196,7 +196,7 @@ var columnRoles = map[string]Role{}
 func init() {
 	for role, cols := range map[Role][]string{
 		Client: {"client_ip", "client", "clientip", "c_ip", "request_ip", "remoteip", "remote_ip", "remote_addr", "srcaddr",
-			"pkt_srcaddr", "src_addr", "src_ip", "source_ip", "sourceipaddress", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
+			"pkt_srcaddr", "src_addr", "src_ip", "source_ip", "sourceipaddress", "top_source", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
 		Target: {"target", "target_ip", "back_end", "backend", "backend_ip", "upstream_addr"},
 		Addr:   {"dest", "dstaddr", "pkt_dstaddr", "dst_addr", "dest_ip"},
 		Path: {"path", "top_path", "uri", "url", "request_url", "request_uri", "key", "redirect_url", "referrer", "referer",
@@ -212,7 +212,8 @@ func init() {
 			"leaf_client_cert_serial_number"},
 		// And its subject, the client it was issued to: a label, the same
 		// for the same certificate.
-		Person: {"actor", "remote_user", "user", "caller", "username", "user_name", "leaf_client_cert_subject"},
+		Person: {"actor", "remote_user", "user", "caller", "username", "user_name", "leaf_client_cert_subject",
+			"top_actor", "on_user"},
 		Source: {"source_file"},
 	} {
 		for _, c := range cols {
@@ -243,6 +244,8 @@ func FilterRole(key string) Role {
 		return Path
 	case "user_agent":
 		return Agent
+	case "actor":
+		return Person
 	}
 	return Text
 }
@@ -649,6 +652,10 @@ func alnum(c byte) bool {
 // a filter in a link can be told from a value: client-7f3a9c21, ua-…,
 // target-…:8080, ip-….
 var LabelRe = regexp.MustCompile(`^(client|target|ip|ua)-[0-9a-f]{8}(:[0-9]{1,5})?$`)
+
+// PersonRe matches what Value makes of someone who made a call: user-…, or
+// a role with its session's label, Admin/session-….
+var PersonRe = regexp.MustCompile(`(^user|/session)-[0-9a-f]{8}$`)
 
 // Matches reports whether v, a value in a column of the given role, has
 // the label l: so a link's label can be turned back into the value, here,

@@ -27,6 +27,8 @@ type ctCall struct {
 	readOnly                                bool
 	params                                  map[string]any
 	err                                     string
+	ip                                      string // where from, in place of the usual
+	signIn, mfa                             string // a console sign-in: Success or Failure, and Yes or No
 }
 
 var ctBackground = []ctCall{
@@ -42,6 +44,45 @@ var ctBackground = []ctCall{
 	{service: "iam", name: "ListUsers", actorType: "IAMUser", session: "audit-bot", readOnly: true, err: "AccessDenied"},
 }
 
+// ctTakeover is what the sample's last night holds: someone guesses alice's
+// password, signs in without MFA, stops the trail and makes themselves an
+// administrator. In the morning the root user signs in, with MFA.
+var ctTakeover = func() []struct {
+	at   time.Duration
+	call ctCall
+} {
+	const ip = "203.0.113.50"
+	alice := func(service, name string, params map[string]any) ctCall {
+		return ctCall{service: service, name: name, actorType: "IAMUser", session: "alice", params: params, ip: ip}
+	}
+	signIn := func(who, result, mfa, ip string) ctCall {
+		return ctCall{service: "signin", name: "ConsoleLogin", actorType: who, session: "alice", ip: ip, signIn: result, mfa: mfa}
+	}
+	const at = 2*time.Hour + 14*time.Minute
+	var out []struct {
+		at   time.Duration
+		call ctCall
+	}
+	add := func(t time.Duration, c ctCall) {
+		out = append(out, struct {
+			at   time.Duration
+			call ctCall
+		}{t, c})
+	}
+	for i := range 6 {
+		add(at+time.Duration(i)*20*time.Second, signIn("IAMUser", "Failure", "No", ip))
+	}
+	add(at+3*time.Minute, signIn("IAMUser", "Success", "No", ip))
+	add(at+5*time.Minute, alice("cloudtrail", "StopLogging", map[string]any{"name": "main-trail"}))
+	add(at+6*time.Minute, alice("iam", "CreateUser", map[string]any{"userName": "backup-admin"}))
+	add(at+7*time.Minute, alice("iam", "AttachUserPolicy", map[string]any{"userName": "backup-admin", "policyArn": "arn:aws:iam::aws:policy/AdministratorAccess"}))
+	add(at+8*time.Minute, alice("iam", "CreateAccessKey", map[string]any{"userName": "backup-admin"}))
+	add(at+10*time.Minute, alice("ec2", "AuthorizeSecurityGroupIngress", map[string]any{"groupId": sgAZ3, "ipPermissions": map[string]any{"items": []any{
+		map[string]any{"ipProtocol": "tcp", "fromPort": 22, "toPort": 22, "ipRanges": map[string]any{"items": []any{map[string]any{"cidrIp": "0.0.0.0/0"}}}}}}}))
+	add(9*time.Hour+30*time.Minute, signIn("Root", "Success", "Yes", "198.51.100.77"))
+	return out
+}()
+
 // writeCloudTrail writes CloudTrail files for the days, FilesPerDay a day
 // with perFile calls each, plus the changes.
 func writeCloudTrail(dir string, r *rand.Rand, o Options, perFile int) ([]string, error) {
@@ -56,6 +97,12 @@ func writeCloudTrail(dir string, r *rand.Rand, o Options, perFile int) ([]string
 		if d == o.Days-1 {
 			perm := map[string]any{"items": []any{map[string]any{"ipProtocol": "tcp", "fromPort": 8080, "toPort": 8080,
 				"groups": map[string]any{"items": []any{map[string]any{"groupId": "sg-0alb0000000000000"}}}}}}
+			for _, c := range ctTakeover {
+				changes = append(changes, struct {
+					at   time.Time
+					call ctCall
+				}{day.Add(c.at), c.call})
+			}
 			changes = append(changes,
 				struct {
 					at   time.Time
@@ -118,9 +165,14 @@ func ctRecord(r *rand.Rand, t time.Time, c ctCall) map[string]any {
 	case "AWSService":
 		ui = map[string]any{"type": "AWSService", "invokedBy": c.session}
 		ip, agent = c.session, c.session
+	case "Root":
+		ui = map[string]any{"type": "Root", "principalId": account, "arn": fmt.Sprintf("arn:aws:iam::%s:root", account), "accountId": account}
 	default:
 		ui = map[string]any{"type": "IAMUser", "principalId": "AIDAEXAMPLEID", "arn": fmt.Sprintf("arn:aws:iam::%s:user/%s", account, c.session),
 			"accountId": account, "accessKeyId": "AKIAEXAMPLEKEY", "userName": c.session}
+	}
+	if c.ip != "" {
+		ip = c.ip
 	}
 	rec := map[string]any{
 		"eventVersion": "1.09", "userIdentity": ui, "eventTime": t.UTC().Format("2006-01-02T15:04:05Z"),
@@ -136,6 +188,14 @@ func ctRecord(r *rand.Rand, t time.Time, c ctCall) map[string]any {
 	}
 	if c.params != nil && !c.readOnly && c.err == "" {
 		rec["responseElements"] = map[string]any{"_return": true}
+	}
+	if c.signIn != "" {
+		rec["eventType"], rec["userAgent"] = "AwsConsoleSignIn", "Mozilla/5.0"
+		rec["responseElements"] = map[string]any{"ConsoleLogin": c.signIn}
+		rec["additionalEventData"] = map[string]any{"MFAUsed": c.mfa, "LoginTo": "https://console.aws.amazon.com/console/home"}
+		if c.signIn == "Failure" {
+			rec["errorMessage"] = "Failed authentication"
+		}
 	}
 	return rec
 }
