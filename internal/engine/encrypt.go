@@ -162,6 +162,9 @@ func (e *Engine) firstConn(ctx context.Context, ex driver.ExecerContext) error {
 // openError explains the errors opening a cache gives, and never quotes
 // the key.
 func (e *Engine) openError(err error) error {
+	if errors.As(err, &inUseError{}) {
+		return err // explained already
+	}
 	m := err.Error()
 	if k := e.opts.EncryptionKey; k != "" && strings.Contains(m, k) {
 		err = errors.New(strings.ReplaceAll(m, k, "[key]"))
@@ -174,8 +177,8 @@ func (e *Engine) openError(err error) error {
 		return fmt.Errorf("the cache %s was made without --encrypt-cache, so it can't be opened encrypted: pass --db with another path, or delete it to build an encrypted one", p)
 	case strings.Contains(m, "Cannot open encrypted database"), strings.Contains(m, "without a key"):
 		return fmt.Errorf("the cache %s is encrypted: pass --encrypt-cache, with the key it was made with", p)
-	case strings.Contains(m, "lock"):
-		return fmt.Errorf("%w\n\nAnother local-athena (or DuckDB) process has %s open. Close it, or pass --db with another path or --no-cache", err, p)
+	case p != "" && databaseInUse(p, m):
+		return inUseError{fmt.Errorf("%w\n\nAnother local-athena (or DuckDB) process has %s open. Close it, or pass --db with another path or --no-cache", err, p)}
 	}
 	return err
 }

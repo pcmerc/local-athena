@@ -27,6 +27,7 @@ type smtpServer struct {
 	implicit bool
 	pass     string
 	rcpt     []int // RCPT replies, then 250
+	max      int   // refuse a mail over this many bytes, if set
 	mu       sync.Mutex
 	sessions []*session
 	dialed   []string
@@ -153,6 +154,10 @@ func (s *smtpServer) serve(c net.Conn) {
 				return
 			}
 			s.mu.Lock()
+			if s.max > 0 && len(b) > s.max {
+				_ = tp.PrintfLine("552 5.3.4 Message size exceeds fixed limit")
+				break
+			}
 			ss.data = string(b)
 			_ = tp.PrintfLine("250 queued")
 		case "QUIT":

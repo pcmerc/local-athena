@@ -261,7 +261,7 @@ func (e *Engine) checkFresh(r AlertRule, t *tableSet, now time.Time, changes *[]
 
 	n := len(fresh)
 	text := describe(fresh)
-	st.value, st.detail, st.num, st.hasNum = text, detail, float64(n), true
+	st.value, st.detail, st.num, st.hasNum, st.logTo = text, detail, float64(n), true, newest
 
 	firing := n > 0
 	again := false
@@ -293,6 +293,7 @@ func (e *Engine) checkFresh(r AlertRule, t *tableSet, now time.Time, changes *[]
 			ep := &AlertEpisode{Rule: r.Text, Table: t.name, Start: now.UTC().Format(time.RFC3339), Value: text, Peak: text, start: now}
 			st.episode, st.peak, st.since = ep, float64(n), now
 			st.fired++
+			st.logFrom = newest.Add(-r.Window)
 			e.alertHistory = append(e.alertHistory, ep)
 			if len(e.alertHistory) > maxAlertHistory {
 				e.alertHistory = e.alertHistory[len(e.alertHistory)-maxAlertHistory:]

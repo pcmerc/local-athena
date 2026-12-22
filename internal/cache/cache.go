@@ -357,6 +357,55 @@ func groupS3(cacheDir string, files []file, markers map[string]time.Time, only f
 	return out
 }
 
+// CopyPrefix starts the name of a folder in db/ that holds a run's own copy
+// of a cache database another run had open (engine.Options.CopyDir).
+const CopyPrefix = ".copy-"
+
+// PruneCopies removes the copies of cache databases that runs which ended
+// badly left behind: those no run has marked as used for MinAge. A run
+// removes its own when it ends.
+func PruneCopies(cacheDir string, now time.Time) error {
+	if err := Check(cacheDir); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(filepath.Join(cacheDir, "db"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	ents, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, e := range ents {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), CopyPrefix) {
+			continue
+		}
+		used := time.Time{}
+		see := func(fi fs.FileInfo, err error) {
+			if err == nil && fi.ModTime().After(used) {
+				used = fi.ModTime()
+			}
+		}
+		see(e.Info())
+		in, _ := fs.ReadDir(root.FS(), e.Name())
+		for _, f := range in {
+			see(f.Info())
+		}
+		if now.Sub(used) < MinAge {
+			continue
+		}
+		if err := root.RemoveAll(e.Name()); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
 // PruneOptions control Prune.
 type PruneOptions struct {
 	// OlderThan: what no run has used for this long goes; at least MinAge.

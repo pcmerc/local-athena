@@ -259,6 +259,7 @@ type cli struct {
 	notify                                                                 listFlag
 	slos                                                                   sloFlags
 	digest                                                                 string
+	alertReport, alertReportDir                                            string
 
 	sources     string
 	profile     string
@@ -301,6 +302,13 @@ type cli struct {
 // exit, rather than the web UI or the terminal.
 func (c cli) command() bool {
 	return c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.report
+}
+
+// once is whether this run only reads the logs: it can work beside another
+// local-athena on a copy of the cache. The web UI can't: what it imports is
+// for the runs after it.
+func (c cli) once() bool {
+	return c.command() || c.keepPreview || c.execute != "" || c.repl
 }
 
 func (c *cli) flags(fs *flag.FlagSet) {
@@ -346,6 +354,8 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack, Teams or Discord webhook, or any other HTTPS URL as JSON (slack:, teams:, discord: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
+	fs.StringVar(&c.alertReport, "alert-report", "", "with --follow and --alert, --slo or --digest: make the incident report the page's Report menu saves for each alert, when it starts and when it resolves, and for each table of the digest, and attach it to what --notify email: sends; `full`, with everything as logged, or redacted, as the page's redacted reports are; add ,md for Markdown instead of a page. The other destinations' messages name the file with --alert-report-dir")
+	fs.StringVar(&c.alertReportDir, "alert-report-dir", "", "with --alert-report: keep the reports in this `folder` (made if it isn't there; nothing in it is ever removed), and name each in the messages that can't carry it")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
 	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
 	fs.StringVar(&c.routes, "routes", "", "group the dashboard's paths by your app's routes: a `file` of patterns, one per line, such as /users/{id}/orders ({id} is one segment, a * at the end the rest), or an OpenAPI description (JSON or YAML); paths no route matches keep {n} and {uuid}")
@@ -673,6 +683,10 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return err
 	}
+	reportSpec, err := checkAlertReport(c, targets)
+	if err != nil {
+		return err
+	}
 	if err := checkAsk(c); err != nil {
 		return err
 	}
@@ -791,6 +805,11 @@ func runMain(args []string, mode string) error {
 			notifier.Close(ctx)
 		}()
 	}
+	reports, err := newAlertReports(reportSpec, c.alertReportDir, targets, notifier)
+	if err != nil {
+		return err
+	}
+	defer reports.close() // before the notifier closes
 	enc, err := c.cacheKey()
 	if err != nil {
 		return err
@@ -827,7 +846,12 @@ func runMain(args []string, mode string) error {
 				return
 			}
 			eprintf("%s %s%s\n", time.Now().Format("15:04:05"), a.Message, causeLines(a.Causes))
-			notifier.Send(alertMessage(a, notifySource, time.Now()))
+			m := alertMessage(a, notifySource, time.Now())
+			if reports != nil {
+				reports.send(a, m)
+			} else {
+				notifier.Send(m)
+			}
 		},
 	}
 	// --realtime-sampling: the percent the real-time logs hold.
@@ -1095,6 +1119,9 @@ func runMain(args []string, mode string) error {
 			eprintf("Redacted reports, downloads and links are off: %v\n", err)
 		}
 		opts.Redactor = rd
+		if reports != nil && reports.redact && rd == nil {
+			return errors.New("--alert-report redacted needs the key redacted copies are made with")
+		}
 	} else if c.redact {
 		// Asked for: without the key nothing is written.
 		rd, err := redact.Open(c.cacheDir)
@@ -1113,12 +1140,23 @@ func runMain(args []string, mode string) error {
 		pruneCache(c.cacheDir, maxAge, opts.DBPath, keepDirs)
 	}
 	go cache.KeepUsing(context.Background(), c.cacheDir, opts.DBPath, keepDirs)
+	if err := cache.PruneCopies(c.cacheDir, time.Now()); err != nil {
+		eprintf("Cache cleanup: %v\n", err)
+	}
+	if c.once() {
+		opts.CopyDir = filepath.Join(c.cacheDir, "db")
+	}
 
 	e, err := engine.Open(opts)
 	if err != nil {
 		return err
 	}
 	defer e.Close()
+	defer reports.close() // it reads the logs
+	if cp := e.CacheCopy(); cp != nil {
+		eprintln(copyLine(cp))
+		go cache.KeepUsing(context.Background(), c.cacheDir, cp.Path, nil)
+	}
 
 	what := "Importing"
 	if c.lazy {
@@ -1137,7 +1175,7 @@ func runMain(args []string, mode string) error {
 			return err
 		}
 	}
-	printStats(st, opts)
+	printStats(st, opts, e.CacheCopy() != nil)
 	if c.keepPreview {
 		p, err := e.KeepPreview(ctx, keep.Age, keep.Bytes)
 		if err != nil {
@@ -1328,6 +1366,11 @@ func runMain(args []string, mode string) error {
 			}
 		}
 	}
+	origin := strings.TrimSuffix(srv.URL(), "/")
+	if c.ssoURL != "" {
+		origin = originOf(c.ssoURL) // the address the team opens
+	}
+	reports.start(e, saved, origin)
 	if c.follow {
 		following.Store(true)
 		eprintf("Following %s: checking for new logs every %s.\n", srcText, shortDuration(c.followEvery))
@@ -1345,10 +1388,13 @@ func runMain(args []string, mode string) error {
 		if len(targets) > 0 {
 			eprintf("%s\n", sendingTo(targets, len(c.alerts) > 0, digest != nil))
 		}
+		if reports != nil {
+			eprintln(reports.text())
+		}
 		if digest != nil {
 			eprintf("Daily digest at %s, next on %s.\n", digest, digest.next(time.Now()).Format("Mon 2 Jan 15:04 MST"))
 			go runDigests(ctx, *digest, time.Minute, time.Now, func(from, to time.Time) {
-				sendDigest(ctx, e, notifier, from, to, notifySource)
+				sendDigest(ctx, e, notifier, reports, from, to, notifySource)
 			})
 		}
 		for _, qu := range queueOrder {
@@ -2612,7 +2658,19 @@ func loadProgress(tty bool) func(engine.LoadProgress) {
 	}
 }
 
-func printStats(st engine.LoadStats, o engine.Options) {
+// copyLine says that this run works beside another, and on what.
+func copyLine(c *engine.CacheCopy) string {
+	const open = "Another local-athena has this cache open, "
+	switch c.Fresh {
+	case "--rebuild":
+		return open + "so this one rebuilds one of its own, removed at the end: the other's stays as it is."
+	case "":
+		return fmt.Sprintf(open+"so this one reads a copy of it (%s), removed at the end.", s3sync.HumanBytes(c.Bytes))
+	}
+	return fmt.Sprintf(open+"and this one can't use a copy of it (%s): it reads the logs again, into a cache of its own, removed at the end.", c.Fresh)
+}
+
+func printStats(st engine.LoadStats, o engine.Options, copied bool) {
 	if st.Rebuilt != "" {
 		eprintf("Rebuilt the cache: %s.\n", st.Rebuilt)
 	}
@@ -2681,7 +2739,7 @@ func printStats(st engine.LoadStats, o engine.Options) {
 			eprintf("  ...and %d more\n", st.FilesSkipped-5)
 		}
 	}
-	if o.DBPath != "" {
+	if o.DBPath != "" && !copied {
 		eprintf("Cache: %s\n", o.DBPath)
 	}
 }

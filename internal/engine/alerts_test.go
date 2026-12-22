@@ -77,6 +77,13 @@ func TestAlerts(t *testing.T) {
 	if len(told) != 2 {
 		t.Fatalf("OnAlert told %d", len(told))
 	}
+	// What each is about: what its rule looked at, by the logs' own times.
+	if c := changes[0]; !c.From.Equal(newest.Add(-5*time.Minute)) || !c.To.Equal(newest.Add(time.Microsecond)) || c.Nth != 1 || c.Metric != "5xx" || c.Window != 5*time.Minute || c.Route != "" {
+		t.Errorf("5xx is about %+v", c)
+	}
+	if c := changes[1]; !c.From.Equal(newest.Add(-10*time.Minute)) || c.Nth != 3 || c.Window != 10*time.Minute {
+		t.Errorf("requests is about %+v", c)
+	}
 	// Marked on the charts, at the newest log entry.
 	evs := e.Events(time.Time{}, time.Time{}, 0)
 	if len(evs) != 2 || evs[0].Time != "2026-12-10T10:59:30Z" || !strings.HasPrefix(evs[0].Label, "Alert ") {
@@ -145,6 +152,10 @@ func TestAlerts(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("recovery:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// The end of one is about all of it.
+	if x := c[0]; !x.From.Equal(newest.Add(-5*time.Minute)) || !x.To.Equal(base.Add(63*time.Minute+19*time.Second+time.Microsecond)) {
+		t.Errorf("the resolved 5xx is about %v to %v", x.From, x.To)
 	}
 	if n := len(e.Events(time.Time{}, time.Time{}, 0)); n != 6 {
 		t.Fatalf("%d events after recovery, want 6", n)
