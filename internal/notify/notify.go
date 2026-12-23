@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,34 @@ var prefixes = []struct {
 	{"pagerduty:", PagerDuty, false}, {"opsgenie:", Opsgenie, false},
 	{"slack:", Slack, false}, {"json:", JSON, false}, {"teams:", Teams, false}, {"discord:", Discord, false},
 	{"email:", Email, false},
+}
+
+// nextDest is where another destination starts in a list of them.
+var nextDest = func() *regexp.Regexp {
+	starts := []string{"env:", "https?://"}
+	for _, p := range prefixes {
+		starts = append(starts, regexp.QuoteMeta(p.p))
+	}
+	return regexp.MustCompile(`(?i)[\s,]+(?:` + strings.Join(starts, "|") + `)`)
+}()
+
+// Split takes a list of --notify values apart, as one environment variable
+// holds them: separated by spaces, line ends or commas. Those between the
+// addresses of an email: destination stay in it.
+func Split(s string) []string {
+	var out []string
+	add := func(v string) {
+		if v = strings.Trim(v, ", \t\r\n"); v != "" {
+			out = append(out, v)
+		}
+	}
+	from := 0
+	for _, m := range nextDest.FindAllStringIndex(s, -1) {
+		add(s[from:m[0]])
+		from = m[0]
+	}
+	add(s[from:])
+	return out
 }
 
 // Parse reads a --notify value: a webhook URL, with slack:, teams:,
@@ -200,7 +229,13 @@ type Message struct {
 	Files  []File
 	Saved  []string
 	NoFile string
+	// Link opens the dashboard at what it is about: an http(s) address with
+	// nothing in it that ends a link in any of the services' text.
+	Link string
 }
+
+// linkText is what a link is called where it can have a name.
+const linkText = "Open the dashboard"
 
 // A File is an attachment.
 type File struct {
@@ -244,6 +279,7 @@ type payload struct {
 	Message       string   `json:"message"`
 	Digest        any      `json:"digest,omitempty"`
 	Reports       []string `json:"reports,omitempty"` // the files kept
+	Link          string   `json:"link,omitempty"`
 }
 
 func (m Message) body(k Kind) ([]byte, error) {
@@ -255,7 +291,7 @@ func (m Message) body(k Kind) ([]byte, error) {
 		})
 	}
 	p := payload{Type: "alert", State: m.State, Rule: m.Rule, Table: m.Table, Value: m.Value,
-		Detail: m.Detail, Peak: m.Peak, Causes: m.Causes, At: m.At.UTC().Format(time.RFC3339), Source: m.Source, Message: m.Text, Reports: m.Saved}
+		Detail: m.Detail, Peak: m.Peak, Causes: m.Causes, At: m.At.UTC().Format(time.RFC3339), Source: m.Source, Message: m.Text, Reports: m.Saved, Link: m.Link}
 	if m.State == "digest" {
 		p.Type, p.Message, p.Digest = "digest", strings.Join(m.Lines, "\n"), m.Data
 	}
@@ -312,16 +348,20 @@ func slackText(m Message) string {
 	if m.Source != "" {
 		fmt.Fprintf(&b, "\nLogs: `%s`", strings.ReplaceAll(e(m.Source), "`", "'"))
 	}
+	if m.Link != "" {
+		b.WriteString("\n<" + e(m.Link) + "|" + linkText + ">")
+	}
 	return b.String()
 }
 
 // plain is m as plain text, for Teams and Discord: a heading, then a line
 // each of what follows it. What came from the logs is in backticks, as in
 // the digest's lines.
-func (m Message) plain() (head string, rest []string) { return m.plainText(false) }
+func (m Message) plain() (head string, rest []string) { return m.plainText(false, false) }
 
-// plainText is plain, for a message that has its files attached or not.
-func (m Message) plainText(attached bool) (head string, rest []string) {
+// plainText is plain, for a message that has its files attached or not, and
+// one that shows its link as an address in its text or not.
+func (m Message) plainText(attached, link bool) (head string, rest []string) {
 	switch m.State {
 	case "digest":
 		if len(m.Lines) > 0 {
@@ -362,6 +402,9 @@ func (m Message) plainText(attached bool) (head string, rest []string) {
 	rest = append(rest, m.fileLines(attached)...)
 	if m.Source != "" {
 		rest = append(rest, "Logs: `"+strings.ReplaceAll(m.Source, "`", "'")+"`")
+	}
+	if link && m.Link != "" {
+		rest = append(rest, "Dashboard: "+m.Link)
 	}
 	return head, rest
 }

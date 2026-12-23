@@ -125,6 +125,8 @@ Flags take one dash or two (--follow and -follow are the same). Every flag
 can also come from the environment as LOCAL_ATHENA_<FLAG>
 (e.g. LOCAL_ATHENA_PORT=9000, LOCAL_ATHENA_NO_BROWSER=true), and the source
 from LOCAL_ATHENA_SOURCE, when no other is given. Flags on the command line win.
+LOCAL_ATHENA_ALERT, _DIGEST and _NOTIFY turn --follow on too, unless
+LOCAL_ATHENA_FOLLOW=false; several destinations in _NOTIFY have a space between.
 
 Flags:
 `
@@ -259,7 +261,7 @@ type cli struct {
 	notify                                                                 listFlag
 	slos                                                                   sloFlags
 	digest                                                                 string
-	alertReport, alertReportDir                                            string
+	alertReport, alertReportDir, alertLink                                 string
 
 	sources     string
 	profile     string
@@ -356,6 +358,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack, Teams or Discord webhook, or any other HTTPS URL as JSON (slack:, teams:, discord: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.alertReport, "alert-report", "", "with --follow and --alert, --slo or --digest: make the incident report the page's Report menu saves for each alert, when it starts and when it resolves, and for each table of the digest, and attach it to what --notify email: sends; `full`, with everything as logged, or redacted, as the page's redacted reports are; add ,md for Markdown instead of a page. The other destinations' messages name the file with --alert-report-dir")
 	fs.StringVar(&c.alertReportDir, "alert-report-dir", "", "with --alert-report: keep the reports in this `folder` (made if it isn't there; nothing in it is ever removed), and name each in the messages that can't carry it")
+	fs.StringVar(&c.alertLink, "alert-link", "", "with --notify: the web UI's `address` as those who get the messages reach it, such as https://athena.example.com:8643/: each alert and digest then links to the dashboard there, at the moment and the table it is about; or off (default: the team address, with --team). The link holds no token: people open it with their own link or sign-in")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
 	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
 	fs.StringVar(&c.routes, "routes", "", "group the dashboard's paths by your app's routes: a `file` of patterns, one per line, such as /users/{id}/orders ({id} is one segment, a * at the end the rest), or an OpenAPI description (JSON or YAML); paths no route matches keep {n} and {uuid}")
@@ -436,30 +439,6 @@ func useCacheDir(dir string, create bool) error {
 		return fail(fmt.Errorf("the cache folder is not safe to use: %w", err))
 	}
 	return nil
-}
-
-const envPrefix = "LOCAL_ATHENA_"
-
-// flagsFromEnv sets each flag found in the environment as LOCAL_ATHENA_<NAME>
-// (upper case, dashes as underscores), before the command line is parsed so
-// that flags given there still win. The Docker image sets its defaults so.
-// Single-letter aliases and --version are left out: LOCAL_ATHENA_VERSION is
-// too likely to mean something else (say, which image tag to run). So is
-// --overwrite: replacing files is asked for on the command line or not at all.
-func flagsFromEnv(fs *flag.FlagSet, getenv func(string) string) error {
-	var err error
-	fs.VisitAll(func(f *flag.Flag) {
-		if len(f.Name) == 1 || f.Name == "version" || f.Name == "overwrite" {
-			return
-		}
-		name := envPrefix + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
-		if v := getenv(name); v != "" && err == nil {
-			if e := fs.Set(f.Name, v); e != nil {
-				err = fmt.Errorf("%s=%q: %v", name, v, e)
-			}
-		}
-	})
-	return err
 }
 
 // parseArgs lets flags and the positional argument come in any order.
@@ -630,9 +609,6 @@ func runMain(args []string, mode string) error {
 		}
 		c.reportFlags(fs)
 	}
-	if err := flagsFromEnv(fs, os.Getenv); err != nil {
-		return err
-	}
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -640,6 +616,9 @@ func runMain(args []string, mode string) error {
 	if c.showVersion {
 		fmt.Println("local-athena", version)
 		return nil
+	}
+	if err := c.fromEnv(fs, os.Getenv); err != nil {
+		return err
 	}
 	if c.sources != "" {
 		more, err := readSourcesFile(c.sources)
@@ -684,6 +663,11 @@ func runMain(args []string, mode string) error {
 		return err
 	}
 	reportSpec, err := checkAlertReport(c, targets)
+	if err != nil {
+		return err
+	}
+	inContainer := os.Getenv("LOCAL_ATHENA_CONTAINER") != ""
+	links, err := newAlertLinks(c, inContainer)
 	if err != nil {
 		return err
 	}
@@ -778,7 +762,7 @@ func runMain(args []string, mode string) error {
 		if err := checkReport(c); err != nil {
 			return err
 		}
-	case c.follow || len(c.alerts) > 0 || c.digest != "":
+	case c.follow || len(c.alerts) > 0 || c.digest != "" || len(c.notify) > 0:
 		if err := checkFollow(c, dates, time.Now()); err != nil {
 			return err
 		}
@@ -847,6 +831,7 @@ func runMain(args []string, mode string) error {
 			}
 			eprintf("%s %s%s\n", time.Now().Format("15:04:05"), a.Message, causeLines(a.Causes))
 			m := alertMessage(a, notifySource, time.Now())
+			m.Link = links.alert(a)
 			if reports != nil {
 				reports.send(a, m)
 			} else {
@@ -1325,7 +1310,7 @@ func runMain(args []string, mode string) error {
 	}
 	eprintf("\nlocal-athena is running at %s\nOpen that link (the token after # is what lets the page query; %s); press Ctrl+C to stop.\n", url, kept)
 	switch {
-	case os.Getenv("LOCAL_ATHENA_CONTAINER") != "":
+	case inContainer:
 		// The Docker image listens on every interface inside the container;
 		// what is reachable from outside is decided by how the port is published.
 		eprintln("(In a container: the URL assumes the port is published as is, e.g. -p 127.0.0.1:8642:8642.)")
@@ -1367,8 +1352,11 @@ func runMain(args []string, mode string) error {
 		}
 	}
 	origin := strings.TrimSuffix(srv.URL(), "/")
-	if c.ssoURL != "" {
-		origin = originOf(c.ssoURL) // the address the team opens
+	switch {
+	case links.base != "":
+		origin = links.base // where those who get the reports open the page
+	case c.ssoURL != "":
+		origin = originOf(c.ssoURL)
 	}
 	reports.start(e, saved, origin)
 	if c.follow {
@@ -1387,6 +1375,9 @@ func runMain(args []string, mode string) error {
 		}
 		if len(targets) > 0 {
 			eprintf("%s\n", sendingTo(targets, len(c.alerts) > 0, digest != nil))
+			if s := links.text(c, inContainer); s != "" {
+				eprintln(s)
+			}
 		}
 		if reports != nil {
 			eprintln(reports.text())
@@ -1394,7 +1385,7 @@ func runMain(args []string, mode string) error {
 		if digest != nil {
 			eprintf("Daily digest at %s, next on %s.\n", digest, digest.next(time.Now()).Format("Mon 2 Jan 15:04 MST"))
 			go runDigests(ctx, *digest, time.Minute, time.Now, func(from, to time.Time) {
-				sendDigest(ctx, e, notifier, reports, from, to, notifySource)
+				sendDigest(ctx, e, notifier, reports, links, from, to, notifySource)
 			})
 		}
 		for _, qu := range queueOrder {
@@ -2175,7 +2166,7 @@ one. Opsgenie gets a P5 alert, closed again a few seconds later.
 	}
 	if len(pos) == 0 {
 		if v := os.Getenv(envPrefix + "NOTIFY"); v != "" {
-			pos = []string{v}
+			pos = notify.Split(v)
 		}
 	}
 	if len(pos) == 0 {
@@ -2353,6 +2344,8 @@ func checkFollow(c cli, dates engine.DateRange, now time.Time) error {
 		return errors.New("--alert needs --follow: alerts are checked each time new logs are looked for")
 	case c.digest != "" && !c.follow:
 		return errors.New("--digest needs --follow: the digest sums up the logs as they come in")
+	case len(c.notify) > 0 && !c.follow:
+		return errors.New("--notify needs --follow: alerts are checked each time new logs are looked for")
 	case c.digest != "" && len(c.notify) == 0:
 		return errors.New("--digest sends the summary somewhere: give a Slack, Teams, email or JSON destination with --notify")
 	case c.followEvery < 10*time.Second:

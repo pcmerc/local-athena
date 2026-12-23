@@ -39,7 +39,7 @@ func TestTeamCommand(t *testing.T) {
 	if err := store.SaveAddress("https://10.1.2.3:8643/"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err = run("add", "bob"); err != nil || !strings.Contains(out, "https://10.1.2.3:8643/#token=") || !strings.Contains(out, "save queries for everyone") {
+	if out, err = run("add", "bob"); err != nil || !strings.Contains(out, "https://10.1.2.3:8643/#token=") || !strings.Contains(out, "save queries for everyone and look up who holds an address (whois).") {
 		t.Fatalf("add bob: %v\n%s", err, out)
 	}
 	if _, err := run("add", "BOB"); err == nil || !strings.Contains(err.Error(), "team link") {

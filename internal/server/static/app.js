@@ -6211,6 +6211,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   // --------------------------------------------------------------- views
   let view = startLink ? startLink.view : store.get("view", "dashboard");
+  if (startLink) store.set("view", view); // for after signing in, which loads the page again
   function setView(v) {
     if (!["dashboard", "trace", "client", "sql"].includes(v)) v = "dashboard";
     if (v === "dashboard" && noDashboard) v = noTrace ? "sql" : "trace";

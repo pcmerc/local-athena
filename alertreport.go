@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -134,6 +135,9 @@ func newAlertReports(s alertReportSpec, folder string, targets []notify.Target, 
 			return nil, fmt.Errorf("--alert-report-dir: %w", err)
 		}
 		f, err := os.CreateTemp(dir, ".local-athena-*")
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, fmt.Errorf("--alert-report-dir %s: local-athena can't write there (it runs as user %d): %w", termsafe.Line(dir), os.Getuid(), err)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("--alert-report-dir: %w", err)
 		}
@@ -326,22 +330,8 @@ func (r *alertReports) request(a engine.AlertChange) (report.Request, bool) {
 	if !slices.ContainsFunc(r.stats().Tables, func(t engine.TableStats) bool { return t.Table == a.Table && t.Dashboard }) {
 		return report.Request{}, false
 	}
-	req := report.Request{Table: a.Table, Redact: r.redact, Markdown: r.markdown}
-	if a.Route != "" {
-		req.Filter = map[string]string{"path": a.Route}
-	}
-	if a.To.IsZero() {
-		return req, true // the newest 24 hours
-	}
-	// Enough before it to compare with: eleven times what the rule looks
-	// at, within reason.
-	lead := min(max(11*a.Window, 55*time.Minute), 23*time.Hour)
-	from, to := a.From.Truncate(time.Minute), a.To.Add(time.Minute-1).Truncate(time.Minute)
-	at := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-	req.From, req.To = at(from.Add(-lead)), at(to)
-	if a.Metric != "stale" { // its logs stopped: nothing to explain in them
-		req.ExplainFrom, req.ExplainTo = at(from), at(to)
-	}
+	req := alertView(a)
+	req.Redact, req.Markdown = r.redact, r.markdown
 	return req, true
 }
 
@@ -353,19 +343,8 @@ func (r *alertReports) sendDigest(ctx context.Context, d *engine.Digest, m notif
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
-	var tables []string
-	for _, t := range d.Tables {
-		if t.Requests > 0 {
-			tables = append(tables, t.Table)
-		}
-	}
-	for _, b := range d.Boards {
-		if b.Count > 0 {
-			tables = append(tables, b.Table)
-		}
-	}
 	at := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-	for _, t := range tables {
+	for _, t := range digestTables(d) {
 		rep, err := report.Make(ctx, r.page, report.Request{Table: t, From: at(d.From), To: at(d.To), Redact: r.redact, Markdown: r.markdown})
 		if err != nil {
 			m.NoFile = t + "'s: " + r.why(ctx, "the digest's report on "+t, err)
@@ -404,6 +383,12 @@ func saveReport(dir, name, text string) (string, error) {
 	}
 	path := filepath.Join(dir, filepath.Base(name))
 	_, err = io.WriteString(f, text)
+	// A folder made for a group to share (chmod 2770: it writes there, and
+	// what is made there is the group's) has reports it can read: how
+	// someone reads what a container, another user, keeps for them.
+	if fi, serr := os.Stat(dir); serr == nil && fi.Mode()&fs.ModeSetgid != 0 && fi.Mode().Perm()&0o020 != 0 {
+		err = errors.Join(err, f.Chmod(0o640))
+	}
 	if err = errors.Join(err, f.Close()); err == nil {
 		err = os.Rename(f.Name(), path)
 	}

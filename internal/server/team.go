@@ -326,15 +326,27 @@ func (s *Server) TeamURL() string {
 	if s.teamListener == nil {
 		return ""
 	}
-	port := s.teamListener.Addr().(*net.TCPAddr).Port
-	host := s.teamHost
+	return teamURL(s.teamHost, strconv.Itoa(s.teamListener.Addr().(*net.TCPAddr).Port))
+}
+
+// TeamAddressURL is what TeamURL will be once it listens on addr, or ""
+// if that can't be said yet (port 0, any free one).
+func TeamAddressURL(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if n, aerr := strconv.Atoi(port); err != nil || aerr != nil || n <= 0 {
+		return ""
+	}
+	return teamURL(strings.ToLower(strings.Trim(host, "[]")), port)
+}
+
+func teamURL(host, port string) string {
 	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
 		host = team.LANAddress()
 		if host == "" {
 			host = "localhost"
 		}
 	}
-	return "https://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/"
+	return "https://" + net.JoinHostPort(host, port) + "/"
 }
 
 // TeamLink is a teammate's link, made of the team address and their token.
