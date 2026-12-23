@@ -335,6 +335,10 @@ type Engine struct {
 	silences     []Silence
 	silencesErr  string // why the silences file can't be read
 
+	partMu    sync.Mutex                          // guards the two below
+	partsIn   map[DashboardFilter]map[string]bool // the tables with a part of the logs in them, see partIn
+	partsInAt uint64                              // the generation that is for
+
 	runMu   sync.Mutex
 	running map[string]*runningQuery
 	// Queries run through run, those that failed (not cancelled) and the

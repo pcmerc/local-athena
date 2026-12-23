@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"slices"
@@ -199,4 +200,55 @@ func (e *Engine) checkSLOParts() error {
 		}
 	}
 	return nil
+}
+
+// partIn says whether an objective is for t's logs, of those it watches.
+// One load balancer is in one table: with several tables of HTTP logs, an
+// objective for it is for those it is in, and not for the others, which
+// would each say that there is nothing to judge. When it is in none, the
+// first says so.
+func (e *Engine) partIn(ctx context.Context, s SLO, t *tableSet) bool {
+	if s.Logs != "" || s.Filter == (DashboardFilter{}) {
+		return true // a kind of log has one table
+	}
+	e.statsMu.RLock()
+	tables, gen := e.tables, e.generation
+	e.statsMu.RUnlock()
+	var of []*tableSet
+	for _, t := range tables {
+		if s.watches(t) {
+			of = append(of, t)
+		}
+	}
+	if len(of) < 2 {
+		return true
+	}
+	e.partMu.Lock()
+	defer e.partMu.Unlock()
+	if e.partsIn == nil || e.partsInAt != gen {
+		e.partsIn, e.partsInAt = map[DashboardFilter]map[string]bool{}, gen
+	}
+	in := e.partsIn[s.Filter]
+	if in == nil {
+		in = map[string]bool{}
+		for _, t := range of {
+			conds, err := e.filterConds(t.format.Dash, nil, t.name, s.Filter, quote)
+			if err != nil {
+				return true // what reads the objective's rows says why
+			}
+			var has bool
+			q := "SELECT count(*) > 0 FROM (SELECT 1 FROM " + t.name + " WHERE " + strings.Join(conds, " AND ") + " LIMIT 1)"
+			if err := e.db.QueryRowContext(ctx, q).Scan(&has); err != nil {
+				return true
+			}
+			if has {
+				in[t.name] = true
+			}
+		}
+		if len(in) == 0 {
+			in[of[0].name] = true
+		}
+		e.partsIn[s.Filter] = in
+	}
+	return in[t.name]
 }

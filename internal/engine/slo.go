@@ -357,6 +357,9 @@ func (e *Engine) SLOs(ctx context.Context, table string) ([]SLOStatus, error) {
 			continue
 		}
 		for _, s := range e.slosOf(t) {
+			if !e.partIn(ctx, s, t) {
+				continue
+			}
 			st, err := e.sloStatus(ctx, t, s)
 			if err != nil {
 				return nil, fmt.Errorf("slo %s on %s: %w", s.Text, t.name, err)

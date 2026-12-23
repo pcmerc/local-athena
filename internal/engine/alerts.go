@@ -492,6 +492,23 @@ func (r AlertRule) threshold() string {
 	return fmtSeconds(r.Threshold)
 }
 
+// burnsOn says whether a burn rule is checked on t, a table it watches:
+// where its objective's part of the logs is, or where it fires already, so
+// that it can resolve.
+func (e *Engine) burnsOn(ctx context.Context, r AlertRule, t *tableSet) bool {
+	if e.partIn(ctx, *r.slo, t) {
+		return true
+	}
+	e.alertMu.Lock()
+	defer e.alertMu.Unlock()
+	k := alertKey(r.Text, t.name)
+	if st := e.alertState[k]; st != nil && st.firing {
+		return true
+	}
+	delete(e.alertState, k) // from before the part was found elsewhere
+	return false
+}
+
 // checkAlerts measures every rule on every table it watches, and reports the rules
 // that started or stopped firing: on the terminal (via
 // Options.OnAlert) and as events on the charts, at the time of the newest
@@ -545,7 +562,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	e.alertMu.Unlock()
 	for _, r := range e.opts.Alerts {
 		for _, t := range tables {
-			if !r.watches(t) {
+			if !r.watches(t) || r.slo != nil && !e.burnsOn(ctx, r, t) {
 				continue
 			}
 			switch r.Metric {

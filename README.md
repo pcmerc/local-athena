@@ -706,6 +706,8 @@ local-athena ./logs --slo 'cloudwatch function=checkout availability=99%' \
   (`nlb group=net/api/50dc6c495c0c9188 port=443 availability=99.9%`).
 - Its tile, its burn alerts and its `BUDGET` line say what it is for, and a
   click on the tile filters the dashboard to it.
+- With several kinds of HTTP log, one for a load balancer or a source is only
+  for the tables it is in.
 - A name that isn't in the logs isn't an error: a function may not have run
   yet. Its budget then says that there is nothing to judge.
 

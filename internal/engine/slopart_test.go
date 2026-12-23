@@ -191,3 +191,98 @@ func TestLambdaSLOPart(t *testing.T) {
 		}
 	}
 }
+
+// An objective for one load balancer is for the table it is in, not for each
+// table of HTTP logs; and what fires resolves where it fired.
+func TestSLOPartTables(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	dir, other := t.TempDir(), t.TempDir()
+	alb := func(name, lb string, from, status int) {
+		t.Helper()
+		var lines []string
+		for i := range 360 {
+			lines = append(lines, strings.Replace(albLine(base.Add(time.Duration(from+i)*10*time.Second), status, "10.0.0.1:80", "/a", 0.1), "app/lb-a/1", lb, 1))
+		}
+		writeGz(t, filepath.Join(dir, name), lines...)
+	}
+	alb("a.log.gz", "app/one/1", 0, 200)
+	var web []string
+	for i := range 360 {
+		web = append(web, fmt.Sprintf(`10.0.0.9 - - [%s] "GET /b HTTP/1.1" 200 100 "-" "curl/8"`, base.Add(time.Duration(i)*10*time.Second).Format("02/Jan/2006:15:04:05 -0700")))
+	}
+	writeGz(t, filepath.Join(dir, "access.log.gz"), web...)
+	writeGz(t, filepath.Join(other, "access.log.gz"), web[0])
+	const src = "prod"
+
+	o := Options{Sources: []Source{{Path: dir, Name: src}, {Path: other, Name: "other"}}}
+	for _, s := range []string{"availability=99%", "group=app/one/1 availability=99%", "group=app/two/2 availability=99%", "source=" + src + " availability=99%"} {
+		o.SLOs = append(o.SLOs, mustSLO(t, s))
+	}
+	o.Alerts = BurnRules(o.SLOs)
+	var changes []string
+	o.OnAlert = func(c AlertChange) { changes = append(changes, fmt.Sprint(c.Rule, " on ", c.Table, " ", c.Firing)) }
+	e := open(t, o)
+	where := func() (slos, alerts, tests string) {
+		t.Helper()
+		sts, err := e.SLOs(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		of := map[string][]string{}
+		for _, s := range sts {
+			of[s.For] = append(of[s.For], fmt.Sprint(s.Table, " ", s.Requests))
+		}
+		as := map[string][]string{}
+		for _, a := range e.Alerts() {
+			if name, ok := strings.CutSuffix(a.Rule, " availability 99% fast burn"); ok {
+				as[name] = append(as[name], a.Table)
+			}
+		}
+		bts, err := e.Backtest(ctx, o.Alerts, BacktestOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bs := map[string][]string{}
+		for _, b := range bts {
+			if name, ok := strings.CutSuffix(b.Rule, " availability 99% fast burn"); ok {
+				bs[name] = append(bs[name], b.Table)
+			}
+		}
+		return fmt.Sprint(of), fmt.Sprint(as), fmt.Sprint(bs)
+	}
+	check := func(when, slos, tables string) {
+		t.Helper()
+		s, a, b := where()
+		if s != slos || a != tables || b != tables {
+			t.Errorf("%s:\nobjectives %s\nwant       %s\nalerts     %s\nreplayed   %s\nwant       %s", when, s, slos, a, b, tables)
+		}
+	}
+	load := func() {
+		t.Helper()
+		if _, err := e.Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load()
+	first := e.Table() // says so for a load balancer that is nowhere
+	in := "source " + src
+	check("at first", fmt.Sprintf("map[:[alb_logs 360 web_logs 361] app/one/1:[alb_logs 360] app/two/2:[%s 0] %s:[alb_logs 360 web_logs 360]]", first, in),
+		fmt.Sprintf("map[app/one/1:[alb_logs] app/two/2:[%s] %s:[alb_logs web_logs]]", first, in))
+	if sts, err := e.SLOs(ctx, "web_logs"); err != nil || len(sts) != 2 {
+		t.Errorf("on the other table: %v %+v", err, sts)
+	}
+	// Asked for by name, a table is tested whatever is in it.
+	if bts, err := e.Backtest(ctx, BurnRules(o.SLOs[1:2]), BacktestOptions{Table: "web_logs"}); err != nil || len(bts) != 2 {
+		t.Errorf("a table by name: %v %+v", err, bts)
+	}
+
+	// It comes with a later load, failing, and fires there.
+	alb("b.log.gz", "app/two/2", 360, 502)
+	load()
+	check("when it is there", fmt.Sprintf("map[:[alb_logs 720 web_logs 361] app/one/1:[alb_logs 360] app/two/2:[alb_logs 360] %s:[alb_logs 720 web_logs 360]]", in),
+		fmt.Sprintf("map[app/one/1:[alb_logs] app/two/2:[alb_logs] %s:[alb_logs web_logs]]", in))
+	if all := strings.Join(changes, "\n"); !strings.Contains(all, "app/two/2 availability 99% fast burn on alb_logs true") || strings.Contains(all, "app/one") || strings.Contains(all, "web_logs") {
+		t.Errorf("fired:\n%s", all)
+	}
+}

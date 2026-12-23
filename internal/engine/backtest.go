@@ -187,7 +187,8 @@ func (e *Engine) Backtest(ctx context.Context, rules []AlertRule, o BacktestOpti
 	takes := func(t *tableSet) []AlertRule {
 		var out []AlertRule
 		for _, r := range rules {
-			if r.watches(t) {
+			// A table asked for by name is tested on whatever is in it.
+			if r.watches(t) && (r.slo == nil || o.Table != "" || e.partIn(ctx, *r.slo, t)) {
 				out = append(out, r)
 			}
 		}

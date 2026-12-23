@@ -907,6 +907,7 @@ body.sso-page { display: block; overflow: auto; }
 .btn.tiny { padding: 0 6px; font-size: calc(11px * var(--ts)); line-height: 1.6; }
 .mini td.act, .mini th.act { width: 1%; text-align: right; padding-left: 4px; }
 .mini tr:not(:hover) td.act .btn { opacity: .5; }
+.mini.reports tr td.act .btn { opacity: 1; font-family: var(--sans); }
 /* Whois: a registry's answer, a field a row. */
 .kv-list.whois { margin: 0 0 10px; font: calc(13px * var(--ts))/1.45 var(--sans); }
 .kv-list.whois .kv { display: grid; grid-template-columns: calc(130px * var(--ts)) minmax(0, 1fr); border-bottom: 1px solid var(--border); }
