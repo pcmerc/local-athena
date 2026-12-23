@@ -173,6 +173,12 @@ packets bytes start end action log-status`)
 // doesn't say which keys those are.
 var VPCTags = []string{"instance-tag", "instance-tag-2", "asg-tag", "asg-tag-2", "interface-tag", "interface-tag-2"}
 
+// VPCPodLabels are the fields that hold a Kubernetes pod's labels (version
+// 12), each as key=value: six by their own keys, then up to four others.
+var VPCPodLabels = []string{"eks-label-app", "eks-label-app-kubernetes-io-name", "eks-label-app-kubernetes-io-instance",
+	"eks-label-app-kubernetes-io-component", "eks-label-app-kubernetes-io-version", "eks-label-app-kubernetes-io-managed-by",
+	"eks-label-1", "eks-label-2", "eks-label-3", "eks-label-4"}
+
 // VPC is the VPC Flow Log, in any field selection.
 var VPC = func() *Format {
 	f := &Format{
@@ -224,6 +230,14 @@ LIMIT 50;`},
        sum(bytes) FILTER (WHERE az_id <> next_hop_az_id) AS bytes_to_another_az
 FROM {table}
 WHERE action = 'ACCEPT'
+GROUP BY ALL
+ORDER BY bytes DESC
+LIMIT 50;`},
+			{"Traffic by Kubernetes namespace and app (version 12)", `SELECT eks_pod_namespace AS namespace, coalesce(eks_label_app, eks_label_app_kubernetes_io_name, eks_pod_name) AS app,
+       count(DISTINCT eks_pod_name) AS pods, count(*) AS flows,
+       count(*) FILTER (WHERE action = 'REJECT') AS rejected, sum(bytes) AS bytes
+FROM {table}
+WHERE eks_pod_name IS NOT NULL
 GROUP BY ALL
 ORDER BY bytes DESC
 LIMIT 50;`},
@@ -291,9 +305,30 @@ LIMIT 50;`},
 		}
 		cols = append(cols, col{strings.ReplaceAll(n, "-", "_"), "url_decode(" + str(n) + ")", "Value of the " + which + " tag the flow log reads from " + what})
 	}
+	// Version 12: the pod in Amazon EKS that sent the traffic (egress) or got
+	// it (ingress).
+	cols = append(cols,
+		col{"eks_cluster_arn", str("eks-cluster-arn"), "Amazon EKS cluster of the pod the flow is of: what sent it if it is egress, else what got it"},
+		col{"eks_pod_name", str("eks-pod-name"), "Its name"},
+		col{"eks_pod_uid", str("eks-pod-uid"), "Its unique ID"},
+		col{"eks_pod_namespace", str("eks-pod-namespace"), "Its Kubernetes namespace"},
+		col{"eks_node_name", str("eks-node-name"), "The node it runs on: an instance's private DNS name, or its ID"},
+	)
+	for _, n := range VPCPodLabels {
+		what := "Another of its labels, as key=value"
+		if key, ok := strings.CutPrefix(n, "eks-label-app"); ok {
+			if key = strings.TrimPrefix(key, "-kubernetes-io-"); key == "" {
+				key = "app"
+			} else {
+				key = "app.kubernetes.io/" + key
+			}
+			what = "Its label " + key + ", as " + key + "=value"
+		}
+		cols = append(cols, col{strings.ReplaceAll(n, "-", "_"), str(n), what})
+	}
 	cols = append(cols,
 		col{"fields", "CASE WHEN len(rest_at) > 0 THEN map(list_transform(rest_at, lambda i: names[i]), list_transform(rest_at, lambda i: NULLIF(NULLIF(v[i], '-'), ''))) END",
-			"Other fields the flow log has, by name: fields['eks-pod-name']"},
+			"Other fields the flow log has, by their own names: fields['a-newer-field']"},
 		col{"time", "CAST(to_timestamp(" + num("start", "BIGINT") + ") AS TIMESTAMP)", "Start of the window (UTC)"},
 		col{"end_time", "CAST(to_timestamp(" + num("end", "BIGINT") + ") AS TIMESTAMP)", "End of the window (UTC)"},
 		col{"protocol_name", "CASE " + num("protocol", "INTEGER") + " WHEN 6 THEN 'TCP' WHEN 17 THEN 'UDP' WHEN 1 THEN 'ICMP' WHEN 58 THEN 'ICMPv6' ELSE " + str("protocol") + " END", "TCP, UDP, ICMP, ..."},

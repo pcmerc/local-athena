@@ -1657,11 +1657,11 @@
     domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener",
     service: "Service", event: "Call", actor: "Who", region: "Region", error: "Error",
     level: "Level", function: "Function", stream: "Log stream", pattern: "Message", request: "Request ID",
-    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC", tag: "Tag", next_hop: "Next hop" };
+    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC", tag: "Tag", next_hop: "Next hop", cluster: "Cluster", namespace: "Namespace", pod: "Pod" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   // What a board calls a filter others use for something else.
-  const BOARD_FILTER_LABELS = { "alb-conn": { actor: "Client certificate", port: "Listener port" }, "alb-health": { error: "Reason" }, tgw: { error: "Reason" } };
+  const BOARD_FILTER_LABELS = { vpc: { label: "Pod label" }, "alb-conn": { actor: "Client certificate", port: "Listener port" }, "alb-health": { error: "Reason" }, tgw: { error: "Reason" } };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : (dashData && BOARD_FILTER_LABELS[dashData.kind] || {})[k] || FILTER_LABELS[k] || k;
   // A filter's value for people: a response-time range reads as times.
   const filterValue = (k, v) => {
@@ -1704,7 +1704,7 @@
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
     "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype", "listener",
-    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc", "tag", "next_hop"];
+    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc", "tag", "next_hop", "cluster", "namespace", "pod"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -2115,7 +2115,7 @@
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
     waf: ["waf blocked>10%", "waf anomaly", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
-    vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "vpc stale>1h"],
+    vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "cost>2/h", "vpc stale>1h"],
     tgw: ["tgw lost>1%", "tgw anomaly", "tgw blackhole>0", "tgw noroute>10/1h", "tgw stale>1h", "tgw availability=99.9%"],
     netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw stale>1h"],
     resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver stale>1h", "resolver availability=99.9%"],
@@ -2128,7 +2128,7 @@
   // A rule or an objective can be for what the filters keep to, if they are
   // of these (internal/engine/slopart.go); btPart is that, or "", with what
   // the rule or objective says of it after.
-  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag"];
+  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag", "cluster", "namespace", "pod", "label"];
   function btPart(kind, what) {
     const f = dash.filter, keys = Object.keys(f);
     if (!what || !keys.length || keys.some((k) => !SLO_PARTS.includes(k) && !(k === "path" && !kind) || /["\p{Cc}]/u.test(f[k]))) return "";
@@ -4478,9 +4478,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "The tags of the instance, Auto Scaling group or interface each flow was logged at, by the values the flow log reads. field: which of them it is; the log doesn't name the tag's key. A flow with several tags is in each one's row. Click one to see only its flows." },
       { id: "next_hops", title: "Where traffic went next", key: "next_hop", bar: "mb", wide: true, blank: ["type", "vpc", "mb_other_az"],
         hint: "What accepted traffic was sent on to: a NAT gateway, a transit gateway, a VPC endpoint, another interface. mb_other_az: what crossed into another Availability Zone to get there. most_from: the tag (or interface) that sent it most. Click one to see only what went through it, by source and destination in Top talkers." },
+      { id: "namespaces", title: "Kubernetes namespaces", key: "namespace", bar: "mb", blank: ["cluster", "mb_out"],
+        hint: "Traffic from and to the pods in Amazon EKS, by namespace. A flow is of the pod at the interface it was logged at, so one between two pods is in the rows of both. Click one to see only its pods' flows." },
+      { id: "pod_labels", title: "Traffic by pod label", key: "label", bar: "mb", blank: ["mb_out"],
+        hint: "The labels of the pod each flow is of, as key=value. A flow is in the row of each label its pod has. Click one to see only its flows." },
+      { id: "pods", title: "Kubernetes pods", key: "pod", bar: "mb", wide: true, blank: ["cluster", "label", "mb_out", "mb_other_az"],
+        hint: "The pods with the most traffic. mb_out: what the pod sent; mb_other_az: what crossed to or from another Availability Zone. Traffic a node sends on under its own address (by default, what goes outside the VPC) isn't in it, as the log gives it no pod. Click one to see only its flows." },
       { id: "talkers", title: "Top talkers", key: "client_ip", bar: "mb", wide: true, hint: "Accepted traffic by source and destination, most bytes first" },
       { id: "countries", title: "Countries", key: "country", bar: "flows", hint: () => geoHint("Where the sources are, by GeoIP; - is private or unknown") },
-      { id: "requests", title: latestTitle("rejected flows", "flows"), key: "client_ip", valueCol: "client_ip", latest: true, blank: ["tag", "next_hop"],
+      { id: "requests", title: latestTitle("rejected flows", "flows"), key: "client_ip", valueCol: "client_ip", latest: true, blank: ["tag", "pod", "next_hop"],
         hint: "Newest first, with the range and filters above (pick an action to see others). Click a row to see only that source." },
     ],
     tgw: [
@@ -4834,6 +4840,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (num(t.next_hops)) {
       const nat = num(t.nat_bytes), all = num(t.bytes) - num(t.rejected_bytes);
       tile("Sent to NAT gateways", fmtBytes(nat), all ? `${share(nat, all)} of accepted bytes` : "", delta(nat, num(t.prev_nat_bytes), "rel", 0));
+    }
+    // The same for one that says which Kubernetes pod a flow is of.
+    if (num(t.pod_flows)) {
+      const pods = num(t.pod_bytes), all = num(t.bytes) - num(t.rejected_bytes);
+      tile("Pod traffic", fmtBytes(pods), `${many(num(t.pods), "pod", "pods")}${all ? ` · ${share(pods, all)} of accepted` : ""}`, delta(pods, num(t.prev_pod_bytes), "rel", 0));
     }
   }
 
@@ -5504,7 +5515,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // ------------------------------------------------------------ AWS cost
   // What the range's traffic cost on AWS, for the logs that say, as the
   // server works it out from them at list prices.
-  const COST_FORMATS = ["alb", "nlb", "elb", "cloudfront", "cloudfront-realtime", "apigw", "waf", "cloudwatch", "tgw", "lattice", "netfw", "resolver"];
+  const COST_FORMATS = ["alb", "nlb", "elb", "cloudfront", "cloudfront-realtime", "apigw", "waf", "cloudwatch", "tgw", "lattice", "netfw", "resolver", "vpc"];
   let costData = null; // the estimate on show, { cost, key }, for a report
   const LCU_RATES = {
     "new connections": "25 new connections a second",
@@ -5536,6 +5547,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
     if (ctrl !== costCtrl) return;
     costCtrl = null;
+    // Few VPC flow logs say what is a NAT gateway: nothing to show, then.
+    if (c && c.kind === "nat" && !c.items.length) c = null;
     // For a report of this dashboard.
     costData = c ? { cost: c, key: customKey(req) } : null;
     box.classList.remove("loading");
@@ -5618,6 +5631,16 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         fmtDollars(it.hour_cost || 0), fmtDollars(it.request_cost || 0), fmtDollars(it.total)]);
       return { cols, rows };
     }
+    if (c.kind === "nat") {
+      // What crossed Availability Zones only when some did.
+      const crosses = c.items.some((it) => it.cross_bytes > 0);
+      const cols = [["NAT gateway", ""], ["Region", ""], ["Zones", "n"], ["Flows", "n"], ["Processed", "n"], ["Hour cost", "n"], ["Data cost", "n"],
+        ...(crosses ? [["From other zones", "n"], ["Cross-zone cost", "n"]] : []), ["Cost", "n"]];
+      const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.units || 0), fmtInt(it.requests), fmtBytes(it.bytes || 0),
+        fmtDollars(it.hour_cost || 0), fmtDollars(it.data_cost || 0),
+        ...(crosses ? [fmtBytes(it.cross_bytes || 0), fmtDollars(it.cross_cost || 0)] : []), fmtDollars(it.total)]);
+      return { cols, rows };
+    }
     const cols = [["Distribution", ""], ["Pricing regions", ""], ["Requests", "n"], ["HTTPS", "n"], ["Data out", "n"], ["Data out cost", "n"], ["Requests cost", "n"],
       ...(c.realtime ? [["Log lines", "n"], ["Log cost", "n"]] : []), ["Cost", "n"]];
     const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), fmtInt(it.https || 0), fmtBytes(it.bytes), fmtDollars(it.transfer_cost || 0), fmtDollars(it.request_cost || 0),
@@ -5627,7 +5650,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const isLB = (c) => c.kind === "alb" || c.kind === "nlb" || c.kind === "elb";
   const COST_TITLES = {
     apigw: "What API Gateway cost", waf: "What AWS WAF cost", tgw: "What the transit gateways cost", lattice: "What the VPC Lattice services cost",
-    netfw: "What Network Firewall cost", resolver: "What Route 53 Resolver cost",
+    netfw: "What Network Firewall cost", resolver: "What Route 53 Resolver cost", nat: "What the NAT gateways cost",
   };
   const costTitle = (c) => c.kind === "nlb" ? "What the load balancers' TLS listeners cost" : isLB(c) ? "What the load balancers cost" :
     COST_TITLES[c.kind] ? COST_TITLES[c.kind] :
@@ -5639,9 +5662,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return `${fmtDollars(c.total)} in ${fmtHours(c.hours)}: ${fmtDollars(c.per_hour)} an hour, about ${fmtDollars(c.per_month)} a month at this rate.` +
       (peak.cost > 0 && c.series.length > 1 ? ` The costliest hour, ${fmtWhen(parseTs(peak.hour))} UTC, came to ${fmtDollars(peak.cost)}.` : "");
   };
-  const costWhat = (c) => (isLB(c) ? "load balancer" : { apigw: "API", waf: "web ACL", cloudwatch: "log group", tgw: "transit gateway", lattice: "service", netfw: "firewall", resolver: "VPC" }[c.kind] || "distribution");
+  const costWhat = (c) => (isLB(c) ? "load balancer" : { apigw: "API", waf: "web ACL", cloudwatch: "log group", tgw: "transit gateway", lattice: "service", netfw: "firewall", resolver: "VPC", nat: "NAT gateway" }[c.kind] || "distribution");
   const costIgnored = (c) => c.ignored && c.ignored.length ?
-    `Left out: the ${c.ignored.map((k) => filterLabel(k).toLowerCase()).join(", ")} ${c.ignored.length === 1 ? "filter" : "filters"}. ${c.kind === "apigw" ? "An" : "A"} ${costWhat(c)} is billed for all it ${{ waf: "inspects", cloudwatch: "takes in", lattice: "answers", netfw: "processes", resolver: "asks" }[c.kind] || "carries"}, so only the ${costWhat(c)}${c.kind === "cloudwatch" ? ", function" : ""} and source filters apply.` : "";
+    `Left out: the ${c.ignored.map((k) => filterLabel(k).toLowerCase()).join(", ")} ${c.ignored.length === 1 ? "filter" : "filters"}. ${c.kind === "apigw" ? "An" : "A"} ${costWhat(c)} is billed for all it ${{ waf: "inspects", cloudwatch: "takes in", lattice: "answers", netfw: "processes", resolver: "asks", nat: "processes" }[c.kind] || "carries"}, so only the ${c.kind === "nat" ? "next hop, flow log" : costWhat(c)}${c.kind === "cloudwatch" ? ", function" : ""} and source filters apply.` : "";
   const costEmpty = (c) => `No ${{ nlb: "connections", cloudwatch: "events", tgw: "flows", netfw: "events", resolver: "queries" }[c.kind] || "requests"} in this range${isLB(c) ? ": each load balancer still costs " + fmtDollars(albHourly(c)) + " an hour it runs." : "."}`;
   const costHow = (c) => c.kind === "alb" ? "An ALB is billed for each hour it runs and for its LCUs each hour: the most, that hour, of " +
       Object.values(LCU_RATES).join("; ") + ", each of which makes one LCU."
@@ -5650,6 +5673,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     : c.kind === "apigw" ? "Billed is what API Gateway bills: each request to a REST or HTTP API, each message to a WebSocket API. A million is the price a million of them came to, on average, by the API's kind and region, in the tier this range's rate would reach in a month."
     : c.kind === "waf" ? "Fees are what the web ACLs, or from 1 February 2027 the resources they protect, cost for the hours of the range, with or without requests."
     : c.kind === "tgw" ? "Sent in is what the attachments sent into the gateway, which is what it bills: a flow goes in at one attachment and out at another."
+    : c.kind === "nat" ? "Processed is what went through a gateway, both ways, which is what it bills. A regional gateway pays the hours of each zone it is in. From other zones is what went between it and an interface in another Availability Zone, which is taken to be charged for as data between the two is."
     : c.kind === "lattice" ? "Billed is the requests past the first 300,000 of each hour, which are free."
     : c.kind === "resolver" ? "Billed is, for an endpoint, the queries through it, and for a VPC, those DNS Firewall inspected."
     : "";
@@ -5670,11 +5694,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const { cols, rows } = costTable(c);
       const body = el("tbody");
       c.items.forEach((it, k) => {
-        // A resolver endpoint serves many VPCs: nothing to filter by.
-        const active = dash.filter.group === it.name, still = active || it.endpoint;
-        const tr = el("tr", { class: active ? "active" : it.endpoint ? "static" : "",
-          title: active ? "Already filtered by this" : it.endpoint ? "A resolver endpoint, which serves every VPC that uses it" : `Filter by ${what} ${it.name}`,
-          onclick: () => { if (!still) addFilter("group", it.name); } },
+        // A resolver endpoint serves many VPCs, and a NAT gateway may be in
+        // its own lines alone: nothing to filter by.
+        const key = c.kind === "nat" ? "next_hop" : "group", active = dash.filter[key] === it.name;
+        const none = it.endpoint ? "A resolver endpoint, which serves every VPC that uses it" :
+          c.kind === "nat" && !it.next_hop ? "No flow in the range gives this gateway's ID as its next hop" : "";
+        const tr = el("tr", { class: active ? "active" : none ? "static" : "",
+          title: active ? "Already filtered by this" : none || `Filter by ${key === "next_hop" ? "next hop" : what} ${it.name}`,
+          onclick: () => { if (!active && !none) addFilter(key, it.name); } },
           ...rows[k].map((t, i) => el("td", { class: cols[i][1], text: t })));
         if (c.kind === "alb" || c.kind === "nlb") tr.title += "\n" + (c.kind === "nlb" ? lcuText(it, NLCU_RATES, "NLCU") : lcuText(it, LCU_RATES));
         body.append(tr);

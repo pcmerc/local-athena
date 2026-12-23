@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -54,25 +55,27 @@ import (
 // CloudWatch Logs the events it takes in, with Lambda's invocations: see
 // cwCost. Transit gateways, VPC Lattice, Network Firewall and Route 53
 // Resolver bill what is there by the hour, and what it carries: see
-// costnet.go.
+// costnet.go. So do NAT gateways, which VPC flow logs may show: see
+// costnat.go.
 
 // costKinds are the tables a cost estimate knows, by format.
 var costKinds = map[string]string{"alb": "alb", "nlb": "nlb", "elb": "elb", "cloudfront": "cloudfront",
 	"cloudfront-realtime": "cloudfront", "apigw": "apigw", "waf": "waf", "cloudwatch": "cloudwatch",
-	"tgw": "tgw", "lattice": "lattice", "netfw": "netfw", "resolver": "resolver"}
+	"tgw": "tgw", "lattice": "lattice", "netfw": "netfw", "resolver": "resolver", "vpc": "nat"}
 
 // CostLogs are the logs with a cost estimate, for people.
-const CostLogs = "ALB, NLB, Classic ELB, CloudFront, API Gateway, WAF, CloudWatch, Transit Gateway, VPC Lattice, Network Firewall and Route 53 Resolver"
+const CostLogs = "ALB, NLB, Classic ELB, CloudFront, API Gateway, WAF, CloudWatch, Transit Gateway, VPC Lattice, Network Firewall, Route 53 Resolver and VPC flow (for NAT gateways)"
 
 // CostKind is the estimate a table of this format gets, a value of
 // costKinds, or "".
 func CostKind(format string) string { return costKinds[format] }
 
-// CostTables are the tables a cost estimate is made for: those of CostLogs.
-func (e *Engine) CostTables() []string {
+// CostTables are the tables a cost estimate is made for: those of CostLogs,
+// or of the kinds given alone.
+func (e *Engine) CostTables(kinds ...string) []string {
 	var out []string
 	for _, t := range e.tablesNow() {
-		if costable(t) {
+		if costable(t) && (len(kinds) == 0 || slices.Contains(kinds, CostKind(t.format.Name))) {
 			out = append(out, t.name)
 		}
 	}
@@ -201,6 +204,15 @@ type CostItem struct {
 	Units       int64   `json:"units,omitempty"`
 	InspectCost float64 `json:"inspect_cost,omitempty"`
 	Endpoint    bool    `json:"endpoint,omitempty"`
+
+	// NAT gateways: Units is 1, or the Availability Zones a regional one is
+	// in; CrossBytes went to it or from it in another Availability Zone, at
+	// CrossCost. NextHop: other interfaces' flows give its Name as their next
+	// hop, so that filter picks it.
+	Regional   bool    `json:"regional,omitempty"`
+	CrossBytes int64   `json:"cross_bytes,omitempty"`
+	CrossCost  float64 `json:"cross_cost,omitempty"`
+	NextHop    bool    `json:"next_hop,omitempty"`
 }
 
 // CostRegion is a distribution's traffic from one CloudFront pricing region.
@@ -324,7 +336,7 @@ func (e *Engine) Cost(ctx context.Context, req DashboardRequest) (*Cost, error) 
 func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string, args sqlArgs) (*Cost, error) {
 	kind := CostKind(sc.tbl.format.Name)
 	c := &Cost{Kind: kind, Table: sc.tbl.name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339),
-		Hours: sc.to.Sub(sc.from).Hours(), Ignored: ignoredFilters(sc.filter)}
+		Hours: sc.to.Sub(sc.from).Hours(), Ignored: ignoredFilters(kind, sc.filter)}
 	where := strings.Join(append([]string{fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))}, conds...), "\n  AND ")
 	var err error
 	switch kind {
@@ -350,6 +362,8 @@ func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string, arg
 		err = e.netfwCost(ctx, c, sc, where, args)
 	case "resolver":
 		err = e.resolverCost(ctx, c, sc, where, args)
+	case "nat":
+		err = e.natCost(ctx, c, sc, where, args)
 	}
 	if err != nil {
 		return nil, err
@@ -376,9 +390,12 @@ func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string, arg
 }
 
 // ignoredFilters names the filters set in f other than the group and the
-// source, which a cost estimate leaves out.
-func ignoredFilters(f DashboardFilter) []string {
+// source (and what picks a NAT gateway), which a cost estimate leaves out.
+func ignoredFilters(kind string, f DashboardFilter) []string {
 	f.Group, f.Source = "", ""
+	if kind == "nat" {
+		f.NextHop = "" // natCost keeps to it
+	}
 	if f == (DashboardFilter{}) {
 		return nil
 	}

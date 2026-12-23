@@ -250,3 +250,20 @@ func TestOpen(t *testing.T) {
 		t.Errorf("a damaged key: %v", err)
 	}
 }
+
+// The names EC2 makes of an instance's address say the address.
+func TestDashedAddresses(t *testing.T) {
+	r := New(bytes.Repeat([]byte{7}, 32))
+	private, public := r.Text("10.0.1.23"), r.Text("203.0.113.25")
+	for in, want := range map[string]string{
+		"ip-10-0-1-23.ec2.internal":                  private + ".ec2.internal",
+		"node IP-10-0-1-23.eu-west-1.compute":        "node " + private + ".eu-west-1.compute",
+		"ec2-203-0-113-25.compute-1.amazonaws.com":   public + ".compute-1.amazonaws.com",
+		"ip-10-0-1-999 ip-10-0-1 chip-10-0-1-23":     "ip-10-0-1-999 ip-10-0-1 chip-10-0-1-23",
+		"checkout-7d9f8b6c5d-x2x4z on i-0a1b2c3d4e5": "checkout-7d9f8b6c5d-x2x4z on i-0a1b2c3d4e5",
+	} {
+		if got := r.Value(ColumnRole("eks_node_name"), in); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}

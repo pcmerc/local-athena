@@ -579,7 +579,7 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
 | each of them | `group`: what the picker at the top left of the dashboard lists (a load balancer, a distribution, a log group, …); `source`: a [source](#several-sources-at-once) |
 | `cloudwatch` | `function`: a Lambda function |
 | `waf` | `host` |
-| `vpc` | `port`, `tag` (a [tag's value](#tags-and-next-hops-in-vpc-flow-logs)) |
+| `vpc` | `port`, `tag` (a [tag's value](#tags-and-next-hops-in-vpc-flow-logs)), `cluster`, `namespace`, `pod`, `label` (of a [Kubernetes pod](#kubernetes-pods-in-vpc-flow-logs)) |
 | `netfw` | `port`, `host` (the server name) |
 | `nlb` | `listener`, `port`, `host` (the server name) |
 | `alb-conn` | `port` (the listener's) |
@@ -1917,7 +1917,8 @@ are; the buttons that share say *redacted* while it is on.
 - **IP addresses become labels**, such as `client-7f3a9c21`,
   `target-1b2c3d4e:8080` or `ip-…`: the same address gets the same label
   everywhere in a report and in every report, so you can still tell one
-  client from another. So do user names (`user-…`, CloudTrail's *who*),
+  client from another. An address in an EC2 name (`ip-10-0-1-23.ec2.internal`)
+  counts. So do user names (`user-…`, CloudTrail's *who*),
   e-mail addresses, AWS account IDs and access key IDs, the callers an
   alert or a chart's event names, the users a call changed, and client
   certificates' subjects.
@@ -2250,8 +2251,9 @@ Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
 `BLOCK`, `ALERT`), **rule**, **label** and **host** (WAF, and **rule** and
 **host** on Network Firewall too, where rule is a signature or its ID);
 **dest**, **port** and **protocol** (`TCP`, `UDP`, …) on VPC and Network
-Firewall, and on VPC **interface**, **tag** (a tag's value) and **next_hop**
-(an interface's ID, or a kind such as `nat_gateway`); on Transit Gateway, **action** is
+Firewall, and on VPC **interface**, **tag** (a tag's value), **next_hop**
+(an interface's ID, or a kind such as `nat_gateway`), and **cluster**,
+**namespace**, **pod** and **label** (`app=checkout`) for Kubernetes pods; on Transit Gateway, **action** is
 `passed` or `lost`, with **error** (the reason, `no route`), **dest**,
 **port**, **protocol**, **attachment** and **vpc** (at either end);
 **domain** (the name and every name
@@ -2598,7 +2600,7 @@ file, so a user agent can't add a header line or another target.
 
 The ALB, Classic ELB, CloudFront (standard and real-time), API Gateway and
 VPC Lattice dashboards, and the NLB, WAF, CloudWatch, Transit Gateway,
-Network Firewall and Route 53 Resolver boards, have a panel above the
+Network Firewall, Route 53 Resolver and VPC boards, have a panel above the
 lists that estimates what the range's traffic cost on AWS, from the logs
 alone: the total, the cost an hour and a month at that rate, and a line for
 each load balancer, distribution, API and so on, which you click
@@ -2732,6 +2734,28 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   owner pays for its attachment and, as a rule, for what it sends. Data from a peered
   gateway or a Connect attachment isn't billed, but the logs don't tell one
   from a VPN, so the estimate says how much came from attachments with no VPC.
+- **A NAT gateway** is billed for each hour it is there (us-east-1: $0.045),
+  and for each GB it processes, both ways ($0.045). The estimate comes from
+  VPC flow logs, and is there when they say what a NAT gateway is: with
+  `interface-type` or `next-hop-interface-type`
+  ([version 11's fields](#tags-and-next-hops-in-vpc-flow-logs)), or
+  `resource-id` for a regional one.
+  - **From the gateway's own interface**, when the flow log covers it: what
+    that sent on, to the internet and back, is what it processed.
+  - **From what is behind it**, otherwise: what the interfaces of the flow log
+    sent to it and got back. If the log doesn't say what came back through
+    it, that is found by the addresses each interface sent to; if there is
+    nothing of it in the logs, the estimate says that the bill is likely
+    much higher.
+  - **Other Availability Zones:** what went between the gateway and an
+    interface in another zone, at $0.01 a GB on each side, so $0.02. This
+    takes `az-id` and `next-hop-az-id`. AWS says that data between zones is
+    charged for in both directions; that this holds for the hop to a NAT
+    gateway is taken as given here.
+  - A regional NAT gateway pays the hours of each zone it is in: here, each
+    one the logs show.
+  - **Not counted:** data out to the internet, the public IPv4 addresses,
+    provisioned bandwidth, and gateways with no traffic in the range.
 - **VPC Lattice** is billed for each service by the hour (us-east-1: $0.025),
   each GB to and from it ($0.025), and its requests past the first 300,000 of
   each hour ($0.10 a million). A service called by several names is one line,
@@ -2775,12 +2799,13 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   ATTACHMENT,GB` (an hour, `0.05,0.02`), `--lattice-price
   SERVICE,GB,REQUESTS` (an hour, and a million, `0.025,0.025,0.1`),
   `--netfw-price ENDPOINT,GB` (an hour, `0.395,0.065`, and if you like an
-  endpoint an hour for TLS inspection after it) and `--resolver-price
-  INTERFACE,QUERIES,FIREWALL` (an hour, and a million each, `0.125,0.4,0.6`);
-  every region then gets them.
+  endpoint an hour for TLS inspection after it), `--resolver-price
+  INTERFACE,QUERIES,FIREWALL` (an hour, and a million each, `0.125,0.4,0.6`)
+  and `--nat-price HOUR,GB` (`0.045,0.045`, and if you like a GB each way
+  between Availability Zones after it); every region then gets them.
 - **Filters:** a load balancer is billed for all it carries, so only the
-  filter that picks a line (a load balancer, distribution, transit gateway and
-  so on) and the source filter apply; the panel
+  filter that picks a line (a load balancer, distribution, transit gateway,
+  a NAT gateway as `next_hop` and so on) and the source filter apply; the panel
   names the others it leaves out, and the command refuses them.
 - **What isn't counted:** free tiers, LCU reservations, CloudFront's
   flat-rate plans and savings bundles, data transfer out of the region,
@@ -2809,7 +2834,7 @@ What the load balancers in elb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
 #### An alert on cost
 
 `--alert 'cost>2/h'` fires when one load balancer, distribution, API,
-transit gateway or other line of the estimate costs more than $2 an hour: its
+transit gateway, NAT gateway or other line of the estimate costs more than $2 an hour: its
 estimate over the newest hour of logs, as the panel works it out, as an hourly
 rate. `cost>2/h/30m` takes the newest 30 minutes instead (a window from 1m to
 24h). It watches every table with an estimate, and the alert names the
@@ -3804,7 +3829,7 @@ mostly run unchanged:
 | Cloudflare HTTP requests (Logpush) | `cloudflare_logs` | a JSON object a line, whatever fields the job picked: the web table's columns and `request_id` (the Ray ID), `colo`, `cache_status`, `security_action`, `security_rule_id`, `bot_score`, `country`, `asn`, `zone`, …, and the whole entry as `record` |
 | API Gateway access logs | `apigw_logs` | JSON, by the field names AWS's examples use: `request_id`, `client_ip`, `method`, `path`, `route`, `status`, `response_latency_ms`, `integration_latency_ms`, `integration_status`, `error_message`, `domain_name`, `stage`, …, and the whole entry as `record` (`record->>'yourField'`) |
 | VPC Lattice access logs | `vpc_lattice_logs` | JSON, an entry a request: the web table's columns and `service_id`, `service_network_id`, `target_group_id`, `source_vpc_id`, `destination_vpc_id`, `resolved_user` (who called), `auth_denied_reason`, `failure_reason`, …, and the whole entry as `record` (see [below](#vpc-lattice-and-transit-gateway-logs)) |
-| VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, the [tags and next hops](#tags-and-next-hops-in-vpc-flow-logs) of version 11, plus `protocol_name`, `end_time`, and `fields` for any field without a column |
+| VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, the [tags and next hops](#tags-and-next-hops-in-vpc-flow-logs) of version 11 and the [Kubernetes pods](#kubernetes-pods-in-vpc-flow-logs) of version 12, plus `protocol_name`, `end_time`, and `fields` for any field without a column |
 | Transit Gateway flow logs | `tgw_flow_logs` | the default format or a custom one (read from the header line); `tgw_id`, `tgw_attachment_id`, `tgw_src_vpc_id`, `tgw_dst_vpc_id`, `srcaddr`, `dstaddr`, `dstport`, `flow_direction`, the `packets_lost_…` counts, plus `packets_lost` (all of them), `loss_reason`, `protocol_name`, `end_time`, and `fields` for any field AWS added since (see [below](#vpc-lattice-and-transit-gateway-logs)) |
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
 | AWS Network Firewall | `network_firewall_logs` | alert, flow and TLS logs in one table, `log_type` telling them apart; `firewall_name`, `event_timestamp`, and `event` as a struct as in Athena's `anf_logs` (`event.alert.signature`, `event.netflow.bytes`), plus shortcuts `src_ip`, `dest_ip`, `dest_port`, `proto`, `app_proto`, `action` (`allowed`, `blocked`), `signature_id`, `signature`, `sni`, `packets`, `bytes`, and the whole event as JSON in `event_json` |
@@ -4055,14 +4080,68 @@ gains:
 - A **Sent to NAT gateways** figure. It counts flows whose next hop was a NAT
   gateway, so it is what was sent through one. What came back is only in it
   where the log gives that flow a NAT gateway as its next hop too.
+- **What the NAT gateways cost**: their hours, the GB they processed, and what
+  crossed Availability Zones to get to them, in the
+  [cost estimate](#what-the-traffic-cost-on-aws).
 - The tag next to each network interface and each of the latest flows, and
   tags and next hops in [Explain](#explain-a-spike).
 - Alert rules for a tag: `vpc tag=web rejected>20%`.
 
-A field local-athena has no column for, such as version 12's about Amazon EKS
-pods, is in `fields` under its own name: `fields['eks-pod-name']`. A flow log
-that CloudWatch Logs holds has no header line, so a custom format is only read
-from files (from S3, say).
+A field local-athena has no column for is in `fields` under its own name:
+`fields['a-newer-field']`. A flow log that CloudWatch Logs holds has no header
+line, so a custom format is only read from files (from S3, say).
+
+### Kubernetes pods in VPC flow logs
+
+Since November 2026 a VPC flow log can also say which Kubernetes pod in Amazon
+EKS a flow is of: the one that sent it if it is egress, or got it if it is
+ingress. Those are version 12's fields, and local-athena reads them from the
+files' header line too:
+
+| Fields | Columns |
+|---|---|
+| `eks-pod-name`, `eks-pod-namespace`, `eks-pod-uid` | `eks_pod_name`, …: the pod, its namespace and its unique ID |
+| `eks-cluster-arn`, `eks-node-name` | `eks_cluster_arn`, `eks_node_name`: the cluster, and the node the pod is on |
+| `eks-label-app`, `eks-label-app-kubernetes-io-name` (and `-instance`, `-component`, `-version`, `-managed-by`) | `eks_label_app`, …: those labels of the pod, as `app=checkout` or `app.kubernetes.io/name=checkout` |
+| `eks-label-1` to `eks-label-4` | `eks_label_1`, …: up to four of its other labels, as `key=value` |
+
+With them the [VPC board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs)
+gains:
+
+- **Kubernetes namespaces**, **Traffic by pod label** and **Kubernetes pods**:
+  flows, how many were rejected, and bytes, with what the pods sent
+  (`mb_out`, given `flow-direction`) and what crossed to or from another
+  Availability Zone (`mb_other_az`, given `az-id` and `next-hop-az-id`). Click
+  a row to filter everything by it, or put it in the address:
+  `#dashboard&namespace=shop`, `&pod=…`, `&label=app=checkout`,
+  `&cluster=prod`.
+- A **Pod traffic** figure: the pods' bytes, and their share of what was
+  accepted.
+- The pod of each of the latest flows, and namespaces, labels and pods in
+  [Explain](#explain-a-spike).
+- Alert rules for them: `vpc namespace=shop rejected>20%`,
+  `vpc cluster=prod label=app=checkout rejected>100/5m`.
+
+A flow between two pods is logged at both, so it is in the rows of both, and in
+a total of the two twice. [AWS's documentation](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-limitations.html)
+says which traffic the fields are there for:
+
+- The flow log must be of a VPC or a subnet, not of a network interface, and
+  have the fields in its format. Pods that ran before the first such flow log
+  show once they are restarted.
+- The pods must be on EC2 nodes with the Amazon VPC CNI, not on Fargate or
+  hybrid nodes, and in a cluster of the flow log's own account.
+- Where a node or a proxy puts its own address on the traffic (SNAT, which is
+  what the VPC CNI does by default to traffic that leaves the VPC, a
+  `NodePort`), the flow has no pod, or another one. So by default what pods
+  send to the internet through a NAT gateway isn't in these panels.
+- With any of these fields in a flow log, AWS collects the pods' metadata from
+  every EKS cluster the account has in that Region, not only from those in the
+  VPC.
+
+A [redacted copy](#redacted-copies) keeps the names of pods, namespaces,
+clusters and labels. A node's name that says its address
+(`ip-10-0-1-23.ec2.internal`) gets that address's label.
 
 ### VPC Lattice and Transit Gateway logs
 
@@ -4257,7 +4336,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--redact` | off | redact what `-e`, `--repl`, `export`, `report`, `compare` and `trace` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
-| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price`, `--waf-price`, `--logs-price`, `--lambda-price`, `--tgw-price`, `--lattice-price`, `--netfw-price`, `--resolver-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out); `REQUESTS` (a million) for WAF, then if you like `,WEBACL,RESOURCE` (a month, an hour); `GB` for CloudWatch Logs; `REQUESTS,GB-SECOND` (a million, one) for Lambda; `ATTACHMENT,GB` (an hour, one) for Transit Gateway; `SERVICE,GB,REQUESTS` (an hour, one, a million) for VPC Lattice; `ENDPOINT,GB` for Network Firewall, then if you like `,INSPECTION` (an endpoint an hour); `INTERFACE,QUERIES,FIREWALL` (an hour, a million each) for Route 53 Resolver |
+| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price`, `--waf-price`, `--logs-price`, `--lambda-price`, `--tgw-price`, `--lattice-price`, `--netfw-price`, `--resolver-price`, `--nat-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out); `REQUESTS` (a million) for WAF, then if you like `,WEBACL,RESOURCE` (a month, an hour); `GB` for CloudWatch Logs; `REQUESTS,GB-SECOND` (a million, one) for Lambda; `ATTACHMENT,GB` (an hour, one) for Transit Gateway; `SERVICE,GB,REQUESTS` (an hour, one, a million) for VPC Lattice; `ENDPOINT,GB` for Network Firewall, then if you like `,INSPECTION` (an endpoint an hour); `INTERFACE,QUERIES,FIREWALL` (an hour, a million each) for Route 53 Resolver; `HOUR,GB` for a NAT gateway, then if you like `,CROSS` (a GB each way between Availability Zones) |
 | `--realtime-sampling` | all logged | the percent of requests CloudFront's real-time logs sample (1 to 100), so the cost estimate counts them up |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |

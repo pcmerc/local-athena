@@ -171,6 +171,7 @@ type CostPrices struct {
 	Lattice    *LatticePrice    `json:"lattice,omitempty"`
 	Netfw      *NetfwPrice      `json:"netfw,omitempty"`
 	Resolver   *ResolverPrice   `json:"resolver,omitempty"`
+	NAT        *NATPrice        `json:"nat,omitempty"`
 }
 
 // ParseALBPrice reads --alb-price: dollars an hour and an LCU-hour,
@@ -316,6 +317,21 @@ func ParseResolverPrice(s string) (*ResolverPrice, error) {
 		return nil, fmt.Errorf("--resolver-price: %w: give dollars an endpoint's network interface an hour, a million queries through an endpoint and a million that DNS Firewall inspects, such as 0.125,0.4,0.6", err)
 	}
 	return &ResolverPrice{Interface: v[0], Queries: v[1], QueriesOver: v[1], Firewall: v[2], FirewallOver: v[2]}, nil
+}
+
+// ParseNATPrice reads --nat-price: dollars an hour and a GB processed,
+// "0.045,0.045"; then, if given, a GB each way between Availability Zones,
+// "0.045,0.045,0.01", which is the list price if not.
+func ParseNATPrice(s string) (*NATPrice, error) {
+	v, err := pricesBetween(s, 2, 3)
+	if err != nil {
+		return nil, fmt.Errorf("--nat-price: %w: give dollars an hour and a GB, such as 0.045,0.045; then, if you like, a GB each way between Availability Zones, such as 0.045,0.045,0.01", err)
+	}
+	p := &NATPrice{Hour: v[0], GB: v[1], Cross: natCross}
+	if len(v) > 2 {
+		p.Cross = v[2]
+	}
+	return p, nil
 }
 
 func prices(s string, n int) ([]float64, error) { return pricesBetween(s, n, n) }

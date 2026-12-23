@@ -93,6 +93,9 @@ func (r AlertRule) measureCost(c *Cost) (v float64, text, detail string) {
 	if c.Kind == "resolver" {
 		whats = "VPCs and resolver endpoints"
 	}
+	if c.Kind == "nat" && len(c.Items) == 0 {
+		return 0, "$0 an hour", fmt.Sprintf("no NAT gateway shows%s in the newest %s of logs", r.of(), fmtWindow(r.Window))
+	}
 	if len(c.Items) == 0 || c.Hours <= 0 {
 		return 0, "$0 an hour", fmt.Sprintf("no traffic%s in the newest %s of logs", r.of(), fmtWindow(r.Window))
 	}
@@ -110,6 +113,8 @@ func (r AlertRule) measureCost(c *Cost) (v float64, text, detail string) {
 	switch {
 	case len(c.Items) > 1:
 		of = fmt.Sprintf("the costliest of %d %s", len(c.Items), whats)
+	case r.Filter.Group != "" && c.Kind == "nat":
+		of = "the only " + what + " of flow log " + costName(r.Filter.Group)
 	case r.Filter.Group != "":
 		of = "the " + what + " the rule is for"
 	}
@@ -151,6 +156,8 @@ func (c *Cost) What() string {
 		return "firewall"
 	case "resolver":
 		return "VPC or resolver endpoint"
+	case "nat":
+		return "NAT gateway"
 	}
 	return "load balancer"
 }

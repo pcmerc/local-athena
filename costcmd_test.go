@@ -130,7 +130,7 @@ func TestCostCommand(t *testing.T) {
 		"What API Gateway in apigw_logs cost", "A MILLION", "api.example.com", "REST", "DATA OUT COST", "at the region's internet data-out price",
 		"What the web ACLs in waf_logs cost", "PROTECTS", "demo-acl", "What the log groups and their Lambda functions in cloudwatch_logs cost", "GB-SECONDS", "/aws/lambda/checkout",
 		"What the transit gateways in tgw_flow_logs cost", "ATTACHMENTS COST", "tgw-0123456789abcdef0", "What the VPC Lattice services in vpc_lattice_logs cost",
-		"What the firewalls in network_firewall_logs cost", "ENDPOINTS COST", "demo-firewall", "What Route 53 Resolver in resolver_query_logs cost", "rslvr-out-0123456789abcdef0"} {
+		"What the firewalls in network_firewall_logs cost", "ENDPOINTS COST", "demo-firewall", "What the NAT gateways in vpc_flow_logs cost", "CROSS-ZONE COST", "eni-0e11111111111111e", "What Route 53 Resolver in resolver_query_logs cost", "rslvr-out-0123456789abcdef0"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the text lacks %q:\n%s", want, s)
 		}
@@ -144,8 +144,27 @@ func TestCostCommand(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &out); err != nil || len(out.Estimates) != 1 || out.Estimates[0].Kind != "alb" || out.Estimates[0].Total <= 0 {
 		t.Fatalf("json: %v %s", err, buf.String())
 	}
-	c.tablesOnly = "vpc_flow_logs"
+	// A next hop picks a NAT gateway, and leaves the other tables out.
+	buf.Reset()
+	c.tablesOnly, c.replayFilter = "", []string{"next_hop=eni-0e11111111111111e"}
+	out.Estimates = nil
+	if err := runCost(ctx, &buf, e, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil || len(out.Estimates) != 1 || len(out.Estimates[0].Items) != 1 || out.Estimates[0].Items[0].Name != "eni-0e11111111111111e" {
+		t.Fatalf("next_hop: %v %s", err, buf.String())
+	}
+	c.tablesOnly = "alb_logs"
+	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "vpc_flow_logs") {
+		t.Fatalf("next_hop without a flow log: %v", err)
+	}
+	c.replayFilter = []string{"namespace=orders"}
+	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "--filter namespace") {
+		t.Fatalf("a filter cost can't take: %v", err)
+	}
+	c.replayFilter = nil
+	c.tablesOnly = "s3_access_logs"
 	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "not a table of "+engine.CostLogs+" logs") {
-		t.Fatalf("vpc_flow_logs: %v", err)
+		t.Fatalf("s3_access_logs: %v", err)
 	}
 }
