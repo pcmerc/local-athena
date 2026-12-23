@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pcmerc/local-athena/internal/alb"
-	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/routes"
 )
 
@@ -52,30 +50,6 @@ func short(s string) string {
 		return string(r[:79]) + "…"
 	}
 	return s
-}
-
-// withRoute fills the {route} in q: nothing without a route, and else the
-// condition that a row is a request to it. It is filled last, so nothing
-// in the route is read as another placeholder.
-func (e *Engine) withRoute(spec *logformat.Dash, route, q string) string {
-	cond := ""
-	if route != "" {
-		cond = " AND " + groupPath(spec.Path, e.opts.Routes != nil) + " = " + alb.SQLString(route)
-	}
-	return strings.ReplaceAll(q, "{route}", cond)
-}
-
-// withRouteArg is withRoute with the route bound as a parameter, for a
-// route that came in a request: the query, and its arguments in order.
-func (e *Engine) withRouteArg(spec *logformat.Dash, route, q string) (string, []any) {
-	if route == "" {
-		return strings.ReplaceAll(q, "{route}", ""), nil
-	}
-	args := make([]any, strings.Count(q, "{route}"))
-	for i := range args {
-		args[i] = route
-	}
-	return strings.ReplaceAll(q, "{route}", " AND "+groupPath(spec.Path, e.opts.Routes != nil)+" = ?"), args
 }
 
 var braced = regexp.MustCompile(`\{[^{}/]*\}`)

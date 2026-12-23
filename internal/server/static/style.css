@@ -764,6 +764,7 @@ body.sso-page { display: block; overflow: auto; }
 .dash-panels.cost.loading { opacity: .55; transition: opacity .2s; }
 .panel.cost .cost-sum { margin: 6px 12px 0; font-size: calc(13px * var(--ts)); }
 .panel.cost .cost-grid tbody tr { cursor: pointer; }
+.panel.cost .cost-grid tbody tr.static { cursor: default; }
 .panel.cost .cost-grid tbody tr.active td { background: var(--accent-soft); }
 .panel.cost .cost-how { margin: 2px 12px 10px; font-size: calc(12px * var(--ts)); color: var(--muted); }
 .panel.cost .cost-how summary { cursor: pointer; }

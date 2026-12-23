@@ -32,6 +32,70 @@ func init() {
 	}
 }
 
+// The VPC's flow log has version 11's fields: the Name and Environment tags
+// of each instance, and where its traffic goes next.
+const vpcHeader = "version account-id interface-id srcaddr dstaddr srcport dstport protocol packets bytes start end action log-status " +
+	"vpc-id az-id instance-id flow-direction interface-type next-hop-interface-id next-hop-interface-type next-hop-az-id next-hop-vpc-id " +
+	"instance-tag instance-tag-2"
+
+// vpcHop is where an instance's own calls go: through the one NAT gateway,
+// to the data VPC through the transit gateway, or to an AWS service through
+// a VPC endpoint. All of them are in the first zone, so what the workers in
+// the second send crosses over.
+type vpcHop struct {
+	eni, kind, net string
+	port           int
+}
+
+var vpcHops = []vpcHop{
+	{"eni-0e11111111111111e", "nat_gateway", "192.0.2.", 443},
+	{"eni-0e11111111111111e", "nat_gateway", "192.0.2.", 443},
+	{"eni-0a11111111111111a", "transit_gateway", "10.20.4.", 5432},
+	{"eni-0f22222222222222f", "vpc_endpoint", "10.0.9.", 443},
+}
+
+// vpcLine is a flow at a web server's interface, or at a worker's, which
+// only calls out. On the incident one address scans the web servers' ports.
+// It draws what it did in version 2's lines, and settles the rest by x, so
+// the logs written after it stay as they were.
+func vpcLine(r *rand.Rand, ts time.Time, incident bool) string {
+	src := fmt.Sprintf("%d.%d.%d.%d", 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254))
+	targets := targetsAt(ts)
+	t := r.Intn(len(targets))
+	host, name, az := targets[t], "web", "use1-az1"
+	dst, h := host, uint32(0x5a1e0000+t)
+	port, action, proto, direction := pick(r, []int{443, 443, 443, 8080, 5432}), "ACCEPT", 6, "ingress"
+	next := vpcHop{"-", "-", "", 0}
+	nextAZ, nextVPC, times := "-", "-", 1
+	x := r.Float64()
+	switch n := int(x * 1e6); {
+	case incident && x < 0.5: // a scan from one address
+		src, port, action = "198.51.100.66", 1+r.Intn(1024), "REJECT"
+	case x < 0.05:
+		port, action = pick(r, []int{22, 3389, 23}), "REJECT"
+	case x < 0.1:
+		proto, port = 17, 53
+	case x < 0.4: // a call out
+		if x >= 0.25 { // a worker's, which sends more
+			w := n % 2
+			host, name, az, h = fmt.Sprintf("10.0.3.%d", 20+w), "order%2Dworker", "use1-az2", uint32(0x30c40000+w)
+			times = 4
+		}
+		next = vpcHops[n/2%len(vpcHops)]
+		nextAZ, nextVPC, direction = "use1-az1", vpcID, "egress"
+		src, dst, port = host, next.net+fmt.Sprint(10+n/8%6), next.port
+	}
+	pkts, srcPort, size := times*(1+r.Intn(200)), 1024+r.Intn(64512), 60+r.Intn(1400)
+	if action == "REJECT" {
+		pkts = 1 + pkts%4
+		size = 40 + size%20
+	}
+	start := ts.Unix() / 60 * 60
+	return fmt.Sprintf("11 %s eni-0%08x4d5e6f70 %s %s %d %d %d %d %d %d %d %s OK %s %s i-0%08x9c8b7a60 %s - %s %s %s %s %s production",
+		account, h, src, dst, srcPort, port, proto, pkts, pkts*size, start, start+60, action,
+		vpcID, az, h, direction, next.eni, next.kind, nextAZ, nextVPC, name)
+}
+
 const tgwHeader = "version resource-type account-id tgw-id tgw-attachment-id tgw-src-vpc-account-id tgw-dst-vpc-account-id tgw-src-vpc-id tgw-dst-vpc-id " +
 	"tgw-src-subnet-id tgw-dst-subnet-id tgw-src-eni tgw-dst-eni tgw-src-az-id tgw-dst-az-id tgw-pair-attachment-id srcaddr dstaddr srcport dstport " +
 	"protocol packets bytes start end log-status type packets-lost-no-route packets-lost-blackhole packets-lost-mtu-exceeded packets-lost-ttl-expired " +

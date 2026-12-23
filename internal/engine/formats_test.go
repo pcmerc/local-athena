@@ -537,6 +537,7 @@ func TestDetect(t *testing.T) {
 		{cloudFrontLines, "cloudfront"}, {vpcLines, "vpc"}, {vpcCustomLines, "vpc"}, {wafLines, "waf"},
 		{tgwLines, "tgw"}, {tgwLines[1:], "tgw"}, {tgwCustomLines, "tgw"}, {latticeLines, "lattice"}, {latticeLines[2:], "lattice"},
 		{[]string{"version account-id srcaddr dstaddr flow-direction traffic-path"}, "vpc"},
+		{[]string{"version srcaddr dstaddr instance-tag instance-tag-2 next-hop-az-id"}, "vpc"},
 		{cloudTrailLines, "cloudtrail"}, {cloudTrailOther, "cloudtrail"}, {cloudTrailDigest, ""},
 		{webLines, "web"}, {webLines[3:], "web"}, {apigwLines, "apigw"}, {apigwExport, "apigw"}, {apigwRecords, "apigw"},
 		{[]string{`{"requestId":"x","note":"no method or route"}`}, ""},

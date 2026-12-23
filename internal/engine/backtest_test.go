@@ -404,7 +404,7 @@ func TestBacktestAnomaly(t *testing.T) {
 	}
 	// The buckets and normal ranges are the ones a live check reads.
 	t1 := e.tablesNow()[0]
-	live, err := e.anomalyStats(context.Background(), t1, 15*time.Minute, "")
+	live, err := e.anomalyStats(context.Background(), t1, 15*time.Minute, DashboardFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func TestBacktestAnomaly(t *testing.T) {
 	}
 	run := &btRun{e: e, t: t1, first: lo.UTC(), from: lo.UTC(), to: hi.UTC().Add(time.Microsecond)}
 	from := bucketOf(live.buckets[0].start)
-	mine, _, err := run.anomalyBuckets(context.Background(), "", from, from+3)
+	mine, _, err := run.anomalyBuckets(context.Background(), DashboardFilter{}, from, from+3)
 	if err != nil {
 		t.Fatal(err)
 	}

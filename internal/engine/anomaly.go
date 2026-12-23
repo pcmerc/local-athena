@@ -89,8 +89,12 @@ type anomalyStats struct {
 
 // anomalyStats reads the newest window of t's logs in 5-minute buckets,
 // each with its normal range.
-func (e *Engine) anomalyStats(ctx context.Context, t *tableSet, window time.Duration, route string) (anomalyStats, error) {
+func (e *Engine) anomalyStats(ctx context.Context, t *tableSet, window time.Duration, about DashboardFilter) (anomalyStats, error) {
 	var st anomalyStats
+	and, err := e.andAbout(t, about, quote)
+	if err != nil {
+		return st, err
+	}
 	var minT, maxT *time.Time
 	if err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t.name).Scan(&minT, &maxT); err != nil || maxT == nil {
 		return st, err
@@ -112,10 +116,10 @@ func (e *Engine) anomalyStats(ctx context.Context, t *tableSet, window time.Dura
          count(*) AS n, count(*) FILTER (WHERE {status} >= 500) AS n5,
          quantile_cont({lat}, 0.95) FILTER (WHERE {ok}) AS p95
   FROM {t}
-  WHERE time >= %[2]s AND time < %[3]s{route}
+  WHERE time >= %[2]s AND time < %[3]s{about}
   GROUP BY 1`, k, tsLiteral(start.Add(-back)), tsLiteral(end.Add(-back))))
 	}
-	q := e.withRoute(spec, route, fill.Replace(`WITH buckets AS (
+	q := strings.ReplaceAll(fill.Replace(`WITH buckets AS (
   SELECT generate_series AS bucket
   FROM generate_series({start}, {end} - INTERVAL '1 microsecond', {bucket})
 ), cur AS (
@@ -123,7 +127,7 @@ func (e *Engine) anomalyStats(ctx context.Context, t *tableSet, window time.Dura
          count(*) AS n, count(*) FILTER (WHERE {status} >= 500) AS n5,
          quantile_cont({lat}, 0.95) FILTER (WHERE {ok}) AS p95
   FROM {t}
-  WHERE time >= {start} AND time < {end}{route}
+  WHERE time >= {start} AND time < {end}{about}
   GROUP BY 1
 ), hist AS (
   `+strings.Join(days, "\n  UNION ALL\n  ")+`
@@ -143,7 +147,7 @@ func (e *Engine) anomalyStats(ctx context.Context, t *tableSet, window time.Dura
 SELECT bucket, coalesce(cur.n, 0), coalesce(cur.n5, 0), cur.p95,
        coalesce(band.days, 0), coalesce(req_lo, 0), coalesce(req_hi, 0), r5_hi, p95_hi
 FROM buckets LEFT JOIN cur USING (bucket) LEFT JOIN band USING (bucket)
-ORDER BY bucket`))
+ORDER BY bucket`), "{about}", and) // last, so nothing in it is read as a placeholder
 	rows, err := e.db.QueryContext(ctx, q)
 	if err != nil {
 		return st, err
@@ -255,7 +259,11 @@ func (r AlertRule) measureAnomaly(st anomalyStats) (v float64, text, detail stri
 			}
 		}
 	}
-	detail = fmt.Sprintf("the newest %s of logs, to %s UTC, against the same time on the previous %d days", win,
+	whose := ""
+	if r.For != "" {
+		whose = " of " + r.For
+	}
+	detail = fmt.Sprintf("the newest %s of logs%s, to %s UTC, against the same time on the previous %d days", win, whose,
 		st.buckets[len(st.buckets)-1].start.Add(anomalyBucket).Format("15:04"), baselineDays)
 	if len(parts) == 0 {
 		return 0, fmt.Sprintf("%d requests, within the normal range", n), detail, true

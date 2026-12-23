@@ -37,18 +37,24 @@ API's connection minutes; for AWS WAF the requests each web ACL inspected
 and the web ACL itself, or, from 1 February 2027, when AWS changes how it
 bills WAF, the resources it protects; for CloudWatch Logs the GB each log
 group took in, with, for a Lambda function's, its invocations and their
-GB-seconds. Each load balancer, distribution, API, web ACL or log group
-gets a line, and what the estimate takes as given is said below them.
+GB-seconds; for a transit gateway its attachments and the GB sent into it;
+for VPC Lattice each service, its GB and its requests past the free ones;
+for Network Firewall each firewall's endpoints and the GB they processed;
+and for Route 53 Resolver its endpoints, the queries through them and those
+DNS Firewall inspected. Each load balancer, distribution, API, web ACL, log
+group, transit gateway, service, firewall, VPC or resolver endpoint gets a
+line, and what the estimate takes as given is said below them.
 
 The prices are AWS's list prices, built in (nothing is fetched): by the
 region, which the logs' ARNs, S3 paths, domain names or log groups give,
 and by the edge location's region. --alb-price, --nlb-price, --elb-price,
---cloudfront-price, --apigw-price, --waf-price, --logs-price and
---lambda-price give your own, for a discount, say.
+--cloudfront-price, --apigw-price, --waf-price, --logs-price,
+--lambda-price, --tgw-price, --lattice-price, --netfw-price and
+--resolver-price give your own, for a discount, say.
 
 The range is the last 24 hours of the logs unless --last, or --from and
 --to, say otherwise; --last all is everything. --filter group=NAME (a load
-balancer, distribution, API, web ACL or log group) and source=NAME narrow
+balancer, distribution, API or another line's name) and source=NAME narrow
 it: no other filter does, as a load balancer is billed for all it carries.
 
 Examples:
@@ -63,15 +69,14 @@ Examples:
 Flags:
 `
 
-// costFlags are the cost command's own flags; --alb-price, --nlb-price,
-// --elb-price, --cloudfront-price, --apigw-price, --waf-price,
-// --logs-price, --lambda-price and --realtime-sampling are everyone's, for
-// the web UI's panel too.
+// costFlags are the cost command's own flags; --alb-price and the other
+// price flags, and --realtime-sampling, are everyone's, for the web UI's
+// panel too.
 func (c *cli) costFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.replayFrom, "from", "", "the range's start, a UTC `time` such as 2026-12-10T14:00Z (with --to)")
 	fs.StringVar(&c.replayTo, "to", "", "the range's end, a UTC `time` (with --from)")
 	fs.StringVar(&c.replayLast, "last", "", "the range: this much up to the newest log line, such as 6h or 7d, or all (default 24h)")
-	fs.Var(&c.replayFilter, "filter", "narrow the range to one load balancer, distribution, API, web ACL or log group, `group=NAME`, or one source, source=NAME; repeatable")
+	fs.Var(&c.replayFilter, "filter", "narrow the range to one load balancer, distribution, API, transit gateway or other line of the estimate, `group=NAME`, or one source, source=NAME; repeatable")
 	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every table of "+engine.CostLogs+" logs)")
 }
 
@@ -151,7 +156,7 @@ func runCost(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 		tables = want
 	}
 	if len(tables) == 0 {
-		return errors.New("nothing here to estimate the cost of: cost reads " + engine.CostLogs + " logs (alb_logs, nlb_logs, elb_logs, cloudfront_logs, cloudfront_realtime_logs, apigw_logs, waf_logs and cloudwatch_logs)")
+		return errors.New("nothing here to estimate the cost of: cost reads " + engine.CostLogs + " logs (alb_logs, nlb_logs, elb_logs, cloudfront_logs, cloudfront_realtime_logs, apigw_logs, waf_logs, cloudwatch_logs, tgw_flow_logs, vpc_lattice_logs, network_firewall_logs and resolver_query_logs)")
 	}
 	var out []*engine.Cost
 	for _, t := range tables {
@@ -206,6 +211,14 @@ func writeCost(w io.Writer, c *engine.Cost) {
 		if slices.ContainsFunc(c.Items, func(it engine.CostItem) bool { return it.Invocations > 0 }) {
 			what = "the log groups and their Lambda functions"
 		}
+	case "tgw":
+		what = "the transit gateways"
+	case "lattice":
+		what = "the VPC Lattice services"
+	case "netfw":
+		what = "the firewalls"
+	case "resolver":
+		what = "Route 53 Resolver"
 	}
 	fmt.Fprintf(w, "What %s in %s cost, %s to %s UTC (%s):\n", what, termsafe.Line(c.Table),
 		from.UTC().Format("2006-01-02 15:04"), to.UTC().Format("2006-01-02 15:04"), costSpan(c.Hours))
@@ -313,6 +326,49 @@ func writeCost(w io.Writer, c *engine.Cost) {
 			}
 			rows = append(rows, append(row, dollars(it.Total)))
 		}
+	case "tgw":
+		head = []string{"TRANSIT GATEWAY", "REGION", "ATTACHMENTS", "FLOWS", "SENT IN", "ATTACHMENTS COST", "DATA COST", "COST"}
+		right = map[int]bool{2: true, 3: true, 4: true, 5: true, 6: true, 7: true}
+		for _, it := range c.Items {
+			rows = append(rows, []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Units), humanInt(it.Requests),
+				s3sync.HumanBytes(it.Bytes), dollars(it.HourCost), dollars(it.DataCost), dollars(it.Total)})
+		}
+	case "lattice":
+		head = []string{"SERVICE", "REGION", "REQUESTS", "BILLED", "DATA", "HOUR COST", "REQUESTS COST", "DATA COST", "COST"}
+		right = map[int]bool{2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true}
+		for _, it := range c.Items {
+			rows = append(rows, []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Requests), humanInt(it.Billed),
+				s3sync.HumanBytes(it.Bytes), dollars(it.HourCost), dollars(it.RequestCost), dollars(it.DataCost), dollars(it.Total)})
+		}
+	case "netfw":
+		// TLS inspection only when a firewall does it.
+		inspects := slices.ContainsFunc(c.Items, func(it engine.CostItem) bool { return it.InspectCost > 0 })
+		head = []string{"FIREWALL", "REGION", "ENDPOINTS", "PROCESSED", "ENDPOINTS COST"}
+		if inspects {
+			head = append(head, "TLS INSPECTION COST")
+		}
+		head = append(head, "DATA COST", "COST")
+		for i := 2; i < len(head); i++ {
+			right[i] = true
+		}
+		for _, it := range c.Items {
+			row := []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Units), s3sync.HumanBytes(it.Bytes), dollars(it.HourCost)}
+			if inspects {
+				row = append(row, dollars(it.InspectCost))
+			}
+			rows = append(rows, append(row, dollars(it.DataCost), dollars(it.Total)))
+		}
+	case "resolver":
+		head = []string{"VPC OR ENDPOINT", "REGION", "QUERIES", "BILLED", "INTERFACES", "INTERFACES COST", "QUERIES COST", "COST"}
+		right = map[int]bool{2: true, 3: true, 4: true, 5: true, 6: true, 7: true}
+		for _, it := range c.Items {
+			units := ""
+			if it.Endpoint {
+				units = humanInt(it.Units)
+			}
+			rows = append(rows, []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Requests), humanInt(it.Billed), units,
+				dollars(it.HourCost), dollars(it.RequestCost), dollars(it.Total)})
+		}
 	default:
 		head = []string{"DISTRIBUTION", "REQUESTS", "HTTPS", "DATA OUT", "DATA OUT COST", "REQUESTS COST", "COST", "PRICING REGIONS"}
 		right = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
@@ -336,6 +392,12 @@ func writeCost(w io.Writer, c *engine.Cost) {
 			none = "connections"
 		case "cloudwatch":
 			none = "events"
+		case "tgw":
+			none = "flows"
+		case "netfw":
+			none = "events"
+		case "resolver":
+			none = "queries"
 		}
 		fmt.Fprintf(w, "  No %s in the range.\n", none)
 	} else {

@@ -101,8 +101,8 @@ func (bb *boardBuckets) sum(totals []int64, from, to int64) int64 {
 }
 
 // readBoardBuckets reads the buckets in ranges, each [from, to), which
-// must be in order and not overlap.
-func (e *Engine) readBoardBuckets(ctx context.Context, t *tableSet, kind string, ranges [][2]int64, first time.Time) (*boardBuckets, error) {
+// must be in order and not overlap, of the rows about picks.
+func (e *Engine) readBoardBuckets(ctx context.Context, t *tableSet, kind string, about DashboardFilter, ranges [][2]int64, first time.Time) (*boardBuckets, error) {
 	b := boardRules[kind]
 	bb := &boardBuckets{base: ranges[0][0], first: first}
 	size := ranges[len(ranges)-1][1] - bb.base
@@ -117,11 +117,16 @@ func (e *Engine) readBoardBuckets(ctx context.Context, t *tableSet, kind string,
 	}
 	cols = append(cols, "count(*) FILTER (WHERE "+lat+" >= 0)", "quantile_cont("+lat+", 0.95) FILTER (WHERE "+lat+" >= 0)")
 	var arms []string
+	var args sqlArgs // what about names, once for each range
 	for _, r := range ranges {
+		and, err := e.andAbout(t, about, args.bind)
+		if err != nil {
+			return nil, err
+		}
 		arms = append(arms, "SELECT epoch_ms(time) // "+strconv.FormatInt(int64(anomalyBucket/time.Millisecond), 10)+", "+strings.Join(cols, ",\n       ")+
-			"\nFROM "+t.name+"\nWHERE time >= "+tsLiteral(bucketStart(r[0]))+" AND time < "+tsLiteral(bucketStart(r[1]))+"\nGROUP BY 1")
+			"\nFROM "+t.name+"\nWHERE time >= "+tsLiteral(bucketStart(r[0]))+" AND time < "+tsLiteral(bucketStart(r[1]))+and+"\nGROUP BY 1")
 	}
-	rows, err := e.db.QueryContext(ctx, strings.Join(arms, "\nUNION ALL\n"))
+	rows, err := e.db.QueryContext(ctx, strings.Join(arms, "\nUNION ALL\n"), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +342,7 @@ func (e *Engine) readBoardAnomaly(ctx context.Context, t *tableSet, r AlertRule)
 	}
 	st.newest, st.end = hi.UTC(), bucketOf(hi.UTC())
 	var err error
-	st.bb, err = e.readBoardBuckets(ctx, t, r.Kind, boardAnomalyRanges(st.end, int64(r.Window/anomalyBucket)), lo.UTC())
+	st.bb, err = e.readBoardBuckets(ctx, t, r.Kind, r.about(), boardAnomalyRanges(st.end, int64(r.Window/anomalyBucket)), lo.UTC())
 	return st, err
 }
 
@@ -351,7 +356,7 @@ func (e *Engine) checkBoardAnomaly(ctx context.Context, t *tableSet, r AlertRule
 	if !ok {
 		return 0, "", fmt.Sprintf("no normal range for this time of day yet: it needs logs from %d earlier days at these times", minBaselineDays), false, nil
 	}
-	detail = fmt.Sprintf("the newest %s of logs, to %s UTC, against the same time on the previous %d days", fmtWindow(r.Window),
+	detail = fmt.Sprintf("the newest %s of logs%s, to %s UTC, against the same time on the previous %d days", fmtWindow(r.Window), r.of(),
 		bucketStart(st.end).Format("15:04"), baselineDays)
 	if len(out) == 0 {
 		return v, text, detail, true, nil
@@ -361,13 +366,17 @@ func (e *Engine) checkBoardAnomaly(ctx context.Context, t *tableSet, r AlertRule
 		return v, text, detail, true, nil
 	}
 	var who *string
-	err = e.db.QueryRowContext(ctx, "SELECT mode("+fmt.Sprintf(boardWho, m.who)+") FROM "+t.name+
-		"\nWHERE time >= "+tsLiteral(bucketStart(st.end).Add(-r.Window))+" AND time < "+tsLiteral(bucketStart(st.end))+
-		" AND "+boardBase(r.Kind)+" AND ("+m.cond+")").Scan(&who)
+	and, err := e.andAbout(t, r.about(), quote)
 	if err != nil {
 		return 0, "", "", false, err
 	}
-	if who != nil {
+	err = e.db.QueryRowContext(ctx, "SELECT mode("+fmt.Sprintf(boardWho, m.who)+") FROM "+t.name+
+		"\nWHERE time >= "+tsLiteral(bucketStart(st.end).Add(-r.Window))+" AND time < "+tsLiteral(bucketStart(st.end))+
+		" AND "+boardBase(r.Kind)+" AND ("+m.cond+")"+and).Scan(&who)
+	if err != nil {
+		return 0, "", "", false, err
+	}
+	if who != nil && !r.names(*who) {
 		detail += m.most(*who)
 	}
 	return v, text, detail, true, nil
@@ -378,7 +387,7 @@ func (e *Engine) checkBoardAnomaly(ctx context.Context, t *tableSet, r AlertRule
 func (b *btRun) replayBoardAnomaly(ctx context.Context, r AlertRule, e0, nw, e1 int64) (func(e int64) measurement, error) {
 	ranges := boardAnomalyRanges(e0, nw)
 	from := max(ranges[0][0], bucketOf(b.first))
-	bb, err := b.e.readBoardBuckets(ctx, b.t, r.Kind, [][2]int64{{from, e1}}, b.first)
+	bb, err := b.e.readBoardBuckets(ctx, b.t, r.Kind, r.about(), [][2]int64{{from, e1}}, b.first)
 	if err != nil {
 		return nil, err
 	}

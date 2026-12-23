@@ -129,7 +129,7 @@ func TestLoginsPanel(t *testing.T) {
 	}
 
 	// The alert's figures: every client's, the allowlisted too.
-	w, err := e.windowStats(ctx, e.tablesNow()[0], 2*time.Hour, "")
+	w, err := e.windowStats(ctx, e.tablesNow()[0], 2*time.Hour, DashboardFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}

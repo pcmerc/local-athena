@@ -335,9 +335,9 @@ type Engine struct {
 	silences     []Silence
 	silencesErr  string // why the silences file can't be read
 
-	partMu    sync.Mutex                          // guards the two below
-	partsIn   map[DashboardFilter]map[string]bool // the tables with a part of the logs in them, see partIn
-	partsInAt uint64                              // the generation that is for
+	partMu    sync.Mutex                  // guards the two below
+	partsIn   map[partKey]map[string]bool // the tables with a part of the logs in them, see partIn
+	partsInAt uint64                      // the generation that is for
 
 	runMu   sync.Mutex
 	running map[string]*runningQuery
@@ -426,7 +426,7 @@ func openEngine(opts Options) (*Engine, error) {
 	if err := e.findMissingMacros(); err != nil {
 		return nil, err
 	}
-	if err := e.checkSLOParts(); err != nil {
+	if err := e.checkParts(); err != nil {
 		return nil, err
 	}
 

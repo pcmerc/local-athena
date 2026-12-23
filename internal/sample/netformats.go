@@ -100,7 +100,7 @@ func resolverLine(r *rand.Rand, ts time.Time, incident bool) string {
 	name, kind, rcode, answers := l.name, l.kind, "NOERROR", fmt.Sprintf(`[{"Rdata":%q,"Type":%q,"Class":"IN"}]`, l.answer, l.kind)
 	src := fmt.Sprintf("10.0.%d.%d", 1+r.Intn(3), 10+r.Intn(60))
 	inst := pick(r, instances)
-	firewall := ""
+	firewall, through := "", ""
 	switch x := r.Float64(); {
 	case incident && x < 0.5:
 		// Data out over DNS: a new, long name a query, under one domain.
@@ -114,9 +114,12 @@ func resolverLine(r *rand.Rand, ts time.Time, incident bool) string {
 		name, rcode, answers = "old-service.internal.example.com", "NXDOMAIN", "[]"
 	case x < 0.04:
 		rcode, answers = "SERVFAIL", "[]"
+	case x < 0.1: // the office's names, asked of its own DNS through an endpoint
+		name, kind, answers = "erp.corp.example.net", "A", `[{"Rdata":"192.168.8.20","Type":"A","Class":"IN"}]`
+		through = fmt.Sprintf(`,"resolver_endpoint":"rslvr-out-0123456789abcdef0","resolver_network_interface":"rni-0123456789abcdef%d"`, int(x*1000)%2)
 	}
-	return fmt.Sprintf(`{"version":"1.100000","account_id":"%s","region":"%s","vpc_id":"%s","query_timestamp":"%s","query_name":"%s.","query_type":"%s","query_class":"IN","rcode":"%s","answers":%s,"srcaddr":"%s","srcport":"%d","transport":"UDP","srcids":{"instance":"%s"}%s}`,
-		account, region, vpcID, ts.UTC().Format("2006-01-02T15:04:05.000Z"), name, kind, rcode, answers, src, 1024+r.Intn(64512), inst, firewall)
+	return fmt.Sprintf(`{"version":"1.100000","account_id":"%s","region":"%s","vpc_id":"%s","query_timestamp":"%s","query_name":"%s.","query_type":"%s","query_class":"IN","rcode":"%s","answers":%s,"srcaddr":"%s","srcport":"%d","transport":"UDP","srcids":{"instance":"%s"%s}%s}`,
+		account, region, vpcID, ts.UTC().Format("2006-01-02T15:04:05.000Z"), name, kind, rcode, answers, src, 1024+r.Intn(64512), inst, through, firewall)
 }
 
 func netfwEvent(r *rand.Rand, ts time.Time, body string) string {

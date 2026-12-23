@@ -49,6 +49,8 @@ var boardDims = map[string][]changeDim{
 		{key: "port", label: "Port", expr: "CAST(dstport AS VARCHAR)", rates: true},
 		{key: "protocol", label: "Protocol", expr: "coalesce(protocol_name, CAST(protocol AS VARCHAR))", rates: true},
 		{key: "interface", label: "Network interface", expr: "interface_id", rates: true},
+		{key: "tag", label: "Tag", expr: vpcTag, rates: true},
+		{key: "next_hop", label: "Next hop", expr: "coalesce(" + vpcNextHop + ")"},
 		{key: "group", label: "Flow log", expr: "{group}", rates: true},
 	},
 	"netfw": {
@@ -96,7 +98,7 @@ func boardFiltered(f DashboardFilter) map[string]bool {
 		"service": f.Service != "", "event": f.Event != "", "actor": f.Actor != "", "region": f.Region != "", "error": f.Error != "",
 		"level": f.Level != "", "function": f.Function != "", "stream": f.Stream != "", "pattern": f.Pattern != "",
 		"target": f.Target != "", "target_group": f.TargetGroup != "", "node": f.Node != "",
-		"attachment": f.Attachment != "", "vpc": f.VPC != "",
+		"attachment": f.Attachment != "", "vpc": f.VPC != "", "tag": f.Tag != "", "next_hop": f.NextHop != "",
 	}
 }
 
