@@ -175,6 +175,14 @@ func TestAlertFlags(t *testing.T) {
 	if err := fs.Parse([]string{"--alert", "cpu>2%"}); err == nil {
 		t.Fatal("a bad rule was taken")
 	}
+	// A comma in a quoted name is the name's.
+	c = cli{}
+	if err := fs.Parse([]string{"--alert", `cloudwatch function="a,b" errors>5%, tgw lost>100/5m`}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.alerts) != 2 || c.alerts[0].Filter.Function != "a,b" || c.alerts[0].Text != `cloudwatch function="a,b" errors>5%` || c.alerts[1].Text != "tgw lost>100/5m" {
+		t.Fatalf("rules for a part: %+v", c.alerts)
+	}
 }
 
 func TestCheckCheck(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -118,12 +119,11 @@ func (e *Engine) ParseBacktestRule(s string) ([]AlertRule, error) {
 	case len(s) > maxBacktestRule:
 		return nil, fmt.Errorf("a rule is at most %d bytes", maxBacktestRule)
 	}
-	_, rest, err := cutRoute(s, "rule")
-	if err != nil {
+	if _, _, err := cutRoute(s, "rule"); err != nil {
 		return nil, err
 	}
 	var rules []AlertRule
-	if strings.Contains(rest, "=") {
+	if objectiveRe.MatchString(s) {
 		o, err := ParseSLO(s)
 		if err != nil {
 			return nil, err
@@ -136,11 +136,15 @@ func (e *Engine) ParseBacktestRule(s string) ([]AlertRule, error) {
 		}
 		rules = []AlertRule{r}
 	}
-	if err := e.checkBacktestRoutes(rules); err != nil {
+	if err := e.checkBacktestRules(rules); err != nil {
 		return nil, err
 	}
 	return rules, nil
 }
+
+// objectiveRe finds an objective in what may be one, or a rule: the part of
+// the logs either is for has an = too.
+var objectiveRe = regexp.MustCompile(`(?i)(?:^|\s)(?:availability|latency)\s*=`)
 
 // ruleRoute is the route a rule (or its objective) is for, "" for all.
 func (r AlertRule) ruleRoute() string {
@@ -150,7 +154,7 @@ func (r AlertRule) ruleRoute() string {
 	return r.Route
 }
 
-func (e *Engine) checkBacktestRoutes(rules []AlertRule) error {
+func (e *Engine) checkBacktestRules(rules []AlertRule) error {
 	for _, r := range rules {
 		if route := r.ruleRoute(); route != "" {
 			if err := checkRuleRoute(route, e.opts.Routes); err != nil {
@@ -158,7 +162,7 @@ func (e *Engine) checkBacktestRoutes(rules []AlertRule) error {
 			}
 		}
 	}
-	return nil
+	return e.checkRuleParts(rules)
 }
 
 // Backtest replays rules over the logs: each rule on each table with a
@@ -169,7 +173,7 @@ func (e *Engine) Backtest(ctx context.Context, rules []AlertRule, o BacktestOpti
 	if len(rules) == 0 {
 		return nil, errors.New("no rule to test")
 	}
-	if err := e.checkBacktestRoutes(rules); err != nil {
+	if err := e.checkBacktestRules(rules); err != nil {
 		return nil, err
 	}
 	if !o.From.IsZero() && !o.To.IsZero() && !o.To.After(o.From) {
@@ -188,7 +192,7 @@ func (e *Engine) Backtest(ctx context.Context, rules []AlertRule, o BacktestOpti
 		var out []AlertRule
 		for _, r := range rules {
 			// A table asked for by name is tested on whatever is in it.
-			if r.watches(t) && (r.slo == nil || o.Table != "" || e.partIn(ctx, *r.slo, t)) {
+			if r.watches(t) && (o.Table != "" || e.ruleIn(ctx, r, t)) {
 				out = append(out, r)
 			}
 		}
@@ -307,9 +311,9 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 			break
 		}
 	}
-	// Percentile rules are replayed together, a pass over each route's
-	// histogram.
-	pct := map[string][]int{}
+	// Percentile rules are replayed together, a pass over the histogram of
+	// each route or part of the logs.
+	pct := map[DashboardFilter][]int{}
 	for i, r := range rules {
 		res := &out[i]
 		res.Note = strings.Join(notes, "; ")
@@ -326,14 +330,17 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 		case r.Metric == "anomaly":
 			err = b.replayAnomaly(ctx, r, all, res)
 		case r.Metric == "stale":
-			b.replayStale(r, all, res)
+			var ms *minuteSeries
+			if ms, err = b.minutes(ctx, r.about()); err == nil {
+				b.replayStale(r, ms, res)
+			}
 		case r.slo != nil:
 			var ms *minuteSeries
 			if ms, err = b.minutes(ctx, r.about()); err == nil {
 				b.replayBurn(r, ms, all, res)
 			}
 		case r.Metric == "p50" || r.Metric == "p95" || r.Metric == "p99":
-			pct[r.Route] = append(pct[r.Route], i)
+			pct[r.about()] = append(pct[r.about()], i)
 			addNote(res, "percentiles within 1%")
 		default:
 			var ms *minuteSeries
@@ -348,10 +355,10 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 			res.Error = err.Error()
 		}
 	}
-	for route, idx := range pct {
-		ms, err := b.minutes(ctx, DashboardFilter{Path: route})
+	for about, idx := range pct {
+		ms, err := b.minutes(ctx, about)
 		if err == nil {
-			err = b.replayPercentiles(ctx, route, rules, idx, ms, all, out)
+			err = b.replayPercentiles(ctx, about, rules, idx, ms, all, out)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -409,8 +416,8 @@ type minuteSeries struct {
 	logins, loginFails []int64 // login attempts, and the failed ones
 	// bad: per latency objective's threshold, timed requests slower.
 	bad map[float64][]int64
-	// lo and hi: for every request's series, each minute's first and last
-	// log entry, µs from the epoch (0 for none).
+	// lo and hi: each minute's first and last log entry, µs from the epoch
+	// (0 for none).
 	lo, hi []int64
 	// boardOf and boardHits: for the rules with a Kind, by their text (or
 	// their objective's), the rows a share is of and those the rule watches.
@@ -449,22 +456,18 @@ func (m *minuteSeries) has(x int64) bool { return m.sum(m.n, x, x+1) > 0 }
 
 // minutes reads the minute series of the requests about picks (a route's,
 // one load balancer's; all of them when it is empty), once. A board's holds
-// every rule's own counts.
+// the counts of each rule for the same.
 func (b *btRun) minutes(ctx context.Context, about DashboardFilter) (*minuteSeries, error) {
-	if b.t.format.Dash == nil {
-		about = DashboardFilter{}
-	}
 	if ms := b.series[about]; ms != nil {
 		return ms, nil
 	}
 	if b.t.format.Dash == nil {
-		ms, err := b.boardMinutes(ctx)
+		ms, err := b.boardMinutes(ctx, about)
 		if err == nil {
 			b.series[about] = ms
 		}
 		return ms, err
 	}
-	every := about == DashboardFilter{}
 	spec := b.t.format.Dash
 	from := b.from.Add(-b.lookback)
 	if from.Before(b.first) {
@@ -480,9 +483,7 @@ func (b *btRun) minutes(ctx context.Context, about DashboardFilter) (*minuteSeri
 	for _, x := range thr {
 		cols = append(cols, "count(*) FILTER (WHERE ({lat}) >= 0 AND ({lat}) > "+strconv.FormatFloat(x, 'f', -1, 64)+")")
 	}
-	if every {
-		cols = append(cols, "epoch_us(min(time))", "epoch_us(max(time))")
-	}
+	cols = append(cols, "epoch_us(min(time))", "epoch_us(max(time))")
 	// The rule may have come in a request: what it names is bound.
 	var args sqlArgs
 	conds, err := b.e.filterConds(spec, nil, b.t.name, about, args.bind)
@@ -498,21 +499,16 @@ func (b *btRun) minutes(ctx context.Context, about DashboardFilter) (*minuteSeri
 	for i := range raw {
 		raw[i] = make([]int64, size)
 	}
-	if every {
-		ms.lo, ms.hi = make([]int64, size), make([]int64, size)
-	}
+	ms.lo, ms.hi = make([]int64, size), make([]int64, size)
 	rows, err := b.e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	vals := make([]int64, 1+len(raw)+2)
-	dest := make([]any, 1+len(raw))
+	dest := make([]any, len(vals))
 	for i := range dest {
 		dest[i] = &vals[i]
-	}
-	if every {
-		dest = append(dest, &vals[1+len(raw)], &vals[2+len(raw)])
 	}
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
@@ -525,9 +521,7 @@ func (b *btRun) minutes(ctx context.Context, about DashboardFilter) (*minuteSeri
 		for k := range raw {
 			raw[k][i] = vals[1+k]
 		}
-		if every {
-			ms.lo[i], ms.hi[i] = vals[1+len(raw)], vals[2+len(raw)]
-		}
+		ms.lo[i], ms.hi[i] = vals[1+len(raw)], vals[2+len(raw)]
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -799,9 +793,9 @@ type histEntry struct {
 	n   int64
 }
 
-// replayPercentiles replays the percentile rules on one route together,
-// reading its latency histogram a minute at a time.
-func (b *btRun) replayPercentiles(ctx context.Context, route string, rules []AlertRule, idx []int, ms, all *minuteSeries, out []Backtest) error {
+// replayPercentiles replays the percentile rules on one route or part of
+// the logs together, reading its latency histogram a minute at a time.
+func (b *btRun) replayPercentiles(ctx context.Context, about DashboardFilter, rules []AlertRule, idx []int, ms, all *minuteSeries, out []Backtest) error {
 	type pRule struct {
 		r      AlertRule
 		res    *Backtest
@@ -837,10 +831,15 @@ func (b *btRun) replayPercentiles(ctx context.Context, route string, rules []Ale
 	}
 	lat := "(" + spec.Latency + ")"
 	from := minuteTime(ms.start)
-	q, args := b.e.withRouteArg(spec, route, fmt.Sprintf(`SELECT epoch_ms(time) // 60000, %s, count(*)
+	var args sqlArgs
+	and, err := b.e.andAbout(b.t, about, args.bind)
+	if err != nil {
+		return err
+	}
+	q := fmt.Sprintf(`SELECT epoch_ms(time) // 60000, %s, count(*)
 FROM %s
-WHERE %s >= 0 AND time >= %s AND time < %s{route}
-GROUP BY 1, 2 ORDER BY 1, 2`, histBinSQL(lat), b.t.name, lat, tsLiteral(from), tsLiteral(b.to)))
+WHERE %s >= 0 AND time >= %s AND time < %s%s
+GROUP BY 1, 2 ORDER BY 1, 2`, histBinSQL(lat), b.t.name, lat, tsLiteral(from), tsLiteral(b.to), and)
 	rows, err := b.e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
@@ -920,7 +919,9 @@ GROUP BY 1, 2 ORDER BY 1, 2`, histBinSQL(lat), b.t.name, lat, tsLiteral(from), t
 }
 
 // replayStale replays a stale rule from the gaps between log entries: it
-// fires once a gap passes its threshold and clears when logs come again.
+// fires once a gap passes its threshold and clears when logs come again. A
+// part of the logs may have gone quiet before the rest of them: that gap
+// reaches to the newest.
 func (b *btRun) replayStale(r AlertRule, all *minuteSeries, res *Backtest) {
 	thr := time.Duration(r.Threshold)
 	addNote(res, "from the gaps between log entries, up to the newest")
@@ -964,6 +965,37 @@ func (b *btRun) replayStale(r AlertRule, all *minuteSeries, res *Backtest) {
 		}
 		prevEnd = hi
 	}
+	end := b.to.Add(-time.Microsecond)
+	quiet := end.Sub(prevEnd)
+	switch {
+	case r.about() == (DashboardFilter{}):
+	case prevEnd.IsZero():
+		res.Error = "no logs" + r.of() + " in that stretch"
+		return
+	case quiet > longest:
+		res.Worst, res.WorstAt = text(quiet), rfc(prevEnd)
+		fallthrough
+	default:
+		if quiet <= thr {
+			break
+		}
+		fire := prevEnd.Add(thr)
+		if st.firing && fire.Sub(lastClear) >= b.quiet {
+			st.end(lastClear.Add(b.quiet), true)
+			st.firing = false
+		}
+		if st.firing {
+			st.ep.Flaps++
+		} else {
+			st.firing = true
+			st.start(fire, float64(thr), text(thr))
+		}
+		if float64(quiet) > st.peak {
+			st.peak, st.ep.Peak = float64(quiet), text(quiet)
+		}
+		st.end(end, false)
+		st.firing = false
+	}
 	if st.firing {
 		st.end(lastClear.Add(b.quiet), true)
 	}
@@ -1001,7 +1033,7 @@ func (b *btRun) replayAnomaly(ctx context.Context, r AlertRule, all *minuteSerie
 			return err
 		}
 	} else {
-		stats, statsFrom, err := b.anomalyBuckets(ctx, r.Route, e0-nw, e1)
+		stats, statsFrom, err := b.anomalyBuckets(ctx, r.about(), e0-nw, e1)
 		if err != nil {
 			return err
 		}
@@ -1032,25 +1064,30 @@ func (b *btRun) replayAnomaly(ctx context.Context, r AlertRule, all *minuteSerie
 	return nil
 }
 
-// anomalyBuckets reads the 5-minute buckets [from, to) of a route's logs
-// (counted from the Unix epoch), each with its normal range, as
+// anomalyBuckets reads the 5-minute buckets [from, to) of the logs about
+// picks (counted from the Unix epoch), each with its normal range, as
 // anomalyStats works them out: the same bucket on each earlier day the
 // logs reach back to. It returns them and from.
-func (b *btRun) anomalyBuckets(ctx context.Context, route string, from, to int64) ([]anomalyBucketStats, int64, error) {
+func (b *btRun) anomalyBuckets(ctx context.Context, about DashboardFilter, from, to int64) ([]anomalyBucketStats, int64, error) {
 	day := int64(24 * time.Hour / anomalyBucket)
 	base := max(from-baselineDays*day, bucketOf(b.first))
 	size := to - base + 1
 	n, n5 := make([]int64, size), make([]int64, size)
 	p95 := make([]*float64, size)
 	spec := b.t.format.Dash
-	q, args := b.e.withRouteArg(spec, route, strings.NewReplacer("{t}", b.t.name, "{status}", spec.Status, "{lat}", spec.Latency,
+	var args sqlArgs
+	and, err := b.e.andAbout(b.t, about, args.bind)
+	if err != nil {
+		return nil, 0, err
+	}
+	q := strings.Replace(strings.NewReplacer("{t}", b.t.name, "{status}", spec.Status, "{lat}", spec.Latency,
 		"{from}", tsLiteral(bucketStart(base)), "{to}", tsLiteral(b.to),
 		"{ms}", strconv.FormatInt(int64(anomalyBucket/time.Millisecond), 10)).Replace(`SELECT epoch_ms(time) // {ms}, count(*),
        count(*) FILTER (WHERE ({status}) >= 500),
        quantile_cont(({lat}), 0.95) FILTER (WHERE ({lat}) >= 0)
 FROM {t}
-WHERE time >= {from} AND time < {to}{route}
-GROUP BY 1`))
+WHERE time >= {from} AND time < {to}{about}
+GROUP BY 1`), "{about}", and, 1)
 	rows, err := b.e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, 0, err
@@ -1285,7 +1322,7 @@ func (b *btRun) replayCost(ctx context.Context, r AlertRule, res *Backtest) erro
 			res.UnknownWhy = "a window that starts before the logs can't be judged"
 			continue
 		}
-		c, err := b.e.costWindow(ctx, b.t, end, w)
+		c, err := b.e.costWindow(ctx, b.t, end, w, r.about())
 		if err != nil {
 			return err
 		}

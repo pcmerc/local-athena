@@ -167,8 +167,8 @@ func (b *boardAlerts) takes() string {
 	return strings.Join(append(out, "anomaly"), ", ")
 }
 
-// parseBoardRule reads a rule that starts with a kind of log; ok says
-// whether s is one.
+// parseBoardRule reads a rule that starts with a kind of log, and then a
+// part of those logs if it is for one; ok says whether s is one.
 func parseBoardRule(s string) (r AlertRule, ok bool, err error) {
 	pm := boardRulePrefix.FindStringSubmatch(s)
 	if pm == nil {
@@ -183,10 +183,31 @@ func parseBoardRule(s string) (r AlertRule, ok bool, err error) {
 	bad := func(why string) (AlertRule, bool, error) {
 		return AlertRule{}, true, fmt.Errorf("alert %q: %s", short(s), why)
 	}
-	if costRulePrefix.MatchString(pm[2]) {
-		return bad("a cost rule takes no kind of log: cost>2/h watches every table with a cost estimate, this one's too if it has one")
+	f, part, name, rest, err := cutParts("alert", kind, pm[2])
+	if err != nil {
+		return AlertRule{}, true, err
 	}
-	if m := boardFreshRe.FindStringSubmatch(pm[2]); m != nil {
+	if costRulePrefix.MatchString(rest) {
+		one := ""
+		if f.Group != "" {
+			one = "; for one " + partName(kind, "group") + " alone, group=" + short(f.Group) + " " + strings.TrimSpace(rest)
+		}
+		return bad("a cost rule takes no kind of log: cost>2/h watches every table with a cost estimate, this one's too if it has one" + one)
+	}
+	if r, err = parseKindRule(kind, s, rest); err != nil || part == "" {
+		return r, true, err
+	}
+	r.Filter, r.For, r.Text = f, name, kind+" "+part+strings.TrimPrefix(r.Text, kind)
+	return r, true, nil
+}
+
+// parseKindRule reads rest, what a rule for a kind of log says of it; s is
+// the whole of it, for what is wrong with it.
+func parseKindRule(kind, s, rest string) (r AlertRule, err error) {
+	b := boardRules[kind]
+	ok := false
+	bad := func(why string) (AlertRule, error) { return AlertRule{}, fmt.Errorf("alert %q: %s", short(s), why) }
+	if m := boardFreshRe.FindStringSubmatch(rest); m != nil {
 		name := strings.ToLower(m[1])
 		if name != b.fresh {
 			return bad(name + " is for " + map[string]string{"findings": "cloudtrail", "newerrors": "cloudwatch"}[name] + "; " + kind + " rules take " + b.takes())
@@ -200,14 +221,14 @@ func parseBoardRule(s string) (r AlertRule, ok bool, err error) {
 				r.Text += "/" + m[2] + strings.ToLower(m[3])
 			}
 		}
-		return r, true, nil
+		return r, nil
 	}
-	if r, ok, err := parseBoardAnomaly(kind, pm[2]); err != nil {
+	if r, ok, err := parseBoardAnomaly(kind, rest); err != nil {
 		return bad(err.Error())
 	} else if ok {
-		return r, true, nil
+		return r, nil
 	}
-	m := alertRe.FindStringSubmatch(pm[2])
+	m := alertRe.FindStringSubmatch(rest)
 	if m == nil {
 		return bad("after " + kind + ", write a rule such as " + b.example(kind) + "; it takes " + b.takes())
 	}
@@ -228,7 +249,7 @@ func parseBoardRule(s string) (r AlertRule, ok bool, err error) {
 			return bad("give a minute or more")
 		}
 		r.Text = kind + " stale>" + m[3] + unit
-		return r, true, nil
+		return r, nil
 	case b.lat != "" && (r.Metric == "p50" || r.Metric == "p95" || r.Metric == "p99"):
 		switch unit {
 		case "ms":
@@ -261,7 +282,7 @@ func parseBoardRule(s string) (r AlertRule, ok bool, err error) {
 	if r.Window != defaultBoardWindow {
 		r.Text += "/" + m[5] + m[6]
 	}
-	return r, true, nil
+	return r, nil
 }
 
 func (b *boardAlerts) example(kind string) string {
@@ -370,16 +391,20 @@ func (e *Engine) boardStats(ctx context.Context, t *tableSet, r AlertRule) (wind
 	if b.lat != "" {
 		lat = "(" + b.lat + ")"
 	}
-	q := strings.NewReplacer("{of}", of, "{hits}", hits, "{who}", who, "{lat}", lat, "{t}", t.name,
+	and, err := e.andAbout(t, r.about(), quote)
+	if err != nil {
+		return w, err
+	}
+	q := strings.NewReplacer("{of}", of, "{hits}", hits, "{who}", who, "{lat}", lat, "{t}", t.name, "{about}", and,
 		"{from}", tsLiteral(w.newest.Add(-r.Window)), "{to}", tsLiteral(w.newest)).Replace(`SELECT {of}, {hits}, {who},
        count({lat}) FILTER (WHERE {lat} >= 0),
        quantile_cont({lat}, 0.50) FILTER (WHERE {lat} >= 0),
        quantile_cont({lat}, 0.95) FILTER (WHERE {lat} >= 0),
        quantile_cont({lat}, 0.99) FILTER (WHERE {lat} >= 0)
 FROM {t}
-WHERE time > {from} AND time <= {to}`)
+WHERE time > {from} AND time <= {to}{about}`)
 	var most *string
-	err := e.db.QueryRowContext(ctx, q).Scan(&w.of, &w.hits, &most, &w.ok, &w.p50, &w.p95, &w.p99)
+	err = e.db.QueryRowContext(ctx, q).Scan(&w.of, &w.hits, &most, &w.ok, &w.p50, &w.p95, &w.p99)
 	if most != nil {
 		w.who = *most
 	}
@@ -389,7 +414,7 @@ WHERE time > {from} AND time <= {to}`)
 // measureBoard works out a rule with a kind, as measure does.
 func (r AlertRule) measureBoard(w windowStats) (v float64, text, detail string, ok bool) {
 	b := boardRules[r.Kind]
-	in := "in the newest " + fmtWindow(r.Window) + " of logs"
+	in := strings.TrimSpace(r.of() + " in the newest " + fmtWindow(r.Window) + " of logs")
 	if r.Metric == b.unit {
 		return float64(w.hits), commas(w.hits) + " " + unitOf(w.hits, b.unit), in, true
 	}
@@ -408,7 +433,7 @@ func (r AlertRule) measureBoard(w windowStats) (v float64, text, detail string, 
 	}
 	of := commas(w.of) + " " + unitOf(w.of, ofMany)
 	most := ""
-	if w.hits > 0 {
+	if w.hits > 0 && !r.names(w.who) {
 		most = m.most(w.who)
 	}
 	if r.Share {
@@ -577,12 +602,19 @@ const cwIsError = cwKind + " = 'error'"
 
 // errorsIn lists the error messages in [from, to) of a CloudWatch table,
 // the most frequent first, among the rows that meet conds (args are what
-// they bind); with fresh, only those no earlier line of the table has.
+// they bind); with fresh, only those no earlier line of the table has, or
+// with of, none that of picks.
 func (e *Engine) errorsIn(ctx context.Context, t string, from, to time.Time, fresh bool, limit int, conds []string, args ...any) ([]newError, error) {
+	return e.errorsOf(ctx, t, from, to, fresh, limit, false, conds, args...)
+}
+
+// errorsOf is errorsIn, with own to compare with the earlier lines that
+// meet conds alone: the errors new to a part of the logs.
+func (e *Engine) errorsOf(ctx context.Context, t string, from, to time.Time, fresh bool, limit int, own bool, conds []string, args ...any) ([]newError, error) {
 	seen, join := "", ""
 	if fresh {
 		seen = `, seen AS (
-  SELECT DISTINCT {pattern} AS pattern FROM {t} WHERE time < {from} AND {error}
+  SELECT DISTINCT {pattern} AS pattern FROM {t} WHERE time < {from} AND {error}{own}
 )`
 		join = "ANTI JOIN seen USING (pattern)"
 	}
@@ -590,7 +622,12 @@ func (e *Engine) errorsIn(ctx context.Context, t string, from, to time.Time, fre
 	for _, c := range conds {
 		and += " AND " + c
 	}
-	q := strings.NewReplacer("{pattern}", cwPattern, "{error}", cwIsError, "{t}", t, "{from}", tsLiteral(from), "{to}", tsLiteral(to), "{and}", and).Replace(
+	ownAnd := ""
+	if own && fresh {
+		ownAnd = and
+		args = append(slices.Clone(args), args...) // bound again
+	}
+	q := strings.NewReplacer("{pattern}", cwPattern, "{error}", cwIsError, "{t}", t, "{from}", tsLiteral(from), "{to}", tsLiteral(to), "{and}", and, "{own}", ownAnd).Replace(
 		`WITH cur AS (
   SELECT {pattern} AS pattern, count(*) AS events, coalesce(mode(log_group), '') AS log_group
   FROM {t}
@@ -639,10 +676,19 @@ func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, 
 	if r.Metric == "newerrors" {
 		describe, none = newErrorsText, "no error in the newest %s of logs is new"
 	}
-	var lo, hi *time.Time
-	err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t.name).Scan(&lo, &hi)
-	if err != nil || hi == nil {
-		e.checkFresh(r, t, now, changes, nil, time.Time{}, err, describe, "no logs")
+	var lo, hi, own *time.Time
+	var args sqlArgs
+	conds, err := e.aboutConds(t, r.about(), args.bind)
+	if err == nil {
+		err = e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t.name).Scan(&lo, &hi)
+	}
+	if err == nil && len(conds) > 0 {
+		// New to a part of the logs is what none of its earlier lines has.
+		own, _, err = e.spanOf(ctx, t, r.about())
+		lo = own
+	}
+	if err != nil || hi == nil || lo == nil {
+		e.checkFresh(r, t, now, changes, nil, time.Time{}, err, describe, "no logs"+r.of())
 		return
 	}
 	newest := hi.UTC()
@@ -656,18 +702,18 @@ func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, 
 	e.alertMu.Unlock()
 	if r.Metric == "newerrors" && !from.After(lo.UTC()) {
 		// Every error would be new: too little to go on.
-		e.alertUnknown(r, t, "no logs before the newest "+fmtWindow(r.Window)+" to compare with")
+		e.alertUnknown(r, t, "no logs"+r.of()+" before the newest "+fmtWindow(r.Window)+" to compare with")
 		return
 	}
 	var items []newItem
 	to := newest.Add(time.Microsecond)
 	if r.Metric == "findings" {
 		var list []finding
-		list, err = e.findingsIn(ctx, t.name, from, to, freshLimit, nil)
+		list, err = e.findingsIn(ctx, t.name, from, to, freshLimit, conds, args...)
 		items = findingItems(list)
 	} else {
 		var list []newError
-		list, err = e.errorsIn(ctx, t.name, from, to, true, freshLimit, nil)
+		list, err = e.errorsOf(ctx, t.name, from, to, true, freshLimit, len(conds) > 0, conds, args...)
 		items = newErrorItems(list)
 	}
 	// What the message calls the window: what was read, in whole minutes
@@ -681,9 +727,12 @@ func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, 
 	win := fmtWindow(read.Window)
 	detail := fmt.Sprintf(none, win)
 	if n := int64(len(items)); n > 0 {
-		detail = plural(n, "finding") + " in the newest " + win + " of logs"
+		detail = plural(n, "finding") + r.of() + " in the newest " + win + " of logs"
 		if r.Metric == "newerrors" {
 			detail = plural(n, "error") + " in the newest " + win + " of logs that no earlier log line has"
+			if r.For != "" {
+				detail = plural(n, "error") + r.of() + " in the newest " + win + " of logs that none of its earlier log lines has"
+			}
 		}
 	}
 	e.checkFresh(read, t, now, changes, items, newest, err, describe, detail)
@@ -696,9 +745,10 @@ func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, 
 
 // ------------------------------------------------------------ replay
 
-// boardMinutes reads the minute series of the rules with a kind: every
-// row, each rule's two counts, and the timed rows.
-func (b *btRun) boardMinutes(ctx context.Context) (*minuteSeries, error) {
+// boardMinutes reads the minute series of the rules with a kind that are
+// for what about picks: every row, each rule's two counts, and the timed
+// rows.
+func (b *btRun) boardMinutes(ctx context.Context, about DashboardFilter) (*minuteSeries, error) {
 	from := b.from.Add(-b.lookback)
 	if from.Before(b.first) {
 		from = b.first
@@ -711,21 +761,19 @@ func (b *btRun) boardMinutes(ctx context.Context) (*minuteSeries, error) {
 		lat = "(" + l + ") >= 0"
 	}
 	cols = append(cols, "count(*) FILTER (WHERE "+lat+")")
+	var args sqlArgs // the rule may have come in a request: what it names is bound
+	and, err := b.e.andAbout(b.t, about, args.bind)
+	if err != nil {
+		return nil, err
+	}
 	var counted []string // the rules' texts, or their objectives'
-	var args sqlArgs     // what an objective's part names, in the order the SQL does
 	for _, r := range b.rules {
+		if r.about() != about {
+			continue
+		}
 		if r.slo != nil {
 			if !slices.Contains(counted, r.slo.Text) { // its two burn rules share it
 				of, bad := r.slo.boardRows()
-				if r.slo.Filter != (DashboardFilter{}) {
-					for _, c := range []*string{&of, &bad} {
-						conds, err := b.e.filterConds(nil, boards[r.slo.Logs], b.t.name, r.slo.Filter, args.bind)
-						if err != nil {
-							return nil, err
-						}
-						*c += " AND " + strings.Join(conds, " AND ")
-					}
-				}
 				cols = append(cols, "count(*) FILTER (WHERE "+of+")", "count(*) FILTER (WHERE "+bad+")")
 				counted = append(counted, r.slo.Text)
 			}
@@ -736,7 +784,7 @@ func (b *btRun) boardMinutes(ctx context.Context) (*minuteSeries, error) {
 		}
 	}
 	rows, err := b.e.db.QueryContext(ctx, "SELECT "+strings.Join(cols, ",\n       ")+"\nFROM "+b.t.name+
-		"\nWHERE time >= "+tsLiteral(from)+" AND time < "+tsLiteral(b.to)+"\nGROUP BY 1 ORDER BY 1", args...)
+		"\nWHERE time >= "+tsLiteral(from)+" AND time < "+tsLiteral(b.to)+and+"\nGROUP BY 1 ORDER BY 1", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -788,9 +836,15 @@ func (b *btRun) replayBoardFresh(ctx context.Context, r AlertRule, res *Backtest
 		}
 	}
 	describe := findingsText
+	first := b.first
+	var args sqlArgs
+	and, err := b.e.andAbout(b.t, r.about(), args.bind)
+	if err != nil {
+		return err
+	}
 	if r.Metric == "findings" {
-		where := "time >= " + tsLiteral(start) + " AND time < " + tsLiteral(b.to)
-		rows, err := b.e.db.QueryContext(ctx, findingsSQL(b.t.name, where, bucket+" AS win, ", "win, "))
+		where := "time >= " + tsLiteral(start) + " AND time < " + tsLiteral(b.to) + and
+		rows, err := b.e.db.QueryContext(ctx, findingsSQL(b.t.name, where, bucket+" AS win, ", "win, "), args...)
 		if err != nil {
 			return err
 		}
@@ -808,12 +862,23 @@ func (b *btRun) replayBoardFresh(ctx context.Context, r AlertRule, res *Backtest
 		}
 	} else {
 		describe = newErrorsText
+		if and != "" {
+			lo, _, err := b.e.spanOf(ctx, b.t, r.about())
+			if err != nil {
+				return err
+			}
+			if lo == nil {
+				res.Error = "no logs" + r.of()
+				return nil
+			}
+			first = lo.UTC()
+		}
 		// An error is new in the window its first log line falls in.
 		q := strings.NewReplacer("{pattern}", cwPattern, "{error}", cwIsError, "{t}", b.t.name, "{to}", tsLiteral(b.to),
-			"{start}", tsLiteral(start), "{bucket}", bucket, "{secs}", secs).Replace(`WITH r AS (
+			"{start}", tsLiteral(start), "{bucket}", bucket, "{secs}", secs, "{about}", and).Replace(`WITH r AS (
   SELECT {pattern} AS pattern, time, log_group
   FROM {t}
-  WHERE time < {to} AND {error}
+  WHERE time < {to} AND {error}{about}
 ), f AS (
   SELECT pattern, min(time) AS time
   FROM r
@@ -827,7 +892,7 @@ FROM r JOIN w USING (pattern)
 WHERE r.time < win + INTERVAL '{secs} seconds'
 GROUP BY win, pattern
 ORDER BY win, events DESC, pattern`)
-		rows, err := b.e.db.QueryContext(ctx, q)
+		rows, err := b.e.db.QueryContext(ctx, q, args...)
 		if err != nil {
 			return err
 		}
@@ -843,12 +908,12 @@ ORDER BY win, events DESC, pattern`)
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		if !start.After(b.first) {
+		if !start.After(first) {
 			res.Unknown, res.UnknownWhy = 1, "the first window has no earlier logs to compare with"
 		}
 	}
 	return b.replayFresh(r, res, start, func(k int64, lo, _ time.Time) ([]newItem, error) {
-		if r.Metric == "newerrors" && !lo.After(b.first) {
+		if r.Metric == "newerrors" && !lo.After(first) {
 			return nil, nil
 		}
 		return found[k], nil

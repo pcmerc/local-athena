@@ -180,11 +180,12 @@ func TestLambdaSLOPart(t *testing.T) {
 		}
 	}
 	// In one replay, each objective has its own counts.
-	ms, err := (&btRun{e: e, t: e.tablesNow()[0], rules: BurnRules(o.SLOs), first: cwT0, from: cwT0, to: cwT0.Add(time.Hour), series: map[DashboardFilter]*minuteSeries{}}).minutes(ctx, DashboardFilter{Function: "checkout"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	run := &btRun{e: e, t: e.tablesNow()[0], rules: BurnRules(o.SLOs), first: cwT0, from: cwT0, to: cwT0.Add(time.Hour), series: map[DashboardFilter]*minuteSeries{}}
 	for i, want := range []string{"120 30", "60 0", "60 30"} {
+		ms, err := run.minutes(ctx, o.SLOs[i].about())
+		if err != nil {
+			t.Fatal(err)
+		}
 		of, hits := ms.boardOf[o.SLOs[i].Text], ms.boardHits[o.SLOs[i].Text]
 		if s := fmt.Sprint(of[len(of)-1], hits[len(hits)-1]); s != want {
 			t.Errorf("%s replayed: %s, want %s", o.SLOs[i].Text, s, want)

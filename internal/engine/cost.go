@@ -52,17 +52,20 @@ import (
 // API Gateway bills requests and WebSocket messages: see apigwCost. AWS
 // WAF bills requests, web ACLs and what they protect: see wafCost. And
 // CloudWatch Logs the events it takes in, with Lambda's invocations: see
-// cwCost.
+// cwCost. Transit gateways, VPC Lattice, Network Firewall and Route 53
+// Resolver bill what is there by the hour, and what it carries: see
+// costnet.go.
 
 // costKinds are the tables a cost estimate knows, by format.
 var costKinds = map[string]string{"alb": "alb", "nlb": "nlb", "elb": "elb", "cloudfront": "cloudfront",
-	"cloudfront-realtime": "cloudfront", "apigw": "apigw", "waf": "waf", "cloudwatch": "cloudwatch"}
+	"cloudfront-realtime": "cloudfront", "apigw": "apigw", "waf": "waf", "cloudwatch": "cloudwatch",
+	"tgw": "tgw", "lattice": "lattice", "netfw": "netfw", "resolver": "resolver"}
 
 // CostLogs are the logs with a cost estimate, for people.
-const CostLogs = "ALB, NLB, Classic ELB, CloudFront, API Gateway, WAF and CloudWatch"
+const CostLogs = "ALB, NLB, Classic ELB, CloudFront, API Gateway, WAF, CloudWatch, Transit Gateway, VPC Lattice, Network Firewall and Route 53 Resolver"
 
-// CostKind is the estimate a table of this format gets ("alb", "nlb",
-// "elb", "cloudfront", "apigw", "waf" or "cloudwatch"), or "".
+// CostKind is the estimate a table of this format gets, a value of
+// costKinds, or "".
 func CostKind(format string) string { return costKinds[format] }
 
 // CostTables are the tables a cost estimate is made for: those of CostLogs.
@@ -93,7 +96,7 @@ const (
 
 // Cost is an estimate of what the traffic in a range cost.
 type Cost struct {
-	Kind  string `json:"kind"` // alb, nlb, elb, cloudfront, apigw, waf or cloudwatch
+	Kind  string `json:"kind"` // see costKinds
 	Table string `json:"table"`
 	From  string `json:"from"`
 	To    string `json:"to"`
@@ -103,8 +106,8 @@ type Cost struct {
 	Total    float64 `json:"total"`
 	PerHour  float64 `json:"per_hour"`
 	PerMonth float64 `json:"per_month"`
-	// Items are the load balancers, distributions, APIs, web ACLs or log
-	// groups, costliest first.
+	// Items are the load balancers, distributions, APIs, web ACLs, log
+	// groups and so on (see What), costliest first.
 	Items []CostItem `json:"items"`
 	// Series is the cost of each hour of the range.
 	Series []CostHour `json:"series"`
@@ -189,6 +192,15 @@ type CostItem struct {
 	Invocations int64   `json:"invocations,omitempty"`
 	GBSeconds   float64 `json:"gb_seconds,omitempty"`
 	ComputeCost float64 `json:"compute_cost,omitempty"`
+
+	// Transit Gateway, Network Firewall and Resolver's endpoints: the
+	// attachments, endpoints or network interfaces, billed by the hour
+	// (HourCost); InspectCost is what those of a firewall that inspects
+	// TLS cost on top. Endpoint: this line is a Resolver endpoint, not a
+	// VPC, so no filter picks it.
+	Units       int64   `json:"units,omitempty"`
+	InspectCost float64 `json:"inspect_cost,omitempty"`
+	Endpoint    bool    `json:"endpoint,omitempty"`
 }
 
 // CostRegion is a distribution's traffic from one CloudFront pricing region.
@@ -270,11 +282,28 @@ func (e *Engine) costScope(ctx context.Context, req DashboardRequest, args *sqlA
 		return nil, nil, nil
 	}
 	keep := DashboardFilter{Group: sc.filter.Group, Source: sc.filter.Source}
-	conds, err := e.filterConds(sc.spec, nil, sc.tbl.name, keep, args.bind)
+	conds, err := e.costConds(sc.tbl, keep, args.bind)
 	if err != nil {
 		return nil, nil, err
 	}
 	return &costTarget{tbl: sc.tbl, spec: sc.spec, from: sc.from, to: sc.to, filter: sc.filter}, conds, nil
+}
+
+// costConds are the conditions for the part of a table that about picks, a
+// group, a source or a function. A VPC Lattice service is billed once,
+// whatever names it is called by, so one of them picks all of it.
+func (e *Engine) costConds(t *tableSet, about DashboardFilter, lit func(string) string) ([]string, error) {
+	group := ""
+	if t.format.Name == "lattice" {
+		group, about.Group = about.Group, ""
+	}
+	conds, err := e.aboutConds(t, about, lit)
+	if err != nil || group == "" {
+		return conds, err
+	}
+	name := t.format.Dash.Group
+	service := latticeService(name)
+	return append(conds, fmt.Sprintf("%s IN (SELECT %s FROM %s WHERE %s = %s)", service, service, t.name, name, lit(group))), nil
 }
 
 // Cost estimates what the traffic of req's table cost in req's range: of
@@ -313,6 +342,14 @@ func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string, arg
 		err = e.wafCost(ctx, c, sc, where, args)
 	case "cloudwatch":
 		err = e.cwCost(ctx, c, sc, where, args)
+	case "tgw":
+		err = e.tgwCost(ctx, c, sc, where, args)
+	case "lattice":
+		err = e.latticeCost(ctx, c, sc, where, args)
+	case "netfw":
+		err = e.netfwCost(ctx, c, sc, where, args)
+	case "resolver":
+		err = e.resolverCost(ctx, c, sc, where, args)
 	}
 	if err != nil {
 		return nil, err

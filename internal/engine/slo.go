@@ -68,7 +68,7 @@ func ParseSLO(s string) (SLO, error) {
 // parsePartSLO reads an objective with the part of a kind of log it is for,
 // if any, before it.
 func parsePartSLO(kind, s string) (SLO, error) {
-	f, text, name, rest, err := cutParts(kind, s)
+	f, text, name, rest, err := cutParts("slo", kind, s)
 	if err != nil {
 		return SLO{}, err
 	}
@@ -357,7 +357,7 @@ func (e *Engine) SLOs(ctx context.Context, table string) ([]SLOStatus, error) {
 			continue
 		}
 		for _, s := range e.slosOf(t) {
-			if !e.partIn(ctx, s, t) {
+			if !e.sloIn(ctx, s, t) {
 				continue
 			}
 			st, err := e.sloStatus(ctx, t, s)

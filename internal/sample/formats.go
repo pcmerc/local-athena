@@ -91,10 +91,9 @@ func dayDirs(prefix string, day time.Time) string {
 }
 
 const (
-	cfFields  = "date time x-edge-location sc-bytes c-ip cs-method cs(Host) cs-uri-stem sc-status cs(Referer) cs(User-Agent) cs-uri-query cs(Cookie) x-edge-result-type x-edge-request-id x-host-header cs-protocol cs-bytes time-taken x-forwarded-for ssl-protocol ssl-cipher x-edge-response-result-type cs-protocol-version fle-status fle-encrypted-fields c-port time-to-first-byte x-edge-detailed-result-type sc-content-type sc-content-len sc-range-start sc-range-end"
-	vpcHeader = "version account-id interface-id srcaddr dstaddr srcport dstport protocol packets bytes start end action log-status"
-	bucket    = "demo-shop-assets"
-	webACL    = "demo-acl"
+	cfFields = "date time x-edge-location sc-bytes c-ip cs-method cs(Host) cs-uri-stem sc-status cs(Referer) cs(User-Agent) cs-uri-query cs(Cookie) x-edge-result-type x-edge-request-id x-host-header cs-protocol cs-bytes time-taken x-forwarded-for ssl-protocol ssl-cipher x-edge-response-result-type cs-protocol-version fle-status fle-encrypted-fields c-port time-to-first-byte x-edge-detailed-result-type sc-content-type sc-content-len sc-range-start sc-range-end"
+	bucket   = "demo-shop-assets"
+	webACL   = "demo-acl"
 )
 
 var edges = []string{"IAD89-C1", "FRA56-P2", "NRT57-P3", "SFO53-C1", "LHR61-C2"}
@@ -241,22 +240,7 @@ var layouts = map[string]layout{
 			return filepath.Join(dayDirs(filepath.Join("AWSLogs", account, "vpcflowlogs", region), day),
 				fmt.Sprintf("%s_vpcflowlogs_%s_fl-0123456789abcdef0_%s_%08x.log.gz", account, region, start.Format("20060102T1504Z"), r.Uint32()))
 		},
-		line: func(r *rand.Rand, ts time.Time, incident bool) string {
-			src := fmt.Sprintf("%d.%d.%d.%d", 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254))
-			dst, port, action, proto := pick(r, targetsAt(ts)), pick(r, []int{443, 443, 443, 8080, 5432}), "ACCEPT", 6
-			switch x := r.Float64(); {
-			case incident && x < 0.5: // a scan from one address
-				src, port, action = "198.51.100.66", 1+r.Intn(1024), "REJECT"
-			case x < 0.05:
-				port, action = pick(r, []int{22, 3389, 23}), "REJECT"
-			case x < 0.1:
-				proto, port = 17, 53
-			}
-			pkts := 1 + r.Intn(200)
-			start := ts.Unix() / 60 * 60
-			return fmt.Sprintf("2 %s eni-0a1b2c3d4e5f6a7b8 %s %s %d %d %d %d %d %d %d %s OK",
-				account, src, dst, 1024+r.Intn(64512), port, proto, pkts, pkts*(60+r.Intn(1400)), start, start+60, action)
-		},
+		line: vpcLine,
 	},
 	"waf": {gzip: true,
 		path: func(r *rand.Rand, day, start time.Time, i int) string {

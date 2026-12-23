@@ -290,18 +290,22 @@ type cli struct {
 	keepPreview  bool
 	ask          bool
 
-	athenaCost  bool
-	athenaPrice float64
-	albPrice    string
-	nlbPrice    string
-	elbPrice    string
-	cfPrice     string
-	apigwPrice  string
-	wafPrice    string
-	logsPrice   string
-	lambdaPrice string
-	rtSampling  int
-	redact      bool
+	athenaCost    bool
+	athenaPrice   float64
+	albPrice      string
+	nlbPrice      string
+	elbPrice      string
+	cfPrice       string
+	apigwPrice    string
+	wafPrice      string
+	tgwPrice      string
+	latticePrice  string
+	netfwPrice    string
+	resolverPrice string
+	logsPrice     string
+	lambdaPrice   string
+	rtSampling    int
+	redact        bool
 
 	teamAddr string
 	teamURL  string
@@ -363,7 +367,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer, distribution, API, web ACL, or log group with its Lambda function, costing over $2 an hour over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); repeat it or separate rules with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer, distribution, API, transit gateway or other line of the cost estimate over $2 an hour, over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, tgw, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); key=value before the rule watches that part of the logs alone: 'cloudwatch function=checkout errors>5%', 'group=app/web/50dc6c495c0c9188 5xx>1%' (one load balancer), 'vpc tag=web rejected>20%'; repeat it or separate rules with commas")
 	fs.BoolVar(&c.alertCauses, "alert-causes", true, "with --alert, --slo or --digest: an alert on 5xx, 4xx or latency, and the digest, also say what is behind the failed or slow requests, when those logs are here too: the errors your applications logged for them in CloudWatch Logs (cut short, and what looks like a secret hidden), and the targets failing their health checks; --alert-causes=false leaves it out, here and in what --notify sends")
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; a kind of log first (nlb, alb-conn, alb-health, tgw, resolver, cloudtrail or cloudwatch) is an objective for those logs: 'nlb availability=99.9%' (TLS handshakes that succeed), 'cloudwatch availability=99%' (Lambda runs that don't fail), 'cloudwatch latency=p95<3s'; key=value before the objective makes it for that part of the logs alone: 'cloudwatch function=checkout availability=99%', 'group=app/web/50dc6c495c0c9188 availability=99.9%' (one load balancer); the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
@@ -402,6 +406,12 @@ func (c *cli) flags(fs *flag.FlagSet) {
 		"then, if you like, a web ACL a month (until 31 January 2027) and a protected resource an hour (from 1 February 2027), such as 0.6,5,0.01 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each web ACL's region)")
 	fs.StringVar(&c.logsPrice, "logs-price", "", "the CloudWatch Logs `price` the cost panel and the cost command use, in dollars a GB taken in, such as 0.5, or 0.25 for the Infrequent Access class (default: AWS's list prices of "+engine.CostPricesAsOf+", by each log group's region)")
 	fs.StringVar(&c.lambdaPrice, "lambda-price", "", "the Lambda `prices` the cost panel and the cost command use, in dollars a million requests and a GB-second, such as 0.2,0.0000133334 for functions on Arm (default: AWS's list prices of "+engine.CostPricesAsOf+" for x86 functions, by each one's region and the month's count)")
+	fs.StringVar(&c.tgwPrice, "tgw-price", "", "the Transit Gateway `prices` the cost panel and the cost command use, in dollars an attachment an hour and a GB sent into it, such as 0.05,0.02 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each gateway's region)")
+	fs.StringVar(&c.latticePrice, "lattice-price", "", "the VPC Lattice `prices` the cost panel and the cost command use, in dollars a service an hour, a GB and a million requests past the free ones, such as 0.025,0.025,0.1 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each service's region)")
+	fs.StringVar(&c.netfwPrice, "netfw-price", "", "the Network Firewall `prices` the cost panel and the cost command use, in dollars an endpoint an hour and a GB, such as 0.395,0.065; "+
+		"then, if you like, an endpoint an hour for TLS inspection, such as 0.395,0.065,0.38 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each firewall's region)")
+	fs.StringVar(&c.resolverPrice, "resolver-price", "", "the Route 53 Resolver `prices` the cost panel and the cost command use, in dollars an endpoint's network interface an hour, a million queries through an endpoint and a million that DNS Firewall inspects, such as 0.125,0.4,0.6 "+
+		"(default: AWS's list prices of "+engine.CostPricesAsOf+", by each region and the month's count)")
 	fs.IntVar(&c.rtSampling, "realtime-sampling", 0, "the `percent` of requests CloudFront's real-time logs sample (their configuration's sampling rate, 1 to 100), so the cost panel and the cost command count them up: with 10, each line is 10 requests (default: they hold every request)")
 	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or the sign-in that \"ant auth login\" saved")
 	fs.StringVar(&c.teamAddr, "team", "", "team mode: also serve the web UI at this `address` (such as :8643, or 192.168.1.20:8643), over HTTPS only, to the people on the team list (local-athena team add NAME), each with a link of their own and the rights you gave them; every request there goes to an access log")
@@ -1244,7 +1254,7 @@ func runMain(args []string, mode string) error {
 			return err
 		}
 		if len(e.Alerts()) > 0 {
-			warnUnwatched(e, "not checked")
+			warnUnwatched(ctx, e, "not checked")
 		}
 		return reportCheck(os.Stdout, e.Alerts(), slos, c.format == "json")
 	}
@@ -1425,7 +1435,7 @@ func runMain(args []string, mode string) error {
 				quiet = fmt.Sprintf("; resolved after %s clear.", shortDuration(c.alertQuiet))
 			}
 			eprintf("Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
-			warnUnwatched(e, "not watched yet")
+			warnUnwatched(ctx, e, "not watched yet")
 			for _, m := range e.MaintenanceStatus(time.Now()) {
 				eprintf("Maintenance %s: %s\n", m.Window, maintenanceText(m))
 			}
@@ -1504,12 +1514,11 @@ func (c *cli) exportFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every log table)")
 }
 
-// costPrices are --alb-price, --nlb-price, --elb-price,
-// --cloudfront-price, --apigw-price, --waf-price, --logs-price and
-// --lambda-price, nil for none.
+// costPrices are --alb-price and the other price flags, nil for none.
 func (c cli) costPrices() (*engine.CostPrices, error) {
 	if c.albPrice == "" && c.nlbPrice == "" && c.elbPrice == "" && c.cfPrice == "" && c.apigwPrice == "" &&
-		c.wafPrice == "" && c.logsPrice == "" && c.lambdaPrice == "" {
+		c.wafPrice == "" && c.logsPrice == "" && c.lambdaPrice == "" &&
+		c.tgwPrice == "" && c.latticePrice == "" && c.netfwPrice == "" && c.resolverPrice == "" {
 		return nil, nil
 	}
 	p := &engine.CostPrices{}
@@ -1551,6 +1560,26 @@ func (c cli) costPrices() (*engine.CostPrices, error) {
 	}
 	if c.lambdaPrice != "" {
 		if p.Lambda, err = engine.ParseLambdaPrice(c.lambdaPrice); err != nil {
+			return nil, err
+		}
+	}
+	if c.tgwPrice != "" {
+		if p.TGW, err = engine.ParseTGWPrice(c.tgwPrice); err != nil {
+			return nil, err
+		}
+	}
+	if c.latticePrice != "" {
+		if p.Lattice, err = engine.ParseLatticePrice(c.latticePrice); err != nil {
+			return nil, err
+		}
+	}
+	if c.netfwPrice != "" {
+		if p.Netfw, err = engine.ParseNetfwPrice(c.netfwPrice); err != nil {
+			return nil, err
+		}
+	}
+	if c.resolverPrice != "" {
+		if p.Resolver, err = engine.ParseResolverPrice(c.resolverPrice); err != nil {
 			return nil, err
 		}
 	}
@@ -2288,7 +2317,7 @@ func (s *sloFlags) String() string {
 }
 
 func (s *sloFlags) Set(v string) error {
-	for _, part := range strings.Split(v, ",") {
+	for _, part := range splitRules(v) {
 		if strings.TrimSpace(part) == "" {
 			continue
 		}
@@ -2299,6 +2328,16 @@ func (s *sloFlags) Set(v string) error {
 		*s = append(*s, o)
 	}
 	return nil
+}
+
+// splitRules splits a comma list of rules or objectives. A comma in quotes
+// is part of a name: cloudwatch group="a,b" errors>5%.
+func splitRules(v string) []string {
+	quoted := false
+	return strings.FieldsFunc(v, func(r rune) bool {
+		quoted = quoted != (r == '"')
+		return r == ',' && !quoted
+	})
 }
 
 func days(d float64) string {
@@ -2356,7 +2395,7 @@ func (a *alertFlags) String() string {
 }
 
 func (a *alertFlags) Set(v string) error {
-	for _, part := range strings.Split(v, ",") {
+	for _, part := range splitRules(v) {
 		if strings.TrimSpace(part) == "" {
 			continue
 		}
@@ -3337,15 +3376,19 @@ func runBacktest(ctx context.Context, w io.Writer, e *engine.Engine, c cli) erro
 	if err != nil {
 		return codeError{2, err}
 	}
-	warnUnwatched(e, "not tested")
+	warnUnwatched(ctx, e, "not tested")
 	return reportBacktest(w, res, e.AlertQuiet(), c.format == "json")
 }
 
 // warnUnwatched names the rules that no table loaded is watched by, on
-// stderr, so a rule for logs that aren't there doesn't pass for a quiet one.
-func warnUnwatched(e *engine.Engine, what string) {
+// stderr, so a rule for logs that aren't there doesn't pass for a quiet one,
+// and those for a load balancer, function or other part the logs don't have.
+func warnUnwatched(ctx context.Context, e *engine.Engine, what string) {
 	if rules := e.Unwatched(); len(rules) > 0 {
 		eprintf("warning: %s, as none of their logs are loaded: %s\n", what, strings.Join(rules, ", "))
+	}
+	if rules := e.Unmatched(ctx); len(rules) > 0 {
+		eprintf("warning: the logs have nothing yet of what these are for (check the name): %s\n", strings.Join(rules, ", "))
 	}
 }
 

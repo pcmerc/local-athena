@@ -83,7 +83,12 @@ func TestCostPricesFlags(t *testing.T) {
 	if err != nil || p.WAF.Requests != 0.5 || p.WAF.WebACL != 5 || p.WAF.Resource != 0.01 || *p.Logs != 0.3 || p.Lambda.GBSecond[0].Price != 0.00001 {
 		t.Fatalf("waf, logs and lambda: %+v %v", p, err)
 	}
-	for flag, c := range map[string]cli{"--waf-price": {wafPrice: "x"}, "--logs-price": {logsPrice: "-1"}, "--lambda-price": {lambdaPrice: "1"}} {
+	p, err = (cli{tgwPrice: "0.04,0.01", latticePrice: "0.02,0.03,0.1", netfwPrice: "0.4,0.06", resolverPrice: "0.1,0.4,0.6"}).costPrices()
+	if err != nil || p.TGW.Attachment != 0.04 || p.Lattice.Requests != 0.1 || p.Netfw.GB != 0.06 || p.Resolver.Firewall != 0.6 {
+		t.Fatalf("network: %+v %v", p, err)
+	}
+	for flag, c := range map[string]cli{"--tgw-price": {tgwPrice: "1"}, "--lattice-price": {latticePrice: "1,2"}, "--netfw-price": {netfwPrice: "1"}, "--resolver-price": {resolverPrice: "1"},
+		"--waf-price": {wafPrice: "x"}, "--logs-price": {logsPrice: "-1"}, "--lambda-price": {lambdaPrice: "1"}} {
 		if _, err := c.costPrices(); err == nil || !strings.Contains(err.Error(), flag) {
 			t.Fatalf("bad %s: %v", flag, err)
 		}
@@ -123,7 +128,9 @@ func TestCostCommand(t *testing.T) {
 		"TLS listeners only:", "us-east-1", "a month at this rate", "Prices: AWS list prices of", "Taken as given:",
 		"What CloudFront in cloudfront_realtime_logs cost", "LOG LINES", "Every request is taken to be in the real-time logs",
 		"What API Gateway in apigw_logs cost", "A MILLION", "api.example.com", "REST", "DATA OUT COST", "at the region's internet data-out price",
-		"What the web ACLs in waf_logs cost", "PROTECTS", "demo-acl", "What the log groups and their Lambda functions in cloudwatch_logs cost", "GB-SECONDS", "/aws/lambda/checkout"} {
+		"What the web ACLs in waf_logs cost", "PROTECTS", "demo-acl", "What the log groups and their Lambda functions in cloudwatch_logs cost", "GB-SECONDS", "/aws/lambda/checkout",
+		"What the transit gateways in tgw_flow_logs cost", "ATTACHMENTS COST", "tgw-0123456789abcdef0", "What the VPC Lattice services in vpc_lattice_logs cost",
+		"What the firewalls in network_firewall_logs cost", "ENDPOINTS COST", "demo-firewall", "What Route 53 Resolver in resolver_query_logs cost", "rslvr-out-0123456789abcdef0"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the text lacks %q:\n%s", want, s)
 		}
@@ -138,7 +145,7 @@ func TestCostCommand(t *testing.T) {
 		t.Fatalf("json: %v %s", err, buf.String())
 	}
 	c.tablesOnly = "vpc_flow_logs"
-	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "not a table of ALB, NLB, Classic ELB, CloudFront, API Gateway, WAF and CloudWatch logs") {
+	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "not a table of "+engine.CostLogs+" logs") {
 		t.Fatalf("vpc_flow_logs: %v", err)
 	}
 }

@@ -1657,7 +1657,7 @@
     domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener",
     service: "Service", event: "Call", actor: "Who", region: "Region", error: "Error",
     level: "Level", function: "Function", stream: "Log stream", pattern: "Message", request: "Request ID",
-    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC" };
+    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC", tag: "Tag", next_hop: "Next hop" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   // What a board calls a filter others use for something else.
@@ -1704,7 +1704,7 @@
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
     "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype", "listener",
-    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc"];
+    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc", "tag", "next_hop"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -2125,14 +2125,21 @@
     cloudtrail: ["cloudtrail findings", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
     cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
   };
-  // An objective can be for what the filters keep to, if they are of these
-  // (internal/engine/slopart.go); btPart is that objective, or "".
-  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc"];
-  function btPart(kind) {
+  // A rule or an objective can be for what the filters keep to, if they are
+  // of these (internal/engine/slopart.go); btPart is that, or "", with what
+  // the rule or objective says of it after.
+  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag"];
+  function btPart(kind, what) {
     const f = dash.filter, keys = Object.keys(f);
-    if (kind && !BT_BOARD_EXAMPLES[kind].some((r) => r.includes("availability=")) || !keys.length || keys.some((k) => !SLO_PARTS.includes(k) && !(k === "path" && !kind) || /["\p{Cc}]/u.test(f[k]))) return "";
-    const parts = SLO_PARTS.filter((k) => f[k]).map((k) => k + "=" + (/\s/.test(f[k]) ? `"${f[k]}"` : f[k]));
-    return [kind || f.path, ...parts, "availability=99.9%"].filter(Boolean).join(" ");
+    if (!what || !keys.length || keys.some((k) => !SLO_PARTS.includes(k) && !(k === "path" && !kind) || /["\p{Cc}]/u.test(f[k]))) return "";
+    const parts = SLO_PARTS.filter((k) => f[k]).map((k) => k + "=" + (/[\s,]/.test(f[k]) ? `"${f[k]}"` : f[k]));
+    return [kind || f.path, ...parts, what].filter(Boolean).join(" ");
+  }
+  // btParts are the rule and the objective for the filters on show.
+  function btParts(kind) {
+    const of = kind ? BT_BOARD_EXAMPLES[kind].map((r) => r.slice(kind.length + 1)) : BT_EXAMPLES;
+    return [of.find((r) => /^\w+>\d+%$/.test(r)) || of[0], of.find((r) => r.startsWith("availability="))]
+      .map((what) => btPart(kind, what)).filter(Boolean);
   }
   const btBoard = () => (dashData && BT_BOARD_EXAMPLES[dashData.kind]) ? dashData.kind : "";
   const btNote = (text, error = true) => { $("bt-note").classList.toggle("error", error); $("bt-note").textContent = text; };
@@ -2152,18 +2159,18 @@
     const kind = btBoard();
     $("bt-rule").placeholder = kind ? BT_BOARD_EXAMPLES[kind][0] : "5xx>2%";
     $("bt-takes").textContent = kind ? `(as --alert or --slo takes it, starting with ${kind})` : "(as --alert or --slo takes it)";
-    const part = btPart(kind);
-    for (const r of [...(part ? [part] : []), ...((info && info.rules) || []), ...(kind ? BT_BOARD_EXAMPLES[kind] : BT_EXAMPLES)]) {
+    const parts = btParts(kind);
+    for (const r of [...parts, ...((info && info.rules) || []), ...(kind ? BT_BOARD_EXAMPLES[kind] : BT_EXAMPLES)]) {
       // Only rules that watch these logs: on a board, those of its kind.
       const of = Object.keys(BT_BOARD_EXAMPLES).find((k) => r.startsWith(k + " ")) || "";
       if (seen.has(r) || of !== kind && !(COST_FORMATS.includes(kind) && r.startsWith("cost"))) continue;
       seen.add(r);
       dl.append(el("option", { value: r }));
     }
-    const filters = Object.keys(dash.filter).filter((k) => k !== "source");
+    const filters = Object.keys(dash.filter);
     if (!btBusy && !$("bt-results").childElementCount) {
       btNote(!filters.length ? "" : (kind ? "A rule reads all of these logs, not the filters on show." : "A rule reads every request (or its route's), not the filters on show.") +
-        (part ? ` An objective can be for them alone: ${part}` : ""), false);
+        (parts.length ? ` For them alone: ${parts.join(", or ")}` : ""), false);
     }
     btPop.classList.remove("hidden");
     btBtn.setAttribute("aria-expanded", "true");
@@ -2413,7 +2420,7 @@
       if (!panel || single) continue;
       const res = panel.result;
       const hide = p.rowKey ? res.columns.indexOf(p.rowKey) : -1;
-      const cols = res.columns.map((c, i) => ({ name: c, i, numeric: NUMERIC.test(res.types[i]) })).filter((c) => c.i !== hide && !(p.hide || []).includes(c.name));
+      const cols = res.columns.map((c, i) => ({ name: c, i, numeric: NUMERIC.test(res.types[i]) })).filter((c) => c.i !== hide && !hiddenCols(p, res).has(c.name));
       const approx = approxCols(panel);
       const cell = (v, i) => (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !isID(res.columns[i]) ? fmtInt(v) : String(v)) : String(v) || "(empty)");
       panels.push({
@@ -3829,6 +3836,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     else if (old) old.remove();
     if (!(dashData.pending || []).length) renderDashStatus();
   }
+  // hiddenCols are the columns of res a panel leaves out: those it always
+  // hides, and those few logs have (blank) when no row has a value.
+  const hiddenCols = (p, res) => new Set([...(p.hide || []),
+    ...(p.blank || []).filter((c) => { const i = res.columns.indexOf(c); return res.rows.every((r) => r[i] == null); })]);
   // panelCard is p's card: its rows, why it failed, or that it is on its
   // way. null: the dashboard has no such panel.
   function panelCard(p) {
@@ -3881,7 +3892,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const subIdx = p.sub ? res.columns.indexOf(p.sub) : -1;
     // hide: columns only for the page; group: a column whose value heads
     // each run of rows, as groupText words it.
-    const hide = new Set(p.hide || []);
+    const hide = hiddenCols(p, res);
     const groupIdx = p.group ? res.columns.indexOf(p.group) : -1;
     const shown = res.columns.map((c, i) => i !== keyIdx && i !== subIdx && i !== groupIdx && !hide.has(c));
     const approx = approxCols(panel);
@@ -4462,10 +4473,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "The addresses with the most rejected flows, and what they tried: many ports is a port scan, many hosts a sweep. Click one to see only its traffic.",
         empty: () => "No flow was rejected in this range." },
       { id: "ports", title: "Destination ports", key: "port", bar: "flows", hint: "Ports traffic went to, and how much of it was rejected. Click one to see only that port." },
-      { id: "interfaces", title: "Network interfaces", key: "interface", bar: "flows" },
+      { id: "interfaces", title: "Network interfaces", key: "interface", bar: "flows", blank: ["type", "tag"] },
+      { id: "tags", title: "Traffic by tag", key: "tag", bar: "mb", blank: ["mb_out"],
+        hint: "The tags of the instance, Auto Scaling group or interface each flow was logged at, by the values the flow log reads. field: which of them it is; the log doesn't name the tag's key. A flow with several tags is in each one's row. Click one to see only its flows." },
+      { id: "next_hops", title: "Where traffic went next", key: "next_hop", bar: "mb", wide: true, blank: ["type", "vpc", "mb_other_az"],
+        hint: "What accepted traffic was sent on to: a NAT gateway, a transit gateway, a VPC endpoint, another interface. mb_other_az: what crossed into another Availability Zone to get there. most_from: the tag (or interface) that sent it most. Click one to see only what went through it, by source and destination in Top talkers." },
       { id: "talkers", title: "Top talkers", key: "client_ip", bar: "mb", wide: true, hint: "Accepted traffic by source and destination, most bytes first" },
       { id: "countries", title: "Countries", key: "country", bar: "flows", hint: () => geoHint("Where the sources are, by GeoIP; - is private or unknown") },
-      { id: "requests", title: latestTitle("rejected flows", "flows"), key: "client_ip", valueCol: "client_ip", latest: true,
+      { id: "requests", title: latestTitle("rejected flows", "flows"), key: "client_ip", valueCol: "client_ip", latest: true, blank: ["tag", "next_hop"],
         hint: "Newest first, with the range and filters above (pick an action to see others). Click a row to see only that source." },
     ],
     tgw: [
@@ -4815,6 +4830,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     tile("Rejected", fmtPct(rr), `${fmtInt(num(t.rejected))} flows`, delta(rr, pr, "pts", 0), rr >= 10 ? "alert" : "");
     tile("Rejected sources", fmtCompact(num(t.rejected_sources)), `tried ${fmtInt(num(t.rejected_ports))} ports`, delta(num(t.rejected_sources), num(t.prev_rejected_sources), "rel", 0));
     tile("Traffic", fmtBytes(t.bytes), `${fmtBytes(t.rejected_bytes)} rejected`, delta(num(t.bytes), num(t.prev_bytes), "rel", 0));
+    // Only a flow log that says where traffic goes next can tell.
+    if (num(t.next_hops)) {
+      const nat = num(t.nat_bytes), all = num(t.bytes) - num(t.rejected_bytes);
+      tile("Sent to NAT gateways", fmtBytes(nat), all ? `${share(nat, all)} of accepted bytes` : "", delta(nat, num(t.prev_nat_bytes), "rel", 0));
+    }
   }
 
   function boardTip(ev, p, end) {
@@ -5484,7 +5504,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // ------------------------------------------------------------ AWS cost
   // What the range's traffic cost on AWS, for the logs that say, as the
   // server works it out from them at list prices.
-  const COST_FORMATS = ["alb", "nlb", "elb", "cloudfront", "cloudfront-realtime", "apigw", "waf", "cloudwatch"];
+  const COST_FORMATS = ["alb", "nlb", "elb", "cloudfront", "cloudfront-realtime", "apigw", "waf", "cloudwatch", "tgw", "lattice", "netfw", "resolver"];
   let costData = null; // the estimate on show, { cost, key }, for a report
   const LCU_RATES = {
     "new connections": "25 new connections a second",
@@ -5571,6 +5591,33 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         ...(!lambda ? [] : it.invocations ? [fmtInt(it.invocations), +(it.gb_seconds || 0).toFixed(3) + "", fmtDollars((it.request_cost || 0) + (it.compute_cost || 0))] : ["", "", ""]), fmtDollars(it.total)]);
       return { cols, rows };
     }
+    if (c.kind === "tgw") {
+      const cols = [["Transit gateway", ""], ["Region", ""], ["Attachments", "n"], ["Flows", "n"], ["Sent in", "n"], ["Attachments cost", "n"], ["Data cost", "n"], ["Cost", "n"]];
+      const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.units || 0), fmtInt(it.requests), fmtBytes(it.bytes || 0),
+        fmtDollars(it.hour_cost || 0), fmtDollars(it.data_cost || 0), fmtDollars(it.total)]);
+      return { cols, rows };
+    }
+    if (c.kind === "lattice") {
+      const cols = [["Service", ""], ["Region", ""], ["Requests", "n"], ["Billed", "n"], ["Data", "n"], ["Hour cost", "n"], ["Requests cost", "n"], ["Data cost", "n"], ["Cost", "n"]];
+      const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), fmtInt(it.billed || 0), fmtBytes(it.bytes || 0),
+        fmtDollars(it.hour_cost || 0), fmtDollars(it.request_cost || 0), fmtDollars(it.data_cost || 0), fmtDollars(it.total)]);
+      return { cols, rows };
+    }
+    if (c.kind === "netfw") {
+      // TLS inspection only when a firewall does it.
+      const inspects = c.items.some((it) => it.inspect_cost > 0);
+      const cols = [["Firewall", ""], ["Region", ""], ["Endpoints", "n"], ["Processed", "n"], ["Endpoints cost", "n"],
+        ...(inspects ? [["TLS inspection cost", "n"]] : []), ["Data cost", "n"], ["Cost", "n"]];
+      const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.units || 0), fmtBytes(it.bytes || 0), fmtDollars(it.hour_cost || 0),
+        ...(inspects ? [fmtDollars(it.inspect_cost || 0)] : []), fmtDollars(it.data_cost || 0), fmtDollars(it.total)]);
+      return { cols, rows };
+    }
+    if (c.kind === "resolver") {
+      const cols = [["VPC or endpoint", ""], ["Region", ""], ["Queries", "n"], ["Billed", "n"], ["Network interfaces", "n"], ["Interfaces cost", "n"], ["Queries cost", "n"], ["Cost", "n"]];
+      const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), fmtInt(it.billed || 0), it.endpoint ? fmtInt(it.units || 0) : "",
+        fmtDollars(it.hour_cost || 0), fmtDollars(it.request_cost || 0), fmtDollars(it.total)]);
+      return { cols, rows };
+    }
     const cols = [["Distribution", ""], ["Pricing regions", ""], ["Requests", "n"], ["HTTPS", "n"], ["Data out", "n"], ["Data out cost", "n"], ["Requests cost", "n"],
       ...(c.realtime ? [["Log lines", "n"], ["Log cost", "n"]] : []), ["Cost", "n"]];
     const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), fmtInt(it.https || 0), fmtBytes(it.bytes), fmtDollars(it.transfer_cost || 0), fmtDollars(it.request_cost || 0),
@@ -5578,8 +5625,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return { cols, rows };
   }
   const isLB = (c) => c.kind === "alb" || c.kind === "nlb" || c.kind === "elb";
+  const COST_TITLES = {
+    apigw: "What API Gateway cost", waf: "What AWS WAF cost", tgw: "What the transit gateways cost", lattice: "What the VPC Lattice services cost",
+    netfw: "What Network Firewall cost", resolver: "What Route 53 Resolver cost",
+  };
   const costTitle = (c) => c.kind === "nlb" ? "What the load balancers' TLS listeners cost" : isLB(c) ? "What the load balancers cost" :
-    c.kind === "apigw" ? "What API Gateway cost" : c.kind === "waf" ? "What AWS WAF cost" :
+    COST_TITLES[c.kind] ? COST_TITLES[c.kind] :
     c.kind === "cloudwatch" ? (c.items.some((it) => it.invocations > 0) ? "What the logs and Lambda functions cost" : "What the logs cost") : c.sampling ? `What CloudFront cost, counted up from a ${c.sampling}% sample` : "What CloudFront cost";
   const costPeak = (c) => c.series.reduce((m, h) => (h.cost > m.cost ? h : m), { cost: 0 });
   // The estimate's words: the total, the rate and the costliest hour.
@@ -5588,16 +5639,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return `${fmtDollars(c.total)} in ${fmtHours(c.hours)}: ${fmtDollars(c.per_hour)} an hour, about ${fmtDollars(c.per_month)} a month at this rate.` +
       (peak.cost > 0 && c.series.length > 1 ? ` The costliest hour, ${fmtWhen(parseTs(peak.hour))} UTC, came to ${fmtDollars(peak.cost)}.` : "");
   };
-  const costWhat = (c) => (isLB(c) ? "load balancer" : { apigw: "API", waf: "web ACL", cloudwatch: "log group" }[c.kind] || "distribution");
+  const costWhat = (c) => (isLB(c) ? "load balancer" : { apigw: "API", waf: "web ACL", cloudwatch: "log group", tgw: "transit gateway", lattice: "service", netfw: "firewall", resolver: "VPC" }[c.kind] || "distribution");
   const costIgnored = (c) => c.ignored && c.ignored.length ?
-    `Left out: the ${c.ignored.map((k) => filterLabel(k).toLowerCase()).join(", ")} ${c.ignored.length === 1 ? "filter" : "filters"}. ${c.kind === "apigw" ? "An" : "A"} ${costWhat(c)} is billed for all it ${{ waf: "inspects", cloudwatch: "takes in" }[c.kind] || "carries"}, so only the ${costWhat(c)}${c.kind === "cloudwatch" ? ", function" : ""} and source filters apply.` : "";
-  const costEmpty = (c) => `No ${{ nlb: "connections", cloudwatch: "events" }[c.kind] || "requests"} in this range${isLB(c) ? ": each load balancer still costs " + fmtDollars(albHourly(c)) + " an hour it runs." : "."}`;
+    `Left out: the ${c.ignored.map((k) => filterLabel(k).toLowerCase()).join(", ")} ${c.ignored.length === 1 ? "filter" : "filters"}. ${c.kind === "apigw" ? "An" : "A"} ${costWhat(c)} is billed for all it ${{ waf: "inspects", cloudwatch: "takes in", lattice: "answers", netfw: "processes", resolver: "asks" }[c.kind] || "carries"}, so only the ${costWhat(c)}${c.kind === "cloudwatch" ? ", function" : ""} and source filters apply.` : "";
+  const costEmpty = (c) => `No ${{ nlb: "connections", cloudwatch: "events", tgw: "flows", netfw: "events", resolver: "queries" }[c.kind] || "requests"} in this range${isLB(c) ? ": each load balancer still costs " + fmtDollars(albHourly(c)) + " an hour it runs." : "."}`;
   const costHow = (c) => c.kind === "alb" ? "An ALB is billed for each hour it runs and for its LCUs each hour: the most, that hour, of " +
       Object.values(LCU_RATES).join("; ") + ", each of which makes one LCU."
     : c.kind === "nlb" ? "An NLB is billed for each hour it runs and for its NLCUs each hour: for a TLS listener, the most, that hour, of " +
       Object.values(NLCU_RATES).join("; ") + ", each of which makes one NLCU."
     : c.kind === "apigw" ? "Billed is what API Gateway bills: each request to a REST or HTTP API, each message to a WebSocket API. A million is the price a million of them came to, on average, by the API's kind and region, in the tier this range's rate would reach in a month."
     : c.kind === "waf" ? "Fees are what the web ACLs, or from 1 February 2027 the resources they protect, cost for the hours of the range, with or without requests."
+    : c.kind === "tgw" ? "Sent in is what the attachments sent into the gateway, which is what it bills: a flow goes in at one attachment and out at another."
+    : c.kind === "lattice" ? "Billed is the requests past the first 300,000 of each hour, which are free."
+    : c.kind === "resolver" ? "Billed is, for an endpoint, the queries through it, and for a VPC, those DNS Firewall inspected."
     : "";
 
   function costPanel(c) {
@@ -5616,9 +5670,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const { cols, rows } = costTable(c);
       const body = el("tbody");
       c.items.forEach((it, k) => {
-        const active = dash.filter.group === it.name;
-        const tr = el("tr", { class: active ? "active" : "", title: active ? "Already filtered by this" : `Filter by ${what} ${it.name}`,
-          onclick: () => { if (!active) addFilter("group", it.name); } },
+        // A resolver endpoint serves many VPCs: nothing to filter by.
+        const active = dash.filter.group === it.name, still = active || it.endpoint;
+        const tr = el("tr", { class: active ? "active" : it.endpoint ? "static" : "",
+          title: active ? "Already filtered by this" : it.endpoint ? "A resolver endpoint, which serves every VPC that uses it" : `Filter by ${what} ${it.name}`,
+          onclick: () => { if (!still) addFilter("group", it.name); } },
           ...rows[k].map((t, i) => el("td", { class: cols[i][1], text: t })));
         if (c.kind === "alb" || c.kind === "nlb") tr.title += "\n" + (c.kind === "nlb" ? lcuText(it, NLCU_RATES, "NLCU") : lcuText(it, LCU_RATES));
         body.append(tr);

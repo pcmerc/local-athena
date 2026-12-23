@@ -35,7 +35,8 @@
 # README for the rules). ALERT, DIGEST and NOTIFY also have it look for new
 # logs every minute, unless FOLLOW=false. In .env, which git ignores here:
 #
-#   ALERT         rules to watch, separated by commas: 5xx>2%, /checkout p95>500ms, waf blocked>10%
+#   ALERT         rules to watch, separated by commas: 5xx>2%, /checkout p95>500ms, waf blocked>10%,
+#                 cloudwatch function=checkout errors>5% (one function, load balancer, …)
 #   SLO           objectives, the same way: availability=99.9%, /checkout latency=p95<500ms, nlb availability=99.9%,
 #                 cloudwatch function=checkout availability=99% (one function, load balancer, …)
 #   NOTIFY        where to send them, one or several with a space between: a Slack, Teams or Discord

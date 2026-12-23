@@ -389,7 +389,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `logins>50/5m` | over 50 [logins failed](#attacks-logins-and-secrets-in-urls) (401, 403 or 429) in the newest 5 minutes, from anyone: password guessing or credential stuffing |
 | `suspects` | a new scanner, prober, attacker, fake crawler or client on a [known-bad list](#known-bad-addresses-and-tor-exits) turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
 | `newpaths` | a path that no earlier log line went to is answered (2xx or 3xx from a target) in the newest 15 minutes of logs (`newpaths/1h` for an hour) |
-| `cost>2/h` | a load balancer or distribution [costs](#what-the-traffic-cost-on-aws) over $2 an hour over the newest hour of logs (`cost>2/h/30m` for 30 minutes) |
+| `cost>2/h` | a load balancer, distribution, transit gateway or other line of the [cost estimate](#what-the-traffic-cost-on-aws) is over $2 an hour over the newest hour of logs (`cost>2/h/30m` for 30 minutes) |
 | `anomaly` | for 15 minutes, the 5xx rate or p95 stays above its normal range, or requests below it (`anomaly/30m` for 30 minutes) |
 | `anomaly:5xx` | the 5xx rate alone stays above its normal range (also `anomaly:p95`; `anomaly:requests` both ways, drops and spikes) |
 
@@ -405,7 +405,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, VPC
   Lattice, HAProxy, Envoy, Traefik and Cloudflare logs); `cost` for each
   table with a [cost estimate](#what-the-traffic-cost-on-aws) (ALB, NLB,
-  Classic ELB, CloudFront, API Gateway, WAF and CloudWatch logs). Repeat `--alert`, or
+  Classic ELB, CloudFront, API Gateway, WAF, CloudWatch, Transit Gateway, VPC
+  Lattice, Network Firewall and Route 53 Resolver logs). Repeat `--alert`, or
   separate rules with commas.
 - <a id="causes-in-alerts"></a>**What is behind it**: an alert on a count, share or percentile of
   HTTP logs (`5xx`, `4xx`, `p95`…, `anomaly`), and on an
@@ -490,6 +491,8 @@ at the table's newest log entry, and a rate or percentile still needs 20 of
 the route's requests in it. `stale` and `suspects` are about a whole table,
 so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
 (84 timed requests to /checkout in the newest 5 min of logs) in alb_logs`)
+To watch one load balancer or one source, see
+[Rules for a part of the logs](#rules-for-a-part-of-the-logs).
 
 **Other logs.** The rules above watch HTTP logs. For the logs with
 [boards of their own](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs),
@@ -551,9 +554,65 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
   that slept, doesn't hide one.
 - A rule for logs that aren't loaded isn't watched, and local-athena says
   so at the start.
+- One function, load balancer or tag alone: see
+  [Rules for a part of the logs](#rules-for-a-part-of-the-logs).
 
 ```text
 Alert cloudtrail findings: 1 new finding: logging or detection turned off (`StopLogging` on `main-trail` by `alice` from 203.0.113.50), in the newest 1 h of logs in cloudtrail_logs
+```
+
+##### Rules for a part of the logs
+
+One function that fails hides among a hundred that don't. Put `key=value`
+before the rule, and after the kind of log or the route if there is one, to
+watch only that part of the logs:
+
+```bash
+local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
+  --alert 'group=app/web/50dc6c495c0c9188 5xx>1%' \
+  --alert 'nlb group=net/api/50dc6c495c0c9188 failed>5%' \
+  --alert '/checkout source=prod p95>500ms'
+```
+
+| Logs | The part can be |
+|---|---|
+| each of them | `group`: what the picker at the top left of the dashboard lists (a load balancer, a distribution, a log group, …); `source`: a [source](#several-sources-at-once) |
+| `cloudwatch` | `function`: a Lambda function |
+| `waf` | `host` |
+| `vpc` | `port`, `tag` (a [tag's value](#tags-and-next-hops-in-vpc-flow-logs)) |
+| `netfw` | `port`, `host` (the server name) |
+| `nlb` | `listener`, `port`, `host` (the server name) |
+| `alb-conn` | `port` (the listener's) |
+| `alb-health` | `target_group` |
+| `cloudtrail` | `service` (`ec2`), `event` (`RunInstances`), `region` |
+| `resolver` | `qtype` (`A`, `TXT`, …) |
+| `tgw` | `attachment`, `vpc` (at either end), `port` |
+
+- The names are the dashboard's own, so a value can be copied from a panel
+  or from the address after a click on it. **Test an alert…** suggests a rule
+  for the filters on show. Put a value with a space or a comma in it in double
+  quotes (`event="Some Call"`), and give several for what has all of them
+  (`nlb group=net/api/50dc6c495c0c9188 port=443 failed>5%`).
+- A share is of that part's log lines, and needs 20 of them in the window.
+  The window still ends at the table's newest log entry.
+- `stale` goes by the part's own newest entry: `group=app/web/50dc6c495c0c9188
+  stale>20m` fires when that load balancer goes quiet, though others don't.
+- `anomaly` compares the part with its own past, `cloudwatch newerrors` tells
+  of messages that are new to the part, and
+  [`cost`](#an-alert-on-cost) takes a `group` or a `source`
+  (`group=app/web/50dc6c495c0c9188 cost>2/h`).
+- `suspects` and `newpaths` watch every client and path of a table, so they
+  take no part.
+- With several kinds of HTTP log, a rule for a load balancer or a source is
+  only checked on the tables it is in. A name that isn't in the logs isn't an
+  error, as a function may not have run yet, but local-athena warns of it at
+  the start, in case it is mistyped.
+- The alert says what it is for, and its link opens the dashboard filtered to
+  it. A [silence](#silences-and-maintenance-windows) and
+  [`backtest`](#testing-a-rule-against-the-logs) take the same rules.
+
+```text
+Alert cloudwatch function=checkout errors>5%: errors 12.5%, over 5% (9 of 72 events of function checkout in the newest 15 min of logs) in cloudwatch_logs
 ```
 
 #### Silences and maintenance windows
@@ -679,7 +738,8 @@ local-athena ./logs --slo 'nlb availability=99.9%' --slo 'cloudwatch availabilit
 
 ##### Objectives for a part of the logs
 
-One function that fails hides among a hundred that don't. Put `key=value`
+An objective can be for a part of the logs too, as a
+[rule](#rules-for-a-part-of-the-logs) can. Put `key=value`
 before the objective, and after the kind of log or the route if there is one,
 to hold only that part of the logs to it:
 
@@ -1791,7 +1851,8 @@ It opens on the **Dashboard**, built for "what just happened?":
     place of errors, and the
     board's own dimensions. For WAF: action, the rule that decided, client,
     country, path, host, user agent and web ACL; for VPC: source,
-    destination, port, protocol, network interface, action and flow log;
+    destination, port, protocol, network interface, tag, next hop, action
+    and flow log;
     for Network Firewall: action, signature, source, destination, port,
     protocol, server name and firewall; for Resolver: response code, DNS
     Firewall action, zone, client, record type and VPC; for CloudTrail:
@@ -1969,6 +2030,8 @@ The **VPC Flow Logs** board:
 - **Destination ports**, **network interfaces** and **top talkers** (accepted
   traffic by source and destination, most bytes first), and, with GeoIP,
   where the sources are.
+- **Traffic by tag** and **where traffic went next**, when the flow log has
+  [those fields](#tags-and-next-hops-in-vpc-flow-logs).
 - **Latest rejected flows**, or of the action you pick.
 
 <a id="the-transit-gateway-board"></a>The **Transit Gateway** board is about the packets that didn't get through,
@@ -2187,7 +2250,8 @@ Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
 `BLOCK`, `ALERT`), **rule**, **label** and **host** (WAF, and **rule** and
 **host** on Network Firewall too, where rule is a signature or its ID);
 **dest**, **port** and **protocol** (`TCP`, `UDP`, …) on VPC and Network
-Firewall, and **interface** (VPC); on Transit Gateway, **action** is
+Firewall, and on VPC **interface**, **tag** (a tag's value) and **next_hop**
+(an interface's ID, or a kind such as `nat_gateway`); on Transit Gateway, **action** is
 `passed` or `lost`, with **error** (the reason, `no route`), **dest**,
 **port**, **protocol**, **attachment** and **vpc** (at either end);
 **domain** (the name and every name
@@ -2532,11 +2596,12 @@ file, so a user agent can't add a header line or another target.
 
 ### What the traffic cost on AWS
 
-The ALB, Classic ELB, CloudFront (standard and real-time) and API Gateway
-dashboards, and the NLB, WAF and CloudWatch boards, have a panel above the
+The ALB, Classic ELB, CloudFront (standard and real-time), API Gateway and
+VPC Lattice dashboards, and the NLB, WAF, CloudWatch, Transit Gateway,
+Network Firewall and Route 53 Resolver boards, have a panel above the
 lists that estimates what the range's traffic cost on AWS, from the logs
 alone: the total, the cost an hour and a month at that rate, and a line for
-each load balancer, distribution, API, web ACL or log group, which you click
+each load balancer, distribution, API and so on, which you click
 to filter by it. An
 incident report of the dashboard (**Report**) carries the panel too, with
 what it takes as given. `local-athena cost` prints the same for a range, as
@@ -2659,10 +2724,43 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   costs about 20% less a GB-second, and the logs don't say which it is.
   Provisioned concurrency, ephemeral storage over 512 MB and streamed
   responses aren't counted.
+- **A transit gateway** is billed for each hour of each attachment (us-east-1:
+  $0.05) and each GB sent into it ($0.02). A flow logged at both of its
+  attachments is counted once, where it went in, and what the gateway dropped
+  counts too. The attachments are those the logs show, with those a `NODATA`
+  line names. It is what the gateway costs all of its accounts together: a VPC's
+  owner pays for its attachment and, as a rule, for what it sends. Data from a peered
+  gateway or a Connect attachment isn't billed, but the logs don't tell one
+  from a VPN, so the estimate says how much came from attachments with no VPC.
+- **VPC Lattice** is billed for each service by the hour (us-east-1: $0.025),
+  each GB to and from it ($0.025), and its requests past the first 300,000 of
+  each hour ($0.10 a million). A service called by several names is one line,
+  under the name used most, and any of its names picks it.
+- **Network Firewall** is billed for each endpoint by the hour (us-east-1:
+  $0.395) and each GB it processes ($0.065). A firewall's endpoints are taken
+  as one in each Availability Zone its logs show, and the GB are those of its
+  **flow logs**: with only alert logs, they aren't counted, and the estimate
+  says so. What the stateless rules pass or drop is billed too, but AWS
+  doesn't log it. A firewall with TLS logs inspects TLS, which costs more by
+  the hour ($0.38 an endpoint). Secondary endpoints and advanced threat
+  protection aren't counted.
+- **Route 53 Resolver** charges nothing for what a VPC asks its own resolver.
+  It bills an endpoint for each hour of its network interfaces (us-east-1:
+  $0.125 each, two at least) and the queries through it ($0.40 a million), and
+  DNS Firewall for the queries it inspects ($0.60 a million).
+  - An endpoint serves every VPC that uses it, so it has a line of its own
+    beside the VPCs', which no filter picks. With one VPC picked, the endpoints its queries went
+    through count in full.
+  - The logs name DNS Firewall only where a rule matched, so a VPC with a match
+    anywhere in the logs, in the range or not, is taken to have it on, for all of
+    its queries.
+  - Answers from the resolver's cache aren't logged, so aren't counted: with
+    DNS Firewall on, the bill may be higher.
 - **The prices are AWS's list prices, built in**, as of December 2026:
   nothing is fetched. A load balancer's region comes from the target group
   or certificate ARNs in its logs, or the S3 path they were read from, and
-  is taken as `us-east-1` (and said so) when none gives it. Give your own
+  is taken as `us-east-1` (and said so) when none gives it; the other logs
+  name theirs, or are read from a path or log group that does. Give your own
   prices, for a discount, say, with `--alb-price HOUR,LCU` (dollars an hour
   and an LCU-hour, such as `0.0225,0.006`), `--nlb-price HOUR,NLCU`
   (`0.0225,0.006`), `--elb-price HOUR,GB` (`0.025,0.008`),
@@ -2672,12 +2770,17 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   minutes and a GB of data out after them, `3.5,1,1,0.25,0.09`: what you
   leave off is the list price), `--waf-price REQUESTS` (a million, `0.6`, and
   if you like a web ACL a month and a protected resource an hour after it,
-  `0.6,5,0.01`), `--logs-price GB` (`0.5`) and `--lambda-price
-  REQUESTS,GB-SECOND` (a million requests, `0.2,0.0000166667`); every region
-  then gets them.
+  `0.6,5,0.01`), `--logs-price GB` (`0.5`), `--lambda-price
+  REQUESTS,GB-SECOND` (a million requests, `0.2,0.0000166667`), `--tgw-price
+  ATTACHMENT,GB` (an hour, `0.05,0.02`), `--lattice-price
+  SERVICE,GB,REQUESTS` (an hour, and a million, `0.025,0.025,0.1`),
+  `--netfw-price ENDPOINT,GB` (an hour, `0.395,0.065`, and if you like an
+  endpoint an hour for TLS inspection after it) and `--resolver-price
+  INTERFACE,QUERIES,FIREWALL` (an hour, and a million each, `0.125,0.4,0.6`);
+  every region then gets them.
 - **Filters:** a load balancer is billed for all it carries, so only the
-  load balancer (distribution, API, web ACL, log group) and source filters
-  apply; the panel
+  filter that picks a line (a load balancer, distribution, transit gateway and
+  so on) and the source filter apply; the panel
   names the others it leaves out, and the command refuses them.
 - **What isn't counted:** free tiers, LCU reservations, CloudFront's
   flat-rate plans and savings bundles, data transfer out of the region,
@@ -2705,16 +2808,19 @@ What the load balancers in elb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
 
 #### An alert on cost
 
-`--alert 'cost>2/h'` fires when one load balancer, distribution, API, web ACL,
-or log group with its Lambda function costs more than $2 an hour: its estimate over the newest hour of logs, as the panel
-works it out, as an hourly rate. `cost>2/h/30m` takes the newest 30 minutes
-instead (a window from 1m to 24h). It watches every table with an estimate,
-NLB, WAF and CloudWatch logs too, and the alert names the costliest one and how many more are
-over:
+`--alert 'cost>2/h'` fires when one load balancer, distribution, API,
+transit gateway or other line of the estimate costs more than $2 an hour: its
+estimate over the newest hour of logs, as the panel works it out, as an hourly
+rate. `cost>2/h/30m` takes the newest 30 minutes instead (a window from 1m to
+24h). It watches every table with an estimate, and the alert names the
+costliest one and how many more are over:
 
 ```text
 Alert cost>2/h: app/my-alb/50dc6c495c0c9188 at $6.10 an hour, over $2.00 an hour (the costliest of 3 load balancers in the newest 1 h of logs; its LCUs set by processed bytes; 2 are over $2.00 an hour: app/my-alb/50dc6c495c0c9188, app/api-alb/8f2e1b7c9d0a4e36) in alb_logs
 ```
+
+For one of them alone, put its `group` in front, or a `source`:
+`group=app/web/50dc6c495c0c9188 cost>2/h`.
 
 Until the logs cover the window, it can't judge, and says so. `local-athena
 backtest ./logs --alert 'cost>2/h'` (or **Test an alert…**) replays it over
@@ -3698,7 +3804,7 @@ mostly run unchanged:
 | Cloudflare HTTP requests (Logpush) | `cloudflare_logs` | a JSON object a line, whatever fields the job picked: the web table's columns and `request_id` (the Ray ID), `colo`, `cache_status`, `security_action`, `security_rule_id`, `bot_score`, `country`, `asn`, `zone`, …, and the whole entry as `record` |
 | API Gateway access logs | `apigw_logs` | JSON, by the field names AWS's examples use: `request_id`, `client_ip`, `method`, `path`, `route`, `status`, `response_latency_ms`, `integration_latency_ms`, `integration_status`, `error_message`, `domain_name`, `stage`, …, and the whole entry as `record` (`record->>'yourField'`) |
 | VPC Lattice access logs | `vpc_lattice_logs` | JSON, an entry a request: the web table's columns and `service_id`, `service_network_id`, `target_group_id`, `source_vpc_id`, `destination_vpc_id`, `resolved_user` (who called), `auth_denied_reason`, `failure_reason`, …, and the whole entry as `record` (see [below](#vpc-lattice-and-transit-gateway-logs)) |
-| VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, plus `protocol_name` and `end_time` |
+| VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, the [tags and next hops](#tags-and-next-hops-in-vpc-flow-logs) of version 11, plus `protocol_name`, `end_time`, and `fields` for any field without a column |
 | Transit Gateway flow logs | `tgw_flow_logs` | the default format or a custom one (read from the header line); `tgw_id`, `tgw_attachment_id`, `tgw_src_vpc_id`, `tgw_dst_vpc_id`, `srcaddr`, `dstaddr`, `dstport`, `flow_direction`, the `packets_lost_…` counts, plus `packets_lost` (all of them), `loss_reason`, `protocol_name`, `end_time`, and `fields` for any field AWS added since (see [below](#vpc-lattice-and-transit-gateway-logs)) |
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
 | AWS Network Firewall | `network_firewall_logs` | alert, flow and TLS logs in one table, `log_type` telling them apart; `firewall_name`, `event_timestamp`, and `event` as a struct as in Athena's `anf_logs` (`event.alert.signature`, `event.netflow.bytes`), plus shortcuts `src_ip`, `dest_ip`, `dest_port`, `proto`, `app_proto`, `action` (`allowed`, `blocked`), `signature_id`, `signature`, `sni`, `packets`, `bytes`, and the whole event as JSON in `event_json` |
@@ -3921,6 +4027,43 @@ lines, whatever the files are called.
   centers (`colo`), and its detail column the security action or cache
   status.
 
+### Tags and next hops in VPC flow logs
+
+Since June 2026 a VPC flow log in a custom format can also say which tags the
+instance, Auto Scaling group and network interface of a flow have, and where
+its traffic goes next. local-athena reads those fields, version 11's, from the
+files' header line like any others:
+
+| Fields | Columns |
+|---|---|
+| `instance-tag`, `instance-tag-2`, `asg-tag`, `asg-tag-2`, `interface-tag`, `interface-tag-2` | `instance_tag`, …: a tag's value, decoded (AWS writes `order-worker` as `order%2Dworker`) |
+| `next-hop-interface-id`, `next-hop-interface-type`, `next-hop-subnet-id`, `next-hop-az-id`, `next-hop-vpc-id` | `next_hop_interface_id`, …: `next_hop_interface_type` is `nat_gateway`, `transit_gateway`, `vpc_endpoint` and so on |
+| `interface-type` | `interface_type`: what the interface itself is of |
+
+With them the [VPC board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs)
+gains:
+
+- **Traffic by tag**: flows, how many were rejected and bytes for each value.
+  Click one to filter everything by it (`#dashboard&tag=web` in a link). The
+  log has only the values, so the panel says which field each came from, not
+  the tag's key: those are the keys you set on the flow log.
+- **Where traffic went next**: each NAT gateway, transit gateway, endpoint or
+  other interface that accepted traffic was sent on to, with what crossed into
+  another Availability Zone to get there (when the format has `az-id` too),
+  and who sent the most. Click one for its sources and destinations in Top
+  talkers, or filter by a kind of them in the address: `next_hop=nat_gateway`.
+- A **Sent to NAT gateways** figure. It counts flows whose next hop was a NAT
+  gateway, so it is what was sent through one. What came back is only in it
+  where the log gives that flow a NAT gateway as its next hop too.
+- The tag next to each network interface and each of the latest flows, and
+  tags and next hops in [Explain](#explain-a-spike).
+- Alert rules for a tag: `vpc tag=web rejected>20%`.
+
+A field local-athena has no column for, such as version 12's about Amazon EKS
+pods, is in `fields` under its own name: `fields['eks-pod-name']`. A flow log
+that CloudWatch Logs holds has no header line, so a custom format is only read
+from files (from S3, say).
+
 ### VPC Lattice and Transit Gateway logs
 
 - **VPC Lattice** (`vpc_lattice_logs`): the access logs of services and service
@@ -3933,6 +4076,7 @@ lines, whatever the files are called.
   - `auth_denied_reason` says which auth policy turned a request away
     (`Service`, `Network`, `Identity`), and `resolved_user` whose it was. A
     [redacted copy](#redacted-copies) labels the caller.
+  - What the services cost is in the [cost estimate](#what-the-traffic-cost-on-aws).
   - A TLS listener passes connections through unread, so theirs have no method,
     path or status. A Lambda function has no address: its target group stands
     for it in the targets.
@@ -4113,7 +4257,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--redact` | off | redact what `-e`, `--repl`, `export`, `report`, `compare` and `trace` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
-| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price`, `--waf-price`, `--logs-price`, `--lambda-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out); `REQUESTS` (a million) for WAF, then if you like `,WEBACL,RESOURCE` (a month, an hour); `GB` for CloudWatch Logs; `REQUESTS,GB-SECOND` (a million, one) for Lambda |
+| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price`, `--waf-price`, `--logs-price`, `--lambda-price`, `--tgw-price`, `--lattice-price`, `--netfw-price`, `--resolver-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out); `REQUESTS` (a million) for WAF, then if you like `,WEBACL,RESOURCE` (a month, an hour); `GB` for CloudWatch Logs; `REQUESTS,GB-SECOND` (a million, one) for Lambda; `ATTACHMENT,GB` (an hour, one) for Transit Gateway; `SERVICE,GB,REQUESTS` (an hour, one, a million) for VPC Lattice; `ENDPOINT,GB` for Network Firewall, then if you like `,INSPECTION` (an endpoint an hour); `INTERFACE,QUERIES,FIREWALL` (an hour, a million each) for Route 53 Resolver |
 | `--realtime-sampling` | all logged | the percent of requests CloudFront's real-time logs sample (1 to 100), so the cost estimate counts them up |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |

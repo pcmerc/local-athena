@@ -82,6 +82,8 @@ var boards = map[string]*boardSpec{
 			"port":      "dstport",
 			"protocol":  "coalesce(protocol_name, CAST(protocol AS VARCHAR))",
 			"interface": "interface_id",
+			"tag":       vpcTags,    // any of the tags a flow has
+			"next_hop":  vpcNextHop, // an interface, or what it is of
 		},
 	},
 	"netfw": {
@@ -135,12 +137,17 @@ var boardFilters = []struct{ key, what string }{
 	{"service", "service"}, {"event", "API call"}, {"actor", "caller"}, {"region", "region"}, {"error", "error"},
 	{"level", "level"}, {"function", "function"}, {"stream", "log stream"}, {"pattern", "message"}, {"request", "request ID"},
 	{"target_group", "target group"}, {"node", "load balancer node"}, {"attachment", "attachment"}, {"vpc", "VPC"},
+	{"tag", "tag"}, {"next_hop", "next hop"},
 }
 
 // boardQueries are the boards' queries, by kind.
 var boardQueries = map[string]map[string]string{
 	"waf": wafQueries, "vpc": vpcQueries, "netfw": netfwQueries, "resolver": resolverQueries, "nlb": nlbQueries,
 }
+
+// boardOptional are the panels left out when they are empty, by kind: of
+// fields few logs have.
+var boardOptional = map[string][]string{"vpc": {"tags", "next_hops"}}
 
 // boardLatest is what the latest panel keeps to, by kind: what was turned
 // away or went wrong.
@@ -204,6 +211,10 @@ func (f DashboardFilter) boardValue(key string) string {
 		return f.Attachment
 	case "vpc":
 		return f.VPC
+	case "tag":
+		return f.Tag
+	case "next_hop":
+		return f.NextHop
 	}
 	return ""
 }
@@ -310,6 +321,8 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
     OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].terminatingRule.ruleId'), %s), false))`, lit(v), lit(v), lit(v), lit(v)))
 		case "vpc":
 			w = append(w, tgwVPCWhere(v, lit))
+		case "tag", "next_hop":
+			w = append(w, "coalesce("+lit(v)+" IN ("+col+"), false)")
 		case "label":
 			w = append(w, "coalesce(list_contains(list_transform(labels, lambda l: l.name), "+lit(v)+"), false)")
 		default:
@@ -461,6 +474,42 @@ LIMIT 50`,
 
 // The VPC board's queries. Flows are as the logs count them: one record per
 // interface, direction and aggregation interval.
+// vpcTags are the columns of a VPC flow log that hold tags' values, and
+// vpcTag is the one that names a flow best: its instance's first tag, else
+// its Auto Scaling group's or its interface's. vpcNextHop is where a flow
+// goes next: the interface, or what it is of (a NAT gateway). All of them are
+// NULL in flow logs without version 11's fields.
+var (
+	vpcTags    = strings.ReplaceAll(strings.Join(logformat.VPCTags, ", "), "-", "_")
+	vpcTag     = "coalesce(" + vpcTags + ")"
+	vpcNextHop = "next_hop_interface_id, next_hop_interface_type"
+)
+
+// vpcByTag counts the flows of each tag's value in one pass: a flow with
+// two tags is in both rows.
+var vpcByTag = func() string {
+	var value, field, sets string
+	for _, f := range logformat.VPCTags {
+		c := strings.ReplaceAll(f, "-", "_")
+		value += " WHEN grouping(" + c + ") = 0 THEN " + c
+		field += " WHEN grouping(" + c + ") = 0 THEN '" + f + "'"
+		sets += ", (" + c + ")"
+	}
+	return `SELECT CASE` + value + ` END AS tag,
+       CASE` + field + ` END AS field,
+       count(*) AS flows,
+       count(*) FILTER (WHERE action = 'REJECT') AS rejected,
+       round(sum(bytes) / 1e6, 1) AS mb,
+       round(sum(bytes) FILTER (WHERE flow_direction = 'egress') / 1e6, 1) AS mb_out,
+       count(DISTINCT interface_id) AS interfaces
+FROM {t}
+WHERE {where} AND ` + vpcTag + ` IS NOT NULL
+GROUP BY GROUPING SETS (` + sets[2:] + `)
+HAVING tag IS NOT NULL
+ORDER BY mb DESC, flows DESC, tag, field
+LIMIT 20`
+}()
+
 var vpcQueries = map[string]string{
 	"totals": `SELECT
   count(*) FILTER (WHERE {cur}) AS flows,
@@ -470,6 +519,9 @@ var vpcQueries = map[string]string{
   count(DISTINCT srcaddr) FILTER (WHERE {cur}) AS sources,
   count(DISTINCT srcaddr) FILTER (WHERE {cur} AND action = 'REJECT') AS rejected_sources,
   count(DISTINCT dstport) FILTER (WHERE {cur} AND action = 'REJECT') AS rejected_ports,
+  count(*) FILTER (WHERE {cur} AND next_hop_interface_type IS NOT NULL) AS next_hops,
+  sum(bytes) FILTER (WHERE {cur} AND action = 'ACCEPT' AND next_hop_interface_type IN ('nat_gateway', 'regional_nat_gateway')) AS nat_bytes,
+  sum(bytes) FILTER (WHERE NOT ({cur}) AND action = 'ACCEPT' AND next_hop_interface_type IN ('nat_gateway', 'regional_nat_gateway')) AS prev_nat_bytes,
   count(*) FILTER (WHERE NOT ({cur})) AS prev_flows,
   count(*) FILTER (WHERE NOT ({cur}) AND action = 'REJECT') AS prev_rejected,
   sum(bytes) FILTER (WHERE NOT ({cur})) AS prev_bytes,
@@ -544,7 +596,26 @@ GROUP BY 1, 2
 ORDER BY sum(bytes) DESC, client_ip, dest
 LIMIT 15`,
 
-	"interfaces": `SELECT interface_id AS interface, count(*) AS flows,
+	"tags": vpcByTag,
+
+	// Where accepted traffic went next. mb_other_az: what crossed into
+	// another Availability Zone to get there.
+	"next_hops": `WITH h AS (
+  SELECT coalesce(` + vpcNextHop + `) AS next_hop, next_hop_interface_type AS type, next_hop_vpc_id AS vpc,
+         interface_id, ` + vpcTag + ` AS tag, count(*) AS n, sum(bytes) AS b,
+         sum(bytes) FILTER (WHERE az_id <> next_hop_az_id) AS other
+  FROM {t}
+  WHERE {where} AND action = 'ACCEPT' AND coalesce(` + vpcNextHop + `) IS NOT NULL
+  GROUP BY ALL
+)
+SELECT next_hop, type, vpc, sum(n) AS flows, round(sum(b) / 1e6, 1) AS mb, round(sum(other) / 1e6, 1) AS mb_other_az,
+       count(DISTINCT interface_id) AS interfaces, arg_max(coalesce(tag, interface_id), b) AS most_from
+FROM h
+GROUP BY ALL
+ORDER BY sum(b) DESC, next_hop
+LIMIT 15`,
+
+	"interfaces": `SELECT interface_id AS interface, any_value(interface_type) AS type, any_value(` + vpcTag + `) AS tag, count(*) AS flows,
        count(*) FILTER (WHERE action = 'REJECT') AS rejected,
        round(sum(bytes) / 1e6, 1) AS mb,
        count(DISTINCT srcaddr) AS sources
@@ -555,7 +626,8 @@ ORDER BY flows DESC, interface
 LIMIT 15`,
 
 	"requests": `SELECT time, action, CAST(srcaddr AS VARCHAR) AS client_ip, srcport, dstaddr AS dest, dstport AS port,
-       coalesce(protocol_name, CAST(protocol AS VARCHAR)) AS protocol, packets, bytes, interface_id AS interface
+       coalesce(protocol_name, CAST(protocol AS VARCHAR)) AS protocol, packets, bytes, interface_id AS interface,
+       ` + vpcTag + ` AS tag, coalesce(next_hop_interface_type, next_hop_interface_id) AS next_hop
 FROM {t}
 WHERE {where}{latest}
 ORDER BY time DESC
@@ -757,6 +829,12 @@ LIMIT 50`, "{group}", b.group))
 		}
 	}
 	delete(d.Panels, "groups")
+	// Most flow logs have neither tags nor next hops: no empty lists then.
+	for _, k := range boardOptional[b.kind] {
+		if p := d.Panels[k]; p != nil && len(p.Result.Rows) == 0 {
+			delete(d.Panels, k)
+		}
+	}
 	d.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	return d, nil
 }

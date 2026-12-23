@@ -869,7 +869,7 @@ func (s *Server) silenceAdd(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	if len(req.Rule) > 256 || len(req.Table) > 256 || len(req.Note) > 4*engine.MaxSilenceNote {
+	if len(req.Rule) > 4096 || len(req.Table) > 256 || len(req.Note) > 4*engine.MaxSilenceNote {
 		return nil, badRequest("that is too long for a silence")
 	}
 	if req.Minutes < 1 || req.Minutes > int(engine.MaxSilence/time.Minute) {

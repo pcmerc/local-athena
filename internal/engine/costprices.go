@@ -12,10 +12,10 @@ import (
 // List (pricing.us-east-1.amazonaws.com): Elastic Load Balancing's and
 // API Gateway's of 2026-12-10, CloudFront's of 2026-12-18, WAF's of
 // 2026-12-03, Lambda's of 2026-12-10 and CloudWatch Logs' of 2026-12-17.
-// WAF's from 1 February 2027 are those AWS announced on 2026-11-23. They
-// are built in, so that an estimate needs no network; --alb-price,
-// --nlb-price, --elb-price, --cloudfront-price, --apigw-price,
-// --waf-price, --logs-price and --lambda-price give others.
+// WAF's from 1 February 2027 are those AWS announced on 2026-11-23, and
+// costnet.go gives its own offers' dates. They are built in, so that an
+// estimate needs no network; --alb-price and the other price flags give
+// others.
 const CostPricesAsOf = "December 2026"
 
 // ALBPrice is what an Application Load Balancer costs in a region: each
@@ -167,6 +167,10 @@ type CostPrices struct {
 	WAF        *WAFPrice        `json:"waf,omitempty"`
 	Logs       *float64         `json:"logs,omitempty"` // CloudWatch Logs, a GB ingested
 	Lambda     *LambdaPrice     `json:"lambda,omitempty"`
+	TGW        *TGWPrice        `json:"tgw,omitempty"`
+	Lattice    *LatticePrice    `json:"lattice,omitempty"`
+	Netfw      *NetfwPrice      `json:"netfw,omitempty"`
+	Resolver   *ResolverPrice   `json:"resolver,omitempty"`
 }
 
 // ParseALBPrice reads --alb-price: dollars an hour and an LCU-hour,
@@ -266,6 +270,52 @@ func ParseLambdaPrice(s string) (*LambdaPrice, error) {
 		return nil, fmt.Errorf("--lambda-price: %w: give dollars a million requests and a GB-second, such as 0.2,0.0000133334 for functions on Arm", err)
 	}
 	return &LambdaPrice{Requests: v[0], GBSecond: []LambdaTier{{Price: v[1]}}}, nil
+}
+
+// ParseTGWPrice reads --tgw-price: dollars an attachment an hour and a GB
+// sent into the gateway, "0.05,0.02".
+func ParseTGWPrice(s string) (*TGWPrice, error) {
+	v, err := prices(s, 2)
+	if err != nil {
+		return nil, fmt.Errorf("--tgw-price: %w: give dollars an attachment an hour and a GB, such as 0.05,0.02", err)
+	}
+	return &TGWPrice{Attachment: v[0], GB: v[1]}, nil
+}
+
+// ParseLatticePrice reads --lattice-price: dollars a service an hour, a GB
+// and a million requests, "0.025,0.025,0.1".
+func ParseLatticePrice(s string) (*LatticePrice, error) {
+	v, err := prices(s, 3)
+	if err != nil {
+		return nil, fmt.Errorf("--lattice-price: %w: give dollars a service an hour, a GB and a million requests, such as 0.025,0.025,0.1", err)
+	}
+	return &LatticePrice{Service: v[0], GB: v[1], Requests: v[2]}, nil
+}
+
+// ParseNetfwPrice reads --netfw-price: dollars an endpoint an hour and a
+// GB processed, "0.395,0.065"; then, if given, an endpoint an hour for TLS
+// inspection, "0.395,0.065,0.38", which is us-east-1's list price if not.
+func ParseNetfwPrice(s string) (*NetfwPrice, error) {
+	v, err := pricesBetween(s, 2, 3)
+	if err != nil {
+		return nil, fmt.Errorf("--netfw-price: %w: give dollars an endpoint an hour and a GB, such as 0.395,0.065; then, if you like, an endpoint an hour for TLS inspection, such as 0.395,0.065,0.38", err)
+	}
+	p := &NetfwPrice{Endpoint: v[0], GB: v[1], Advanced: netfwPrices[albDefaultRegion].Advanced}
+	if len(v) > 2 {
+		p.Advanced = v[2]
+	}
+	return p, nil
+}
+
+// ParseResolverPrice reads --resolver-price: dollars an endpoint's network
+// interface an hour, a million queries through an endpoint, and a million
+// that DNS Firewall inspects, "0.125,0.4,0.6", whatever the month's count.
+func ParseResolverPrice(s string) (*ResolverPrice, error) {
+	v, err := prices(s, 3)
+	if err != nil {
+		return nil, fmt.Errorf("--resolver-price: %w: give dollars an endpoint's network interface an hour, a million queries through an endpoint and a million that DNS Firewall inspects, such as 0.125,0.4,0.6", err)
+	}
+	return &ResolverPrice{Interface: v[0], Queries: v[1], QueriesOver: v[1], Firewall: v[2], FirewallOver: v[2]}, nil
 }
 
 func prices(s string, n int) ([]float64, error) { return pricesBetween(s, n, n) }

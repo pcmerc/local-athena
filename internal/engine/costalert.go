@@ -11,11 +11,12 @@ import (
 )
 
 // A cost rule, cost>2/h, fires when one load balancer, distribution, API,
-// web ACL or log group (with its Lambda function) costs more than $2 an
-// hour: its estimate (as the cost panel and the cost command work it out)
-// over the rule's window, the newest hour of logs unless it says otherwise
-// (cost>2/h/30m), as an hourly rate. It watches the logs of CostLogs; the
-// alert names the costliest one, and how many more are over.
+// web ACL, log group (with its Lambda function), transit gateway or other
+// line of the cost estimate costs more than $2 an hour: its estimate (as the
+// cost panel and the cost command work it out) over the rule's window, the
+// newest hour of logs unless it says otherwise (cost>2/h/30m), as an hourly
+// rate. It watches the logs of CostLogs; the alert names the costliest one,
+// and how many more are over.
 
 var (
 	costRulePrefix = regexp.MustCompile(`(?i)^\s*cost\s*[<>]`)
@@ -36,7 +37,7 @@ func parseCostRule(s string) (r AlertRule, ok bool, err error) {
 	}
 	m := costRuleRe.FindStringSubmatch(s)
 	if m == nil {
-		return AlertRule{}, true, fmt.Errorf("alert %q: write it as cost>2/h: a load balancer, distribution, API, web ACL or log group costing over $2 an hour, over the newest hour of logs (cost>2/h/30m, over the newest 30 minutes)", strings.TrimSpace(s))
+		return AlertRule{}, true, fmt.Errorf("alert %q: write it as cost>2/h: a load balancer, distribution, API, transit gateway or other line of the cost estimate over $2 an hour, over the newest hour of logs (cost>2/h/30m, over the newest 30 minutes)", strings.TrimSpace(s))
 	}
 	v, err := strconv.ParseFloat(m[1], 64)
 	if err != nil || v <= 0 || math.IsInf(v, 0) {
@@ -55,15 +56,20 @@ func parseCostRule(s string) (r AlertRule, ok bool, err error) {
 	return r, true, nil
 }
 
-// costWindow is the estimate for t's logs in [to-w, to): no filters.
-func (e *Engine) costWindow(ctx context.Context, t *tableSet, to time.Time, w time.Duration) (*Cost, error) {
-	return e.costOf(ctx, &costTarget{tbl: t, spec: t.format.Dash, from: to.Add(-w), to: to}, nil, nil)
+// costWindow is the estimate for what about picks of t's logs in [to-w, to).
+func (e *Engine) costWindow(ctx context.Context, t *tableSet, to time.Time, w time.Duration, about DashboardFilter) (*Cost, error) {
+	var args sqlArgs
+	conds, err := e.costConds(t, about, args.bind)
+	if err != nil {
+		return nil, err
+	}
+	return e.costOf(ctx, &costTarget{tbl: t, spec: t.format.Dash, from: to.Add(-w), to: to, filter: about}, conds, args)
 }
 
 // costNow is the estimate for the newest window of t's logs, with when
 // that window ends (the newest log line), or a reason it can't be had:
 // no logs, or less of them than the window.
-func (e *Engine) costNow(ctx context.Context, t *tableSet, w time.Duration) (c *Cost, newest time.Time, unknown string, err error) {
+func (e *Engine) costNow(ctx context.Context, t *tableSet, w time.Duration, about DashboardFilter) (c *Cost, newest time.Time, unknown string, err error) {
 	var lo, hi *time.Time
 	if err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t.name).Scan(&lo, &hi); err != nil {
 		return nil, time.Time{}, "", err
@@ -75,7 +81,7 @@ func (e *Engine) costNow(ctx context.Context, t *tableSet, w time.Duration) (c *
 	if span := newest.Sub(lo.UTC()); span < w {
 		return nil, newest, fmt.Sprintf("the logs cover %s, less than the %s the rule's rate is taken over", fmtLasted(span), fmtWindow(w)), nil
 	}
-	c, err = e.costWindow(ctx, t, newest.Add(time.Microsecond), w)
+	c, err = e.costWindow(ctx, t, newest.Add(time.Microsecond), w, about)
 	return c, newest, "", err
 }
 
@@ -84,8 +90,11 @@ func (e *Engine) costNow(ctx context.Context, t *tableSet, w time.Duration) (c *
 func (r AlertRule) measureCost(c *Cost) (v float64, text, detail string) {
 	what := c.What()
 	whats := what + "s"
+	if c.Kind == "resolver" {
+		whats = "VPCs and resolver endpoints"
+	}
 	if len(c.Items) == 0 || c.Hours <= 0 {
-		return 0, "$0 an hour", fmt.Sprintf("no traffic in the newest %s of logs", fmtWindow(r.Window))
+		return 0, "$0 an hour", fmt.Sprintf("no traffic%s in the newest %s of logs", r.of(), fmtWindow(r.Window))
 	}
 	// c.Items is costliest first.
 	top := c.Items[0]
@@ -98,8 +107,14 @@ func (r AlertRule) measureCost(c *Cost) (v float64, text, detail string) {
 		}
 	}
 	of := fmt.Sprintf("the costliest %s", what)
-	if len(c.Items) > 1 {
+	switch {
+	case len(c.Items) > 1:
 		of = fmt.Sprintf("the costliest of %d %s", len(c.Items), whats)
+	case r.Filter.Group != "":
+		of = "the " + what + " the rule is for"
+	}
+	if r.Filter.Source != "" {
+		of += " of source " + r.Filter.Source
 	}
 	detail = fmt.Sprintf("%s in the newest %s of logs", of, fmtWindow(r.Window))
 	if top.Driver != "" && top.LCUHours > 0 {
@@ -116,8 +131,8 @@ func (r AlertRule) measureCost(c *Cost) (v float64, text, detail string) {
 	return v, text, detail
 }
 
-// What is what c's items are: load balancer, distribution, API, web ACL or
-// log group.
+// What is what one of c's items is: a load balancer, a distribution, an
+// API and so on.
 func (c *Cost) What() string {
 	switch c.Kind {
 	case "cloudfront":
@@ -128,6 +143,14 @@ func (c *Cost) What() string {
 		return "web ACL"
 	case "cloudwatch":
 		return "log group"
+	case "tgw":
+		return "transit gateway"
+	case "lattice":
+		return "service"
+	case "netfw":
+		return "firewall"
+	case "resolver":
+		return "VPC or resolver endpoint"
 	}
 	return "load balancer"
 }

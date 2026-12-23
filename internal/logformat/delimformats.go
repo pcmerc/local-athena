@@ -168,6 +168,11 @@ var cloudFrontName = regexp.MustCompile(`^[A-Z0-9]{6,}\.\d{4}-\d\d-\d\d-\d\d\.[0
 var vpcFields = strings.Fields(`version account-id interface-id srcaddr dstaddr srcport dstport protocol
 packets bytes start end action log-status`)
 
+// VPCTags are the fields that hold tags' values (version 11): up to two of
+// each kind of resource, of the keys the flow log is set to read. The log
+// doesn't say which keys those are.
+var VPCTags = []string{"instance-tag", "instance-tag-2", "asg-tag", "asg-tag-2", "interface-tag", "interface-tag-2"}
+
 // VPC is the VPC Flow Log, in any field selection.
 var VPC = func() *Format {
 	f := &Format{
@@ -177,7 +182,7 @@ var VPC = func() *Format {
 		byName: func(b string) bool {
 			return strings.Contains(b, "_vpcflowlogs_")
 		},
-		byLines: anyLine(regexp.MustCompile(`^[a-z -]*\b(srcaddr|interface-id|log-status)\b[a-z -]*$|^\d+ \d{12} (eni-[0-9a-f]+|-) `)),
+		byLines: anyLine(regexp.MustCompile(`^[a-z0-9 -]*\b(srcaddr|interface-id|log-status)\b[a-z0-9 -]*$|^\d+ \d{12} (eni-[0-9a-f]+|-) `)),
 		Samples: []Sample{
 			{"Rejected traffic", `SELECT srcaddr, dstaddr, dstport, protocol_name, count(*) AS flows, sum(packets) AS packets
 FROM {table}
@@ -213,6 +218,14 @@ WHERE dstport IN (22, 3389)
   AND NOT (srcaddr LIKE '10.%' OR srcaddr LIKE '192.168.%' OR regexp_matches(srcaddr, '^172\.(1[6-9]|2[0-9]|3[01])\.'))
 GROUP BY ALL
 ORDER BY flows DESC
+LIMIT 50;`},
+			{"Traffic by tag and next hop (version 11)", `SELECT coalesce(instance_tag, asg_tag, interface_tag) AS tag, next_hop_interface_type AS next_hop,
+       sum(bytes) AS bytes, count(*) AS flows,
+       sum(bytes) FILTER (WHERE az_id <> next_hop_az_id) AS bytes_to_another_az
+FROM {table}
+WHERE action = 'ACCEPT'
+GROUP BY ALL
+ORDER BY bytes DESC
 LIMIT 50;`},
 			unparsedSample(),
 		},
@@ -260,6 +273,27 @@ LIMIT 50;`},
 		col{"reject_reason", str("reject-reason"), "Why traffic was rejected (BPA)"},
 		col{"resource_id", str("resource-id"), "ID of the NAT gateway or other resource"},
 		col{"encryption_status", num("encryption-status", "INTEGER"), "Whether the traffic was encrypted (0-3)"},
+		// Version 11: where traffic goes next, and the tags of what sent or
+		// got it.
+		col{"interface_type", str("interface-type"), "What the interface is of, such as nat_gateway or network_load_balancer"},
+		col{"next_hop_interface_id", str("next-hop-interface-id"), "Network interface the traffic goes to next (NULL: one outside a VPC, such as an internet gateway)"},
+		col{"next_hop_interface_type", str("next-hop-interface-type"), "What that is, such as nat_gateway, transit_gateway or vpc_endpoint"},
+		col{"next_hop_subnet_id", str("next-hop-subnet-id"), "Subnet of the next hop"},
+		col{"next_hop_az_id", str("next-hop-az-id"), "Availability Zone ID of the next hop"},
+		col{"next_hop_vpc_id", str("next-hop-vpc-id"), "VPC of the next hop"},
+	)
+	for _, n := range VPCTags {
+		of, _, _ := strings.Cut(n, "-")
+		what := map[string]string{"instance": "the EC2 instance", "interface": "the network interface", "asg": "the Auto Scaling group"}[of]
+		which := "first"
+		if strings.HasSuffix(n, "-2") {
+			which = "second"
+		}
+		cols = append(cols, col{strings.ReplaceAll(n, "-", "_"), "url_decode(" + str(n) + ")", "Value of the " + which + " tag the flow log reads from " + what})
+	}
+	cols = append(cols,
+		col{"fields", "CASE WHEN len(rest_at) > 0 THEN map(list_transform(rest_at, lambda i: names[i]), list_transform(rest_at, lambda i: NULLIF(NULLIF(v[i], '-'), ''))) END",
+			"Other fields the flow log has, by name: fields['eks-pod-name']"},
 		col{"time", "CAST(to_timestamp(" + num("start", "BIGINT") + ") AS TIMESTAMP)", "Start of the window (UTC)"},
 		col{"end_time", "CAST(to_timestamp(" + num("end", "BIGINT") + ") AS TIMESTAMP)", "End of the window (UTC)"},
 		col{"protocol_name", "CASE " + num("protocol", "INTEGER") + " WHEN 6 THEN 'TCP' WHEN 17 THEN 'UDP' WHEN 1 THEN 'ICMP' WHEN 58 THEN 'ICMPv6' ELSE " + str("protocol") + " END", "TCP, UDP, ICMP, ..."},
@@ -267,12 +301,14 @@ LIMIT 50;`},
 	)
 	delimSpec{
 		sep: "' '",
-		// The header line names the fields: it has no digits, every entry does.
-		isHeader: "NOT regexp_matches(line, '[0-9]')",
+		// The header line names the fields: it has no digits, but for one at
+		// the end of a name (instance-tag-2). Every entry has others.
+		isHeader: `NOT regexp_matches(regexp_replace(trim(line), '\b([a-z]+(?:-[a-z]+)*)-[0-9]{1,2}( |$)', '\1\2', 'g'), '[0-9]')`,
 		names:    "string_split(trim(line), ' ')",
 		defaults: vpcFields,
 		valid:    "len(v) = nf",
 		cols:     cols,
+		rest:     true,
 	}.apply(f)
 	return f
 }()
