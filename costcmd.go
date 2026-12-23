@@ -40,22 +40,26 @@ group took in, with, for a Lambda function's, its invocations and their
 GB-seconds; for a transit gateway its attachments and the GB sent into it;
 for VPC Lattice each service, its GB and its requests past the free ones;
 for Network Firewall each firewall's endpoints and the GB they processed;
-and for Route 53 Resolver its endpoints, the queries through them and those
-DNS Firewall inspected. Each load balancer, distribution, API, web ACL, log
-group, transit gateway, service, firewall, VPC or resolver endpoint gets a
-line, and what the estimate takes as given is said below them.
+for Route 53 Resolver its endpoints, the queries through them and those
+DNS Firewall inspected; and for VPC flow logs the NAT gateways they show,
+with the GB each processed and those from another Availability Zone (it
+takes the flow log fields interface-type or next-hop-interface-type). Each
+load balancer, distribution, API, web ACL, log group, transit gateway,
+service, firewall, VPC, resolver endpoint or NAT gateway gets a line, and
+what the estimate takes as given is said below them.
 
 The prices are AWS's list prices, built in (nothing is fetched): by the
 region, which the logs' ARNs, S3 paths, domain names or log groups give,
 and by the edge location's region. --alb-price, --nlb-price, --elb-price,
 --cloudfront-price, --apigw-price, --waf-price, --logs-price,
---lambda-price, --tgw-price, --lattice-price, --netfw-price and
---resolver-price give your own, for a discount, say.
+--lambda-price, --tgw-price, --lattice-price, --netfw-price,
+--resolver-price and --nat-price give your own, for a discount, say.
 
 The range is the last 24 hours of the logs unless --last, or --from and
 --to, say otherwise; --last all is everything. --filter group=NAME (a load
-balancer, distribution, API or another line's name) and source=NAME narrow
-it: no other filter does, as a load balancer is billed for all it carries.
+balancer, distribution, API or another line's name; for NAT gateways, the
+flow log's ID), next_hop=NAME (one NAT gateway) and source=NAME narrow it:
+no other filter does, as a load balancer is billed for all it carries.
 
 Examples:
   local-athena cost ./logs
@@ -120,15 +124,17 @@ func costRequest(c cli) (engine.DashboardRequest, error) {
 		k, v = strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
 		switch {
 		case !ok || v == "":
-			return req, fmt.Errorf("--filter %q: give group=NAME or source=NAME", kv)
+			return req, fmt.Errorf("--filter %q: give group=NAME, source=NAME or next_hop=NAME", kv)
 		case seen[k]:
 			return req, fmt.Errorf("--filter %s is given twice", k)
 		case k == "group":
 			req.Filter.Group = v
 		case k == "source":
 			req.Filter.Source = v
+		case k == "next_hop":
+			req.Filter.NextHop = v
 		default:
-			return req, fmt.Errorf("--filter %s: cost takes group and source only, as a load balancer is billed for all it carries", k)
+			return req, fmt.Errorf("--filter %s: cost takes group, source and next_hop (a NAT gateway) only, as a load balancer is billed for all it carries", k)
 		}
 		seen[k] = true
 	}
@@ -142,6 +148,11 @@ func runCost(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 		return err
 	}
 	tables := e.CostTables()
+	if req.Filter.NextHop != "" { // picks a NAT gateway: nothing else is asked for then
+		if tables = e.CostTables("nat"); len(tables) == 0 {
+			return errors.New("--filter next_hop picks a NAT gateway in vpc_flow_logs, and there are no VPC flow logs here")
+		}
+	}
 	if c.tablesOnly != "" {
 		var want []string
 		for _, t := range strings.Split(c.tablesOnly, ",") {
@@ -156,7 +167,7 @@ func runCost(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 		tables = want
 	}
 	if len(tables) == 0 {
-		return errors.New("nothing here to estimate the cost of: cost reads " + engine.CostLogs + " logs (alb_logs, nlb_logs, elb_logs, cloudfront_logs, cloudfront_realtime_logs, apigw_logs, waf_logs, cloudwatch_logs, tgw_flow_logs, vpc_lattice_logs, network_firewall_logs and resolver_query_logs)")
+		return errors.New("nothing here to estimate the cost of: cost reads " + engine.CostLogs + " logs (alb_logs, nlb_logs, elb_logs, cloudfront_logs, cloudfront_realtime_logs, apigw_logs, waf_logs, cloudwatch_logs, tgw_flow_logs, vpc_lattice_logs, network_firewall_logs, resolver_query_logs and vpc_flow_logs)")
 	}
 	var out []*engine.Cost
 	for _, t := range tables {
@@ -219,6 +230,8 @@ func writeCost(w io.Writer, c *engine.Cost) {
 		what = "the firewalls"
 	case "resolver":
 		what = "Route 53 Resolver"
+	case "nat":
+		what = "the NAT gateways"
 	}
 	fmt.Fprintf(w, "What %s in %s cost, %s to %s UTC (%s):\n", what, termsafe.Line(c.Table),
 		from.UTC().Format("2006-01-02 15:04"), to.UTC().Format("2006-01-02 15:04"), costSpan(c.Hours))
@@ -369,6 +382,25 @@ func writeCost(w io.Writer, c *engine.Cost) {
 			rows = append(rows, []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Requests), humanInt(it.Billed), units,
 				dollars(it.HourCost), dollars(it.RequestCost), dollars(it.Total)})
 		}
+	case "nat":
+		// What crossed Availability Zones only when some did.
+		crosses := slices.ContainsFunc(c.Items, func(it engine.CostItem) bool { return it.CrossBytes > 0 })
+		head = []string{"NAT GATEWAY", "REGION", "ZONES", "FLOWS", "PROCESSED", "HOUR COST", "DATA COST"}
+		if crosses {
+			head = append(head, "FROM OTHER ZONES", "CROSS-ZONE COST")
+		}
+		head = append(head, "COST")
+		for i := 2; i < len(head); i++ {
+			right[i] = true
+		}
+		for _, it := range c.Items {
+			row := []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Units), humanInt(it.Requests), s3sync.HumanBytes(it.Bytes),
+				dollars(it.HourCost), dollars(it.DataCost)}
+			if crosses {
+				row = append(row, s3sync.HumanBytes(it.CrossBytes), dollars(it.CrossCost))
+			}
+			rows = append(rows, append(row, dollars(it.Total)))
+		}
 	default:
 		head = []string{"DISTRIBUTION", "REQUESTS", "HTTPS", "DATA OUT", "DATA OUT COST", "REQUESTS COST", "COST", "PRICING REGIONS"}
 		right = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
@@ -398,6 +430,8 @@ func writeCost(w io.Writer, c *engine.Cost) {
 			none = "events"
 		case "resolver":
 			none = "queries"
+		case "nat":
+			none = "NAT gateways"
 		}
 		fmt.Fprintf(w, "  No %s in the range.\n", none)
 	} else {

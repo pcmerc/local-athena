@@ -38,7 +38,7 @@ type DashboardFilter struct {
 	// The boards' own (see boards).
 	Action    string `json:"action,omitempty"`    // WAF: ALLOW, BLOCK, …; VPC: ACCEPT, REJECT; firewall: blocked, allowed; Resolver: DNS Firewall's BLOCK, ALERT; NLB, ALB connections, ALB health checks, CloudTrail, CloudWatch: how it went
 	Rule      string `json:"rule,omitempty"`      // WAF: the rule that decided, or a COUNT rule that matched; firewall: a signature, or its ID
-	Label     string `json:"label,omitempty"`     // WAF: a label a rule added
+	Label     string `json:"label,omitempty"`     // WAF: a label a rule added; VPC: a Kubernetes pod's label, app=checkout
 	Host      string `json:"host,omitempty"`      // WAF: the Host header; firewall: the TLS SNI or HTTP Host
 	Dest      string `json:"dest,omitempty"`      // VPC, firewall: the destination address
 	Port      string `json:"port,omitempty"`      // VPC, firewall: the destination port; ALB connections: the listener's
@@ -66,6 +66,9 @@ type DashboardFilter struct {
 	VPC         string `json:"vpc,omitempty"`          // Transit Gateway: a VPC at either end
 	Tag         string `json:"tag,omitempty"`          // VPC: the value of a tag, of the instance, its group or its interface
 	NextHop     string `json:"next_hop,omitempty"`     // VPC: where the traffic went next, an interface or a kind of one
+	Cluster     string `json:"cluster,omitempty"`      // VPC: an Amazon EKS cluster, by its name
+	Namespace   string `json:"namespace,omitempty"`    // VPC: a Kubernetes namespace in one
+	Pod         string `json:"pod,omitempty"`          // VPC: a pod's name
 }
 
 // LatencyEdges split response times, in seconds, into the latency
@@ -532,7 +535,7 @@ func (f DashboardFilter) check() error {
 		{"service", f.Service}, {"API call", f.Event}, {"caller", f.Actor}, {"region", f.Region}, {"error", f.Error},
 		{"level", f.Level}, {"function", f.Function}, {"log stream", f.Stream}, {"message", f.Pattern}, {"request ID", f.Request},
 		{"target group", f.TargetGroup}, {"load balancer node", f.Node}, {"attachment", f.Attachment}, {"VPC", f.VPC},
-		{"tag", f.Tag}, {"next hop", f.NextHop},
+		{"tag", f.Tag}, {"next hop", f.NextHop}, {"cluster", f.Cluster}, {"namespace", f.Namespace}, {"pod", f.Pod},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err

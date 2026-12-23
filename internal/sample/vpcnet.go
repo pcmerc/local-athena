@@ -32,11 +32,12 @@ func init() {
 	}
 }
 
-// The VPC's flow log has version 11's fields: the Name and Environment tags
-// of each instance, and where its traffic goes next.
+// The VPC's flow log has the fields of versions 11 and 12: the Name and
+// Environment tags of each instance, where its traffic goes next, and the
+// Kubernetes pod it is of.
 const vpcHeader = "version account-id interface-id srcaddr dstaddr srcport dstport protocol packets bytes start end action log-status " +
 	"vpc-id az-id instance-id flow-direction interface-type next-hop-interface-id next-hop-interface-type next-hop-az-id next-hop-vpc-id " +
-	"instance-tag instance-tag-2"
+	"instance-tag instance-tag-2 eks-cluster-arn eks-pod-name eks-pod-namespace eks-node-name eks-label-app-kubernetes-io-name eks-label-app-kubernetes-io-version"
 
 // vpcHop is where an instance's own calls go: through the one NAT gateway,
 // to the data VPC through the transit gateway, or to an AWS service through
@@ -54,10 +55,17 @@ var vpcHops = []vpcHop{
 	{"eni-0f22222222222222f", "vpc_endpoint", "10.0.9.", 443},
 }
 
-// vpcLine is a flow at a web server's interface, or at a worker's, which
-// only calls out. On the incident one address scans the web servers' ports.
-// It draws what it did in version 2's lines, and settles the rest by x, so
-// the logs written after it stay as they were.
+// vpcPods are what the workers run, as nodes of an Amazon EKS cluster.
+var vpcPods = []struct{ name, namespace, app, version string }{
+	{"order-worker-6c9d7f5b8-k2x4z", "orders", "order-worker", "2.14.0"},
+	{"order-worker-6c9d7f5b8-t7q9m", "orders", "order-worker", "2.14.0"},
+	{"stock-sync-7f8c5d9b6-h4w2p", "stock", "stock-sync", "1.8.3"},
+}
+
+// vpcLine is a flow at a web server's interface, or at a worker's, whose
+// pods only call out and are answered. On the incident one address scans
+// the web servers' ports. It draws what it did in version 2's lines, and
+// settles the rest by x, so the logs written after it stay as they were.
 func vpcLine(r *rand.Rand, ts time.Time, incident bool) string {
 	src := fmt.Sprintf("%d.%d.%d.%d", 1+r.Intn(223), r.Intn(256), r.Intn(256), 1+r.Intn(254))
 	targets := targetsAt(ts)
@@ -67,6 +75,7 @@ func vpcLine(r *rand.Rand, ts time.Time, incident bool) string {
 	port, action, proto, direction := pick(r, []int{443, 443, 443, 8080, 5432}), "ACCEPT", 6, "ingress"
 	next := vpcHop{"-", "-", "", 0}
 	nextAZ, nextVPC, times := "-", "-", 1
+	pod, answer := "- - - - - -", false
 	x := r.Float64()
 	switch n := int(x * 1e6); {
 	case incident && x < 0.5: // a scan from one address
@@ -76,24 +85,33 @@ func vpcLine(r *rand.Rand, ts time.Time, incident bool) string {
 	case x < 0.1:
 		proto, port = 17, 53
 	case x < 0.4: // a call out
-		if x >= 0.25 { // a worker's, which sends more
-			w := n % 2
-			host, name, az, h = fmt.Sprintf("10.0.3.%d", 20+w), "order%2Dworker", "use1-az2", uint32(0x30c40000+w)
-			times = 4
-		}
 		next = vpcHops[n/2%len(vpcHops)]
+		if x >= 0.25 { // a worker's, which sends more
+			w, p := n%2, vpcPods[n/8%len(vpcPods)]
+			host, name, az, h = fmt.Sprintf("10.0.3.%d", 100+n/8%len(vpcPods)), "order%2Dworker", "use1-az2", uint32(0x30c40000+w)
+			times = 4
+			pod = fmt.Sprintf("arn:aws:eks:%s:%s:cluster/shop %s %s ip-10-0-3-%d.ec2.internal app.kubernetes.io/name=%s app.kubernetes.io/version=%s",
+				region, account, p.name, p.namespace, 20+w, p.app, p.version)
+			if p.app == "stock-sync" && next.kind == "transit_gateway" && n%5 == 0 { // the data VPC lets it into one database alone
+				action = "REJECT"
+			}
+		}
 		nextAZ, nextVPC, direction = "use1-az1", vpcID, "egress"
-		src, dst, port = host, next.net+fmt.Sprint(10+n/8%6), next.port
+		src, dst, port = host, next.net+fmt.Sprint(10+n/24%6), next.port
+		answer = action == "ACCEPT" && n/144%2 == 1
 	}
 	pkts, srcPort, size := times*(1+r.Intn(200)), 1024+r.Intn(64512), 60+r.Intn(1400)
+	if answer {
+		src, dst, srcPort, port, direction = dst, src, port, srcPort, "ingress"
+	}
 	if action == "REJECT" {
 		pkts = 1 + pkts%4
 		size = 40 + size%20
 	}
 	start := ts.Unix() / 60 * 60
-	return fmt.Sprintf("11 %s eni-0%08x4d5e6f70 %s %s %d %d %d %d %d %d %d %s OK %s %s i-0%08x9c8b7a60 %s - %s %s %s %s %s production",
+	return fmt.Sprintf("12 %s eni-0%08x4d5e6f70 %s %s %d %d %d %d %d %d %d %s OK %s %s i-0%08x9c8b7a60 %s - %s %s %s %s %s production %s",
 		account, h, src, dst, srcPort, port, proto, pkts, pkts*size, start, start+60, action,
-		vpcID, az, h, direction, next.eni, next.kind, nextAZ, nextVPC, name)
+		vpcID, az, h, direction, next.eni, next.kind, nextAZ, nextVPC, name, pod)
 }
 
 const tgwHeader = "version resource-type account-id tgw-id tgw-attachment-id tgw-src-vpc-account-id tgw-dst-vpc-account-id tgw-src-vpc-id tgw-dst-vpc-id " +

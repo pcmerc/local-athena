@@ -241,9 +241,9 @@ func listPrices(each, flag string) string {
 	return "AWS list prices of " + CostPricesAsOf + ", by each " + each + "'s region (" + flag + " for your own)"
 }
 
-// tgwRegion is where a transit gateway is: its flow log's region field,
-// else the folder its logs were in.
-const tgwRegion = `coalesce(region, NULLIF(regexp_extract(source_file, '/vpcflowlogs/([a-z]{2}(-[a-z]+)+-[0-9]+)/', 1), ''))`
+// flowRegion is where a flow log is, a transit gateway's or a VPC's: its
+// region field, else as its file's folder or its name says.
+const flowRegion = `coalesce(region, NULLIF(regexp_extract(source_file, '[/_]vpcflowlogs[/_]([a-z]{2}(-[a-z]+)+-[0-9]+)[/_]', 1), ''))`
 
 // tgwCost fills c in for a Transit Gateway table: each gateway's
 // attachments by the hour, and the GB sent into it. A flow is logged at
@@ -278,7 +278,7 @@ FROM f CROSS JOIN vpcs
        LEFT JOIN attached ON attached.tgw = f.tgw
        LEFT JOIN sends ON f.away AND sends.tgw = f.tgw AND sends.here = f.pair
 GROUP BY f.tgw, f.hour
-ORDER BY 1, 3`, sc.tbl.name, where, tgwRegion, tgwOut)
+ORDER BY 1, 3`, sc.tbl.name, where, flowRegion, tgwOut)
 	rows, err := e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err

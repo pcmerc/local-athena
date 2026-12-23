@@ -27,7 +27,8 @@ import (
 // sloParts are the filters that say which part of the logs an objective or
 // a rule is for. The others say how a request went (status, action, error),
 // or name someone (client_ip, actor), whom alerts and messages needn't name.
-var sloParts = []string{"group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag"}
+var sloParts = []string{"group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag",
+	"cluster", "namespace", "pod", "label"}
 
 const maxSLOPart = 512
 
@@ -159,6 +160,14 @@ func (f *DashboardFilter) setPart(key, v string) {
 		f.VPC = v
 	case "tag":
 		f.Tag = v
+	case "cluster":
+		f.Cluster = v
+	case "namespace":
+		f.Namespace = v
+	case "pod":
+		f.Pod = v
+	case "label":
+		f.Label = v
 	}
 }
 

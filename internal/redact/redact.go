@@ -514,7 +514,10 @@ var (
 	accountRe = regexp.MustCompile(`[0-9]{12,}`)
 	accessRe  = regexp.MustCompile(`\b(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA|AGPA)[A-Z0-9]{16}\b`)
 	ipv4Re    = regexp.MustCompile(`[0-9]{1,3}(?:\.[0-9]{1,3}){3}`)
-	ipv6Re    = regexp.MustCompile(`(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3})?(?:%[0-9a-z]+)?`)
+	// The names EC2 makes of an instance's address: ip-10-0-1-23.ec2.internal,
+	// ec2-203-0-113-25.compute-1.amazonaws.com.
+	dashedRe = regexp.MustCompile(`\b(?i:ip|ec2)((?:-[0-9]{1,3}){4})\b`)
+	ipv6Re   = regexp.MustCompile(`(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3})?(?:%[0-9a-z]+)?`)
 )
 
 // Text redacts free text.
@@ -571,6 +574,16 @@ func (r *Redactor) text(v string, s seen, ipPrefix string) string {
 	}
 	if strings.Count(v, ".") >= 3 {
 		v = replaceAddrs(ipv4Re, v, false, addr)
+	}
+	if strings.Count(v, "-") >= 4 {
+		v = dashedRe.ReplaceAllStringFunc(v, func(n string) string {
+			_, dashed, _ := strings.Cut(n, "-")
+			a, err := netip.ParseAddr(strings.ReplaceAll(dashed, "-", "."))
+			if err != nil {
+				return n
+			}
+			return addr(a)
+		})
 	}
 	return v
 }

@@ -51,6 +51,9 @@ var boardDims = map[string][]changeDim{
 		{key: "interface", label: "Network interface", expr: "interface_id", rates: true},
 		{key: "tag", label: "Tag", expr: vpcTag, rates: true},
 		{key: "next_hop", label: "Next hop", expr: "coalesce(" + vpcNextHop + ")"},
+		{key: "namespace", label: "Namespace", expr: "eks_pod_namespace", rates: true},
+		{key: "label", label: "Pod label", expr: vpcLabel, rates: true},
+		{key: "pod", label: "Pod", expr: "eks_pod_name", rates: true},
 		{key: "group", label: "Flow log", expr: "{group}", rates: true},
 	},
 	"netfw": {
@@ -99,6 +102,7 @@ func boardFiltered(f DashboardFilter) map[string]bool {
 		"level": f.Level != "", "function": f.Function != "", "stream": f.Stream != "", "pattern": f.Pattern != "",
 		"target": f.Target != "", "target_group": f.TargetGroup != "", "node": f.Node != "",
 		"attachment": f.Attachment != "", "vpc": f.VPC != "", "tag": f.Tag != "", "next_hop": f.NextHop != "",
+		"namespace": f.Namespace != "", "label": f.Label != "", "pod": f.Pod != "",
 	}
 }
 

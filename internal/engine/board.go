@@ -84,6 +84,10 @@ var boards = map[string]*boardSpec{
 			"interface": "interface_id",
 			"tag":       vpcTags,    // any of the tags a flow has
 			"next_hop":  vpcNextHop, // an interface, or what it is of
+			"cluster":   vpcCluster,
+			"namespace": "eks_pod_namespace",
+			"pod":       "eks_pod_name",
+			"label":     vpcLabels, // any of the labels its pod has
 		},
 	},
 	"netfw": {
@@ -137,7 +141,7 @@ var boardFilters = []struct{ key, what string }{
 	{"service", "service"}, {"event", "API call"}, {"actor", "caller"}, {"region", "region"}, {"error", "error"},
 	{"level", "level"}, {"function", "function"}, {"stream", "log stream"}, {"pattern", "message"}, {"request", "request ID"},
 	{"target_group", "target group"}, {"node", "load balancer node"}, {"attachment", "attachment"}, {"vpc", "VPC"},
-	{"tag", "tag"}, {"next_hop", "next hop"},
+	{"tag", "tag"}, {"next_hop", "next hop"}, {"cluster", "cluster"}, {"namespace", "namespace"}, {"pod", "pod"},
 }
 
 // boardQueries are the boards' queries, by kind.
@@ -147,7 +151,7 @@ var boardQueries = map[string]map[string]string{
 
 // boardOptional are the panels left out when they are empty, by kind: of
 // fields few logs have.
-var boardOptional = map[string][]string{"vpc": {"tags", "next_hops"}}
+var boardOptional = map[string][]string{"vpc": {"tags", "next_hops", "namespaces", "pods", "pod_labels"}}
 
 // boardLatest is what the latest panel keeps to, by kind: what was turned
 // away or went wrong.
@@ -215,6 +219,12 @@ func (f DashboardFilter) boardValue(key string) string {
 		return f.Tag
 	case "next_hop":
 		return f.NextHop
+	case "cluster":
+		return f.Cluster
+	case "namespace":
+		return f.Namespace
+	case "pod":
+		return f.Pod
 	}
 	return ""
 }
@@ -324,6 +334,10 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 		case "tag", "next_hop":
 			w = append(w, "coalesce("+lit(v)+" IN ("+col+"), false)")
 		case "label":
+			if col != "" { // the columns that hold a pod's
+				w = append(w, "coalesce("+lit(v)+" IN ("+col+"), false)")
+				continue
+			}
 			w = append(w, "coalesce(list_contains(list_transform(labels, lambda l: l.name), "+lit(v)+"), false)")
 		default:
 			w = append(w, col+" = "+lit(v))
@@ -483,7 +497,44 @@ var (
 	vpcTags    = strings.ReplaceAll(strings.Join(logformat.VPCTags, ", "), "-", "_")
 	vpcTag     = "coalesce(" + vpcTags + ")"
 	vpcNextHop = "next_hop_interface_id, next_hop_interface_type"
+	// vpcCluster is the name of the Amazon EKS cluster a flow's pod is in,
+	// from its ARN; vpcLabels are the columns of the pod's labels, and
+	// vpcLabel the one that names what it is of best. NULL in flow logs
+	// without version 12's fields, and for traffic that isn't a pod's.
+	vpcCluster = "NULLIF(regexp_extract(eks_cluster_arn, '[^/]+$'), '')"
+	vpcLabels  = strings.ReplaceAll(strings.Join(logformat.VPCPodLabels, ", "), "-", "_")
+	vpcLabel   = "coalesce(eks_label_app, eks_label_app_kubernetes_io_name, eks_label_app_kubernetes_io_instance, eks_label_app_kubernetes_io_component)"
 )
+
+// vpcByLabel counts the flows of each label of a pod in one pass, but for
+// what manages it (managed-by=Helm), which is no part of a cluster. The
+// labels with no field of their own come in alphabetical order, so the same
+// one may be in several.
+var vpcByLabel = func() string {
+	var value, sets, cols string
+	for _, f := range logformat.VPCPodLabels {
+		if strings.HasSuffix(f, "-managed-by") {
+			continue
+		}
+		c := strings.ReplaceAll(f, "-", "_")
+		value += " WHEN grouping(" + c + ") = 0 THEN " + c
+		sets += ", (" + c + ")"
+		cols += ", " + c
+	}
+	return `SELECT label, CAST(sum(p) AS BIGINT) AS pods, CAST(sum(n) AS BIGINT) AS flows, CAST(sum(rej) AS BIGINT) AS rejected,
+       round(sum(b) / 1e6, 1) AS mb, round(sum(sent) / 1e6, 1) AS mb_out
+FROM (
+  SELECT CASE` + value + ` END AS label, count(DISTINCT eks_pod_name) AS p, count(*) AS n,
+         count(*) FILTER (WHERE action = 'REJECT') AS rej, sum(bytes) AS b, sum(bytes) FILTER (WHERE flow_direction = 'egress') AS sent
+  FROM {t}
+  WHERE {where} AND coalesce(` + cols[2:] + `) IS NOT NULL
+  GROUP BY GROUPING SETS (` + sets[2:] + `)
+)
+WHERE label IS NOT NULL
+GROUP BY label
+ORDER BY sum(b) DESC, flows DESC, label
+LIMIT 20`
+}()
 
 // vpcByTag counts the flows of each tag's value in one pass: a flow with
 // two tags is in both rows.
@@ -522,6 +573,10 @@ var vpcQueries = map[string]string{
   count(*) FILTER (WHERE {cur} AND next_hop_interface_type IS NOT NULL) AS next_hops,
   sum(bytes) FILTER (WHERE {cur} AND action = 'ACCEPT' AND next_hop_interface_type IN ('nat_gateway', 'regional_nat_gateway')) AS nat_bytes,
   sum(bytes) FILTER (WHERE NOT ({cur}) AND action = 'ACCEPT' AND next_hop_interface_type IN ('nat_gateway', 'regional_nat_gateway')) AS prev_nat_bytes,
+  count(*) FILTER (WHERE {cur} AND eks_pod_name IS NOT NULL) AS pod_flows,
+  count(DISTINCT eks_pod_name) FILTER (WHERE {cur}) AS pods,
+  sum(bytes) FILTER (WHERE {cur} AND eks_pod_name IS NOT NULL AND action = 'ACCEPT') AS pod_bytes,
+  sum(bytes) FILTER (WHERE NOT ({cur}) AND eks_pod_name IS NOT NULL AND action = 'ACCEPT') AS prev_pod_bytes,
   count(*) FILTER (WHERE NOT ({cur})) AS prev_flows,
   count(*) FILTER (WHERE NOT ({cur}) AND action = 'REJECT') AS prev_rejected,
   sum(bytes) FILTER (WHERE NOT ({cur})) AS prev_bytes,
@@ -615,6 +670,31 @@ GROUP BY ALL
 ORDER BY sum(b) DESC, next_hop
 LIMIT 15`,
 
+	// The pods in Amazon EKS and their namespaces. A flow is of the pod at
+	// the interface it was logged at, so one between two pods is in both.
+	"namespaces": `SELECT eks_pod_namespace AS namespace, ` + vpcCluster + ` AS cluster, count(DISTINCT eks_pod_name) AS pods, count(*) AS flows,
+       count(*) FILTER (WHERE action = 'REJECT') AS rejected,
+       round(sum(bytes) / 1e6, 1) AS mb,
+       round(sum(bytes) FILTER (WHERE flow_direction = 'egress') / 1e6, 1) AS mb_out
+FROM {t}
+WHERE {where} AND eks_pod_namespace IS NOT NULL
+GROUP BY ALL
+ORDER BY sum(bytes) DESC, namespace, cluster
+LIMIT 15`,
+
+	"pods": `SELECT eks_pod_name AS pod, eks_pod_namespace AS namespace, ` + vpcCluster + ` AS cluster, any_value(` + vpcLabel + `) AS label, count(*) AS flows,
+       count(*) FILTER (WHERE action = 'REJECT') AS rejected,
+       round(sum(bytes) / 1e6, 1) AS mb,
+       round(sum(bytes) FILTER (WHERE flow_direction = 'egress') / 1e6, 1) AS mb_out,
+       round(sum(bytes) FILTER (WHERE az_id <> next_hop_az_id) / 1e6, 1) AS mb_other_az
+FROM {t}
+WHERE {where} AND eks_pod_name IS NOT NULL
+GROUP BY ALL
+ORDER BY sum(bytes) DESC, pod, namespace, cluster
+LIMIT 20`,
+
+	"pod_labels": vpcByLabel,
+
 	"interfaces": `SELECT interface_id AS interface, any_value(interface_type) AS type, any_value(` + vpcTag + `) AS tag, count(*) AS flows,
        count(*) FILTER (WHERE action = 'REJECT') AS rejected,
        round(sum(bytes) / 1e6, 1) AS mb,
@@ -627,7 +707,7 @@ LIMIT 15`,
 
 	"requests": `SELECT time, action, CAST(srcaddr AS VARCHAR) AS client_ip, srcport, dstaddr AS dest, dstport AS port,
        coalesce(protocol_name, CAST(protocol AS VARCHAR)) AS protocol, packets, bytes, interface_id AS interface,
-       ` + vpcTag + ` AS tag, coalesce(next_hop_interface_type, next_hop_interface_id) AS next_hop
+       ` + vpcTag + ` AS tag, eks_pod_name AS pod, coalesce(next_hop_interface_type, next_hop_interface_id) AS next_hop
 FROM {t}
 WHERE {where}{latest}
 ORDER BY time DESC

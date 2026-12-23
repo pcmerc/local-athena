@@ -299,6 +299,7 @@ type cli struct {
 	apigwPrice    string
 	wafPrice      string
 	tgwPrice      string
+	natPrice      string
 	latticePrice  string
 	netfwPrice    string
 	resolverPrice string
@@ -407,6 +408,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.logsPrice, "logs-price", "", "the CloudWatch Logs `price` the cost panel and the cost command use, in dollars a GB taken in, such as 0.5, or 0.25 for the Infrequent Access class (default: AWS's list prices of "+engine.CostPricesAsOf+", by each log group's region)")
 	fs.StringVar(&c.lambdaPrice, "lambda-price", "", "the Lambda `prices` the cost panel and the cost command use, in dollars a million requests and a GB-second, such as 0.2,0.0000133334 for functions on Arm (default: AWS's list prices of "+engine.CostPricesAsOf+" for x86 functions, by each one's region and the month's count)")
 	fs.StringVar(&c.tgwPrice, "tgw-price", "", "the Transit Gateway `prices` the cost panel and the cost command use, in dollars an attachment an hour and a GB sent into it, such as 0.05,0.02 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each gateway's region)")
+	fs.StringVar(&c.natPrice, "nat-price", "", "the NAT gateway `prices` the cost panel and the cost command use, in dollars an hour and a GB processed; then, if you like, a GB each way between Availability Zones, such as 0.045,0.045,0.01 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each gateway's region)")
 	fs.StringVar(&c.latticePrice, "lattice-price", "", "the VPC Lattice `prices` the cost panel and the cost command use, in dollars a service an hour, a GB and a million requests past the free ones, such as 0.025,0.025,0.1 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each service's region)")
 	fs.StringVar(&c.netfwPrice, "netfw-price", "", "the Network Firewall `prices` the cost panel and the cost command use, in dollars an endpoint an hour and a GB, such as 0.395,0.065; "+
 		"then, if you like, an endpoint an hour for TLS inspection, such as 0.395,0.065,0.38 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each firewall's region)")
@@ -1518,7 +1520,7 @@ func (c *cli) exportFlags(fs *flag.FlagSet) {
 func (c cli) costPrices() (*engine.CostPrices, error) {
 	if c.albPrice == "" && c.nlbPrice == "" && c.elbPrice == "" && c.cfPrice == "" && c.apigwPrice == "" &&
 		c.wafPrice == "" && c.logsPrice == "" && c.lambdaPrice == "" &&
-		c.tgwPrice == "" && c.latticePrice == "" && c.netfwPrice == "" && c.resolverPrice == "" {
+		c.tgwPrice == "" && c.latticePrice == "" && c.netfwPrice == "" && c.resolverPrice == "" && c.natPrice == "" {
 		return nil, nil
 	}
 	p := &engine.CostPrices{}
@@ -1560,6 +1562,11 @@ func (c cli) costPrices() (*engine.CostPrices, error) {
 	}
 	if c.lambdaPrice != "" {
 		if p.Lambda, err = engine.ParseLambdaPrice(c.lambdaPrice); err != nil {
+			return nil, err
+		}
+	}
+	if c.natPrice != "" {
+		if p.NAT, err = engine.ParseNATPrice(c.natPrice); err != nil {
 			return nil, err
 		}
 	}
