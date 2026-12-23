@@ -93,9 +93,11 @@ func checkAlertReport(c cli, targets []notify.Target) (alertReportSpec, error) {
 // wait for one.
 type alertReports struct {
 	alertReportSpec
-	dir  string // where they are kept, "" for nowhere
-	mail bool   // some go by mail
-	n    *notify.Notifier
+	dir string // where they are kept, "" for nowhere
+	// links are to the page that opens the ones kept, if there is one.
+	links alertLinks
+	mail  bool // some go by mail
+	n     *notify.Notifier
 
 	page  report.Page
 	stats func() engine.LoadStats
@@ -120,7 +122,7 @@ type alertJob struct {
 
 // newAlertReports is nil when none are asked for. The folder is made, and
 // tried, so that a wrong one is known now rather than at the first alert.
-func newAlertReports(s alertReportSpec, folder string, targets []notify.Target, n *notify.Notifier) (*alertReports, error) {
+func newAlertReports(s alertReportSpec, folder string, targets []notify.Target, n *notify.Notifier, links alertLinks) (*alertReports, error) {
 	if !s.on {
 		return nil, nil
 	}
@@ -144,11 +146,20 @@ func newAlertReports(s alertReportSpec, folder string, targets []notify.Target, 
 		f.Close()
 		os.Remove(f.Name())
 	}
-	r := &alertReports{alertReportSpec: s, dir: dir, n: n, ready: make(chan struct{}), queue: make(chan alertJob, 64), done: make(chan struct{}),
+	r := &alertReports{alertReportSpec: s, dir: dir, links: links, n: n, ready: make(chan struct{}), queue: make(chan alertJob, 64), done: make(chan struct{}),
 		mail: slices.ContainsFunc(targets, func(t notify.Target) bool { return t.Kind == notify.Email })}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	go r.run()
 	return r, nil
+}
+
+// served is the folder the web UI opens kept reports from: "" when there is
+// no address to open them at, as then no one is given a link to one.
+func (r *alertReports) served() string {
+	if r == nil || r.links.base == "" {
+		return ""
+	}
+	return r.dir
 }
 
 // start lets it make reports, from the web UI's own pages in this process.
@@ -233,7 +244,7 @@ func (r *alertReports) add(m *notify.Message, j alertJob, req report.Request) {
 		return
 	}
 	ext := filepath.Ext(rep.Name)
-	r.put(m, notify.File{Name: strings.TrimSuffix(rep.Name, ext) + "-" + r.ruleName(j.a) + ext, Text: rep.Text})
+	r.put(m, j.a.Table, notify.File{Name: strings.TrimSuffix(rep.Name, ext) + "-" + r.ruleName(j.a) + ext, Text: rep.Text})
 }
 
 // ruleName is an alert's rule in its report's name: two may fire on one
@@ -272,8 +283,8 @@ func (r *alertReports) make(ctx context.Context, req report.Request) (*report.Re
 	return rep, nil
 }
 
-// put attaches f to m, and keeps it in the folder.
-func (r *alertReports) put(m *notify.Message, f notify.File) {
+// put attaches f, on table, to m, and keeps it in the folder.
+func (r *alertReports) put(m *notify.Message, table string, f notify.File) {
 	f.Type = "text/html"
 	if r.markdown {
 		f.Type = "text/markdown"
@@ -301,8 +312,12 @@ func (r *alertReports) put(m *notify.Message, f notify.File) {
 		}
 		return
 	}
-	m.Saved = append(m.Saved, path)
-	eprintf("%s report: %s\n", stamp, termsafe.Line(path))
+	link := r.links.report(filepath.Base(path))
+	m.Saved = append(m.Saved, notify.Kept{Path: path, Link: link, Table: table})
+	if link != "" {
+		link = "\n  " + link
+	}
+	eprintf("%s report: %s%s\n", stamp, termsafe.Line(path), link)
 }
 
 // why says on the terminal what went wrong with what, and is what the
@@ -353,7 +368,7 @@ func (r *alertReports) sendDigest(ctx context.Context, d *engine.Digest, m notif
 			}
 			continue
 		}
-		r.put(&m, notify.File{Name: rep.Name, Text: rep.Text})
+		r.put(&m, t, notify.File{Name: rep.Name, Text: rep.Text})
 	}
 	r.n.SendTo(r.carries, m)
 }
@@ -410,7 +425,11 @@ func (r *alertReports) text() string {
 		to = append(to, "attached to the mail")
 	}
 	if r.dir != "" {
-		to = append(to, "kept in "+termsafe.Line(r.dir))
+		kept := "kept in " + termsafe.Line(r.dir)
+		if r.links.base != "" {
+			kept += ", each with a link that opens it"
+		}
+		to = append(to, kept)
 	}
 	return fmt.Sprintf("Each comes with an incident report, %s, %s.", what, strings.Join(to, " and "))
 }

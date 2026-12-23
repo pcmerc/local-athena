@@ -669,13 +669,14 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
    "message": "Resolved 5xx>2% after 20 s: …",
    "causes": ["40 of the 59 requests with a 5xx: `query failed: canceling statement due to lock timeout`, logged by `/ecs/demo-app`"],
    "reports": ["/srv/reports/incident-alb_logs-2026-12-19T08-20-2026-12-19T09-21-5xx-over-2.html"],
+   "report_links": ["https://athena.example.com:8643/#report=incident-alb_logs-2026-12-19T08-20-2026-12-19T09-21-5xx-over-2.html"],
    "link": "https://athena.example.com:8643/#dashboard&table=alb_logs&from=…&to=…&xfrom=…&xto=…"}
   ```
 
   `causes` is there when the logs say [what is behind
   it](#causes-in-alerts); the other destinations get the same lines under the
   message. `reports` is there with [`--alert-report-dir`](#a-report-with-each-alert),
-  and `link` with [an address to link to](#a-link-to-the-dashboard).
+  and `link` and `report_links` with [an address to link to](#a-link-to-the-dashboard).
   `state` is `firing`, `resolved`, or `test` from `notify-test` (and
   `digest` for the [daily digest](#daily-digest)). Put
   `slack:` or `json:` in front of the URL to pick the format yourself (for a
@@ -751,18 +752,19 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%' --n
   page that shows nothing until they sign in, and then opens what the link was
   about. That goes for you too: your own link works only on this computer, so
   add yourself to the team to open the ones in your alerts.
-- **Where it goes**: the team address, or `--sso-url` if you give one.
-  `--alert-link https://athena.example.com:8643/` says otherwise, when people
-  reach it by another name or through a proxy. Without team mode there is no
-  link unless you give an address: `--alert-link http://localhost:8642/` is
-  for alerts only you get. Any other address must be `https://`, as a page
-  opened over plain HTTP would send its token unencrypted.
+- **Where it goes**: the team address, or [`--team-url`](#team-mode) when people
+  reach it by another name or through a proxy. `--alert-link` says otherwise.
+  Without team mode there is no link unless you give it an address:
+  `--alert-link http://localhost:8642/` is for alerts only you get. Any other
+  address must be `https://`, as a page opened over plain HTTP would send its
+  token unencrypted.
 - `--alert-link off` leaves it out.
 - Slack, Discord and Teams show it as *Open the dashboard*, PagerDuty as a
   link on the incident, email and Opsgenie as the address, and JSON has it in
-  `link`. [Reports](#a-report-with-each-alert) link back to the same address.
+  `link`. The [report](#a-report-with-each-alert) kept of it is linked to next
+  to it, and links back to the same address.
 - A container can't tell what address it is reached at, so in Docker team
-  mode has no link until `--sso-url` or `--alert-link` says.
+  mode has no link until `--team-url` (or `--alert-link`) says.
 
 #### A report with each alert
 
@@ -778,9 +780,18 @@ local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-re
 ```
 
 - **Slack, Teams, Discord and JSON** can't carry a file. With
-  `--alert-report-dir` the reports are kept in that folder, and their
-  messages name the file (`Report: /srv/reports/incident-….html`). It works
-  with email too, or with no `--notify` at all.
+  `--alert-report-dir` the reports are kept in that folder, and the messages
+  link to them. It works with email too, or with no `--notify` at all.
+- **Open the report** in a message opens it in the web UI, at the address
+  [the dashboard's link](#a-link-to-the-dashboard) goes to: the team address, or
+  where `--alert-link` says. It holds no token either. Everyone on the team can
+  open it, with the link or sign-in they have, and the access log says who did.
+  **Download** saves the file, and its *Open in local-athena* goes on to the
+  dashboard. With no address to link to, the message names the file instead
+  (`Report: /srv/reports/incident-….html`), and the web UI opens none.
+- What the web UI opens is any file straight in that folder called
+  `incident-….html` or `incident-….md`, as reports are, so keep there only
+  what the team may see. It runs nothing in them and fetches nothing for them.
 - **PagerDuty and Opsgenie** are told at once, without a report.
 - **What it covers**: the alert's table, and its route if the rule has one,
   from about eleven times what the rule looks at (an hour at least, a day at
@@ -812,7 +823,9 @@ local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-re
     ghcr.io/pcmerc/local-athena --follow --alert '5xx>2%' --alert-report redacted --alert-report-dir /reports
   ```
 
-  The messages name the path inside the container.
+  The messages name the path inside the container. With
+  `--alert-link http://localhost:8642/` they link to the report instead, which
+  opens in your own page.
 
 #### Daily digest
 
@@ -1218,7 +1231,8 @@ Good to know:
   (`LOCAL_ATHENA_SOURCE=/data`, `LOCAL_ATHENA_HOST=0.0.0.0`,
   `LOCAL_ATHENA_NO_BROWSER=true`, `LOCAL_ATHENA_CACHE_DIR=/cache`,
   `LOCAL_ATHENA_QUERIES=/cache/queries`,
-  `LOCAL_ATHENA_ALLOWLIST=/cache/allowlist.txt`). Every
+  `LOCAL_ATHENA_ALLOWLIST=/cache/allowlist.txt`,
+  `LOCAL_ATHENA_TEAM_DIR=/cache/team`). Every
   flag works that way, e.g. `-e LOCAL_ATHENA_MEMORY_LIMIT=4GB`. A command run
   in the same container (`docker exec NAME /usr/local/bin/local-athena check`)
   leaves the settings of the web UI (following, alerts to send, the digest,
@@ -1286,9 +1300,9 @@ docker compose up -d
 | `ALERT`, `SLO`, `MAINTENANCE` | the rules, objectives and quiet hours, as `--alert`, `--slo` and `--maintenance` take them, separated by commas |
 | `NOTIFY` | where to send them, as [`--notify`](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook) takes it, with a space between several |
 | `DIGEST` | the time of the [daily digest](#daily-digest); UTC unless it names a zone |
-| `ALERT_LINK` | the address the [messages' links](#a-link-to-the-dashboard) open: `http://localhost:8642/` (or your `PORT`) if they are for you alone |
+| `ALERT_LINK` | the address the [messages' links](#a-link-to-the-dashboard) open: `http://localhost:8642/` (or your `PORT`) if they are for you alone. With [team mode](#team-mode-with-docker-compose) it is `TEAM_URL` unless you say otherwise |
 | `ALERT_REPORT` | `redacted` or `full`: an [incident report](#a-report-with-each-alert) with each, attached to email |
-| `REPORTS` | a folder on your machine to keep those reports in |
+| `REPORTS` | a folder on your machine to keep those reports in, which the messages link to |
 | `REPORTS_GROUP` | the group that folder is shared with, on Linux (below) |
 | `SMTP_HOST`, `SMTP_FROM`, `SMTP_USER`, `SMTP_PASSWORD` | the mail server for `email:`, the `LOCAL_ATHENA_SMTP_…` [variables](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook) |
 | `FOLLOW`, `FOLLOW_EVERY` | looking for new logs: on with `ALERT`, `NOTIFY` or `DIGEST` unless `FOLLOW=false`, every minute unless `FOLLOW_EVERY` says otherwise |
@@ -1312,6 +1326,58 @@ docker compose up -d
   `RESTART`, again and again), and the log says which and why.
 - `docker compose exec local-athena /usr/local/bin/local-athena check` checks
   the same rules at once, next to the running one.
+
+#### Team mode with Docker Compose
+
+[Team mode](#team-mode) shares the web UI with a few people over HTTPS, each
+with a link or a sign-in of their own. In `.env`, say which port your team
+reaches it at, and at what address:
+
+```ini
+TEAM=8643
+TEAM_URL=https://athena.example.com:8643/
+```
+
+```bash
+docker compose up -d
+```
+
+```bash
+docker compose exec local-athena /usr/local/bin/local-athena team add "Alice Ng"    # prints Alice's link, once
+```
+
+`docker compose logs` shows the certificate's fingerprint, for teammates to
+check. The other [`team` commands](#team-mode) work the same way, and so does
+the **Team** button on your own page, which stays on `localhost`.
+
+| Setting | |
+| --- | --- |
+| `TEAM` | the port on your machine for the team address, which turns team mode on: `8643`, or `192.168.1.20:8643` for one of its addresses only |
+| `TEAM_URL` | that address as your team's browsers have it: `https://athena.example.com:8643/`, or `https://192.168.1.20:8643/` with no name for it. Their links, [alerts' links](#a-link-to-the-dashboard), the self-signed certificate and single sign-on go by it, and `TEAM` needs it |
+| `TEAM_CERT`, `TEAM_KEY` | a certificate and its key (PEM files) from your own CA, in place of the self-signed one |
+| `TEAM_GROUP` | on Linux, the number of the group that can read `TEAM_KEY` (below) |
+| `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | [single sign-on](#single-sign-on). The redirect URI to give the provider is `TEAM_URL` and then `sso/callback` |
+| `SSO_VERIFIED_CLAIM` | the claim that says the address is verified: `xms_edov` for Entra ID |
+
+- The team list, its access log and the self-signed certificate are in the
+  cache volume, so they outlast the container, and `docker compose down -v`
+  deletes them.
+- On Linux the container reads `TEAM_KEY` as a user of its own (65532), by the
+  key's group:
+
+  ```bash
+  chmod 640 team.key && echo "TEAM_GROUP=$(id -g)" >> .env
+  ```
+
+  One group serves for this and for `REPORTS`: if `REPORTS_GROUP` is set, it is
+  the one used. Docker Desktop on macOS and Windows needs neither.
+- With `ALERT` and `NOTIFY` too, each message opens the dashboard for whoever on
+  the team clicks it, and with `ALERT_REPORT` and `REPORTS` the
+  [report](#a-report-with-each-alert) kept of it.
+- The access log has each request's address as the container sees it. With
+  Docker Desktop, and some other setups, that is Docker's own for everyone, and
+  then twenty wrong links in a minute from one person hold everyone off for the
+  rest of it.
 
 ## The browser UI
 
@@ -1708,6 +1774,8 @@ are; the buttons that share say *redacted* while it is on.
   is the route, such as `/users/{id}/orders`.
 - Reports leave out each panel's SQL (it holds the filters' values), and
   folders on this computer show only their last name.
+- A report [kept with an alert](#a-report-with-each-alert) is as it was made,
+  whatever this says: **Download** there asks first.
 - Copied curl commands keep the method, host and path pattern and tell you
   to put the real values back before running one.
 - A **redacted link** carries the labels in its filters. It opens the same
@@ -3155,6 +3223,13 @@ on: that check is what keeps someone else on the network from standing in
 for you. A new certificate (the first run, a new address, or the old one
 running out) has a new fingerprint, which the start-up message points out.
 
+**Another address.** When teammates reach it at something other than this
+computer's own address (a DNS name, a proxy in front, a container), say so with
+`--team-url https://athena.example.com:8643/`. Their links, [alerts'
+links](#a-link-to-the-dashboard) and single sign-on then use it, the team
+address answers to its name, and the self-signed certificate is made for it.
+[Docker Compose](#team-mode-with-docker-compose) has it as `TEAM_URL`.
+
 **Links.** `team add NAME` makes a person's link,
 `https://THIS-COMPUTER:8643/#token=…`, and shows it once. Send it to them
 privately: it is how local-athena knows who they are. Only a SHA-256 hash
@@ -3173,7 +3248,8 @@ local-athena team log --who Bob -n 100         # Bob's newest requests
 ```
 
 **Rights.** Everyone on the team sees the dashboards, the boards, traces,
-copy as curl, redacted copies and the saved queries. `--can` adds some of
+copy as curl, redacted copies, the saved queries and the
+[reports kept with alerts](#a-report-with-each-alert). `--can` adds some of
 these (`all`, the default, is the four; `view` is none):
 
 - **sql**: run their own SQL in the SQL view, and download the results.
@@ -3205,7 +3281,8 @@ link works only on `127.0.0.1`, and teammates' links only on the team
 address, so a link that leaks from one can't be used on the other.
 
 [Alerts](#a-link-to-the-dashboard) sent with `--notify` link to the team
-address, at the moment, table and route they are about.
+address, at the moment, table and route they are about, and to the
+[report](#a-report-with-each-alert) kept of each.
 
 **The access log** is `access.log` in the team folder, one JSON line per
 request: the time, who, their IP address, the request, its status and how
@@ -3239,16 +3316,16 @@ local-athena team email Bob bob@example.com    # Bob's link stops working; he si
 SSO_SECRET=… local-athena ./logs --team :8643 \
   --sso-issuer https://example.okta.com \
   --sso-client-id 0oa1b2c3d4e5 --sso-client-secret env:SSO_SECRET \
-  --sso-url https://athena.example.com:8643/
+  --team-url https://athena.example.com:8643/
 ```
 
-At start, local-athena prints the redirect URI to register with the
-provider. It is `--sso-url` (by default, the team address it prints) followed
-by `sso/callback`. Register local-athena with the provider as a web app (the
-authorization code flow) with that redirect URI and the `openid`, `email` and
-`profile` scopes. local-athena asks the provider for its settings and keys at
-the first sign-in, and again after a failure, so it starts even when the
-provider can't be reached.
+At start, local-athena prints the redirect URI to register with the provider.
+It is the team address it prints, which `--team-url` sets, followed by
+`sso/callback` (`--sso-url` gives sign-ins another address). Register
+local-athena with the provider as a web app (the authorization code flow) with
+that redirect URI and the `openid`, `email` and `profile` scopes. local-athena
+asks the provider for its settings and keys at the first sign-in, and again
+after a failure, so it starts even when the provider can't be reached.
 
 How a sign-in is checked:
 
@@ -3307,7 +3384,7 @@ local-athena as a public client with PKCE alone.
 - **Google**: create an OAuth client ID of type Web application. The issuer
   is `https://accounts.google.com`. Google takes only https redirect URIs on
   a host name, not an IP address (localhost aside). So give the team address
-  a DNS name, with `--sso-url https://athena.example.com:8643/`. The team
+  a DNS name, with `--team-url https://athena.example.com:8643/`. The team
   address then answers to that name, and its self-signed certificate
   covers it.
 
@@ -3733,10 +3810,11 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--metrics`, `--metrics-token` | off | serve [Prometheus metrics](#prometheus-metrics) at `/metrics`, behind a bearer token from `env:NAME` or a file (else a new one, printed); the token opens nothing else |
 | `--ask` | off | web UI: a box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions, never log data (see [Asking Claude for a query](#asking-claude-for-a-query)) |
 | `--team` | off | also serve the web UI at this address (`:8643`, `192.168.1.20:8643`), over HTTPS only, to the people on the team list, each with their own link and rights; every request there is logged (see [Team mode](#team-mode)) |
+| `--team-url` | this computer's address on the network | with `--team`: the team address as browsers reach it, such as `https://athena.example.com:8643/`: by a DNS name, through a proxy or in a container |
 | `--team-cert`, `--team-key` | a self-signed certificate | with `--team`, the certificate and key (PEM) to serve |
 | `--team-dir` | `local-athena/team` in your config folder | where the team list, its access log and the self-signed certificate are kept |
 | `--sso-issuer`, `--sso-client-id`, `--sso-client-secret` | off | with `--team`: teammates with an email address on the team list sign in with this OpenID Connect provider instead of a link; the secret from `env:NAME` or a file (see [Single sign-on](#single-sign-on)) |
-| `--sso-url` | the team address | with `--sso-issuer`: the team address as browsers reach it, such as `https://athena.example.com:8643/`; its `sso/callback` is the redirect URI |
+| `--sso-url` | the team address | with `--sso-issuer`: the team address as browsers reach it to sign in, if it isn't `--team-url`; its `sso/callback` is the redirect URI |
 | `--sso-verified-claim` | `email_verified` | with `--sso-issuer`: the ID token claim that says the address is verified (Entra ID: `xms_edov`) |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
 | `--redact` | off | redact what `-e`, `--repl`, `export` and `report` write, as the browser's [redacted copies](#redacted-copies) are |
@@ -3764,9 +3842,9 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--cloudtrail-marks` | infrastructure changes | CloudTrail calls to mark on the charts, as `service:Call` rules (`*` matches anything); `+` before each adds to the defaults; `off` for none (see [The browser UI](#the-browser-ui)) |
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once; up to `24h`) |
 | `--alert-causes` | on | with `--alert`, `--slo` or `--digest`: say [what is behind](#causes-in-alerts) 5xx, 4xx and slow requests, from the application's and the health check logs loaded with them; `--alert-causes=false` leaves it out |
-| `--alert-link` | the team address, with `--team` | with `--notify`: the web UI's address as those who get the messages reach it, for the [link to the dashboard](#a-link-to-the-dashboard) in each; `off` for none |
+| `--alert-link` | the team address, with `--team` | with `--notify`: the web UI's address as those who get the messages reach it, for the [links to the dashboard](#a-link-to-the-dashboard) and the report in each; `off` for none |
 | `--alert-report` | | with `--follow` and `--alert`, `--slo` or `--digest`: an [incident report with each alert](#a-report-with-each-alert) and the digest, `full` or `redacted`, attached to email; `,md` after it for Markdown |
-| `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, named in the messages that can't carry one |
+| `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, which the messages [link to](#a-report-with-each-alert), or name |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |

@@ -13,10 +13,10 @@ import (
 	"github.com/pcmerc/local-athena/internal/server"
 )
 
-// The link in each alert and digest (--alert-link): the dashboard, on the
-// alert's table and route, over the stretch of the logs it is about. It
-// holds no token: who opens it needs their own link or sign-in, as for any
-// other page.
+// The links in each alert and digest (--alert-link): the dashboard, on the
+// alert's table and route, over the stretch of the logs it is about, and
+// the report that was kept of it (--alert-report-dir). They hold no token:
+// who opens one needs their own link or sign-in, as for any other page.
 
 // alertLinks makes the links to one address.
 type alertLinks struct{ base string } // https://host:port, "" for no links
@@ -26,8 +26,8 @@ type alertLinks struct{ base string } // https://host:port, "" for no links
 var linkHost = regexp.MustCompile(`^[A-Za-z0-9._:\[\]-]+$`)
 
 // newAlertLinks is where links go: what --alert-link says, or the team
-// address. inContainer: the team address made of this machine's own is the
-// container's, which nobody outside reaches.
+// address: --team-url's, or one made of this machine's own. inContainer:
+// that one is the container's, which nobody outside reaches.
 func newAlertLinks(c cli, inContainer bool) (alertLinks, error) {
 	switch v := strings.TrimSpace(c.alertLink); strings.ToLower(v) {
 	case "off", "none", "false":
@@ -36,8 +36,8 @@ func newAlertLinks(c cli, inContainer bool) (alertLinks, error) {
 		base := ""
 		switch {
 		case c.teamAddr == "":
-		case c.ssoURL != "":
-			base = c.ssoURL
+		case teamAddress(c) != "":
+			base = teamAddress(c)
 		case !inContainer:
 			base = server.TeamAddressURL(c.teamAddr)
 		}
@@ -81,6 +81,15 @@ func (l alertLinks) digest(d *engine.Digest) string {
 		req.Table = t[0]
 	}
 	return l.base + "/" + dashboardHash(req)
+}
+
+// report is the link to the kept report called name, "" without an address
+// or for a name the page doesn't open.
+func (l alertLinks) report(name string) string {
+	if l.base == "" || !server.IsReportName(name) {
+		return ""
+	}
+	return l.base + "/#report=" + name
 }
 
 // dashboardHash is what follows the page's address to open req there, as
@@ -153,7 +162,7 @@ func digestTables(d *engine.Digest) []string {
 func (l alertLinks) text(c cli, inContainer bool) string {
 	switch {
 	case l.base == "" && c.teamAddr != "" && inContainer && c.alertLink == "":
-		return "They carry no link to the dashboard: in a container, say where teammates reach it with --alert-link https://…"
+		return "They carry no link to the dashboard: in a container, say where teammates reach it with --team-url https://…"
 	case l.base == "":
 		return ""
 	}

@@ -81,8 +81,17 @@ func discordText(m Message) string {
 	}
 	// <…> around the address: nothing in it ends the link, and no preview.
 	link := ""
-	if m.Link != "" && len(m.Link) <= discordMax/2 {
-		link = "\n[" + linkText + "](<" + m.Link + ">)"
+	for i, l := range m.links() {
+		s := "[" + discordEscape(l.text) + "](<" + l.url + ">)"
+		if len(link)+len(s) > discordMax/2 {
+			link += fmt.Sprintf("\n… and %d more links", len(m.links())-i)
+			break
+		}
+		if i == 0 {
+			link = "\n" + s
+		} else {
+			link += " · " + s
+		}
 	}
 	var b strings.Builder
 	for i, l := range lines {

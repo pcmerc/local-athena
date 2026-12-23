@@ -44,7 +44,7 @@ func TestLink(t *testing.T) {
 	if s := discordText(long); len([]rune(s)) > discordMax || !strings.HasSuffix(s, "more lines\n[Open the dashboard](<"+link+">)") {
 		t.Errorf("discord, long: %d: %s", len([]rune(s)), s[max(0, len(s)-200):])
 	}
-	if _, rest := m.plainText(true, true); rest[len(rest)-1] != "Dashboard: "+link {
+	if _, rest := m.plainText(true, m.links()); rest[len(rest)-1] != "Dashboard: "+link {
 		t.Errorf("mail: %q", rest)
 	}
 	field := func(b []byte, err error, path ...any) any {
@@ -102,5 +102,81 @@ func TestLink(t *testing.T) {
 		if b, err := m.body(k); err != nil || strings.Contains(strings.ToLower(string(b)), "dashboard") || strings.Contains(string(b), `"link"`) {
 			t.Errorf("%s: %s, %v", k, b, err)
 		}
+	}
+}
+
+// A kept report that opens in the web UI is linked to, next to the
+// dashboard, rather than named; several are told apart by their tables.
+func TestReportLinks(t *testing.T) {
+	const base = "https://athena.example.com:8643/"
+	kept := func(table string) Kept {
+		return Kept{Path: "/reports/incident-" + table + ".html", Link: base + "#report=incident-" + table + ".html", Table: table}
+	}
+	m := Message{State: "firing", Rule: "5xx>2%", Table: "alb_logs", Text: "Alert 5xx>2%: 5xx 3.4%", Link: base + "#dashboard", Saved: []Kept{kept("alb_logs")}}
+	const link = base + "#report=incident-alb_logs.html"
+
+	if s := slackText(m); !strings.HasSuffix(s, "\n<"+base+"#dashboard|Open the dashboard> · <"+link+"|Open the report>") || strings.Contains(s, "/reports/") {
+		t.Errorf("slack: %s", s)
+	}
+	if s := discordText(m); !strings.HasSuffix(s, "\n[Open the dashboard](<"+base+"#dashboard>) · [Open the report](<"+link+">)") || strings.Contains(s, "/reports/") {
+		t.Errorf("discord: %s", s)
+	}
+	_, rest := m.plainText(true, m.links())
+	if n := len(rest); n < 2 || rest[n-2] != "Dashboard: "+base+"#dashboard" || rest[n-1] != "Report: "+link {
+		t.Errorf("mail: %q", rest)
+	}
+	var p struct {
+		Reports []string
+		Links   []string `json:"report_links"`
+	}
+	js, err := m.body(JSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(js, &p); err != nil || !slices.Equal(p.Reports, []string{"/reports/incident-alb_logs.html"}) || !slices.Equal(p.Links, []string{link}) {
+		t.Errorf("json: %v %s", err, js)
+	}
+	type button struct{ Title, URL string }
+	card := func(m Message) (buttons []button, text string) {
+		t.Helper()
+		b, err := teamsBody(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v struct {
+			Attachments []struct{ Content struct{ Actions []button } }
+		}
+		if err := json.Unmarshal(b, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v.Attachments[0].Content.Actions, string(b)
+	}
+	if got, _ := card(m); !slices.Equal(got, []button{{"Open the dashboard", base + "#dashboard"}, {"Open the report", link}}) {
+		t.Errorf("teams: %v", got)
+	}
+
+	// A digest's: more than Teams has buttons for, or Discord room.
+	m.State, m.Lines, m.Saved = "digest", []string{"Daily digest"}, nil
+	for i := range 40 {
+		m.Saved = append(m.Saved, kept("t"+strings.Repeat("x", i)))
+	}
+	if s := slackText(m); !strings.Contains(s, "|Report on t> · <") || !strings.HasSuffix(s, "|Report on t"+strings.Repeat("x", 39)+">") {
+		t.Errorf("slack, many: %s", s)
+	}
+	if got, text := card(m); len(got) != maxTeamsButtons || got[1].Title != "Report on t" || got[5].Title != "Report on txxxx" ||
+		!strings.Contains(text, "Report on txxxxx: "+base+"#report=incident-txxxxx.html") || strings.Contains(text, "Report on txxxx: ") {
+		t.Errorf("teams, many: %v %s", got, text)
+	}
+	if s := discordText(m); len([]rune(s)) > discordMax || !strings.HasSuffix(s, "more links") || strings.Count(s, "](<") < 5 {
+		t.Errorf("discord, many: %d: %s", len([]rune(s)), s)
+	}
+
+	// A table's name is text, whatever is in it.
+	m.Saved = []Kept{kept("a"), {Path: "/r", Link: link, Table: "b|c>](x)<!here>"}}
+	if s := slackText(m); !strings.HasSuffix(s, "<"+link+"|Report on b-c&gt;](x)&lt;!here&gt;>") {
+		t.Errorf("slack, a name: %s", s)
+	}
+	if s := discordText(m); strings.Contains(s, "c>](x)") {
+		t.Errorf("discord, a name: %s", s)
 	}
 }

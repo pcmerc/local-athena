@@ -225,17 +225,59 @@ type Message struct {
 	Data  any
 	// Files go with it: mail has them attached, and nothing else can. Saved
 	// are the files kept on this machine, which every message but a page to
-	// PagerDuty or Opsgenie names; NoFile says why there is none.
+	// PagerDuty or Opsgenie links to or names; NoFile says why there is none.
 	Files  []File
-	Saved  []string
+	Saved  []Kept
 	NoFile string
 	// Link opens the dashboard at what it is about: an http(s) address with
 	// nothing in it that ends a link in any of the services' text.
 	Link string
 }
 
-// linkText is what a link is called where it can have a name.
-const linkText = "Open the dashboard"
+// Kept is a report kept on this machine.
+type Kept struct {
+	Path string
+	// Link opens it in the web UI, "" where that can't be: an address as
+	// Message.Link is.
+	Link  string
+	Table string // what it is on
+}
+
+// linkText and reportText are what the links are called where they can have
+// a name.
+const (
+	linkText   = "Open the dashboard"
+	reportText = "Open the report"
+)
+
+// A link is one of a message's: its name as a button or a link, and as the
+// label of an address in plain text.
+type link struct{ text, label, url string }
+
+// links are the message's: the dashboard, then the reports.
+func (m Message) links() []link {
+	var out []link
+	if m.Link != "" {
+		out = append(out, link{linkText, "Dashboard", m.Link})
+	}
+	return append(out, m.reportLinks()...)
+}
+
+// reportLinks are the reports', named by their tables if there are several.
+func (m Message) reportLinks() []link {
+	var out []link
+	for _, k := range m.Saved {
+		if k.Link != "" {
+			l := link{reportText, "Report", k.Link}
+			if len(m.Saved) > 1 && k.Table != "" {
+				l.text = "Report on " + k.Table
+				l.label = l.text
+			}
+			out = append(out, l)
+		}
+	}
+	return out
+}
 
 // A File is an attachment.
 type File struct {
@@ -245,7 +287,7 @@ type File struct {
 }
 
 // fileLines name the message's files, a line each: attached is whether they
-// are on it.
+// are on it. Those with a link are among links instead.
 func (m Message) fileLines(attached bool) []string {
 	var out []string
 	if attached {
@@ -253,8 +295,10 @@ func (m Message) fileLines(attached bool) []string {
 			out = append(out, "Attached: `"+strings.ReplaceAll(f.Name, "`", "'")+"`")
 		}
 	}
-	for _, p := range m.Saved {
-		out = append(out, "Report: `"+strings.ReplaceAll(p, "`", "'")+"`")
+	for _, k := range m.Saved {
+		if k.Link == "" {
+			out = append(out, "Report: `"+strings.ReplaceAll(k.Path, "`", "'")+"`")
+		}
 	}
 	if m.NoFile != "" {
 		out = append(out, "No report: "+m.NoFile)
@@ -278,7 +322,8 @@ type payload struct {
 	Source        string   `json:"source,omitempty"`
 	Message       string   `json:"message"`
 	Digest        any      `json:"digest,omitempty"`
-	Reports       []string `json:"reports,omitempty"` // the files kept
+	Reports       []string `json:"reports,omitempty"`      // the files kept
+	ReportLinks   []string `json:"report_links,omitempty"` // and where they open
 	Link          string   `json:"link,omitempty"`
 }
 
@@ -291,7 +336,13 @@ func (m Message) body(k Kind) ([]byte, error) {
 		})
 	}
 	p := payload{Type: "alert", State: m.State, Rule: m.Rule, Table: m.Table, Value: m.Value,
-		Detail: m.Detail, Peak: m.Peak, Causes: m.Causes, At: m.At.UTC().Format(time.RFC3339), Source: m.Source, Message: m.Text, Reports: m.Saved, Link: m.Link}
+		Detail: m.Detail, Peak: m.Peak, Causes: m.Causes, At: m.At.UTC().Format(time.RFC3339), Source: m.Source, Message: m.Text, Link: m.Link}
+	for _, k := range m.Saved {
+		p.Reports = append(p.Reports, k.Path)
+	}
+	for _, l := range m.reportLinks() {
+		p.ReportLinks = append(p.ReportLinks, l.url)
+	}
 	if m.State == "digest" {
 		p.Type, p.Message, p.Digest = "digest", strings.Join(m.Lines, "\n"), m.Data
 	}
@@ -348,8 +399,12 @@ func slackText(m Message) string {
 	if m.Source != "" {
 		fmt.Fprintf(&b, "\nLogs: `%s`", strings.ReplaceAll(e(m.Source), "`", "'"))
 	}
-	if m.Link != "" {
-		b.WriteString("\n<" + e(m.Link) + "|" + linkText + ">")
+	for i, l := range m.links() {
+		sep := " · "
+		if i == 0 {
+			sep = "\n"
+		}
+		b.WriteString(sep + "<" + e(l.url) + "|" + strings.ReplaceAll(e(l.text), "|", "-") + ">")
 	}
 	return b.String()
 }
@@ -357,11 +412,11 @@ func slackText(m Message) string {
 // plain is m as plain text, for Teams and Discord: a heading, then a line
 // each of what follows it. What came from the logs is in backticks, as in
 // the digest's lines.
-func (m Message) plain() (head string, rest []string) { return m.plainText(false, false) }
+func (m Message) plain() (head string, rest []string) { return m.plainText(false, nil) }
 
 // plainText is plain, for a message that has its files attached or not, and
-// one that shows its link as an address in its text or not.
-func (m Message) plainText(attached, link bool) (head string, rest []string) {
+// with links as addresses in its text.
+func (m Message) plainText(attached bool, links []link) (head string, rest []string) {
 	switch m.State {
 	case "digest":
 		if len(m.Lines) > 0 {
@@ -403,8 +458,8 @@ func (m Message) plainText(attached, link bool) (head string, rest []string) {
 	if m.Source != "" {
 		rest = append(rest, "Logs: `"+strings.ReplaceAll(m.Source, "`", "'")+"`")
 	}
-	if link && m.Link != "" {
-		rest = append(rest, "Dashboard: "+m.Link)
+	for _, l := range links {
+		rest = append(rest, l.label+": "+l.url)
 	}
 	return head, rest
 }

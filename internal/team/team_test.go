@@ -315,7 +315,7 @@ func TestLoadCert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := LoadCert(filepath.Join(dir, certFile), filepath.Join(dir, keyFile))
+	c, err := LoadCert(filepath.Join(dir, certFile), filepath.Join(dir, keyFile), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,11 +324,20 @@ func TestLoadCert(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" {
 		os.Chmod(filepath.Join(dir, keyFile), 0o640)
-		if c, err := LoadCert(filepath.Join(dir, certFile), filepath.Join(dir, keyFile)); err != nil || c.Warning == "" {
+		if c, err := LoadCert(filepath.Join(dir, certFile), filepath.Join(dir, keyFile), false); err != nil || c.Warning == "" {
 			t.Errorf("no warning for a key others can read: %v", err)
 		}
+		// Shared with a container by its group: no warning, unless everyone
+		// can read it.
+		if c, err := LoadCert(filepath.Join(dir, certFile), filepath.Join(dir, keyFile), true); err != nil || c.Warning != "" {
+			t.Errorf("a key its group reads: %v, %s", err, c.Warning)
+		}
+		os.Chmod(filepath.Join(dir, keyFile), 0o644)
+		if c, err := LoadCert(filepath.Join(dir, certFile), filepath.Join(dir, keyFile), true); err != nil || !strings.Contains(c.Warning, "chmod 640") {
+			t.Errorf("a key everyone reads: %v, %q", err, c.Warning)
+		}
 	}
-	if _, err := LoadCert(filepath.Join(dir, "nope.pem"), filepath.Join(dir, keyFile)); err == nil {
+	if _, err := LoadCert(filepath.Join(dir, "nope.pem"), filepath.Join(dir, keyFile), false); err == nil {
 		t.Error("loaded a missing certificate")
 	}
 }

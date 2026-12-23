@@ -1741,6 +1741,7 @@
     const get = (k) => { const v = p.get(k); return v != null && v.length <= LINK_MAX ? v : ""; };
     if (p.has("trace")) return { view: "trace", trace: cleanTrace({ table: get("table"), id: get("id"), time: get("time"), client: get("client") }) };
     if (p.has("client")) return { view: "client", client: cleanClient(get("ip")) };
+    if (p.has("report")) return { view: "report", report: cleanReport(get("report")) };
     if (!p.has("dashboard")) return null;
     const s = { ...DASH_DEFAULT, filter: {} };
     s.table = get("table");
@@ -1777,6 +1778,8 @@
   // reads it again. A redacted link's label (client-…, ip-…) passes too.
   const cleanClient = (v) => typeof v === "string" && v.trim().length <= 64 && /^[0-9A-Za-z.:[\]%-]+$/.test(v.trim()) ? v.trim() : "";
   const clientLink = (c) => "#client" + (c ? "&ip=" + linkEnc(c) : "");
+  // A kept report's name, as the messages of alerts link to it.
+  const cleanReport = (v) => typeof v === "string" && /^incident-[A-Za-z0-9][A-Za-z0-9._-]{0,220}\.(html|md)$/.test(v) ? v : "";
   function traceLink(t) {
     const parts = ["trace"];
     if (t) for (const k of ["table", "id", "time", "client"]) if (t[k]) parts.push(k + "=" + linkEnc(k === "time" ? t[k].replace(" ", "T") : t[k]));
@@ -1785,6 +1788,16 @@
   const startLink = readLink(location.hash);
   let traceReq = startLink && startLink.view === "trace" ? startLink.trace : cleanTrace(store.get("trace", null));
   let clientReq = startLink && startLink.view === "client" ? startLink.client : cleanClient(store.get("client", ""));
+  // The report on show. It is kept for as long as signing in may take, which
+  // loads the page again without the link; a later visit starts elsewhere.
+  let reportReq = (() => {
+    if (startLink) return startLink.view === "report" ? startLink.report : "";
+    const r = store.get("report", null);
+    return r && Date.now() - r.at < 15 * 60e3 && r.at <= Date.now() ? cleanReport(r.name) : "";
+  })();
+  let reportLinked = !!startLink && startLink.view === "report"; // a link asked for one, whole or not
+  const keepReport = () => store.set("report", reportReq ? { name: reportReq, at: Date.now() } : null);
+  if (reportLinked) keepReport();
 
   let dash = startLink && startLink.dash ? startLink.dash : Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
   if (!dash.filter || typeof dash.filter !== "object") dash.filter = {};
@@ -1808,7 +1821,8 @@
   // writeLink puts the current view in the address bar, without adding to
   // the browser's history (Back in the dashboard steps through that).
   function writeLink() {
-    const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : view === "client" ? clientLink(clientReq) : dashLink(dash, linkMarks);
+    const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : view === "client" ? clientLink(clientReq) :
+      view === "report" ? "#report=" + reportReq : dashLink(dash, linkMarks);
     if (location.hash !== h) history.replaceState(history.state, "", h);
   }
   // A link pasted into the address bar of an open page.
@@ -1829,6 +1843,11 @@
       clientReq = link.client;
       if (clientReq) store.set("client", clientReq);
       clientStale = true;
+    }
+    if (link.view === "report" && (link.report !== reportReq || !reportReq)) {
+      reportReq = link.report;
+      reportLinked = reportStale = true;
+      keepReport();
     }
     setView(link.view);
   });
@@ -2477,7 +2496,8 @@
     row("Compared with", rangeText(r.prevFrom, r.prevTo) + (r.compareNote ? ` (${r.compareNote})` : ""));
     row("Filters", ...(r.filters.length ? r.filters.map(([k, v]) => el("span", { class: "chip" },
       el("span", { class: "k", text: k + ":" }), " ", el("span", { class: "v", text: v }))) : ["none"]));
-    row("Dashboard", el("a", { href: r.link, text: "Open in local-athena" }), " (while it runs, with these logs)");
+    // _top: opened from the web UI, the report is in a frame.
+    row("Dashboard", el("a", { href: r.link, target: "_top", text: "Open in local-athena" }), " (while it runs, with these logs)");
     row("Generated", isoMin(r.generated) + " UTC by local-athena");
     if (r.redacted) row("Redacted", REDACTED_NOTE);
     if (r.approx) row("≈", "Percentiles read from per-minute summaries, within a few percent; the counts are exact");
@@ -6124,6 +6144,64 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (e.key === "Escape" && view === "client" && !$("client-back").disabled && e.target !== $("client-ip")) $("client-back").click();
   });
 
+  // -------------------------------------------------------- kept reports
+  // The report an alert's message links to, one of those --alert-report-dir
+  // keeps. It is a page of its own, shown in a frame that runs no script and
+  // can't reach this one: the form asks for it with the token, as a download
+  // does, so no address has the token in it.
+  let reportStale = true, reportSeq = 0;
+  function sendReportForm(target, download) {
+    const f = $("report-form");
+    f.action = "/api/reports/" + encodeURIComponent(reportReq);
+    f.target = target;
+    f.elements.token.value = TOKEN;
+    f.elements.download.value = download ? "1" : "";
+    f.submit();
+    f.elements.token.value = "";
+  }
+  async function loadReport() {
+    reportStale = false;
+    const seq = ++reportSeq, name = reportReq;
+    const show = (info, err) => {
+      $("report-name").textContent = info ? info.name : "";
+      $("report-status").textContent = info ? "kept " + isoMin(new Date(info.at)) + " UTC" : "";
+      $("report-error").textContent = err || "";
+      $("report-error-wrap").classList.toggle("hidden", !err);
+      $("report-frame").classList.toggle("hidden", !info);
+      $("report-link").disabled = $("report-save").disabled = !info;
+    };
+    show(null, "");
+    if (!name) return show(null, "That isn't a link to a report: open the one in the message again, all of it.");
+    $("report-status").textContent = "opening…";
+    try {
+      const info = await api("/api/reports/" + encodeURIComponent(name));
+      if (seq !== reportSeq) return;
+      // A new frame each time, so that Back doesn't go through the reports
+      // the last one showed.
+      const old = $("report-frame"), frame = old.cloneNode(false);
+      old.replaceWith(frame);
+      show(info, "");
+      sendReportForm("report-frame", false);
+    } catch (e) {
+      if (seq !== reportSeq) return;
+      show(null, e.message.charAt(0).toUpperCase() + e.message.slice(1) + (/[.!?]$/.test(e.message) ? "" : "."));
+      reportStale = true; // asked again on coming back to it
+    }
+  }
+  $("report-save").addEventListener("click", () => {
+    if (redactOn && !window.confirm("Redact doesn't change a report that was kept: it is saved as it was made. One made redacted says so at its top.\n\nSave it?")) return;
+    sendReportForm("_self", true);
+  });
+  $("report-link").addEventListener("click", async () => {
+    const url = location.origin + location.pathname + "#report=" + reportReq;
+    try {
+      await navigator.clipboard.writeText(url);
+      flash($("report-link"), "Link copied");
+    } catch {
+      window.prompt("Copy this link:", url);
+    }
+  });
+
   // ----------------------------------------------------------- text size
   // The ids match html[data-text-size] in style.css, which scales every font
   // size (and the widths sized around text) by --ts; pct is for the menu.
@@ -6213,7 +6291,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   let view = startLink ? startLink.view : store.get("view", "dashboard");
   if (startLink) store.set("view", view); // for after signing in, which loads the page again
   function setView(v) {
-    if (!["dashboard", "trace", "client", "sql"].includes(v)) v = "dashboard";
+    if (!["dashboard", "trace", "client", "sql", "report"].includes(v) || v === "report" && !reportReq && !reportLinked) v = "dashboard";
     if (v === "dashboard" && noDashboard) v = noTrace ? "sql" : "trace";
     if (v === "trace" && noTrace) v = "sql";
     view = v;
@@ -6224,8 +6302,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("view-sql").classList.toggle("hidden", v !== "sql");
     $("view-trace").classList.toggle("hidden", v !== "trace");
     $("view-client").classList.toggle("hidden", v !== "client");
+    $("view-report").classList.toggle("hidden", v !== "report");
     if (v === "trace") { if (traceStale) loadTrace(); else renderTraceControls(); }
     if (v === "client") { if (clientStale) loadClient(); else renderClientControls(); }
+    if (v === "report") {
+      document.querySelector('.view-btn[data-view="report"]').classList.remove("hidden");
+      if (reportStale) loadReport();
+    }
     if (v === "dashboard" && dashStale) loadDashboard();
     else if (v === "dashboard" && dashData) renderCharts();
     if (v === "sql") { refresh(); ed.focus(); }

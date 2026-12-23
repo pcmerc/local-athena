@@ -293,6 +293,7 @@ type cli struct {
 	redact      bool
 
 	teamAddr string
+	teamURL  string
 	teamCert string
 	teamKey  string
 	teamDir  string
@@ -356,9 +357,9 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack, Teams or Discord webhook, or any other HTTPS URL as JSON (slack:, teams:, discord: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
-	fs.StringVar(&c.alertReport, "alert-report", "", "with --follow and --alert, --slo or --digest: make the incident report the page's Report menu saves for each alert, when it starts and when it resolves, and for each table of the digest, and attach it to what --notify email: sends; `full`, with everything as logged, or redacted, as the page's redacted reports are; add ,md for Markdown instead of a page. The other destinations' messages name the file with --alert-report-dir")
-	fs.StringVar(&c.alertReportDir, "alert-report-dir", "", "with --alert-report: keep the reports in this `folder` (made if it isn't there; nothing in it is ever removed), and name each in the messages that can't carry it")
-	fs.StringVar(&c.alertLink, "alert-link", "", "with --notify: the web UI's `address` as those who get the messages reach it, such as https://athena.example.com:8643/: each alert and digest then links to the dashboard there, at the moment and the table it is about; or off (default: the team address, with --team). The link holds no token: people open it with their own link or sign-in")
+	fs.StringVar(&c.alertReport, "alert-report", "", "with --follow and --alert, --slo or --digest: make the incident report the page's Report menu saves for each alert, when it starts and when it resolves, and for each table of the digest, and attach it to what --notify email: sends; `full`, with everything as logged, or redacted, as the page's redacted reports are; add ,md for Markdown instead of a page. The other destinations' messages link to the report, or name its file, with --alert-report-dir")
+	fs.StringVar(&c.alertReportDir, "alert-report-dir", "", "with --alert-report: keep the reports in this `folder` (made if it isn't there; nothing in it is ever removed), and link to each in the messages, for the web UI to open, or name it where they have no link (see --alert-link)")
+	fs.StringVar(&c.alertLink, "alert-link", "", "with --notify: the web UI's `address` as those who get the messages reach it, such as https://athena.example.com:8643/: each alert and digest then links to the dashboard there, at the moment and the table it is about, and to the report --alert-report-dir kept of it; or off (default: the team address, with --team). The links hold no token: people open them with their own link or sign-in")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
 	fs.StringVar(&c.ctMarks, "cloudtrail-marks", "", "CloudTrail calls to mark on the charts, as `service:Call` rules, comma-separated (* matches anything): they replace the defaults (infrastructure changes), with + before each they add to them, and off marks none")
 	fs.StringVar(&c.routes, "routes", "", "group the dashboard's paths by your app's routes: a `file` of patterns, one per line, such as /users/{id}/orders ({id} is one segment, a * at the end the rest), or an OpenAPI description (JSON or YAML); paths no route matches keep {n} and {uuid}")
@@ -388,13 +389,14 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.IntVar(&c.rtSampling, "realtime-sampling", 0, "the `percent` of requests CloudFront's real-time logs sample (their configuration's sampling rate, 1 to 100), so the cost panel and the cost command count them up: with 10, each line is 10 requests (default: they hold every request)")
 	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or the sign-in that \"ant auth login\" saved")
 	fs.StringVar(&c.teamAddr, "team", "", "team mode: also serve the web UI at this `address` (such as :8643, or 192.168.1.20:8643), over HTTPS only, to the people on the team list (local-athena team add NAME), each with a link of their own and the rights you gave them; every request there goes to an access log")
+	fs.StringVar(&c.teamURL, "team-url", "", "with --team: the team `address` as browsers reach it, such as https://athena.example.com:8643/, when it isn't this computer's own: by a DNS name, through a proxy or in a container. Teammates' links, alerts' links, the self-signed certificate and single sign-on go by it (default: this computer's address on the network)")
 	fs.StringVar(&c.teamCert, "team-cert", "", "with --team: the certificate `file` (PEM) to serve, from your CA or mkcert, say, with --team-key (default: a self-signed one kept in --team-dir, whose fingerprint is printed for teammates to check)")
 	fs.StringVar(&c.teamKey, "team-key", "", "with --team-cert: its private key `file` (PEM)")
 	fs.StringVar(&c.teamDir, "team-dir", team.DefaultDir(), "`folder` the team list, its access log and the self-signed certificate are kept in")
 	fs.StringVar(&c.ssoIssuer, "sso-issuer", "", "with --team: sign teammates in with single sign-on, from this OpenID Connect `issuer` (Okta, Entra ID, Google and the like: see the README), as the email address the team list has for them (team add NAME --email ADDRESS); people with no address keep using links")
 	fs.StringVar(&c.ssoClientID, "sso-client-id", "", "with --sso-issuer: the client `id` the provider gave local-athena's app")
 	fs.StringVar(&c.ssoClientSecret, "sso-client-secret", "", "with --sso-issuer: where the app's client `secret` comes from: env:NAME or a file holding it (never the secret itself, which ps would show); leave it out for a provider that takes PKCE alone")
-	fs.StringVar(&c.ssoURL, "sso-url", "", "with --sso-issuer: the team address as browsers reach it, such as https://athena.example.com:8643/ (default: the team address printed); its sso/callback is the redirect URI to give the provider")
+	fs.StringVar(&c.ssoURL, "sso-url", "", "with --sso-issuer: the team address as browsers reach it, if it isn't what --team-url says (default: the team address printed); its sso/callback is the redirect URI to give the provider")
 	fs.StringVar(&c.ssoClaim, "sso-verified-claim", "email_verified", "with --sso-issuer: the ID token `claim` that says the email address is verified (Entra ID: xms_edov)")
 	fs.BoolVar(&c.verbose, "v", false, "log each HTTP request")
 	fs.BoolVar(&c.showVersion, "version", false, "print the version and exit")
@@ -789,7 +791,7 @@ func runMain(args []string, mode string) error {
 			notifier.Close(ctx)
 		}()
 	}
-	reports, err := newAlertReports(reportSpec, c.alertReportDir, targets, notifier)
+	reports, err := newAlertReports(reportSpec, c.alertReportDir, targets, notifier, links)
 	if err != nil {
 		return err
 	}
@@ -1242,6 +1244,7 @@ func runMain(args []string, mode string) error {
 		return k.Age, k.Bytes, err
 	}
 	srv.MetricsToken, srv.Version = metricsToken, version
+	srv.ReportDir = reports.served()
 	switch strings.ToLower(strings.TrimSpace(c.whois)) {
 	case "", "on":
 		dir := whois.DefaultDir(c.cacheDir)
@@ -1267,13 +1270,16 @@ func runMain(args []string, mode string) error {
 	}
 	var teamSetup *teamStart
 	if c.teamAddr != "" {
-		// The name browsers reach the team address by, for sign-ins: the
-		// web UI answers to it, and a self-signed certificate is for it.
-		if c.ssoURL != "" {
-			u, _ := url.Parse(c.ssoURL) // checked by checkTeam
-			srv.AllowedHosts = append(srv.AllowedHosts, u.Hostname())
+		// The name browsers reach the team address by: the web UI answers to
+		// it, and a self-signed certificate is for it.
+		srv.TeamAddress = teamAddress(c)
+		for _, v := range []string{c.teamURL, c.ssoURL} {
+			if v != "" {
+				u, _ := url.Parse(v) // checked by checkTeam
+				srv.AllowedHosts = append(srv.AllowedHosts, u.Hostname())
+			}
 		}
-		if teamSetup, err = startTeam(c, srv, opts.Sources); err != nil {
+		if teamSetup, err = startTeam(c, srv, opts.Sources, inContainer); err != nil {
 			return err
 		}
 		defer teamSetup.close()
@@ -2452,20 +2458,23 @@ func checkTeam(c cli) error {
 		if c.teamCert != "" || c.teamKey != "" {
 			return errors.New("--team-cert and --team-key are for --team")
 		}
+		if c.teamURL != "" {
+			return errors.New("--team-url is where the team address (--team) is reached: give --team too")
+		}
 		if sso && !(c.command() || c.execute != "" || c.repl) {
 			return errors.New("--sso-issuer and the other --sso flags are for --team: single sign-on is how teammates reach the team address")
 		}
 		return nil
 	}
+	if c.teamURL != "" && !browserAddress(c.teamURL) {
+		return errors.New("--team-url: give the team address as browsers reach it, such as https://athena.example.com:8643/, with nothing after it")
+	}
 	if sso {
 		if c.ssoIssuer == "" || c.ssoClientID == "" {
 			return errors.New("single sign-on needs --sso-issuer and --sso-client-id (and --sso-client-secret, for most providers): see the README's Single sign-on")
 		}
-		if c.ssoURL != "" {
-			u, err := url.Parse(c.ssoURL)
-			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-				return errors.New("--sso-url: give the team address as browsers reach it, such as https://athena.example.com:8643/")
-			}
+		if c.ssoURL != "" && !browserAddress(c.ssoURL) {
+			return errors.New("--sso-url: give the team address as browsers reach it, such as https://athena.example.com:8643/, with nothing after it")
 		}
 		if c.ssoClaim != "" && !claimName.MatchString(c.ssoClaim) {
 			return errors.New("--sso-verified-claim: give the name of a claim, such as email_verified or xms_edov")
@@ -2478,6 +2487,26 @@ func checkTeam(c cli) error {
 		return errors.New("--team-cert and --team-key go together: the certificate and its key")
 	}
 	return nil
+}
+
+// browserAddress is whether v is an https:// address with nothing after its
+// host and port, and nothing in those that could end a link in a message.
+func browserAddress(v string) bool {
+	u, err := url.Parse(v)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && linkHost.MatchString(u.Host) &&
+		u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Path == "" || u.Path == "/")
+}
+
+// teamAddress is where browsers reach the team address, https://host:port/,
+// as --team-url or else --sso-url says; "" to go by this computer's own.
+func teamAddress(c cli) string {
+	for _, v := range []string{c.teamURL, c.ssoURL} {
+		if v != "" && browserAddress(v) {
+			u, _ := url.Parse(v)
+			return "https://" + strings.ToLower(u.Host) + "/"
+		}
+	}
+	return ""
 }
 
 // checkAsk refuses --ask where there is no web UI to ask from.

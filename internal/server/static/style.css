@@ -400,6 +400,8 @@ select {
 .chip .v { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; }
 .chip .x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: calc(14px * var(--ts)); line-height: 1; padding: 0 4px; border-radius: 50%; }
 .chip .x:hover { color: var(--text); background: var(--panel); }
+.report-name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.report-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--bg); }
 .dash-status { color: var(--muted); font-size: calc(12px * var(--ts)); font-variant-numeric: tabular-nums; }
 
 .dash-body { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px; }

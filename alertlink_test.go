@@ -24,6 +24,8 @@ func TestAlertLinkAddress(t *testing.T) {
 		{"IPv6", cli{notify: hook, teamAddr: "[fd00::1]:8643"}, false, "https://[fd00::1]:8643"},
 		{"any free port: not known yet", cli{notify: hook, teamAddr: "192.168.1.20:0"}, false, ""},
 		{"where they sign in", cli{notify: hook, teamAddr: ":8643", ssoURL: "https://athena.example.com/"}, true, "https://athena.example.com"},
+		{"where they reach it", cli{notify: hook, teamAddr: ":8643", teamURL: "https://Athena.example.com:8643/"}, true, "https://athena.example.com:8643"},
+		{"before where they sign in", cli{notify: hook, teamAddr: ":8643", teamURL: "https://athena.example.com", ssoURL: "https://sso.example.com/"}, false, "https://athena.example.com"},
 		{"a container's own address", cli{notify: hook, teamAddr: ":8643"}, true, ""},
 		{"off", cli{notify: hook, teamAddr: "192.168.1.20:8643", alertLink: "off"}, false, ""},
 		{"given", cli{notify: hook, teamAddr: ":8643", alertLink: "https://athena.example.com:8643/"}, true, "https://athena.example.com:8643"},
@@ -93,5 +95,19 @@ func TestAlertLink(t *testing.T) {
 	d.Tables[1].Requests = 3
 	if got := l.digest(d); strings.Contains(got, "table=") || !strings.Contains(got, "to=2026-12-15T09:00:00Z") {
 		t.Errorf("digest of two tables: %s", got)
+	}
+}
+
+func TestReportLink(t *testing.T) {
+	l := alertLinks{"https://athena.example.com:8643"}
+	const name = "incident-alb_logs-2026-12-15T13-10-2026-12-15T14-11-5xx-over-2.html"
+	if got, want := l.report(name), "https://athena.example.com:8643/#report="+name; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	if got := (alertLinks{}).report(name); got != "" {
+		t.Errorf("no address: %s", got)
+	}
+	if got := l.report("notes.html"); got != "" {
+		t.Errorf("a file the page doesn't open: %s", got)
 	}
 }

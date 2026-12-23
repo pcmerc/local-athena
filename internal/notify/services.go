@@ -207,7 +207,7 @@ func (t Target) opsgenie(m Message) ([]request, error) {
 		u.RawQuery = "identifierType=alias"
 		return u.String()
 	}
-	head, rest := m.plainText(false, true)
+	head, rest := m.plainText(false, m.links())
 	switch m.State {
 	case "test":
 		alias := "local-athena-test-" + randomKey()
@@ -257,12 +257,18 @@ func (t Target) opsgenie(m Message) ([]request, error) {
 	return nil, nil
 }
 
+const maxTeamsButtons = 6
+
 // teamsBody is m as an Adaptive Card, which a Teams workflow ("Post to a
 // channel when a webhook request is received") posts to its channel. The
 // text is in TextRuns, which Teams shows as written: unlike a TextBlock's
 // Markdown, nothing in them becomes a link or formatting.
 func teamsBody(m Message) ([]byte, error) {
-	head, rest := m.plain()
+	// Teams shows at most six buttons on a card: the rest are addresses in
+	// its text.
+	buttons := m.links()
+	n := min(len(buttons), maxTeamsButtons)
+	head, rest := m.plainText(false, buttons[n:])
 	color := map[string]string{"resolved": "good", "test": "accent", "digest": "accent"}[m.State]
 	if color == "" {
 		color = "attention"
@@ -280,8 +286,12 @@ func teamsBody(m Message) ([]byte, error) {
 		"body":    body,
 		"msteams": map[string]any{"width": "Full"},
 	}
-	if m.Link != "" {
-		card["actions"] = []any{map[string]any{"type": "Action.OpenUrl", "title": linkText, "url": m.Link}}
+	var actions []any
+	for _, l := range buttons[:n] {
+		actions = append(actions, map[string]any{"type": "Action.OpenUrl", "title": l.text, "url": l.url})
+	}
+	if actions != nil {
+		card["actions"] = actions
 	}
 	return json.Marshal(map[string]any{
 		"type": "message",

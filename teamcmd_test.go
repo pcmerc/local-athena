@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/server"
 	"github.com/pcmerc/local-athena/internal/team"
 )
 
@@ -93,10 +95,69 @@ func TestCheckTeam(t *testing.T) {
 		{cli{teamAddr: ":8643", repl: true}, false},
 		{cli{teamAddr: ":8643", execute: "SELECT 1"}, false},
 		{cli{teamAddr: ":8643", check: true}, false},
+		{cli{teamAddr: ":8643", teamURL: "https://athena.example.com:8643/"}, true},
+		{cli{teamAddr: ":8643", teamURL: "https://192.168.1.20"}, true},
+		{cli{teamAddr: ":8643", teamURL: "https://[fd00::1]:8643"}, true},
+		{cli{teamURL: "https://athena.example.com:8643/"}, false},
+		{cli{teamAddr: ":8643", teamURL: "athena.example.com:8643"}, false},
+		{cli{teamAddr: ":8643", teamURL: "http://athena.example.com:8643/"}, false},
+		{cli{teamAddr: ":8643", teamURL: "https://athena.example.com/logs"}, false},
+		{cli{teamAddr: ":8643", teamURL: "https://athena.example.com/#token=x"}, false},
+		{cli{teamAddr: ":8643", teamURL: "https://a|b.example.com/"}, false},
 	} {
 		if err := checkTeam(c.c); (err == nil) != c.ok {
 			t.Errorf("%+v: %v", c.c, err)
 		}
+	}
+}
+
+// In a container, the environment says where teammates reach the team
+// address, before the first run too.
+func TestTeamCommandAddress(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "team")
+	t.Setenv("LOCAL_ATHENA_TEAM_DIR", dir)
+	t.Setenv("LOCAL_ATHENA_TEAM_URL", "https://athena.example.com:8643")
+	var b bytes.Buffer
+	if err := runTeam([]string{"add", "alice"}, &b); err != nil || !strings.Contains(b.String(), "\n  https://athena.example.com:8643/#token=") || strings.Contains(b.String(), "last served") {
+		t.Fatalf("add: %v\n%s", err, b.String())
+	}
+	store, err := team.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveAddress("https://172.18.0.2:8643/"); err != nil {
+		t.Fatal(err)
+	}
+	b.Reset()
+	if err := runTeam([]string{"link", "alice"}, &b); err != nil || !strings.Contains(b.String(), "\n  https://athena.example.com:8643/#token=") {
+		t.Fatalf("link: %v\n%s", err, b.String())
+	}
+}
+
+// A container's name and address are new with each one: its certificate
+// must not be.
+func TestContainerCertificate(t *testing.T) {
+	c := cli{teamAddr: ":8643", teamURL: "https://athena.example.com:8643/", teamDir: filepath.Join(t.TempDir(), "team")}
+	start := func(inContainer bool) *team.Cert {
+		t.Helper()
+		srv := server.New(nil)
+		srv.AllowedHosts = []string{"athena.example.com"}
+		ts, err := startTeam(c, srv, nil, inContainer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ts.close()
+		return ts.cert
+	}
+	first := start(true)
+	if want := []string{"athena.example.com", "localhost", "127.0.0.1", "::1"}; !first.Made || !slices.Equal(first.Names, want) {
+		t.Errorf("made %v, for %v, want %v", first.Made, first.Names, want)
+	}
+	if again := start(true); again.Made || again.Fingerprint != first.Fingerprint {
+		t.Error("the next container has another certificate")
+	}
+	if own := start(false); len(own.Names) <= len(first.Names) {
+		t.Errorf("this computer's: %v", own.Names)
 	}
 }
 

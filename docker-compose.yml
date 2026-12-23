@@ -41,8 +41,8 @@
 #                 webhook (or any https:// URL, as JSON), pagerduty:KEY, opsgenie:KEY, email:ops@example.com
 #   DIGEST        also send a summary of the last day at this time: 09:00 Europe/Berlin (UTC without a zone)
 #   MAINTENANCE   windows when alerts aren't sent: Sun 02:00-04:00 Europe/Berlin
-#   ALERT_LINK    where the messages' links open the dashboard: http://localhost:8642/ for you alone,
-#                 or the https:// address your team reaches it at
+#   ALERT_LINK    where the messages' links open the dashboard and the reports kept: http://localhost:8642/
+#                 for you alone; with TEAM, TEAM_URL unless you say otherwise
 #   ALERT_REPORT  make an incident report for each: redacted, or full. Mail has it attached
 #   REPORTS       a folder on this machine to keep those reports in, such as ./reports. On Linux, make it
 #                 first, for your group to share with the container, and say which group that is:
@@ -58,19 +58,42 @@
 # In .env, put single quotes around a value with a $ or a # in it. To try it:
 # docker compose run --rm local-athena notify-test
 #
+# Shared with your team, over HTTPS, each with a link or a sign-in of their
+# own (see "Team mode" in the README):
+#
+#   TEAM          the port on this machine your team reaches it at, such as 8643, or an address and a
+#                 port, 192.168.1.20:8643: this turns team mode on
+#   TEAM_URL      that address as their browsers have it: https://athena.example.com:8643/ or
+#                 https://192.168.1.20:8643/. Their links, the certificate and alerts' links go by it
+#   TEAM_CERT, TEAM_KEY
+#                 a certificate and its key (PEM files) from your own CA; otherwise it makes one, and
+#                 browsers ask about it. On Linux the container reads the key by its group: chmod 640 it,
+#                 and give the group's number in TEAM_GROUP (REPORTS_GROUP, if set, is used for both)
+#   SSO_ISSUER, SSO_CLIENT_ID, SSO_CLIENT_SECRET, SSO_VERIFIED_CLAIM
+#                 single sign-on with Okta, Entra ID, Google or another OpenID Connect provider
+#
+#   TEAM=8643
+#   TEAM_URL=https://athena.example.com:8643/
+#
+# Then put people on the team, with a link each or an address to sign in as:
+#
+#   docker compose exec local-athena /usr/local/bin/local-athena team add "Alice Ng"
+#
 # Parsed logs are cached in the "cache" volume, so restarts import only new
-# files. `docker compose down -v` deletes it.
+# files; the team list is there too. `docker compose down -v` deletes it.
 
 services:
   local-athena:
     image: ${IMAGE:-ghcr.io/pcmerc/local-athena:latest}
     build: .
     restart: "${RESTART:-no}"
-    # The group the REPORTS folder is shared with; the image's own otherwise.
-    group_add: ["${REPORTS_GROUP:-65532}"]
+    # The group the REPORTS folder and TEAM_KEY are shared with; the image's own otherwise.
+    group_add: ["${REPORTS_GROUP:-${TEAM_GROUP:-65532}}"]
     ports:
       # 127.0.0.1 keeps the UI on this machine; drop it to share it on your network.
       - "127.0.0.1:${PORT:-8642}:8642"
+      # The team address. Without TEAM, a free port of this machine's own, where nothing answers.
+      - "${TEAM:-127.0.0.1:}:8643"
     volumes:
       - ${LOGS:-./logs}:/data:ro
       # The SOURCES file; without one, this file stands in and is not read.
@@ -78,6 +101,9 @@ services:
       - cache:/cache
       # The REPORTS folder; without one, the cache stands in and nothing is put there.
       - ${REPORTS:-cache}:/reports
+      # TEAM_CERT and TEAM_KEY; without them, this file stands in and is not read.
+      - ${TEAM_CERT:-./docker-compose.yml}:/config/team.crt:ro
+      - ${TEAM_KEY:-./docker-compose.yml}:/config/team.key:ro
     environment:
       LOCAL_ATHENA_SOURCE: ${SOURCE:-/data}
       LOCAL_ATHENA_SOURCES: ${SOURCES:+/config/sources.txt}
@@ -96,6 +122,15 @@ services:
       LOCAL_ATHENA_SMTP_FROM: ${SMTP_FROM:-}
       LOCAL_ATHENA_SMTP_USER: ${SMTP_USER:-}
       LOCAL_ATHENA_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      LOCAL_ATHENA_TEAM: ${TEAM:+:8643}
+      LOCAL_ATHENA_TEAM_URL: ${TEAM:+${TEAM_URL:?say where your team reaches it, such as https://192.168.1.20:8643/}}
+      LOCAL_ATHENA_TEAM_CERT: ${TEAM_CERT:+/config/team.crt}
+      LOCAL_ATHENA_TEAM_KEY: ${TEAM_KEY:+/config/team.key}
+      LOCAL_ATHENA_SSO_ISSUER: ${SSO_ISSUER:-}
+      LOCAL_ATHENA_SSO_CLIENT_ID: ${SSO_CLIENT_ID:-}
+      LOCAL_ATHENA_SSO_CLIENT_SECRET: ${SSO_CLIENT_SECRET:+env:SSO_CLIENT_SECRET}
+      LOCAL_ATHENA_SSO_VERIFIED_CLAIM: ${SSO_VERIFIED_CLAIM:-}
+      SSO_CLIENT_SECRET: ${SSO_CLIENT_SECRET:-}
       # Passed through from your shell when set.
       AWS_ACCESS_KEY_ID:
       AWS_SECRET_ACCESS_KEY:

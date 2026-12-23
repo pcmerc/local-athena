@@ -75,6 +75,13 @@ type Server struct {
 	// ParseKeep reads a --keep as the command line does (an age, a size,
 	// or both), for the owner's Preview a --keep; nil turns it off.
 	ParseKeep func(string) (age time.Duration, bytes int64, err error)
+	// ReportDir, if set, is where the reports sent with alerts are kept,
+	// for the page to open them (--alert-report-dir; see reports.go).
+	ReportDir string
+	// TeamAddress, if set, is where browsers reach the team address
+	// (https://host:port/, --team-url), when this computer's own address
+	// and the port it listens on don't say.
+	TeamAddress string
 	// SSO, if set, signs teammates in with an identity provider on the
 	// team address (--sso-issuer; see sso.go).
 	SSO *sso.Provider
@@ -257,6 +264,8 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/events", s.api(canNotes, s.events))
 	mux.HandleFunc("POST /api/backtest", s.api(anyone, s.backtest))
 	mux.HandleFunc("POST /api/export", s.export)
+	mux.HandleFunc("GET /api/reports/{name}", s.api(anyone, s.reportInfo))
+	mux.HandleFunc("POST /api/reports/{name}", s.reportFile)
 	mux.HandleFunc("GET /api/queries", s.api(anyone, s.listQueries))
 	mux.HandleFunc("GET /api/queries/{name}", s.api(anyone, s.getQuery))
 	mux.HandleFunc("PUT /api/queries/{name}", s.api(canQueries, s.saveQuery))

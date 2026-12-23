@@ -21,7 +21,7 @@ func TestMailFiles(t *testing.T) {
 	text := "<!DOCTYPE html>\n<p>caf\u00e9 .\n.\n--=_" + strings.Repeat("x", 500)
 	m := Message{State: "firing", Rule: "5xx>2%", Table: "alb_logs", Value: "5xx 3.4%", Text: "Alert 5xx>2%: 5xx 3.4% in alb_logs", Since: time.Now(),
 		Files: []File{{Name: "incident-1.html", Type: "text/html", Text: text}, {Name: "a\"b\r\nX-Evil: 1/../é.md", Type: "text/markdown", Text: "# Two"}},
-		Saved: []string{"/reports/incident-1.html"}}
+		Saved: []Kept{{Path: "/reports/incident-1.html"}}}
 	raw := m.mail(tg.mail.from, tg.mail.to)
 	for l := range bytes.SplitSeq(raw, []byte("\r\n")) {
 		if len(l) > 998 {
@@ -77,7 +77,7 @@ func TestMailFiles(t *testing.T) {
 // The messages that can't carry a file name the one that was kept, and only
 // that; a page to PagerDuty or Opsgenie doesn't.
 func TestSavedFiles(t *testing.T) {
-	m := Message{State: "firing", Rule: "5xx>2%", Table: "alb_logs", Text: "Alert 5xx>2%", Files: []File{{Name: "attached.html"}}, Saved: []string{"/reports/<a>`b.html"}}
+	m := Message{State: "firing", Rule: "5xx>2%", Table: "alb_logs", Text: "Alert 5xx>2%", Files: []File{{Name: "attached.html"}}, Saved: []Kept{{Path: "/reports/<a>`b.html"}}}
 	teams, err := teamsBody(m)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +87,7 @@ func TestSavedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var p struct{ Reports []string }
-	if err := json.Unmarshal(js, &p); err != nil || !slices.Equal(p.Reports, m.Saved) {
+	if err := json.Unmarshal(js, &p); err != nil || !slices.Equal(p.Reports, []string{m.Saved[0].Path}) || strings.Contains(string(js), "report_links") {
 		t.Errorf("json: %v %s", err, js)
 	}
 	if s := slackText(m); !strings.Contains(s, "\nReport: `/reports/&lt;a&gt;'b.html`") {
@@ -120,7 +120,7 @@ func TestMailFilesRefused(t *testing.T) {
 	var logged []string
 	n := New([]Target{mailTarget(t, "ops@example.com", nil)}, Options{Dial: s.dial, RootCAs: s.roots, Backoff: []time.Duration{time.Millisecond},
 		Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }})
-	m := Message{State: "firing", Rule: "5xx>2%", Table: "alb_logs", Text: "Alert 5xx>2% in alb_logs", Saved: []string{"/reports/big.html"},
+	m := Message{State: "firing", Rule: "5xx>2%", Table: "alb_logs", Text: "Alert 5xx>2% in alb_logs", Saved: []Kept{{Path: "/reports/big.html"}},
 		Files: []File{{Name: "big.html", Type: "text/html", Text: strings.Repeat("x", 20_000)}}}
 	n.Send(m)
 	n.Close(t.Context())
