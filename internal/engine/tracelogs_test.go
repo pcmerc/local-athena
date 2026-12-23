@@ -21,6 +21,11 @@ const (
 // balancer in front of a container, with what both logged.
 func traceLogFixture(t *testing.T, lazy bool) *Engine {
 	t.Helper()
+	return traceLogFixtureWith(t, Options{Lazy: lazy})
+}
+
+func traceLogFixtureWith(t *testing.T, o Options) *Engine {
+	t.Helper()
 	dir := t.TempDir()
 	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	api := func(at time.Time, id, ext, integ, xray, client string, status int) string {
@@ -76,8 +81,8 @@ func traceLogFixture(t *testing.T, lazy bool) *Engine {
 		ev(50*min, "/aws/lambda/nightly", "2026/12/10/[$LATEST]cc", "START RequestId: c0ffee00-0000-4000-8000-000000000009 Version: $LATEST"),
 		ev(50*min+7, "/aws/lambda/nightly", "2026/12/10/[$LATEST]cc", "RequestId: c0ffee00-0000-4000-8000-000000000009 Error: Runtime exited with error: signal: killed"),
 		ev(50*min+7, "/aws/lambda/nightly", "2026/12/10/[$LATEST]cc", "REPORT RequestId: c0ffee00-0000-4000-8000-000000000009\tDuration: 7.00 ms\tBilled Duration: 7 ms\tMemory Size: 128 MB\tMax Memory Used: 128 MB\t"))
-	o := Options{Source: dir, Lazy: lazy}
-	if !lazy {
+	o.Source = dir
+	if !o.Lazy {
 		o.DBPath = filepath.Join(t.TempDir(), "c.duckdb")
 	}
 	e := open(t, o)

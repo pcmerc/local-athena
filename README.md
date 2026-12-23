@@ -788,8 +788,19 @@ local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-re
   open it, with the link or sign-in they have, and the access log says who did.
   **Download** saves the file, and its *Open in local-athena* goes on to the
   dashboard. With no address to link to, the message names the file instead
-  (`Report: /srv/reports/incident-….html`), and the web UI opens none.
-- What the web UI opens is any file straight in that folder called
+  (`Report: /srv/reports/incident-….html`).
+- **Reports**, at the top of the web UI, lists every report in the folder, for
+  when the message is long gone: when it was made, its table, its rule and the
+  time it covers. Sort by any of them, or type a table, a rule or a date in the
+  box. The reports of the daily digest have no rule, and a redacted one says
+  `alert 2: p95`, as its name does. The list has an address of its own
+  (`#reports`), and shows new reports as they come, the newest 1,000 of them.
+- **`--alert-report-keep 30d`** removes each report once it is that old (an hour
+  or more); without it they stay until you clear the folder. It looks when
+  local-athena starts and every hour, by the file's own date, and says in the
+  terminal how many went. It removes only what the list shows: files straight
+  in that folder with a report's name.
+- What the web UI lists and opens is any file straight in that folder called
   `incident-….html` or `incident-….md`, as reports are, so keep there only
   what the team may see. It runs nothing in them and fetches nothing for them.
 - **PagerDuty and Opsgenie** are told at once, without a report.
@@ -809,7 +820,7 @@ local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-re
   no report.
 - **The files** are yours alone (`0600`, in a `0700` folder if local-athena
   makes it; a folder made to share with a group, `chmod 2770`, has files that
-  group can read) and hold what the logs do. local-athena never removes them, and
+  group can read) and hold what the logs do.
   [`--encrypt-cache`](#encrypting-the-cache) doesn't cover them.
 - `redacted` covers the report. The message around it is the alert as it
   always was, with the paths, callers and addresses its rule names.
@@ -1284,6 +1295,7 @@ SMTP_USER=alerts@example.com
 SMTP_PASSWORD='…'
 ALERT_REPORT=redacted
 REPORTS=./reports
+REPORTS_KEEP=30d
 RESTART=unless-stopped
 ```
 
@@ -1302,7 +1314,8 @@ docker compose up -d
 | `DIGEST` | the time of the [daily digest](#daily-digest); UTC unless it names a zone |
 | `ALERT_LINK` | the address the [messages' links](#a-link-to-the-dashboard) open: `http://localhost:8642/` (or your `PORT`) if they are for you alone. With [team mode](#team-mode-with-docker-compose) it is `TEAM_URL` unless you say otherwise |
 | `ALERT_REPORT` | `redacted` or `full`: an [incident report](#a-report-with-each-alert) with each, attached to email |
-| `REPORTS` | a folder on your machine to keep those reports in, which the messages link to |
+| `REPORTS` | a folder on your machine to keep those reports in, which the web UI lists and the messages link to |
+| `REPORTS_KEEP` | how long to keep each, such as `30d`; for good unless it is set |
 | `REPORTS_GROUP` | the group that folder is shared with, on Linux (below) |
 | `SMTP_HOST`, `SMTP_FROM`, `SMTP_USER`, `SMTP_PASSWORD` | the mail server for `email:`, the `LOCAL_ATHENA_SMTP_…` [variables](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook) |
 | `FOLLOW`, `FOLLOW_EVERY` | looking for new logs: on with `ALERT`, `NOTIFY` or `DIGEST` unless `FOLLOW=false`, every minute unless `FOLLOW_EVERY` says otherwise |
@@ -1752,9 +1765,9 @@ It opens on the **Dashboard**, built for "what just happened?":
 
 #### Redacted copies
 
-**Redact** (top right, and in the **Report** menu) makes what you share
-from the browser safe to hand to someone outside: reports, **Download CSV**,
-**Copy link** and curl commands. The screen keeps showing the logs as they
+**Redact** (top right, and in the **Report** menus) makes what you share
+from the browser safe to hand to someone outside: reports on the dashboard or
+[a trace](#trace-a-request), **Download CSV**, **Copy link** and curl commands. The screen keeps showing the logs as they
 are; the buttons that share say *redacted* while it is on.
 
 - **IP addresses become labels**, such as `client-7f3a9c21`,
@@ -1767,7 +1780,8 @@ are; the buttons that share say *redacted* while it is on.
 - **Logged messages** (CloudWatch) keep their words, with addresses and the
   like as labels and what looks like a password, key or token hidden.
 - **Query strings and user agents are left out**, and so are cookies,
-  headers, WAF match details and CloudTrail's request parameters.
+  headers, WAF match details, CloudTrail's request parameters and the raw
+  event of a Network Firewall log.
 - **Paths are patterns**: `/orders/{n}`, `/u/{uuid}/avatar`,
   `/reset/{token}` (long hex, JWT-like or mixed-case-and-digits segments),
   `{email}` and `{ip}`. A path one of your [routes](#route-rules) matches
@@ -1793,7 +1807,8 @@ looks like a word, stays, so give a report a last look before it goes out.
 From the terminal, `--redact` does the same to what `-e`, `--repl` and
 [`export`](#converting-to-parquet) write, by each column's name, with the
 same key: an address gets the label it gets in the browser. A
-[`report`](#reports-from-the-command-line) takes it too, and is then the
+[`report`](#reports-from-the-command-line) and
+[`trace`](#tracing-from-the-command-line) take it too, and a report is then the
 browser's redacted one.
 
 ```bash
@@ -2073,7 +2088,7 @@ reading `[]` and `{}` as patterns. It is for POSIX shells, not PowerShell
 or `cmd`. Logs that keep only the path (web servers) get `HOST` to replace,
 and S3's requests are signed, so without credentials they get a 403.
 
-The **Trace** view follows one request through the logs:
+<a id="trace-a-request"></a>The **Trace** view follows one request through the logs:
 
 - **The request**: every field of its log entry, and **Copy as curl**.
 - **The same request in every log**: ALB logs carry the request's X-Ray trace
@@ -2095,6 +2110,36 @@ request ID finds the load balancer's entry when there is one, and the WAF's
 own (a blocked request never reached the load balancer) when there isn't.
 **Back** (or `Esc`) and the browser's Back button return to where you were,
 and a trace has a link of its own (`#trace&id=…`) to copy.
+
+**Report** saves the trace for someone who has neither the logs nor
+local-athena: a page that needs no server and no network to open (HTML), or
+Markdown, downloaded or copied, for a ticket. It has all that the view shows,
+with the queries behind it. With [**Redact**](#redacted-copies) on (it is in the
+menu too), addresses are labels in every part of it, the application's log lines
+included, and the SQL, query strings and user agents are left out.
+
+#### Tracing from the command line
+
+`local-athena trace` prints the same in the terminal, or saves that report:
+
+```bash
+local-athena trace ./logs --id 1-67d2f1a3-4b1c0de25a7f3c9912ab34cd
+```
+
+```bash
+local-athena trace ./logs --id 1-67d2f1a3-4b1c0de25a7f3c9912ab34cd --redact --out ticket.md
+```
+
+- **Which request**: `--id` takes what the box in the browser does. For logs
+  without IDs, give `--time`, to the last digit the log has, and `--client`.
+  `--tables elb_logs` looks in that table alone.
+- **What comes out**: text, or `--format json` for the whole trace as JSON.
+  `--as html` or `--as md` saves the report instead, in this folder or where
+  `--out` says: a file, a folder (ending in `/`), or `-` for stdout. Only you can
+  read the file (`0600`), as it holds what the logs do.
+- **`--redact`** labels addresses in any of them.
+- It works [while the web UI is open](#commands-while-the-web-ui-is-open) on the
+  same logs, and exits with an error when no log has the request.
 
 CloudFront logs don't carry the ALB trace ID, so a request through CloudFront
 to an ALB isn't joined across the two.
@@ -3817,7 +3862,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--sso-url` | the team address | with `--sso-issuer`: the team address as browsers reach it to sign in, if it isn't `--team-url`; its `sso/callback` is the redirect URI |
 | `--sso-verified-claim` | `email_verified` | with `--sso-issuer`: the ID token claim that says the address is verified (Entra ID: `xms_edov`) |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
-| `--redact` | off | redact what `-e`, `--repl`, `export` and `report` write, as the browser's [redacted copies](#redacted-copies) are |
+| `--redact` | off | redact what `-e`, `--repl`, `export`, `report` and `trace` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
 | `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out) |
@@ -3844,7 +3889,8 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--alert-causes` | on | with `--alert`, `--slo` or `--digest`: say [what is behind](#causes-in-alerts) 5xx, 4xx and slow requests, from the application's and the health check logs loaded with them; `--alert-causes=false` leaves it out |
 | `--alert-link` | the team address, with `--team` | with `--notify`: the web UI's address as those who get the messages reach it, for the [links to the dashboard](#a-link-to-the-dashboard) and the report in each; `off` for none |
 | `--alert-report` | | with `--follow` and `--alert`, `--slo` or `--digest`: an [incident report with each alert](#a-report-with-each-alert) and the digest, `full` or `redacted`, attached to email; `,md` after it for Markdown |
-| `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, which the messages [link to](#a-report-with-each-alert), or name |
+| `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, which the web UI [lists](#a-report-with-each-alert) and the messages link to, or name |
+| `--alert-report-keep` | `off` | with `--alert-report-dir`: remove each report from the folder once it is this old (`30d`, `12h`; an hour or more); only files named as reports are go |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
@@ -3878,9 +3924,9 @@ web UI has it is [below](#commands-while-the-web-ui-is-open).
 
 ### Commands while the web UI is open
 
-The web UI keeps its cache open for as long as it runs. `report`, `check`,
-`backtest`, `cost`, `export`, `routes`, `replay`, `-e` and `--repl` on the
-same logs then read a copy of it, so a scheduled report works next to a
+The web UI keeps its cache open for as long as it runs. `report`, `trace`,
+`check`, `backtest`, `cost`, `export`, `routes`, `replay`, `-e` and `--repl` on
+the same logs then read a copy of it, so a scheduled report works next to a
 running `--follow`:
 
 ```bash
@@ -4156,9 +4202,10 @@ roles).
 
 **What stays in plain text:**
 
-- what you write out yourself: `export` files, `replay` scripts, the
-  REPL's `.output`, the reports in `--alert-report-dir`, and the downloads
-  and reports you save from the browser;
+- what you write out yourself: `export` files, `replay` scripts, what
+  `report` and `trace` save, the REPL's `.output`, the reports in
+  `--alert-report-dir`, and the downloads and reports you save from the
+  browser;
 - saved queries, the allowlist, and the team list and its access log
   (which holds the SQL teammates ran);
 - the [redaction key](#redacted-copies) and the `--keep-token` token,

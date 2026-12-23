@@ -254,7 +254,7 @@
   }
 
   // ----------------------------------------------------------- redaction
-  // Redact (in the top bar, and in the Report menu): what leaves this
+  // Redact (in the top bar, and in the Report menus): what leaves this
   // computer (reports, CSV downloads, copied links and curl commands) has
   // labels such as client-7f3a9c21 in place of addresses, the same label
   // for the same address, no query strings or user agents, and paths as
@@ -264,10 +264,11 @@
   let redactOn = false;
   const REDACTED_NOTE = "IP addresses are labels (client-…, target-…, ip-…: the same address, the same label), and so are user names, " +
     "e-mail addresses and AWS account IDs; what looks like a password, key or token in a logged message is hidden, and the rest of the message kept; query strings and user agents are left out, paths are patterns ({n}, {uuid}, {token}), and so is the SQL.";
+  const redactChoices = () => document.querySelectorAll('.report-wrap [data-act="redact"]');
   function showRedact() {
     const ok = !!(info && info.redact);
     $("redact-btn").classList.toggle("hidden", !ok);
-    $("report-menu").querySelector('[data-act="redact"]').classList.toggle("hidden", !ok);
+    redactChoices().forEach((b) => b.classList.toggle("hidden", !ok));
     setRedact(ok && store.get("redact", false) === true, false);
   }
   function setRedact(on, save = true) {
@@ -275,7 +276,7 @@
     if (save) store.set("redact", redactOn);
     document.body.classList.toggle("redacting", redactOn);
     $("redact-btn").setAttribute("aria-pressed", String(redactOn));
-    $("report-menu").querySelector('[data-act="redact"]').setAttribute("aria-checked", String(redactOn));
+    redactChoices().forEach((b) => b.setAttribute("aria-checked", String(redactOn)));
     if (save && dashData && view === "dashboard") renderCharts();
   }
   $("redact-btn").addEventListener("click", () => setRedact(!redactOn));
@@ -454,6 +455,7 @@
     showNotifyButton();
     showAsk();
     showRedact();
+    if (info.reports) $("report-tab").classList.remove("hidden");
     const stats = $("stats");
     stats.replaceChildren();
     const add = (label, value, cls, title) => stats.append(el("span", { class: cls || "", title: title || "" }, el("b", { text: value }), " " + label));
@@ -1569,6 +1571,7 @@
       if (st.generation !== dataGen) await dataChanged(st.generation);
       showFollow(st); // after loadInfo, which shows less (no changed_at)
       catchUpDashboard();
+      if (view === "report" && !reportReq && !reportLinked && Date.now() - reportsAt > 15e3) loadReports();
     } catch {
       // The server stopped or restarts: keep trying, quietly.
     } finally {
@@ -1742,6 +1745,7 @@
     if (p.has("trace")) return { view: "trace", trace: cleanTrace({ table: get("table"), id: get("id"), time: get("time"), client: get("client") }) };
     if (p.has("client")) return { view: "client", client: cleanClient(get("ip")) };
     if (p.has("report")) return { view: "report", report: cleanReport(get("report")) };
+    if (p.has("reports")) return { view: "report", report: "", list: true };
     if (!p.has("dashboard")) return null;
     const s = { ...DASH_DEFAULT, filter: {} };
     s.table = get("table");
@@ -1788,16 +1792,18 @@
   const startLink = readLink(location.hash);
   let traceReq = startLink && startLink.view === "trace" ? startLink.trace : cleanTrace(store.get("trace", null));
   let clientReq = startLink && startLink.view === "client" ? startLink.client : cleanClient(store.get("client", ""));
-  // The report on show. It is kept for as long as signing in may take, which
-  // loads the page again without the link; a later visit starts elsewhere.
+  // The report on show, "" for the list of them. It is kept for as long as
+  // signing in may take, which loads the page again without the link; a
+  // later visit starts elsewhere.
   let reportReq = (() => {
     if (startLink) return startLink.view === "report" ? startLink.report : "";
     const r = store.get("report", null);
     return r && Date.now() - r.at < 15 * 60e3 && r.at <= Date.now() ? cleanReport(r.name) : "";
   })();
-  let reportLinked = !!startLink && startLink.view === "report"; // a link asked for one, whole or not
+  let reportLinked = !!startLink && startLink.view === "report" && !startLink.list; // a link asked for one, whole or not
   const keepReport = () => store.set("report", reportReq ? { name: reportReq, at: Date.now() } : null);
-  if (reportLinked) keepReport();
+  const reportOver = !startLink && !reportReq && store.get("report", null) !== null;
+  if (reportLinked || startLink && startLink.list) keepReport();
 
   let dash = startLink && startLink.dash ? startLink.dash : Object.assign({}, DASH_DEFAULT, store.get("dash", {}));
   if (!dash.filter || typeof dash.filter !== "object") dash.filter = {};
@@ -1822,7 +1828,7 @@
   // the browser's history (Back in the dashboard steps through that).
   function writeLink() {
     const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : view === "client" ? clientLink(clientReq) :
-      view === "report" ? "#report=" + reportReq : dashLink(dash, linkMarks);
+      view === "report" ? (reportReq || reportLinked ? "#report=" + reportReq : "#reports") : dashLink(dash, linkMarks);
     if (location.hash !== h) history.replaceState(history.state, "", h);
   }
   // A link pasted into the address bar of an open page.
@@ -1846,7 +1852,8 @@
     }
     if (link.view === "report" && (link.report !== reportReq || !reportReq)) {
       reportReq = link.report;
-      reportLinked = reportStale = true;
+      reportLinked = !link.list;
+      reportStale = true;
       keepReport();
     }
     setView(link.view);
@@ -2258,67 +2265,72 @@
   // an HTML page (figures, charts, tables) that needs no server, no script
   // and no network, or Markdown to paste. Every value from the logs goes in
   // as text: textContent for the page, backslash escapes for Markdown.
-  const repBtn = $("dash-report"), repMenu = $("report-menu");
-  const repItems = () => [...repMenu.querySelectorAll('[role^="menuitem"]')].filter((b) => !b.classList.contains("hidden"));
-  function openReportMenu() {
-    repMenu.classList.remove("hidden");
-    repBtn.setAttribute("aria-expanded", "true");
-    repItems()[0].focus();
-  }
-  function closeReportMenu(focusButton) {
-    if (repMenu.classList.contains("hidden")) return;
-    repMenu.classList.add("hidden");
-    repBtn.setAttribute("aria-expanded", "false");
-    if (focusButton) repBtn.focus();
-  }
-  repBtn.addEventListener("click", () => (repMenu.classList.contains("hidden") ? openReportMenu() : closeReportMenu(false)));
-  repBtn.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openReportMenu(); }
-  });
-  repMenu.addEventListener("keydown", (e) => {
-    const items = repItems(), i = items.indexOf(document.activeElement);
-    let j = -1;
-    switch (e.key) {
-      case "ArrowDown": j = (i + 1) % items.length; break;
-      case "ArrowUp": j = (i - 1 + items.length) % items.length; break;
-      case "Home": j = 0; break;
-      case "End": j = items.length - 1; break;
-      case "Escape": e.preventDefault(); e.stopPropagation(); closeReportMenu(true); return;
-      case "Tab": closeReportMenu(false); return;
-      default: return;
-    }
-    e.preventDefault();
-    items[j].focus();
-  });
-  document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".report-wrap")) closeReportMenu(false); });
-  repMenu.addEventListener("click", async (e) => {
-    const b = e.target.closest('[role^="menuitem"]');
-    if (!b) return;
-    if (b.dataset.act === "redact") return setRedact(!redactOn); // the menu stays open
-    closeReportMenu(true);
-    if (!dashData || dashCtrl) return flash(repBtn, "Still loading");
-    const r = reportData();
-    if (redactOn) {
+  // reportMenu makes btn open menu, whose items save the report make gives:
+  // { name, html(), md() }, redacted if that is on. It says why with a
+  // string when there is none to save, and throws if it can't be redacted.
+  function reportMenu(btn, menu, make) {
+    const shown = () => [...menu.querySelectorAll('[role^="menuitem"]')].filter((b) => !b.classList.contains("hidden"));
+    const open = () => {
+      menu.classList.remove("hidden");
+      btn.setAttribute("aria-expanded", "true");
+      shown()[0].focus();
+    };
+    const close = (focusButton) => {
+      if (menu.classList.contains("hidden")) return;
+      menu.classList.add("hidden");
+      btn.setAttribute("aria-expanded", "false");
+      if (focusButton) btn.focus();
+    };
+    btn.addEventListener("click", () => (menu.classList.contains("hidden") ? open() : close(false)));
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); open(); }
+    });
+    menu.addEventListener("keydown", (e) => {
+      const items = shown(), i = items.indexOf(document.activeElement);
+      let j = -1;
+      switch (e.key) {
+        case "ArrowDown": j = (i + 1) % items.length; break;
+        case "ArrowUp": j = (i - 1 + items.length) % items.length; break;
+        case "Home": j = 0; break;
+        case "End": j = items.length - 1; break;
+        case "Escape": e.preventDefault(); e.stopPropagation(); close(true); return;
+        case "Tab": close(false); return;
+        default: return;
+      }
+      e.preventDefault();
+      items[j].focus();
+    });
+    document.addEventListener("pointerdown", (e) => { if (!btn.parentElement.contains(e.target)) close(false); });
+    menu.addEventListener("click", async (e) => {
+      const b = e.target.closest('[role^="menuitem"]');
+      if (!b) return;
+      if (b.dataset.act === "redact") return setRedact(!redactOn); // the menu stays open
+      close(true);
+      let r;
       try {
-        await redactReport(r);
+        r = await make();
       } catch {
         // Nothing unredacted goes out in its place.
-        return flash(repBtn, "Not redacted: not saved");
+        return flash(btn, "Not redacted: not saved");
       }
-    }
-    const name = reportName(r);
-    if (b.dataset.act === "html") download(name + ".html", "text/html;charset=utf-8", reportHTML(r));
-    else if (b.dataset.act === "md") download(name + ".md", "text/markdown;charset=utf-8", reportMarkdown(r));
-    else {
-      const md = reportMarkdown(r);
+      if (typeof r === "string") return flash(btn, r);
+      if (b.dataset.act === "html") return download(r.name + ".html", "text/html;charset=utf-8", r.html());
+      const md = r.md();
+      if (b.dataset.act === "md") return download(r.name + ".md", "text/markdown;charset=utf-8", md);
       try {
         await navigator.clipboard.writeText(md);
-        flash(repBtn, "Copied");
+        flash(btn, "Copied");
       } catch {
         // No clipboard (plain HTTP away from localhost): save it instead.
-        download(name + ".md", "text/markdown;charset=utf-8", md);
+        download(r.name + ".md", "text/markdown;charset=utf-8", md);
       }
-    }
+    });
+  }
+  reportMenu($("dash-report"), $("report-menu"), async () => {
+    if (!dashData || dashCtrl) return "Still loading";
+    const r = reportData();
+    if (redactOn) await redactReport(r);
+    return { name: reportName(r), html: () => reportHTML(r), md: () => reportMarkdown(r) };
   });
   function download(name, type, text) {
     const url = URL.createObjectURL(new Blob([text], { type }));
@@ -2467,10 +2479,12 @@
   const reportName = (r) => ["incident", r.table, r.from.toISOString().slice(0, 16), r.to.toISOString().slice(0, 16)]
     .join("-").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 120);
 
-  // The page: the app's own stylesheet, the tiles and charts as on show
-  // (copies, less the parts that only work with a pointer), and tables.
-  function reportHTML(r) {
-    const doc = document.implementation.createHTMLDocument(r.title);
+  // A report's page: the app's own stylesheet, and for the dashboard's the
+  // tiles and charts as on show (copies, less the parts that only work with
+  // a pointer), and tables.
+  // reportPage is a report's page, from its title and what goes in it.
+  function reportPage(title, ...content) {
+    const doc = document.implementation.createHTMLDocument(title);
     doc.documentElement.lang = "en";
     const ts = document.documentElement.dataset.textSize;
     if (ts) doc.documentElement.dataset.textSize = ts;
@@ -2488,6 +2502,20 @@
 
     const body = doc.body;
     body.className = "report";
+    body.append(el("h1", { text: title }), ...content);
+    // Only a long value breaks inside a word, not an address or a time.
+    body.querySelectorAll(".mini td").forEach((n) => { if (/\S{17}/.test(n.textContent)) n.classList.add("long"); });
+    // Ids belong to the app's page; in a copy they would only clash.
+    body.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+    // The stylesheet goes in as text: a <style> made here would fall under
+    // this page's policy, which allows no inline styles.
+    const html = doc.documentElement.outerHTML, end = html.indexOf("</head>");
+    return "<!DOCTYPE html>\n" + html.slice(0, end) + "<style>\n" + css.join("\n").replace(/<\/style/gi, "<\\/style") + "\n</style>" + html.slice(end) + "\n";
+  }
+  // reportSQL is a query under a report's list, folded away; "" for none.
+  const reportSQL = (sql) => (sql ? el("details", { class: "report-sql" }, el("summary", { text: "SQL" }), el("pre", { text: sql })) : "");
+  function reportHTML(r) {
+    const body = el("div");
     const dl = el("dl", { class: "report-meta" });
     const row = (k, ...v) => dl.append(el("dt", { text: k }), el("dd", {}, ...v));
     if (r.source) row("Source", r.source);
@@ -2501,7 +2529,7 @@
     row("Generated", isoMin(r.generated) + " UTC by local-athena");
     if (r.redacted) row("Redacted", REDACTED_NOTE);
     if (r.approx) row("≈", "Percentiles read from per-minute summaries, within a few percent; the counts are exact");
-    body.append(el("h1", { text: r.title }), dl);
+    body.append(dl);
 
     if (r.events.length) {
       const tb = el("tbody"), notes = r.events.some((ev) => ev.note);
@@ -2540,18 +2568,11 @@
         card.append(el("div", { class: "mini-wrap" }, table));
       }
       // The SQL has the filters' values in it.
-      if (!r.redacted && p.sql) card.append(el("details", { class: "report-sql" }, el("summary", { text: "SQL" }), el("pre", { text: p.sql })));
+      if (!r.redacted) card.append(reportSQL(p.sql));
       grid.append(card);
     }
     body.append(grid);
-    // Only a long value breaks inside a word, not an address or a time.
-    body.querySelectorAll(".mini td").forEach((n) => { if (/\S{17}/.test(n.textContent)) n.classList.add("long"); });
-    // Ids belong to the app's page; in a copy they would only clash.
-    body.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
-    // The stylesheet goes in as text: a <style> made here would fall under
-    // this page's policy, which allows no inline styles.
-    const html = doc.documentElement.outerHTML, end = html.indexOf("</head>");
-    return "<!DOCTYPE html>\n" + html.slice(0, end) + "<style>\n" + css.join("\n").replace(/<\/style/gi, "<\\/style") + "\n</style>" + html.slice(end) + "\n";
+    return reportPage(r.title, ...body.childNodes);
   }
   const REPORT_CSS = `
 html, body.report { height: auto; }
@@ -2567,7 +2588,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 .report .kpi .sub { white-space: normal; }
 .report .mini td { white-space: normal; }
 .report .mini td.long { overflow-wrap: anywhere; }
-.report .mini td.n, .report .mini td.when { white-space: nowrap; }
+.report .mini td.n, .report .mini td.when, .report .mini td.at { white-space: nowrap; }
+.report .log-lines td.msg { white-space: pre-wrap; }
+.report .log-lines td:nth-child(2) { min-width: calc(11em * var(--ts)); }
+.report .curl { margin: 10px 12px 0; }
+.report .curl:last-child { margin-bottom: 10px; }
+.report-meta + .dash-panels { margin-top: 16px; }
 .report .mini td.note { white-space: pre-wrap; min-width: 16em; }
 .report .mini tbody tr { cursor: default; }
 .report .mini tbody tr:hover td { background: none; }
@@ -2590,10 +2616,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // start a heading, a quote, a list or a rule at its start escaped too
   // (and no indent, which would make it code).
   const mdLine = (s) => mdEsc(String(s).trimStart()).replace(/^([#>+=-])/, "\\$1").replace(/^(\d+)([.)])/, "$1\\$2");
-  function mdFence(text) {
+  function mdFence(text, lang = "sql") {
     const run = Math.max(0, ...(String(text).match(/`+/g) || []).map((m) => m.length));
     const f = "`".repeat(Math.max(3, run + 1));
-    return `${f}sql\n${text}\n${f}`;
+    return `${f}${lang}\n${text}\n${f}`;
   }
   // code marks the columns whose cells are values from the logs: those go
   // in code spans, where a URL or an @name in a user agent is not made a
@@ -5718,7 +5744,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   function renderTraceControls() {
     $("trace-back").disabled = !(history.state && history.state.la);
-    $("trace-link").disabled = !traceData;
+    $("trace-link").disabled = $("trace-report").disabled = !traceData;
   }
 
   const docOf = (table, col) => {
@@ -5766,8 +5792,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const body = el("tbody");
     for (const r of res.rows) {
       const req = requestOf(res, r, part.table, client);
-      const anchor = part.table === d.table && req.time === d.time && (!d.id_name || req.id === d.id);
-      const tr = el("tr", anchor ? { class: "anchor", title: "The request traced here" } :
+      const tr = el("tr", isTraced(d, res, r, part.table) ? { class: "anchor", title: "The request traced here" } :
         { title: "Trace this request", onclick: () => openTrace(req) });
       r.forEach((v, i) => {
         const t = cellText(v);
@@ -5791,40 +5816,83 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   };
   const logIDHint = (table) => LOG_ID_HINTS[table.replace("_realtime", "")] || "An application that logs the request's ID can be followed.";
 
-  // traceLogLines is what the applications logged about the request.
-  function traceLogLines(d) {
+  // What the view says of a trace, and a report on it: the same words.
+  const traceWho = (d) => [geoText(d.client_geo), d.client_cloud, d.client_crawler && `a ${d.client_crawler} crawler address`, d.client_tor && "a Tor exit"].filter(Boolean).join(" · ");
+  const traceWarnings = (d) => [
+    // A crawler by its user agent only: its company doesn't list the address.
+    d.fake_bot && `Says it is ${d.fake_bot}, but its address isn't one its company publishes for its crawlers: someone else using the name.`,
+    d.client_bad && `The client's address is on a known-bad list: ${d.client_bad}.`].filter(Boolean);
+  const NO_REQUEST = (d) => `These log lines name ${d.id}, but no request in the other logs here has an ID that is in them: it was called another way, or by a request whose log isn't loaded.`;
+  const traceID = (d) => (d.id_name && d.id && d.id !== "-" ? `${d.id_name} ${d.id}` : "");
+  // How the request was matched in every log, or why it can't be.
+  const traceMatched = (d) => !d.id_name ? `${d.title} logs have no request ID, so the request can't be followed into other logs. The client's requests around it are below.` :
+    !traceID(d) ? "This request has no trace ID, so it can't be followed into other logs." :
+    !d.xray_ids.length ? "Matched on the request ID." :
+    d.xray_ids.some((x) => d.id.toLowerCase().includes(x)) ?
+      `Matched on the X-Ray trace ID ${d.xray_ids[0]}${d.xray_ids.length > 1 ? " (and " + d.xray_ids.slice(1).join(", ") + ")" : ""}: each load balancer the request passed logs it, and WAF logs it as the request ID.` :
+      `Matched on the request ID and the X-Ray trace ID ${d.xray_ids.join(", ")}.`;
+  const traceAlone = (d) => d.related.length === 1 && d.related[0].result.rows.length === 1 ? "No other log has an entry with this ID." : "";
+  const partSub = (p) => { const n = p.result.rows.length; return `${p.table} · ${fmtInt(n)} ${n === 1 ? "entry" : "entries"}`; };
+  const nearbySub = (d) => {
+    const n = d.nearby.result.rows.length;
+    return `${d.client} · ${Math.round(d.window_seconds / 60)} minutes either side · ${fmtInt(n)} ${n === 1 ? "request" : "requests"}${d.nearby.result.truncated ? " (the first " + fmtInt(n) + ")" : ""}`;
+  };
+  // isTraced: row r of res, a part's rows from table, is the request itself.
+  const isTraced = (d, res, r, table) => {
+    const q = requestOf(res, r, table, "");
+    return table === d.table && q.time === d.time && (!d.id_name || q.id === d.id);
+  };
+  // What the applications logged: { sub, hint, runs: [{ name, text, bad }],
+  // lines: [{ time, log, level, msg, bad, title }] }, or why there is none.
+  function traceLogs(d) {
     const g = d.logs, n = g.lines ? g.lines.result.rows.length : 0;
-    const card = tracePanel("What the application logged",
-      n ? `${g.table} · ${fmtInt(n)} ${n === 1 ? "line" : "lines"}${g.lines.result.truncated || n >= 500 ? " (the first " + fmtInt(n) + ")" : ""}` : g.table, g.lines && g.lines.sql);
     if (!n) {
       const unanswered = d.request && ["target_status_code", "backend_status_code"].some((c) => { const i = d.request.result.columns.indexOf(c); return i >= 0 && d.request.result.rows[0] && d.request.result.rows[0][i] == null; });
-      const hint = (unanswered ? "The target never answered this request, so it may have nothing to say about it. " : "") + logIDHint(d.table);
-      card.append(el("div", { class: "panel-empty", text: g.looked.length ? `No line within ${Math.round(g.window_seconds / 60)} minutes of the request names it.` : "This request has no ID to look for in the application's logs." }),
-        el("div", { class: "panel-hint", text: hint }));
-      return card;
+      return { sub: g.table, runs: [], lines: [], sql: g.lines && g.lines.sql,
+        empty: g.looked.length ? `No line within ${Math.round(g.window_seconds / 60)} minutes of the request names it.` : "This request has no ID to look for in the application's logs.",
+        hint: (unanswered ? "The target never answered this request, so it may have nothing to say about it. " : "") + logIDHint(d.table) };
     }
-    card.append(el("div", { class: "panel-hint", text: `Lines that name ${g.ids.join(" or ")}, and the rest of what was logged under the same request ID or by the same Lambda invocation.` }));
-    for (const r of g.runs) {
+    const runs = g.runs.map((r) => {
       const how = r.timed_out ? "timed out" : r.crashed ? "crashed" : r.errors ? `logged ${plural(r.errors, "error", "errors")}` : "";
       const facts = [r.duration_ms != null && `ran ${fmtMs(r.duration_ms)}`, how, r.cold_ms != null && `cold start ${fmtMs(r.cold_ms)}`,
         r.memory_mb != null && r.memory_size_mb != null && `${r.memory_mb} of ${r.memory_size_mb} MB used`].filter(Boolean);
-      card.append(el("p", { class: how ? "trace-warn" : "trace-run", role: "note" }, el("b", { text: r.function }), ` ${facts.join(" · ") || "no REPORT line yet"} · request ${r.request_id}`));
-    }
+      return { name: r.function, text: `${facts.join(" · ") || "no REPORT line yet"} · request ${r.request_id}`, bad: !!how };
+    });
     const res = g.lines.result, at = (c) => res.columns.indexOf(c);
     const [ti, li, vi, mi, ri, si] = ["time", "log", "level", "message", "request_id", "log_stream"].map(at);
-    const body = el("tbody");
-    for (const r of res.rows) {
+    const lines = res.rows.map((r) => {
       // Without the time, request ID and level Lambda's Node.js runtime puts
       // first: they are in columns of their own.
       const msg = String(r[mi] == null ? "" : r[mi]).trimEnd().replace(/^\d{4}-\d\d-\d\dT[0-9:.]+Z\t[0-9a-f-]{36}\t[A-Z]+\t/, "");
       const bad = /^(ERROR|FATAL|PANIC|SEVERE|ALERT|EMERG|EMERGENCY|50|60)$/.test(r[vi] || "") || (r[vi] == null && /Task timed out after |Runtime exited /.test(msg));
-      body.append(el("tr", { class: bad ? "bad" : "", title: visible([r[ri] && "request " + r[ri], "stream " + r[si]].filter(Boolean).join(", ")) },
-        el("td", { class: "at", text: String(r[ti]) }), el("td", { text: String(r[li]) }), el("td", { class: r[vi] == null ? "null" : "", text: r[vi] == null ? "–" : String(r[vi]) }),
-        el("td", { class: "msg", text: msg.length > 4000 ? msg.slice(0, 4000) + "… (cut: open it in SQL for the rest)" : msg })));
+      return { time: String(r[ti]), log: String(r[li]), level: r[vi] == null ? null : String(r[vi]), msg, bad,
+        title: [r[ri] && "request " + r[ri], "stream " + r[si]].filter(Boolean).join(", ") };
+    });
+    return { sub: `${g.table} · ${fmtInt(n)} ${n === 1 ? "line" : "lines"}${res.truncated || n >= 500 ? " (the first " + fmtInt(n) + ")" : ""}`, runs, lines, sql: g.lines.sql,
+      hint: `Lines that name ${g.ids.join(" or ")}, and the rest of what was logged under the same request ID or by the same Lambda invocation.` };
+  }
+
+  // logPanel fills card with what traceLogs gives; cut: what a line too long
+  // to show ends with.
+  function logPanel(card, g, cut) {
+    if (!g.lines.length) {
+      card.append(el("div", { class: "panel-empty", text: g.empty }), el("div", { class: "panel-hint", text: g.hint }));
+      return card;
     }
+    card.append(el("div", { class: "panel-hint", text: g.hint }));
+    for (const r of g.runs) card.append(el("p", { class: r.bad ? "trace-warn" : "trace-run", role: "note" }, el("b", { text: r.name }), " " + r.text));
     card.append(el("div", { class: "mini-wrap" }, el("table", { class: "mini log-lines" },
-      el("thead", {}, el("tr", {}, ...["time", "log", "level", "message"].map((c) => el("th", { text: c })))), body)));
+      el("thead", {}, el("tr", {}, ...["time", "log", "level", "message"].map((c) => el("th", { text: c })))),
+      el("tbody", {}, ...g.lines.map((l) => el("tr", { class: l.bad ? "bad" : "", title: l.title },
+        el("td", { class: "at", text: l.time }), el("td", { text: l.log }), el("td", { class: l.level == null ? "null" : "", text: l.level == null ? "–" : l.level }),
+        el("td", { class: "msg", text: cutLine(l.msg, cut) })))))));
     return card;
+  }
+  const cutLine = (msg, cut) => (msg.length > 4000 ? msg.slice(0, 4000) + cut : msg);
+  // traceLogLines is what the applications logged about the request.
+  function traceLogLines(d) {
+    const g = traceLogs(d);
+    return logPanel(tracePanel("What the application logged", g.sub, g.sql), g, "… (cut: open it in SQL for the rest)");
   }
 
   function renderTrace() {
@@ -5835,8 +5903,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("trace-status").textContent = `${d.title} · ${d.time} UTC · ${fmtMs(d.elapsed_ms)}`;
 
     if (!d.request) {
-      box.append(el("div", { class: "panel" }, el("p", { class: "panel-hint", text:
-        `These log lines name ${d.id}, but no request in the other logs here has an ID that is in them: it was called another way, or by a request whose log isn't loaded.` })));
+      box.append(el("div", { class: "panel" }, el("p", { class: "panel-hint", text: NO_REQUEST(d) })));
       if (d.logs) box.append(traceLogLines(d));
       return;
     }
@@ -5849,16 +5916,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const t = cellText(row[i]);
       dl.append(el("div", { class: "kv" }, el("dt", { text: c, title: docOf(d.table, c) }), el("dd", { class: t == null ? "null" : "", text: t == null ? "NULL" : t })));
     });
-    const geo = geoText(d.client_geo);
-    const who = [geo, d.client_cloud, d.client_crawler && `a ${d.client_crawler} crawler address`, d.client_tor && "a Tor exit"].filter(Boolean).join(" · ");
+    const who = traceWho(d);
     const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${who ? " · " + who : ""}`, d.request.sql);
     if (d.client) req.querySelector(".panel-head").append(clientButton(String(d.client), "btn ghost small"));
     if (d.client && whoisOn()) req.querySelector(".panel-head").append(whoisButton(String(d.client), "btn ghost small"));
-    // A crawler by its user agent only: its company doesn't list the address.
-    if (d.fake_bot) req.append(el("p", { class: "trace-warn", role: "note",
-      text: `Says it is ${d.fake_bot}, but its address isn't one its company publishes for its crawlers: someone else using the name.` }));
-    if (d.client_bad) req.append(el("p", { class: "trace-warn", role: "note",
-      text: `The client's address is on a known-bad list: ${d.client_bad}.` }));
+    for (const text of traceWarnings(d)) req.append(el("p", { class: "trace-warn", role: "note", text }));
     req.append(dl);
     if (d.curl) {
       const copy = el("button", { class: "btn ghost small curl-btn share", text: "Copy as curl", title: "Copy a curl command that sends this request again (bash, zsh and other POSIX shells)",
@@ -5870,25 +5932,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     box.append(req);
 
     // The same ID in every log.
-    const ids = d.id_name && d.id && d.id !== "-" ? `${d.id_name} ${d.id}` : "";
+    const ids = traceID(d);
     const rel = tracePanel("The same request in every log", ids);
-    if (!d.id_name) {
-      rel.append(el("div", { class: "panel-hint", text: `${d.title} logs have no request ID, so the request can't be followed into other logs. The client's requests around it are below.` }));
-    } else if (!ids) {
-      rel.append(el("div", { class: "panel-hint", text: "This request has no trace ID, so it can't be followed into other logs." }));
-    } else {
-      rel.append(el("div", { class: "panel-hint", text: d.xray_ids.length ?
-        d.xray_ids.some((x) => d.id.toLowerCase().includes(x)) ?
-          `Matched on the X-Ray trace ID ${d.xray_ids[0]}${d.xray_ids.length > 1 ? " (and " + d.xray_ids.slice(1).join(", ") + ")" : ""}: each load balancer the request passed logs it, and WAF logs it as the request ID.` :
-          `Matched on the request ID and the X-Ray trace ID ${d.xray_ids.join(", ")}.` :
-        "Matched on the request ID." }));
-      if (d.related.length === 1 && d.related[0].result.rows.length === 1) {
-        rel.append(el("div", { class: "panel-empty", text: "No other log has an entry with this ID." }));
-      }
+    rel.append(el("div", { class: "panel-hint", text: traceMatched(d) }));
+    if (ids) {
+      if (traceAlone(d)) rel.append(el("div", { class: "panel-empty", text: traceAlone(d) }));
       for (const p of d.related) {
-        const n = p.result.rows.length;
         const part = el("div", { class: "trace-part" }, el("h4", {}, p.title,
-          el("span", { class: "trace-sub", text: `${p.table} · ${fmtInt(n)} ${n === 1 ? "entry" : "entries"}` }),
+          el("span", { class: "trace-sub", text: partSub(p) }),
           el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this query in the SQL editor",
             onclick: () => { setView("sql"); openSql(p.sql, p.table, true); } })));
         part.append(traceRows(p, ""));
@@ -5900,10 +5951,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
     // The client, a few minutes either side.
     if (d.nearby) {
-      const n = d.nearby.result.rows.length;
-      const near = tracePanel("This client around it",
-        `${d.client} · ${Math.round(d.window_seconds / 60)} minutes either side · ${fmtInt(n)} ${n === 1 ? "request" : "requests"}${d.nearby.result.truncated ? " (the first " + fmtInt(n) + ")" : ""}`,
-        d.nearby.sql);
+      const near = tracePanel("This client around it", nearbySub(d), d.nearby.sql);
       near.append(traceRows(d.nearby, d.client));
       box.append(near);
     }
@@ -5945,6 +5993,132 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       window.prompt("Copy this link:", url);
     }
   });
+
+  // Report: the trace on show as a page or Markdown, to hand to someone, as
+  // the dashboard's is. Redacted, it is made of a copy the server redacted
+  // (its log lines, curl command and all), never of what is on the screen.
+  reportMenu($("trace-report"), $("trace-report-menu"), async () => {
+    if (!traceData || traceCtrl) return "Still looking";
+    let d = traceData, source = info ? info.source : "";
+    const redacted = redactOn;
+    if (redacted) {
+      [d, [source]] = await Promise.all([api("/api/trace", { ...traceReq, redact: true }), redactItems([{ col: "source_file", value: source }])]);
+    }
+    const r = traceReport(d, source, redacted);
+    return { name: r.name, html: () => traceHTML(r), md: () => traceMarkdown(r) };
+  });
+  // traceReport is everything both kinds of report show, as plain strings.
+  function traceReport(d, source, redacted) {
+    const list = (p, title, sub) => ({
+      title, sub, sql: redacted ? "" : p.sql, cols: p.result.columns, right: p.result.types.map((t) => NUMERIC.test(t)),
+      rows: p.result.rows.map((r) => ({ cells: r.map(cellText), traced: isTraced(d, p.result, r, p.table) })),
+    });
+    // An ID finds the request by itself; else the client does, by its label
+    // in a redacted copy.
+    const t = traceOf(d);
+    if (redacted && t.id && t.id !== "-") t.client = "";
+    const r = {
+      title: `Trace: ${d.table}, ${d.time.slice(0, 19)} UTC`, source, table: d.table, time: d.time, id: traceID(d), client: d.client, who: traceWho(d), warnings: traceWarnings(d),
+      link: location.origin + location.pathname + traceLink(t), generated: new Date(), redacted,
+      name: ["trace", d.table, d.time.slice(0, 19), d.id_name ? d.id : ""].join("-").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 120),
+      note: d.request ? "" : NO_REQUEST(d), logs: d.logs ? traceLogs(d) : null, lists: [],
+    };
+    if (r.logs && redacted) r.logs.sql = "";
+    if (!d.request) return r;
+    const res = d.request.result;
+    r.fields = res.columns.map((c, i) => [c, cellText((res.rows[0] || [])[i] ?? null)]);
+    r.sql = redacted ? "" : d.request.sql;
+    r.curl = d.curl || null;
+    r.matched = [traceMatched(d), traceID(d) && traceAlone(d)].filter(Boolean);
+    r.lists = traceID(d) ? d.related.map((p) => list(p, p.title, partSub(p))) : [];
+    r.nearby = d.nearby ? list(d.nearby, "This client around it", nearbySub(d)) : null;
+    return r;
+  }
+  function traceHTML(r) {
+    const dl = el("dl", { class: "report-meta" });
+    const row = (k, ...v) => dl.append(el("dt", { text: k }), el("dd", {}, ...v));
+    if (r.source) row("Source", r.source);
+    row("Table", r.table);
+    row("Time", r.time + " UTC");
+    if (r.id) row("ID", r.id);
+    if (r.client) row("Client", r.client + (r.who ? " (" + r.who + ")" : ""));
+    row("Trace", el("a", { href: r.link, target: "_top", text: "Open in local-athena" }), " (while it runs, with these logs)");
+    row("Generated", isoMin(r.generated) + " UTC by local-athena");
+    if (r.redacted) row("Redacted", REDACTED_NOTE);
+    const grid = el("div", { class: "dash-panels" });
+    const card = (title, sub, ...kids) => {
+      const c = el("section", { class: "panel wide" }, el("div", { class: "panel-head" }, el("h3", {}, title, el("span", { class: "trace-sub", text: sub }))), ...kids);
+      grid.append(c);
+      return c;
+    };
+    const table = (l) => el("div", { class: "mini-wrap" }, el("table", { class: "mini" },
+      el("thead", {}, el("tr", {}, ...l.cols.map((c, i) => el("th", { class: l.right[i] ? "n" : "", text: c })))),
+      el("tbody", {}, ...l.rows.map((x) => el("tr", { class: x.traced ? "anchor" : "" },
+        ...x.cells.map((v, i) => el("td", { class: (l.right[i] ? "n" : l.cols[i] === "time" ? "when" : "") + (v == null ? " null" : ""), text: v == null ? "NULL" : v })))))));
+    if (r.note) card("The request", r.table, el("p", { class: "panel-hint", text: r.note }));
+    else {
+      const c = card("The request", r.table, ...r.warnings.map((text) => el("p", { class: "trace-warn", text })),
+        el("dl", { class: "record" }, ...r.fields.map(([k, v]) => el("div", { class: "kv" }, el("dt", { text: k }), el("dd", { class: v == null ? "null" : "", text: v == null ? "NULL" : v })))));
+      if (r.curl) c.append(el("div", { class: "curl" }, el("pre", { text: r.curl.command }), ...(r.curl.notes || []).map((n) => el("div", { class: "panel-hint", text: n }))));
+      c.append(reportSQL(r.sql));
+      const rel = card("The same request in every log", r.id, ...r.matched.map((text) => el("div", { class: "panel-hint", text })));
+      for (const l of r.lists) {
+        rel.append(el("div", { class: "trace-part" }, el("h4", {}, l.title, el("span", { class: "trace-sub", text: l.sub })), table(l), reportSQL(l.sql)));
+      }
+    }
+    if (r.logs) logPanel(card("What the application logged", r.logs.sub), r.logs, "… (cut)").append(reportSQL(r.logs.lines.length ? r.logs.sql : ""));
+    if (r.nearby) card(r.nearby.title, r.nearby.sub, table(r.nearby), reportSQL(r.nearby.sql));
+    return reportPage(r.title, dl, grid);
+  }
+  function traceMarkdown(r) {
+    const code = (v) => "`" + mdCode(v) + "`";
+    const out = [`# ${mdEsc(r.title)}`, ""];
+    if (r.source) out.push(`- **Source:** ${mdEsc(r.source)}`);
+    out.push(`- **Table:** ${mdEsc(r.table)}`, `- **Time:** ${mdEsc(r.time)} UTC`);
+    if (r.id) out.push(`- **ID:** ${code(r.id)}`);
+    if (r.client) out.push(`- **Client:** ${code(r.client)}${r.who ? " (" + mdEsc(r.who) + ")" : ""}`);
+    out.push(`- **Trace:** <${r.link}> (while local\\-athena runs, with these logs)`, `- **Generated:** ${mdEsc(isoMin(r.generated) + " UTC by local-athena")}`);
+    if (r.redacted) out.push(`- **Redacted:** ${mdEsc(REDACTED_NOTE)}`);
+    out.push("");
+    const sql = (q) => { if (q) out.push("<details><summary>SQL</summary>", "", mdFence(q), "", "</details>", ""); };
+    const table = (l) => {
+      // The request itself is marked, as its row can't be coloured.
+      const cols = ["", ...l.cols], right = [false, ...l.right];
+      out.push(mdTable(cols, l.rows.map((x) => [x.traced ? "→" : "", ...x.cells.map((v) => (v == null ? "" : v))]), right, right.map((n, i) => i > 0 && !n)), "");
+      sql(l.sql);
+    };
+    out.push("## The request", "");
+    if (r.note) out.push(mdEsc(r.note), "");
+    else {
+      for (const w of r.warnings) out.push(`**${mdEsc(w)}**`, "");
+      out.push(mdTable(["Field", "Value"], r.fields.map(([k, v]) => [k, v == null ? "" : v]), [], [false, true]), "");
+      if (r.curl) out.push(mdFence(visible(r.curl.command), "sh"), "", ...(r.curl.notes || []).flatMap((n) => [mdEsc(n), ""]));
+      sql(r.sql);
+      out.push("## The same request in every log", "");
+      for (const m of r.matched) out.push(mdEsc(m), "");
+      for (const l of r.lists) {
+        out.push(`### ${mdEsc(l.title)} (${mdEsc(l.sub)})`, "");
+        table(l);
+      }
+    }
+    if (r.logs) {
+      out.push(`## What the application logged (${mdEsc(r.logs.sub)})`, "");
+      if (r.logs.empty) out.push(`_${mdEsc(r.logs.empty)}_`, "");
+      out.push(mdEsc(r.logs.hint), "");
+      for (const x of r.logs.runs) out.push(`- **${mdEsc(x.name)}** ${mdEsc(x.text)}`);
+      if (r.logs.runs.length) out.push("");
+      // As text, line breaks and all: a stack trace stays one.
+      if (r.logs.lines.length) {
+        out.push(mdFence(r.logs.lines.map((l) => visible([l.time, l.level || "-", l.log, cutLine(l.msg, "… (cut)")].join("  "))).join("\n"), "text"), "");
+        sql(r.logs.sql);
+      }
+    }
+    if (r.nearby) {
+      out.push(`## ${mdEsc(r.nearby.title)} (${mdEsc(r.nearby.sub)})`, "");
+      table(r.nearby);
+    }
+    return out.join("\n");
+  }
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && view === "trace" && !$("trace-back").disabled && e.target !== $("trace-id")) $("trace-back").click();
   });
@@ -6145,11 +6319,87 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   });
 
   // -------------------------------------------------------- kept reports
-  // The report an alert's message links to, one of those --alert-report-dir
-  // keeps. It is a page of its own, shown in a frame that runs no script and
-  // can't reach this one: the form asks for it with the token, as a download
-  // does, so no address has the token in it.
+  // The reports --alert-report-dir keeps: a list of them, and the one picked
+  // there or that an alert's message links to. A report is a page of its
+  // own, shown in a frame that runs no script and can't reach this one: the
+  // form asks for it with the token, as a download does, so no address has
+  // the token in it.
   let reportStale = true, reportSeq = 0;
+  let reportsData = null, reportsAt = 0, reportSort = { by: "at", desc: true };
+  // What the list is sorted by. The names come from the folder, and are
+  // text here as anything else is.
+  const REPORT_COLS = [
+    { by: "at", name: "made (UTC)", of: (r) => r.at },
+    { by: "table", name: "table", of: (r) => r.table || "" },
+    { by: "rule", name: "rule", of: (r) => r.rule || "" },
+    { by: "from", name: "logs from – to (UTC)", of: (r) => r.from || "" },
+    { by: "size", name: "size", of: (r) => r.size },
+  ];
+  const reportSpan = (r) => (r.from && r.to ? rangeText(new Date(r.from), new Date(r.to)).replace(/ UTC$/, "") : "");
+  const reportText = (r) => [isoMin(new Date(r.at)), r.table, r.rule, reportSpan(r), r.name].filter(Boolean).join(" ").toLowerCase();
+  async function loadReports() {
+    reportStale = false;
+    reportsAt = Date.now();
+    const seq = ++reportSeq;
+    if (!reportsData) $("report-status").textContent = "looking…";
+    try {
+      const d = await api("/api/reports");
+      if (seq !== reportSeq) return;
+      const same = JSON.stringify(d) === JSON.stringify(reportsData);
+      reportsData = d;
+      $("report-error-wrap").classList.add("hidden");
+      if (!same || !$("reports-list").firstChild) renderReports();
+    } catch (e) {
+      if (seq !== reportSeq) return;
+      $("report-error").textContent = fullSentence(e.message);
+      $("report-error-wrap").classList.remove("hidden");
+      $("report-status").textContent = "";
+    } finally {
+      if (seq === reportSeq) reportStale = true; // asked again on coming back to it
+    }
+  }
+  function renderReports() {
+    const d = reportsData, box = $("reports-list");
+    if (!d) return;
+    const words = $("reports-filter").value.toLowerCase().split(/\s+/).filter(Boolean);
+    const col = REPORT_COLS.find((c) => c.by === reportSort.by);
+    const rows = d.reports.filter((r) => { const t = reportText(r); return words.every((w) => t.includes(w)); })
+      .sort((a, b) => { const x = col.of(a), y = col.of(b); return (x < y ? -1 : x > y ? 1 : 0) * (reportSort.desc ? -1 : 1) || (a.at < b.at ? 1 : -1); });
+    $("report-status").textContent = !d.reports.length ? "" : (words.length ? `${fmtInt(rows.length)} of ` : "") + plural(d.reports.length, "report", "reports");
+    const keep = d.keep_seconds ? `Each is removed ${fmtSpan(d.keep_seconds)} after it was made.` : "They are kept until someone clears the folder" + (can("owner") ? " (--alert-report-keep 30d would remove each after 30 days)." : ".");
+    const card = el("section", { class: "panel wide" }, el("div", { class: "panel-head" }, el("h3", { text: "Kept reports" })),
+      el("div", { class: "panel-hint", text: `The incident report of each alert, when it starts and when it resolves, and of each table in the daily digest, which has no rule. ${keep}` }));
+    if (!rows.length) {
+      card.append(el("div", { class: "panel-empty", text: d.reports.length ? "No report matches the filter." : "None yet: the next alert makes the first." }));
+    } else {
+      const head = el("tr", {}, ...REPORT_COLS.map((c) => {
+        const on = c.by === reportSort.by;
+        return el("th", { class: c.by === "size" ? "n" : "", "aria-sort": on ? (reportSort.desc ? "descending" : "ascending") : "none" },
+          el("button", { type: "button", class: "sort", "data-by": c.by, text: c.name + (on ? (reportSort.desc ? " ▼" : " ▲") : ""), title: "Sort by this" }));
+      }));
+      const body = el("tbody", {}, ...rows.map((r) => {
+        // A link, so that Back, a new tab and the keyboard work as for any.
+        const a = el("a", { href: "#report=" + r.name, text: isoMin(new Date(r.at)), title: r.name });
+        return el("tr", { onclick: (e) => { if (!e.target.closest("a") && !String(window.getSelection()).length) a.click(); } },
+          el("td", { class: "when" }, a), el("td", { class: "wrap", text: r.table || r.name }), el("td", { class: "wrap" + (r.rule ? "" : " null"), text: r.rule || "–" }),
+          el("td", { class: "when", text: reportSpan(r) }), el("td", { class: "n", text: fmtBytes(r.size) }));
+      }));
+      card.append(el("div", { class: "mini-wrap whole" }, el("table", { class: "mini reports" }, el("thead", {}, head), body)));
+    }
+    if (d.more) card.append(el("div", { class: "panel-hint", text: `${plural(d.more, "older report is", "older reports are")} in the folder too.` }));
+    const at = document.activeElement && box.contains(document.activeElement) && document.activeElement.dataset.by;
+    box.replaceChildren(card);
+    if (at) box.querySelector(`[data-by="${at}"]`).focus();
+  }
+  $("reports-list").addEventListener("click", (e) => {
+    const b = e.target.closest("button.sort");
+    if (!b) return;
+    const by = b.dataset.by;
+    reportSort = { by, desc: by === reportSort.by ? !reportSort.desc : by === "at" || by === "from" || by === "size" };
+    renderReports();
+  });
+  $("reports-filter").addEventListener("input", renderReports);
+  $("report-all").addEventListener("click", () => { location.hash = "#reports"; });
   function sendReportForm(target, download) {
     const f = $("report-form");
     f.action = "/api/reports/" + encodeURIComponent(reportReq);
@@ -6159,7 +6409,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     f.submit();
     f.elements.token.value = "";
   }
+  const fullSentence = (s) => sentence(s) + (/[.!?]$/.test(s) ? "" : ".");
+  // loadReport shows the report picked, or the list when none is.
   async function loadReport() {
+    const list = !reportReq && !reportLinked;
+    for (const id of ["reports-filter", "reports-list"]) $(id).classList.toggle("hidden", !list);
+    for (const id of ["report-link", "report-save", "report-name"]) $(id).classList.toggle("hidden", list);
+    $("report-all").classList.toggle("hidden", list || !(info && info.reports));
+    if (list) {
+      $("report-frame").classList.add("hidden");
+      $("report-error-wrap").classList.add("hidden");
+      return loadReports();
+    }
     reportStale = false;
     const seq = ++reportSeq, name = reportReq;
     const show = (info, err) => {
@@ -6184,7 +6445,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       sendReportForm("report-frame", false);
     } catch (e) {
       if (seq !== reportSeq) return;
-      show(null, e.message.charAt(0).toUpperCase() + e.message.slice(1) + (/[.!?]$/.test(e.message) ? "" : "."));
+      show(null, fullSentence(e.message));
       reportStale = true; // asked again on coming back to it
     }
   }
@@ -6289,9 +6550,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   // --------------------------------------------------------------- views
   let view = startLink ? startLink.view : store.get("view", "dashboard");
+  if (view === "report" && reportOver) view = "dashboard";
   if (startLink) store.set("view", view); // for after signing in, which loads the page again
   function setView(v) {
-    if (!["dashboard", "trace", "client", "sql", "report"].includes(v) || v === "report" && !reportReq && !reportLinked) v = "dashboard";
+    if (!["dashboard", "trace", "client", "sql", "report"].includes(v) || v === "report" && !reportReq && !reportLinked && !(info && info.reports)) v = "dashboard";
     if (v === "dashboard" && noDashboard) v = noTrace ? "sql" : "trace";
     if (v === "trace" && noTrace) v = "sql";
     view = v;
@@ -6306,7 +6568,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (v === "trace") { if (traceStale) loadTrace(); else renderTraceControls(); }
     if (v === "client") { if (clientStale) loadClient(); else renderClientControls(); }
     if (v === "report") {
-      document.querySelector('.view-btn[data-view="report"]').classList.remove("hidden");
+      $("report-tab").classList.remove("hidden");
       if (reportStale) loadReport();
     }
     if (v === "dashboard" && dashStale) loadDashboard();

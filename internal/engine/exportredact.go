@@ -83,7 +83,7 @@ func redactedSelect(cols map[string]columnType, src string) string {
 
 // redactedColumn is SQL for the redacted value of expr, a column c.
 func redactedColumn(c columnType, expr string) string {
-	role := redact.ColumnRole(c.name)
+	role := ColumnRole(c.name, c.typ)
 	typ := strings.ToUpper(strings.TrimSpace(c.typ))
 	call := func(v string) string { return fmt.Sprintf("%s(%d, %s)", redactFunc, int(role), v) }
 	switch {

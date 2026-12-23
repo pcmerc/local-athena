@@ -76,8 +76,13 @@ type Server struct {
 	// or both), for the owner's Preview a --keep; nil turns it off.
 	ParseKeep func(string) (age time.Duration, bytes int64, err error)
 	// ReportDir, if set, is where the reports sent with alerts are kept,
-	// for the page to open them (--alert-report-dir; see reports.go).
-	ReportDir string
+	// for the page to list and open them (--alert-report-dir; see
+	// reports.go). ReportKeep is how long each stays there, 0 for good
+	// (--alert-report-keep), and ReportRule, if set, the rule whose reports'
+	// names end in slug, "" for none now.
+	ReportDir  string
+	ReportKeep time.Duration
+	ReportRule func(slug string) string
 	// TeamAddress, if set, is where browsers reach the team address
 	// (https://host:port/, --team-url), when this computer's own address
 	// and the port it listens on don't say.
@@ -264,6 +269,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/events", s.api(canNotes, s.events))
 	mux.HandleFunc("POST /api/backtest", s.api(anyone, s.backtest))
 	mux.HandleFunc("POST /api/export", s.export)
+	mux.HandleFunc("GET /api/reports", s.api(anyone, s.reportList))
 	mux.HandleFunc("GET /api/reports/{name}", s.api(anyone, s.reportInfo))
 	mux.HandleFunc("POST /api/reports/{name}", s.reportFile)
 	mux.HandleFunc("GET /api/queries", s.api(anyone, s.listQueries))
@@ -507,7 +513,9 @@ func (s *Server) info(r *http.Request) (any, error) {
 		Whois bool `json:"whois"`
 		// KeepPreview: this caller may preview a --keep.
 		KeepPreview bool `json:"keep_preview"`
-	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil, Whois: s.Whois != nil}
+		// Reports: reports sent with alerts are kept, and can be listed.
+		Reports bool `json:"reports"`
+	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil, Whois: s.Whois != nil, Reports: s.ReportDir != ""}
 	c := callerOf(r)
 	v.KeepPreview = c.Owner && s.ParseKeep != nil && !v.Lazy
 	if s.allowFile() != nil {
@@ -1119,7 +1127,11 @@ func (s *Server) panels(r *http.Request) (any, error) {
 }
 
 func (s *Server) trace(r *http.Request) (any, error) {
-	var req engine.TraceRequest
+	var req struct {
+		engine.TraceRequest
+		// Redact: as a copy to share, for a report on it.
+		Redact bool `json:"redact"`
+	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
@@ -1131,7 +1143,11 @@ func (s *Server) trace(r *http.Request) (any, error) {
 	defer done()
 	ctx, cancel := teamContext(r.Context(), c)
 	defer cancel()
-	t, err := s.Engine.Trace(ctx, req)
+	find := s.Engine.Trace
+	if req.Redact {
+		find = s.Engine.RedactedTrace
+	}
+	t, err := find(ctx, req.TraceRequest)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
 		return nil, &apiError{http.StatusRequestTimeout, "looking it up took too long", "timeout"}
 	}

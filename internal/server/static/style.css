@@ -401,6 +401,7 @@ select {
 .chip .x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: calc(14px * var(--ts)); line-height: 1; padding: 0 4px; border-radius: 50%; }
 .chip .x:hover { color: var(--text); background: var(--panel); }
 .report-name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.dash-bar .filter { width: calc(260px * var(--ts)); margin: 0; }
 .report-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--bg); }
 .dash-status { color: var(--muted); font-size: calc(12px * var(--ts)); font-variant-numeric: tabular-nums; }
 
@@ -656,6 +657,9 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .mini td.wrap { white-space: normal; overflow-wrap: anywhere; max-width: none; min-width: calc(18em * var(--ts)); }
 .mini th.n, .mini td.n { text-align: right; font-variant-numeric: tabular-nums; }
 .mini td.null { color: var(--null); font-style: italic; }
+.mini th .sort { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.mini th .sort:hover, .mini th[aria-sort$="ending"] .sort { color: var(--text); }
+.mini.reports a { color: var(--accent); }
 .mini td .sub { font: calc(11px * var(--ts))/1.35 var(--sans); color: var(--muted); white-space: normal; }
 .mini tbody tr { cursor: pointer; }
 .mini tbody tr:hover td { background: var(--accent-soft); }
@@ -781,6 +785,7 @@ body.sso-page { display: block; overflow: auto; }
 .custom-chart { margin: 0; padding: 4px 12px 8px; border: 0; background: none; }
 .custom-more { grid-column: 1 / -1; color: var(--muted); font-size: calc(12px * var(--ts)); }
 .panel.wide .mini-wrap { max-height: calc(420px * var(--ts)); overflow: auto; }
+.panel.wide .mini-wrap.whole { max-height: none; }
 .panel.wide .mini th { position: sticky; top: 0; background: var(--panel); }
 
 /* --------------------------------------------------------- before/after */

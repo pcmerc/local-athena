@@ -337,6 +337,26 @@ func (e *Engine) otherIDs(ctx context.Context, t *tableSet, where string) ([]str
 // was logged while it was handled. An ID only log lines have, as a Lambda
 // invocation's, finds those, and the request they were for.
 func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
+	return e.trace(ctx, req, nil)
+}
+
+// RedactedTrace is Trace as a copy to share: every value redacted by its
+// column's name, as in a redacted CSV, and no SQL, which has them in it.
+func (e *Engine) RedactedTrace(ctx context.Context, req TraceRequest) (*Trace, error) {
+	rd := e.opts.Redactor
+	if rd == nil {
+		return nil, ErrNoRedact
+	}
+	t, err := e.trace(ctx, req, rd)
+	if err != nil {
+		return nil, err
+	}
+	redactTrace(rd, t)
+	return t, nil
+}
+
+// trace is Trace; with rd, its curl command is a redacted one.
+func (e *Engine) trace(ctx context.Context, req TraceRequest, rd *redact.Redactor) (*Trace, error) {
 	started := time.Now()
 	if _, err := req.check(); err != nil {
 		return nil, err
@@ -413,7 +433,7 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
 		return nil, err
 	}
 	out.Request = p
-	if out.Curl, err = e.curlFor(ctx, f, nil); err != nil {
+	if out.Curl, err = e.curlFor(ctx, f, rd); err != nil {
 		return nil, err
 	}
 

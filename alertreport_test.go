@@ -93,6 +93,138 @@ func TestCheckAlertReport(t *testing.T) {
 	}
 }
 
+func TestReportKeep(t *testing.T) {
+	for in, want := range map[string]time.Duration{"": 0, "off": 0, "OFF": 0, "0": 0, "30d": 30 * 24 * time.Hour, " 12h ": 12 * time.Hour, "1h": time.Hour} {
+		if got, err := parseReportKeep(in); err != nil || got != want {
+			t.Errorf("%q: %v, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"30", "5m", "-3d", "0d", "a week", "30d,5GB"} {
+		if got, err := parseReportKeep(in); err == nil {
+			t.Errorf("%q: %v", in, got)
+		}
+	}
+	c := cli{follow: true, alerts: alertFlags{engine.AlertRule{}}, alertReport: "full", alertReportDir: "reports", alertReportKeep: "30d"}
+	if s, err := checkAlertReport(c, nil); err != nil || s.keep != 30*24*time.Hour || !s.on {
+		t.Errorf("%+v, %v", s, err)
+	}
+	c.alertReportDir = ""
+	if _, err := checkAlertReport(c, testTargets(t, "email:ops@example.com")); err == nil || !strings.Contains(err.Error(), "--alert-report-dir") {
+		t.Errorf("no folder: %v", err)
+	}
+}
+
+// Clearing the folder takes the reports past their time, and nothing else
+// that is in it.
+func TestClearReports(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	outside := filepath.Join(t.TempDir(), "incident-outside.html")
+	write := func(path string, age time.Duration) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	day := 24 * time.Hour
+	for name, age := range map[string]time.Duration{
+		"incident-alb_logs-old.html": 31 * day, "incident-alb_logs-old.md": 400 * day, ".local-athena-123456": 31 * day,
+		"incident-alb_logs-new.html": 29 * day, "incident-alb_logs-ahead.html": -day, ".local-athena-654321": time.Minute,
+		"notes.html": 400 * day, "incident-alb_logs-old.html.bak": 400 * day, ".local-athena-key": 400 * day, "incident-photos.zip": 400 * day,
+	} {
+		write(filepath.Join(dir, name), age)
+	}
+	write(outside, 400*day)
+	sub := filepath.Join(dir, "incident-dir.html")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(sub, "incident-in.html"), 400*day)
+	if err := os.Chtimes(sub, now.Add(-400*day), now.Add(-400*day)); err != nil {
+		t.Fatal(err)
+	}
+	links := 0
+	if runtime.GOOS != "windows" {
+		links = 1
+		if err := os.Symlink(outside, filepath.Join(dir, "incident-link.html")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := clearReports(dir, 30*day, now)
+	if n != 2 || err != nil {
+		t.Errorf("removed %d, %v", n, err)
+	}
+	var left []string
+	es, _ := os.ReadDir(dir)
+	for _, e := range es {
+		left = append(left, e.Name())
+	}
+	for _, gone := range []string{"incident-alb_logs-old.html", "incident-alb_logs-old.md", ".local-athena-123456"} {
+		if slices.Contains(left, gone) {
+			t.Errorf("%s is still there", gone)
+		}
+	}
+	if len(left) != 8+links {
+		t.Errorf("left: %q", left)
+	}
+	for _, p := range []string{outside, filepath.Join(sub, "incident-in.html")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Error(err)
+		}
+	}
+	if n, err := clearReports(filepath.Join(dir, "none"), day, now); n != 0 || err != nil {
+		t.Errorf("no folder: %d, %v", n, err)
+	}
+
+	// Asked for, it is done as the web UI starts; and not otherwise.
+	for _, keep := range []time.Duration{0, day} {
+		old := filepath.Join(dir, "incident-alb_logs-new.html")
+		r, err := newAlertReports(alertReportSpec{on: true, keep: keep}, dir, nil, nil, alertLinks{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(r.text(), "for 1 day"); got != (keep > 0) {
+			t.Errorf("keep %v: %s", keep, r.text())
+		}
+		e, err := engine.Open(engine.Options{Source: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.start(e, nil, "http://127.0.0.1:8642")
+		gone := false
+		for range 200 {
+			if _, err := os.Stat(old); err != nil {
+				gone = true
+				break
+			}
+			if keep == 0 && r.keep == 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		r.close()
+		e.Close()
+		if gone != (keep > 0) {
+			t.Errorf("keep %v: the old report is gone: %v", keep, gone)
+		}
+	}
+}
+
+func TestReportRules(t *testing.T) {
+	rule := reportRules([]engine.AlertRule{{Text: "5xx>2%/15m"}, {Text: "/api/{n} p95>800ms"}, {Text: "/api/n p95>800ms"}})
+	if got := rule(ruleSlug("5xx>2%/15m")); got != "5xx>2%/15m" {
+		t.Errorf("%q", got)
+	}
+	// Two that look the same in a name, and one that is gone.
+	for _, s := range []string{ruleSlug("/api/n p95>800ms"), "requests-under-5", ""} {
+		if got := rule(s); got != "" {
+			t.Errorf("%s: %q", s, got)
+		}
+	}
+}
+
 func TestSlug(t *testing.T) {
 	for in, want := range map[string]string{
 		"5xx>2%/15m": "5xx-2-15m", "5xx[/api/{n}]>0.5%": "5xx-api-n-0.5", "../../etc/passwd": "etc-passwd", "…": "",
@@ -274,7 +406,7 @@ func TestAlertReports(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := reports.served(); (got == kept) != spec.redact || got != "" && got != kept {
+		if got := reports.served(); got != kept { // with or without links to them
 			t.Errorf("%+v: serves %q", spec, got)
 		}
 		e, err := engine.Open(engine.Options{Source: logs, Alerts: rules, Redactor: rd, OnAlert: func(a engine.AlertChange) {

@@ -161,6 +161,9 @@ func TestColumnsAndBatch(t *testing.T) {
 	for col, want := range map[string]Role{
 		"client_ip": Client, "REMOTEIP": Client, "srcaddr": Client, "target": Target, "back_end": Target, "dstaddr": Addr,
 		"request_url": Path, "top_path": Path, "user_agent": Remove, "query_string": Remove, "cookie": Remove,
+		// HAProxy's captured cookies and headers (a user agent among them), and
+		// a firewall event whole.
+		"request_cookie": Remove, "response_cookie": Remove, "request_headers": Remove, "response_headers": Remove, "event_json": Remove,
 		"httprequest": Remove, "status": Text, "requests": Text, "source_file": Source, "actor": Person,
 		"certificate": Person, "top_certificate": Person, "top_client": Client, "message": Message, "pattern": Message, "warning_before": Message,
 	} {
