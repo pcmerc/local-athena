@@ -16,6 +16,14 @@ const (
       WHEN platform_event IS NULL THEN contains(message, 'Task timed out after ') END, false)`
 	cwCrash = `coalesce(CASE WHEN platform_event = 'platform.report' THEN fields->'record'->>'status' IN ('error', 'failure')
       WHEN platform_event IS NULL THEN regexp_matches(message, 'Runtime exited |Runtime\.ExitError|Process exited before completing request') END, false)`
+	// cwUnhandled: a Lambda invocation whose function threw, as AWS's Python
+	// and Node.js runtimes write it in the text format, once each: "[ERROR]
+	// KeyError: 'id'" with its traceback, and "Invoke Error" with the error
+	// as JSON. (A logger's own [ERROR] lines have a tab after it.) In JSON,
+	// cwCrash has them. A Node.js error no promise caught ends the runtime,
+	// which cwCrash has too.
+	cwUnhandled = `coalesce(platform_event IS NULL AND regexp_matches(message,
+      '(?s)^\[ERROR\] [\w.]+(: .*)?\sTraceback \(most recent call last\):|^[^\t\n]*\t[^\t\n]*\tERROR\tInvoke Error\b'), false)`
 	// cwKind is how serious an event is: error, warning or other. It goes by
 	// the level; 40, 50 and 60 are pino's. An event with no level is an
 	// error only when it starts as an exception or a crash does.

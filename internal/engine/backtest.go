@@ -287,7 +287,7 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 		switch {
 		case r.slo != nil:
 			b.lookback = max(b.lookback, burnAlerts[r.burn].Long)
-			if r.slo.Kind == "latency" {
+			if r.slo.Kind == "latency" && r.slo.Logs == "" {
 				route := r.slo.Route
 				b.thresholds[route] = append(b.thresholds[route], r.slo.Threshold)
 			}
@@ -364,7 +364,10 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 	for i := range out {
 		if out[i].Unknown > 0 && out[i].UnknownWhy == "" {
 			out[i].UnknownWhy = "too few requests"
-			if b := boardRules[rules[i].Kind]; b != nil {
+			if o := rules[i].slo; o != nil {
+				unit, _, _ := o.words()
+				out[i].UnknownWhy = "too few " + unit
+			} else if b := boardRules[rules[i].Kind]; b != nil {
 				out[i].UnknownWhy = "too few " + b.unit
 				if m := b.metric(rules[i].Metric); m == nil {
 					out[i].UnknownWhy = "too few " + b.latMany
@@ -408,8 +411,8 @@ type minuteSeries struct {
 	// lo and hi: for every request's series, each minute's first and last
 	// log entry, µs from the epoch (0 for none).
 	lo, hi []int64
-	// boardOf and boardHits: for the rules with a Kind, by their text, the
-	// rows a share is of and those the rule watches.
+	// boardOf and boardHits: for the rules with a Kind, by their text (or
+	// their objective's), the rows a share is of and those the rule watches.
 	boardOf, boardHits map[string][]int64
 }
 
@@ -696,7 +699,9 @@ func (b *btRun) replayBurn(r AlertRule, ms, all *minuteSeries, res *Backtest) {
 	ba := burnAlerts[r.burn]
 	long, short := int64(ba.Long/time.Minute), int64(ba.Short/time.Minute)
 	eligible, bad := ms.nst, ms.s5
-	if r.slo.Kind == "latency" {
+	if r.slo.Logs != "" {
+		eligible, bad = ms.boardOf[r.slo.Text], ms.boardHits[r.slo.Text]
+	} else if r.slo.Kind == "latency" {
 		eligible, bad = ms.ok, ms.bad[r.slo.Threshold]
 	}
 	budget := 1 - r.slo.Target/100

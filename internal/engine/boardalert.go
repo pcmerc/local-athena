@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +45,10 @@ type boardMetric struct {
 	// quiet: no bad news in itself, so an anomaly rule watches it only
 	// when it names it.
 	quiet bool
+	// byRule: what the user's own rules turned away or matched. After a
+	// change to them more of it may be what was meant, so a before-and-after
+	// comparison calls it neither worse nor better.
+	byRule bool
 }
 
 // boardAlerts is what a board's rules can watch.
@@ -62,21 +67,21 @@ const boardWho = "coalesce(CAST(%s AS VARCHAR), '-')"
 
 var boardRules = map[string]*boardAlerts{
 	"waf": {name: "AWS WAF", unit: "requests", metrics: []boardMetric{
-		{key: "blocked", cond: "action = 'BLOCK'", one: "blocked request", many: "blocked requests", who: "terminatingruleid"},
-		{key: "challenged", cond: "action IN ('CAPTCHA', 'CHALLENGE')", one: "challenged request", many: "challenged requests", who: "terminatingruleid"},
-		{key: "counted", cond: "action <> 'BLOCK' AND " + wafCounted, one: "request a COUNT rule matched", many: "requests a COUNT rule matched", quiet: true},
+		{key: "blocked", cond: "action = 'BLOCK'", one: "blocked request", many: "blocked requests", who: "terminatingruleid", byRule: true},
+		{key: "challenged", cond: "action IN ('CAPTCHA', 'CHALLENGE')", one: "challenged request", many: "challenged requests", who: "terminatingruleid", byRule: true},
+		{key: "counted", cond: "action <> 'BLOCK' AND " + wafCounted, one: "request a COUNT rule matched", many: "requests a COUNT rule matched", quiet: true, byRule: true},
 	}},
 	"vpc": {name: "VPC Flow Logs", unit: "flows", metrics: []boardMetric{
-		{key: "rejected", cond: "action = 'REJECT'", one: "rejected flow", many: "rejected flows", who: "srcaddr"},
+		{key: "rejected", cond: "action = 'REJECT'", one: "rejected flow", many: "rejected flows", who: "srcaddr", byRule: true},
 	}},
 	"netfw": {name: "Network Firewall", unit: "events", metrics: []boardMetric{
-		{key: "alerts", cond: "log_type = 'alert'", one: "firewall alert", many: "firewall alerts", who: "signature"},
-		{key: "blocked", cond: "action = 'blocked'", one: "blocked event", many: "blocked events", who: "signature"},
+		{key: "alerts", cond: "log_type = 'alert'", one: "firewall alert", many: "firewall alerts", who: "signature", byRule: true},
+		{key: "blocked", cond: "action = 'blocked'", one: "blocked event", many: "blocked events", who: "signature", byRule: true},
 	}},
 	"resolver": {name: "Route 53 Resolver", unit: "queries", metrics: []boardMetric{
 		{key: "nxdomain", cond: "rcode = 'NXDOMAIN'", one: "NXDOMAIN answer", many: "NXDOMAIN answers", who: "srcaddr"},
 		{key: "servfail", cond: "rcode = 'SERVFAIL'", one: "SERVFAIL answer", many: "SERVFAIL answers", who: "srcaddr"},
-		{key: "blocked", cond: "firewall_rule_action = 'BLOCK'", one: "query DNS Firewall blocked", many: "queries DNS Firewall blocked", who: "srcaddr"},
+		{key: "blocked", cond: "firewall_rule_action = 'BLOCK'", one: "query DNS Firewall blocked", many: "queries DNS Firewall blocked", who: "srcaddr", byRule: true},
 	}},
 	"nlb": {name: "NLB", unit: "connections", metrics: []boardMetric{
 		{key: "failed", cond: nlbOutcome + " = 'failed'", one: "failed TLS handshake", many: "failed TLS handshakes", who: "elb"},
@@ -503,10 +508,11 @@ func (f finding) String() string {
 	return s + ")"
 }
 
-// findingsIn lists the findings in [from, to) of a CloudTrail table.
-func (e *Engine) findingsIn(ctx context.Context, t string, from, to time.Time, limit int) ([]finding, error) {
-	where := "time >= " + tsLiteral(from) + " AND time < " + tsLiteral(to)
-	rows, err := e.db.QueryContext(ctx, findingsSQL(t, where, "", "")+"\nLIMIT "+strconv.Itoa(limit))
+// findingsIn lists the findings in [from, to) of a CloudTrail table, among
+// the rows that meet conds; args are what conds binds.
+func (e *Engine) findingsIn(ctx context.Context, t string, from, to time.Time, limit int, conds []string, args ...any) ([]finding, error) {
+	where := strings.Join(append([]string{"time >= " + tsLiteral(from), "time < " + tsLiteral(to)}, conds...), " AND ")
+	rows, err := e.db.QueryContext(ctx, findingsSQL(t, where, "", "")+"\nLIMIT "+strconv.Itoa(limit), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -561,8 +567,9 @@ func (n newError) String() string {
 const cwIsError = cwKind + " = 'error'"
 
 // errorsIn lists the error messages in [from, to) of a CloudWatch table,
-// the most frequent first; with fresh, only those no earlier line has.
-func (e *Engine) errorsIn(ctx context.Context, t string, from, to time.Time, fresh bool, limit int) ([]newError, error) {
+// the most frequent first, among the rows that meet conds (args are what
+// they bind); with fresh, only those no earlier line of the table has.
+func (e *Engine) errorsIn(ctx context.Context, t string, from, to time.Time, fresh bool, limit int, conds []string, args ...any) ([]newError, error) {
 	seen, join := "", ""
 	if fresh {
 		seen = `, seen AS (
@@ -570,11 +577,15 @@ func (e *Engine) errorsIn(ctx context.Context, t string, from, to time.Time, fre
 )`
 		join = "ANTI JOIN seen USING (pattern)"
 	}
-	q := strings.NewReplacer("{pattern}", cwPattern, "{error}", cwIsError, "{t}", t, "{from}", tsLiteral(from), "{to}", tsLiteral(to)).Replace(
+	and := ""
+	for _, c := range conds {
+		and += " AND " + c
+	}
+	q := strings.NewReplacer("{pattern}", cwPattern, "{error}", cwIsError, "{t}", t, "{from}", tsLiteral(from), "{to}", tsLiteral(to), "{and}", and).Replace(
 		`WITH cur AS (
   SELECT {pattern} AS pattern, count(*) AS events, coalesce(mode(log_group), '') AS log_group
   FROM {t}
-  WHERE time >= {from} AND time < {to} AND {error}
+  WHERE time >= {from} AND time < {to} AND {error}{and}
   GROUP BY 1
 )` + seen + `
 SELECT pattern, events, log_group
@@ -582,7 +593,7 @@ FROM cur ` + join + `
 WHERE pattern IS NOT NULL
 ORDER BY events DESC, pattern
 LIMIT ` + strconv.Itoa(limit))
-	rows, err := e.db.QueryContext(ctx, q)
+	rows, err := e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -643,11 +654,11 @@ func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, 
 	to := newest.Add(time.Microsecond)
 	if r.Metric == "findings" {
 		var list []finding
-		list, err = e.findingsIn(ctx, t.name, from, to, freshLimit)
+		list, err = e.findingsIn(ctx, t.name, from, to, freshLimit, nil)
 		items = findingItems(list)
 	} else {
 		var list []newError
-		list, err = e.errorsIn(ctx, t.name, from, to, true, freshLimit)
+		list, err = e.errorsIn(ctx, t.name, from, to, true, freshLimit, nil)
 		items = newErrorItems(list)
 	}
 	// What the message calls the window: what was read, in whole minutes
@@ -691,12 +702,18 @@ func (b *btRun) boardMinutes(ctx context.Context) (*minuteSeries, error) {
 		lat = "(" + l + ") >= 0"
 	}
 	cols = append(cols, "count(*) FILTER (WHERE "+lat+")")
-	var counted []AlertRule
+	var counted []string // the rules' texts, or their objectives'
 	for _, r := range b.rules {
-		if b := boardRules[r.Kind]; b != nil && (r.Metric == b.unit || b.metric(r.Metric) != nil) {
+		if r.slo != nil {
+			if !slices.Contains(counted, r.slo.Text) { // its two burn rules share it
+				of, bad := r.slo.boardRows()
+				cols = append(cols, "count(*) FILTER (WHERE "+of+")", "count(*) FILTER (WHERE "+bad+")")
+				counted = append(counted, r.slo.Text)
+			}
+		} else if b := boardRules[r.Kind]; b != nil && (r.Metric == b.unit || b.metric(r.Metric) != nil) {
 			of, hits := r.boardCols()
 			cols = append(cols, of, hits)
-			counted = append(counted, r)
+			counted = append(counted, r.Text)
 		}
 	}
 	rows, err := b.e.db.QueryContext(ctx, "SELECT "+strings.Join(cols, ",\n       ")+"\nFROM "+b.t.name+
@@ -729,8 +746,8 @@ func (b *btRun) boardMinutes(ctx context.Context) (*minuteSeries, error) {
 	}
 	ms.lo, ms.hi = raw[0], raw[1]
 	ms.n, ms.ok = runningTotals(raw[2]), runningTotals(raw[3])
-	for i, r := range counted {
-		ms.boardOf[r.Text], ms.boardHits[r.Text] = runningTotals(raw[4+2*i]), runningTotals(raw[5+2*i])
+	for i, text := range counted {
+		ms.boardOf[text], ms.boardHits[text] = runningTotals(raw[4+2*i]), runningTotals(raw[5+2*i])
 	}
 	return ms, nil
 }
@@ -848,4 +865,4 @@ func (e backtestTableError) Error() string        { return string(e) }
 func (e backtestTableError) Is(target error) bool { return target == ErrBacktestTable }
 
 // ErrNoAlertTable is a check of rules with no logs they watch.
-var ErrNoAlertTable = errors.New("none of the logs loaded are ones the rules watch: rules without a kind of log watch HTTP logs (" + logformat.HTTPLogs + "), and the rest start with theirs, e.g. cloudtrail denied>20")
+var ErrNoAlertTable = errors.New("none of the logs loaded are ones the rules watch: rules and objectives without a kind of log are for HTTP logs (" + logformat.HTTPLogs + "), and the rest start with theirs, e.g. cloudtrail denied>20 or nlb availability=99.9%")

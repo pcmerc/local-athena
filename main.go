@@ -358,7 +358,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer or distribution costing over $2 an hour over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); repeat it or separate rules with commas")
 	fs.BoolVar(&c.alertCauses, "alert-causes", true, "with --alert, --slo or --digest: an alert on 5xx, 4xx or latency, and the digest, also say what is behind the failed or slow requests, when those logs are here too: the errors your applications logged for them in CloudWatch Logs (cut short, and what looks like a secret hidden), and the targets failing their health checks; --alert-causes=false leaves it out, here and in what --notify sends")
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
-	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
+	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; a kind of log first (nlb, alb-conn, alb-health, resolver, cloudtrail or cloudwatch) is an objective for those logs: 'nlb availability=99.9%' (TLS handshakes that succeed), 'cloudwatch availability=99%' (Lambda runs that don't fail), 'cloudwatch latency=p95<3s'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack, Teams or Discord webhook, or any other HTTPS URL as JSON (slack:, teams:, discord: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.alertReport, "alert-report", "", "with --follow and --alert, --slo or --digest: make the incident report the page's Report menu saves for each alert, when it starts and when it resolves, and for each table of the digest, and attach it to what --notify email: sends; `full`, with everything as logged, or redacted, as the page's redacted reports are; add ,md for Markdown instead of a page. The other destinations' messages link to the report, or name its file, with --alert-report-dir")
 	fs.StringVar(&c.alertReportDir, "alert-report-dir", "", "with --alert-report: keep the reports in this `folder` (made if it isn't there), which the web UI lists, and link to each in the messages, or name it where they have no link (see --alert-link)")
@@ -2266,9 +2266,9 @@ func days(d float64) string {
 // 48% of the error budget left (3.2 days of logs)".
 func budgetText(st engine.SLOStatus) string {
 	if st.Good == nil || st.BudgetLeft == nil {
-		return "no requests to judge"
+		return "no " + st.Unit + " to judge"
 	}
-	s := fmt.Sprintf("%s good of %d requests; ", pct(*st.Good), st.Requests)
+	s := fmt.Sprintf("%s good of %d %s; ", pct(*st.Good), st.Requests, st.Unit)
 	switch left := *st.BudgetLeft; {
 	case left >= 1:
 		s += fmt.Sprintf("%.0f%% of the error budget left", math.Floor(left))
@@ -3537,7 +3537,7 @@ func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, as
 			case r.Error != "":
 				what = "can't check: " + r.Error
 			case what == "":
-				what = "too few requests to judge"
+				what = "too few to judge"
 			}
 			if r.Detail != "" {
 				what += " (" + r.Detail + ")"

@@ -311,7 +311,7 @@ func (d *Digest) Lines() []string {
 		line := fmt.Sprintf("Objective %s on %s: ", s.Name, s.Table)
 		switch {
 		case s.BudgetLeft == nil:
-			line += "too few requests to judge"
+			line += "no " + s.Unit + " to judge"
 		case *s.BudgetLeft >= 1:
 			line += fmt.Sprintf("%.0f%% of the error budget left", *s.BudgetLeft)
 		case *s.BudgetLeft > 0:

@@ -616,6 +616,7 @@ local-athena ./logs --slo 'availability=99.9%,latency=p95<500ms/7d'
 | `latency=p95<500ms` | 95% of timed requests take under 500 ms (`latency=95%<500ms` says the same) |
 | `…/7d` | over 7 days instead (1d to 90d) |
 | `/checkout latency=p95<500ms` | the objective for the requests to one route alone, written as for [`--alert`](#alerts) |
+| `nlb availability=99.9%` | the objective for another kind of log, named first ([below](#objectives-for-other-logs)) |
 
 - The error budget is the bad requests the objective allows: 0.1% of them
   for 99.9%. The period ends at the newest log entry and covers what logs
@@ -636,6 +637,38 @@ local-athena ./logs --slo 'availability=99.9%,latency=p95<500ms/7d'
   48% of the error budget left`) and exits 1 if one burns fast or slow.
 - Each burn rate needs 20 requests in both of its windows to judge; with
   fewer, the alert stays as it was.
+
+##### Objectives for other logs
+
+An objective that starts with a kind of log is for those logs. Everything
+above works the same: the tiles, on that log's
+[board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs), the
+burn alerts, `check`, `backtest` and the daily digest.
+
+```bash
+local-athena ./logs --slo 'nlb availability=99.9%' --slo 'cloudwatch availability=99%,cloudwatch latency=p95<3s/7d'
+```
+
+| Kind | `availability` is the share of | `latency` is the time of |
+|---|---|---|
+| `nlb` | connections that finish their TLS handshake | the TLS handshake |
+| `alb-conn` | connections over TLS whose handshake succeeds | the TLS handshake |
+| `alb-health` | health checks that pass | the check |
+| `resolver` | DNS queries that get an answer: one that says the name doesn't exist (`NXDOMAIN`) is an answer, `SERVFAIL` and the like aren't, and what DNS Firewall blocks isn't counted | |
+| `cloudtrail` | API calls that worked, neither denied nor failed | |
+| `cloudwatch` | Lambda runs that didn't fail: no timeout, no crash and no error the function let through | the run (its `REPORT` line's duration) |
+
+- `waf`, `vpc` and `netfw` take none. What those logs show turned away is
+  your rules at work, not something failing, so there is no budget for it
+  to spend; watch it with [`--alert`](#alerts) (`waf blocked>10%`, `vpc
+  anomaly`).
+- An error a Lambda function logs and goes on from isn't a failed run. One
+  it lets through is, and is read from the function's logs: from the
+  `REPORT` event's status in the JSON log format, for every runtime, and
+  from the runtime's own error line in the text format, for Python and
+  Node.js. Functions in other languages need the [JSON log
+  format](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-cloudwatchlogs-logformat.html)
+  for their errors to count; their timeouts and crashes always do.
 
 #### Sending alerts: Slack, Teams, Discord, PagerDuty, Opsgenie, email or a webhook
 
@@ -957,7 +990,8 @@ Here a 2% threshold would have paged all week (the sample runs at about 3%
 
 - Every kind of rule can be tested: counts and percentiles, per route
   (`/checkout p95>500ms`), `stale`, `anomaly`, `suspects`, and objectives:
-  `--slo 'availability=99.9%'` is tested as its fast and slow burn alerts.
+  `--slo 'availability=99.9%'` (or `--slo 'nlb availability=99.9%'`) is
+  tested as its fast and slow burn alerts.
   So can the rules for other logs (`cloudtrail denied>20`, `cloudwatch
   newerrors`, `waf anomaly`); `findings` and `newerrors` are checked as
   `suspects` is.
@@ -1402,7 +1436,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   before.
 - With `--slo`, a tile per [objective](#objectives-and-error-budgets): the
   error budget left, the share of good requests, and the burn rate over the
-  newest 5 minutes to 6 hours. Hover it for the numbers behind it.
+  newest 5 minutes to 6 hours. Hover it for the numbers behind it. A
+  [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) shows
+  the objectives for its own logs.
 - **vs** next to the time range picks what those figures and **What changed**
   compare against: the period just before (the default), the same hours **a
   day earlier** or **a week earlier**, which tells a normal Monday-morning
@@ -1607,7 +1643,7 @@ It opens on the **Dashboard**, built for "what just happened?":
     also goes quiet. They are worked out from the logs each time, so links
     don't carry them; untick **Mark target changes** in **Events** to hide
     them.
-  - **Infrastructure changes from CloudTrail**: with CloudTrail logs among
+  - <a id="cloudtrail-marks"></a>**Infrastructure changes from CloudTrail**: with CloudTrail logs among
     the sources (`AWSLogs/<account>/CloudTrail/…`), the calls that changed
     something show as purple dotted lines, such as
     "RevokeSecurityGroupIngress (ec2)", with who made the call, what it
@@ -1666,6 +1702,8 @@ It opens on the **Dashboard**, built for "what just happened?":
     gone, with their 5xx and p95 after). Click a path or target to filter
     the dashboard by it; the comparison follows the filters, but for status
     and response time, which would decide the answer.
+  - The [boards](#before-and-after-on-the-boards) for the other logs have
+    it too, for their own figures.
   - Links carry it (`deploy=` and `dwin=`), so it opens again for whoever
     you send them to. The sample's last-day deploy shows one new target
     failing (pick **2 h either side**: the sample is small).
@@ -2040,6 +2078,37 @@ The **CloudWatch** board:
   [redaction](#redacted-copies) labels addresses, emails, ARNs
   and keys in them, but can't know a name when it sees one, so read a
   redacted download through before you share it.
+
+<a id="before-and-after-on-the-boards"></a>**Before/after** in **Events** works on every board. A security group
+opened, a WAF rule changed (both are marked from
+[CloudTrail](#cloudtrail-marks)), a deploy of yours: it compares everything
+the board counts either side of that moment.
+
+- **The figures** are those the board's [alert rules](#alerts) know, such
+  as WAF's blocked requests, Resolver's `NXDOMAIN` answers or CloudWatch's
+  errors, each as a share of the whole. One has changed when its share is
+  clearly different (a two-proportion test, and at least half as much
+  again) and there were at least a fifth more, or fewer, of them a minute:
+  as many errors beside twice the debug lines is no change. p95 is compared
+  too where the logs have a time (TLS handshakes, health checks, Lambda
+  runs).
+- **The verdict** is worse, better or no clear change, going by what
+  failed. What your own rules turned away (WAF's blocked requests, rejected
+  flows, Network Firewall's alerts, DNS Firewall's blocks) and the changes
+  in CloudTrail are neither good nor bad in themselves, so for those it says
+  what **changed**: "more blocked requests, most by rule `block-scrapers`"
+  is what you wanted if you had just added that rule. The same goes for
+  twice as many requests, or half.
+- **On CloudWatch** it names the error messages that no earlier log line
+  has, and counts them as worse when they were logged five times or more
+  between them. **On CloudTrail** it names the calls worth a look (as the
+  board's list has them) that weren't made in the time before.
+- **What changed most**, then a list or two for each board either side: the
+  rules and paths, ports and sources, domains and clients, server names and
+  targets, reasons checks or handshakes failed, calls and callers, or
+  messages and functions. Click a row to filter by it. The comparison
+  follows the filters, but for those on how things turned out (**action**,
+  **rcode**, **level**, **error**), which would decide the answer.
 
 Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
 `CHALLENGE`; `ACCEPT`, `REJECT`; `allowed`, `blocked`; DNS Firewall's
@@ -3894,7 +3963,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
-| `--slo` | | an objective, e.g. `availability=99.9%` or `latency=p95<500ms/7d`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
+| `--slo` | | an objective, e.g. `availability=99.9%`, `latency=p95<500ms/7d` or, for another kind of log, `nlb availability=99.9%`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack, Teams or Discord webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)); an `s3://` source's `?queue=` has them fetched as they land |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
