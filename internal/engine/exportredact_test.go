@@ -100,11 +100,10 @@ func TestExportRedacted(t *testing.T) {
 		t.Errorf("%d URLs keep a query", n)
 	}
 
-	// Nested values keep their type and their rows: a STRUCT of a
-	// firewall event, lists of CloudTrail resources and DNS answers, WAF
-	// rule groups in JSON. Ones left out whole are NULL.
+	// Nested values keep their type and their rows: lists of CloudTrail
+	// resources and DNS answers, WAF rule groups in JSON. Ones left out
+	// whole are NULL.
 	for _, c := range []struct{ table, col string }{
-		{"network_firewall_logs", "event"},
 		{"cloudtrail_logs", "resources"},
 		{"resolver_query_logs", "answers"},
 		{"waf_logs", "rulegrouplist"},
@@ -125,20 +124,11 @@ func TestExportRedacted(t *testing.T) {
 			t.Errorf("%s.%s: type %v, exported %v", c.table, c.col, tOrig, tOut)
 		}
 	}
-	for _, c := range []struct{ table, col string }{{"waf_logs", "httprequest"}, {"cloudtrail_logs", "useridentity"}, {"web_logs", "fields"}} {
+	for _, c := range []struct{ table, col string }{{"waf_logs", "httprequest"}, {"network_firewall_logs", "event"}, {"cloudtrail_logs", "useridentity"}, {"web_logs", "fields"}} {
 		if n := count("SELECT count(" + c.col + ") FROM " + files(c.table)); n != 0 {
 			t.Errorf("%s.%s: %d values kept", c.table, c.col, n)
 		}
 	}
-	// A firewall event's addresses are labelled inside it as in its
-	// columns.
-	ev := strs("SELECT event.src_ip FROM " + files("network_firewall_logs") + " WHERE event.src_ip IS NOT NULL LIMIT 5")
-	for _, v := range ev {
-		if !redact.LabelRe.MatchString(v) {
-			t.Errorf("event src_ip %q", v)
-		}
-	}
-
 	// Without the key there is no redacted export.
 	e2 := open(t, Options{Source: dir})
 	if _, err := e2.Load(ctx); err != nil {

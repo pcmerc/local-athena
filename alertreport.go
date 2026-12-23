@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +26,8 @@ import (
 
 // The incident reports that go with alerts and the daily digest
 // (--alert-report): attached to mail, and kept in a folder that the other
-// messages name (--alert-report-dir).
+// messages name (--alert-report-dir) and the web UI lists, for as long as
+// --alert-report-keep says.
 
 const (
 	// alertReportWait is the longest an alert waits for its report.
@@ -35,10 +37,18 @@ const (
 	// maxAttached bounds the reports attached to one mail, before the
 	// third that base64 adds: many servers take 25 MB, some only 10 or so.
 	maxAttached = 7 << 20
+	// minReportKeep is the least --alert-report-keep takes: a message's link
+	// should open for whoever sees it.
+	minReportKeep = time.Hour
+	// clearEvery is how often the reports past their time are looked for.
+	clearEvery = time.Hour
 )
 
 // alertReportSpec is what --alert-report asks for.
-type alertReportSpec struct{ on, redact, markdown bool }
+type alertReportSpec struct {
+	on, redact, markdown bool
+	keep                 time.Duration // how long one stays in the folder, 0 for good
+}
 
 func parseAlertReport(v string) (alertReportSpec, error) {
 	s := alertReportSpec{}
@@ -69,16 +79,37 @@ func parseAlertReport(v string) (alertReportSpec, error) {
 	return s, nil
 }
 
-// checkAlertReport is --alert-report and --alert-report-dir, checked
-// against the rest.
+// parseReportKeep reads --alert-report-keep: an age, or off.
+func parseReportKeep(v string) (time.Duration, error) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" || v == "off" || v == "0" {
+		return 0, nil
+	}
+	d, err := parseAge(v)
+	if err != nil {
+		return 0, fmt.Errorf("--alert-report-keep: %w", err)
+	}
+	if d < minReportKeep {
+		return 0, fmt.Errorf("--alert-report-keep %s: at least %s, or off to keep every report", v, humanDuration(minReportKeep))
+	}
+	return d, nil
+}
+
+// checkAlertReport is --alert-report, --alert-report-dir and
+// --alert-report-keep, checked against the rest.
 func checkAlertReport(c cli, targets []notify.Target) (alertReportSpec, error) {
 	s, err := parseAlertReport(c.alertReport)
+	if err == nil {
+		s.keep, err = parseReportKeep(c.alertReportKeep)
+	}
 	mail := slices.ContainsFunc(targets, func(t notify.Target) bool { return t.Kind == notify.Email })
 	switch {
 	case err != nil:
 		return s, err
 	case !s.on && c.alertReportDir != "":
 		return s, errors.New("--alert-report-dir keeps the reports --alert-report makes: give --alert-report full or redacted with it")
+	case s.keep > 0 && c.alertReportDir == "":
+		return s, errors.New("--alert-report-keep clears the folder --alert-report-dir keeps reports in: give that too")
 	case !s.on:
 		return s, nil
 	case !c.follow || len(c.alerts) == 0 && len(c.slos) == 0 && c.digest == "":
@@ -107,7 +138,8 @@ type alertReports struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
-	mu     sync.Mutex // guards closed, and sending to queue
+	clears sync.WaitGroup // clearing the folder, until ctx ends
+	mu     sync.Mutex     // guards closed, and sending to queue
 	closed bool
 	// made are the reports of the alerts that came at the same time: two
 	// rules on one table often want the same one. run's.
@@ -153,22 +185,91 @@ func newAlertReports(s alertReportSpec, folder string, targets []notify.Target, 
 	return r, nil
 }
 
-// served is the folder the web UI opens kept reports from: "" when there is
-// no address to open them at, as then no one is given a link to one.
+// served is the folder the web UI lists and opens kept reports from, "" for
+// none.
 func (r *alertReports) served() string {
-	if r == nil || r.links.base == "" {
+	if r == nil {
 		return ""
 	}
 	return r.dir
 }
 
-// start lets it make reports, from the web UI's own pages in this process.
+// start lets it make reports, from the web UI's own pages in this process,
+// and clear the old ones.
 func (r *alertReports) start(e *engine.Engine, saved *queries.Store, origin string) {
 	if r == nil {
 		return
 	}
 	r.page, r.stats = reportPage(e, saved, origin), e.Stats
 	close(r.ready)
+	if r.dir != "" && r.keep > 0 {
+		r.clears.Go(r.clear)
+	}
+}
+
+// clear removes the reports past their time, now and every so often.
+func (r *alertReports) clear() {
+	every := time.NewTicker(clearEvery)
+	defer every.Stop()
+	said := ""
+	for {
+		n, err := clearReports(r.dir, r.keep, time.Now())
+		stamp := time.Now().Format("15:04:05")
+		if n > 0 {
+			eprintf("%s %s over %s old removed from %s\n", stamp, plural(n, "report"), humanDuration(r.keep), termsafe.Line(r.dir))
+		}
+		if err != nil && err.Error() != said { // once, not every hour
+			said = err.Error()
+			eprintf("%s old reports not removed: %s\n", stamp, termsafe.Line(said))
+		}
+		select {
+		case <-every.C:
+		case <-r.ctx.Done():
+			return
+		}
+	}
+}
+
+// halfReport is the name of a report still being written: one that is as
+// old as those to remove was never finished.
+var halfReport = regexp.MustCompile(`^\.local-athena-[0-9]+$`)
+
+// clearReports removes the reports in dir made over age ago, and says how
+// many. Only what has a report's name goes, a file straight in the folder:
+// the folder may hold other things too. The error is the first one's.
+func clearReports(dir string, age time.Duration, now time.Time) (int, error) {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	d, err := root.Open(".")
+	if err != nil {
+		return 0, err
+	}
+	names, first := d.Readdirnames(-1)
+	d.Close()
+	n := 0
+	for _, name := range names {
+		half := halfReport.MatchString(name)
+		if !half && !server.IsReportName(name) {
+			continue
+		}
+		fi, err := root.Lstat(name)
+		if err != nil || !fi.Mode().IsRegular() || now.Sub(fi.ModTime()) <= age {
+			continue
+		}
+		switch err := root.Remove(name); {
+		case err == nil && !half:
+			n++
+		case err != nil && !errors.Is(err, fs.ErrNotExist) && first == nil:
+			first = err
+		}
+	}
+	return n, first
 }
 
 // reportPage is the web UI for reports to be taken from, by calling it: it
@@ -192,6 +293,7 @@ func (r *alertReports) close() {
 	}
 	r.mu.Unlock()
 	<-r.done
+	r.clears.Wait()
 }
 
 // carries is whether messages to k have a report, or name one. A page to
@@ -255,7 +357,27 @@ func (r *alertReports) ruleName(a engine.AlertChange) string {
 	if r.redact {
 		return fmt.Sprintf("alert-%d-%s", a.Nth, slug(a.Metric))
 	}
-	return slug(strings.NewReplacer(">", " over ", "<", " under ").Replace(a.Rule))
+	return ruleSlug(a.Rule)
+}
+
+// ruleSlug is a rule as its reports' names have it: 5xx-over-2.
+func ruleSlug(rule string) string {
+	return slug(strings.NewReplacer(">", " over ", "<", " under ").Replace(rule))
+}
+
+// reportRules turns a rule in a report's name back into the one of rules it
+// is, for the list of reports: "" when it is none of them, or could be two.
+func reportRules(rules []engine.AlertRule) func(string) string {
+	by := map[string]string{}
+	for _, r := range rules {
+		s := ruleSlug(r.Text)
+		if old, ok := by[s]; ok && old != r.Text {
+			by[s] = ""
+		} else {
+			by[s] = r.Text
+		}
+	}
+	return func(s string) string { return by[s] }
 }
 
 // make is the report for req, without its explanation if it has none.
@@ -426,6 +548,9 @@ func (r *alertReports) text() string {
 	}
 	if r.dir != "" {
 		kept := "kept in " + termsafe.Line(r.dir)
+		if r.keep > 0 {
+			kept += " for " + humanDuration(r.keep)
+		}
 		if r.links.base != "" {
 			kept += ", each with a link that opens it"
 		}

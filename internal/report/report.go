@@ -1,8 +1,8 @@
-// Package report writes the web UI's incident report without a browser: it
-// loads the page's own script (internal/server/static/app.js) in a
-// JavaScript interpreter, with as much of a browser as the script needs
-// (dom.js), has it open a dashboard, and takes what its Report menu
-// downloads. So the report is the page's, whatever the page comes to show.
+// Package report writes the web UI's reports, on a dashboard or a trace,
+// without a browser: it loads the page's own script
+// (internal/server/static/app.js) in a JavaScript interpreter, with as much
+// of a browser as the script needs (dom.js), has it open the view, and takes
+// what its Report menu downloads. So the report is the page's, whatever the page comes to show.
 //
 // The script is the one this program serves, never one from outside; it
 // has no files and no network, only the web UI's server, called here in
@@ -26,6 +26,8 @@ import (
 	"sync"
 
 	"github.com/dop251/goja"
+
+	"github.com/pcmerc/local-athena/internal/engine"
 )
 
 //go:embed dom.js
@@ -67,6 +69,15 @@ type Request struct {
 	Markdown               bool
 }
 
+// A TraceRequest says which request to report on: by its ID, or by its time
+// (2026-12-10T14:03:12.482113, in UTC) and client.
+type TraceRequest struct {
+	Table            string // "" to look in every one
+	ID, Time, Client string
+	Redact           bool
+	Markdown         bool
+}
+
 // A Report is the file the page saved.
 type Report struct {
 	Name string // as the page names it, such as incident-alb_logs-….html
@@ -77,9 +88,19 @@ type Report struct {
 
 // Make writes the report r asks for.
 func Make(ctx context.Context, p Page, r Request) (*Report, error) {
+	return browse(ctx, p, func(b *browser) (*Report, error) { return b.run(r) })
+}
+
+// MakeTrace writes the report on one request. The error is
+// engine.ErrNotFound when the logs have no such request.
+func MakeTrace(ctx context.Context, p Page, r TraceRequest) (*Report, error) {
+	return browse(ctx, p, func(b *browser) (*Report, error) { return b.runTrace(r) })
+}
+
+func browse(ctx context.Context, p Page, run func(*browser) (*Report, error)) (*Report, error) {
 	b := &browser{ctx: ctx, page: p, vm: goja.New()}
 	defer context.AfterFunc(ctx, func() { b.vm.Interrupt(ctx.Err()) })()
-	rep, err := b.run(r)
+	rep, err := run(b)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -94,22 +115,19 @@ type browser struct {
 
 	handle   *goja.Object // dom.js's
 	saved    *Report
+	missing  bool            // the server had no such request to trace
 	rejected []*goja.Promise // promises that failed with no one to tell
 }
 
 func (b *browser) run(r Request) (*Report, error) {
-	if err := b.open(r); err != nil {
-		return nil, err
+	filter := maps.Clone(r.Filter)
+	if filter == nil {
+		filter = map[string]string{}
 	}
-	if err := b.settle(); err != nil {
+	err := b.show("dashboard", "#dash-error", r.Redact, "dash", map[string]any{"table": r.Table, "last": r.Last, "from": r.From, "to": r.To,
+		"filter": filter, "compare": r.Compare, "xfrom": r.ExplainFrom, "xto": r.ExplainTo})
+	if err != nil {
 		return nil, err
-	}
-	// What the page says went wrong. #error is its start; #dash-error the
-	// dashboard.
-	for _, sel := range []string{"#error", "#token-banner", "#dash-error"} {
-		if t, err := b.text(sel); err != nil || t != "" {
-			return nil, errors.Join(err, says(t))
-		}
 	}
 	if r.ExplainFrom != "" {
 		t, err := b.text("#explain .panel-error")
@@ -131,23 +149,69 @@ func (b *browser) run(r Request) (*Report, error) {
 			missing = append(missing, t)
 		}
 	}
-	as := "html"
-	if r.Markdown {
-		as = "md"
-	}
-	if _, err := b.call("click", `#report-menu [data-act="`+as+`"]`); err != nil {
+	if err := b.save("#report-menu", "#dash-report", r.Markdown); err != nil {
 		return nil, err
-	}
-	if err := b.settle(); err != nil {
-		return nil, err
-	}
-	if b.saved == nil {
-		// The button says why, for two seconds: "Not redacted: not saved".
-		t, _ := b.text("#dash-report")
-		return nil, fmt.Errorf("the page saved no report: %s", strings.TrimSpace(t))
 	}
 	b.saved.Missing = missing
 	return b.saved, nil
+}
+
+func (b *browser) runTrace(r TraceRequest) (*Report, error) {
+	err := b.show("trace", "#trace-error", r.Redact, "trace", map[string]any{"table": r.Table, "id": r.ID, "time": r.Time, "client": r.Client})
+	if b.missing {
+		return nil, engine.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := b.save("#trace-report-menu", "#trace-report", r.Markdown); err != nil {
+		return nil, err
+	}
+	return b.saved, nil
+}
+
+// show opens the page on view, with what it keeps of it under key, and says
+// what the page says went wrong: in #error at its start, in failed for the
+// view.
+func (b *browser) show(view, failed string, redacted bool, key string, kept any) error {
+	keep := func(v any) string { j, _ := json.Marshal(v); return string(j) }
+	if err := b.open(keep(map[string]string{
+		"local-athena.token":  b.page.Token,
+		"local-athena.view":   keep(view),
+		"local-athena.redact": keep(redacted),
+		"local-athena." + key: keep(kept),
+	})); err != nil {
+		return err
+	}
+	if err := b.settle(); err != nil {
+		return err
+	}
+	for _, sel := range []string{"#error", "#token-banner", failed} {
+		if t, err := b.text(sel); err != nil || t != "" {
+			return errors.Join(err, says(t))
+		}
+	}
+	return nil
+}
+
+// save takes the report that menu, button's, saves.
+func (b *browser) save(menu, button string, markdown bool) error {
+	as := "html"
+	if markdown {
+		as = "md"
+	}
+	if _, err := b.call("click", menu+` [data-act="`+as+`"]`); err != nil {
+		return err
+	}
+	if err := b.settle(); err != nil {
+		return err
+	}
+	if b.saved == nil {
+		// The button says why, for two seconds: "Not redacted: not saved".
+		t, _ := b.text(button)
+		return fmt.Errorf("the page saved no report: %s", strings.TrimSpace(t))
+	}
+	return nil
 }
 
 func says(t string) error {
@@ -157,8 +221,8 @@ func says(t string) error {
 	return errors.New(t)
 }
 
-// open loads the page, with r as the dashboard it was left on.
-func (b *browser) open(r Request) error {
+// open loads the page, with what it has kept (localStorage, as JSON).
+func (b *browser) open(store string) error {
 	index, err := b.get("/")
 	if err != nil {
 		return err
@@ -171,18 +235,6 @@ func (b *browser) open(r Request) error {
 	if err != nil {
 		return err
 	}
-	filter := maps.Clone(r.Filter)
-	if filter == nil {
-		filter = map[string]string{}
-	}
-	keep := func(v any) string { j, _ := json.Marshal(v); return string(j) }
-	store := keep(map[string]string{
-		"local-athena.token":  b.page.Token,
-		"local-athena.view":   keep("dashboard"),
-		"local-athena.redact": keep(r.Redact),
-		"local-athena.dash": keep(map[string]any{"table": r.Table, "last": r.Last, "from": r.From, "to": r.To, "filter": filter,
-			"compare": r.Compare, "xfrom": r.ExplainFrom, "xto": r.ExplainTo}),
-	})
 	b.vm.SetPromiseRejectionTracker(func(p *goja.Promise, op goja.PromiseRejectionOperation) {
 		if op == goja.PromiseRejectionReject {
 			b.rejected = append(b.rejected, p)
@@ -351,6 +403,9 @@ func (b *browser) fetch(method, path, headers, body string) map[string]any {
 	b.page.Handler.ServeHTTP(w, req)
 	if w.status == 0 {
 		w.status = http.StatusOK
+	}
+	if path == "/api/trace" && w.status == http.StatusNotFound {
+		b.missing = true
 	}
 	return map[string]any{"status": w.status, "statusText": http.StatusText(w.status), "body": w.body.String()}
 }

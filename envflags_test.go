@@ -82,6 +82,7 @@ func TestFromEnv(t *testing.T) {
 		"backtest": {c: cli{backtest: true}, alerts: 2, slos: 1, check: checkBacktest},
 		"report":   {c: cli{report: true}, slos: 1, check: checkReport},
 		"cost":     {c: cli{cost: true}, check: checkCost},
+		"trace":    {c: cli{trace: true, traceID: "x"}, check: checkTrace},
 		"routes":   {c: cli{suggest: true}, check: checkSuggest},
 		"-e":       {args: []string{"-e", "SELECT 1"}},
 		"--repl":   {args: []string{"--repl"}},
@@ -89,7 +90,7 @@ func TestFromEnv(t *testing.T) {
 	} {
 		c := read(&m.c, with(m.env, m.envValue), m.args...)
 		if len(c.alerts) != m.alerts || len(c.slos) != m.slos || c.follow || len(c.notify) > 0 || c.digest != "" || c.alertReport != "" ||
-			c.alertReportDir != "" || c.alertLink != "" || c.teamAddr != "" || c.teamURL != "" || c.metrics {
+			c.alertReportDir != "" || c.alertReportKeep != "off" || c.alertLink != "" || c.teamAddr != "" || c.teamURL != "" || c.metrics {
 			t.Errorf("%s: took %+v", name, c)
 		}
 		var err error

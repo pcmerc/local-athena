@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,6 +50,17 @@ func RedactCell(rd *redact.Redactor, role redact.Role, v any, typ string) any {
 	return rd.Value(role, TextValue(v, typ))
 }
 
+// ColumnRole is what is redacted in a column of this name and type.
+func ColumnRole(name, typ string) redact.Role {
+	// A Network Firewall event whole, with the user agent and the URL of a
+	// web request in it: what else it says has columns of its own. Other
+	// columns called event are names of events.
+	if strings.EqualFold(name, "event") && nestedType.MatchString(strings.TrimSpace(typ)) {
+		return redact.Remove
+	}
+	return redact.ColumnRole(name)
+}
+
 // plainValue reports whether v, a value from a query, says nothing a
 // person could be told by: a number, a time, a truth value, an interval.
 func plainValue(v any) bool {
@@ -57,6 +70,76 @@ func plainValue(v any) bool {
 		return true
 	}
 	return false
+}
+
+// plainType is the type of a column whose values, as text, say nothing a
+// person could be told by: numbers, times, truth values.
+var plainType = regexp.MustCompile(`^(U?(TINY|SMALL|BIG|HUGE)INT|U?INTEGER|FLOAT|DOUBLE|DECIMAL\([0-9]+, ?[0-9]+\)|BOOLEAN|DATE|TIME|INTERVAL|TIMESTAMP(_S|_MS|_NS)?|(TIME|TIMESTAMP) WITH TIME ZONE|TIMETZ|TIMESTAMPTZ)$`)
+
+// redactTrace redacts t in place, in one batch, so that an address has the
+// same label all through it. What the lists and databases on this computer
+// say of the client (its country and network, a cloud, a crawler's company)
+// stays, as it does for a labelled client in a redacted report.
+func redactTrace(rd *redact.Redactor, t *Trace) {
+	var items []redact.Item
+	var put []func(string)
+	add := func(col, v string, set func(string)) {
+		if v != "" {
+			items, put = append(items, redact.Item{Column: col, Value: v}), append(put, set)
+		}
+	}
+	text := func(col string, p *string) { add(col, *p, func(v string) { *p = v }) }
+	list := func(l []string) {
+		for i := range l {
+			text("", &l[i])
+		}
+	}
+	part := func(p *TracePart) {
+		if p == nil {
+			return
+		}
+		p.SQL = ""
+		if p.Result == nil {
+			return
+		}
+		p.Result.QueryID = ""
+		for _, row := range p.Result.Rows {
+			for i, v := range row {
+				switch v := v.(type) {
+				case nil:
+				case string:
+					if !plainType.MatchString(p.Result.Types[i]) {
+						add(p.Result.Columns[i], v, func(v string) { row[i] = v })
+					}
+				case []any, map[string]any:
+					add(p.Result.Columns[i], TextValue(v, p.Result.Types[i]), func(v string) { row[i] = v })
+				default: // a number or a truth value
+				}
+			}
+		}
+	}
+	text("", &t.ID)
+	text("client_ip", &t.Client)
+	t.XRayIDs = slices.Clone(t.XRayIDs)
+	list(t.XRayIDs)
+	part(t.Request)
+	for _, p := range t.Related {
+		part(p)
+	}
+	part(t.Nearby)
+	if l := t.Logs; l != nil {
+		l.Looked, l.IDs = slices.Clone(l.Looked), slices.Clone(l.IDs)
+		list(l.Looked)
+		list(l.IDs)
+		for i := range l.Runs {
+			text("", &l.Runs[i].RequestID)
+			text("", &l.Runs[i].Function)
+		}
+		part(l.Lines)
+	}
+	for i, v := range rd.Batch(items) {
+		put[i](v)
+	}
 }
 
 // unlabel turns the labels a redacted link carries in f back into the

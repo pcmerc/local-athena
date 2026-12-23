@@ -1140,7 +1140,7 @@ func (e *Engine) exportCSV(ctx context.Context, query, id string, w io.Writer, r
 			types, out, roles = t, make([]string, len(cols)), make([]redact.Role, len(cols))
 			for i, c := range cols {
 				out[i] = FormulaSafe(c)
-				roles[i] = redact.ColumnRole(c)
+				roles[i] = ColumnRole(c, t[i])
 			}
 			return cw.Write(out)
 		},

@@ -404,6 +404,11 @@ func TestTraceAPI(t *testing.T) {
 	if code != 400 {
 		t.Errorf("empty: %d %v", code, out)
 	}
+	// Asked for redacted, it is that or nothing: there is no key here.
+	body, _ = json.Marshal(map[string]any{"id": id, "redact": true})
+	if code, out = do(t, ts, "POST", "/api/trace", s.Token, string(body)); code == 200 || out["request"] != nil {
+		t.Errorf("redacted, with no key: %d %v", code, out)
+	}
 }
 
 func TestEventsAPI(t *testing.T) {

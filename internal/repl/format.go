@@ -80,7 +80,7 @@ func (p *Printer) Print(ctx context.Context, e *engine.Engine, sql string, limit
 			cols, types = append([]string(nil), c...), append([]string(nil), t...)
 			roles = make([]redact.Role, len(cols))
 			for i, c := range cols {
-				roles[i] = redact.ColumnRole(c)
+				roles[i] = engine.ColumnRole(c, t[i])
 			}
 			switch p.Mode {
 			case "csv", "tsv":
@@ -225,6 +225,24 @@ func (p *Printer) safe(rec []string) []string {
 		out[i] = termsafe.Text(s)
 	}
 	return out
+}
+
+// WriteTable writes rows, as Query returns them, as Print's table: no wider
+// than width (0 = any).
+func WriteTable(w io.Writer, cols, types []string, rows [][]any, width int) error {
+	cells := make([][]*string, len(rows))
+	for i, r := range rows {
+		cells[i] = make([]*string, len(r))
+		for j, v := range r {
+			if v != nil {
+				s := engine.TextValue(v, "")
+				cells[i][j] = &s
+			}
+		}
+	}
+	bw := bufio.NewWriter(w)
+	(&Printer{Width: width}).table(bw, cols, types, cells)
+	return bw.Flush()
 }
 
 func (p *Printer) table(w *bufio.Writer, cols, types []string, rows [][]*string) {

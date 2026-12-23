@@ -1,14 +1,17 @@
 package server
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pcmerc/local-athena/internal/team"
 )
@@ -151,9 +154,106 @@ func TestKeptReports(t *testing.T) {
 	}
 }
 
+// The list says what the reports' names do, newest first, and nothing of
+// what else is in the folder.
+func TestReportList(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	write := func(name string, hours int) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("12345"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		when := at.Add(time.Duration(hours) * time.Hour)
+		if err := os.Chtimes(p, when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const span = "-2026-12-19T08-20-2026-12-19T09-21"
+	write("incident-alb_logs"+span+"-5xx-over-2.html", 1)
+	write("incident-alb_logs"+span+"-p95-over-800ms.html", 5)
+	write("incident-waf_logs"+span+"-alert-3-blocked.md", 3)
+	write("incident-apigw_logs"+span+".html", 2)
+	write("incident-by-hand.html", 4)
+	write("incident-alb_logs-2026-13-19T08-20-2026-12-19T09-21.html", 0) // no such month
+	write("secret.html", 9)
+	write(".local-athena-123", 9)
+	if err := os.Mkdir(filepath.Join(dir, "incident-dir.html"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink("secret.html", filepath.Join(dir, "incident-link.html")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newTeamFixtureWith(t, func(f *teamFixture) {
+		f.s.ReportDir, f.s.ReportKeep = dir, 30*24*time.Hour
+		f.s.ReportRule = func(slug string) string { return map[string]string{"5xx-over-2": "5xx>2%"}[slug] }
+	})
+	want := []string{
+		"p95-over-800ms alb_logs", // a rule there is no longer
+		" ",
+		"alert 3: blocked waf_logs",
+		" apigw_logs",
+		"5xx>2% alb_logs",
+		" ",
+	}
+	for who, c := range map[string]struct{ base, token string }{"owner": {f.owner, f.s.Token}, "bob, who only looks": {f.teamURL, f.bob}} {
+		code, v := f.do(t, c.base, "GET", "/api/reports", c.token, "")
+		if code != 200 || v["keep_seconds"] != float64(30*86400) || v["more"] != nil {
+			t.Fatalf("%s: %d %v", who, code, v)
+		}
+		var got []string
+		for _, x := range v["reports"].([]any) {
+			r := x.(map[string]any)
+			s := func(k string) string { v, _ := r[k].(string); return v }
+			got = append(got, s("rule")+" "+s("table"))
+			if !IsReportName(s("name")) || r["size"] != float64(5) || s("at") == "" {
+				t.Errorf("%s: %v", who, r)
+			}
+			if s("table") != "" && (s("from") != "2026-12-19T08:20:00Z" || s("to") != "2026-12-19T09:21:00Z") {
+				t.Errorf("%s: %v", who, r)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", who, got, want)
+		}
+		if code, v := f.do(t, c.base, "GET", "/api/info", c.token, ""); code != 200 || v["reports"] != true {
+			t.Errorf("%s: info: %d %v", who, code, v["reports"])
+		}
+	}
+	if code, v := f.do(t, f.teamURL, "GET", "/api/reports", "nope", ""); code != 403 || v["reports"] != nil {
+		t.Errorf("without a link: %d %v", code, v)
+	}
+
+	// The newest thousand, and how many there are past them.
+	for i := range maxReports + 4 {
+		write(fmt.Sprintf("incident-elb_logs%s-r%d.html", span, i), 10+i)
+	}
+	_, v := f.do(t, f.owner, "GET", "/api/reports", f.s.Token, "")
+	l := v["reports"].([]any)
+	if len(l) != maxReports || v["more"] != float64(10) || !strings.HasSuffix(l[0].(map[string]any)["name"].(string), fmt.Sprintf("-r%d.html", maxReports+3)) {
+		t.Errorf("%d listed, more: %v, first: %v", len(l), v["more"], l[0])
+	}
+
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if code, v := f.do(t, f.owner, "GET", "/api/reports", f.s.Token, ""); code != 200 || len(v["reports"].([]any)) != 0 {
+		t.Errorf("no folder: %d %v", code, v)
+	}
+}
+
 // With no folder set, there is nothing to open.
 func TestKeptReportsOff(t *testing.T) {
 	f := newTeamFixture(t)
+	if code, v := f.do(t, f.owner, "GET", "/api/reports", f.s.Token, ""); code != 404 || v["kind"] != "reports_off" {
+		t.Errorf("list, off: %d %v", code, v)
+	}
+	if _, v := f.do(t, f.owner, "GET", "/api/info", f.s.Token, ""); v["reports"] != false {
+		t.Errorf("info, off: %v", v["reports"])
+	}
 	if code, v := f.do(t, f.teamURL, "GET", "/api/reports/incident-a.html", f.alice, ""); code != 404 || v["kind"] != "reports_off" {
 		t.Errorf("off: %d %v", code, v)
 	}

@@ -206,8 +206,8 @@ func init() {
 		Path: {"path", "top_path", "uri", "url", "request_url", "request_uri", "key", "redirect_url", "referrer", "referer",
 			"transformed_uri", "route", "cs_uri_stem"},
 		Remove: {"user_agent", "useragent", "cs_user_agent", "http_user_agent", "query", "query_string", "cs_uri_query", "args",
-			"cookie", "cs_cookie", "useridentity", "httprequest", "requestheadersinserted", "headers", "authorization",
-			"ja3fingerprint", "ja4fingerprint", "fields", "record", "extra", "bucketowner",
+			"cookie", "cs_cookie", "request_cookie", "response_cookie", "request_headers", "response_headers", "useridentity", "httprequest", "requestheadersinserted", "headers", "authorization",
+			"ja3fingerprint", "ja4fingerprint", "fields", "record", "event_json", "extra", "bucketowner",
 			// The parts of a request a WAF rule matched, and what a call
 			// was given and gave back: anything at all.
 			"terminatingrulematchdetails", "nonterminatingmatchingrules", "requestparameters", "responseelements",

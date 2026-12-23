@@ -15,7 +15,7 @@
     <button role="tab" class="view-btn" data-view="trace">Trace</button>
     <button role="tab" class="view-btn" data-view="client">Client</button>
     <button role="tab" class="view-btn" data-view="sql">SQL</button>
-    <button role="tab" class="view-btn hidden" data-view="report" title="The report a message linked to">Report</button>
+    <button role="tab" class="view-btn hidden" id="report-tab" data-view="report" title="The incident reports kept with alerts and the daily digest">Reports</button>
   </nav>
   <div class="source" id="source" title="">loading…</div>
   <div class="top-right">
@@ -197,6 +197,17 @@
   <div class="dash-bar">
     <button class="btn ghost small" id="trace-back" disabled title="Back to where you were (Esc)">‹ Back</button>
     <button class="btn ghost small share" id="trace-link" disabled title="Copy a link to this trace">Copy link</button>
+    <div class="report-wrap">
+      <button class="btn ghost small share" id="trace-report" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="trace-report-menu"
+        title="Save this trace (the request, its entries in every log, what the application logged) for a ticket or a colleague">Report ▾</button>
+      <div class="menu hidden" id="trace-report-menu" role="menu" aria-label="Report">
+        <button type="button" role="menuitem" tabindex="-1" data-act="html">Download HTML</button>
+        <button type="button" role="menuitem" tabindex="-1" data-act="md">Download Markdown</button>
+        <button type="button" role="menuitem" tabindex="-1" data-act="copy">Copy Markdown</button>
+        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-act="redact" class="redact-item hidden"
+          title="Labels in place of IP addresses, no query strings or user agents, paths as patterns, no SQL: for a ticket or someone outside">Redact <span class="pct">for sharing</span></button>
+      </div>
+    </div>
     <form class="trace-find" id="trace-form" role="search">
       <input type="search" id="trace-id" maxlength="1024" spellcheck="false" autocomplete="off"
         aria-label="Trace or request ID" placeholder="Trace ID (Root=1-…), or a CloudFront, S3, API Gateway, WAF, web server or Lambda request ID">
@@ -223,13 +234,17 @@
 
 <div class="dash hidden" id="view-report">
   <div class="dash-bar">
+    <button class="btn ghost small hidden" id="report-all" title="Every report that is kept">‹ All reports</button>
     <button class="btn ghost small share" id="report-link" disabled title="Copy a link to this report">Copy link</button>
     <button class="btn ghost small" id="report-save" disabled title="Save this report as a file">Download</button>
+    <input type="search" class="filter hidden" id="reports-filter" maxlength="200" spellcheck="false" autocomplete="off"
+      aria-label="Filter reports" placeholder="Filter by table, rule or date…">
     <span class="report-name" id="report-name"></span>
     <span class="spacer"></span>
     <span class="dash-status" id="report-status"></span>
   </div>
   <div class="dash-body hidden" id="report-error-wrap"><div class="error" id="report-error"></div></div>
+  <div class="dash-body hidden" id="reports-list"></div>
   <!-- No script in it, and no access to this page: the server says so too. -->
   <iframe class="report-frame hidden" id="report-frame" name="report-frame" title="Incident report"
     sandbox="allow-top-navigation-by-user-activation" referrerpolicy="no-referrer"></iframe>

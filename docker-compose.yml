@@ -47,6 +47,7 @@
 #   REPORTS       a folder on this machine to keep those reports in, such as ./reports. On Linux, make it
 #                 first, for your group to share with the container, and say which group that is:
 #                   mkdir -p reports && chmod 2770 reports && echo "REPORTS_GROUP=$(id -g)" >> .env
+#   REPORTS_KEEP  how long to keep each report there: 30d, 12h (for good unless you say)
 #   SMTP_HOST, SMTP_FROM, SMTP_USER, SMTP_PASSWORD
 #                 the mail server for email:, as smtp.example.com:587, and who it is sent as
 #   FOLLOW_EVERY  how often to look for new logs (default 1m); FOLLOW=true looks without alerts too
@@ -118,6 +119,7 @@ services:
       LOCAL_ATHENA_ALERT_LINK: ${ALERT_LINK:-}
       LOCAL_ATHENA_ALERT_REPORT: ${ALERT_REPORT:-}
       LOCAL_ATHENA_ALERT_REPORT_DIR: ${REPORTS:+/reports}
+      LOCAL_ATHENA_ALERT_REPORT_KEEP: ${REPORTS_KEEP:-}
       LOCAL_ATHENA_SMTP_HOST: ${SMTP_HOST:-}
       LOCAL_ATHENA_SMTP_FROM: ${SMTP_FROM:-}
       LOCAL_ATHENA_SMTP_USER: ${SMTP_USER:-}

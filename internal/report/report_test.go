@@ -22,6 +22,12 @@ import (
 // open serves dir's logs as the web UI's page.
 func open(t *testing.T, dir string) (Page, engine.LoadStats) {
 	t.Helper()
+	_, page, st := openEngine(t, dir)
+	return page, st
+}
+
+func openEngine(t *testing.T, dir string) (*engine.Engine, Page, engine.LoadStats) {
+	t.Helper()
 	e, err := engine.Open(engine.Options{Source: dir, Redactor: redact.New(bytes.Repeat([]byte{7}, 32))})
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +38,7 @@ func open(t *testing.T, dir string) (Page, engine.LoadStats) {
 		t.Fatal(err)
 	}
 	s := server.New(e)
-	return Page{Handler: s.Handler(), Token: s.Token, Origin: "http://127.0.0.1:8642"}, st
+	return e, Page{Handler: s.Handler(), Token: s.Token, Origin: "http://127.0.0.1:8642"}, st
 }
 
 func samples(t *testing.T, format string, rows int) (Page, engine.LoadStats) {
