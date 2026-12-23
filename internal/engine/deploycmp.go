@@ -11,8 +11,9 @@ import (
 	"time"
 )
 
-// DeployCompareRequest asks how requests went either side of a moment: a
-// deploy found in the logs, or any event on the charts.
+// DeployCompareRequest asks how requests (or a board's flows, calls or
+// events) went either side of a moment: a deploy found in the logs, or any
+// event on the charts.
 type DeployCompareRequest struct {
 	Table string `json:"table"`
 	// Filter: the dashboard's filters, but for status and response time,
@@ -41,6 +42,10 @@ type DeploySide struct {
 
 // DeployComparison is what /api/deploy-compare returns.
 type DeployComparison struct {
+	// Kind: http, or a board's (boardcmp.go), whose sides count its Unit
+	// (flows, calls) and not requests by status.
+	Kind   string `json:"kind"`
+	Unit   string `json:"unit"`
 	Table  string `json:"table"`
 	At     string `json:"at"`
 	Window int    `json:"window"` // minutes each side
@@ -52,8 +57,9 @@ type DeployComparison struct {
 	// Sides: before and after, then the other targets after when any
 	// served then (the same hours' traffic on the old version).
 	Sides []DeploySide `json:"sides"`
-	// Verdict is worse, better, same or unknown (too few requests), with a
-	// headline and the sentences behind it.
+	// Verdict is worse, better, same or unknown (too few requests), or on a
+	// board changed (neither worse nor better in itself), with a headline
+	// and the sentences behind it.
 	Verdict  string   `json:"verdict"`
 	Headline string   `json:"headline"`
 	Findings []string `json:"findings"`
@@ -64,9 +70,17 @@ type DeployComparison struct {
 	// Paths compares before and after per path, the most extra 5xx first;
 	// Targets lists the targets either side (null when the logs' targets
 	// aren't servers).
-	Paths     *DashboardPanel `json:"paths"`
-	Targets   *DashboardPanel `json:"targets"`
-	ElapsedMS float64         `json:"elapsed_ms"`
+	Paths   *DashboardPanel `json:"paths"`
+	Targets *DashboardPanel `json:"targets"`
+	// For a board: its figures either side, whether there were far more of
+	// its Unit after (1) or far fewer (-1), what its times are of, what
+	// changed most, and its rules, paths or functions either side.
+	Figures     []CompareFigure `json:"figures,omitempty"`
+	CountChange int             `json:"count_change,omitempty"`
+	TimeName    string          `json:"time_name,omitempty"`
+	Changed     *DashboardPanel `json:"changed,omitempty"`
+	Lists       []CompareList   `json:"lists,omitempty"`
+	ElapsedMS   float64         `json:"elapsed_ms"`
 }
 
 const (
@@ -77,9 +91,6 @@ const (
 	minCompareRequests = 50
 	maxNewListed       = 10
 )
-
-// ErrNotHTTP: the comparison needs requests with a status and a time.
-var ErrNotHTTP = errors.New("before-and-after comparisons are for HTTP logs: pick an HTTP table")
 
 // DeployCompare compares the requests in the window before req.At with
 // those after it: on the targets that started at that moment, if any did,
@@ -103,18 +114,21 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 	// would decide it.
 	f := req.Filter
 	f.Status, f.Latency = "", ""
-	sc, err := e.scope(ctx, DashboardRequest{Table: req.Table, From: at.Add(-w).Format(time.RFC3339), To: at.Add(w).Format(time.RFC3339), Filter: f})
+	ask := DashboardRequest{Table: req.Table, From: at.Add(-w).Format(time.RFC3339), To: at.Add(w).Format(time.RFC3339), Filter: f}
+	sc, err := e.scope(ctx, ask)
 	if err != nil {
 		return nil, err
 	}
-	if sc.board != nil {
-		return nil, ErrNotHTTP
+	if sc.board != nil && f != f.withoutOutcome() {
+		ask.Filter = f.withoutOutcome()
+		if sc, err = e.scope(ctx, ask); err != nil {
+			return nil, err
+		}
 	}
 	if !at.After(sc.dataFrom) || !at.Before(sc.dataTo) {
 		return nil, fmt.Errorf("%s is outside the logs (%s to %s)", at.Format(time.RFC3339),
 			sc.dataFrom.Format(time.RFC3339), sc.dataTo.Format(time.RFC3339))
 	}
-	spec, t := sc.spec, sc.tbl.name
 	from, to := sc.from, sc.to
 	if from.Before(sc.dataFrom) {
 		from = sc.dataFrom
@@ -122,7 +136,15 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 	if to.After(sc.dataTo) {
 		to = sc.dataTo
 	}
-	out := &DeployComparison{Table: t, At: at.Format(time.RFC3339), Window: win, NewTargets: []string{}, Findings: []string{}}
+	out := &DeployComparison{Kind: "http", Unit: "requests", Table: sc.tbl.name, At: at.Format(time.RFC3339), Window: win, NewTargets: []string{}, Findings: []string{}}
+	if sc.board != nil {
+		if err := e.compareBoard(ctx, sc, out, from, at, to); err != nil {
+			return nil, err
+		}
+		out.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
+		return out, nil
+	}
+	spec, t := sc.spec, sc.tbl.name
 	span := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
 	// The paths and targets tables show their SQL, so it quotes the
 	// filters' values, as the dashboard's panels do; the queries that only

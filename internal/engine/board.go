@@ -714,6 +714,18 @@ LIMIT 50`, "{group}", b.group))
 		}
 		d.Changes = cs
 	})
+	if len(e.slosOf(sc.tbl)) > 0 {
+		wg.Go(func() {
+			out, err := e.SLOs(ctx, t)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				fail(fmt.Errorf("objectives: %w", err))
+				return
+			}
+			d.SLOs = out
+		})
+	}
 	for name, q := range queries {
 		wg.Go(func() {
 			res, err := e.Query(ctx, q, 10000, "")

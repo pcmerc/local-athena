@@ -145,7 +145,7 @@ func (e *Engine) digestBoard(ctx context.Context, t *tableSet, from, to time.Tim
 	}
 	switch kind {
 	case "cloudtrail":
-		list, err := e.findingsIn(ctx, t.name, from, to, freshLimit)
+		list, err := e.findingsIn(ctx, t.name, from, to, freshLimit, nil)
 		if err != nil {
 			return d, err
 		}
@@ -157,7 +157,7 @@ func (e *Engine) digestBoard(ctx context.Context, t *tableSet, from, to time.Tim
 		if !from.After(lo.UTC()) {
 			break // nothing earlier: every error would be new
 		}
-		list, err := e.errorsIn(ctx, t.name, from, to, true, freshLimit)
+		list, err := e.errorsIn(ctx, t.name, from, to, true, freshLimit, nil)
 		if err != nil {
 			return d, err
 		}

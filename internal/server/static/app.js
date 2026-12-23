@@ -1392,7 +1392,7 @@
     if (alerts.length) {
       lines.push("", firing.length ? "Alerts:" : "Alerts (none firing):");
       for (const a of [...firing, ...alerts.filter((x) => !x.firing)]) {
-        const how = a.error ? `can't check: ${a.error}` : a.firing ? `FIRING since ${at(a.since)}: ${a.value || "too few requests to judge now"}` : a.value ? `ok: ${a.value}` : "not enough to judge";
+        const how = a.error ? `can't check: ${a.error}` : a.firing ? `FIRING since ${at(a.since)}: ${a.value || "too few to judge now"}` : a.value ? `ok: ${a.value}` : "not enough to judge";
         lines.push(`• ${a.rule} on ${a.table}: ${how}${a.detail ? ` (${a.detail})` : ""}${a.silenced ? ` [${a.silenced}]` : ""}`);
         for (const c of a.causes || []) lines.push("   " + visible(c.replace(/`/g, "")));
       }
@@ -1412,7 +1412,9 @@
   }
   // What is behind an alert, a line each; the values from the logs, in
   // backticks, as code.
-  const causeLines = (causes) => (causes || []).map((c) => el("span", { class: "sub cause" }, ...c.split("`").map((part, i) => (i % 2 ? el("code", { text: part }) : part))));
+  // The server's sentences quote names from the logs in backticks.
+  const quoted = (text) => text.split("`").map((part, i) => (i % 2 ? el("code", { text: part }) : part));
+  const causeLines = (causes) => (causes || []).map((c) => el("span", { class: "sub cause" }, ...quoted(c)));
   // The Alerts popover: every rule now, and the alerts so far.
   let lastStatus = null;
   function renderAlertsPop() {
@@ -1422,7 +1424,7 @@
     const lasted = (s) => s < 60 ? `${Math.round(s)} s` : fmtSpan(Math.round(s / 60) * 60);
     const now = $("alerts-now");
     now.replaceChildren(...[...alerts].sort((a, b) => b.firing - a.firing).map((a) => {
-      const how = a.error ? `can't check: ${a.error}` : a.firing ? (a.clearing ? `clearing, ${a.value || "too few requests"}` : `since ${when(a.since)}: ${a.value || "too few requests to judge now"}`) +
+      const how = a.error ? `can't check: ${a.error}` : a.firing ? (a.clearing ? `clearing, ${a.value || "too few to judge"}` : `since ${when(a.since)}: ${a.value || "too few to judge now"}`) +
         (a.peak && a.peak !== a.value ? ` · worst ${a.peak}` : "") : a.value ? `ok: ${a.value}` : "not enough requests to judge";
       const li = el("li", { class: (a.firing ? "firing" : "") + (a.silenced ? " silenced" : "") }, el("span", { class: "what" }, `${a.rule} on ${a.table}`,
         el("span", { class: "sub", text: how + (a.detail ? ` (${a.detail})` : "") }), ...causeLines(a.causes),
@@ -1959,8 +1961,8 @@
       const meta = [m.author && "by " + m.author, m.edited && "edited " + fmtWhen(parseTs(m.edited))].filter(Boolean).join(" · ");
       if (meta) what.append(el("span", { class: "sub", text: meta }));
       const li = el("li", { class: m.id && m.id === evEditing ? "editing" : "" }, el("time", { datetime: m.time.toISOString(), text: fmtWhen(m.time) }), what);
-      if (dashData && dashData.kind === "http") li.append(el("button", { type: "button", class: "cmp-open", text: "Before/after",
-        title: "Compare the requests before and after this", onclick: () => { closeEvents(false); openCompare(m.time, m.label); } }));
+      if (dashData) li.append(el("button", { type: "button", class: "cmp-open", text: "Before/after",
+        title: `Compare the ${BOARD_SERIES[dashData.kind] ? BOARD_SERIES[dashData.kind].stackTitle.toLowerCase() : "requests"} before and after this`, onclick: () => { closeEvents(false); openCompare(m.time, m.label); } }));
       if (m.detected) {
         li.classList.add("detected");
         if (m.cloudtrail) li.classList.add("infra");
@@ -2110,12 +2112,12 @@
     waf: ["waf blocked>10%", "waf anomaly", "waf blocked>500/5m", "waf challenged>50", "waf stale>1h"],
     vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "vpc stale>1h"],
     netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw stale>1h"],
-    resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver stale>1h"],
-    nlb: ["nlb failed>5%", "nlb anomaly", "nlb alerts>20", "nlb connections<10/1h", "cost>2/h"],
-    "alb-conn": ["alb-conn failed>5%", "alb-conn anomaly", "alb-conn failed>20", "alb-conn oldtls>0/1h", "alb-conn p95>100ms"],
-    "alb-health": ["alb-health failed>5%", "alb-health anomaly", "alb-health failed>10", "alb-health timeouts>0", "alb-health p95>1s", "alb-health stale>20m"],
-    cloudtrail: ["cloudtrail findings", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h"],
-    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s"],
+    resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver stale>1h", "resolver availability=99.9%"],
+    nlb: ["nlb failed>5%", "nlb anomaly", "nlb alerts>20", "nlb connections<10/1h", "cost>2/h", "nlb availability=99.9%"],
+    "alb-conn": ["alb-conn failed>5%", "alb-conn anomaly", "alb-conn failed>20", "alb-conn oldtls>0/1h", "alb-conn p95>100ms", "alb-conn availability=99.9%"],
+    "alb-health": ["alb-health failed>5%", "alb-health anomaly", "alb-health failed>10", "alb-health timeouts>0", "alb-health p95>1s", "alb-health stale>20m", "alb-health availability=99.9%"],
+    cloudtrail: ["cloudtrail findings", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
+    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
   };
   const btBoard = () => (dashData && BT_BOARD_EXAMPLES[dashData.kind]) ? dashData.kind : "";
   const btNote = (text, error = true) => { $("bt-note").classList.toggle("error", error); $("bt-note").textContent = text; };
@@ -2134,7 +2136,7 @@
     dl.replaceChildren();
     const kind = btBoard();
     $("bt-rule").placeholder = kind ? BT_BOARD_EXAMPLES[kind][0] : "5xx>2%";
-    $("bt-takes").textContent = kind ? `(as --alert takes it, starting with ${kind})` : "(as --alert or --slo takes it)";
+    $("bt-takes").textContent = kind ? `(as --alert or --slo takes it, starting with ${kind})` : "(as --alert or --slo takes it)";
     for (const r of [...((info && info.rules) || []), ...(kind ? BT_BOARD_EXAMPLES[kind] : BT_EXAMPLES)]) {
       // Only rules that watch these logs: on a board, those of its kind.
       const of = Object.keys(BT_BOARD_EXAMPLES).find((k) => r.startsWith(k + " ")) || "";
@@ -2369,7 +2371,7 @@
       label: k.querySelector(".label").textContent, value: k.querySelector(".value").textContent,
       sub: k.querySelector(".sub").textContent, delta: (k.querySelector(".delta") || {}).textContent || "",
     }));
-    const slos = board ? [] : [...$("dash-slos").querySelectorAll(".slo")].map((k) => ({
+    const slos = [...$("dash-slos").querySelectorAll(".slo")].map((k) => ({
       label: k.querySelector(".label span").textContent, value: k.querySelector(".value").textContent,
       sub: k.querySelector(".sub").textContent, state: (k.querySelector(".slo-state") || {}).textContent || "ok",
       burn: [...k.querySelectorAll(".burn")].map((b) => b.textContent).join(", "),
@@ -2654,7 +2656,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
     if (r.peak) out.push(mdEsc(r.peak.replace(/^./, (c) => c.toUpperCase())), "");
     out.push("The charts are in the HTML report.", "");
-    if (r.slos.length) out.push("## Objectives", "", mdTable(["Objective", "Error budget", "Requests", "State", "Burn rate"], r.slos.map((k) => [k.label, k.value, k.sub, k.state, k.burn])), "");
+    if (r.slos.length) out.push("## Objectives", "", mdTable(["Objective", "Error budget", "Good", "State", "Burn rate"], r.slos.map((k) => [k.label, k.value, k.sub, k.state, k.burn])), "");
     for (const p of r.panels) {
       out.push(`## ${mdEsc(p.title)}`, "");
       if (p.hint) out.push(mdEsc(p.hint), "");
@@ -2972,8 +2974,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ok: "Within budget, and not burning it fast.",
     "slow burn": "Spending the budget 6× faster than lasts the period, over the newest 6 hours and 30 minutes: 5% of a 30-day budget in 6 hours.",
     "fast burn": "Spending the budget 14.4× faster than lasts the period, over the newest hour and 5 minutes: 2% of a 30-day budget in an hour.",
-    exhausted: "More bad requests in the period than the objective allows.",
-    unknown: "Too few requests in the period to judge.",
+    exhausted: "More bad ones in the period than the objective allows.",
+    unknown: "Too few in the period to judge.",
   };
   function renderSlos() {
     const box = $("dash-slos"), list = dashData.slos || [];
@@ -2983,20 +2985,23 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const left = s.budget_left, state = s.state;
       const cls = state === "fast burn" || state === "exhausted" ? "bad" : state === "slow burn" || (left != null && left < 25) ? "warn" : state === "unknown" ? "muted" : "good";
       const period = s.period_days === 1 ? "1 day" : `${s.period_days} days`;
-      const what = s.kind === "latency" ? `requests faster than ${fmtSec(s.threshold_seconds)}` : "requests without a 5xx";
-      const label = el("div", { class: "label" }, el("span", { text: `${s.name[0].toUpperCase()}${s.name.slice(1)} · ${period}` }));
+      // What is judged: requests, or on a board its connections or Lambda
+      // runs. Its name starts with the kind of log, which its board needn't say.
+      const unit = s.unit, what = `${unit} ${s.good_is}`;
+      const name = s.logs && s.name.startsWith(s.logs + " ") ? s.name.slice(s.logs.length + 1) : s.name;
+      const label = el("div", { class: "label" }, el("span", { text: `${name[0].toUpperCase()}${name.slice(1)} · ${period}` }));
       if (state !== "ok") label.append(el("span", { class: "slo-state " + cls, text: state }));
       const fill = el("div", { class: "slo-fill " + cls });
       fill.style.setProperty("--w", Math.max(0, Math.min(100, left || 0)).toFixed(1) + "%");
       const covered = s.covered_seconds || 0;
-      const sub = s.good == null ? "No requests in the period" :
-        `${fmtGood(s.good)} good of ${fmtCompact(s.requests)} requests` + (covered < s.period_days * 86400 * 0.99 ? ` · ${fmtSpan(covered)} of logs` : "");
+      const sub = s.good == null ? `No ${unit} in the period` :
+        `${fmtGood(s.good)} good of ${fmtCompact(s.requests)} ${unit}` + (covered < s.period_days * 86400 * 0.99 ? ` · ${fmtSpan(covered)} of logs` : "");
       const burns = el("div", { class: "slo-burn" }, el("span", { class: "muted", text: "Burn" }));
       for (const b of s.burn) {
         burns.append(el("span", {
           class: "burn" + (b.rate == null ? " muted" : b.rate >= 6 ? " hot" : b.rate > 1 ? " warm" : ""),
-          title: b.rate == null ? `${fmtInt(b.requests)} requests in the newest ${b.window}: too few to judge` :
-            `${fmtInt(b.bad)} of ${fmtInt(b.requests)} requests bad in the newest ${b.window} of logs; 1× spends the budget exactly over ${period}`,
+          title: b.rate == null ? `${fmtInt(b.requests)} ${unit} in the newest ${b.window}: too few to judge` :
+            `${fmtInt(b.bad)} of ${fmtInt(b.requests)} ${unit} bad in the newest ${b.window} of logs; 1× spends the budget exactly over ${period}`,
           text: `${b.window} ${b.rate == null ? "–" : fmtRate(b.rate) + "×"}`,
         }));
       }
@@ -4120,8 +4125,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // ------------------------------------------------------- before/after
   // How requests went either side of a deploy or event: before against
   // the targets that started then (or everything after), per path and per
-  // target, with a verdict. Opened from the events list; dash.deploy keeps
-  // it open across reloads and in links.
+  // target, with a verdict; on a board, its own figures and lists. Opened
+  // from the events list; dash.deploy keeps it open across reloads and in
+  // links.
   let cmpCtrl = null, cmpKey = "", cmpData = null, cmpLabel = "";
   const cmpReqKey = () => JSON.stringify([dashData && dashData.table, dash.filter, dash.deploy, dash.dwin]);
   function openCompare(time, label) {
@@ -4142,7 +4148,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
   async function loadCompare() {
     const box = $("deploy-cmp");
-    if (!dash.deploy || !dashData || dashData.kind !== "http") { box.classList.add("hidden"); return; }
+    if (!dash.deploy || !dashData) { box.classList.add("hidden"); return; }
     box.classList.remove("hidden");
     const key = cmpReqKey();
     if (key === cmpKey && cmpData) return renderCompare(cmpData);
@@ -4186,19 +4192,58 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("span", { class: "panel-tools" }, win,
         el("button", { type: "button", class: "dlg-close", text: "×", "aria-label": "Close the comparison", title: "Close", onclick: closeCompare })));
   }
+  // One column per side, one row per figure; the figure that moved is
+  // marked on the side after.
+  const cmpGrid = (sides, rows) => el("table", { class: "mini cmp-grid" },
+    el("thead", {}, el("tr", {}, el("th"), ...sides.map((s) => el("th", { class: "n", text: s.name })))),
+    el("tbody", {}, ...rows.map(([label, f, cls]) => el("tr", { class: "static" }, el("th", { text: label }),
+      ...sides.map((s) => el("td", { class: "n" + cls(s), text: f(s) }))))));
+  const cmpSpan = (s) => `${hhmm(parseTs(s.from))} – ${hhmm(parseTs(s.to))}`;
+  const upper = (s) => s[0].toUpperCase() + s.slice(1);
+  // A board's: its figures either side, what changed most, and its rules,
+  // paths or functions. More of what its own rules turned away is marked,
+  // as neither good nor bad.
+  function renderBoardCompare(d) {
+    const sides = d.sides, after = sides[1], timed = sides.some((s) => s.p95 != null);
+    const mark = (s, ch, bad = true) => s !== after || !ch ? "" : !bad ? " moved" : ch > 0 ? " bad" : " good";
+    const of = (f, s) => s === after ? f.after : f.before;
+    const time = (p) => (s) => s[p] == null ? "–" : fmtSec(s[p]);
+    const rows = [
+      ["UTC", cmpSpan, () => ""],
+      [upper(d.unit), (s) => fmtInt(s.requests), (s) => mark(s, d.count_change, false)],
+      ...d.figures.filter((f) => f.before.n || f.after.n).map((f) => [upper(f.name) + (f.of === d.unit ? "" : `, of ${f.of}`),
+        (s) => { const c = of(f, s); return c.of ? `${fmtPct(rate(c.n, c.of))} (${fmtInt(c.n)})` : "–"; }, (s) => mark(s, f.change, f.bad)]),
+      ...(timed ? [[`p50 ${d.time_name}`, time("p50"), () => ""], [`p95 ${d.time_name}`, time("p95"), (s) => mark(s, d.lat_change)], [`p99 ${d.time_name}`, time("p99"), () => ""]] : []),
+    ];
+    // Where more of what is turned away is neither good nor bad, nor is it
+    // in a list.
+    const neutral = !d.figures.some((f) => f.bad);
+    const lists = (d.lists || []).filter((l) => l.panel.result.rows.length);
+    const changed = d.changed && d.changed.result.rows.length;
+    $("deploy-cmp").replaceChildren(cmpHead(),
+      el("div", { class: "cmp-verdict " + d.verdict, text: d.headline }),
+      el("ul", { class: "cmp-findings" }, ...d.findings.map((f) => el("li", {}, ...quoted(f)))),
+      el("div", { class: "panel-hint", text: `All ${d.unit} after are compared with all before. Filters apply, other than those on how each turned out.` }),
+      el("div", { class: "mini-wrap" }, cmpGrid(sides, rows)),
+      ...(changed ? [cmpTableHead("What changed most", d.changed.sql, "The values behind most of the difference. Click one to filter by it."),
+        explainTable(d.changed.result, [["what", "What"], ["value", "Value"], ["change", "Change"], ["before", "Before"], ["now", "After"], ["impact", "Impact"]], ["before", "now"])] : []),
+      el("div", { class: "cmp-tables" }, ...lists.map((l) => cmpTable(l.panel, l.title, "The most changed first. Click one to filter by it.", l.filter, `${d.unit} after`, neutral))));
+  }
+  const cmpTableHead = (title, sql, hint) => el("div", {}, el("div", { class: "panel-head" }, el("h3", { text: title }),
+    el("span", { class: "panel-tools" }, el("button", { type: "button", class: "btn ghost small", text: "Open in SQL", title: "Open this query in the SQL editor",
+      onclick: () => { setView("sql"); openSql(sql, "Before and after: " + title.toLowerCase(), true); } }))),
+    el("div", { class: "panel-hint", text: hint }));
   function renderCompare(d) {
+    if (d.kind && d.kind !== "http") return renderBoardCompare(d);
     const box = $("deploy-cmp");
     const tgt = L().target.toLowerCase();
     const sides = d.sides || [];
     const after = sides.find((s) => s.key === "after");
-    // One column per side, one row per figure; the figure that moved is
-    // marked on the side after.
-    const span = (s) => `${hhmm(parseTs(s.from))} – ${hhmm(parseTs(s.to))}`;
     const r5 = (s) => s.requests ? `${fmtPct(rate(s.s5xx, s.requests))} (${fmtInt(s.s5xx)})` : "–";
     const r4 = (s) => s.requests ? `${fmtPct(rate(s.s4xx, s.requests))} (${fmtInt(s.s4xx)})` : "–";
     const mark = (s, ch) => s === after && ch ? (ch > 0 ? " bad" : " good") : "";
     const rows = [
-      ["UTC", span, () => ""],
+      ["UTC", cmpSpan, () => ""],
       ["Requests", (s) => fmtInt(s.requests), () => ""],
       ["5xx", r5, (s) => mark(s, d.err_change)],
       ["4xx", r4, () => ""],
@@ -4206,10 +4251,6 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ["p95 " + L().latency, (s) => fmtSec(s.p95), (s) => mark(s, d.lat_change)],
       ["p99 " + L().latency, (s) => fmtSec(s.p99), () => ""],
     ];
-    const grid = el("table", { class: "mini cmp-grid" },
-      el("thead", {}, el("tr", {}, el("th"), ...sides.map((s) => el("th", { class: "n", text: s.name })))),
-      el("tbody", {}, ...rows.map(([label, f, cls]) => el("tr", { class: "static" }, el("th", { text: label }),
-        ...sides.map((s) => el("td", { class: "n" + cls(s), text: f(s) }))))));
     const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
     const what = d.by_target ? `After: the ${fmtInt(d.n_new)} new ${tgt}${d.n_new === 1 ? "" : "s"} that started then (${list(d.new_targets, d.n_new)}).` +
         (sides.some((s) => s.key === "others") ? ` The other ${tgt}s after show the old version in the same minutes.` : "") :
@@ -4218,17 +4259,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("div", { class: "cmp-verdict " + d.verdict, text: d.headline }),
       el("ul", { class: "cmp-findings" }, ...d.findings.map((f) => el("li", { text: f }))),
       el("div", { class: "panel-hint", text: what + " Filters other than status and response time apply." }),
-      el("div", { class: "mini-wrap" }, grid),
+      el("div", { class: "mini-wrap" }, cmpGrid(sides, rows)),
       el("div", { class: "cmp-tables" },
         cmpTable(d.paths, "Paths", "The most extra 5xx first: those past what the rate before would give. Click one to filter by it.", "path", "requests_after"),
         ...(d.targets ? [cmpTable(d.targets, L().targets, `Each ${tgt} either side, the most 5xx after first. Click one to filter by it.`, "target", "requests_after")] : [])));
   }
-  function cmpTable(panel, title, hint, key, bar) {
+  // neutral: more of what the list counts is neither good nor bad.
+  function cmpTable(panel, title, hint, key, bar, neutral) {
     const res = panel.result;
-    const card = el("div", { class: "cmp-table" }, el("div", { class: "panel-head" }, el("h3", { text: title }),
-      el("span", { class: "panel-tools" }, el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this query in the SQL editor",
-        onclick: () => { setView("sql"); openSql(panel.sql, "Before and after: " + title.toLowerCase(), true); } }))),
-      el("div", { class: "panel-hint", text: hint }));
+    const card = el("div", { class: "cmp-table" + (res.columns.length > 6 ? " wide" : "") }, cmpTableHead(title, panel.sql, hint));
     if (!res.rows.length) { card.append(el("div", { class: "panel-empty", text: "No requests either side." })); return card; }
     const numeric = res.types.map((t) => NUMERIC.test(t));
     const barCol = res.columns.indexOf(bar), max = Math.max(...res.rows.map((r) => Number(r[barCol]) || 0));
@@ -4241,7 +4280,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         onclick: () => { if (!active) addFilter(key, value); } });
       r.forEach((v, i) => {
         const t = v == null ? "–" : typeof v === "number" ? (Number.isInteger(v) ? fmtInt(v) : String(v)) : String(v);
-        const ch = i === changeCol ? (/more 5xx|slower|new path/.test(t) ? " bad" : /fewer 5xx|faster/.test(t) ? " good" : "") : "";
+        const ch = i !== changeCol ? "" : neutral ? (/more |fewer /.test(t) ? " moved" : "") : /more |slower|new path/.test(t) ? " bad" : /fewer |faster/.test(t) ? " good" : "";
         const td = el("td", { class: (numeric[i] ? "n" : "") + ch, text: t });
         if (i === barCol && max) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / max).toFixed(1) + "%"); }
         if (t.length > 60) td.title = visible(t);
@@ -4526,7 +4565,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const from = parseTs(d.from), to = parseTs(d.to);
     $("dash-status").textContent = `${fmtWhen(from)} – ${fmtWhen(to, dayStr(from) !== dayStr(to))} UTC · ${fmtSpan((to - from) / 1000)} · ${fmtBucket(d.bucket_seconds)} buckets · ${fmtMs(d.elapsed_ms)}` +
       (d.compare_note ? " · " + d.compare_note : "");
-    $("dash-slos").classList.add("hidden");
+    renderSlos();
     renderBoardKpis(rowsOf(d.panels.totals.result)[0], (to - from) / 1000);
     renderBoardCharts();
     renderPanels(BOARD_PANELS[d.kind]);

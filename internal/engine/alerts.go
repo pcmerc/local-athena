@@ -468,7 +468,7 @@ func fmtAge(d time.Duration) string {
 }
 
 func (r AlertRule) threshold() string {
-	if r.Kind != "" && r.Metric != "stale" && r.Metric != "anomaly" && !(boardRules[r.Kind].lat != "" && strings.HasPrefix(r.Metric, "p")) {
+	if r.Kind != "" && r.Metric != "stale" && r.Metric != "anomaly" && r.Metric != "burn" && !(boardRules[r.Kind].lat != "" && strings.HasPrefix(r.Metric, "p")) {
 		s := strconv.FormatFloat(r.Threshold, 'f', -1, 64)
 		if r.Share {
 			s += "%"

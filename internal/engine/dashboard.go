@@ -1451,17 +1451,9 @@ LIMIT 50`)
 		hs, err := e.healthOutages(ctx, tbl.format, req.Filter.Group, req.Filter.Target, from, to)
 		set("health checks", err, func() { d.Health = hs })
 	})
-	if len(e.opts.SLOs) > 0 {
+	if len(e.slosOf(tbl)) > 0 {
 		wg.Go(func() {
-			var out []SLOStatus
-			var err error
-			for _, s := range e.opts.SLOs {
-				var st SLOStatus
-				if st, err = e.sloStatus(ctx, tbl, s); err != nil {
-					break
-				}
-				out = append(out, st)
-			}
+			out, err := e.SLOs(ctx, tbl.name)
 			set("slos", err, func() { d.SLOs = out })
 		})
 	}

@@ -211,7 +211,7 @@ func TestReportCheck(t *testing.T) {
 	want := "FIRING  5xx>2% on alb_logs: 5xx 6.1% (31 of 509 requests in the newest 5 min of logs)\n" +
 		"        20 of the 31 requests with a 5xx: `no stock␛[2J`, logged by `orders`\n" +
 		"OK      p95>800ms on alb_logs: p95 120 ms (498 timed requests in the newest 5 min of logs)\n" +
-		"UNKNOWN p99>2s on alb_logs: too few requests to judge (3 timed requests in the newest 5 min of logs)\n"
+		"UNKNOWN p99>2s on alb_logs: too few to judge (3 timed requests in the newest 5 min of logs)\n"
 	if b.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
 	}
@@ -456,15 +456,15 @@ func TestBudgetText(t *testing.T) {
 		st   engine.SLOStatus
 		want string
 	}{
-		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Requests: 5790, Good: f(99.48), BudgetLeft: f(-418), CoveredSeconds: 2 * 86400, State: "fast burn"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Unit: "requests", Requests: 5790, Good: f(99.48), BudgetLeft: f(-418), CoveredSeconds: 2 * 86400, State: "fast burn"},
 			"99.48% good of 5790 requests; error budget spent (518% of it used), from 2.0 days of logs; fast burn"},
-		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 7}, Requests: 100000, Good: f(99.9549), BudgetLeft: f(54.9), CoveredSeconds: 7 * 86400, State: "ok"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 7}, Unit: "requests", Requests: 100000, Good: f(99.9549), BudgetLeft: f(54.9), CoveredSeconds: 7 * 86400, State: "ok"},
 			"99.95% good of 100000 requests; 54% of the error budget left"},
-		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Requests: 100000, Good: f(99.9951), BudgetLeft: f(51), CoveredSeconds: 30 * 86400, State: "ok"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Unit: "requests", Requests: 100000, Good: f(99.9951), BudgetLeft: f(51), CoveredSeconds: 30 * 86400, State: "ok"},
 			"99.995% good of 100000 requests; 51% of the error budget left"},
-		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Requests: 10, Good: f(99.9), BudgetLeft: f(0.4), CoveredSeconds: 30 * 86400, State: "ok"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Unit: "requests", Requests: 10, Good: f(99.9), BudgetLeft: f(0.4), CoveredSeconds: 30 * 86400, State: "ok"},
 			"99.90% good of 10 requests; under 1% of the error budget left"},
-		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}}, "no requests to judge"},
+		{engine.SLOStatus{SLO: engine.SLO{PeriodDays: 30}, Unit: "connections"}, "no connections to judge"},
 	} {
 		if got := budgetText(c.st); got != c.want {
 			t.Errorf("got  %s\nwant %s", got, c.want)

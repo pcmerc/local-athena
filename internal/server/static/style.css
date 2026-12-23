@@ -808,6 +808,7 @@ body.sso-page { display: block; overflow: auto; }
 .cmp-verdict.better { color: var(--good); }
 .cmp-verdict.better::before { content: "▼"; }
 .cmp-verdict.same::before { content: "="; color: var(--muted); }
+.cmp-verdict.changed::before { content: "≠"; color: var(--muted); }
 .cmp-verdict.unknown { color: var(--muted); }
 .cmp-verdict.unknown::before { content: "?"; }
 .cmp-findings { margin: 6px 12px 2px; padding-left: 1.4em; line-height: 1.5; }
@@ -818,8 +819,11 @@ body.sso-page { display: block; overflow: auto; }
 .cmp-grid tbody tr:last-child th { border-bottom: 0; }
 .mini td.bad { color: var(--danger); font-weight: 650; }
 .mini td.good { color: var(--good); font-weight: 650; }
+.mini td.moved { font-weight: 650; }
 .cmp-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(440px * var(--ts)), 1fr)); gap: 0 14px; border-top: 1px solid var(--border); margin-top: 6px; }
 .cmp-table { min-width: 0; }
+.cmp-table.wide { grid-column: 1 / -1; }
+.cmp-findings code { font: 0.92em var(--mono); overflow-wrap: anywhere; }
 .cmp-table .mini-wrap { max-height: calc(360px * var(--ts)); overflow: auto; }
 .cmp-table .mini th { position: sticky; top: 0; background: var(--panel); }
 .events-list button.cmp-open { white-space: nowrap; font-size: calc(11.5px * var(--ts)); }
