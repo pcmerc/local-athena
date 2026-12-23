@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 )
 
 // CheckDir reports why the folder dir cannot be trusted, or nil. A link to
@@ -42,6 +43,30 @@ func CheckFileInfo(name string, fi fs.FileInfo) error {
 	}
 	return check(name, fi)
 }
+
+// CheckSettings is CheckFileInfo for an open settings file, and CheckDir
+// for the folder it is in, which may both be the administrator's (root's)
+// too.
+func CheckSettings(name string, fi fs.FileInfo) error {
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a plain file", name)
+	}
+	if err := checkOwner(name, fi, true); err != nil {
+		return err
+	}
+	real, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(real)
+	di, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	return checkOwner(dir, di, true)
+}
+
+func check(name string, fi fs.FileInfo) error { return checkOwner(name, fi, false) }
 
 // ErrNotPrivate is wrapped by the errors CheckDir and CheckFile return for
 // a folder or file someone else owns or can change.

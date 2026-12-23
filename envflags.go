@@ -74,6 +74,7 @@ func (c *cli) fromEnv(fs *flag.FlagSet, getenv func(string) string) error {
 		}
 	})
 	given["execute"] = given["execute"] || given["e"]
+	c.hideGiven = given["hide-paths"]
 	// What kind of run this is comes first: it decides on the others.
 	kind := []string{"execute", "repl", "keep-preview"}
 	if _, err := setFromEnv(fs, getenv, func(n string) bool { return given[n] || !slices.Contains(kind, n) }); err != nil {

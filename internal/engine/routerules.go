@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/routes"
 )
 
@@ -57,7 +58,13 @@ var braced = regexp.MustCompile(`\{[^{}/]*\}`)
 // checkRuleRoute says whether the dashboard ever groups a path as route:
 // it must be one of the routes' patterns, or a path they don't match,
 // written as the dashboard writes it.
-func checkRuleRoute(route string, set *routes.Set) error {
+func checkRuleRoute(route string, set *routes.Set, hide *hidepaths.Rules) error {
+	if hide.Label(route) != "" {
+		return hiddenRoute(route, set, hide)
+	}
+	if strings.Contains(route, hidepaths.Hidden) {
+		return fmt.Errorf("route %s: nothing is hidden (--hide-paths) that reads so", route)
+	}
 	if set != nil && slices.Contains(set.Patterns(), route) {
 		return nil
 	}
@@ -78,19 +85,59 @@ func checkRuleRoute(route string, set *routes.Set) error {
 	return nil
 }
 
+// hiddenRoute is why route names no path the dashboard shows, now that the
+// path is hidden; nil if it isn't, or route is how it reads.
+func hiddenRoute(route string, set *routes.Set, hide *hidepaths.Rules) error {
+	l := hide.Label(route)
+	if l == "" {
+		return nil
+	}
+	if g := set.Group(l); g != route {
+		return fmt.Errorf("route %s is hidden (--hide-paths), and its requests read as %s; write that", route, g)
+	}
+	return nil
+}
+
+// ruleHidden is hiddenRoute for a rule or objective while local-athena
+// runs: what is hidden can change.
+func (e *Engine) ruleHidden(route string) error {
+	if route == "" {
+		return nil
+	}
+	return hiddenRoute(route, e.opts.Routes, e.HidePaths())
+}
+
+// hiddenRules says which rules and objectives are for a path that has been
+// hidden since they were given, "" for none: nothing matches them any more.
+func (e *Engine) hiddenRules() string {
+	for _, r := range e.opts.Alerts {
+		if r.slo == nil {
+			if err := e.ruleHidden(r.Route); err != nil {
+				return fmt.Sprintf("--alert %q isn't checked any more: %v", r.Text, err)
+			}
+		}
+	}
+	for _, s := range e.opts.SLOs {
+		if err := e.ruleHidden(s.Route); err != nil {
+			return fmt.Sprintf("--slo %q isn't measured any more: %v", s.Text, err)
+		}
+	}
+	return ""
+}
+
 // checkRuleRoutes checks the routes of the rules and objectives against
 // how the dashboard groups paths.
-func checkRuleRoutes(alerts []AlertRule, slos []SLO, set *routes.Set) error {
+func checkRuleRoutes(alerts []AlertRule, slos []SLO, set *routes.Set, hide *hidepaths.Rules) error {
 	for _, r := range alerts {
 		if r.Route != "" && r.slo == nil {
-			if err := checkRuleRoute(r.Route, set); err != nil {
+			if err := checkRuleRoute(r.Route, set, hide); err != nil {
 				return fmt.Errorf("--alert %q: %w", r.Text, err)
 			}
 		}
 	}
 	for _, s := range slos {
 		if s.Route != "" {
-			if err := checkRuleRoute(s.Route, set); err != nil {
+			if err := checkRuleRoute(s.Route, set, hide); err != nil {
 				return fmt.Errorf("--slo %q: %w", s.Text, err)
 			}
 		}

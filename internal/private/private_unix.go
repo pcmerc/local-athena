@@ -9,12 +9,14 @@ import (
 	"syscall"
 )
 
-func check(name string, fi fs.FileInfo) error {
+// checkOwner says why others could change the file or folder: it must be
+// the user's own, or root's with rootToo.
+func checkOwner(name string, fi fs.FileInfo, rootToo bool) error {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return nil
 	}
-	if uid := os.Getuid(); int(st.Uid) != uid {
+	if uid := os.Getuid(); int(st.Uid) != uid && !(rootToo && st.Uid == 0) {
 		return fmt.Errorf("%w: %s belongs to user %d, not to you (%d); use one of your own", ErrNotPrivate, name, st.Uid, uid)
 	}
 	perm := fi.Mode().Perm()

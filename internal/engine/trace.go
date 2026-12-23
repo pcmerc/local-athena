@@ -433,7 +433,7 @@ func (e *Engine) trace(ctx context.Context, req TraceRequest, rd *redact.Redacto
 		return nil, err
 	}
 	out.Request = p
-	if out.Curl, err = e.curlFor(ctx, f, rd); err != nil {
+	if out.Curl, err = e.curlFor(ctx, f, rd); err != nil && !errors.Is(err, ErrHidden) {
 		return nil, err
 	}
 

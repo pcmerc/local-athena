@@ -682,16 +682,19 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .dlg-head h2 { margin: 0; font-size: calc(15px * var(--ts)); font-weight: 650; }
 .dlg-close { margin-left: auto; border: 0; background: none; color: var(--muted); font-size: calc(20px * var(--ts)); line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
 .dlg-close:hover { background: var(--panel-2); color: var(--text); }
-#block-body, #routes-body, #team-body, #replay-body, #allow-body, #keep-body { padding: 8px 16px 16px; font-size: calc(13px * var(--ts)); line-height: 1.5; }
-#block-body p, #routes-body p, #team-body p, #replay-body p, #allow-body p, #keep-body p { margin: 6px 0; }
-#block-body .muted, #routes-body .muted, #team-body .muted, #replay-body .muted, #allow-body .muted, #keep-body .muted { color: var(--muted); }
-#allow-body code { font-family: var(--mono); font-size: calc(12px * var(--ts)); overflow-wrap: anywhere; }
+#block-body, #routes-body, #team-body, #replay-body, #allow-body, #hide-body, #keep-body { padding: 8px 16px 16px; font-size: calc(13px * var(--ts)); line-height: 1.5; }
+#block-body p, #routes-body p, #team-body p, #replay-body p, #allow-body p, #hide-body p, #keep-body p { margin: 6px 0; }
+#block-body .muted, #routes-body .muted, #team-body .muted, #replay-body .muted, #allow-body .muted, #hide-body .muted, #keep-body .muted { color: var(--muted); }
+#allow-body code, #hide-body code { font-family: var(--mono); font-size: calc(12px * var(--ts)); overflow-wrap: anywhere; }
 .allow-form { display: grid; gap: 8px; margin: 10px 0 4px; }
 .allow-form input[type=text] { width: 100%; box-sizing: border-box; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--panel); color: var(--text); font-size: calc(13px * var(--ts)); }
 .allow-form .row { display: flex; gap: 8px; }
 .allow-form select { padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text);
   font-size: calc(13px * var(--ts)); }
+.hide-picks { display: grid; gap: 4px; margin: 4px 0; }
+.hide-picks label { display: flex; gap: 6px; align-items: baseline; cursor: pointer; }
+.hide-picks .muted { overflow-wrap: anywhere; }
 .allow-review tbody tr { cursor: default; }
 .allow-review tbody tr:hover td { background: none; }
 .allow-review tr.dim td { color: var(--muted); }

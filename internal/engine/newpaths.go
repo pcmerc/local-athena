@@ -85,7 +85,8 @@ type newPathsQuery struct {
 // on the summaries) went to: each one's group (answer: answered or not
 // answered), path, when first seen, its requests, how many were answered,
 // 4xx and 5xx, the statuses and the clients; of_these counts its group.
-// Placeholders are the dashboard's.
+// Paths that are hidden are not among them ({shown}). Placeholders are the
+// dashboard's.
 func newPathsSQL(spec *logformat.Dash, o newPathsQuery) string {
 	from := tsLiteral(o.from)
 	// The paths before the range: each distinct path grouped, as there
@@ -118,7 +119,7 @@ LIMIT ` + strconv.Itoa(o.limit)
 	return `WITH cur AS (
   SELECT {path} AS path, time, {status} AS status, ` + answeredSQL(spec) + ` AS ok, {client} AS client
   FROM {t}
-  WHERE {where}
+  WHERE {where} AND {shown}
 ), seen AS (
   ` + seen + `
 ), fresh AS (
@@ -177,7 +178,7 @@ func statusesText(s string) string {
 // filters.
 func (e *Engine) newPathsFields(t *tableSet, where string) func(string) string {
 	spec := t.format.Dash
-	fields := strings.NewReplacer("{path}", e.pathSQL(spec.Path), "{raw_path}", spec.Path,
+	fields := strings.NewReplacer("{path}", e.pathSQL(spec.Path), "{raw_path}", spec.Path, "{shown}", e.notHidden(spec.Path),
 		"{status}", spec.Status, "{client}", spec.Client)
 	fill := strings.NewReplacer("{t}", t.name, "{where}", where, "{conds}", "true", "{rconds}", "true")
 	return func(s string) string { return fill.Replace(fields.Replace(s)) }
@@ -294,7 +295,7 @@ func (b *btRun) replayNewPaths(ctx context.Context, r AlertRule, res *Backtest) 
 	q := b.e.newPathsFields(b.t, "true")(`WITH r AS (
   SELECT {path} AS path, time, {status} AS status, ` + answeredSQL(spec) + ` AS ok, {client} AS client
   FROM {t}
-  WHERE time IS NOT NULL
+  WHERE time IS NOT NULL AND {shown}
 ), f AS (
   SELECT path, time_bucket(INTERVAL '` + strconv.FormatInt(int64(w/time.Second), 10) + ` seconds', min(time), ` + tsLiteral(start) + `) AS win
   FROM r

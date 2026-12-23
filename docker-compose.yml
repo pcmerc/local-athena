@@ -15,6 +15,9 @@
 #            accounts, each through its own role (see "Several AWS accounts in one run" in the README)
 #   SINCE    only files from this UTC day on: 2026-12-01, or 7d for the last 7 days
 #   PORT     port on this machine (default 8642)
+#   HIDE_PATHS  a file on this machine of request paths to keep out of sight, such as /patients/*, one a
+#            line (see "Hidden paths" in the README). Without one, Hide on the dashboard keeps its own
+#   ROUTES   a file on this machine of your app's routes, which the dashboard groups paths by
 #   IMAGE    image to run (default ghcr.io/pcmerc/local-athena:latest; pin one like :0.4)
 #
 # For S3 and CloudWatch Logs, export your AWS credentials first; they are
@@ -101,6 +104,9 @@ services:
       - ${LOGS:-./logs}:/data:ro
       # The SOURCES file; without one, this file stands in and is not read.
       - ${SOURCES:-./docker-compose.yml}:/config/sources.txt:ro
+      # HIDE_PATHS and ROUTES; without them, this file stands in and is not read.
+      - ${HIDE_PATHS:-./docker-compose.yml}:/config/hide-paths.txt:ro
+      - ${ROUTES:-./docker-compose.yml}:/config/routes.txt:ro
       - cache:/cache
       # The REPORTS folder; without one, the cache stands in and nothing is put there.
       - ${REPORTS:-cache}:/reports
@@ -110,6 +116,8 @@ services:
     environment:
       LOCAL_ATHENA_SOURCE: ${SOURCE:-/data}
       LOCAL_ATHENA_SOURCES: ${SOURCES:+/config/sources.txt}
+      LOCAL_ATHENA_HIDE_PATHS: ${HIDE_PATHS:+/config/hide-paths.txt}
+      LOCAL_ATHENA_ROUTES: ${ROUTES:+/config/routes.txt}
       LOCAL_ATHENA_SINCE: ${SINCE:-}
       LOCAL_ATHENA_FOLLOW: ${FOLLOW:-}
       LOCAL_ATHENA_FOLLOW_EVERY: ${FOLLOW_EVERY:-}

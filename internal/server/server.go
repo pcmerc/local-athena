@@ -26,6 +26,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/ask"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/sso"
@@ -249,6 +250,9 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
 	mux.HandleFunc("POST /api/allowlist/review", s.api(ownerOnly, s.allowlistReview))
 	mux.HandleFunc("POST /api/allowlist/remove", s.api(ownerOnly, s.allowlistRemove))
+	// Which paths are hidden: the patterns can say what they hide.
+	mux.HandleFunc("POST /api/hidden-paths", s.api(ownerOnly, s.hiddenPaths))
+	mux.HandleFunc("POST /api/hidden-paths/add", s.api(ownerOnly, s.hiddenPathsAdd))
 	// A silence quiets everyone's alerts: the owner's call.
 	mux.HandleFunc("POST /api/silences", s.api(ownerOnly, s.silenceAdd))
 	mux.HandleFunc("POST /api/silences/end", s.api(ownerOnly, s.silenceEnd))
@@ -511,6 +515,8 @@ func (s *Server) info(r *http.Request) (any, error) {
 		Team *teamInfo `json:"team,omitempty"`
 		// Allowlist: there is one (nil when it is off).
 		Allowlist *allowInfo `json:"allowlist,omitempty"`
+		// HidePaths: some paths are hidden, or the caller can hide some.
+		HidePaths *hideInfo `json:"hide_paths,omitempty"`
 		// Whois: lookups are on (--whois), whether or not this caller may.
 		Whois bool `json:"whois"`
 		// KeepPreview: this caller may preview a --keep.
@@ -526,12 +532,13 @@ func (s *Server) info(r *http.Request) (any, error) {
 			v.Allowlist.File, v.Allowlist.CanAdd = s.allowFile().Path(), true
 		}
 	}
+	v.HidePaths = s.hideInfo(c.Owner)
 	if s.Asker != nil && c.Owner {
 		v.Ask = &askInfo{Model: s.Asker.Model()}
 	}
 	if !c.Owner {
 		// Where things are kept on this computer is no one else's business.
-		v.DBPath = ""
+		v.DBPath, v.Stats.HideProblem = "", ""
 		v.Me = &meInfo{Name: c.Person.Name, Can: c.Person.Can}
 		if c.SignedIn {
 			v.Me.Email = c.Person.Email
@@ -633,9 +640,10 @@ func (s *Server) query(r *http.Request) (any, error) {
 	qctx, qcancel := teamContext(r.Context(), c)
 	defer qcancel()
 	var res *engine.Result
-	if c.Owner {
+	if c.Owner && !s.Engine.HidePaths().Active() {
 		res, err = s.Engine.Query(qctx, req.SQL, limit, req.QueryID)
 	} else {
+		// Hidden paths are in the log files, which other SQL can read.
 		res, err = s.Engine.QueryReadOnly(qctx, req.SQL, limit, scopeID(c, req.QueryID))
 	}
 	if err != nil {
@@ -807,6 +815,97 @@ func (s *Server) allowlistAdd(r *http.Request) (any, error) {
 	}
 	return map[string]any{"address": a.Unmap().String(), "line": line, "added": added,
 		"file": s.allowFile().Path(), "entries": entries}, nil
+}
+
+// hideInfo says that paths are hidden, and to the owner where the patterns
+// are.
+type hideInfo struct {
+	Active bool   `json:"active"`
+	Strict bool   `json:"strict,omitempty"`
+	CanAdd bool   `json:"can_add,omitempty"`
+	Count  int    `json:"count,omitempty"`
+	File   string `json:"file,omitempty"`
+}
+
+func (s *Server) hideInfo(owner bool) *hideInfo {
+	r, f := s.Engine.HidePaths(), s.Engine.HideFile()
+	h := &hideInfo{Active: r.Active(), Strict: r.Active() && r.Strict}
+	if owner && f != nil {
+		h.CanAdd, h.Count, h.File = true, r.Len(), f.Path()
+	}
+	if !h.Active && !h.CanAdd {
+		return nil
+	}
+	return h
+}
+
+func (s *Server) hideFile() (*hidepaths.File, error) {
+	if f := s.Engine.HideFile(); f != nil {
+		return f, nil
+	}
+	return nil, &apiError{http.StatusConflict, "hiding paths is off (--hide-paths off)", "no_hide_paths"}
+}
+
+// maxHidePath bounds the path patterns are suggested for.
+const maxHidePath = 8 << 10
+
+// hiddenPaths lists the patterns of the paths to hide, and, for a path of
+// the dashboard, patterns that would hide it.
+func (s *Server) hiddenPaths(r *http.Request) (any, error) {
+	f, err := s.hideFile()
+	if err != nil {
+		return nil, err
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if len(req.Path) > maxHidePath {
+		return nil, badRequest("the path is too long")
+	}
+	rules := f.Rules()
+	type pick struct {
+		Pattern string `json:"pattern"`
+		Shown   string `json:"shown"`
+	}
+	suggest := []pick{}
+	for _, p := range hidepaths.Suggest(req.Path) {
+		suggest = append(suggest, pick{p, hidepaths.Shown(p)})
+	}
+	return map[string]any{"file": f.Path(), "strict": rules.Active() && rules.Strict, "rules": append([]hidepaths.Rule{}, rules.List()...), "suggest": suggest}, nil
+}
+
+// hiddenPathsAdd hides more paths: the dashboard's Hide. The pattern goes
+// in the file, and the logs are read again, as what was read before has the
+// paths in it. There is no taking one out here: whoever can edit the file
+// can.
+func (s *Server) hiddenPathsAdd(r *http.Request) (any, error) {
+	f, err := s.hideFile()
+	if err != nil {
+		return nil, err
+	}
+	var req struct {
+		Pattern string `json:"pattern"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if err := hidepaths.CheckPattern(strings.TrimSpace(req.Pattern)); err != nil {
+		return nil, badRequest(err.Error())
+	}
+	added, err := f.Add(req.Pattern)
+	if err != nil {
+		return nil, &apiError{http.StatusConflict, err.Error(), "hide_paths"}
+	}
+	// Not the request's context: a page closed meanwhile leaves the tables
+	// filled all the same.
+	st, err := s.Engine.Load(context.WithoutCancel(r.Context()))
+	if err != nil && !errors.Is(err, engine.ErrNoLogs) {
+		return nil, &apiError{http.StatusInternalServerError, "the pattern is in " + f.Path() + ", but reading the logs again failed: " + err.Error(), "error"}
+	}
+	return map[string]any{"added": added, "file": f.Path(), "patterns": f.Rules().Len(), "stats": st}, nil
 }
 
 // allowlistReview says what each allowlist entry covered in the
@@ -1227,6 +1326,8 @@ func (s *Server) curl(r *http.Request) (any, error) {
 	switch {
 	case errors.Is(err, engine.ErrNotFound):
 		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs.", "not_found"}
+	case errors.Is(err, engine.ErrHidden):
+		return nil, &apiError{http.StatusUnprocessableEntity, "This request's path is hidden, so there is no telling what was asked for.", "hidden"}
 	case errors.Is(err, engine.ErrNoCurl):
 		return nil, &apiError{http.StatusUnprocessableEntity, "These logs don't record enough of the request to send it again.", "no_curl"}
 	}
@@ -1354,7 +1455,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	redacted := r.PostForm.Get("redact") == "1"
 	export := s.Engine.ExportCSV
 	switch {
-	case !c.Owner:
+	case !c.Owner || s.Engine.HidePaths().Active():
 		export = func(ctx context.Context, query, id string, w io.Writer) error {
 			return s.Engine.ExportCSVReadOnly(ctx, query, id, w, redacted)
 		}

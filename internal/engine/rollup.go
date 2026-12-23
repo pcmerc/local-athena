@@ -219,7 +219,7 @@ GROUP BY ALL`)
 // version, the table's layout, the sources (log_source's names) and the
 // routes paths are grouped by.
 func (e *Engine) rollupSignature(t *tableSet) string {
-	h := sha256.Sum256([]byte(rollupVersion + "\x00" + t.format.Layout() + "\x00" + e.logSourceMacro() + "\x00" + e.opts.Routes.Signature()))
+	h := sha256.Sum256([]byte(rollupVersion + "\x00" + e.layout(t.format) + "\x00" + e.logSourceMacro() + "\x00" + e.opts.Routes.Signature()))
 	return hex.EncodeToString(h[:12])
 }
 

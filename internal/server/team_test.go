@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/sample"
 	"github.com/pcmerc/local-athena/internal/team"
@@ -168,6 +170,60 @@ func TestTeamAllowlist(t *testing.T) {
 	}
 	if code, out := f.do(t, f.owner, "POST", "/api/allowlist", f.s.Token, `{"client":"203.0.113.7"}`); code != 200 || out["added"] != true {
 		t.Errorf("owner: %d %v", code, out)
+	}
+}
+
+// TestTeamHiddenPaths: teammates learn that paths are hidden, not which
+// nor where that is kept, and can't change them.
+func TestTeamHiddenPaths(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hide.txt")
+	if err := os.WriteFile(path, []byte("/api/items/*\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hf, err := hidepaths.Open(path, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newTeamFixture(t, func(o *engine.Options) { o.Hide = hf })
+	info := func(base, token string) (map[string]any, string) {
+		t.Helper()
+		code, out := f.do(t, base, "GET", "/api/info", token, "")
+		if code != 200 {
+			t.Fatal(code, out)
+		}
+		h, _ := out["hide_paths"].(map[string]any)
+		return h, fmt.Sprint(out)
+	}
+	if h, _ := info(f.owner, f.s.Token); h["file"] != path || h["count"] != 1.0 || h["can_add"] != true {
+		t.Errorf("the owner's: %v", h)
+	}
+	if h, all := info(f.teamURL, f.alice); fmt.Sprint(h) != "map[active:true]" || strings.Contains(all, path) {
+		t.Errorf("a teammate's: %v", h)
+	}
+	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add"} {
+		if code, out := f.do(t, f.teamURL, "POST", p, f.alice, `{"pattern":"/a/*"}`); code != 403 || strings.Contains(fmt.Sprint(out), path) {
+			t.Errorf("%s: %d %v", p, code, out)
+		}
+	}
+	if b, _ := os.ReadFile(path); string(b) != "/api/items/*\n" {
+		t.Errorf("file: %q", b)
+	}
+
+	// A mistake in the file is the owner's to read of too.
+	if err := os.WriteFile(path, []byte("/api/items/*\nno/jane-doe\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := f.do(t, f.owner, "POST", "/api/reload", f.s.Token, "{}"); code != 200 || !strings.Contains(fmt.Sprint(out["hide_problem"]), "line 2") {
+		t.Errorf("reload with a mistake: %d %v", code, out["hide_problem"])
+	}
+	if _, all := info(f.owner, f.s.Token); !strings.Contains(all, "line 2") {
+		t.Error("the owner isn't told of the mistake")
+	}
+	if _, all := info(f.teamURL, f.alice); strings.Contains(all, "line 2") || strings.Contains(all, "jane-doe") {
+		t.Error("a teammate reads the mistake")
+	}
+	if code, out := f.do(t, f.teamURL, "POST", "/api/query", f.alice, `{"sql":"SELECT count(*) FROM alb_logs WHERE request_url ~ '/api/items/[0-9]'"}`); code != 200 || fmt.Sprint(out["rows"]) != "[[0]]" {
+		t.Errorf("after a mistake in the file: %d %v", code, out)
 	}
 }
 

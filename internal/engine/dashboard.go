@@ -1017,7 +1017,7 @@ func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *da
 		"{lat}", spec.Latency, "{ok}", "("+spec.Latency+") >= 0",
 		"{path}", e.pathSQL(spec.Path), "{target}", spec.Target, "{target_col}", targetCol,
 		"{client}", spec.Client, "{ua}", spec.UserAgent, "{bytes}", spec.Bytes,
-		"{group}", spec.Group, "{detail}", spec.Detail, "{raw_path}", spec.Path,
+		"{group}", spec.Group, "{detail}", spec.Detail, "{raw_path}", spec.Path, "{shown}", e.notHidden(spec.Path),
 		"{url}", urlSQL(tbl.format.Trace, spec),
 	)
 	q := func(s string) string { return fill.Replace(fields.Replace(parts.Replace(s))) }

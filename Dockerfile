@@ -48,6 +48,7 @@ ENV LOCAL_ATHENA_CONTAINER=1 \
     LOCAL_ATHENA_CACHE_DIR=/cache \
     LOCAL_ATHENA_QUERIES=/cache/queries \
     LOCAL_ATHENA_ALLOWLIST=/cache/allowlist.txt \
+    LOCAL_ATHENA_HIDE_PATHS=/cache/hide-paths.txt \
     LOCAL_ATHENA_TEAM_DIR=/cache/team
 WORKDIR /data
 EXPOSE 8642

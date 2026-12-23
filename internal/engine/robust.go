@@ -23,6 +23,9 @@ const maxSkippedListed = 20
 func (s *LoadStats) skip(path, reason string) {
 	s.FilesSkipped++
 	if len(s.Skipped) < maxSkippedListed {
+		if s.hide != nil {
+			reason = s.hide().Error(reason)
+		}
 		s.Skipped = append(s.Skipped, SkippedFile{path, reason})
 	}
 }

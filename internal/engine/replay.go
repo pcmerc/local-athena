@@ -422,7 +422,7 @@ SELECT m, u, a, g FROM n WHERE (rn - 1) %% %d = 0 ORDER BY rn LIMIT %d`, method,
 	agents, agentIx := []string{}, map[string]int{}
 	routes, routeIx := []string{}, map[string]int{}
 	hosts := map[string]int64{}
-	unreadable := 0
+	unreadable, hidden := 0, 0
 	size := 0 // about what the data comes to in the script, in bytes
 	for rows.Next() {
 		var m, u, a, g sql.NullString
@@ -435,6 +435,10 @@ SELECT m, u, a, g FROM n WHERE (rn - 1) %% %d = 0 ORDER BY rn LIMIT %d`, method,
 		}
 		if !ok || !u.Valid {
 			unreadable++
+			continue
+		}
+		if e.cantResend(m.String, u.String, path) {
+			hidden++
 			continue
 		}
 		r := replayReq{path: path, agent: -1, route: -1}
@@ -481,6 +485,9 @@ SELECT m, u, a, g FROM n WHERE (rn - 1) %% %d = 0 ORDER BY rn LIMIT %d`, method,
 	}
 	if err := rows.Err(); err != nil {
 		return nil, e.replayErr(ctx, err)
+	}
+	if len(reqs) == 0 && hidden > 0 {
+		return nil, fmt.Errorf("%w: the paths of the %s requests in this range are hidden (--hide-paths)", ErrReplayEmpty, picked)
 	}
 	if len(reqs) == 0 {
 		return nil, fmt.Errorf("%w: none of the %s requests in this range has a URL that can be sent again", ErrReplayEmpty, picked)
@@ -540,6 +547,13 @@ SELECT m, u, a, g FROM n WHERE (rn - 1) %% %d = 0 ORDER BY rn LIMIT %d`, method,
 			what = "1 request is"
 		}
 		note("%s left out: the log holds no URL that can be sent again (one the load balancer couldn't read, a WebSocket, or one over 8 KB).", what)
+	}
+	if hidden > 0 {
+		what := commas(int64(hidden)) + " requests are"
+		if hidden == 1 {
+			what = "1 request is"
+		}
+		note("%s left out: the path, or the query string, is hidden (--hide-paths).", what)
 	}
 	if len(hosts) > 1 {
 		var names []string
