@@ -18,15 +18,20 @@ import (
 // requests take under 500 ms, over 7 days). With a route before it,
 // "/checkout latency=p95<500ms", it counts that route's requests alone;
 // with a kind of log before it, "nlb availability=99.9%", it is for those
-// logs (boardslo.go).
+// logs (boardslo.go); and "cloudwatch function=checkout availability=99%" is
+// for a part of them (slopart.go).
 type SLO struct {
-	Text      string  `json:"slo"`             // as given, tidied: availability=99.9%/30d
-	Name      string  `json:"name"`            // "availability 99.9%", "latency p95 < 500 ms"
-	Logs      string  `json:"logs,omitempty"`  // the kind of log it is for: nlb; "" for HTTP logs
-	Route     string  `json:"route,omitempty"` // a path as the dashboard groups it; "" for every request
-	Kind      string  `json:"kind"`            // availability or latency
-	Target    float64 `json:"target"`
-	Threshold float64 `json:"threshold_seconds,omitempty"`
+	Text  string `json:"slo"`             // as given, tidied: availability=99.9%/30d
+	Name  string `json:"name"`            // "availability 99.9%", "latency p95 < 500 ms"
+	Logs  string `json:"logs,omitempty"`  // the kind of log it is for: nlb; "" for HTTP logs
+	Route string `json:"route,omitempty"` // a path as the dashboard groups it; "" for every request
+	// Filter is the part of the logs it is for, and For says it: "function
+	// checkout". Empty for all of them.
+	Filter    DashboardFilter `json:"filter,omitzero"`
+	For       string          `json:"for,omitempty"`
+	Kind      string          `json:"kind"` // availability or latency
+	Target    float64         `json:"target"`
+	Threshold float64         `json:"threshold_seconds,omitempty"`
 	// PeriodDays is the rolling period, in days.
 	PeriodDays float64       `json:"period_days"`
 	Period     time.Duration `json:"-"`
@@ -39,7 +44,8 @@ var sloRe = regexp.MustCompile(`^\s*([A-Za-z]+)\s*=\s*(?:[pP]([0-9]+(?:\.[0-9]+)
 // ParseSLO reads an objective such as availability=99.9%,
 // availability=99.5%/7d or latency=p95<500ms (also latency=95%<500ms). A
 // route may come first, with a space: /checkout latency=p95<500ms; or a
-// kind of log: nlb availability=99.9%.
+// kind of log: nlb availability=99.9%; and after either, the part of the
+// logs it is for: nlb group=net/api/50dc6c495c0c9188 availability=99.9%.
 func ParseSLO(s string) (SLO, error) {
 	if o, ok, err := parseBoardSLO(s); ok || err != nil {
 		return o, err
@@ -49,9 +55,9 @@ func ParseSLO(s string) (SLO, error) {
 		return SLO{}, err
 	}
 	if route == "" {
-		return parseSLO(s)
+		return parsePartSLO("", s)
 	}
-	o, err := parseSLO(rest)
+	o, err := parsePartSLO("", rest)
 	if err != nil {
 		return SLO{}, fmt.Errorf("%s: %w", route, err)
 	}
@@ -59,10 +65,25 @@ func ParseSLO(s string) (SLO, error) {
 	return o, nil
 }
 
+// parsePartSLO reads an objective with the part of a kind of log it is for,
+// if any, before it.
+func parsePartSLO(kind, s string) (SLO, error) {
+	f, text, name, rest, err := cutParts(kind, s)
+	if err != nil {
+		return SLO{}, err
+	}
+	o, err := parseSLO(rest)
+	if err != nil || text == "" {
+		return o, err
+	}
+	o.Filter, o.For, o.Text, o.Name = f, name, text+" "+o.Text, name+" "+o.Name
+	return o, nil
+}
+
 func parseSLO(s string) (SLO, error) {
 	m := sloRe.FindStringSubmatch(s)
 	if m == nil {
-		return SLO{}, fmt.Errorf("slo %q: write it as availability=99.9%% or latency=p95<500ms, with /7d after it for a period other than 30 days, and before it a kind of log other than HTTP (%s)", short(s), strings.Join(sloKinds(), ", "))
+		return SLO{}, fmt.Errorf("slo %q: write it as availability=99.9%% or latency=p95<500ms, with /7d after it for a period other than 30 days, and before it a kind of log other than HTTP (%s), a route, or a part of the logs such as function=checkout", short(s), strings.Join(sloKinds(), ", "))
 	}
 	bad := func(why string) (SLO, error) { return SLO{}, fmt.Errorf("slo %q: %s", s, why) }
 	o := SLO{Kind: strings.ToLower(m[1]), Period: defaultSLOPeriod}
@@ -187,7 +208,8 @@ func (s SLO) eligibleBad(spec *logformat.Dash) (eligible, bad string) {
 }
 
 // sloStatus works out how an objective stands on a table, as of its newest
-// log entry. Filters don't apply: an objective is for the whole table.
+// log entry. The dashboard's filters don't apply: an objective is for the
+// whole table, or its own part of it.
 func (e *Engine) sloStatus(ctx context.Context, t *tableSet, s SLO) (SLOStatus, error) {
 	st := SLOStatus{SLO: s, Table: t.name, State: "unknown", Burn: []Burn{}}
 	st.Unit, st.GoodIs, _ = s.words()
@@ -202,7 +224,13 @@ func (e *Engine) sloStatus(ctx context.Context, t *tableSet, s SLO) (SLOStatus, 
 	} else {
 		of = "true"
 		rows, bad = s.eligibleBad(t.format.Dash)
-		rows += "{route}"
+	}
+	if about := s.about(); about != (DashboardFilter{}) {
+		conds, err := e.filterConds(t.format.Dash, boards[s.Logs], t.name, about, quote)
+		if err != nil {
+			return st, err
+		}
+		rows = strings.Join(append([]string{rows}, conds...), " AND ")
 	}
 	cols := []string{"count(*) FILTER (WHERE " + of + ")", "count(*) FILTER (WHERE " + bad + ")", "min(time)", "any_value(hi)"}
 	for _, w := range burnWindows {
@@ -214,9 +242,6 @@ SELECT %s
 FROM %s, newest
 WHERE time > hi - INTERVAL '%d seconds' AND time <= hi AND %s`,
 		t.name, strings.Join(cols, ",\n       "), t.name, int(s.Period/time.Second), rows)
-	if s.Logs == "" {
-		q = e.withRoute(t.format.Dash, s.Route, q)
-	}
 	var first, newest *time.Time
 	counts := make([]int64, 2*len(burnWindows))
 	dest := []any{&st.Requests, &st.Bad, &first, &newest}
@@ -302,6 +327,9 @@ func (r AlertRule) measureBurn(st SLOStatus) (v float64, text, detail string, ok
 	if r.slo.Route != "" {
 		reqs += " to " + r.slo.Route
 	}
+	if r.slo.For != "" {
+		reqs += " of " + r.slo.For
+	}
 	detail = fmt.Sprintf("%d of %d %s %s in the newest %s of logs", lb.Bad, lb.Requests, reqs, what, fmtWindow(ba.Long))
 	if !ok {
 		return 0, "", detail, false
@@ -329,6 +357,9 @@ func (e *Engine) SLOs(ctx context.Context, table string) ([]SLOStatus, error) {
 			continue
 		}
 		for _, s := range e.slosOf(t) {
+			if !e.partIn(ctx, s, t) {
+				continue
+			}
 			st, err := e.sloStatus(ctx, t, s)
 			if err != nil {
 				return nil, fmt.Errorf("slo %s on %s: %w", s.Text, t.name, err)

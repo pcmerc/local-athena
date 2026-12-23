@@ -60,14 +60,14 @@ func TestAlertLink(t *testing.T) {
 		return v
 	}
 	a := engine.AlertChange{Metric: "5xx", Window: 5 * time.Minute, From: at("2026-12-15T14:05:20Z"), To: at("2026-12-15T14:10:20Z")}
-	a.Table, a.Route = "alb_logs", "/api/orders/{id}"
+	a.Table, a.About = "alb_logs", engine.DashboardFilter{Path: "/api/orders/{id}"}
 	want := "https://athena.example.com:8643/#dashboard&table=alb_logs&from=2026-12-15T13:10:00Z&to=2026-12-15T14:11:00Z" +
 		"&path=/api/orders/%7Bid%7D&xfrom=2026-12-15T14:05:00Z&xto=2026-12-15T14:11:00Z"
 	if got := l.alert(a); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	// Its logs stopped: the range, and nothing to explain.
-	a.Metric, a.Route = "stale", ""
+	a.Metric, a.About = "stale", engine.DashboardFilter{}
 	if got := l.alert(a); strings.Contains(got, "xfrom") || !strings.Contains(got, "from=") {
 		t.Errorf("stale: %s", got)
 	}
@@ -76,15 +76,21 @@ func TestAlertLink(t *testing.T) {
 	}
 	// Nothing in a table or route ends the link, or adds to it.
 	safe := regexp.MustCompile(`^[A-Za-z0-9._~:/#&=%-]+$`)
-	a.Table, a.Route = "logs|<x>&last=5", "/a b+c)>|*\"'\\`[x](https://evil.example/)&table=x#token=y\n%zz<!channel>"
+	a.Table, a.About.Path = "logs|<x>&last=5", "/a b+c)>|*\"'\\`[x](https://evil.example/)&table=x#token=y\n%zz<!channel>"
 	got := l.alert(a)
 	if !safe.MatchString(got) {
 		t.Errorf("not escaped: %s", got)
 	}
 	_, hash, _ := strings.Cut(got, "#")
 	q, err := url.ParseQuery(hash)
-	if err != nil || q.Get("table") != a.Table || q.Get("path") != a.Route || q.Has("token") || q.Has("last") || len(q["table"]) != 1 {
+	if err != nil || q.Get("table") != a.Table || q.Get("path") != a.About.Path || q.Has("token") || q.Has("last") || len(q["table"]) != 1 {
 		t.Errorf("read back: %v, %v", q, err)
+	}
+
+	// One Lambda function's objective opens on that function.
+	a.Table, a.About = "cloudwatch_logs", engine.DashboardFilter{Function: "check out", Group: "/aws/lambda/x"}
+	if got := l.alert(a); !strings.Contains(got, "table=cloudwatch_logs&") || !strings.Contains(got, "&function=check%20out&group=/aws/lambda/x") {
+		t.Errorf("one function: %s", got)
 	}
 
 	d := &engine.Digest{From: at("2026-12-14T09:00:00Z"), To: at("2026-12-15T09:00:00Z"),

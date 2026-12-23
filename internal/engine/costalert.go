@@ -10,12 +10,12 @@ import (
 	"time"
 )
 
-// A cost rule, cost>2/h, fires when one load balancer or distribution
-// costs more than $2 an hour: its estimate (as the cost panel and the cost
-// command work it out) over the rule's window, the newest hour of logs
-// unless it says otherwise (cost>2/h/30m), as an hourly rate. It watches
-// ALB, NLB, Classic ELB, CloudFront and API Gateway logs; the alert names the costliest
-// one, and how many more are over.
+// A cost rule, cost>2/h, fires when one load balancer, distribution, API,
+// web ACL or log group (with its Lambda function) costs more than $2 an
+// hour: its estimate (as the cost panel and the cost command work it out)
+// over the rule's window, the newest hour of logs unless it says otherwise
+// (cost>2/h/30m), as an hourly rate. It watches the logs of CostLogs; the
+// alert names the costliest one, and how many more are over.
 
 var (
 	costRulePrefix = regexp.MustCompile(`(?i)^\s*cost\s*[<>]`)
@@ -36,7 +36,7 @@ func parseCostRule(s string) (r AlertRule, ok bool, err error) {
 	}
 	m := costRuleRe.FindStringSubmatch(s)
 	if m == nil {
-		return AlertRule{}, true, fmt.Errorf("alert %q: write it as cost>2/h: a load balancer or distribution costing over $2 an hour, over the newest hour of logs (cost>2/h/30m, over the newest 30 minutes)", strings.TrimSpace(s))
+		return AlertRule{}, true, fmt.Errorf("alert %q: write it as cost>2/h: a load balancer, distribution, API, web ACL or log group costing over $2 an hour, over the newest hour of logs (cost>2/h/30m, over the newest 30 minutes)", strings.TrimSpace(s))
 	}
 	v, err := strconv.ParseFloat(m[1], 64)
 	if err != nil || v <= 0 || math.IsInf(v, 0) {
@@ -79,16 +79,11 @@ func (e *Engine) costNow(ctx context.Context, t *tableSet, w time.Duration) (c *
 	return c, newest, "", err
 }
 
-// measureCost is a cost rule's measurement of an estimate: the costliest
-// load balancer or distribution's hourly rate, and what it says.
+// measureCost is a cost rule's measurement of an estimate: the hourly rate
+// of the costliest of its items, and what it says.
 func (r AlertRule) measureCost(c *Cost) (v float64, text, detail string) {
-	what, whats := "load balancer", "load balancers"
-	switch c.Kind {
-	case "cloudfront":
-		what, whats = "distribution", "distributions"
-	case "apigw":
-		what, whats = "API", "APIs"
-	}
+	what := c.What()
+	whats := what + "s"
 	if len(c.Items) == 0 || c.Hours <= 0 {
 		return 0, "$0 an hour", fmt.Sprintf("no traffic in the newest %s of logs", fmtWindow(r.Window))
 	}
@@ -119,6 +114,22 @@ func (r AlertRule) measureCost(c *Cost) (v float64, text, detail string) {
 		detail += fmt.Sprintf("; %d are over %s an hour: %s%s", len(over), Dollars(r.Threshold), strings.Join(listed, ", "), more)
 	}
 	return v, text, detail
+}
+
+// What is what c's items are: load balancer, distribution, API, web ACL or
+// log group.
+func (c *Cost) What() string {
+	switch c.Kind {
+	case "cloudfront":
+		return "distribution"
+	case "apigw":
+		return "API"
+	case "waf":
+		return "web ACL"
+	case "cloudwatch":
+		return "log group"
+	}
+	return "load balancer"
 }
 
 // costName is a load balancer's or distribution's name, from the logs, fit

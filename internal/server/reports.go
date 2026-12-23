@@ -25,10 +25,11 @@ import (
 //   - GET /api/reports/NAME says whether it is there, how large and from
 //     when, so that the page can say what is wrong or offer to sign in;
 //   - POST /api/reports/NAME, with the token in the form as a download has
-//     it, is the report itself, for a frame in the page.
+//     it, is the report itself, for a frame in the page;
+//   - DELETE /api/reports/NAME removes it, for whoever runs local-athena.
 //
-// Only a file with a report's name, straight in the folder, is served: no
-// other file, no link, no folder. What is in it is shown with no script, as
+// Only a file with a report's name, straight in the folder, is served or
+// removed: no other file, no link, no folder. What is in it is shown with no script, as
 // a page of no origin: the folder may be shared with others, and what they
 // put there must not act as this page.
 
@@ -153,12 +154,15 @@ func (s *Server) reportList(r *http.Request) (any, error) {
 // errReportsOff: there is no folder of reports.
 var errReportsOff = &apiError{http.StatusNotFound, "this local-athena keeps no reports (--alert-report-dir)", "reports_off"}
 
+// errReportGone: a report's name, and no such report.
+var errReportGone = &apiError{http.StatusNotFound, "that report isn't here any more: it was deleted, moved or renamed since it was made", "report"}
+
 // openReport opens the kept report called name.
 func (s *Server) openReport(name string) (*os.File, fs.FileInfo, error) {
 	if s.ReportDir == "" {
 		return nil, nil, errReportsOff
 	}
-	gone := &apiError{http.StatusNotFound, "that report isn't here any more: it was deleted, moved or renamed since it was made", "report"}
+	gone := errReportGone
 	if !IsReportName(name) {
 		return nil, nil, &apiError{http.StatusNotFound, "that isn't the name of a report: open the link in the message again, all of it", "report"}
 	}
@@ -216,6 +220,40 @@ func (s *Server) reportInfo(r *http.Request) (any, error) {
 		Size int64     `json:"size"`
 		At   time.Time `json:"at"`
 	}{fi.Name(), fi.Size(), fi.ModTime().UTC()}, nil
+}
+
+// reportDelete removes a kept report for good.
+func (s *Server) reportDelete(r *http.Request) (any, error) {
+	name := r.PathValue("name")
+	if s.ReportDir == "" {
+		return nil, errReportsOff
+	}
+	if !IsReportName(name) {
+		return nil, &apiError{http.StatusNotFound, "that isn't the name of a report", "report"}
+	}
+	root, err := os.OpenRoot(s.ReportDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errReportGone
+	}
+	if err == nil {
+		defer root.Close()
+		// As for opening one: a link or a folder is no report, whatever its name.
+		var fi fs.FileInfo
+		if fi, err = root.Lstat(name); err == nil && !fi.Mode().IsRegular() {
+			return nil, errReportGone
+		}
+	}
+	if err == nil {
+		err = root.Remove(name)
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, errReportGone
+	case err != nil:
+		log.Printf("kept reports: %s can't be deleted: %v", name, err)
+		return nil, &apiError{http.StatusInternalServerError, "that report can't be deleted (local-athena's terminal says why)", "report"}
+	}
+	return map[string]bool{"deleted": true}, nil
 }
 
 // reportFile is a kept report, to show in the page's frame or, with

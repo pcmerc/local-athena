@@ -33,19 +33,23 @@ logs' own charge for each line; --realtime-sampling N says they hold N%
 of the requests, and counts them up); for API Gateway its requests, or a
 WebSocket API's messages, at the price of the kind of API the logs show
 (REST, HTTP or WebSocket), its responses' data out, and a WebSocket
-API's connection minutes. Each load balancer, distribution or API gets a
-line, and what the estimate takes as given is said below them.
+API's connection minutes; for AWS WAF the requests each web ACL inspected
+and the web ACL itself, or, from 1 February 2027, when AWS changes how it
+bills WAF, the resources it protects; for CloudWatch Logs the GB each log
+group took in, with, for a Lambda function's, its invocations and their
+GB-seconds. Each load balancer, distribution, API, web ACL or log group
+gets a line, and what the estimate takes as given is said below them.
 
 The prices are AWS's list prices, built in (nothing is fetched): by the
-load balancer's or API's region, which the logs' ARNs, S3 paths, domain
-names or log groups give, and by the edge location's region.
---alb-price, --nlb-price, --elb-price, --cloudfront-price and
---apigw-price give your own, for a discount, say.
+region, which the logs' ARNs, S3 paths, domain names or log groups give,
+and by the edge location's region. --alb-price, --nlb-price, --elb-price,
+--cloudfront-price, --apigw-price, --waf-price, --logs-price and
+--lambda-price give your own, for a discount, say.
 
 The range is the last 24 hours of the logs unless --last, or --from and
 --to, say otherwise; --last all is everything. --filter group=NAME (a load
-balancer, distribution or API) and source=NAME narrow it: no other filter
-does, as a load balancer is billed for all it carries.
+balancer, distribution, API, web ACL or log group) and source=NAME narrow
+it: no other filter does, as a load balancer is billed for all it carries.
 
 Examples:
   local-athena cost ./logs
@@ -53,20 +57,22 @@ Examples:
   local-athena cost s3://my-alb-logs/AWSLogs/123456789012/elasticloadbalancing/ --since 7d --last all
   local-athena cost ./logs --from 2026-12-01T00:00Z --to 2026-12-08T00:00Z --filter group=app/my-alb/50dc6c495c0c9188
   local-athena cost ./logs --alb-price 0.0225,0.006
+  local-athena cost ./logs --tables cloudwatch_logs --lambda-price 0.2,0.0000133334
   local-athena cost ./realtime-logs --realtime-sampling 10
 
 Flags:
 `
 
 // costFlags are the cost command's own flags; --alb-price, --nlb-price,
-// --elb-price, --cloudfront-price, --apigw-price and --realtime-sampling
-// are everyone's, for the web UI's panel too.
+// --elb-price, --cloudfront-price, --apigw-price, --waf-price,
+// --logs-price, --lambda-price and --realtime-sampling are everyone's, for
+// the web UI's panel too.
 func (c *cli) costFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.replayFrom, "from", "", "the range's start, a UTC `time` such as 2026-12-10T14:00Z (with --to)")
 	fs.StringVar(&c.replayTo, "to", "", "the range's end, a UTC `time` (with --from)")
 	fs.StringVar(&c.replayLast, "last", "", "the range: this much up to the newest log line, such as 6h or 7d, or all (default 24h)")
-	fs.Var(&c.replayFilter, "filter", "narrow the range to one load balancer, distribution or API, `group=NAME`, or one source, source=NAME; repeatable")
-	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every table of ALB, NLB, Classic ELB, CloudFront and API Gateway logs)")
+	fs.Var(&c.replayFilter, "filter", "narrow the range to one load balancer, distribution, API, web ACL or log group, `group=NAME`, or one source, source=NAME; repeatable")
+	fs.StringVar(&c.tablesOnly, "tables", "", "only these `tables`, comma-separated (default: every table of "+engine.CostLogs+" logs)")
 }
 
 func checkCost(c cli) error {
@@ -124,7 +130,7 @@ func costRequest(c cli) (engine.DashboardRequest, error) {
 	return req, nil
 }
 
-// runCost prints the estimate of each table of ALB and CloudFront logs.
+// runCost prints the estimate of each table that gets one.
 func runCost(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 	req, err := costRequest(c)
 	if err != nil {
@@ -138,14 +144,14 @@ func runCost(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 				continue
 			}
 			if !slices.ContainsFunc(tables, func(x string) bool { return strings.EqualFold(x, t) }) {
-				return fmt.Errorf("--tables: %s is not a table of ALB, NLB, Classic ELB, CloudFront or API Gateway logs (those here: %s)", termsafe.Line(t), orNone(tables))
+				return fmt.Errorf("--tables: %s is not a table of %s logs (those here: %s)", termsafe.Line(t), engine.CostLogs, orNone(tables))
 			}
 			want = append(want, t)
 		}
 		tables = want
 	}
 	if len(tables) == 0 {
-		return errors.New("no ALB, NLB, Classic ELB, CloudFront or API Gateway logs to estimate the cost of: cost reads alb_logs, nlb_logs, elb_logs, cloudfront_logs, cloudfront_realtime_logs and apigw_logs")
+		return errors.New("nothing here to estimate the cost of: cost reads " + engine.CostLogs + " logs (alb_logs, nlb_logs, elb_logs, cloudfront_logs, cloudfront_realtime_logs, apigw_logs, waf_logs and cloudwatch_logs)")
 	}
 	var out []*engine.Cost
 	for _, t := range tables {
@@ -180,8 +186,8 @@ func orNone(s []string) string {
 	return strings.Join(s, ", ")
 }
 
-// writeCost writes an estimate as text: the sum, a line for each load
-// balancer or distribution, then the prices and assumptions.
+// writeCost writes an estimate as text: the sum, a line for each of its
+// items, then the prices and assumptions.
 func writeCost(w io.Writer, c *engine.Cost) {
 	from, _ := time.Parse(time.RFC3339, c.From)
 	to, _ := time.Parse(time.RFC3339, c.To)
@@ -193,6 +199,13 @@ func writeCost(w io.Writer, c *engine.Cost) {
 		what = "the load balancers' TLS listeners"
 	case "apigw":
 		what = "API Gateway"
+	case "waf":
+		what = "the web ACLs"
+	case "cloudwatch":
+		what = "the log groups"
+		if slices.ContainsFunc(c.Items, func(it engine.CostItem) bool { return it.Invocations > 0 }) {
+			what = "the log groups and their Lambda functions"
+		}
 	}
 	fmt.Fprintf(w, "What %s in %s cost, %s to %s UTC (%s):\n", what, termsafe.Line(c.Table),
 		from.UTC().Format("2006-01-02 15:04"), to.UTC().Format("2006-01-02 15:04"), costSpan(c.Hours))
@@ -260,6 +273,46 @@ func writeCost(w io.Writer, c *engine.Cost) {
 			}
 			rows = append(rows, append(row, dollars(it.Total)))
 		}
+	case "waf":
+		// Challenges only when some were served.
+		challenges := slices.ContainsFunc(c.Items, func(it engine.CostItem) bool { return it.ChallengeCost > 0 })
+		head = []string{"WEB ACL", "REGION", "PROTECTS", "REQUESTS", "REQUESTS COST"}
+		if challenges {
+			head = append(head, "CHALLENGES COST")
+		}
+		head = append(head, "FEES", "COST")
+		for i := 2; i < len(head); i++ {
+			right[i] = true
+		}
+		for _, it := range c.Items {
+			row := []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Resources), humanInt(it.Requests), dollars(it.RequestCost)}
+			if challenges {
+				row = append(row, dollars(it.ChallengeCost))
+			}
+			rows = append(rows, append(row, dollars(it.FeeCost), dollars(it.Total)))
+		}
+	case "cloudwatch":
+		// Lambda's part only when a function ran.
+		lambda := slices.ContainsFunc(c.Items, func(it engine.CostItem) bool { return it.Invocations > 0 })
+		head = []string{"LOG GROUP", "REGION", "EVENTS", "TAKEN IN", "LOGS COST"}
+		if lambda {
+			head = append(head, "INVOCATIONS", "GB-SECONDS", "LAMBDA COST")
+		}
+		head = append(head, "COST")
+		for i := 2; i < len(head); i++ {
+			right[i] = true
+		}
+		for _, it := range c.Items {
+			row := []string{termsafe.Line(it.Name), termsafe.Line(it.Region), humanInt(it.Events), s3sync.HumanBytes(it.Bytes), dollars(it.LogCost)}
+			if lambda {
+				cells := []string{"", "", ""}
+				if it.Invocations > 0 {
+					cells = []string{humanInt(it.Invocations), figure(it.GBSeconds), dollars(it.RequestCost + it.ComputeCost)}
+				}
+				row = append(row, cells...)
+			}
+			rows = append(rows, append(row, dollars(it.Total)))
+		}
 	default:
 		head = []string{"DISTRIBUTION", "REQUESTS", "HTTPS", "DATA OUT", "DATA OUT COST", "REQUESTS COST", "COST", "PRICING REGIONS"}
 		right = map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true}
@@ -277,7 +330,14 @@ func writeCost(w io.Writer, c *engine.Cost) {
 		}
 	}
 	if len(rows) == 0 {
-		fmt.Fprintf(w, "  No %s in the range.\n", map[bool]string{true: "connections", false: "requests"}[c.Kind == "nlb"])
+		none := "requests"
+		switch c.Kind {
+		case "nlb":
+			none = "connections"
+		case "cloudwatch":
+			none = "events"
+		}
+		fmt.Fprintf(w, "  No %s in the range.\n", none)
 	} else {
 		writeColumns(w, head, rows, right)
 	}

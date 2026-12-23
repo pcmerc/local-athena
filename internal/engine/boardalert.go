@@ -74,6 +74,11 @@ var boardRules = map[string]*boardAlerts{
 	"vpc": {name: "VPC Flow Logs", unit: "flows", metrics: []boardMetric{
 		{key: "rejected", cond: "action = 'REJECT'", one: "rejected flow", many: "rejected flows", who: "srcaddr", byRule: true},
 	}},
+	"tgw": {name: "Transit Gateway", unit: "flows", metrics: []boardMetric{
+		{key: "lost", cond: tgwLost, one: "flow that lost packets", many: "flows that lost packets", who: "loss_reason"},
+		{key: "noroute", cond: "packets_lost_no_route > 0", one: "flow with no route", many: "flows with no route", who: "dstaddr"},
+		{key: "blackhole", cond: "packets_lost_blackhole > 0", one: "flow to a blackhole route", many: "flows to a blackhole route", who: "dstaddr"},
+	}},
 	"netfw": {name: "Network Firewall", unit: "events", metrics: []boardMetric{
 		{key: "alerts", cond: "log_type = 'alert'", one: "firewall alert", many: "firewall alerts", who: "signature", byRule: true},
 		{key: "blocked", cond: "action = 'blocked'", one: "blocked event", many: "blocked events", who: "signature", byRule: true},
@@ -179,7 +184,7 @@ func parseBoardRule(s string) (r AlertRule, ok bool, err error) {
 		return AlertRule{}, true, fmt.Errorf("alert %q: %s", short(s), why)
 	}
 	if costRulePrefix.MatchString(pm[2]) {
-		return bad("a cost rule takes no kind of log: cost>2/h watches every table with a cost estimate, NLB's too")
+		return bad("a cost rule takes no kind of log: cost>2/h watches every table with a cost estimate, this one's too if it has one")
 	}
 	if m := boardFreshRe.FindStringSubmatch(pm[2]); m != nil {
 		name := strings.ToLower(m[1])
@@ -434,6 +439,10 @@ func (m *boardMetric) most(who string) string {
 		by = "from"
 	case "eventname", "tls_verify_error":
 		by = "often"
+	case "loss_reason":
+		by = "for"
+	case "dstaddr":
+		by = "to"
 	case "terminatingruleid", "signature":
 		// "by" and a name alone is a person: redaction goes by it.
 		by = "by rule"
@@ -703,10 +712,20 @@ func (b *btRun) boardMinutes(ctx context.Context) (*minuteSeries, error) {
 	}
 	cols = append(cols, "count(*) FILTER (WHERE "+lat+")")
 	var counted []string // the rules' texts, or their objectives'
+	var args sqlArgs     // what an objective's part names, in the order the SQL does
 	for _, r := range b.rules {
 		if r.slo != nil {
 			if !slices.Contains(counted, r.slo.Text) { // its two burn rules share it
 				of, bad := r.slo.boardRows()
+				if r.slo.Filter != (DashboardFilter{}) {
+					for _, c := range []*string{&of, &bad} {
+						conds, err := b.e.filterConds(nil, boards[r.slo.Logs], b.t.name, r.slo.Filter, args.bind)
+						if err != nil {
+							return nil, err
+						}
+						*c += " AND " + strings.Join(conds, " AND ")
+					}
+				}
 				cols = append(cols, "count(*) FILTER (WHERE "+of+")", "count(*) FILTER (WHERE "+bad+")")
 				counted = append(counted, r.slo.Text)
 			}
@@ -717,7 +736,7 @@ func (b *btRun) boardMinutes(ctx context.Context) (*minuteSeries, error) {
 		}
 	}
 	rows, err := b.e.db.QueryContext(ctx, "SELECT "+strings.Join(cols, ",\n       ")+"\nFROM "+b.t.name+
-		"\nWHERE time >= "+tsLiteral(from)+" AND time < "+tsLiteral(b.to)+"\nGROUP BY 1 ORDER BY 1")
+		"\nWHERE time >= "+tsLiteral(from)+" AND time < "+tsLiteral(b.to)+"\nGROUP BY 1 ORDER BY 1", args...)
 	if err != nil {
 		return nil, err
 	}

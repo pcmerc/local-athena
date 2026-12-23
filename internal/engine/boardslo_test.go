@@ -47,7 +47,7 @@ func TestParseBoardSLO(t *testing.T) {
 		"nlb availability=100%":      "leaves no error budget",
 		"nlb uptime=99%":             "the objectives are availability and latency",
 		"nlb /checkout latency=9%":   "a route is for HTTP logs",
-		"nlbs availability=99%":      "before it a kind of log other than HTTP (alb-conn, alb-health, cloudtrail, cloudwatch, nlb, resolver)",
+		"nlbs availability=99%":      "before it a kind of log other than HTTP (alb-conn, alb-health, cloudtrail, cloudwatch, nlb, resolver, tgw)",
 		"nlb availability=99%'; --":  "write it as",
 		"nlb":                        "write it as",
 		"/checkout nlb availability": "write it as",

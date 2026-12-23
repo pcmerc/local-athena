@@ -95,7 +95,7 @@
         <div class="pop-title">Test an alert against the logs</div>
         <form class="events-form" id="bt-form">
           <label><span>Rule <span class="muted" id="bt-takes">(as --alert or --slo takes it)</span></span>
-            <input type="text" id="bt-rule" maxlength="300" required autocomplete="off" spellcheck="false" list="bt-rules" placeholder="5xx>2%"></label>
+            <input type="text" id="bt-rule" maxlength="800" required autocomplete="off" spellcheck="false" list="bt-rules" placeholder="5xx>2%"></label>
           <datalist id="bt-rules"></datalist>
           <div class="bt-span" role="radiogroup" aria-label="Logs to replay">
             <label><input type="radio" name="bt-span" value="shown" checked> The range on show</label>
@@ -237,6 +237,7 @@
     <button class="btn ghost small hidden" id="report-all" title="Every report that is kept">‹ All reports</button>
     <button class="btn ghost small share" id="report-link" disabled title="Copy a link to this report">Copy link</button>
     <button class="btn ghost small" id="report-save" disabled title="Save this report as a file">Download</button>
+    <button class="btn ghost small hidden" id="report-delete" disabled title="Delete this report from the folder it is kept in">Delete…</button>
     <input type="search" class="filter hidden" id="reports-filter" maxlength="200" spellcheck="false" autocomplete="off"
       aria-label="Filter reports" placeholder="Filter by table, rule or date…">
     <span class="report-name" id="report-name"></span>

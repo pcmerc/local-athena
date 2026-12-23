@@ -245,6 +245,55 @@ func TestReportList(t *testing.T) {
 	}
 }
 
+// Whoever runs local-athena deletes a kept report; a teammate can't, and
+// nothing but a report goes.
+func TestDeleteReport(t *testing.T) {
+	dir := t.TempDir()
+	const name = "incident-alb_logs-2026-12-19T08-20-2026-12-19T09-21-5xx-over-2.html"
+	for _, n := range []string{name, "incident-other.md", "notes.md", "incident-notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "incident-dir.html"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	links := runtime.GOOS != "windows"
+	if links {
+		if err := os.Symlink("notes.md", filepath.Join(dir, "incident-link.html")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newTeamFixtureWith(t, func(f *teamFixture) { f.s.ReportDir = dir })
+	there := func(n string) bool { _, err := os.Lstat(filepath.Join(dir, n)); return err == nil }
+	for who, token := range map[string]string{"alice": f.alice, "bob": f.bob, "nobody": "", "the owner's link, at the team's address": f.s.Token} {
+		if code, v := f.do(t, f.teamURL, "DELETE", "/api/reports/"+name, token, ""); code != 403 || !there(name) {
+			t.Errorf("%s: %d %v", who, code, v)
+		}
+	}
+	del := func(n string) (int, map[string]any) {
+		return f.do(t, f.owner, "DELETE", "/api/reports/"+url.PathEscape(n), f.s.Token, "")
+	}
+	for _, n := range []string{"notes.md", "incident-notes.txt", "incident-dir.html", "incident-link.html", "incident-none.html", "../" + filepath.Base(dir) + "/" + name} {
+		was := there(n)
+		if code, v := del(n); code != 404 || there(n) != was {
+			t.Errorf("%s: %d %v", n, code, v)
+		}
+	}
+	if !there(name) || !there("notes.md") || links && !there("incident-link.html") {
+		t.Fatal("something is gone")
+	}
+	if code, v := del(name); code != 200 || v["deleted"] != true || there(name) {
+		t.Errorf("deleting: %d %v", code, v)
+	}
+	if code, v := del(name); code != 404 || v["kind"] != "report" {
+		t.Errorf("again: %d %v", code, v)
+	}
+	if _, v := f.do(t, f.owner, "GET", "/api/reports", f.s.Token, ""); len(v["reports"].([]any)) != 1 {
+		t.Errorf("left: %v", v["reports"])
+	}
+}
+
 // With no folder set, there is nothing to open.
 func TestKeptReportsOff(t *testing.T) {
 	f := newTeamFixture(t)
@@ -253,6 +302,9 @@ func TestKeptReportsOff(t *testing.T) {
 	}
 	if _, v := f.do(t, f.owner, "GET", "/api/info", f.s.Token, ""); v["reports"] != false {
 		t.Errorf("info, off: %v", v["reports"])
+	}
+	if code, v := f.do(t, f.owner, "DELETE", "/api/reports/incident-a.html", f.s.Token, ""); code != 404 || v["kind"] != "reports_off" {
+		t.Errorf("deleting, off: %d %v", code, v)
 	}
 	if code, v := f.do(t, f.teamURL, "GET", "/api/reports/incident-a.html", f.alice, ""); code != 404 || v["kind"] != "reports_off" {
 		t.Errorf("off: %d %v", code, v)

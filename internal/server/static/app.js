@@ -314,6 +314,8 @@
   // the server, so that an address has the same label all through it.
   async function redactReport(r) {
     const items = [], put = [], finish = [];
+    // The comparison is the server's, redacted before it puts it in words.
+    const cmp = r.compare && { ...r.compare, data: await api("/api/deploy-compare", { ...r.compare.ask, redact: true }) };
     const add = (item, set) => { items.push({ ...item, value: String(item.value) }); put.push(set); };
     const text = (v, set) => { if (v) add({ value: v }, set); };
     if (r.source) add({ col: "source_file", value: r.source }, (v) => (r.source = v));
@@ -371,9 +373,11 @@
       finish.push(() => { p.raw = raw; p.rows = raw.map((row) => p.cols.map((c) => p.cell(row[c.i], c.i))); });
     }
     for (const root of [r.nodes.kpis, r.nodes.slos, ...r.nodes.charts, ...r.panels.map((p) => p.figure).filter(Boolean)]) scrubNode(root, add);
+    if (cmp) text(cmp.name, (v) => (cmp.name = cap(v, 200)));
     const vals = await redactItems(items);
     vals.forEach((v, i) => put[i](v));
     finish.forEach((f) => f());
+    if (cmp) r.compare = cmp;
     r.link = location.origin + location.pathname + dashLink({ ...r.linkState, filter }, marks);
     r.redacted = true;
   }
@@ -465,11 +469,11 @@
     noDashboard = tables.length > 0 && !tables.some((t) => t.dashboard);
     const db = document.querySelector('.view-btn[data-view="dashboard"]');
     db.disabled = noDashboard;
-    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik, Cloudflare), AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, NLB, ALB connection, CloudTrail and CloudWatch logs. These logs are for SQL." : "";
+    db.title = noDashboard ? "The dashboard charts HTTP logs (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, VPC Lattice, HAProxy, Envoy, Traefik, Cloudflare), AWS WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs. These logs are for SQL." : "";
     noTrace = tables.length > 0 && !tables.some((t) => t.traceable);
     const tb = document.querySelector('.view-btn[data-view="trace"]');
     tb.disabled = noTrace;
-    tb.title = noTrace ? "Traces follow requests (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik, Cloudflare and WAF logs) and the CloudWatch Logs lines about them. These logs are for SQL." : "";
+    tb.title = noTrace ? "Traces follow requests (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, VPC Lattice, HAProxy, Envoy, Traefik, Cloudflare and WAF logs) and the CloudWatch Logs lines about them. These logs are for SQL." : "";
     if ((noDashboard && view === "dashboard") || (noTrace && view === "trace")) setView(view);
     add(tables.length > 1 ? `rows in ${tables.length} tables` : "rows", fmtInt(s.rows), "",
       tables.map((t) => `${t.table}: ${fmtInt(t.rows)} rows from ${fmtInt(t.files)} files (${t.title})`).join("\n"));
@@ -1653,11 +1657,11 @@
     domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener",
     service: "Service", event: "Call", actor: "Who", region: "Region", error: "Error",
     level: "Level", function: "Function", stream: "Log stream", pattern: "Message", request: "Request ID",
-    target_group: "Target group", node: "Load balancer node" };
+    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   // What a board calls a filter others use for something else.
-  const BOARD_FILTER_LABELS = { "alb-conn": { actor: "Client certificate", port: "Listener port" }, "alb-health": { error: "Reason" } };
+  const BOARD_FILTER_LABELS = { "alb-conn": { actor: "Client certificate", port: "Listener port" }, "alb-health": { error: "Reason" }, tgw: { error: "Reason" } };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : (dashData && BOARD_FILTER_LABELS[dashData.kind] || {})[k] || FILTER_LABELS[k] || k;
   // A filter's value for people: a response-time range reads as times.
   const filterValue = (k, v) => {
@@ -1678,7 +1682,8 @@
   const DASH_DEFAULT = { table: "", last: 0, from: "", to: "", filter: {}, compare: "", side: "", deploy: "", dwin: 0, xfrom: "", xto: "" };
   const CMP_WINDOWS = [15, 30, 60, 120, 360, 1440];
   const cleanDeploy = (v) => LINK_TIME.test(v) && linkTime(v) ? new Date(v).toISOString() : "";
-  const cleanDwin = (v) => CMP_WINDOWS.includes(Number(v)) ? Number(v) : 0;
+  // 0 is the usual half hour; a link or the terminal may give another.
+  const cleanDwin = (v) => { const n = Number(v); return Number.isInteger(n) && n >= 5 && n <= 1440 && n !== 30 ? n : 0; };
   // A stretch to explain: two times, the first before the second; or none.
   const cleanStretch = (a, b) => {
     const f = cleanDeploy(String(a || "")), t = cleanDeploy(String(b || ""));
@@ -1699,7 +1704,7 @@
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
     "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype", "listener",
-    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node"];
+    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -2109,16 +2114,26 @@
     "anomaly", "suspects", "newpaths", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
-    waf: ["waf blocked>10%", "waf anomaly", "waf blocked>500/5m", "waf challenged>50", "waf stale>1h"],
+    waf: ["waf blocked>10%", "waf anomaly", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
     vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "vpc stale>1h"],
+    tgw: ["tgw lost>1%", "tgw anomaly", "tgw blackhole>0", "tgw noroute>10/1h", "tgw stale>1h", "tgw availability=99.9%"],
     netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw stale>1h"],
     resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver stale>1h", "resolver availability=99.9%"],
     nlb: ["nlb failed>5%", "nlb anomaly", "nlb alerts>20", "nlb connections<10/1h", "cost>2/h", "nlb availability=99.9%"],
     "alb-conn": ["alb-conn failed>5%", "alb-conn anomaly", "alb-conn failed>20", "alb-conn oldtls>0/1h", "alb-conn p95>100ms", "alb-conn availability=99.9%"],
     "alb-health": ["alb-health failed>5%", "alb-health anomaly", "alb-health failed>10", "alb-health timeouts>0", "alb-health p95>1s", "alb-health stale>20m", "alb-health availability=99.9%"],
     cloudtrail: ["cloudtrail findings", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
-    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
+    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
   };
+  // An objective can be for what the filters keep to, if they are of these
+  // (internal/engine/slopart.go); btPart is that objective, or "".
+  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc"];
+  function btPart(kind) {
+    const f = dash.filter, keys = Object.keys(f);
+    if (kind && !BT_BOARD_EXAMPLES[kind].some((r) => r.includes("availability=")) || !keys.length || keys.some((k) => !SLO_PARTS.includes(k) && !(k === "path" && !kind) || /["\p{Cc}]/u.test(f[k]))) return "";
+    const parts = SLO_PARTS.filter((k) => f[k]).map((k) => k + "=" + (/\s/.test(f[k]) ? `"${f[k]}"` : f[k]));
+    return [kind || f.path, ...parts, "availability=99.9%"].filter(Boolean).join(" ");
+  }
   const btBoard = () => (dashData && BT_BOARD_EXAMPLES[dashData.kind]) ? dashData.kind : "";
   const btNote = (text, error = true) => { $("bt-note").classList.toggle("error", error); $("bt-note").textContent = text; };
   function btSpans(t0, bucketMs) {
@@ -2137,15 +2152,19 @@
     const kind = btBoard();
     $("bt-rule").placeholder = kind ? BT_BOARD_EXAMPLES[kind][0] : "5xx>2%";
     $("bt-takes").textContent = kind ? `(as --alert or --slo takes it, starting with ${kind})` : "(as --alert or --slo takes it)";
-    for (const r of [...((info && info.rules) || []), ...(kind ? BT_BOARD_EXAMPLES[kind] : BT_EXAMPLES)]) {
+    const part = btPart(kind);
+    for (const r of [...(part ? [part] : []), ...((info && info.rules) || []), ...(kind ? BT_BOARD_EXAMPLES[kind] : BT_EXAMPLES)]) {
       // Only rules that watch these logs: on a board, those of its kind.
       const of = Object.keys(BT_BOARD_EXAMPLES).find((k) => r.startsWith(k + " ")) || "";
-      if (seen.has(r) || of !== kind && !(kind === "nlb" && r.startsWith("cost"))) continue;
+      if (seen.has(r) || of !== kind && !(COST_FORMATS.includes(kind) && r.startsWith("cost"))) continue;
       seen.add(r);
       dl.append(el("option", { value: r }));
     }
     const filters = Object.keys(dash.filter).filter((k) => k !== "source");
-    if (!btBusy && !$("bt-results").childElementCount) btNote(!filters.length ? "" : kind ? "A rule reads all of these logs, not the filters on show." : "A rule reads every request (or its route's), not the filters on show.", false);
+    if (!btBusy && !$("bt-results").childElementCount) {
+      btNote(!filters.length ? "" : (kind ? "A rule reads all of these logs, not the filters on show." : "A rule reads every request (or its route's), not the filters on show.") +
+        (part ? ` An objective can be for them alone: ${part}` : ""), false);
+    }
     btPop.classList.remove("hidden");
     btBtn.setAttribute("aria-expanded", "true");
     $("bt-rule").focus();
@@ -2329,9 +2348,11 @@
     });
   }
   reportMenu($("dash-report"), $("report-menu"), async () => {
-    if (!dashData || dashCtrl) return "Still loading";
+    if (!dashData || dashCtrl || cmpCtrl) return "Still loading";
     const r = reportData();
     if (redactOn) await redactReport(r);
+    // First, before the explanation: what a report on a deploy is about.
+    if (r.compare) r.panels.unshift(...comparePanels(r.compare));
     return { name: reportName(r), html: () => reportHTML(r), md: () => reportMarkdown(r) };
   });
   function download(name, type, text) {
@@ -2424,6 +2445,7 @@
       });
     });
     return {
+      compare: cmpData && dash.deploy ? { ask: cmpAsk(), data: cmpData, name: cmpName() } : null,
       table: d.table, source: info ? info.source : "", from, to, span,
       prevFrom: parseTs(d.compare_from), prevTo: parseTs(d.compare_to), compareNote: d.compare_note || "",
       bucket: fmtBucket(d.bucket_seconds),
@@ -2434,6 +2456,28 @@
         source: m.detected ? markSource(m) : m.link ? "from a link" : m.source || (m.author ? "by " + m.author : "") })),
       title: `Incident report: ${d.table}, ${rangeText(from, to)}`,
     };
+  }
+  // comparePanels are the comparison on show as a report's panels: the
+  // verdict with what it goes by, then its lists.
+  function comparePanels({ data: d, name }) {
+    const rows = cmpRows(d), at = parseTs(d.at);
+    const list = (panel, title, hint, bar = "") => {
+      const res = panel.result, hide = res.columns.indexOf("filter_key");
+      const cols = res.columns.map((c, i) => ({ name: CMP_COLS[c] || c, i, numeric: NUMERIC.test(res.types[i]) })).filter((c) => c.i !== hide);
+      const cell = (v) => v == null || v === "" ? "–" : typeof v === "number" && Number.isInteger(v) ? fmtInt(v) : panelCell(v);
+      return { id: "compare-list", wide: true, title: "Before and after: " + title.toLowerCase(), hint: staticHint(hint), empty: "Nothing either side.",
+        cols, rows: res.rows.map((r) => cols.map((c) => cell(r[c.i]))), bars: res.columns.indexOf(bar), raw: res.rows, sql: panel.sql, columns: res.columns, cell };
+    };
+    const board = d.kind && d.kind !== "http", lists = board ? (d.lists || []).filter((l) => l.panel.result.rows.length) : [];
+    return [{
+      id: "compare", wide: true, title: `Before and after ${name ? `“${name}”, ` : ""}${isoMin(at)} UTC`,
+      hint: `${fmtSpan(d.window * 60)} either side. ${cmpWhat(d)}`, empty: "", cols: [], rows: [], bars: -1, raw: [], sql: "", columns: [], cell: panelCell,
+      verdict: d.headline, findings: d.findings, figHead: ["", ...d.sides.map((s) => s.name)], figRows: rows.map(([label, f]) => [label, ...d.sides.map(f)]),
+      figure: el("div", {}, ...cmpSays(d), el("div", { class: "mini-wrap" }, cmpGrid(d.sides, rows))),
+    }, ...(d.changed && d.changed.result.rows.length ? [list(d.changed, "What changed most", "The values behind most of the difference.")] : []),
+    ...lists.map((l) => list(l.panel, l.title, "The most changed first.", `${d.unit} after`)),
+    ...(d.paths ? [list(d.paths, "Paths", CMP_PATHS, "requests_after")] : []),
+    ...(d.targets ? [list(d.targets, L().targets, cmpTargets(), "requests_after")] : [])];
   }
   // explainPanels are the explanation on show as a report's panels: the
   // stretch's figures against the rest of the range's and what stands out,
@@ -2554,7 +2598,7 @@
         p.figure.querySelectorAll(".guide, .selection, .hit").forEach((n) => n.remove());
         card.append(p.figure);
       }
-      if (!p.rows.length) card.append(el("div", { class: "panel-empty", text: p.empty }));
+      if (!p.rows.length) { if (p.empty) card.append(el("div", { class: "panel-empty", text: p.empty })); }
       else {
         const max = p.bars < 0 ? 0 : Math.max(...p.raw.map((x) => Math.abs(Number(x[p.bars]) || 0)));
         const table = el("table", { class: "mini" },
@@ -2660,8 +2704,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     for (const p of r.panels) {
       out.push(`## ${mdEsc(p.title)}`, "");
       if (p.hint) out.push(mdEsc(p.hint), "");
-      if (p.figRows && p.figRows.length) out.push(mdTable(["", "This stretch", "Rest of the range"], p.figRows, [false, true, true]), "");
-      out.push(p.rows.length ? mdTable(p.cols.map((c) => c.name), p.rows, p.cols.map((c) => c.numeric), p.cols.map((c) => !c.numeric)) : `_${mdEsc(p.empty)}_`, "");
+      if (p.verdict) out.push(`**${mdEsc(p.verdict)}**`, "", ...p.findings.map((f) => "- " + mdQuoted(f)), "");
+      if (p.figRows && p.figRows.length) out.push(mdTable(p.figHead || ["", "This stretch", "Rest of the range"], p.figRows, p.figRows[0].map((_, i) => i > 0)), "");
+      if (p.rows.length || p.empty) out.push(p.rows.length ? mdTable(p.cols.map((c) => c.name), p.rows, p.cols.map((c) => c.numeric), p.cols.map((c) => !c.numeric)) : `_${mdEsc(p.empty)}_`, "");
       if (!r.redacted && p.sql) out.push("<details><summary>SQL</summary>", "", mdFence(p.sql), "", "</details>", "");
     }
     return out.join("\n");
@@ -2669,6 +2714,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // A value in a code span: backticks cannot be escaped there, so they and
   // line breaks become plain quotes and spaces.
   const mdCode = (s) => visible(String(s)).replace(/[\r\n\t]+/g, " ").replace(/`/g, "'");
+  // A sentence of the server's, which quotes names from the logs in
+  // backticks: those as code spans.
+  const mdQuoted = (s) => String(s).split("`").map((part, i) => (i % 2 ? (part.trim() ? "`" + mdCode(part) + "`" : "") : mdEsc(part))).join("");
   // A table cell's code span. A | still ends the cell there unless escaped,
   // and some renderers (marked) read \ and the character after it as a pair
   // first, so a | stays in the cell only with an odd number of backslashes
@@ -3005,19 +3053,23 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           text: `${b.window} ${b.rate == null ? "–" : fmtRate(b.rate) + "×"}`,
         }));
       }
-      // An objective for one route: a click shows only its requests.
+      // An objective for one route, load balancer or function: a click
+      // shows only its own.
+      const own = { ...(s.filter || {}), ...(s.route ? { path: s.route } : {}) };
+      const part = [s.route && `the requests to ${s.route}`, s.for].filter(Boolean).join(", ");
+      const show = part && (() => setDash({ ...dash, filter: { ...dash.filter, ...own } }));
       const card = el("div", {
-        class: "slo " + cls + (s.route ? " route" : ""),
-        title: `${s.target}% of ${what}, over the ${period} up to the newest log entry, for ${s.route ? `the requests to ${s.route} in` : "all of"} ${s.table} (filters don't apply). ` +
+        class: "slo " + cls + (part ? " part" : ""),
+        title: `${s.target}% of ${what}, over the ${period} up to the newest log entry, for ${part ? part + " in" : "all of"} ${s.table} (filters don't apply). ` +
           (left == null ? "" : `${fmtInt(s.bad)} bad of ${fmtInt(Math.floor(s.allowed))} allowed. `) + SLO_HELP[state] +
-          (s.route ? " Click to see only the requests to this route." : ""),
+          (part ? " Click to see only these on the dashboard." : ""),
       }, label, el("div", { class: "value", text: left == null ? "–" : left >= 1 ? `${Math.floor(left)}% of budget left` : left > 0 ? "Under 1% of budget left" : "Budget spent" }),
       el("div", { class: "slo-bar" }, fill), el("div", { class: "sub", text: sub }), burns);
-      if (s.route) {
+      if (show) {
         card.tabIndex = 0;
         card.setAttribute("role", "button");
-        card.addEventListener("click", () => addFilter("path", s.route));
-        card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); addFilter("path", s.route); } });
+        card.addEventListener("click", show);
+        card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); show(); } });
       }
       box.append(card);
     }
@@ -4129,7 +4181,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // from the events list; dash.deploy keeps it open across reloads and in
   // links.
   let cmpCtrl = null, cmpKey = "", cmpData = null, cmpLabel = "";
-  const cmpReqKey = () => JSON.stringify([dashData && dashData.table, dash.filter, dash.deploy, dash.dwin]);
+  const cmpAsk = () => ({ table: dashData && dashData.table, filter: dash.filter, at: dash.deploy, window: dash.dwin || undefined });
+  const cmpReqKey = () => JSON.stringify(cmpAsk());
   function openCompare(time, label) {
     dash.deploy = new Date(time).toISOString();
     cmpLabel = label || "";
@@ -4159,7 +4212,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     box.replaceChildren(cmpHead(), el("div", { class: "panel-empty", text: "Comparing…" }));
     let d;
     try {
-      d = await api("/api/deploy-compare", { table: dashData.table, filter: dash.filter, at: dash.deploy, window: dash.dwin || undefined }, ctrl.signal);
+      d = await api("/api/deploy-compare", cmpAsk(), ctrl.signal);
     } catch (e) {
       if (ctrl !== cmpCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
       cmpKey = "";
@@ -4183,7 +4236,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function cmpHead() {
     const at = new Date(dash.deploy), name = cmpName();
     const win = el("select", { "aria-label": "Minutes either side", title: "How long before and after to compare" },
-      ...CMP_WINDOWS.map((w) => el("option", { value: String(w), text: (w < 60 ? w + " min" : w / 60 + " h") + " either side" })));
+      ...[...new Set([...CMP_WINDOWS, dash.dwin || 30])].sort((a, b) => a - b).map((w) => el("option", { value: String(w), text: fmtSpan(w * 60) + " either side" })));
     win.value = String(dash.dwin || 30);
     win.addEventListener("change", () => { dash.dwin = win.value === "30" ? 0 : Number(win.value); saveDash(); loadCompare(); });
     return el("div", { class: "panel-head" },
@@ -4200,31 +4253,60 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...sides.map((s) => el("td", { class: "n" + cls(s), text: f(s) }))))));
   const cmpSpan = (s) => `${hhmm(parseTs(s.from))} – ${hhmm(parseTs(s.to))}`;
   const upper = (s) => s[0].toUpperCase() + s.slice(1);
-  // A board's: its figures either side, what changed most, and its rules,
-  // paths or functions. More of what its own rules turned away is marked,
-  // as neither good nor bad.
-  function renderBoardCompare(d) {
-    const sides = d.sides, after = sides[1], timed = sides.some((s) => s.p95 != null);
+  // cmpRows are the rows of a comparison's table of figures: what each is,
+  // its text for a side, and the class of the side where it moved. More of
+  // what a board's own rules turned away is marked as neither good nor bad.
+  function cmpRows(d) {
+    const sides = d.sides, after = sides.find((s) => s.key === "after"), timed = sides.some((s) => s.p95 != null);
     const mark = (s, ch, bad = true) => s !== after || !ch ? "" : !bad ? " moved" : ch > 0 ? " bad" : " good";
-    const of = (f, s) => s === after ? f.after : f.before;
     const time = (p) => (s) => s[p] == null ? "–" : fmtSec(s[p]);
-    const rows = [
+    const times = (what) => [["p50 " + what, time("p50"), () => ""], ["p95 " + what, time("p95"), (s) => mark(s, d.lat_change)], ["p99 " + what, time("p99"), () => ""]];
+    const share = (n, of) => of ? `${fmtPct(rate(n, of))} (${fmtInt(n)})` : "–";
+    if (!d.kind || d.kind === "http") {
+      return [
+        ["UTC", cmpSpan, () => ""],
+        ["Requests", (s) => fmtInt(s.requests), () => ""],
+        ["5xx", (s) => share(s.s5xx, s.requests), (s) => mark(s, d.err_change)],
+        ["4xx", (s) => share(s.s4xx, s.requests), () => ""],
+        ...times(L().latency),
+      ];
+    }
+    const of = (f, s) => s === after ? f.after : f.before;
+    return [
       ["UTC", cmpSpan, () => ""],
       [upper(d.unit), (s) => fmtInt(s.requests), (s) => mark(s, d.count_change, false)],
       ...d.figures.filter((f) => f.before.n || f.after.n).map((f) => [upper(f.name) + (f.of === d.unit ? "" : `, of ${f.of}`),
-        (s) => { const c = of(f, s); return c.of ? `${fmtPct(rate(c.n, c.of))} (${fmtInt(c.n)})` : "–"; }, (s) => mark(s, f.change, f.bad)]),
-      ...(timed ? [[`p50 ${d.time_name}`, time("p50"), () => ""], [`p95 ${d.time_name}`, time("p95"), (s) => mark(s, d.lat_change)], [`p99 ${d.time_name}`, time("p99"), () => ""]] : []),
+        (s) => share(of(f, s).n, of(f, s).of), (s) => mark(s, f.change, f.bad)]),
+      ...(timed ? times(d.time_name) : []),
     ];
+  }
+  // cmpSays is the verdict and the sentences behind it.
+  const cmpSays = (d) => [el("div", { class: "cmp-verdict " + d.verdict, text: d.headline }),
+    el("ul", { class: "cmp-findings" }, ...d.findings.map((f) => el("li", {}, ...(d.kind && d.kind !== "http" ? quoted(f) : [f]))))];
+  // cmpWhat is what is compared with what.
+  function cmpWhat(d) {
+    if (d.kind && d.kind !== "http") return `All ${d.unit} after are compared with all before. Filters apply, other than those on how each turned out.`;
+    const tgt = L().target.toLowerCase();
+    const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
+    return (d.by_target ? `After: the ${fmtInt(d.n_new)} new ${tgt}${d.n_new === 1 ? "" : "s"} that started then (${list(d.new_targets, d.n_new)}).` +
+        (d.sides.some((s) => s.key === "others") ? ` The other ${tgt}s after show the old version in the same minutes.` : "") :
+      d.targets ? `No new ${tgt}s started then: every request after is compared with every request before.` : "Every request after is compared with every request before.") +
+      " Filters other than status and response time apply.";
+  }
+  const CMP_COLS = { before: "before", now: "after" };
+  const CMP_PATHS = "The most extra 5xx first: those past what the rate before would give.";
+  const cmpTargets = () => `Each ${L().target.toLowerCase()} either side, the most 5xx after first.`;
+  // A board's: its figures either side, what changed most, and its rules,
+  // paths or functions.
+  function renderBoardCompare(d) {
     // Where more of what is turned away is neither good nor bad, nor is it
     // in a list.
     const neutral = !d.figures.some((f) => f.bad);
     const lists = (d.lists || []).filter((l) => l.panel.result.rows.length);
     const changed = d.changed && d.changed.result.rows.length;
-    $("deploy-cmp").replaceChildren(cmpHead(),
-      el("div", { class: "cmp-verdict " + d.verdict, text: d.headline }),
-      el("ul", { class: "cmp-findings" }, ...d.findings.map((f) => el("li", {}, ...quoted(f)))),
-      el("div", { class: "panel-hint", text: `All ${d.unit} after are compared with all before. Filters apply, other than those on how each turned out.` }),
-      el("div", { class: "mini-wrap" }, cmpGrid(sides, rows)),
+    $("deploy-cmp").replaceChildren(cmpHead(), ...cmpSays(d),
+      el("div", { class: "panel-hint", text: cmpWhat(d) }),
+      el("div", { class: "mini-wrap" }, cmpGrid(d.sides, cmpRows(d))),
       ...(changed ? [cmpTableHead("What changed most", d.changed.sql, "The values behind most of the difference. Click one to filter by it."),
         explainTable(d.changed.result, [["what", "What"], ["value", "Value"], ["change", "Change"], ["before", "Before"], ["now", "After"], ["impact", "Impact"]], ["before", "now"])] : []),
       el("div", { class: "cmp-tables" }, ...lists.map((l) => cmpTable(l.panel, l.title, "The most changed first. Click one to filter by it.", l.filter, `${d.unit} after`, neutral))));
@@ -4235,34 +4317,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     el("div", { class: "panel-hint", text: hint }));
   function renderCompare(d) {
     if (d.kind && d.kind !== "http") return renderBoardCompare(d);
-    const box = $("deploy-cmp");
-    const tgt = L().target.toLowerCase();
-    const sides = d.sides || [];
-    const after = sides.find((s) => s.key === "after");
-    const r5 = (s) => s.requests ? `${fmtPct(rate(s.s5xx, s.requests))} (${fmtInt(s.s5xx)})` : "–";
-    const r4 = (s) => s.requests ? `${fmtPct(rate(s.s4xx, s.requests))} (${fmtInt(s.s4xx)})` : "–";
-    const mark = (s, ch) => s === after && ch ? (ch > 0 ? " bad" : " good") : "";
-    const rows = [
-      ["UTC", cmpSpan, () => ""],
-      ["Requests", (s) => fmtInt(s.requests), () => ""],
-      ["5xx", r5, (s) => mark(s, d.err_change)],
-      ["4xx", r4, () => ""],
-      ["p50 " + L().latency, (s) => fmtSec(s.p50), () => ""],
-      ["p95 " + L().latency, (s) => fmtSec(s.p95), (s) => mark(s, d.lat_change)],
-      ["p99 " + L().latency, (s) => fmtSec(s.p99), () => ""],
-    ];
-    const list = (names, n) => names.join(", ") + (n > names.length ? ` and ${n - names.length} more` : "");
-    const what = d.by_target ? `After: the ${fmtInt(d.n_new)} new ${tgt}${d.n_new === 1 ? "" : "s"} that started then (${list(d.new_targets, d.n_new)}).` +
-        (sides.some((s) => s.key === "others") ? ` The other ${tgt}s after show the old version in the same minutes.` : "") :
-      d.targets ? `No new ${tgt}s started then: every request after is compared with every request before.` : "Every request after is compared with every request before.";
-    box.replaceChildren(cmpHead(),
-      el("div", { class: "cmp-verdict " + d.verdict, text: d.headline }),
-      el("ul", { class: "cmp-findings" }, ...d.findings.map((f) => el("li", { text: f }))),
-      el("div", { class: "panel-hint", text: what + " Filters other than status and response time apply." }),
-      el("div", { class: "mini-wrap" }, cmpGrid(sides, rows)),
+    $("deploy-cmp").replaceChildren(cmpHead(), ...cmpSays(d),
+      el("div", { class: "panel-hint", text: cmpWhat(d) }),
+      el("div", { class: "mini-wrap" }, cmpGrid(d.sides, cmpRows(d))),
       el("div", { class: "cmp-tables" },
-        cmpTable(d.paths, "Paths", "The most extra 5xx first: those past what the rate before would give. Click one to filter by it.", "path", "requests_after"),
-        ...(d.targets ? [cmpTable(d.targets, L().targets, `Each ${tgt} either side, the most 5xx after first. Click one to filter by it.`, "target", "requests_after")] : [])));
+        cmpTable(d.paths, "Paths", CMP_PATHS + " Click one to filter by it.", "path", "requests_after"),
+        ...(d.targets ? [cmpTable(d.targets, L().targets, cmpTargets() + " Click one to filter by it.", "target", "requests_after")] : [])));
   }
   // neutral: more of what the list counts is neither good nor bad.
   function cmpTable(panel, title, hint, key, bar, neutral) {
@@ -4312,6 +4372,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       line: [{ key: "bytes", label: "bytes accepted", cls: "c-p95" }],
       lineTitle: "Traffic", lineFmt: (v) => fmtBytes(v),
       worst: "rejected", none: "nothing rejected", most: "most rejected",
+    },
+    tgw: {
+      stack: [{ key: "passed", label: "passed on", cls: "c-2xx" }, { key: "lost", label: "lost packets", cls: "c-5xx" }],
+      stackTitle: "Flows", stackSub: "as the transit gateway logged them, at each attachment",
+      line: [{ key: "bytes_in", label: "bytes in", cls: "c-p50" }, { key: "bytes_out", label: "bytes out", cls: "c-p95" }],
+      lineTitle: "Traffic", lineFmt: (v) => fmtBytes(v),
+      worst: "lost", none: "no packets lost", most: "most flows that lost packets",
     },
     netfw: {
       stack: [{ key: "flows", label: "flows", cls: "c-2xx" }, { key: "alerted", label: "alerts let through", cls: "c-4xx" },
@@ -4400,6 +4467,22 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "countries", title: "Countries", key: "country", bar: "flows", hint: () => geoHint("Where the sources are, by GeoIP; - is private or unknown") },
       { id: "requests", title: latestTitle("rejected flows", "flows"), key: "client_ip", valueCol: "client_ip", latest: true,
         hint: "Newest first, with the range and filters above (pick an action to see others). Click a row to see only that source." },
+    ],
+    tgw: [
+      { id: "losses", title: "Where packets were lost", key: "error", wide: true, bar: "packets_lost",
+        hint: "Why, and at which attachment they came in. no route: that attachment's route table has no route to the destination; blackhole route: it has one, to an attachment that is gone or a route set to drop; MTU exceeded: packets larger than the way out takes (1500 bytes for a VPN); TTL expired: often a routing loop. dest, port: where most were going. Click one to see only those flows.",
+        empty: () => num(rowsOf(dashData.panels.totals.result)[0].counted) || !num(rowsOf(dashData.panels.totals.result)[0].flows) ? "No packets were lost in this range." : "This flow log doesn't count lost packets: add the packets-lost fields to its format." },
+      { id: "lost_dests", title: "Destinations that lost packets", key: "dest", wide: true, bar: "packets_lost",
+        hint: "The addresses packets didn't reach, the most lost first. Click one to see only the traffic to it.",
+        empty: () => "No packets were lost in this range." },
+      { id: "vpcs", title: "Traffic between VPCs", key: "vpc", valueCol: "source_vpc", wide: true, bar: "mb",
+        hint: "By the VPC it came from and the one it went to; - is a VPN, a Direct Connect gateway or a peered transit gateway, or a destination with no route. mb counts traffic seen at both attachments once. Click one to see what its source VPC sent and was sent." },
+      { id: "attachments", title: "Attachments", key: "attachment", wide: true, bar: "flows",
+        hint: "Those whose flows lost packets most first. mb_in: into the transit gateway from what is attached; mb_out: out of it. Click one to see only its flows." },
+      { id: "talkers", title: "Top talkers", key: "client_ip", bar: "mb", wide: true, hint: "By source and destination, most bytes first. Click one to see only what that source sent." },
+      { id: "ports", title: "Destination ports", key: "port", bar: "flows", hint: "Click one to see only that port." },
+      { id: "requests", title: latestTitle("flows that lost packets", "flows"), key: "client_ip", valueCol: "client_ip", latest: true,
+        hint: "Newest first, with the range and filters above (pick an outcome to see the rest). Click a row to see only that source." },
     ],
     netfw: [
       { id: "signatures", title: "Alerts by signature", key: "rule", wide: true, bar: "alerts",
@@ -4615,6 +4698,22 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       tile("COUNT-rule matches", fmtCompact(num(t.counted)), "let through: a rule in COUNT would block them", delta(num(t.counted), num(t.prev_counted), "rel", 0));
       return;
     }
+    if (dashData.kind === "tgw") {
+      const flows = num(t.flows), prev = num(t.prev_flows), lost = num(t.lost);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const rl = rate(lost, flows), pl = rate(num(t.prev_lost), prev);
+      const why = [["no_route", "no route"], ["blackhole", "blackhole"], ["mtu", "MTU"]].filter(([k]) => num(t[k])).map(([k, name]) => `${fmtCompact(num(t[k]))} ${name}`);
+      tile("Flows", fmtCompact(flows), `${many(num(t.sources), "source", "sources")} · ${many(num(t.attachments), "attachment", "attachments")}`, delta(flows, prev, "rel", 0));
+      if (flows && !num(t.counted)) tile("Lost packets", "–", "this flow log doesn't count them", el("span", { class: "delta" }));
+      else {
+        tile("Flows that lost packets", fmtPct(rl), many(lost, "flow", "flows"), delta(rl, pl, "pts", 1), rl >= 1 ? "alert" : "");
+        tile("Packets lost", fmtCompact(num(t.packets_lost)), why.join(" · ") || "none", delta(num(t.packets_lost), num(t.prev_packets_lost), "rel", 1));
+        tile("Destinations not reached", fmtCompact(num(t.lost_dests)), `from ${many(num(t.lost_sources), "source", "sources")}`, delta(num(t.lost_dests), num(t.prev_lost_dests), "rel", 1));
+      }
+      tile("Traffic in", fmtBytes(num(t.bytes_in)), "from what is attached", delta(num(t.bytes_in), num(t.prev_bytes_in), "rel", 0));
+      tile("Traffic out", fmtBytes(num(t.bytes_out)), "on to what is attached", delta(num(t.bytes_out), num(t.prev_bytes_out), "rel", 0));
+      return;
+    }
     if (dashData.kind === "netfw") {
       const ev = num(t.events), prev = num(t.prev_events);
       const { delta, tile } = kpiKit($("dash-kpis"), prev);
@@ -4720,7 +4819,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   function boardTip(ev, p, end) {
     const spec = BOARD_SERIES[dashData.kind];
-    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"], "alb-conn": ["Connections", "connections"], "alb-health": ["Checks", "checks"],
+    const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], tgw: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"], "alb-conn": ["Connections", "connections"], "alb-health": ["Checks", "checks"],
       cloudtrail: ["Calls", "calls"], cloudwatch: ["Events", "events"] }[dashData.kind] || ["", ""];
     const total = [label, p[key] || 0];
     showTip(ev,
@@ -4731,6 +4830,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...spec.line.map((x) => tipRow(x.cls, x.label, spec.lineFmt(p[x.key]))),
       ...(p.blocked_clients ? [tipRow("", "clients blocked", fmtInt(p.blocked_clients))] : []),
       ...(p.rejected_sources ? [tipRow("", "sources rejected", fmtInt(p.rejected_sources))] : []),
+      ...(p.packets_lost ? [tipRow("", "packets lost", fmtInt(p.packets_lost))] : []),
       ...(p.alert_sources ? [tipRow("", "sources raising alerts", fmtInt(p.alert_sources))] : []),
       ...(p.nxdomain_clients ? [tipRow("", "clients getting NXDOMAIN", fmtInt(p.nxdomain_clients))] : []),
       ...(p.failed_clients ? [tipRow("", "clients whose handshakes failed", fmtInt(p.failed_clients))] : []),
@@ -5382,11 +5482,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   // ------------------------------------------------------------ AWS cost
-  // What the range's traffic cost on AWS, for ALB, Classic ELB and
-  // CloudFront tables, as the server works it out from the logs at list
-  // prices. (NLB logs have no dashboard: their estimate is the cost
-  // command's.)
-  const COST_FORMATS = ["alb", "nlb", "elb", "cloudfront", "cloudfront-realtime", "apigw"];
+  // What the range's traffic cost on AWS, for the logs that say, as the
+  // server works it out from them at list prices.
+  const COST_FORMATS = ["alb", "nlb", "elb", "cloudfront", "cloudfront-realtime", "apigw", "waf", "cloudwatch"];
   let costData = null; // the estimate on show, { cost, key }, for a report
   const LCU_RATES = {
     "new connections": "25 new connections a second",
@@ -5455,6 +5553,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         ...(minutes ? [it.connections ? fmtInt(Math.round(it.connection_minutes || 0)) : "", fmtDollars(it.minute_cost || 0)] : []), fmtDollars(it.total)]);
       return { cols, rows };
     }
+    if (c.kind === "waf") {
+      // Challenges only when some were served.
+      const challenges = c.items.some((it) => it.challenge_cost > 0);
+      const cols = [["Web ACL", ""], ["Region", ""], ["Protects", "n"], ["Requests", "n"], ["Requests cost", "n"],
+        ...(challenges ? [["Challenges cost", "n"]] : []), ["Fees", "n"], ["Cost", "n"]];
+      const rows = c.items.map((it) => [it.name, it.region, `${fmtInt(it.resources || 0)} ${it.resources === 1 ? "resource" : "resources"}`, fmtInt(it.requests), fmtDollars(it.request_cost || 0),
+        ...(challenges ? [fmtDollars(it.challenge_cost || 0)] : []), fmtDollars(it.fee_cost || 0), fmtDollars(it.total)]);
+      return { cols, rows };
+    }
+    if (c.kind === "cloudwatch") {
+      // Lambda's part only when a function ran.
+      const lambda = c.items.some((it) => it.invocations > 0);
+      const cols = [["Log group", ""], ["Region", ""], ["Events", "n"], ["Taken in", "n"], ["Logs cost", "n"],
+        ...(lambda ? [["Invocations", "n"], ["GB-seconds", "n"], ["Lambda cost", "n"]] : []), ["Cost", "n"]];
+      const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.events || 0), fmtBytes(it.bytes || 0), fmtDollars(it.log_cost || 0),
+        ...(!lambda ? [] : it.invocations ? [fmtInt(it.invocations), +(it.gb_seconds || 0).toFixed(3) + "", fmtDollars((it.request_cost || 0) + (it.compute_cost || 0))] : ["", "", ""]), fmtDollars(it.total)]);
+      return { cols, rows };
+    }
     const cols = [["Distribution", ""], ["Pricing regions", ""], ["Requests", "n"], ["HTTPS", "n"], ["Data out", "n"], ["Data out cost", "n"], ["Requests cost", "n"],
       ...(c.realtime ? [["Log lines", "n"], ["Log cost", "n"]] : []), ["Cost", "n"]];
     const rows = c.items.map((it) => [it.name, it.region, fmtInt(it.requests), fmtInt(it.https || 0), fmtBytes(it.bytes), fmtDollars(it.transfer_cost || 0), fmtDollars(it.request_cost || 0),
@@ -5463,7 +5579,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
   const isLB = (c) => c.kind === "alb" || c.kind === "nlb" || c.kind === "elb";
   const costTitle = (c) => c.kind === "nlb" ? "What the load balancers' TLS listeners cost" : isLB(c) ? "What the load balancers cost" :
-    c.kind === "apigw" ? "What API Gateway cost" : c.sampling ? `What CloudFront cost, counted up from a ${c.sampling}% sample` : "What CloudFront cost";
+    c.kind === "apigw" ? "What API Gateway cost" : c.kind === "waf" ? "What AWS WAF cost" :
+    c.kind === "cloudwatch" ? (c.items.some((it) => it.invocations > 0) ? "What the logs and Lambda functions cost" : "What the logs cost") : c.sampling ? `What CloudFront cost, counted up from a ${c.sampling}% sample` : "What CloudFront cost";
   const costPeak = (c) => c.series.reduce((m, h) => (h.cost > m.cost ? h : m), { cost: 0 });
   // The estimate's words: the total, the rate and the costliest hour.
   const costSum = (c) => {
@@ -5471,15 +5588,16 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return `${fmtDollars(c.total)} in ${fmtHours(c.hours)}: ${fmtDollars(c.per_hour)} an hour, about ${fmtDollars(c.per_month)} a month at this rate.` +
       (peak.cost > 0 && c.series.length > 1 ? ` The costliest hour, ${fmtWhen(parseTs(peak.hour))} UTC, came to ${fmtDollars(peak.cost)}.` : "");
   };
-  const costWhat = (c) => (isLB(c) ? "load balancer" : c.kind === "apigw" ? "API" : "distribution");
+  const costWhat = (c) => (isLB(c) ? "load balancer" : { apigw: "API", waf: "web ACL", cloudwatch: "log group" }[c.kind] || "distribution");
   const costIgnored = (c) => c.ignored && c.ignored.length ?
-    `Left out: the ${c.ignored.map((k) => filterLabel(k).toLowerCase()).join(", ")} ${c.ignored.length === 1 ? "filter" : "filters"}. A ${costWhat(c)} is billed for all it carries, so only the ${costWhat(c)} and source filters apply.` : "";
-  const costEmpty = (c) => `No ${c.kind === "nlb" ? "connections" : "requests"} in this range${isLB(c) ? ": each load balancer still costs " + fmtDollars(albHourly(c)) + " an hour it runs." : "."}`;
+    `Left out: the ${c.ignored.map((k) => filterLabel(k).toLowerCase()).join(", ")} ${c.ignored.length === 1 ? "filter" : "filters"}. ${c.kind === "apigw" ? "An" : "A"} ${costWhat(c)} is billed for all it ${{ waf: "inspects", cloudwatch: "takes in" }[c.kind] || "carries"}, so only the ${costWhat(c)}${c.kind === "cloudwatch" ? ", function" : ""} and source filters apply.` : "";
+  const costEmpty = (c) => `No ${{ nlb: "connections", cloudwatch: "events" }[c.kind] || "requests"} in this range${isLB(c) ? ": each load balancer still costs " + fmtDollars(albHourly(c)) + " an hour it runs." : "."}`;
   const costHow = (c) => c.kind === "alb" ? "An ALB is billed for each hour it runs and for its LCUs each hour: the most, that hour, of " +
       Object.values(LCU_RATES).join("; ") + ", each of which makes one LCU."
     : c.kind === "nlb" ? "An NLB is billed for each hour it runs and for its NLCUs each hour: for a TLS listener, the most, that hour, of " +
       Object.values(NLCU_RATES).join("; ") + ", each of which makes one NLCU."
     : c.kind === "apigw" ? "Billed is what API Gateway bills: each request to a REST or HTTP API, each message to a WebSocket API. A million is the price a million of them came to, on average, by the API's kind and region, in the tier this range's rate would reach in a month."
+    : c.kind === "waf" ? "Fees are what the web ACLs, or from 1 February 2027 the resources they protect, cost for the hours of the range, with or without requests."
     : "";
 
   function costPanel(c) {
@@ -6405,7 +6523,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const rows = d.reports.filter((r) => { const t = reportText(r); return words.every((w) => t.includes(w)); })
       .sort((a, b) => { const x = col.of(a), y = col.of(b); return (x < y ? -1 : x > y ? 1 : 0) * (reportSort.desc ? -1 : 1) || (a.at < b.at ? 1 : -1); });
     $("report-status").textContent = !d.reports.length ? "" : (words.length ? `${fmtInt(rows.length)} of ` : "") + plural(d.reports.length, "report", "reports");
-    const keep = d.keep_seconds ? `Each is removed ${fmtSpan(d.keep_seconds)} after it was made.` : "They are kept until someone clears the folder" + (can("owner") ? " (--alert-report-keep 30d would remove each after 30 days)." : ".");
+    const keep = d.keep_seconds ? `Each is removed ${fmtSpan(d.keep_seconds)} after it was made.` : can("owner") ? "They are kept until you delete them (--alert-report-keep 30d would remove each after 30 days)." : "They are kept until someone deletes them.";
     const card = el("section", { class: "panel wide" }, el("div", { class: "panel-head" }, el("h3", { text: "Kept reports" })),
       el("div", { class: "panel-hint", text: `The incident report of each alert, when it starts and when it resolves, and of each table in the daily digest, which has no rule. ${keep}` }));
     if (!rows.length) {
@@ -6419,10 +6537,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const body = el("tbody", {}, ...rows.map((r) => {
         // A link, so that Back, a new tab and the keyboard work as for any.
         const a = el("a", { href: "#report=" + r.name, text: isoMin(new Date(r.at)), title: r.name });
-        return el("tr", { onclick: (e) => { if (!e.target.closest("a") && !String(window.getSelection()).length) a.click(); } },
+        return el("tr", { onclick: (e) => { if (!e.target.closest("a, button") && !String(window.getSelection()).length) a.click(); } },
           el("td", { class: "when" }, a), el("td", { class: "wrap", text: r.table || r.name }), el("td", { class: "wrap" + (r.rule ? "" : " null"), text: r.rule || "–" }),
-          el("td", { class: "when", text: reportSpan(r) }), el("td", { class: "n", text: fmtBytes(r.size) }));
+          el("td", { class: "when", text: reportSpan(r) }), el("td", { class: "n", text: fmtBytes(r.size) }),
+          ...(can("owner") ? [el("td", { class: "act" }, el("button", { type: "button", class: "btn ghost small", text: "Delete…", title: "Delete this report from the folder it is kept in",
+            "aria-label": `Delete the report of ${[isoMin(new Date(r.at)), r.table, r.rule].filter(Boolean).join(", ")}`, onclick: () => deleteReport(r) }))] : []));
       }));
+      if (can("owner")) head.append(el("th", { class: "act", "aria-label": "Delete" }));
       card.append(el("div", { class: "mini-wrap whole" }, el("table", { class: "mini reports" }, el("thead", {}, head), body)));
     }
     if (d.more) card.append(el("div", { class: "panel-hint", text: `${plural(d.more, "older report is", "older reports are")} in the folder too.` }));
@@ -6430,6 +6551,25 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     box.replaceChildren(card);
     if (at) box.querySelector(`[data-by="${at}"]`).focus();
   }
+  // deleteReport removes a kept report for good, after a word: r is what is
+  // known of it, its name at least.
+  async function deleteReport(r) {
+    const what = [r.table, r.rule, reportSpan(r) && reportSpan(r) + " UTC"].filter(Boolean).join(", ");
+    if (!window.confirm(`Delete this report?\n\n${what ? what + "\n" : ""}${r.name}\n\nIt is removed from the folder for good, and links to it in alert messages stop working.`)) return;
+    let failed = "";
+    try { await api("/api/reports/" + encodeURIComponent(r.name), undefined, undefined, "DELETE"); } catch (e) { failed = fullSentence(e.message); }
+    const list = !reportReq && !reportLinked;
+    if (list) await loadReports();
+    // One that had gone already is as good as deleted.
+    if (failed && !(list && reportsData && !reportsData.reports.some((x) => x.name === r.name))) {
+      $("report-error").textContent = failed;
+      $("report-error-wrap").classList.remove("hidden");
+    } else if (reportReq === r.name) location.hash = "#reports";
+    else if (list) $("reports-filter").focus();
+  }
+  $("report-delete").addEventListener("click", () => {
+    deleteReport((reportsData && reportsData.reports.find((r) => r.name === reportReq)) || { name: reportReq });
+  });
   $("reports-list").addEventListener("click", (e) => {
     const b = e.target.closest("button.sort");
     if (!b) return;
@@ -6454,6 +6594,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const list = !reportReq && !reportLinked;
     for (const id of ["reports-filter", "reports-list"]) $(id).classList.toggle("hidden", !list);
     for (const id of ["report-link", "report-save", "report-name"]) $(id).classList.toggle("hidden", list);
+    $("report-delete").classList.toggle("hidden", list || !can("owner"));
     $("report-all").classList.toggle("hidden", list || !(info && info.reports));
     if (list) {
       $("report-frame").classList.add("hidden");
@@ -6468,7 +6609,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       $("report-error").textContent = err || "";
       $("report-error-wrap").classList.toggle("hidden", !err);
       $("report-frame").classList.toggle("hidden", !info);
-      $("report-link").disabled = $("report-save").disabled = !info;
+      $("report-link").disabled = $("report-save").disabled = $("report-delete").disabled = !info;
     };
     show(null, "");
     if (!name) return show(null, "That isn't a link to a report: open the one in the message again, all of it.");

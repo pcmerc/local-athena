@@ -200,9 +200,9 @@ var columnRoles = map[string]Role{}
 func init() {
 	for role, cols := range map[Role][]string{
 		Client: {"client_ip", "client", "clientip", "top_client", "c_ip", "request_ip", "remoteip", "remote_ip", "remote_addr", "srcaddr",
-			"pkt_srcaddr", "src_addr", "src_ip", "source_ip", "sourceipaddress", "top_source", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
+			"pkt_srcaddr", "src_nat_addr", "src_addr", "src_ip", "source_ip", "sourceipaddress", "top_source", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
 		Target: {"target", "target_ip", "target_addr", "back_end", "backend", "backend_ip", "upstream_addr"},
-		Addr:   {"dest", "dstaddr", "pkt_dstaddr", "dst_addr", "dest_ip", "node", "ip_address"},
+		Addr:   {"dest", "dstaddr", "pkt_dstaddr", "dst_nat_addr", "dst_addr", "dest_ip", "node", "ip_address"},
 		Path: {"path", "top_path", "uri", "url", "request_url", "request_uri", "key", "redirect_url", "referrer", "referer",
 			"transformed_uri", "route", "cs_uri_stem"},
 		Remove: {"user_agent", "useragent", "cs_user_agent", "http_user_agent", "query", "query_string", "cs_uri_query", "args",
@@ -217,7 +217,7 @@ func init() {
 		// And its subject, the client it was issued to: a label, the same
 		// for the same certificate.
 		Person: {"actor", "remote_user", "user", "caller", "username", "user_name", "leaf_client_cert_subject",
-			"certificate", "top_certificate", "top_actor", "on_user"},
+			"certificate", "top_certificate", "top_actor", "on_user", "resolved_user", "caller_principal"},
 		Source: {"source_file"},
 		// What an application logged, which may be anything.
 		Message: {"message", "pattern", "warning_before"},

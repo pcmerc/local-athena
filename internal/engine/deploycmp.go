@@ -21,6 +21,9 @@ type DeployCompareRequest struct {
 	Filter DashboardFilter `json:"filter"`
 	At     string          `json:"at"`               // the moment, RFC 3339
 	Window int             `json:"window,omitempty"` // minutes each side: 5 to 1440, 30 by default
+	// Redact: as a copy to share, with every value redacted by its column's
+	// role before anything is said of it, and no SQL.
+	Redact bool `json:"redact,omitempty"`
 }
 
 // A DeploySide is one set of requests compared.
@@ -72,12 +75,13 @@ type DeployComparison struct {
 	// aren't servers).
 	Paths   *DashboardPanel `json:"paths"`
 	Targets *DashboardPanel `json:"targets"`
+	// TimeName is what the times are of: target time.
+	TimeName string `json:"time_name,omitempty"`
 	// For a board: its figures either side, whether there were far more of
-	// its Unit after (1) or far fewer (-1), what its times are of, what
-	// changed most, and its rules, paths or functions either side.
+	// its Unit after (1) or far fewer (-1), what changed most, and its
+	// rules, paths or functions either side.
 	Figures     []CompareFigure `json:"figures,omitempty"`
 	CountChange int             `json:"count_change,omitempty"`
-	TimeName    string          `json:"time_name,omitempty"`
 	Changed     *DashboardPanel `json:"changed,omitempty"`
 	Lists       []CompareList   `json:"lists,omitempty"`
 	ElapsedMS   float64         `json:"elapsed_ms"`
@@ -97,6 +101,9 @@ const (
 // else all of them.
 func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*DeployComparison, error) {
 	started := time.Now()
+	if req.Redact && e.opts.Redactor == nil {
+		return nil, ErrNoRedact
+	}
 	at, err := ParseTime(req.At)
 	if err != nil {
 		return nil, err
@@ -138,7 +145,7 @@ func (e *Engine) DeployCompare(ctx context.Context, req DeployCompareRequest) (*
 	}
 	out := &DeployComparison{Kind: "http", Unit: "requests", Table: sc.tbl.name, At: at.Format(time.RFC3339), Window: win, NewTargets: []string{}, Findings: []string{}}
 	if sc.board != nil {
-		if err := e.compareBoard(ctx, sc, out, from, at, to); err != nil {
+		if err := e.compareBoard(ctx, sc, out, from, at, to, req.Redact); err != nil {
 			return nil, err
 		}
 		out.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
@@ -381,7 +388,13 @@ LIMIT 25`)
 		}
 		out.Sides = append(out.Sides, *s)
 	}
-	out.judge(spec.Labels.Latency, strings.ToLower(spec.Labels.Target))
+	if req.Redact {
+		redactComparison(e.opts.Redactor, out, nil, nil)
+	}
+	if out.TimeName = spec.Labels.Latency; out.TimeName == "" {
+		out.TimeName = "response time"
+	}
+	out.judge(strings.ToLower(spec.Labels.Target))
 	out.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	return out, nil
 }
@@ -444,7 +457,7 @@ func p95Text(s DeploySide) string {
 }
 
 // judge works out the verdict and the sentences behind it.
-func (c *DeployComparison) judge(latency, target string) {
+func (c *DeployComparison) judge(target string) {
 	var a, b DeploySide
 	var others *DeploySide
 	for i := range c.Sides {
@@ -472,12 +485,8 @@ func (c *DeployComparison) judge(latency, target string) {
 	c.Findings = append(c.Findings,
 		fmt.Sprintf("5xx errors: %s of requests before (%d of %d), %s %s (%d of %d).",
 			pct(a.S5xx, a.Requests), a.S5xx, a.Requests, pct(b.S5xx, b.Requests), where, b.S5xx, b.Requests))
-	lat := "response time"
-	if latency != "" {
-		lat = latency
-	}
 	if a.P95 != nil || b.P95 != nil {
-		c.Findings = append(c.Findings, fmt.Sprintf("p95 %s: %s before, %s %s.", lat, p95Text(a), p95Text(b), where))
+		c.Findings = append(c.Findings, fmt.Sprintf("p95 %s: %s before, %s %s.", c.TimeName, p95Text(a), p95Text(b), where))
 	}
 
 	// Where the extra errors are: the path with the most, and with several
@@ -560,9 +569,14 @@ func cell(r *Result, i int, name string) any {
 	if i >= len(r.Rows) {
 		return nil
 	}
+	return cellOf(r, r.Rows[i], name)
+}
+
+// cellOf is the value in one of r's rows in the named column, or nil.
+func cellOf(r *Result, row []any, name string) any {
 	for j, c := range r.Columns {
 		if c == name {
-			return r.Rows[i][j]
+			return row[j]
 		}
 	}
 	return nil

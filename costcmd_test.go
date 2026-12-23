@@ -79,6 +79,15 @@ func TestCostPricesFlags(t *testing.T) {
 	if _, err := (cli{apigwPrice: "3"}).costPrices(); err == nil || !strings.Contains(err.Error(), "--apigw-price") {
 		t.Fatalf("bad apigw: %v", err)
 	}
+	p, err = (cli{wafPrice: "0.5", logsPrice: "0.3", lambdaPrice: "0.2,0.00001"}).costPrices()
+	if err != nil || p.WAF.Requests != 0.5 || p.WAF.WebACL != 5 || p.WAF.Resource != 0.01 || *p.Logs != 0.3 || p.Lambda.GBSecond[0].Price != 0.00001 {
+		t.Fatalf("waf, logs and lambda: %+v %v", p, err)
+	}
+	for flag, c := range map[string]cli{"--waf-price": {wafPrice: "x"}, "--logs-price": {logsPrice: "-1"}, "--lambda-price": {lambdaPrice: "1"}} {
+		if _, err := c.costPrices(); err == nil || !strings.Contains(err.Error(), flag) {
+			t.Fatalf("bad %s: %v", flag, err)
+		}
+	}
 }
 
 func TestDollars(t *testing.T) {
@@ -113,7 +122,8 @@ func TestCostCommand(t *testing.T) {
 		"What the load balancers' TLS listeners in nlb_logs cost", "NLCU-HOURS", "What the load balancers in elb_logs cost", "PROCESSED",
 		"TLS listeners only:", "us-east-1", "a month at this rate", "Prices: AWS list prices of", "Taken as given:",
 		"What CloudFront in cloudfront_realtime_logs cost", "LOG LINES", "Every request is taken to be in the real-time logs",
-		"What API Gateway in apigw_logs cost", "A MILLION", "api.example.com", "REST", "DATA OUT COST", "at the region's internet data-out price"} {
+		"What API Gateway in apigw_logs cost", "A MILLION", "api.example.com", "REST", "DATA OUT COST", "at the region's internet data-out price",
+		"What the web ACLs in waf_logs cost", "PROTECTS", "demo-acl", "What the log groups and their Lambda functions in cloudwatch_logs cost", "GB-SECONDS", "/aws/lambda/checkout"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the text lacks %q:\n%s", want, s)
 		}
@@ -127,8 +137,8 @@ func TestCostCommand(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &out); err != nil || len(out.Estimates) != 1 || out.Estimates[0].Kind != "alb" || out.Estimates[0].Total <= 0 {
 		t.Fatalf("json: %v %s", err, buf.String())
 	}
-	c.tablesOnly = "waf_logs"
-	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "not a table of ALB, NLB, Classic ELB, CloudFront or API Gateway logs") {
-		t.Fatalf("waf_logs: %v", err)
+	c.tablesOnly = "vpc_flow_logs"
+	if err := runCost(ctx, &buf, e, c); err == nil || !strings.Contains(err.Error(), "not a table of ALB, NLB, Classic ELB, CloudFront, API Gateway, WAF and CloudWatch logs") {
+		t.Fatalf("vpc_flow_logs: %v", err)
 	}
 }

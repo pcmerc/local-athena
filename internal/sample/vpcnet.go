@@ -1,0 +1,137 @@
+package sample
+
+import (
+	"fmt"
+	"math/rand"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Transit Gateway flow logs and VPC Lattice access logs of the same shop's
+// network. On the incident, the transit gateway's route to the data VPC
+// turns into a blackhole, and Lattice shows what the load balancer's logs
+// do: one target down and the others slow.
+
+func init() {
+	Formats = append(Formats, "tgw", "lattice")
+	layouts["tgw"] = layout{gzip: true, header: []string{tgwHeader},
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			// AWS names a transit gateway's files as it does a VPC's.
+			return filepath.Join(dayDirs(filepath.Join("AWSLogs", account, "vpcflowlogs", region), day),
+				fmt.Sprintf("%s_vpcflowlogs_%s_fl-0fedcba9876543210_%s_%08x.log.gz", account, region, start.Format("20060102T1504Z"), r.Uint32()))
+		},
+		line: tgwLine,
+	}
+	layouts["lattice"] = layout{gzip: true,
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			return filepath.Join(dayDirs(filepath.Join("AWSLogs", account, "VpcLattice", "AccessLogs", region), day), latticeNet,
+				fmt.Sprintf("%s_VpcLatticeAccessLogs_%s_%s_%s_%08x.json.gz", account, region, latticeNet, start.Format("20060102T1504Z"), r.Uint32()))
+		},
+		line: latticeLine,
+	}
+}
+
+const tgwHeader = "version resource-type account-id tgw-id tgw-attachment-id tgw-src-vpc-account-id tgw-dst-vpc-account-id tgw-src-vpc-id tgw-dst-vpc-id " +
+	"tgw-src-subnet-id tgw-dst-subnet-id tgw-src-eni tgw-dst-eni tgw-src-az-id tgw-dst-az-id tgw-pair-attachment-id srcaddr dstaddr srcport dstport " +
+	"protocol packets bytes start end log-status type packets-lost-no-route packets-lost-blackhole packets-lost-mtu-exceeded packets-lost-ttl-expired " +
+	"tcp-flags region flow-direction pkt-src-aws-service pkt-dst-aws-service"
+
+// tgwEnd is what is attached to the transit gateway: a VPC, or a VPN to the
+// office, which has no VPC, subnet or network interface.
+type tgwEnd struct {
+	attachment, account, vpc, subnet, eni, az, net string
+	ports                                          []int // what listens there
+}
+
+var tgwEnds = []tgwEnd{
+	{"tgw-attach-0a11111111111111a", account, vpcID, "subnet-0a11111111111111a", "eni-0a11111111111111a", "use1-az1", "10.0.1.", []int{443, 8080}},
+	{"tgw-attach-0b22222222222222b", account, "vpc-0b22222222222222b", "subnet-0b22222222222222b", "eni-0b22222222222222b", "use1-az2", "10.20.4.", []int{5432, 6379}},
+	{"tgw-attach-0c33333333333333c", "210987654321", "vpc-0c33333333333333c", "subnet-0c33333333333333c", "eni-0c33333333333333c", "use1-az1", "10.30.7.", []int{443, 53}},
+	{"tgw-attach-0d44444444444444d", "-", "-", "-", "-", "-", "192.168.8.", []int{22, 445}},
+}
+
+func tgwLine(r *rand.Rand, ts time.Time, incident bool) string {
+	src := r.Intn(len(tgwEnds))
+	dst := (src + 1 + r.Intn(len(tgwEnds)-1)) % len(tgwEnds)
+	from, to := tgwEnds[src], tgwEnds[dst]
+	srcAddr, dstAddr := from.net+fmt.Sprint(10+r.Intn(30)), to.net+fmt.Sprint(10+r.Intn(12))
+	port, proto, flags := pick(r, to.ports), 6, 3
+	if port == 53 {
+		proto, flags = 17, 0
+	}
+	pkts, size := 2+r.Intn(400), 60+r.Intn(1300)
+	var lost [4]int // no route, blackhole, MTU, TTL
+	away := false   // it left the gateway
+	switch x := r.Float64(); {
+	case incident && dst == 1:
+		lost[1] = pkts
+	case x < 0.004: // a network that is gone, still asked for by one job
+		srcAddr, dstAddr, port = from.net+"12", "10.99.0.15", 9200
+		pkts = 3 + r.Intn(6)
+		lost[0] = pkts
+	case x < 0.006 && dst == 3: // larger than the VPN takes
+		size = 1500
+		lost[2] = 1 + r.Intn(3)
+	default:
+		away = r.Intn(2) == 1 // each record is one end's: in at one, out at the other
+	}
+	at, pair, direction := from.attachment, to.attachment, "ingress"
+	if away {
+		at, pair, direction = to.attachment, from.attachment, "egress"
+	}
+	if lost[0]+lost[1] > 0 { // it got no further
+		pair, to = "-", tgwEnd{"-", "-", "-", "-", "-", "-", "", nil}
+		flags = 2
+	}
+	start := ts.Unix() / 60 * 60
+	return strings.Join([]string{"6", "TransitGateway", account, "tgw-0123456789abcdef0", at, from.account, to.account, from.vpc, to.vpc,
+		from.subnet, to.subnet, from.eni, to.eni, from.az, to.az, pair, srcAddr, dstAddr, fmt.Sprint(1024 + r.Intn(64512)), fmt.Sprint(port),
+		fmt.Sprint(proto), fmt.Sprint(pkts), fmt.Sprint(pkts * size), fmt.Sprint(start), fmt.Sprint(start + 60), "OK", "IPv4",
+		fmt.Sprint(lost[0]), fmt.Sprint(lost[1]), fmt.Sprint(lost[2]), fmt.Sprint(lost[3]), fmt.Sprint(flags), region, direction, "-", "-"}, " ")
+}
+
+const latticeNet = "sn-0123456789abcdef0"
+
+var latticeServices = []struct {
+	name, id, group string
+	lambda          bool // it has no address
+}{
+	{"orders", "0a1b2c3d4e5f60718", "tg-0a1b2c3d4e5f60718", false},
+	{"stock", "0b2c3d4e5f6071829", "tg-0b2c3d4e5f6071829", false},
+	{"prices", "0c3d4e5f607182930", "tg-0c3d4e5f607182930", true},
+}
+
+func latticeLine(r *rand.Rand, ts time.Time, incident bool) string {
+	q := newRequest(r, ts, incident)
+	s := pick(r, latticeServices)
+	arn := func(kind, id string) string {
+		return fmt.Sprintf("arn:aws:vpc-lattice:%s:%s:%s/%s", region, account, kind, id)
+	}
+	role := pick(r, []string{"web", "worker", "reports"})
+	user, denied := fmt.Sprintf("arn:aws:sts::%s:assumed-role/%s/i-0a1b2c3d4e5f6a7b%d", account, role, 1+r.Intn(3)), "null"
+	target, toMS, fromMS, total := q.target+":8080", 1+r.Intn(3), r.Intn(4), 0
+	switch {
+	case role == "reports" && q.verb != "GET": // its policy lets it read
+		q.status, q.backend, denied = 403, 0, "Service"
+		target, toMS, fromMS, total = "-", 0, 0, 1
+	case q.backend != 0:
+		total = toMS + int(q.latency*1000) + fromMS
+	case q.status == 504:
+		toMS, fromMS, total = 0, 0, 60000
+	case q.status == 502:
+		fromMS, total = 0, toMS+2
+	default: // no healthy target
+		target, toMS, fromMS, total = "-", 0, 0, 1
+	}
+	if s.lambda {
+		target = "-"
+	}
+	version, cipher := "TLSv1.3", "TLS_AES_128_GCM_SHA256"
+	host := fmt.Sprintf("%s-%s.7d67968.vpc-lattice-svcs.%s.on.aws", s.name, s.id, region)
+	return fmt.Sprintf(`{"serviceNetworkArn":"%s","resolvedUser":"%s","authDeniedReason":"%s","requestMethod":"%s","targetGroupArn":"%s","tlsVersion":"%s","sslCipher":"%s","userAgent":%s,"serverNameIndication":"%s","hostHeader":"%s","destinationVpcId":"%s","sourceVpcId":"%s","sourceIpPort":"%s:%d","targetIpPort":"%s","serviceArn":"%s","requestPath":%s,"startTime":"%s","protocol":"HTTP/1.1","responseCode":%d,"bytesReceived":%d,"bytesSent":%d,"duration":%d,"requestToTargetDuration":%d,"responseFromTargetDuration":%d,"grpcResponseCode":"-"}`,
+		arn("servicenetwork", latticeNet), user, denied, q.verb, arn("targetgroup", s.group), version, cipher,
+		jsonString(pick(r, []string{"Go-http-client/1.1", "python-requests/2.32.3", "okhttp/4.12.0"})), host, host, vpcID, "vpc-0b22222222222222b",
+		"10.20.4."+fmt.Sprint(10+r.Intn(12)), 1024+r.Intn(64512), target, arn("service", "svc-"+s.id), jsonString(q.path),
+		q.ts.UTC().Format("2006-01-02T15:04:05Z"), q.status, 200+r.Intn(2000), q.bytes, total, toMS, fromMS)
+}

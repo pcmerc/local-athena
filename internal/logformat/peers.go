@@ -23,6 +23,8 @@ var peers = map[string]Peers{
 		Summary: "time, elb, client_port, listener_id, target_ip, target_port, tls_protocol_version, received_bytes, sent_bytes, incoming_tls_alert"},
 	"vpc": {Columns: []string{"srcaddr", "dstaddr", "pkt_srcaddr", "pkt_dstaddr"},
 		Summary: "time, interface_id, srcaddr, srcport, dstaddr, dstport, protocol_name AS protocol, action, packets, bytes, flow_direction"},
+	"tgw": {Columns: []string{"srcaddr", "dstaddr", "src_nat_addr", "dst_nat_addr"},
+		Summary: "time, tgw_attachment_id, srcaddr, srcport, dstaddr, dstport, protocol_name AS protocol, flow_direction, packets, bytes, packets_lost, loss_reason"},
 	"netfw": {Columns: []string{"src_ip", "dest_ip"},
 		Summary: "time, firewall_name, event_type, src_ip, src_port, dest_ip, dest_port, proto, app_proto, action, signature, sni, http_host"},
 	"resolver": {Columns: []string{"srcaddr"},

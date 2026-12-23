@@ -231,6 +231,9 @@ type delimSpec struct {
 	defaults []string
 	cols     []col  // expressions use {field-name} for a field's value
 	valid    string // SQL condition (may use {field} and nf, the field count)
+	// rest: a column reads the fields none names, which AWS adds over time:
+	// v[i] for each i in rest_at, whose name is names[i].
+	rest bool
 }
 
 var fieldRef = func() func(string) []string {
@@ -299,6 +302,12 @@ func (s delimSpec) apply(f *Format) {
 	if s.skip != "" {
 		skip = s.skip
 	}
+	restH, restD := "", ""
+	if s.rest {
+		restH = ", names, list_filter(range(1, len(names) + 1), lambda i: names[i] <> '' AND NOT list_contains(" + sqlList(fields) +
+			", names[i]) AND list_position(names, names[i]) = i) AS rest_at"
+		restD = ", h.names, h.rest_at"
+	}
 	ctes := func(rel string) string {
 		return fmt.Sprintf(`
 WITH l AS MATERIALIZED (
@@ -306,14 +315,14 @@ WITH l AS MATERIALIZED (
     FROM %[1]s
     WHERE trim(line) <> ''
 ), h AS (
-    SELECT filename, len(names) AS nf, {%[3]s} AS p
+    SELECT filename, len(names) AS nf, {%[3]s} AS p%[9]s
     FROM (SELECT filename, any_value(%[4]s) AS names FROM l WHERE hdr GROUP BY filename)
 ), d AS MATERIALIZED (
     SELECT string_split(l.line, %[5]s) AS v, l.line, l.filename,
-           coalesce(h.p, {%[6]s}) AS p, coalesce(h.nf, %[7]d) AS nf
+           coalesce(h.p, {%[6]s}) AS p, coalesce(h.nf, %[7]d) AS nf%[10]s
     FROM l LEFT JOIN h USING (filename)
     WHERE NOT l.hdr AND NOT (%[8]s)
-)`, rel, s.isHeader, strings.Join(pos, ", "), s.names, s.sep, strings.Join(def, ", "), len(s.defaults), skip)
+)`, rel, s.isHeader, strings.Join(pos, ", "), s.names, s.sep, strings.Join(def, ", "), len(s.defaults), skip, restH, restD)
 	}
 	f.parse = func(rel, src string) string {
 		return ctes(rel) + fmt.Sprintf(`

@@ -4,9 +4,9 @@ Query AWS logs with SQL on your own machine: point it at a folder (or an
 `s3://` prefix, or CloudWatch Logs log groups) and a SQL editor opens in your
 browser. It reads Application,
 Network and Classic Load Balancer access logs, CloudFront standard and
-real-time logs, S3 server access logs, API Gateway access logs, VPC Flow Logs,
-AWS WAF, AWS Network Firewall, Route 53 Resolver query logs and CloudTrail
-logs, and Nginx, Apache, HAProxy, Envoy (and Istio), Traefik and Cloudflare
+real-time logs, S3 server access logs, API Gateway and VPC Lattice access
+logs, VPC and Transit Gateway flow logs, AWS WAF, AWS Network Firewall, Route
+53 Resolver query logs and CloudTrail logs, and Nginx, Apache, HAProxy, Envoy (and Istio), Traefik and Cloudflare
 logs too, and works out which is which by itself. It works like Athena, without the Glue table, partitions or per-query
 bill.
 
@@ -104,9 +104,10 @@ imported from there like any folder of logs. local-athena keeps track of the
 times it has pulled, so the next run, and each [`--follow`](#following-new-logs)
 check, pulls only what is new. Each group's events go where they belong:
 
-- VPC Flow Logs (in the default format), AWS WAF, Route 53 Resolver query
-  logs, Network Firewall, API Gateway access logs, Nginx and Apache access
-  logs and CloudTrail go to their own tables and boards, as if they had come
+- VPC and Transit Gateway flow logs (in their default formats), AWS WAF,
+  Route 53 Resolver query logs, Network Firewall, API Gateway and VPC Lattice
+  access logs, Nginx and Apache access logs and CloudTrail go to their own
+  tables and boards, as if they had come
   from S3;
 - anything else, such as the output of Lambda functions, ECS tasks and your
   own apps, goes to [`cloudwatch_logs`](#cloudwatch-logs-events), a row per
@@ -149,7 +150,8 @@ Good to know:
 
 - A VPC flow log in a custom format has no header line in CloudWatch to
   say what its fields are, so its events go to `cloudwatch_logs`, each
-  record in `message`. The default format goes to `vpc_flow_logs`.
+  record in `message`. The default format goes to `vpc_flow_logs`. The same
+  goes for a transit gateway's, and `tgw_flow_logs`.
 - `PREFIX*` finds its groups when local-athena starts: a group made while it
   runs is read from the next start. One source reads at most 1,000 groups.
 - [`--keep`](#keeping-only-recent-logs) deletes the pulled events from
@@ -400,9 +402,10 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   comes back sooner carries on as the same alert: one start, one end, and
   no pile of events from a rule on the edge.
 - Each rule is checked after every import, for each table with a dashboard
-  (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway,
-  HAProxy, Envoy, Traefik and Cloudflare logs); `cost` for each table with a
-  [cost estimate](#what-the-traffic-cost-on-aws) (ALB, NLB, Classic ELB, CloudFront and API Gateway logs). Repeat `--alert`, or
+  (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, VPC
+  Lattice, HAProxy, Envoy, Traefik and Cloudflare logs); `cost` for each
+  table with a [cost estimate](#what-the-traffic-cost-on-aws) (ALB, NLB,
+  Classic ELB, CloudFront, API Gateway, WAF and CloudWatch logs). Repeat `--alert`, or
   separate rules with commas.
 - <a id="causes-in-alerts"></a>**What is behind it**: an alert on a count, share or percentile of
   HTTP logs (`5xx`, `4xx`, `p95`…, `anomaly`), and on an
@@ -503,6 +506,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events` |
 | `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `requests` |
 | `vpc` | `rejected`, `flows` |
+| `tgw` | `lost` (flows that lost packets), `noroute` and `blackhole` (those lost for a route that is missing or leads nowhere), `flows` |
 | `netfw` | `alerts`, `blocked`, `events` |
 | `resolver` | `nxdomain`, `servfail`, `blocked` (by DNS Firewall), `queries` |
 | `nlb` | `failed` (TLS handshakes), `alerts` (TLS alerts), `connections` |
@@ -617,12 +621,14 @@ local-athena ./logs --slo 'availability=99.9%,latency=p95<500ms/7d'
 | `…/7d` | over 7 days instead (1d to 90d) |
 | `/checkout latency=p95<500ms` | the objective for the requests to one route alone, written as for [`--alert`](#alerts) |
 | `nlb availability=99.9%` | the objective for another kind of log, named first ([below](#objectives-for-other-logs)) |
+| `cloudwatch function=checkout availability=99%` | the objective for one function, load balancer or other part of the logs ([below](#objectives-for-a-part-of-the-logs)) |
 
 - The error budget is the bad requests the objective allows: 0.1% of them
   for 99.9%. The period ends at the newest log entry and covers what logs
   there are in it; the tile says when that is less than the whole period.
-  An objective is for the whole table, or for its route: the dashboard's
-  filters don't apply. Click a route's tile to see its requests.
+  An objective is for the whole table, or for its route or part: the
+  dashboard's filters don't apply. Click the tile of one with a route or a
+  part to see only its requests.
 - The **burn rate** is how fast the budget goes: 1× spends it exactly over
   the period, 14.4× spends 2% of a 30-day budget in an hour. The tile shows
   it over the newest 5 minutes, 30 minutes, 1 hour and 6 hours.
@@ -654,6 +660,7 @@ local-athena ./logs --slo 'nlb availability=99.9%' --slo 'cloudwatch availabilit
 | `nlb` | connections that finish their TLS handshake | the TLS handshake |
 | `alb-conn` | connections over TLS whose handshake succeeds | the TLS handshake |
 | `alb-health` | health checks that pass | the check |
+| `tgw` | flows through a transit gateway that lose no packets | |
 | `resolver` | DNS queries that get an answer: one that says the name doesn't exist (`NXDOMAIN`) is an answer, `SERVFAIL` and the like aren't, and what DNS Firewall blocks isn't counted | |
 | `cloudtrail` | API calls that worked, neither denied nor failed | |
 | `cloudwatch` | Lambda runs that didn't fail: no timeout, no crash and no error the function let through | the run (its `REPORT` line's duration) |
@@ -669,6 +676,40 @@ local-athena ./logs --slo 'nlb availability=99.9%' --slo 'cloudwatch availabilit
   Node.js. Functions in other languages need the [JSON log
   format](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-cloudwatchlogs-logformat.html)
   for their errors to count; their timeouts and crashes always do.
+
+##### Objectives for a part of the logs
+
+One function that fails hides among a hundred that don't. Put `key=value`
+before the objective, and after the kind of log or the route if there is one,
+to hold only that part of the logs to it:
+
+```bash
+local-athena ./logs --slo 'cloudwatch function=checkout availability=99%' \
+  --slo 'group=app/web/50dc6c495c0c9188 availability=99.9%' \
+  --slo '/checkout source=prod latency=p95<500ms'
+```
+
+| Logs | The part can be |
+|---|---|
+| each of them | `group`: what the picker at the top left of the dashboard lists (a load balancer, a distribution, a log group, …); `source`: a [source](#several-sources-at-once) |
+| `cloudwatch` | `function`: a Lambda function |
+| `nlb` | `listener`, `port`, `host` (the server name) |
+| `alb-conn` | `port` (the listener's) |
+| `alb-health` | `target_group` |
+| `cloudtrail` | `service` (`ec2`), `event` (`RunInstances`), `region` |
+| `resolver` | `qtype` (`A`, `TXT`, …) |
+| `tgw` | `attachment`, `vpc` (at either end), `port` |
+
+- The names are the dashboard's own, so a value can be copied from a panel or
+  from the address after a click on it. Put one with a space in it in double
+  quotes (`event="Some Call"`), and give several for what has all of them
+  (`nlb group=net/api/50dc6c495c0c9188 port=443 availability=99.9%`).
+- Its tile, its burn alerts and its `BUDGET` line say what it is for, and a
+  click on the tile filters the dashboard to it.
+- With several kinds of HTTP log, one for a load balancer or a source is only
+  for the tables it is in.
+- A name that isn't in the logs isn't an error: a function may not have run
+  yet. Its budget then says that there is nothing to judge.
 
 #### Sending alerts: Slack, Teams, Discord, PagerDuty, Opsgenie, email or a webhook
 
@@ -828,8 +869,11 @@ local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-re
   box. The reports of the daily digest have no rule, and a redacted one says
   `alert 2: p95`, as its name does. The list has an address of its own
   (`#reports`), and shows new reports as they come, the newest 1,000 of them.
+- **Delete…**, next to each report in the list and above an open one, removes
+  it from the folder for good, after asking. Links to it in messages stop
+  working, so only you can, not your team.
 - **`--alert-report-keep 30d`** removes each report once it is that old (an hour
-  or more); without it they stay until you clear the folder. It looks when
+  or more); without it they stay until you delete them. It looks when
   local-athena starts and every hour, by the file's own date, and says in the
   terminal how many went. It removes only what the list shows: files straight
   in that folder with a report's name.
@@ -1117,8 +1161,8 @@ local-athena ./demo-logs
 
 That writes ALB logs. `--log-format cloudfront` (or `alb-conn`, `alb-health`, `nlb`, `elb`, `s3`,
 `vpc`, `waf`, `cloudtrail`, `web`, `apigw`, `cloudfront-realtime`,
-`resolver`, `netfw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `cloudwatch`)
-writes another kind, and `--log-format all` writes every kind
+`resolver`, `netfw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `cloudwatch`,
+`tgw`, `lattice`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow,
@@ -1131,7 +1175,8 @@ scanner trying the same listener with a self-signed one. The ALB health
 check logs show the incident's target failing its checks from 14:05, and
 each deploy's new targets answering 503 while they start.
 During the incident the WAF logs also show a botnet on the login page and
-the VPC Flow Logs a port scan from 198.51.100.66, an instance at 10.0.3.99
+the VPC Flow Logs a port scan from 198.51.100.66, the transit gateway's route
+to the data VPC turns into a blackhole, an instance at 10.0.3.99
 sends data out over DNS (long, never-seen names under `exfil.example.net` in
 the Resolver logs, for the *Possible DNS tunneling* query) while the Network
 Firewall blocks its calls home, and every day a Bot
@@ -1585,7 +1630,7 @@ It opens on the **Dashboard**, built for "what just happened?":
   and TLS 1.3 only would each refuse. **Clients on TLS 1.0 and 1.1** names
   them, with their user agent: often one old integration rather than many
   browsers. Click a version to filter by it (`tls=TLSv1` in a link, or
-  `none`). For ALB, Classic ELB, CloudFront, S3 access, HAProxy, Envoy,
+  `none`). For ALB, Classic ELB, CloudFront, S3 access, VPC Lattice, HAProxy, Envoy,
   Traefik and Cloudflare logs, where they record TLS; NLB TLS logs have SQL
   samples for the same. Check the cipher list of the AWS policy you have in
   mind before you switch.
@@ -1867,24 +1912,26 @@ IDs labelled inside them, and values left out whole are `NULL`, such as WAF's
 writes nothing.
 
 The dashboard works for ALB, Classic Load Balancer, CloudFront (standard and
-real-time), S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik and
-Cloudflare logs, with each one's own columns and words: CloudFront shows edge
+real-time), S3 access, Nginx/Apache, API Gateway, VPC Lattice, HAProxy, Envoy,
+Traefik and Cloudflare logs, with each one's own columns and words: CloudFront shows edge
 locations and *time taken* per distribution, S3 shows operations and *total
 time* per bucket, Classic shows back-end instances, API Gateway shows routes
-and splits API Gateway's time from the integration's, Traefik shows routers,
-and Cloudflare shows its data centers and splits its own time from the
+and splits API Gateway's time from the integration's, VPC Lattice shows
+services and which requests an auth policy denied, Traefik shows routers, and
+Cloudflare shows its data centers and splits its own time from the
 origin's. When the logs hold more than one of these, a picker at the top left
-switches between them. AWS WAF, VPC Flow Logs, Network Firewall, Route 53
-Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs get boards of
+switches between them. AWS WAF, VPC Flow Logs, Transit Gateway, Network
+Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs get boards of
 their own in the same picker (below); CloudTrail's changes also show on
 every other dashboard's charts.
 
 ### Boards for WAF, network, DNS, CloudTrail and CloudWatch logs
 
-Pick `waf_logs`, `vpc_flow_logs`, `network_firewall_logs`,
+Pick `waf_logs`, `vpc_flow_logs`, `tgw_flow_logs`, `network_firewall_logs`,
 `resolver_query_logs`, `nlb_logs`, `alb_connection_logs`,
 `alb_health_check_logs`, `cloudtrail_logs` or `cloudwatch_logs` at the top left for a board of what the WAF decided,
-what the network let through, what the firewall's rules caught, what your
+what the network let through, what a transit gateway passed on or lost, what
+the firewall's rules caught, what your
 VPCs looked up in DNS, how a Network Load Balancer's TLS connections went,
 or an Application Load Balancer's, which of its targets were failing, who did what in your
 AWS account, or what your applications and Lambda functions logged. The time range, **vs**,
@@ -1923,6 +1970,30 @@ The **VPC Flow Logs** board:
   traffic by source and destination, most bytes first), and, with GeoIP,
   where the sources are.
 - **Latest rejected flows**, or of the action you pick.
+
+<a id="the-transit-gateway-board"></a>The **Transit Gateway** board is about the packets that didn't get through,
+which a transit gateway's flow logs count for each flow, with the reason:
+
+- Figures: flows, the share that lost packets, the packets lost and why, the
+  destinations not reached and from how many sources, and the traffic into
+  the gateway and out of it.
+- Flows over time, passed on and lost, and the bytes in and out.
+- **Where packets were lost**: each reason at each attachment, with the VPC
+  the packets came from and where most were going. *No route*: the
+  attachment's route table has no route to the destination. *Blackhole
+  route*: it has one, to an attachment that is gone, or one set to drop.
+  *MTU exceeded*: the packets were larger than the way out takes. *TTL
+  expired*: often a routing loop. A reason AWS adds later shows under its
+  own name.
+- **Destinations that lost packets**, **traffic between VPCs** (`-` is a VPN,
+  a Direct Connect gateway or a peered gateway, or a destination with no
+  route), **attachments**, **top talkers** and **destination ports**.
+- **Latest flows that lost packets**, or of the outcome you pick.
+- A flow that got through is logged at both attachments, in at one and out at
+  the other. The flows are counted as logged; the megabytes between two
+  addresses or VPCs count once.
+- A custom format without the `packets-lost-…` fields has nothing to say what
+  was lost, and the board says so.
 
 The **Network Firewall** board reads alert and flow logs together (TLS logs
 count as events):
@@ -2079,7 +2150,8 @@ The **CloudWatch** board:
   and keys in them, but can't know a name when it sees one, so read a
   redacted download through before you share it.
 
-<a id="before-and-after-on-the-boards"></a>**Before/after** in **Events** works on every board. A security group
+<a id="before-and-after-on-the-boards"></a>**Before/after** in **Events** works on every board, and
+[from the command line](#before-and-after-from-the-command-line). A security group
 opened, a WAF rule changed (both are marked from
 [CloudTrail](#cloudtrail-marks)), a deploy of yours: it compares everything
 the board counts either side of that moment.
@@ -2115,7 +2187,10 @@ Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
 `BLOCK`, `ALERT`), **rule**, **label** and **host** (WAF, and **rule** and
 **host** on Network Firewall too, where rule is a signature or its ID);
 **dest**, **port** and **protocol** (`TCP`, `UDP`, …) on VPC and Network
-Firewall, and **interface** (VPC); **domain** (the name and every name
+Firewall, and **interface** (VPC); on Transit Gateway, **action** is
+`passed` or `lost`, with **error** (the reason, `no route`), **dest**,
+**port**, **protocol**, **attachment** and **vpc** (at either end);
+**domain** (the name and every name
 under it: `example.com` takes in `www.example.com`), **rcode** (`NXDOMAIN`,
 `SERVFAIL`, …) and **qtype** (`A`, `TXT`, …) on Resolver; on NLB,
 **action** is the outcome (`completed`, `alert`, `failed`), with **host**
@@ -2304,6 +2379,11 @@ incident-alb_logs-2026-12-10T14-00-2026-12-10T15-00.html
 - **`--explain START/END`** puts [Explain](#explain-a-spike) for that
   stretch of the range first among the report's panels, with the health
   checks that failed in it.
+- **`--before-after TIME`** puts [Before/after](#before-and-after-on-the-boards)
+  for that moment in the report: the verdict on a deploy or a rule change,
+  the figures either side, and what changed most. `--window 1h` compares an
+  hour either side rather than 30 minutes (5 minutes to 24 hours). In the
+  browser, a report made while a comparison is open has it too.
 - **`--tables`** picks the logs, such as `waf_logs`; several, or `all`, make
   a report each. Without it, it is the ones the dashboard opens with.
 - **The file** goes in the current folder, named after the logs and the
@@ -2334,6 +2414,45 @@ local-athena ([goja](https://github.com/dop251/goja)), so the report is the
 browser's, panel for panel. The script is the one local-athena serves; it
 gets no files and no network, only this program's own answers, and the web
 UI isn't served while it runs.
+
+### Before and after from the command line
+
+`local-athena compare` says how a deploy, a rule change or anything else went:
+the logs just before a moment against those just after it, as **Before/after**
+does in the browser.
+
+```bash
+local-athena compare ./logs --at 2026-12-15T14:05Z
+local-athena compare ./logs --at 2026-12-15T14:05Z --window 1h --tables waf_logs,alb_logs
+local-athena compare s3://my-bucket/AWSLogs/... --since 1d --at 2026-12-15T14:05Z --tables all --exit-code
+```
+
+```console
+$ local-athena compare ./logs --at 2026-12-15T14:05Z --tables cloudwatch_logs
+cloudwatch_logs, 30 minutes either side of 2026-12-15 14:05:00 UTC
+Worse after: more errors and 2 new error messages
+  - Events: 125 before, 80 after.
+  - Errors: 1.6% of events before (2 of 125), 16.2% after (13 of 80), most in `/ecs/demo-app`.
+  - Lambda timeouts: 0.0% of Lambda invocations before (0 of 20), 30.8% after (4 of 13).
+  - p95 Lambda duration: 237 ms before, 30.00 s after.
+  …
+```
+
+- After the verdict come the figures either side, what changed most, and the
+  lists the browser has (paths, rules, targets, messages, …).
+- **`--exit-code`** makes it a check for a deploy script: it ends with status
+  1 when any of the logs is worse after, 0 otherwise, and 2 when it couldn't
+  compare. Too few requests to tell is not worse. Give the logs time to
+  arrive first: a load balancer writes them every 5 minutes.
+- **`--window`** is how long before and after (30 minutes unless you say, 5
+  minutes to 24 hours). **`--tables`** picks the logs, or `all` of those with a
+  dashboard. **`--filter key=value`** narrows them by the dashboard's names,
+  but not by how a request turned out (`status`, `action`, `error`), which
+  would decide the answer.
+- **`--format json`** prints it all for a script, and
+  [`--redact`](#redacted-copies) puts labels in place of addresses and names.
+- For a page or Markdown to share, it goes in an incident report:
+  `local-athena report --before-after 2026-12-15T14:05Z`.
 
 ### Replaying a range as a load test
 
@@ -2414,10 +2533,11 @@ file, so a user agent can't add a header line or another target.
 ### What the traffic cost on AWS
 
 The ALB, Classic ELB, CloudFront (standard and real-time) and API Gateway
-dashboards, and the NLB board, have a panel above the lists that estimates
-what the range's traffic cost on AWS, from the access logs alone: the
-total, the cost an hour and a month at that rate, and a line for each load
-balancer, distribution or API, which you click to filter by it. An
+dashboards, and the NLB, WAF and CloudWatch boards, have a panel above the
+lists that estimates what the range's traffic cost on AWS, from the logs
+alone: the total, the cost an hour and a month at that rate, and a line for
+each load balancer, distribution, API, web ACL or log group, which you click
+to filter by it. An
 incident report of the dashboard (**Report**) carries the panel too, with
 what it takes as given. `local-athena cost` prints the same for a range, as
 text or JSON.
@@ -2515,6 +2635,30 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   - **Not counted:** data in (free), the first 100 GB of data out a month
     (free across an account), the API cache's hours, the free tier, and
     what the integrations cost.
+- **AWS WAF** is billed for each request a web ACL inspects ($0.60 a million
+  in most regions), those it blocks too, and for each web ACL ($5 a month).
+  **That changes on 1 February 2027:** web ACLs and their rules then cost
+  nothing, and each resource a web ACL protects is billed instead ($0.01 an
+  hour). Each hour of the range is priced by the model of its day, and the
+  resources are those the logs show requests to. Requests the DDoS
+  protection rule group blocked aren't billed, so aren't counted.
+  - **Not counted, and named under the estimate:** the web ACLs' rules and rule
+    groups ($1 a month each until then; the logs don't say how many there
+    are), CAPTCHA attempts, the fees of Bot Control and the fraud control
+    rule groups, extra capacity and larger bodies, and what a Shield Advanced
+    subscription includes. If the web ACL's logging has a filter, the
+    requests it leaves out are billed and not seen here.
+- **CloudWatch Logs** is billed for each GB of events a log group takes in
+  (us-east-1: $0.50 a GB, and Lambda's logs less in volume). The size is that
+  of the messages; the estimate says what it would be with the 26 bytes an
+  event counts on top. Keeping the logs, and queries, aren't counted. A log
+  group of the Infrequent Access class costs about half: `--logs-price 0.25`.
+- **A Lambda function** is charged with its log group: each `REPORT` line is one
+  request, and its billed duration times the function's memory, in
+  GB-seconds, at the price of x86 functions on demand. A function on Arm
+  costs about 20% less a GB-second, and the logs don't say which it is.
+  Provisioned concurrency, ephemeral storage over 512 MB and streamed
+  responses aren't counted.
 - **The prices are AWS's list prices, built in**, as of December 2026:
   nothing is fetched. A load balancer's region comes from the target group
   or certificate ARNs in its logs, or the S3 path they were read from, and
@@ -2526,13 +2670,18 @@ What the load balancers in alb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
   and HTTP requests) and `--apigw-price REST,HTTP,MESSAGES` (dollars a
   million, such as `3.5,1,1`, and if you like a million connection
   minutes and a GB of data out after them, `3.5,1,1,0.25,0.09`: what you
-  leave off is the list price); every region then gets them.
+  leave off is the list price), `--waf-price REQUESTS` (a million, `0.6`, and
+  if you like a web ACL a month and a protected resource an hour after it,
+  `0.6,5,0.01`), `--logs-price GB` (`0.5`) and `--lambda-price
+  REQUESTS,GB-SECOND` (a million requests, `0.2,0.0000166667`); every region
+  then gets them.
 - **Filters:** a load balancer is billed for all it carries, so only the
-  load balancer (distribution, API) and source filters apply; the panel
+  load balancer (distribution, API, web ACL, log group) and source filters
+  apply; the panel
   names the others it leaves out, and the command refuses them.
 - **What isn't counted:** free tiers, LCU reservations, CloudFront's
   flat-rate plans and savings bundles, data transfer out of the region,
-  data to the origin, AWS WAF, invalidations, CloudFront Functions,
+  data to the origin, invalidations, CloudFront Functions,
   Lambda@Edge and Origin Shield. Hours are counted for the range, part hours
   in part, where AWS bills each hour or part of one. It is an estimate, not
   a bill: the panel's "How this is worked out" says what it takes as given.
@@ -2556,11 +2705,11 @@ What the load balancers in elb_logs cost, 2026-12-15 17:59 to 2026-12-15 23:59 U
 
 #### An alert on cost
 
-`--alert 'cost>2/h'` fires when one load balancer, distribution or API costs
-more than $2 an hour: its estimate over the newest hour of logs, as the panel
+`--alert 'cost>2/h'` fires when one load balancer, distribution, API, web ACL,
+or log group with its Lambda function costs more than $2 an hour: its estimate over the newest hour of logs, as the panel
 works it out, as an hourly rate. `cost>2/h/30m` takes the newest 30 minutes
 instead (a window from 1m to 24h). It watches every table with an estimate,
-NLB logs too, and the alert names the costliest one and how many more are
+NLB, WAF and CloudWatch logs too, and the alert names the costliest one and how many more are
 over:
 
 ```text
@@ -3389,7 +3538,7 @@ these (`all`, the default, is the four; `view` is none):
 Someone added before a right existed keeps the rights they had, so people
 added before `whois` don't have it: `team rights NAME --can all` gives it.
 
-Some things are yours alone: reloading the logs, the [Ask box](#asking-claude-for-a-query),
+Some things are yours alone: reloading the logs, deleting a kept report, the [Ask box](#asking-claude-for-a-query),
 the team list and its log, and [`/metrics`](#prometheus-metrics). Your own
 link works only on `127.0.0.1`, and teammates' links only on the team
 address, so a link that leaks from one can't be used on the other.
@@ -3548,7 +3697,9 @@ mostly run unchanged:
 | Traefik access logs | `traefik_logs` | the common format or JSON: the web table's columns and `router`, `service`, `service_url`, `entrypoint`, `retries`, `request_count`, and for JSON the whole entry as `record` |
 | Cloudflare HTTP requests (Logpush) | `cloudflare_logs` | a JSON object a line, whatever fields the job picked: the web table's columns and `request_id` (the Ray ID), `colo`, `cache_status`, `security_action`, `security_rule_id`, `bot_score`, `country`, `asn`, `zone`, …, and the whole entry as `record` |
 | API Gateway access logs | `apigw_logs` | JSON, by the field names AWS's examples use: `request_id`, `client_ip`, `method`, `path`, `route`, `status`, `response_latency_ms`, `integration_latency_ms`, `integration_status`, `error_message`, `domain_name`, `stage`, …, and the whole entry as `record` (`record->>'yourField'`) |
+| VPC Lattice access logs | `vpc_lattice_logs` | JSON, an entry a request: the web table's columns and `service_id`, `service_network_id`, `target_group_id`, `source_vpc_id`, `destination_vpc_id`, `resolved_user` (who called), `auth_denied_reason`, `failure_reason`, …, and the whole entry as `record` (see [below](#vpc-lattice-and-transit-gateway-logs)) |
 | VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, plus `protocol_name` and `end_time` |
+| Transit Gateway flow logs | `tgw_flow_logs` | the default format or a custom one (read from the header line); `tgw_id`, `tgw_attachment_id`, `tgw_src_vpc_id`, `tgw_dst_vpc_id`, `srcaddr`, `dstaddr`, `dstport`, `flow_direction`, the `packets_lost_…` counts, plus `packets_lost` (all of them), `loss_reason`, `protocol_name`, `end_time`, and `fields` for any field AWS added since (see [below](#vpc-lattice-and-transit-gateway-logs)) |
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
 | AWS Network Firewall | `network_firewall_logs` | alert, flow and TLS logs in one table, `log_type` telling them apart; `firewall_name`, `event_timestamp`, and `event` as a struct as in Athena's `anf_logs` (`event.alert.signature`, `event.netflow.bytes`), plus shortcuts `src_ip`, `dest_ip`, `dest_port`, `proto`, `app_proto`, `action` (`allowed`, `blocked`), `signature_id`, `signature`, `sni`, `packets`, `bytes`, and the whole event as JSON in `event_json` |
 | Route 53 Resolver query logs | `resolver_query_logs` | Athena's `r53_rlogs` columns: `query_name`, `query_type`, `rcode`, `answers` (`answers[1].rdata`), `srcaddr`, `srcids` as a struct (`srcids.instance`), the DNS Firewall's `firewall_rule_action`, …, plus shortcuts `domain` (lower case, no trailing dot), `instance` and `answer_count` |
@@ -3576,8 +3727,8 @@ local-athena ./exports --log-format cloudfront
 (It's `--log-format` because `--format` is the terminal's output format.)
 With a single kind of log, `--table` renames its table. The names it takes
 are `alb`, `alb-conn` (ALB connection logs), `alb-health` (ALB health check logs), `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`,
-`apigw`, `haproxy`, `envoy` (or `istio`), `traefik`, `cloudflare` (or
-`logpush`), `vpc`, `waf`, `netfw` (Network Firewall), `resolver` (Route 53
+`apigw`, `lattice` (VPC Lattice), `haproxy`, `envoy` (or `istio`), `traefik`,
+`cloudflare` (or `logpush`), `vpc`, `tgw` (Transit Gateway), `waf`, `netfw` (Network Firewall), `resolver` (Route 53
 Resolver) and `cloudtrail`.
 
 ### CloudFront real-time logs
@@ -3770,6 +3921,34 @@ lines, whatever the files are called.
   centers (`colo`), and its detail column the security action or cache
   status.
 
+### VPC Lattice and Transit Gateway logs
+
+- **VPC Lattice** (`vpc_lattice_logs`): the access logs of services and service
+  networks, a JSON object for each request. They are HTTP logs, so they get
+  the HTTP dashboard, the trace view, [`5xx` and the other rules](#alerts) and
+  [objectives](#objectives-and-error-budgets), with the services in the picker.
+  - "Where the time goes" splits each request into sending it on, the target,
+    and sending the answer back. `upstream_time` is what is left of `duration`
+    without the other two.
+  - `auth_denied_reason` says which auth policy turned a request away
+    (`Service`, `Network`, `Identity`), and `resolved_user` whose it was. A
+    [redacted copy](#redacted-copies) labels the caller.
+  - A TLS listener passes connections through unread, so theirs have no method,
+    path or status. A Lambda function has no address: its target group stands
+    for it in the targets.
+  - The logs of resource configurations (`VpcLatticeResourceAccessLogs`) are of
+    connections, in another format, and aren't read.
+- **Transit Gateway** (`tgw_flow_logs`): a row for each flow at each attachment,
+  with a [board of its own](#the-transit-gateway-board).
+  - AWS names these files exactly as it does a VPC's flow logs, so local-athena
+    looks into one file of each flow log to tell which it is. Older versions put them
+    in `vpc_flow_logs`; they move at the next start.
+  - A flow that got through is logged at both attachments. To count its bytes
+    once, keep to one side: `WHERE flow_direction IS DISTINCT FROM 'egress'`.
+  - A field local-athena has no column for, such as one AWS adds, is in `fields`
+    under its own name (`fields['some-field']`), and any `packets-lost-…` one
+    among them counts in `packets_lost` and names its own `loss_reason`.
+
 ### CloudWatch Logs events
 
 A [`cloudwatch:`](#straight-from-cloudwatch-logs) group whose events are no
@@ -3931,10 +4110,10 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--sso-url` | the team address | with `--sso-issuer`: the team address as browsers reach it to sign in, if it isn't `--team-url`; its `sso/callback` is the redirect URI |
 | `--sso-verified-claim` | `email_verified` | with `--sso-issuer`: the ID token claim that says the address is verified (Entra ID: `xms_edov`) |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
-| `--redact` | off | redact what `-e`, `--repl`, `export`, `report` and `trace` write, as the browser's [redacted copies](#redacted-copies) are |
+| `--redact` | off | redact what `-e`, `--repl`, `export`, `report`, `compare` and `trace` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
-| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out) |
+| `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price`, `--waf-price`, `--logs-price`, `--lambda-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out); `REQUESTS` (a million) for WAF, then if you like `,WEBACL,RESOURCE` (a month, an hour); `GB` for CloudWatch Logs; `REQUESTS,GB-SECOND` (a million, one) for Lambda |
 | `--realtime-sampling` | all logged | the percent of requests CloudFront's real-time logs sample (1 to 100), so the cost estimate counts them up |
 | `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
@@ -3943,7 +4122,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
 | `--rebuild` | | throw the cache away and import everything again |
 | `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
-| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `waf`, `netfw`, `resolver` or `cloudtrail` |
+| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `lattice`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `tgw`, `waf`, `netfw`, `resolver` or `cloudtrail` |
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cloudfront-realtime-fields` | all 43 | the fields your CloudFront real-time log configuration takes, as `aws cloudfront get-realtime-log-config` lists them (see [CloudFront real-time logs](#cloudfront-real-time-logs)) |
@@ -3963,7 +4142,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
-| `--slo` | | an objective, e.g. `availability=99.9%`, `latency=p95<500ms/7d` or, for another kind of log, `nlb availability=99.9%`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
+| `--slo` | | an objective, e.g. `availability=99.9%`, `latency=p95<500ms/7d` for another kind of log, `nlb availability=99.9%`, or for [a part of one](#objectives-for-a-part-of-the-logs), `cloudwatch function=checkout availability=99%`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack, Teams or Discord webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)); an `s3://` source's `?queue=` has them fetched as they land |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
@@ -3993,8 +4172,8 @@ web UI has it is [below](#commands-while-the-web-ui-is-open).
 
 ### Commands while the web UI is open
 
-The web UI keeps its cache open for as long as it runs. `report`, `trace`,
-`check`, `backtest`, `cost`, `export`, `routes`, `replay`, `-e` and `--repl` on
+The web UI keeps its cache open for as long as it runs. `report`, `compare`,
+`trace`, `check`, `backtest`, `cost`, `export`, `routes`, `replay`, `-e` and `--repl` on
 the same logs then read a copy of it, so a scheduled report works next to a
 running `--follow`:
 

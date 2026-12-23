@@ -142,6 +142,71 @@ func redactTrace(rd *redact.Redactor, t *Trace) {
 	}
 }
 
+// redactComparison redacts a before-and-after comparison in place, in one
+// batch, before its sentences are written: so they say the labels its lists
+// have. newErrs and found are what came up after, for those sentences.
+func redactComparison(rd *redact.Redactor, c *DeployComparison, newErrs []newError, found []finding) {
+	var items []redact.Item
+	var put []func(string)
+	add := func(col, v string, set func(string)) {
+		if v != "" {
+			items, put = append(items, redact.Item{Column: col, Value: v}), append(put, set)
+		}
+	}
+	text := func(col string, p *string) { add(col, *p, func(v string) { *p = v }) }
+	// panel redacts a list's rows: role is the column of row i's cell j.
+	panel := func(p *DashboardPanel, role func(row []any, j int) (col string, ok bool)) {
+		if p == nil || p.Result == nil {
+			return
+		}
+		p.SQL, p.Result.QueryID = "", ""
+		for _, row := range p.Result.Rows {
+			for j, v := range row {
+				s, isText := v.(string)
+				col, ok := role(row, j)
+				if isText && ok {
+					add(col, s, func(v string) { row[j] = v })
+				}
+			}
+		}
+	}
+	own := func(p *DashboardPanel) {
+		panel(p, func(_ []any, j int) (string, bool) { return p.Result.Columns[j], p.Result.Columns[j] != "change" })
+	}
+	own(c.Paths)
+	own(c.Targets)
+	c.NewTargets = slices.Clone(c.NewTargets)
+	for i := range c.NewTargets {
+		text("target", &c.NewTargets[i])
+	}
+	// What changed most: a value is what its filter says.
+	panel(c.Changed, func(row []any, j int) (string, bool) {
+		k, _ := cellOf(c.Changed.Result, row, "filter_key").(string)
+		return k, c.Changed.Result.Columns[j] == "value"
+	})
+	for _, l := range c.Lists {
+		panel(l.Panel, func(_ []any, j int) (string, bool) { return l.Filter, j == 0 })
+	}
+	for i := range c.Figures {
+		text(c.Figures[i].m.who, &c.Figures[i].whoIs)
+	}
+	for i := range newErrs {
+		text("pattern", &newErrs[i].pattern)
+		text("", &newErrs[i].group)
+	}
+	for i := range found {
+		f := &found[i]
+		text("", &f.event)
+		text("actor", &f.actor)
+		text("client_ip", &f.src)
+		text("", &f.resource)
+		text("on_user", &f.onUser)
+	}
+	for i, v := range rd.Batch(items) {
+		put[i](v)
+	}
+}
+
 // unlabel turns the labels a redacted link carries in f back into the
 // values they stand for, by labelling the values of [from, to) with this
 // run's key: a link made here opens the same dashboard here, and nowhere

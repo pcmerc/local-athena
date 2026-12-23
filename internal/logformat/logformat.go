@@ -12,6 +12,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -55,6 +56,9 @@ type Format struct {
 	layout   string
 	byName   func(base string) bool
 	byLines  func(lines []string) bool
+	// alike are the other formats whose files are named as this one's are:
+	// the name says no more than that it is one of them.
+	alike []*Format
 
 	// For formats AWS also delivers as Parquet: the SQL over a read_parquet
 	// relation, and whether a file's column names are this format's.
@@ -116,17 +120,18 @@ func (f *Format) Docs() map[string]string {
 }
 
 // All lists the formats, in the order their tables are listed.
-var All = []*Format{ALB, ALBConnections, ALBHealthChecks, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, HAProxy, Envoy, Traefik, Cloudflare,
-	VPC, WAF, NetworkFirewall, Resolver, CloudTrail, CloudWatch}
+var All = []*Format{ALB, ALBConnections, ALBHealthChecks, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, VPCLattice, HAProxy, Envoy, Traefik, Cloudflare,
+	VPC, TransitGateway, WAF, NetworkFirewall, Resolver, CloudTrail, CloudWatch}
 
 // HTTPLogs names the formats with an HTTP dashboard (a Dash), for messages.
 // CloudFront is both its standard and its real-time logs.
-const HTTPLogs = "ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, HAProxy, Envoy, Traefik, Cloudflare"
+const HTTPLogs = "ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, VPC Lattice, HAProxy, Envoy, Traefik, Cloudflare"
 
 // detectFirst are the formats whose lines another's would also match, so
 // they are looked for first: Traefik's common format is the combined
-// format with more after it.
-var detectFirst = []*Format{Traefik}
+// format with more after it, and a transit gateway's flow logs have a VPC's
+// fields among their own.
+var detectFirst = []*Format{Traefik, TransitGateway}
 
 // ByName finds a format by its short name or an alias.
 func ByName(name string) *Format {
@@ -142,6 +147,10 @@ func ByName(name string) *Format {
 		name = "s3"
 	case "vpc-flow", "vpcflow", "flow":
 		name = "vpc"
+	case "transit-gateway", "transitgateway", "tgw-flow":
+		name = "tgw"
+	case "vpc-lattice", "vpclattice":
+		name = "lattice"
 	case "trail", "ct":
 		name = "cloudtrail"
 	case "nginx", "apache", "httpd", "access":
@@ -180,8 +189,40 @@ func Names() []string {
 	return out
 }
 
+// SharesName reports whether files named as f's are can be another format's.
+func (f *Format) SharesName() bool { return len(f.alike) > 0 }
+
+// among returns f, or the format named alike whose lines these are.
+func (f *Format) among(lines []string) *Format {
+	if g := FromLines(lines); g != nil && slices.Contains(f.alike, g) {
+		return g
+	}
+	return f
+}
+
+// AmongHead returns which of f and the formats named alike a file's first
+// bytes are, as DetectHead reads them; ErrUnknown if there is no line in
+// them to tell by.
+func (f *Format) AmongHead(head []byte) (*Format, error) {
+	return f.amongLines(headLinesFrom(bytes.NewReader(head)))
+}
+
+// AmongFile is AmongHead for a file on this machine.
+func (f *Format) AmongFile(path string) (*Format, error) { return f.amongLines(headLines(path)) }
+
+func (f *Format) amongLines(lines []string, err error) (*Format, error) {
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.TrimSpace(l) != "" }) {
+		return nil, ErrUnknown
+	}
+	return f.among(lines), nil
+}
+
 // FromName returns the format a file's name says it is, or nil when the
-// name alone does not tell.
+// name alone does not tell. For a format that SharesName it is the usual
+// one of those named so.
 func FromName(name string) *Format {
 	base := filepath.Base(filepath.ToSlash(name))
 	if i := strings.LastIndex(base, "/"); i >= 0 {
@@ -245,12 +286,18 @@ var ErrUnknown = errors.New("not a known AWS log format")
 // Detect works out a file's format: from its name when that is decisive,
 // otherwise from its first lines.
 func Detect(path string) (*Format, error) {
-	if f := FromName(path); f != nil {
-		return f, nil
+	named := FromName(path)
+	if named != nil && !named.SharesName() {
+		return named, nil
 	}
 	lines, err := headLines(path)
-	if err != nil {
+	switch {
+	case named != nil && err != nil:
+		return named, nil // its reader says what is wrong with it
+	case err != nil:
 		return nil, err
+	case named != nil:
+		return named.among(lines), nil
 	}
 	if f := FromLines(lines); f != nil {
 		return f, nil

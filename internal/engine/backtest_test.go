@@ -477,7 +477,7 @@ func TestParseBacktestRule(t *testing.T) {
 			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"", "   ", "5xx", "availability=100%", "/a?b=1 5xx>1%", "/x/{id} 5xx>1%", strings.Repeat("/a", 200) + " 5xx>1%", "/a\x01 5xx>1%"} {
+	for _, in := range []string{"", "   ", "5xx", "availability=100%", "/a?b=1 5xx>1%", "/x/{id} 5xx>1%", strings.Repeat("/a", maxBacktestRule/2) + " 5xx>1%", "/a\x01 5xx>1%"} {
 		if rs, err := e.ParseBacktestRule(in); err == nil {
 			t.Errorf("%q: no error (%+v)", in, rs)
 		}

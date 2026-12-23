@@ -557,7 +557,7 @@ func TestAlertReportRequest(t *testing.T) {
 	}
 	r := &alertReports{alertReportSpec: alertReportSpec{on: true, redact: true}, ready: make(chan struct{})}
 	at := func(s string) time.Time { x, _ := time.Parse(time.RFC3339, s); return x }
-	a := engine.AlertChange{Alert: engine.Alert{Rule: "x", Table: "alb_logs"}, Metric: "5xx", Window: 5 * time.Minute, Route: "/api/{n}",
+	a := engine.AlertChange{Alert: engine.Alert{Rule: "x", Table: "alb_logs"}, Metric: "5xx", Window: 5 * time.Minute, About: engine.DashboardFilter{Path: "/api/{n}"},
 		From: at("2026-12-10T14:00:30Z"), To: at("2026-12-10T14:05:30Z")}
 	if _, ok := r.request(a); ok {
 		t.Error("a request before the web UI is up")
@@ -569,7 +569,7 @@ func TestAlertReportRequest(t *testing.T) {
 		q.Filter["path"] != "/api/{n}" || !q.Redact || q.Markdown || q.Table != "alb_logs" {
 		t.Errorf("%+v %v", q, ok)
 	}
-	a.Window, a.Route = 6*time.Hour, ""
+	a.Window, a.About.Path = 6*time.Hour, ""
 	if q, _ = r.request(a); q.From != "2026-12-09T15:00:00Z" || q.Filter != nil {
 		t.Errorf("a long window: %+v", q)
 	}

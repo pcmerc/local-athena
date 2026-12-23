@@ -92,6 +92,11 @@ func checkRedacted(t *testing.T, r *Report) {
 func TestMakeEveryTable(t *testing.T) {
 	page, st := samples(t, "all", 300)
 	n := 0
+	newest, err := engine.ParseTime(fmt.Sprint(st.MaxTime))
+	if err != nil {
+		t.Fatal(err)
+	}
+	around := newest.UTC().Add(-8 * time.Hour).Format(time.RFC3339)
 	for _, tbl := range st.Tables {
 		if !tbl.Dashboard {
 			continue
@@ -99,7 +104,7 @@ func TestMakeEveryTable(t *testing.T) {
 		n++
 		t.Run(tbl.Table, func(t *testing.T) {
 			t.Parallel()
-			r, err := Make(t.Context(), page, Request{Table: tbl.Table, Last: -1})
+			r, err := Make(t.Context(), page, Request{Table: tbl.Table, Last: -1, Around: around, Window: 360})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -110,13 +115,16 @@ func TestMakeEveryTable(t *testing.T) {
 			if !strings.Contains(r.Text, "Incident report: "+tbl.Table+",") || !strings.Contains(r.Text, "<svg") || len(r.Missing) > 0 {
 				t.Errorf("no title or charts, or missing %q", r.Missing)
 			}
-			if r, err = Make(t.Context(), page, Request{Table: tbl.Table, Redact: true, Markdown: true}); err != nil {
+			if r, err = Make(t.Context(), page, Request{Table: tbl.Table, Redact: true, Markdown: true, Around: around, Window: 360}); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.HasPrefix(r.Text, "# Incident report: ") || !strings.HasSuffix(r.Name, ".md") {
 				t.Errorf("Markdown: %s: %.60q", r.Name, r.Text)
 			}
 			checkRedacted(t, r)
+			if strings.Count(r.Text, "\n## Before and after") < 2 {
+				t.Error("no comparison, or none of its lists")
+			}
 		})
 	}
 	if n < 15 {
@@ -183,7 +191,10 @@ func TestMakeRequests(t *testing.T) {
 	if s := make(Request{From: from, To: to, ExplainFrom: iso(3 * time.Hour), ExplainTo: iso(2 * time.Hour)}); !strings.Contains(s, "Explain ") {
 		t.Error("the stretch isn't explained")
 	}
-	red, err := Make(t.Context(), page, Request{From: from, To: to, Redact: true, Filter: map[string]string{"status": "5xx"}})
+	if s := make(Request{From: from, To: to, Around: iso(2 * time.Hour), Window: 45}); !strings.Contains(s, "Before and after "+last.Add(-2*time.Hour).Format("2006-01-02 15:04")+" UTC") || !strings.Contains(s, "45 min either side") || strings.Contains(full, "Before and after") {
+		t.Error("no before and after, or one not asked for")
+	}
+	red, err := Make(t.Context(), page, Request{From: from, To: to, Redact: true, Around: iso(2 * time.Hour), Filter: map[string]string{"status": "5xx"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,6 +211,7 @@ func TestMakeRequests(t *testing.T) {
 	}{
 		{"explain all of it", "inside the report's range", Request{From: from, To: to, ExplainFrom: from, ExplainTo: to}},
 		{"explain outside", "inside the report's range", Request{From: from, To: to, ExplainFrom: iso(50 * time.Hour), ExplainTo: iso(49 * time.Hour)}},
+		{"before and after outside", "is outside the logs", Request{From: from, To: to, Around: "2020-01-01T00:00:00Z"}},
 		{"a filter it can't read", "response-time filter", Request{Filter: map[string]string{"latency": "abc"}}},
 	} {
 		if r, err := Make(t.Context(), page, c.r); err == nil || !strings.Contains(err.Error(), c.want) {

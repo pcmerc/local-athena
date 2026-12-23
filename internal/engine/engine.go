@@ -38,7 +38,7 @@ import (
 var ErrCancelled = errors.New("query cancelled")
 
 // ErrNoLogs means the source holds no log files of a known format.
-var ErrNoLogs = errors.New("no log files (" + logformat.HTTPLogs + ", NLB, ALB connection, WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, CloudTrail or CloudWatch) found")
+var ErrNoLogs = errors.New("no log files (" + logformat.HTTPLogs + ", NLB, ALB connection, WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, CloudTrail or CloudWatch) found")
 
 const (
 	filesTable = "_local_athena_files"
@@ -335,6 +335,10 @@ type Engine struct {
 	silences     []Silence
 	silencesErr  string // why the silences file can't be read
 
+	partMu    sync.Mutex                          // guards the two below
+	partsIn   map[DashboardFilter]map[string]bool // the tables with a part of the logs in them, see partIn
+	partsInAt uint64                              // the generation that is for
+
 	runMu   sync.Mutex
 	running map[string]*runningQuery
 	// Queries run through run, those that failed (not cancelled) and the
@@ -356,6 +360,8 @@ type Engine struct {
 	// first bytes read of those whose name doesn't say what they are.
 	// Load's.
 	remoteFiles map[string]RemoteFile
+	// The kind of log each flow log is, by its ID (see nameFormat). Load's.
+	alikeNames  map[string]*logformat.Format
 	remoteHeads map[string][]byte
 }
 
@@ -418,6 +424,9 @@ func openEngine(opts Options) (*Engine, error) {
 	}
 	sort.SliceStable(e.byRoot, func(i, j int) bool { return len(e.byRoot[i].root) > len(e.byRoot[j].root) })
 	if err := e.findMissingMacros(); err != nil {
+		return nil, err
+	}
+	if err := e.checkSLOParts(); err != nil {
 		return nil, err
 	}
 

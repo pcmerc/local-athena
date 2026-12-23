@@ -35,7 +35,7 @@ func TestCauses(t *testing.T) {
 			"2 of the 4 requests with a 5xx: `stock # is locked`, logged by `/ecs/shop`",
 			"1 of the 4 requests with a 5xx: `template missing`, logged by `/ecs/shop`"}},
 	} {
-		got, err := e.causes(context.Background(), tables[c.table], c.route, c.class, at, at.Add(time.Duration(c.min)*time.Minute), time.UTC)
+		got, err := e.causes(context.Background(), tables[c.table], DashboardFilter{Path: c.route}, c.class, at, at.Add(time.Duration(c.min)*time.Minute), time.UTC)
 		if err != nil {
 			t.Fatalf("%+v: %v", c, err)
 		}

@@ -63,6 +63,7 @@ var digestFigures = map[string][]struct {
 }{
 	"waf":        {{"blocked", "blocked", true}, {"challenged", "challenged", false}, {"counted", "matched by COUNT rules", false}},
 	"vpc":        {{"rejected", "rejected", true}},
+	"tgw":        {{"lost", "flows that lost packets", true}, {"noroute", "with no route", false}, {"blackhole", "to a blackhole route", false}},
 	"netfw":      {{"alerts", "firewall alerts", false}, {"blocked", "blocked", false}},
 	"resolver":   {{"nxdomain", "NXDOMAIN", true}, {"servfail", "SERVFAIL", true}, {"blocked", "blocked by DNS Firewall", false}},
 	"nlb":        {{"failed", "failed handshakes", true}, {"alerts", "TLS alerts", false}},
@@ -77,6 +78,7 @@ var digestFigures = map[string][]struct {
 var digestTops = map[string]struct{ title, expr, cond string }{
 	"waf":        {"Most blocked by", "terminatingruleid", "action = 'BLOCK'"},
 	"vpc":        {"Ports most rejected", "dstport", "action = 'REJECT'"},
+	"tgw":        {"Why packets were lost", "loss_reason", tgwLost},
 	"netfw":      {"Most alerts", "signature", "log_type = 'alert'"},
 	"resolver":   {"Most failed lookups", parentZone, "rcode <> 'NOERROR'"},
 	"nlb":        {"Most failed handshakes", "elb", nlbOutcome + " = 'failed'"},
