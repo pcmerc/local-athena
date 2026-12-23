@@ -12,7 +12,7 @@ func TestHTTPLogs(t *testing.T) {
 	names := map[string]string{
 		"alb": "ALB", "elb": "Classic ELB", "cloudfront": "CloudFront", CloudFrontRealtime.Name: "CloudFront",
 		"s3": "S3 access", "web": "Nginx/Apache", "apigw": "API Gateway", "haproxy": "HAProxy",
-		"envoy": "Envoy", "traefik": "Traefik", "cloudflare": "Cloudflare",
+		"envoy": "Envoy", "traefik": "Traefik", "cloudflare": "Cloudflare", "lattice": "VPC Lattice",
 	}
 	var want []string
 	for _, f := range All {

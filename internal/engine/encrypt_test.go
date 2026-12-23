@@ -323,8 +323,9 @@ func TestRemoteEveryFormat(t *testing.T) {
 	if gets == 0 || remote.prepared != 1 {
 		t.Errorf("%d GETs, prepared %d times", gets, remote.prepared)
 	}
-	// Only the 9 files whose names tell nothing were looked into, once.
-	if remote.heads != 9 || len(slices.Compact(slices.Sorted(slices.Values(remote.headed)))) != 9 {
+	// Only the 9 files whose names tell nothing were looked into, once, and
+	// one of each flow log, whose names are a VPC's and a transit gateway's.
+	if remote.heads != 11 || len(slices.Compact(slices.Sorted(slices.Values(remote.headed)))) != 11 {
 		t.Errorf("%d heads: %v", remote.heads, remote.headed)
 	}
 

@@ -39,13 +39,13 @@ var (
 	ErrBacktestTable = errors.New("alert rules are tested on HTTP logs (" + logformat.HTTPLogs + ")")
 	// ErrBacktestCostTable is returned when there are no logs with a cost
 	// estimate to test a cost rule on.
-	ErrBacktestCostTable = errors.New("cost rules are tested on ALB, NLB, Classic ELB, CloudFront and API Gateway logs")
+	ErrBacktestCostTable = errors.New("cost rules are tested on " + CostLogs + " logs")
 	// ErrBacktestRange: the stretch to replay ends before it starts.
 	ErrBacktestRange = errors.New("the stretch to test over ends before it starts")
 )
 
 const (
-	maxBacktestRule     = 300
+	maxBacktestRule     = 800
 	maxBacktestEpisodes = 200
 	// maxBacktestSpan: at most this much of the newest logs is replayed.
 	maxBacktestSpan = 366 * 24 * time.Hour
@@ -237,9 +237,9 @@ type btRun struct {
 	first, from, to time.Time
 	// lookback: how much before from the windows reach.
 	lookback time.Duration
-	series   map[string]*minuteSeries // by route
-	// thresholds: per route, the latency objectives' thresholds.
-	thresholds map[string][]float64
+	series   map[DashboardFilter]*minuteSeries // by route or part of the logs
+	// thresholds: per route or part of the logs, the latency objectives'.
+	thresholds map[DashboardFilter][]float64
 }
 
 func rfc(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -262,7 +262,7 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 	if lo == nil || hi == nil {
 		return fail("no logs"), nil
 	}
-	b := &btRun{e: e, t: t, rules: rules, quiet: e.opts.AlertQuiet, first: lo.UTC(), series: map[string]*minuteSeries{}, thresholds: map[string][]float64{}}
+	b := &btRun{e: e, t: t, rules: rules, quiet: e.opts.AlertQuiet, first: lo.UTC(), series: map[DashboardFilter]*minuteSeries{}, thresholds: map[DashboardFilter][]float64{}}
 	b.from, b.to = b.first, hi.UTC().Add(time.Microsecond)
 	if !o.From.IsZero() && o.From.After(b.from) {
 		b.from = o.From.UTC()
@@ -288,8 +288,8 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 		case r.slo != nil:
 			b.lookback = max(b.lookback, burnAlerts[r.burn].Long)
 			if r.slo.Kind == "latency" && r.slo.Logs == "" {
-				route := r.slo.Route
-				b.thresholds[route] = append(b.thresholds[route], r.slo.Threshold)
+				k := r.about()
+				b.thresholds[k] = append(b.thresholds[k], r.slo.Threshold)
 			}
 		case r.Metric != "stale" && !r.tellsNew() && r.Metric != "anomaly" && r.Metric != "cost":
 			b.lookback = max(b.lookback, r.Window)
@@ -300,7 +300,7 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 	for _, r := range rules {
 		if r.slo != nil || !r.tellsNew() && r.Metric != "cost" {
 			var err error
-			if all, err = b.minutes(ctx, ""); err != nil {
+			if all, err = b.minutes(ctx, DashboardFilter{}); err != nil {
 				return nil, err
 			}
 			break
@@ -328,7 +328,7 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 			b.replayStale(r, all, res)
 		case r.slo != nil:
 			var ms *minuteSeries
-			if ms, err = b.minutes(ctx, r.slo.Route); err == nil {
+			if ms, err = b.minutes(ctx, r.about()); err == nil {
 				b.replayBurn(r, ms, all, res)
 			}
 		case r.Metric == "p50" || r.Metric == "p95" || r.Metric == "p99":
@@ -336,7 +336,7 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 			addNote(res, "percentiles within 1%")
 		default:
 			var ms *minuteSeries
-			if ms, err = b.minutes(ctx, r.Route); err == nil {
+			if ms, err = b.minutes(ctx, r.about()); err == nil {
 				b.replayCounts(r, ms, all, res)
 			}
 		}
@@ -348,7 +348,7 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 		}
 	}
 	for route, idx := range pct {
-		ms, err := b.minutes(ctx, route)
+		ms, err := b.minutes(ctx, DashboardFilter{Path: route})
 		if err == nil {
 			err = b.replayPercentiles(ctx, route, rules, idx, ms, all, out)
 		}
@@ -399,7 +399,7 @@ func addNote(res *Backtest, s string) {
 
 // ---- minute series ---------------------------------------------------------
 
-// minuteSeries holds one route's figures (every request's, for "") a
+// minuteSeries holds one route's figures, or those of every request, a
 // minute at a time, as running totals: n[i] is the requests in the
 // minutes before start+i.
 type minuteSeries struct {
@@ -446,18 +446,24 @@ func (m *minuteSeries) sum(p []int64, a, b int64) int64 {
 // has says whether minute x has logs.
 func (m *minuteSeries) has(x int64) bool { return m.sum(m.n, x, x+1) > 0 }
 
-// minutes reads a route's minute series, once.
-func (b *btRun) minutes(ctx context.Context, route string) (*minuteSeries, error) {
-	if ms := b.series[route]; ms != nil {
+// minutes reads the minute series of the requests about picks (a route's,
+// one load balancer's; all of them when it is empty), once. A board's holds
+// every rule's own counts.
+func (b *btRun) minutes(ctx context.Context, about DashboardFilter) (*minuteSeries, error) {
+	if b.t.format.Dash == nil {
+		about = DashboardFilter{}
+	}
+	if ms := b.series[about]; ms != nil {
 		return ms, nil
 	}
 	if b.t.format.Dash == nil {
 		ms, err := b.boardMinutes(ctx)
 		if err == nil {
-			b.series[route] = ms
+			b.series[about] = ms
 		}
 		return ms, err
 	}
+	every := about == DashboardFilter{}
 	spec := b.t.format.Dash
 	from := b.from.Add(-b.lookback)
 	if from.Before(b.first) {
@@ -466,26 +472,32 @@ func (b *btRun) minutes(ctx context.Context, route string) (*minuteSeries, error
 	ms := &minuteSeries{start: unixMinute(from), bad: map[float64][]int64{}}
 	last := unixMinute(b.to.Add(-time.Microsecond))
 	size := last - ms.start + 1
-	thr := b.thresholds[route]
+	thr := b.thresholds[about]
 	cols := []string{"epoch_ms(time) // 60000", "count(*)", "count(*) FILTER (WHERE ({status}) >= 500)",
 		"count(*) FILTER (WHERE ({status}) BETWEEN 400 AND 499)", "count(*) FILTER (WHERE ({lat}) >= 0)",
 		"count(*) FILTER (WHERE ({status}) IS NOT NULL)", "{logins}"}
 	for _, x := range thr {
 		cols = append(cols, "count(*) FILTER (WHERE ({lat}) >= 0 AND ({lat}) > "+strconv.FormatFloat(x, 'f', -1, 64)+")")
 	}
-	if route == "" {
+	if every {
 		cols = append(cols, "epoch_us(min(time))", "epoch_us(max(time))")
 	}
-	q, args := b.e.withRouteArg(spec, route, strings.NewReplacer("{t}", b.t.name, "{status}", spec.Status, "{lat}", spec.Latency,
-		"{from}", tsLiteral(from), "{to}", tsLiteral(b.to)).Replace(
-		"SELECT "+strings.Join(cols, ", ")+"\nFROM {t}\nWHERE time >= {from} AND time < {to}{route}\nGROUP BY 1 ORDER BY 1"))
+	// The rule may have come in a request: what it names is bound.
+	var args sqlArgs
+	conds, err := b.e.filterConds(spec, nil, b.t.name, about, args.bind)
+	if err != nil {
+		return nil, err
+	}
+	where := strings.Join(append([]string{"time >= " + tsLiteral(from), "time < " + tsLiteral(b.to)}, conds...), " AND ")
+	q := strings.NewReplacer("{t}", b.t.name, "{status}", spec.Status, "{lat}", spec.Latency).Replace("SELECT "+strings.Join(cols, ", ")+"\nFROM {t}") +
+		"\nWHERE " + where + "\nGROUP BY 1 ORDER BY 1"
 	// Last, so nothing the login paths bring in is read as a placeholder.
 	q = strings.Replace(q, "{logins}", b.e.loginCountsSQL(b.t), 1)
 	raw := make([][]int64, 7+len(thr))
 	for i := range raw {
 		raw[i] = make([]int64, size)
 	}
-	if route == "" {
+	if every {
 		ms.lo, ms.hi = make([]int64, size), make([]int64, size)
 	}
 	rows, err := b.e.db.QueryContext(ctx, q, args...)
@@ -498,7 +510,7 @@ func (b *btRun) minutes(ctx context.Context, route string) (*minuteSeries, error
 	for i := range dest {
 		dest[i] = &vals[i]
 	}
-	if route == "" {
+	if every {
 		dest = append(dest, &vals[1+len(raw)], &vals[2+len(raw)])
 	}
 	for rows.Next() {
@@ -512,7 +524,7 @@ func (b *btRun) minutes(ctx context.Context, route string) (*minuteSeries, error
 		for k := range raw {
 			raw[k][i] = vals[1+k]
 		}
-		if route == "" {
+		if every {
 			ms.lo[i], ms.hi[i] = vals[1+len(raw)], vals[2+len(raw)]
 		}
 	}
@@ -524,7 +536,7 @@ func (b *btRun) minutes(ctx context.Context, route string) (*minuteSeries, error
 	for k, x := range thr {
 		ms.bad[x] = runningTotals(raw[7+k])
 	}
-	b.series[route] = ms
+	b.series[about] = ms
 	return ms, nil
 }
 

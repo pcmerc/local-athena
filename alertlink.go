@@ -2,9 +2,11 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 )
 
 // The links in each alert and digest (--alert-link): the dashboard, on the
-// alert's table and route, over the stretch of the logs it is about, and
+// alert's table and what it is for, over the stretch of the logs it is about, and
 // the report that was kept of it (--alert-report-dir). They hold no token:
 // who opens one needs their own link or sign-in, as for any other page.
 
@@ -109,8 +111,10 @@ func dashboardHash(req report.Request) string {
 		add("from", req.From)
 		add("to", req.To)
 	}
-	if p := req.Filter["path"]; len(p) <= 1000 {
-		add("path", p)
+	for _, k := range slices.Sorted(maps.Keys(req.Filter)) {
+		if v := req.Filter[k]; len(v) <= 1000 {
+			add(k, v)
+		}
 	}
 	if req.ExplainFrom != "" {
 		add("xfrom", req.ExplainFrom)
@@ -123,8 +127,8 @@ func dashboardHash(req report.Request) string {
 // explained against what came before.
 func alertView(a engine.AlertChange) report.Request {
 	req := report.Request{Table: a.Table}
-	if a.Route != "" {
-		req.Filter = map[string]string{"path": a.Route}
+	if f := a.About.Set(); len(f) > 0 {
+		req.Filter = f
 	}
 	if a.To.IsZero() {
 		return req // the newest 24 hours

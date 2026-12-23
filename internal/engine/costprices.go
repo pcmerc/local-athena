@@ -10,10 +10,12 @@ import (
 
 // The list prices cost estimates use, in US dollars, from the AWS Price
 // List (pricing.us-east-1.amazonaws.com): Elastic Load Balancing's and
-// API Gateway's of 2026-12-10, and CloudFront's of 2026-12-18. They are
-// built in, so that an estimate needs no network; --alb-price,
-// --nlb-price, --elb-price, --cloudfront-price and --apigw-price give
-// others.
+// API Gateway's of 2026-12-10, CloudFront's of 2026-12-18, WAF's of
+// 2026-12-03, Lambda's of 2026-12-10 and CloudWatch Logs' of 2026-12-17.
+// WAF's from 1 February 2027 are those AWS announced on 2026-11-23. They
+// are built in, so that an estimate needs no network; --alb-price,
+// --nlb-price, --elb-price, --cloudfront-price, --apigw-price,
+// --waf-price, --logs-price and --lambda-price give others.
 const CostPricesAsOf = "December 2026"
 
 // ALBPrice is what an Application Load Balancer costs in a region: each
@@ -162,6 +164,9 @@ type CostPrices struct {
 	ELB        *ELBPrice        `json:"elb,omitempty"`
 	CloudFront *CloudFrontPrice `json:"cloudfront,omitempty"`
 	APIGW      *APIGWPrice      `json:"apigw,omitempty"`
+	WAF        *WAFPrice        `json:"waf,omitempty"`
+	Logs       *float64         `json:"logs,omitempty"` // CloudWatch Logs, a GB ingested
+	Lambda     *LambdaPrice     `json:"lambda,omitempty"`
 }
 
 // ParseALBPrice reads --alb-price: dollars an hour and an LCU-hour,
@@ -224,12 +229,54 @@ func ParseAPIGWPrice(s string) (*APIGWPrice, error) {
 	return p, nil
 }
 
+// ParseWAFPrice reads --waf-price: dollars a million requests; then, if
+// given, a web ACL a month (until 31 January 2027) and a protected
+// resource an hour (from 1 February 2027), "0.6,5,0.01". What isn't given
+// is the list price.
+func ParseWAFPrice(s string) (*WAFPrice, error) {
+	v, err := pricesBetween(s, 1, 3)
+	if err != nil {
+		return nil, fmt.Errorf("--waf-price: %w: give dollars a million requests, such as 0.6; then, if you like, a web ACL a month and, from 1 February 2027, a protected resource an hour, such as 0.6,5,0.01", err)
+	}
+	p := &WAFPrice{Requests: v[0], WebACL: wafWebACL, Resource: wafResource}
+	if len(v) > 1 {
+		p.WebACL = v[1]
+	}
+	if len(v) > 2 {
+		p.Resource = v[2]
+	}
+	return p, nil
+}
+
+// ParseLogsPrice reads --logs-price: dollars a GB CloudWatch Logs takes
+// in, "0.5".
+func ParseLogsPrice(s string) (*float64, error) {
+	v, err := prices(s, 1)
+	if err != nil {
+		return nil, fmt.Errorf("--logs-price: %w: give dollars a GB of logs taken in, such as 0.5", err)
+	}
+	return &v[0], nil
+}
+
+// ParseLambdaPrice reads --lambda-price: dollars a million requests and a
+// GB-second, "0.2,0.0000166667".
+func ParseLambdaPrice(s string) (*LambdaPrice, error) {
+	v, err := prices(s, 2)
+	if err != nil {
+		return nil, fmt.Errorf("--lambda-price: %w: give dollars a million requests and a GB-second, such as 0.2,0.0000133334 for functions on Arm", err)
+	}
+	return &LambdaPrice{Requests: v[0], GBSecond: []LambdaTier{{Price: v[1]}}}, nil
+}
+
 func prices(s string, n int) ([]float64, error) { return pricesBetween(s, n, n) }
 
 // pricesBetween reads lo to hi prices, comma-separated.
 func pricesBetween(s string, lo, hi int) ([]float64, error) {
 	parts := strings.Split(s, ",")
 	if len(parts) < lo || len(parts) > hi {
+		if hi == 1 {
+			return nil, fmt.Errorf("%q is not one price", s)
+		}
 		if lo == hi {
 			return nil, fmt.Errorf("%q is not %d prices", s, lo)
 		}

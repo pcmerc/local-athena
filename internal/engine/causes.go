@@ -73,9 +73,10 @@ func (e *Engine) findCauses(ctx context.Context, due []causeDue, changes []Alert
 	ctx, cancel := context.WithTimeout(ctx, causesTimeout)
 	defer cancel()
 	type key struct {
-		t            *tableSet
-		route, class string
-		from, to     time.Time
+		t        *tableSet
+		about    DashboardFilter
+		class    string
+		from, to time.Time
 	}
 	found := map[key][]string{}
 	for _, d := range due {
@@ -83,14 +84,11 @@ func (e *Engine) findCauses(ctx context.Context, due []causeDue, changes []Alert
 		st := e.alertState[alertKey(d.rule.Text, d.t.name)]
 		from := st.causesFrom
 		e.alertMu.Unlock()
-		k := key{d.t, d.rule.Route, d.class, from, d.to}
-		if d.rule.slo != nil {
-			k.route = d.rule.slo.Route
-		}
+		k := key{d.t, d.rule.about(), d.class, from, d.to}
 		lines, seen := found[k]
 		if !seen {
 			// Not having found any is no reason to hold up the alert.
-			lines, _ = e.causes(ctx, d.t, k.route, k.class, k.from, k.to, time.UTC)
+			lines, _ = e.causes(ctx, d.t, k.about, k.class, k.from, k.to, time.UTC)
 			found[k] = lines
 		}
 		if len(lines) == 0 {
@@ -109,12 +107,11 @@ func (e *Engine) findCauses(ctx context.Context, due []causeDue, changes []Alert
 	}
 }
 
-// causes says what is behind the requests of a class (causeClass) to route
-// ("" for any) in [from, to) of t, a line each, times in loc: nil when no
+// causes says what is behind the requests of a class (causeClass) that f
+// picks (all of them, when empty) in [from, to) of t, a line each, times in loc: nil when no
 // other logs here say. What comes from the logs is in backticks, cut short,
 // with what looks like a secret in a message hidden.
-func (e *Engine) causes(ctx context.Context, t *tableSet, route, class string, from, to time.Time, loc *time.Location) ([]string, error) {
-	f := DashboardFilter{Path: route}
+func (e *Engine) causes(ctx context.Context, t *tableSet, f DashboardFilter, class string, from, to time.Time, loc *time.Location) ([]string, error) {
 	var out []string
 	var failed error // one search failing leaves the other's
 	if class != "slow" {

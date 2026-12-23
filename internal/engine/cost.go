@@ -49,18 +49,23 @@ import (
 // HTTPS request. Its real-time logs are estimated the same way, scaled up
 // by --realtime-sampling, with the charge for each log line.
 //
-// API Gateway bills requests and WebSocket messages: see apigwCost.
+// API Gateway bills requests and WebSocket messages: see apigwCost. AWS
+// WAF bills requests, web ACLs and what they protect: see wafCost. And
+// CloudWatch Logs the events it takes in, with Lambda's invocations: see
+// cwCost.
 
 // costKinds are the tables a cost estimate knows, by format.
 var costKinds = map[string]string{"alb": "alb", "nlb": "nlb", "elb": "elb", "cloudfront": "cloudfront",
-	"cloudfront-realtime": "cloudfront", "apigw": "apigw"}
+	"cloudfront-realtime": "cloudfront", "apigw": "apigw", "waf": "waf", "cloudwatch": "cloudwatch"}
+
+// CostLogs are the logs with a cost estimate, for people.
+const CostLogs = "ALB, NLB, Classic ELB, CloudFront, API Gateway, WAF and CloudWatch"
 
 // CostKind is the estimate a table of this format gets ("alb", "nlb",
-// "elb", "cloudfront" or "apigw"), or "".
+// "elb", "cloudfront", "apigw", "waf" or "cloudwatch"), or "".
 func CostKind(format string) string { return costKinds[format] }
 
-// CostTables are the tables a cost estimate is made for: ALB, NLB, Classic
-// ELB, CloudFront (and its real-time) and API Gateway logs.
+// CostTables are the tables a cost estimate is made for: those of CostLogs.
 func (e *Engine) CostTables() []string {
 	var out []string
 	for _, t := range e.tablesNow() {
@@ -71,11 +76,10 @@ func (e *Engine) CostTables() []string {
 	return out
 }
 
-// costable says whether a table gets an estimate: one with a dashboard,
-// or NLB logs, which have none.
+// costable says whether a table gets an estimate: one of a kind that has
+// one, with the HTTP dashboard or a board.
 func costable(t *tableSet) bool {
-	k := CostKind(t.format.Name)
-	return k != "" && (t.format.Dash != nil || k == "nlb")
+	return CostKind(t.format.Name) != "" && (t.format.Dash != nil || boards[t.format.Name] != nil)
 }
 
 // albIdle is the idle timeout a connection stays open for after its last
@@ -89,7 +93,7 @@ const (
 
 // Cost is an estimate of what the traffic in a range cost.
 type Cost struct {
-	Kind  string `json:"kind"` // alb, nlb, elb, cloudfront or apigw
+	Kind  string `json:"kind"` // alb, nlb, elb, cloudfront, apigw, waf or cloudwatch
 	Table string `json:"table"`
 	From  string `json:"from"`
 	To    string `json:"to"`
@@ -99,7 +103,8 @@ type Cost struct {
 	Total    float64 `json:"total"`
 	PerHour  float64 `json:"per_hour"`
 	PerMonth float64 `json:"per_month"`
-	// Items are the load balancers or distributions, costliest first.
+	// Items are the load balancers, distributions, APIs, web ACLs or log
+	// groups, costliest first.
 	Items []CostItem `json:"items"`
 	// Series is the cost of each hour of the range.
 	Series []CostHour `json:"series"`
@@ -168,6 +173,22 @@ type CostItem struct {
 	Connections int64   `json:"connections,omitempty"`
 	ConnMinutes float64 `json:"connection_minutes,omitempty"`
 	MinuteCost  float64 `json:"minute_cost,omitempty"`
+
+	// WAF: the web ACLs of the name and the resources they protect, and
+	// what those cost by the hour (FeeCost); the requests billed (Billed)
+	// and their cost (RequestCost), and that of the challenges served.
+	WebACLs       int     `json:"web_acls,omitempty"`
+	Resources     int64   `json:"resources,omitempty"`
+	FeeCost       float64 `json:"fee_cost,omitempty"`
+	ChallengeCost float64 `json:"challenge_cost,omitempty"`
+
+	// CloudWatch: a log group's events, their Bytes and LogCost; and when
+	// it is a Lambda function's, its invocations, their GB-seconds, and
+	// what the two cost, RequestCost and ComputeCost.
+	Events      int64   `json:"events,omitempty"`
+	Invocations int64   `json:"invocations,omitempty"`
+	GBSeconds   float64 `json:"gb_seconds,omitempty"`
+	ComputeCost float64 `json:"compute_cost,omitempty"`
 }
 
 // CostRegion is a distribution's traffic from one CloudFront pricing region.
@@ -205,7 +226,7 @@ var nlbDims = []string{dimNewConns, dimActive, dimBytes}
 // filters asked for.
 type costTarget struct {
 	tbl      *tableSet
-	spec     *logformat.Dash // nil for NLB logs
+	spec     *logformat.Dash // nil for a board's logs
 	from, to time.Time
 	filter   DashboardFilter
 }
@@ -214,8 +235,8 @@ type costTarget struct {
 // distribution) and source filters as conditions on the table, those an
 // estimate applies, with their values bound as parameters in args.
 func (e *Engine) costScope(ctx context.Context, req DashboardRequest, args *sqlArgs) (*costTarget, []string, error) {
-	// NLB logs have a board, not the HTTP dashboard: their own range, and
-	// only the load balancer and source filters.
+	// A board's logs: their own range, and only the filters that pick what
+	// is billed, the board's group (or a Lambda function), and the source.
 	for _, t := range e.tablesNow() {
 		if req.Table == "" || !strings.EqualFold(req.Table, t.name) || t.format.Dash != nil || !costable(t) {
 			continue
@@ -229,7 +250,12 @@ func (e *Engine) costScope(ctx context.Context, req DashboardRequest, args *sqlA
 		}
 		var conds []string
 		if req.Filter.Group != "" {
-			conds = append(conds, "elb = "+args.bind(req.Filter.Group))
+			conds = append(conds, boards[t.format.Name].group+" = "+args.bind(req.Filter.Group))
+		}
+		if fn := boards[t.format.Name].filters["function"]; fn != "" && req.Filter.Function != "" {
+			conds = append(conds, fn+" = "+args.bind(req.Filter.Function))
+			// Applied, so not one of those left out.
+			req.Filter.Function = ""
 		}
 		if conds, err = e.sourceCond(conds, req.Filter.Source, args.bind); err != nil {
 			return nil, nil, err
@@ -252,7 +278,7 @@ func (e *Engine) costScope(ctx context.Context, req DashboardRequest, args *sqlA
 }
 
 // Cost estimates what the traffic of req's table cost in req's range: of
-// the load balancer or distribution its filter picks, or all of them. Only
+// the load balancer, distribution or other its filter picks, or all of them. Only
 // that filter (and the source) is applied: the rest are named in Ignored.
 // It is nil, with no error, for a table with no estimate.
 func (e *Engine) Cost(ctx context.Context, req DashboardRequest) (*Cost, error) {
@@ -283,6 +309,10 @@ func (e *Engine) costOf(ctx context.Context, sc *costTarget, conds []string, arg
 		err = e.cloudFrontCost(ctx, c, sc, where, args)
 	case "apigw":
 		err = e.apigwCost(ctx, c, sc, where, args)
+	case "waf":
+		err = e.wafCost(ctx, c, sc, where, args)
+	case "cloudwatch":
+		err = e.cwCost(ctx, c, sc, where, args)
 	}
 	if err != nil {
 		return nil, err

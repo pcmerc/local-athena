@@ -45,8 +45,9 @@ var alertRe = regexp.MustCompile(`^\s*([A-Za-z0-9]+)\s*([<>])\s*([0-9]*\.?[0-9]+
 // requests<100/10m, logins>50/5m (failed logins) or stale>20m; suspects (each new scanner, prober or
 // fake crawler in the newest 15 minutes of logs) or suspects/1h; newpaths
 // (each path answered in the newest 15 minutes that no earlier log line
-// went to) or newpaths/1h; cost>2/h (a load balancer or distribution
-// costing over $2 an hour, over the newest hour of logs) or cost>2/h/30m;
+// went to) or newpaths/1h; cost>2/h (a load balancer, distribution,
+// API, web ACL or log group costing over $2 an hour, over the newest hour of
+// logs) or cost>2/h/30m;
 // or anomaly (outside the normal range for 15 minutes), anomaly:p95/30m. A
 // route may come first, with a space: /checkout p95>500ms.
 func ParseAlertRule(s string) (AlertRule, error) {
@@ -72,7 +73,7 @@ func ParseAlertRule(s string) (AlertRule, error) {
 	case "newpaths":
 		return AlertRule{}, fmt.Errorf("alert %q: newpaths watches every path of a table; leave the route out", strings.TrimSpace(s))
 	case "cost":
-		return AlertRule{}, fmt.Errorf("alert %q: cost watches each load balancer or distribution, which is billed for all it carries; leave the route out", strings.TrimSpace(s))
+		return AlertRule{}, fmt.Errorf("alert %q: cost watches each load balancer, distribution or API, which is billed for all it carries; leave the route out", strings.TrimSpace(s))
 	}
 	r.Route, r.Text = route, route+" "+r.Text
 	return r, nil
@@ -232,13 +233,13 @@ type AlertChange struct {
 	// times: from the start of what the rule looked at when it started
 	// firing to just past the newest log entry now. Zero when unknown.
 	// Metric is the rule's, Window how much it looks at each time, and Route
-	// the path it is about, "" for every request.
+	// what it is about: a route, or a part of the logs.
 	// Nth is the rule's place among them, from 1.
 	From, To time.Time
 	Nth      int
 	Metric   string
 	Window   time.Duration
-	Route    string
+	About    DashboardFilter
 }
 
 // addStretches fills in what changes are about.
@@ -251,10 +252,7 @@ func (e *Engine) addStretches(changes []AlertChange) {
 				continue
 			}
 			changes[i].Nth = n + 1
-			changes[i].Metric, changes[i].Window, changes[i].Route = r.Metric, r.Window, r.Route
-			if r.slo != nil {
-				changes[i].Route = r.slo.Route
-			}
+			changes[i].Metric, changes[i].Window, changes[i].About = r.Metric, r.Window, r.about()
 			break
 		}
 		if st := e.alertState[alertKey(c.Rule, c.Table)]; st != nil && !st.logTo.IsZero() {

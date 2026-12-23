@@ -178,7 +178,7 @@ func (e *Engine) detectFile(ctx context.Context, p string) (*logformat.Format, e
 	if e.remoteSource(p) == nil {
 		return logformat.Detect(p)
 	}
-	if f := logformat.FromName(p); f != nil {
+	if f := e.nameFormat(ctx, p); f != nil {
 		return f, nil
 	}
 	head, err := e.remoteHead(ctx, p)

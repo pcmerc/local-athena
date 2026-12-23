@@ -63,8 +63,8 @@ var version = "dev"
 
 const usage = `local-athena: query AWS logs with SQL, locally: load balancer (ALB,
 NLB, Classic), CloudFront (standard and real-time), S3 server access, API
-Gateway, VPC Flow Logs, WAF, Network Firewall, Route 53 Resolver and
-CloudTrail; Nginx and Apache access logs; and HAProxy, Envoy (Istio),
+Gateway, VPC Lattice, VPC and Transit Gateway flow logs, WAF, Network
+Firewall, Route 53 Resolver and CloudTrail; Nginx and Apache access logs; and HAProxy, Envoy (Istio),
 Traefik and Cloudflare logs: from folders, S3, or CloudWatch Logs log
 groups.
 
@@ -76,8 +76,9 @@ Usage:
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
   local-athena replay <source> --base URL > replay.js  a k6 load test that sends a range's requests again
-  local-athena cost <source> [flags]                  what load balancers', CloudFront's or API Gateway's traffic cost on AWS, at list prices
+  local-athena cost <source> [flags]                  what load balancers, CloudFront, API Gateway, WAF, CloudWatch Logs and Lambda cost on AWS, at list prices
   local-athena report <source> [flags]                write the web UI's incident report to a file, without a browser
+  local-athena compare <source> --at TIME [flags]     how the logs did before and after a deploy or a rule change
   local-athena trace <source> --id ID [flags]         follow one request through every log, printed or saved as a report
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
@@ -93,9 +94,10 @@ into a cache; later runs import only new files. Each file's format is
 worked out from its name or first lines, and each format gets its own
 table: alb_logs, alb_connection_logs, alb_health_check_logs, nlb_logs,
 elb_logs, cloudfront_logs, cloudfront_realtime_logs, s3_access_logs,
-web_logs, apigw_logs, haproxy_logs, envoy_logs, traefik_logs,
-cloudflare_logs, vpc_flow_logs, waf_logs, network_firewall_logs,
-resolver_query_logs and cloudtrail_logs; a log group of any other kind goes to cloudwatch_logs.
+web_logs, apigw_logs, vpc_lattice_logs, haproxy_logs, envoy_logs,
+traefik_logs, cloudflare_logs, vpc_flow_logs, tgw_flow_logs, waf_logs,
+network_firewall_logs, resolver_query_logs and cloudtrail_logs; a log group
+of any other kind goes to cloudwatch_logs.
 cloudwatch:GROUP reads a log group, cloudwatch:PREFIX* every group whose
 name starts with PREFIX, in --region (or the AWS profile's region): new
 events are pulled into --cache-dir on every run. CloudTrail calls that change
@@ -241,6 +243,7 @@ type cli struct {
 	cost      bool // the cost command: print what the traffic cost on AWS, then exit
 	report    bool // the report command: write the web UI's incident report, then exit
 	trace     bool // the trace command: follow one request through the logs, then exit
+	compare   bool // the compare command: the logs before and after a moment, then exit
 	exportTo  string
 	overwrite bool
 
@@ -251,6 +254,8 @@ type cli struct {
 	replayFilter                                                           listFlag
 	reportCompare, reportExplain, reportAs                                 string
 	traceID, traceTime, traceClient                                        string
+	compareAt, compareWindow                                               string
+	exitCode                                                               bool
 	compression                                                            string
 	tablesOnly                                                             string
 	followEvery                                                            time.Duration
@@ -292,6 +297,9 @@ type cli struct {
 	elbPrice    string
 	cfPrice     string
 	apigwPrice  string
+	wafPrice    string
+	logsPrice   string
+	lambdaPrice string
 	rtSampling  int
 	redact      bool
 
@@ -307,7 +315,7 @@ type cli struct {
 // command is whether this run is one of the commands that do one thing and
 // exit, rather than the web UI or the terminal.
 func (c cli) command() bool {
-	return c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.report || c.trace
+	return c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.report || c.trace || c.compare
 }
 
 // once is whether this run only reads the logs: it can work beside another
@@ -355,10 +363,10 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer or distribution costing over $2 an hour over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); repeat it or separate rules with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer, distribution, API, web ACL, or log group with its Lambda function, costing over $2 an hour over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); repeat it or separate rules with commas")
 	fs.BoolVar(&c.alertCauses, "alert-causes", true, "with --alert, --slo or --digest: an alert on 5xx, 4xx or latency, and the digest, also say what is behind the failed or slow requests, when those logs are here too: the errors your applications logged for them in CloudWatch Logs (cut short, and what looks like a secret hidden), and the targets failing their health checks; --alert-causes=false leaves it out, here and in what --notify sends")
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
-	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; a kind of log first (nlb, alb-conn, alb-health, resolver, cloudtrail or cloudwatch) is an objective for those logs: 'nlb availability=99.9%' (TLS handshakes that succeed), 'cloudwatch availability=99%' (Lambda runs that don't fail), 'cloudwatch latency=p95<3s'; the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
+	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; a kind of log first (nlb, alb-conn, alb-health, tgw, resolver, cloudtrail or cloudwatch) is an objective for those logs: 'nlb availability=99.9%' (TLS handshakes that succeed), 'cloudwatch availability=99%' (Lambda runs that don't fail), 'cloudwatch latency=p95<3s'; key=value before the objective makes it for that part of the logs alone: 'cloudwatch function=checkout availability=99%', 'group=app/web/50dc6c495c0c9188 availability=99.9%' (one load balancer); the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack, Teams or Discord webhook, or any other HTTPS URL as JSON (slack:, teams:, discord: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.alertReport, "alert-report", "", "with --follow and --alert, --slo or --digest: make the incident report the page's Report menu saves for each alert, when it starts and when it resolves, and for each table of the digest, and attach it to what --notify email: sends; `full`, with everything as logged, or redacted, as the page's redacted reports are; add ,md for Markdown instead of a page. The other destinations' messages link to the report, or name its file, with --alert-report-dir")
 	fs.StringVar(&c.alertReportDir, "alert-report-dir", "", "with --alert-report: keep the reports in this `folder` (made if it isn't there), which the web UI lists, and link to each in the messages, or name it where they have no link (see --alert-link)")
@@ -382,7 +390,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.metrics, "metrics", false, "serve Prometheus metrics at /metrics (web UI only), behind a bearer token of their own that reads nothing else")
 	fs.StringVar(&c.metricsToken, "metrics-token", "", "where /metrics' bearer `token` comes from: env:NAME or a file holding it (default: a new one each run, printed at start); turns on --metrics")
 	fs.BoolVar(&c.athenaCost, "athena-cost", false, "with -e or --repl: after each query, print about what it would cost on Amazon Athena over the same files in S3 (the web UI always shows it)")
-	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl, export, report or trace: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, and user agents, query strings and cookies are left out")
+	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl, export, report, trace or compare: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, and user agents, query strings and cookies are left out")
 	fs.Float64Var(&c.athenaPrice, "athena-price", engine.DefaultAthenaPrice, "Athena's `price` in dollars a TB scanned, for the cost estimates (it differs in some regions)")
 	fs.StringVar(&c.albPrice, "alb-price", "", "the ALB `prices` the cost panel and the cost command use, in dollars an hour and an LCU-hour, such as 0.0225,0.008 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
 	fs.StringVar(&c.nlbPrice, "nlb-price", "", "the NLB `prices` the cost command uses, in dollars an hour and an NLCU-hour, such as 0.0225,0.006 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
@@ -390,6 +398,10 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.cfPrice, "cloudfront-price", "", "the CloudFront `prices` the cost panel and the cost command use, in dollars a GB out and 10,000 HTTPS and HTTP requests, such as 0.085,0.01,0.0075 (default: AWS's pay-as-you-go list prices of "+engine.CostPricesAsOf+", by each edge location's region and volume)")
 	fs.StringVar(&c.apigwPrice, "apigw-price", "", "the API Gateway `prices` the cost panel and the cost command use, in dollars a million REST API requests, HTTP API requests and WebSocket messages, such as 3.5,1,1; "+
 		"then, if you like, a million WebSocket connection minutes and a GB of data out, such as 3.5,1,1,0.25,0.09 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each API's region and the month's count)")
+	fs.StringVar(&c.wafPrice, "waf-price", "", "the AWS WAF `prices` the cost panel and the cost command use, in dollars a million requests, such as 0.6; "+
+		"then, if you like, a web ACL a month (until 31 January 2027) and a protected resource an hour (from 1 February 2027), such as 0.6,5,0.01 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each web ACL's region)")
+	fs.StringVar(&c.logsPrice, "logs-price", "", "the CloudWatch Logs `price` the cost panel and the cost command use, in dollars a GB taken in, such as 0.5, or 0.25 for the Infrequent Access class (default: AWS's list prices of "+engine.CostPricesAsOf+", by each log group's region)")
+	fs.StringVar(&c.lambdaPrice, "lambda-price", "", "the Lambda `prices` the cost panel and the cost command use, in dollars a million requests and a GB-second, such as 0.2,0.0000133334 for functions on Arm (default: AWS's list prices of "+engine.CostPricesAsOf+" for x86 functions, by each one's region and the month's count)")
 	fs.IntVar(&c.rtSampling, "realtime-sampling", 0, "the `percent` of requests CloudFront's real-time logs sample (their configuration's sampling rate, 1 to 100), so the cost panel and the cost command count them up: with 10, each line is 10 requests (default: they hold every request)")
 	fs.BoolVar(&c.ask, "ask", false, "web UI: an Ask box that turns a question in plain English into SQL with Claude, for you to read and run; sends the question and the tables' column names, types and descriptions to the Anthropic API (never a row of the logs), with ANTHROPIC_API_KEY or the sign-in that \"ant auth login\" saved")
 	fs.StringVar(&c.teamAddr, "team", "", "team mode: also serve the web UI at this `address` (such as :8643, or 192.168.1.20:8643), over HTTPS only, to the people on the team list (local-athena team add NAME), each with a link of their own and the rights you gave them; every request there goes to an access log")
@@ -514,7 +526,7 @@ func run(args []string) error {
 		case "check":
 			return runCheck(args[1:])
 		case "backtest":
-			return runBacktestCommand(args[1:])
+			return runOrTwo(args[1:], "backtest")
 		case "export":
 			return runMain(args[1:], "export")
 		case "routes":
@@ -527,6 +539,8 @@ func run(args []string) error {
 			return runMain(args[1:], "report")
 		case "trace":
 			return runMain(args[1:], "trace")
+		case "compare":
+			return runOrTwo(args[1:], "compare")
 		case "cache":
 			return runCache(args[1:])
 		case "notify-test":
@@ -549,10 +563,10 @@ func run(args []string) error {
 	return runMain(args, "")
 }
 
-// runBacktestCommand is the backtest command: exit 0 once the rules are
-// replayed, 2 when the logs can't be.
-func runBacktestCommand(args []string) error {
-	err := runMain(args, "backtest")
+// runOrTwo is the backtest or compare command: exit 0 once it has its
+// answer, 2 when the logs can't give one (1 is an answer too).
+func runOrTwo(args []string, mode string) error {
+	err := runMain(args, mode)
 	var ce codeError
 	if err == nil || errors.As(err, &ce) || errors.Is(err, flag.ErrHelp) {
 		return err
@@ -561,9 +575,9 @@ func runBacktestCommand(args []string) error {
 }
 
 // runMain runs local-athena in mode: "" (the UI or the terminal), "check",
-// "backtest", "export", "routes", "replay", "cost", "report" or "trace".
+// "backtest", "export", "routes", "replay", "cost", "report", "trace" or "compare".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace"}
+	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", compare: mode == "compare"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -624,6 +638,14 @@ func runMain(args []string, mode string) error {
 			printFlags(fs)
 		}
 		c.traceFlags(fs)
+	}
+	if c.compare {
+		fs.Init("local-athena compare", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), compareUsage)
+			printFlags(fs)
+		}
+		c.compareFlags(fs)
 	}
 	pos, err := parseArgs(fs, args)
 	if err != nil {
@@ -780,6 +802,10 @@ func runMain(args []string, mode string) error {
 		}
 	case c.trace:
 		if err := checkTrace(c); err != nil {
+			return err
+		}
+	case c.compare:
+		if err := checkCompare(c); err != nil {
 			return err
 		}
 	case c.follow || len(c.alerts) > 0 || c.digest != "" || len(c.notify) > 0:
@@ -1206,6 +1232,9 @@ func runMain(args []string, mode string) error {
 	if c.trace {
 		return runTrace(ctx, os.Stdout, e, saved, c)
 	}
+	if c.compare {
+		return runCompare(ctx, os.Stdout, e, st, c)
+	}
 	if c.backtest {
 		return runBacktest(ctx, os.Stdout, e, c)
 	}
@@ -1476,9 +1505,11 @@ func (c *cli) exportFlags(fs *flag.FlagSet) {
 }
 
 // costPrices are --alb-price, --nlb-price, --elb-price,
-// --cloudfront-price and --apigw-price, nil for none.
+// --cloudfront-price, --apigw-price, --waf-price, --logs-price and
+// --lambda-price, nil for none.
 func (c cli) costPrices() (*engine.CostPrices, error) {
-	if c.albPrice == "" && c.nlbPrice == "" && c.elbPrice == "" && c.cfPrice == "" && c.apigwPrice == "" {
+	if c.albPrice == "" && c.nlbPrice == "" && c.elbPrice == "" && c.cfPrice == "" && c.apigwPrice == "" &&
+		c.wafPrice == "" && c.logsPrice == "" && c.lambdaPrice == "" {
 		return nil, nil
 	}
 	p := &engine.CostPrices{}
@@ -1508,13 +1539,28 @@ func (c cli) costPrices() (*engine.CostPrices, error) {
 			return nil, err
 		}
 	}
+	if c.wafPrice != "" {
+		if p.WAF, err = engine.ParseWAFPrice(c.wafPrice); err != nil {
+			return nil, err
+		}
+	}
+	if c.logsPrice != "" {
+		if p.Logs, err = engine.ParseLogsPrice(c.logsPrice); err != nil {
+			return nil, err
+		}
+	}
+	if c.lambdaPrice != "" {
+		if p.Lambda, err = engine.ParseLambdaPrice(c.lambdaPrice); err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
 }
 
 // checkRedactAndCost checks --redact and --athena-price.
 func checkRedactAndCost(c cli) error {
-	if c.redact && c.execute == "" && !c.repl && !c.export && !c.report && !c.trace {
-		return errors.New("--redact is for -e, --repl, export, report and trace: in the web UI, reports, downloads and links have a Redacted choice of their own")
+	if c.redact && c.execute == "" && !c.repl && !c.export && !c.report && !c.trace && !c.compare {
+		return errors.New("--redact is for -e, --repl, export, report, trace and compare: in the web UI, reports, downloads and links have a Redacted choice of their own")
 	}
 	if !(c.athenaPrice > 0 && c.athenaPrice <= 1000) {
 		return errors.New("--athena-price: dollars a TB scanned, more than 0 and at most 1000")
@@ -2503,7 +2549,7 @@ func checkTeam(c cli) error {
 		}
 	}
 	if c.command() || c.execute != "" || c.repl {
-		return errors.New("--team shares the web UI: leave it out with check, backtest, export, routes, replay, cost, report, trace, -e and --repl")
+		return errors.New("--team shares the web UI: leave it out with check, backtest, export, routes, replay, cost, report, trace, compare, -e and --repl")
 	}
 	if (c.teamCert == "") != (c.teamKey == "") {
 		return errors.New("--team-cert and --team-key go together: the certificate and its key")
@@ -2534,7 +2580,7 @@ func teamAddress(c cli) string {
 // checkAsk refuses --ask where there is no web UI to ask from.
 func checkAsk(c cli) error {
 	if c.ask && (c.command() || c.execute != "" || c.repl) {
-		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, replay, cost, report, trace, -e and --repl")
+		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, replay, cost, report, trace, compare, -e and --repl")
 	}
 	return nil
 }

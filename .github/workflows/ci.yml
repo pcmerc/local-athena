@@ -59,8 +59,9 @@ jobs:
             SELECT (SELECT count(*) FROM alb_logs) AS alb, (SELECT count(*) FROM nlb_logs) AS nlb,
                    (SELECT count(*) FROM elb_logs) AS elb, (SELECT count(*) FROM cloudfront_logs) AS cloudfront,
                    (SELECT count(*) FROM s3_access_logs) AS s3, (SELECT count(*) FROM vpc_flow_logs) AS vpc,
-                   (SELECT count(*) FROM waf_logs) AS waf" | tee out.txt
-          tail -n1 out.txt | awk -F, 'NF != 7 { exit 1 } { for (i = 1; i <= NF; i++) if ($i < 400) exit 1 }'
+                   (SELECT count(*) FROM waf_logs) AS waf, (SELECT count(*) FROM tgw_flow_logs) AS tgw,
+                   (SELECT count(*) FROM vpc_lattice_logs) AS lattice" | tee out.txt
+          tail -n1 out.txt | awk -F, 'NF != 9 { exit 1 } { for (i = 1; i <= NF; i++) if ($i < 400) exit 1 }'
       - name: Release Docker image from this binary
         run: |
           mkdir -p "$RUNNER_TEMP/bin/amd64"
@@ -90,6 +91,32 @@ jobs:
           dist/local-athena.exe "$RUNNER_TEMP/demo" -e "SELECT count(*) FROM alb_logs" --format csv
           # Second run uses the cache: nothing new to import.
           dist/local-athena.exe "$RUNNER_TEMP/demo" -e "SELECT count(DISTINCT source_file) FROM alb_logs" --format csv
+      - run: go test ./...
+        env:
+          CGO_ENABLED: "1"
+
+  # The test suite on macOS, as a release's Apple silicon build is made: its
+  # file system and DuckDB library are others than Linux's.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go build -trimpath -o dist/local-athena .
+        env:
+          CGO_ENABLED: "1"
+      - name: Smoke test
+        run: |
+          dist/local-athena version
+          dist/local-athena sample "$RUNNER_TEMP/demo" --rows 500
+          dist/local-athena "$RUNNER_TEMP/demo" -e "SELECT count(*) FROM alb_logs" --format csv
+          # Second run uses the cache: nothing new to import.
+          dist/local-athena "$RUNNER_TEMP/demo" -e "SELECT count(DISTINCT source_file) FROM alb_logs" --format csv 2>&1 | tee out.txt
+          grep -q "(0 new)" out.txt
       - run: go test ./...
         env:
           CGO_ENABLED: "1"

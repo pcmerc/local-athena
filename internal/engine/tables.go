@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -132,7 +133,7 @@ func (e *Engine) classify(ctx context.Context, files []string, known map[string]
 		var f *logformat.Format
 		switch {
 		case forced != nil:
-			if byName := logformat.FromName(p); byName != nil && byName != forced {
+			if byName := e.nameFormat(ctx, p); byName != nil && byName != forced {
 				stats.unknown(p) // plainly another format's file
 				continue
 			}
@@ -142,12 +143,12 @@ func (e *Engine) classify(ctx context.Context, files []string, known map[string]
 			// an older version may have taken the file for another kind
 			// (ALB connection logs were read as access logs before they
 			// had a table of their own). loadTables then moves it.
-			if f = logformat.FromName(p); f == nil {
+			if f = e.nameFormat(ctx, p); f == nil {
 				f = logformat.ByName(known[p])
 			}
 		}
 		if f == nil {
-			f = logformat.FromName(p)
+			f = e.nameFormat(ctx, p)
 		}
 		if f == nil {
 			if size, _, err := e.fileStat(p); err == nil && size == 0 {
@@ -169,6 +170,47 @@ func (e *Engine) classify(ctx context.Context, files []string, known map[string]
 		groups[f] = append(groups[f], p)
 	}
 	return groups
+}
+
+// flowLogOf is the flow log a file is of, by its name.
+var flowLogOf = regexp.MustCompile(`_vpcflowlogs_[^_/]+_(fl-[0-9A-Za-z]+)_`)
+
+// nameFormat is logformat.FromName, and where that name is one two kinds of
+// log share (a VPC's flow logs and a transit gateway's), the one p is. Every
+// file of a flow log is the same kind, so one look into the first of them
+// does for all: a bucket has thousands.
+func (e *Engine) nameFormat(ctx context.Context, p string) *logformat.Format {
+	f := logformat.FromName(p)
+	if f == nil || !f.SharesName() {
+		return f
+	}
+	key := p
+	if m := flowLogOf.FindStringSubmatch(p); m != nil {
+		key = m[1]
+	}
+	if g := e.alikeNames[key]; g != nil {
+		return g
+	}
+	var g *logformat.Format
+	var err error
+	if e.remoteSource(p) == nil {
+		g, err = f.AmongFile(p)
+	} else {
+		var head []byte
+		if head, err = e.remoteHead(ctx, p); err == nil {
+			g, err = f.AmongHead(head)
+		}
+	}
+	if err != nil {
+		// Reading it says what is wrong with one that can't be looked into.
+		// An empty one says nothing. The flow log's next file may.
+		return f
+	}
+	if e.alikeNames == nil {
+		e.alikeNames = map[string]*logformat.Format{}
+	}
+	e.alikeNames[key] = g
+	return g
 }
 
 // detectParquet tells the format of a Parquet file by its column names. It

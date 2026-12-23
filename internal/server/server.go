@@ -272,6 +272,8 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/reports", s.api(anyone, s.reportList))
 	mux.HandleFunc("GET /api/reports/{name}", s.api(anyone, s.reportInfo))
 	mux.HandleFunc("POST /api/reports/{name}", s.reportFile)
+	// The links in everyone's messages stop working with it: the owner's call.
+	mux.HandleFunc("DELETE /api/reports/{name}", s.api(ownerOnly, s.reportDelete))
 	mux.HandleFunc("GET /api/queries", s.api(anyone, s.listQueries))
 	mux.HandleFunc("GET /api/queries/{name}", s.api(anyone, s.getQuery))
 	mux.HandleFunc("PUT /api/queries/{name}", s.api(canQueries, s.saveQuery))
@@ -1057,8 +1059,8 @@ func (s *Server) suggestRoutes(r *http.Request) (any, error) {
 	return d, err
 }
 
-// cost is what the dashboard range's traffic cost on AWS, for ALB, NLB,
-// Classic ELB and CloudFront tables: {"cost": null} for the others.
+// cost is what the dashboard range's traffic cost on AWS, for the tables
+// that get an estimate (engine.CostLogs): {"cost": null} for the others.
 func (s *Server) cost(r *http.Request) (any, error) {
 	var req engine.DashboardRequest
 	if err := decode(r, &req); err != nil {

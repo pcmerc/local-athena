@@ -78,7 +78,7 @@ func TestAlerts(t *testing.T) {
 		t.Fatalf("OnAlert told %d", len(told))
 	}
 	// What each is about: what its rule looked at, by the logs' own times.
-	if c := changes[0]; !c.From.Equal(newest.Add(-5*time.Minute)) || !c.To.Equal(newest.Add(time.Microsecond)) || c.Nth != 1 || c.Metric != "5xx" || c.Window != 5*time.Minute || c.Route != "" {
+	if c := changes[0]; !c.From.Equal(newest.Add(-5*time.Minute)) || !c.To.Equal(newest.Add(time.Microsecond)) || c.Nth != 1 || c.Metric != "5xx" || c.Window != 5*time.Minute || c.About != (DashboardFilter{}) {
 		t.Errorf("5xx is about %+v", c)
 	}
 	if c := changes[1]; !c.From.Equal(newest.Add(-10*time.Minute)) || c.Nth != 3 || c.Window != 10*time.Minute {

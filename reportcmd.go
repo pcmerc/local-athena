@@ -33,7 +33,8 @@ Markdown to paste into a ticket. Schedule it, or attach it.
 The range is the last 24 hours of the logs unless --last, or --from and
 --to, say otherwise; --filter and --compare work as the dashboard's do,
 and --explain adds what stands out in a stretch of the range against the
-rest of it. --tables picks the logs: one report each, for one table or
+rest of it. --before-after adds how the logs did either side of a deploy
+or any other moment (local-athena compare prints that alone). --tables picks the logs: one report each, for one table or
 several (all for every one with a dashboard); without it, the logs the
 dashboard opens with.
 
@@ -46,6 +47,7 @@ redacted copies do. The file's name is printed on stdout.
 Examples:
   local-athena report ./logs
   local-athena report ./logs --from 2026-12-10T14:00Z --to 2026-12-10T15:00Z --explain 2026-12-10T14:20Z/2026-12-10T14:35Z
+  local-athena report ./logs --last 3h --before-after 2026-12-10T14:05Z --as md
   local-athena report ./logs --last 7d --compare week --slo availability=99.9% --out reports/
   local-athena report ./logs --tables alb_logs,cloudwatch_logs --last 3h --filter source=prod --out reports/
   local-athena report s3://my-alb-logs/AWSLogs/123456789012/elasticloadbalancing/ --since 2d --redact --out ticket.md
@@ -61,6 +63,8 @@ func (c *cli) reportFlags(fs *flag.FlagSet) {
 	fs.Var(&c.replayFilter, "filter", "narrow the range as the dashboard does, as `key=value`: path=/orders/{n}, status=5xx, group, target, client_ip, source…, by the names in the dashboard's address; repeatable")
 	fs.StringVar(&c.reportCompare, "compare", "", "the `period` to compare the range with: previous (the default, the one just before), day or week (the same hours a day or a week earlier), or the UTC time it starts at")
 	fs.StringVar(&c.reportExplain, "explain", "", "a `stretch` of the range to explain, as START/END in UTC: what stands out in it against the rest")
+	fs.StringVar(&c.compareAt, "before-after", "", "a UTC `time` to compare the logs before and after, such as a deploy's: 2026-12-10T14:05Z")
+	fs.StringVar(&c.compareWindow, "window", "", "how `long` either side --before-after compares, from 5m to 24h (default 30m)")
 	fs.StringVar(&c.tablesOnly, "tables", "", "the `tables` to report on, comma-separated, a report each, or all (default: the one the dashboard opens with)")
 	fs.StringVar(&c.replayOut, "out", "", "the `file` to write, or a folder to put it in (it ends in / or is there already), or - for stdout (default: this folder)")
 	fs.StringVar(&c.reportAs, "as", "", "html for a page, with the charts, or md for Markdown (default: what --out ends in, else html)")
@@ -169,6 +173,16 @@ func reportRequest(c cli) (report.Request, error) {
 			return req, errors.New("--explain: the stretch's end must come after its start")
 		}
 	}
+	if c.compareAt != "" {
+		if req.Around, err = utc("before-after", c.compareAt); err != nil {
+			return req, err
+		}
+	} else if c.compareWindow != "" {
+		return req, errors.New("--window is how long either side of --before-after's time: give that too")
+	}
+	if req.Window, err = parseWindow(c.compareWindow); err != nil {
+		return req, err
+	}
 	as := strings.ToLower(strings.TrimSpace(c.reportAs))
 	if as == "" && !reportFolderOrNone(c.replayOut) {
 		as = strings.ToLower(strings.TrimPrefix(filepath.Ext(c.replayOut), "."))
@@ -231,27 +245,9 @@ func runReport(ctx context.Context, w io.Writer, e *engine.Engine, saved *querie
 	if err != nil {
 		return err
 	}
-	var charted []string
-	for _, t := range st.Tables {
-		if t.Dashboard {
-			charted = append(charted, t.Table)
-		}
-	}
-	if len(charted) == 0 {
-		return engine.ErrNoDashboard
-	}
-	tables := c.reportTables()
-	switch {
-	case len(tables) == 0:
-		tables = []string{""}
-	case slices.Contains(tables, "all"):
-		tables = charted
-	default:
-		for _, t := range tables {
-			if !slices.ContainsFunc(charted, func(x string) bool { return strings.EqualFold(x, t) }) {
-				return fmt.Errorf("--tables: no dashboard for %s (those here: %s)", termsafe.Line(t), strings.Join(charted, ", "))
-			}
-		}
+	tables, err := chartedTables(st, c)
+	if err != nil {
+		return err
 	}
 	port := c.port
 	if port == 0 {

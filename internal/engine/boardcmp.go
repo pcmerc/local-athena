@@ -59,6 +59,7 @@ var compareLists = map[string][]struct {
 }{
 	"waf":        {{"rule", "Rules", false}, {"path", "Paths", false}},
 	"vpc":        {{"port", "Ports", false}, {"client_ip", "Sources", false}},
+	"tgw":        {{"dest", "Destinations", false}, {"attachment", "Attachments", false}},
 	"netfw":      {{"rule", "Signatures", false}, {"client_ip", "Sources", false}},
 	"resolver":   {{"domain", "Domains", false}, {"client_ip", "Clients", false}},
 	"nlb":        {{"host", "Server names", true}, {"dest", "Targets", true}},
@@ -85,7 +86,7 @@ func (f DashboardFilter) withoutOutcome() DashboardFilter {
 }
 
 // compareBoard fills in out for a board, comparing [from, at) with [at, to).
-func (e *Engine) compareBoard(ctx context.Context, sc *dashScope, out *DeployComparison, from, at, to time.Time) error {
+func (e *Engine) compareBoard(ctx context.Context, sc *dashScope, out *DeployComparison, from, at, to time.Time, redacted bool) error {
 	b, t := sc.board, sc.tbl.name
 	rules, bad, times := boardRules[b.kind], boardBad[b.kind], boardTimes[b.kind]
 	out.Kind, out.Unit, out.TimeName = b.kind, rules.unit, times.name
@@ -193,6 +194,9 @@ func (e *Engine) compareBoard(ctx context.Context, sc *dashScope, out *DeployCom
 		if !known[f.key()] {
 			fresh = append(fresh, f)
 		}
+	}
+	if redacted {
+		redactComparison(e.opts.Redactor, out, newErrs, fresh)
 	}
 	out.judgeBoard(at.Sub(from), to.Sub(at), times.many, newErrs, fresh)
 	return nil

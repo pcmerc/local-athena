@@ -177,7 +177,7 @@ LIMIT `+strconv.Itoa(digestPaths)))
 	}
 	if dt.S5xx > 0 && !e.opts.NoAlertCauses {
 		// The digest stands without them.
-		if dt.Causes, _ = e.causes(ctx, t, "", "5xx", from, to, to.Location()); ctx.Err() != nil {
+		if dt.Causes, _ = e.causes(ctx, t, DashboardFilter{}, "5xx", from, to, to.Location()); ctx.Err() != nil {
 			return dt, ctx.Err()
 		}
 	}

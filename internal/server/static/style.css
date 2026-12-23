@@ -421,8 +421,8 @@ select {
 .slos { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(250px * var(--ts)), 1fr)); gap: 10px; margin-top: 10px; }
 .slo { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
 .slo.bad { border-color: var(--danger); }
-.slo.route { cursor: pointer; }
-.slo.route:hover, .slo.route:focus-visible { background: var(--panel-2); }
+.slo.part { cursor: pointer; }
+.slo.part:hover, .slo.part:focus-visible { background: var(--panel-2); }
 .slo .label { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: calc(12px * var(--ts)); font-weight: 550; }
 .slo .value { font-size: calc(20px * var(--ts)); font-weight: 650; font-variant-numeric: tabular-nums; margin: 2px 0 6px; }
 .slo .sub { color: var(--muted); font-size: calc(11.5px * var(--ts)); margin-top: 6px; }

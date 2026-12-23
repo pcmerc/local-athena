@@ -514,6 +514,7 @@ func TestDetect(t *testing.T) {
 		"E2EXAMPLE123.2019-11-14-20.f0d49c9b.gz":                                        "cloudfront",
 		"2019-02-06-00-00-38-E568B2907131C0C0":                                          "s3",
 		"123_vpcflowlogs_us-east-1_fl-1234abcd_20180620T1620Z_fe123456.log.gz":          "vpc",
+		"123_VpcLatticeAccessLogs_us-east-1_sn-0123_20261201T1620Z_fe12.json.gz":        "lattice",
 		"123_waflogs_us-east-1_my-acl_20200624T1950Z_1a2b3c4d.log.gz":                   "waf",
 		"111122223333_CloudTrail_us-east-1_20261201T1035Z_aBcD.json.gz":                 "cloudtrail",
 		"111122223333_CloudTrail-Insight_us-east-1_20261201T1035Z_aBcD.json.gz":         "cloudtrail",
@@ -534,6 +535,8 @@ func TestDetect(t *testing.T) {
 	}{
 		{[]string{lineFull}, "alb"}, {connLines, "alb-conn"}, {connLines[2:], "alb-conn"}, {healthLines, "alb-health"}, {healthLines[2:3], "alb-health"}, {healthLines[3:4], "alb-health"}, {healthLines[4:], ""}, {elbLines, "elb"}, {nlbLines, "nlb"}, {s3Lines, "s3"},
 		{cloudFrontLines, "cloudfront"}, {vpcLines, "vpc"}, {vpcCustomLines, "vpc"}, {wafLines, "waf"},
+		{tgwLines, "tgw"}, {tgwLines[1:], "tgw"}, {tgwCustomLines, "tgw"}, {latticeLines, "lattice"}, {latticeLines[2:], "lattice"},
+		{[]string{"version account-id srcaddr dstaddr flow-direction traffic-path"}, "vpc"},
 		{cloudTrailLines, "cloudtrail"}, {cloudTrailOther, "cloudtrail"}, {cloudTrailDigest, ""},
 		{webLines, "web"}, {webLines[3:], "web"}, {apigwLines, "apigw"}, {apigwExport, "apigw"}, {apigwRecords, "apigw"},
 		{[]string{`{"requestId":"x","note":"no method or route"}`}, ""},
@@ -705,7 +708,8 @@ func TestSampleEveryFormat(t *testing.T) {
 			t.Fatalf("%s: %v", ts.Table, err)
 		}
 		tot := d.Panels["totals"].Result
-		// The boards' incidents: a botnet the WAF blocks, a port scan, an
+		// The boards' incidents: a botnet the WAF blocks, a port scan, a
+		// transit gateway's route that leads nowhere, an
 		// instance's calls home the firewall blocks, the same instance
 		// sending data out in DNS lookups, an NLB's expired certificate, a
 		// client's on the ALB, a target that fails its health checks, calls
@@ -717,6 +721,8 @@ func TestSampleEveryFormat(t *testing.T) {
 			bad = "blocked"
 		case "vpc":
 			bad, all = "rejected", "flows"
+		case "tgw":
+			bad, all = "blackhole", "flows"
 		case "netfw":
 			bad, all = "blocked", "events"
 		case "resolver":

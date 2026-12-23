@@ -62,6 +62,8 @@ type DashboardFilter struct {
 
 	TargetGroup string `json:"target_group,omitempty"` // ALB health checks: a target group's name
 	Node        string `json:"node,omitempty"`         // ALB health checks: the load balancer node that made them
+	Attachment  string `json:"attachment,omitempty"`   // Transit Gateway: an attachment's ID
+	VPC         string `json:"vpc,omitempty"`          // Transit Gateway: a VPC at either end
 }
 
 // LatencyEdges split response times, in seconds, into the latency
@@ -527,7 +529,7 @@ func (f DashboardFilter) check() error {
 		{"domain", f.Domain}, {"response code", f.Rcode}, {"record type", f.QType}, {"listener", f.Listener},
 		{"service", f.Service}, {"API call", f.Event}, {"caller", f.Actor}, {"region", f.Region}, {"error", f.Error},
 		{"level", f.Level}, {"function", f.Function}, {"log stream", f.Stream}, {"message", f.Pattern}, {"request ID", f.Request},
-		{"target group", f.TargetGroup}, {"load balancer node", f.Node},
+		{"target group", f.TargetGroup}, {"load balancer node", f.Node}, {"attachment", f.Attachment}, {"VPC", f.VPC},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err

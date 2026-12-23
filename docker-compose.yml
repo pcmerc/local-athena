@@ -36,7 +36,8 @@
 # logs every minute, unless FOLLOW=false. In .env, which git ignores here:
 #
 #   ALERT         rules to watch, separated by commas: 5xx>2%, /checkout p95>500ms, waf blocked>10%
-#   SLO           objectives, the same way: availability=99.9%, /checkout latency=p95<500ms, nlb availability=99.9%
+#   SLO           objectives, the same way: availability=99.9%, /checkout latency=p95<500ms, nlb availability=99.9%,
+#                 cloudwatch function=checkout availability=99% (one function, load balancer, …)
 #   NOTIFY        where to send them, one or several with a space between: a Slack, Teams or Discord
 #                 webhook (or any https:// URL, as JSON), pagerduty:KEY, opsgenie:KEY, email:ops@example.com
 #   DIGEST        also send a summary of the last day at this time: 09:00 Europe/Berlin (UTC without a zone)

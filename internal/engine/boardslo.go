@@ -13,6 +13,7 @@ import (
 //
 //	nlb availability=99.9%          connections that finish their TLS handshake
 //	resolver availability=99.95%    DNS queries that get an answer
+//	tgw availability=99.99%         flows that lose no packets
 //	cloudwatch availability=99%/7d  Lambda runs that don't fail
 //	cloudwatch latency=p95<3s       Lambda runs under 3 seconds
 //
@@ -42,6 +43,10 @@ var boardSLOs = map[string]boardSLO{
 	"alb-health": {
 		unit: "health checks", bad: healthFailed,
 		good: "passing", went: "failed",
+	},
+	"tgw": {
+		unit: "flows", bad: tgwLost,
+		good: "without lost packets", went: "that lost packets",
 	},
 	// A name that doesn't exist is an answer, and what DNS Firewall blocks
 	// is blocked on purpose.
@@ -108,7 +113,7 @@ func parseBoardSLO(s string) (o SLO, ok bool, err error) {
 	if strings.HasPrefix(m[2], "/") {
 		return bad("a route is for HTTP logs, without a kind of log before it")
 	}
-	if o, err = parseSLO(m[2]); err != nil {
+	if o, err = parsePartSLO(kind, m[2]); err != nil {
 		return SLO{}, true, fmt.Errorf("%s: %w", kind, err)
 	}
 	if _, has := boardTimes[kind]; !has && o.Kind == "latency" {

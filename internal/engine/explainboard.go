@@ -96,6 +96,7 @@ func boardFiltered(f DashboardFilter) map[string]bool {
 		"service": f.Service != "", "event": f.Event != "", "actor": f.Actor != "", "region": f.Region != "", "error": f.Error != "",
 		"level": f.Level != "", "function": f.Function != "", "stream": f.Stream != "", "pattern": f.Pattern != "",
 		"target": f.Target != "", "target_group": f.TargetGroup != "", "node": f.Node != "",
+		"attachment": f.Attachment != "", "vpc": f.VPC != "",
 	}
 }
 

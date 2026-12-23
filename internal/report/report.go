@@ -65,8 +65,12 @@ type Request struct {
 	Compare string
 	// ExplainFrom and ExplainTo are a stretch to explain, in RFC 3339.
 	ExplainFrom, ExplainTo string
-	Redact                 bool
-	Markdown               bool
+	// Around is a moment, in RFC 3339, to compare before and after; and
+	// Window the minutes either side of it, 0 for the usual half hour.
+	Around   string
+	Window   int
+	Redact   bool
+	Markdown bool
 }
 
 // A TraceRequest says which request to report on: by its ID, or by its time
@@ -125,7 +129,7 @@ func (b *browser) run(r Request) (*Report, error) {
 		filter = map[string]string{}
 	}
 	err := b.show("dashboard", "#dash-error", r.Redact, "dash", map[string]any{"table": r.Table, "last": r.Last, "from": r.From, "to": r.To,
-		"filter": filter, "compare": r.Compare, "xfrom": r.ExplainFrom, "xto": r.ExplainTo})
+		"filter": filter, "compare": r.Compare, "xfrom": r.ExplainFrom, "xto": r.ExplainTo, "deploy": r.Around, "dwin": r.Window})
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +141,11 @@ func (b *browser) run(r Request) (*Report, error) {
 		// The page closes an explanation that has nothing to compare with.
 		if t, err = b.text("#explain"); err != nil || t == "" {
 			return nil, errors.Join(err, errors.New("the stretch to explain must be inside the report's range, and not all of it"))
+		}
+	}
+	if r.Around != "" {
+		if t, err := b.text("#deploy-cmp .panel-error"); err != nil || t != "" {
+			return nil, errors.Join(err, says(t))
 		}
 	}
 	var missing []string

@@ -14,14 +14,14 @@ import (
 
 // Boards are the dashboard of logs that aren't HTTP responses: what AWS WAF
 // decided about each request, which network flows a VPC accepted or
-// rejected, what Network Firewall's rules alerted on, the DNS lookups Route
+// rejected, what a transit gateway passed on or lost, what Network Firewall's rules alerted on, the DNS lookups Route
 // 53 Resolver answered, the connections load balancers took, the API calls
 // CloudTrail recorded and the events in CloudWatch Logs. They share the HTTP dashboard's time range, comparison,
 // filters, links, events and pinned panels; their figures and panels are
 // their own.
 
 // boardLogs names the logs that have a board, for messages.
-const boardLogs = "AWS WAF, VPC Flow Logs, Network Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs"
+const boardLogs = "AWS WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs"
 
 // boardSpec is what a board knows of its table.
 type boardSpec struct {
@@ -134,7 +134,7 @@ var boardFilters = []struct{ key, what string }{
 	{"domain", "domain"}, {"rcode", "response code"}, {"qtype", "record type"}, {"listener", "listener"},
 	{"service", "service"}, {"event", "API call"}, {"actor", "caller"}, {"region", "region"}, {"error", "error"},
 	{"level", "level"}, {"function", "function"}, {"stream", "log stream"}, {"pattern", "message"}, {"request", "request ID"},
-	{"target_group", "target group"}, {"node", "load balancer node"},
+	{"target_group", "target group"}, {"node", "load balancer node"}, {"attachment", "attachment"}, {"vpc", "VPC"},
 }
 
 // boardQueries are the boards' queries, by kind.
@@ -200,6 +200,10 @@ func (f DashboardFilter) boardValue(key string) string {
 		return f.TargetGroup
 	case "node":
 		return f.Node
+	case "attachment":
+		return f.Attachment
+	case "vpc":
+		return f.VPC
 	}
 	return ""
 }
@@ -304,6 +308,8 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
     OR coalesce(list_contains(json_extract_string(nonterminatingmatchingrules, '$[*].ruleId'), %s), false)
     OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].nonTerminatingMatchingRules[*].ruleId'), %s), false)
     OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].terminatingRule.ruleId'), %s), false))`, lit(v), lit(v), lit(v), lit(v)))
+		case "vpc":
+			w = append(w, tgwVPCWhere(v, lit))
 		case "label":
 			w = append(w, "coalesce(list_contains(list_transform(labels, lambda l: l.name), "+lit(v)+"), false)")
 		default:
