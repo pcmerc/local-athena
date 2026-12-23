@@ -23,7 +23,8 @@ import (
 //
 //   - only a teammate's link works: the owner's (the per-run token) is
 //     refused, and so is a teammate's link on the owner's address;
-//   - everyone can see the dashboards, boards, traces and saved queries;
+//   - everyone can see the dashboards, boards, traces, saved queries and the
+//     reports kept for alerts;
 //     running their own SQL (read-only SQL only: one SELECT, safe
 //     functions), adding timeline notes, saving queries for everyone and
 //     whois lookups (which send an address to its registry) are rights
@@ -320,11 +321,14 @@ func (s *Server) ListenTeam(addr string, cert *team.Cert) error {
 }
 
 // TeamURL is the address teammates open (with their token after #token=),
-// or "" without team mode. On every address, it names this computer's
-// first private network address.
+// or "" without team mode: TeamAddress, or else, on every address, this
+// computer's first private network address.
 func (s *Server) TeamURL() string {
 	if s.teamListener == nil {
 		return ""
+	}
+	if s.TeamAddress != "" {
+		return s.TeamAddress
 	}
 	return teamURL(s.teamHost, strconv.Itoa(s.teamListener.Addr().(*net.TCPAddr).Port))
 }

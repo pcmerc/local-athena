@@ -25,8 +25,8 @@ const teamUsage = `Usage: local-athena team <command> [flags]
 Who the web UI is shared with in team mode (local-athena ./logs --team :8643).
 Each person gets a link of their own, shown once when it is made: send it
 to them privately, as it is how local-athena knows them. Only a hash of it
-is kept. Everyone can see the dashboards, boards, traces and saved queries;
---can gives more, as some of:
+is kept. Everyone can see the dashboards, boards, traces, saved queries and
+the reports kept for alerts; --can gives more, as some of:
 
   sql      run their own SQL in the SQL view, read-only (one SELECT, under
            the same lockdown as yours: no files but the logs, no network,
@@ -212,7 +212,7 @@ func rightsText(rights []string) string {
 
 // printSignIn says how p, who signs in, reaches the team address.
 func printSignIn(w io.Writer, store *team.Store, p team.Person) {
-	addr := store.Address()
+	addr := teamAddressOf(store)
 	if addr == "" {
 		addr = "the team address (local-athena prints it when started with --team)"
 	}
@@ -228,11 +228,28 @@ func quoteName(name string) string {
 	return fmt.Sprintf("%q", name)
 }
 
+// envTeamAddress is the team address the environment gives a local-athena
+// started in it, such as this container's web UI.
+func envTeamAddress() string {
+	return teamAddress(cli{teamURL: os.Getenv(envPrefix + "TEAM_URL"), ssoURL: os.Getenv(envPrefix + "SSO_URL")})
+}
+
+// teamAddressOf is the team address, for links: the environment's, or the
+// one last served on; "" before the first.
+func teamAddressOf(store *team.Store) string {
+	if a := envTeamAddress(); a != "" {
+		return a
+	}
+	return store.Address()
+}
+
 func printLink(w io.Writer, store *team.Store, token string) {
 	fmt.Fprintln(w, "Their link, shown this once (send it to them privately: whoever has it is them):")
-	if addr := store.Address(); addr != "" {
+	if addr := teamAddressOf(store); addr != "" {
 		fmt.Fprintf(w, "  %s\n", server.TeamLink(addr, token))
-		fmt.Fprintln(w, "(That is the address local-athena --team last served on; if it has changed, put the new one before #token=.)")
+		if envTeamAddress() == "" {
+			fmt.Fprintln(w, "(That is the address local-athena --team last served on; if it has changed, put the new one before #token=.)")
+		}
 		return
 	}
 	fmt.Fprintf(w, "  https://THIS-COMPUTER:8643/#token=%s\n", token)
@@ -326,11 +343,12 @@ type teamStart struct {
 	addr  string
 	// ssoSecretFile: the client secret's file is readable by others.
 	ssoSecretFile bool
+	inContainer   bool
 }
 
 // startTeam opens the team folder, its access log and the certificate,
 // for srv to serve the team address with.
-func startTeam(c cli, srv *server.Server, sources []engine.Source) (*teamStart, error) {
+func startTeam(c cli, srv *server.Server, sources []engine.Source, inContainer bool) (*teamStart, error) {
 	store, err := team.Open(c.teamDir)
 	if err != nil {
 		return nil, err
@@ -348,9 +366,15 @@ func startTeam(c cli, srv *server.Server, sources []engine.Source) (*teamStart, 
 	}
 	var cert *team.Cert
 	if c.teamCert != "" {
-		cert, err = team.LoadCert(c.teamCert, c.teamKey)
+		cert, err = team.LoadCert(c.teamCert, c.teamKey, inContainer)
 	} else {
 		names := team.LocalNames()
+		if inContainer {
+			// The container's own name and address are new with each
+			// container, and nobody outside uses them: with them in it, the
+			// certificate, which teammates check, would be new each time too.
+			names = []string{"localhost", "127.0.0.1", "::1"}
+		}
 		if host, _, err := net.SplitHostPort(c.teamAddr); err == nil && host != "" {
 			names = append(names, host)
 		}
@@ -365,7 +389,7 @@ func startTeam(c cli, srv *server.Server, sources []engine.Source) (*teamStart, 
 		return nil, fmt.Errorf("cannot open the team's access log: %w", err)
 	}
 	srv.Team, srv.TeamLog = store, log
-	return &teamStart{srv: srv, store: store, log: log, cert: cert}, nil
+	return &teamStart{srv: srv, store: store, log: log, cert: cert, inContainer: inContainer}, nil
 }
 
 // outsideSources returns an error if path is in one of the served folders.
@@ -462,8 +486,10 @@ func (t *teamStart) report() {
 	if t.cert.Warning != "" {
 		eprintln("  warning: " + t.cert.Warning)
 	}
-	if host, port, err := net.SplitHostPort(t.addr); err == nil {
+	if host, port, err := net.SplitHostPort(t.addr); err == nil && t.srv.TeamAddress == "" {
 		switch {
+		case t.inContainer:
+			eprintln("  note: that is the container's own address: say where teammates reach it with --team-url https://…, for their links and the certificate to go by")
 		case isLoopbackHost(host):
 			eprintln("  note: the team address is on loopback, so only this computer can reach it")
 		case host == "" || host == "0.0.0.0" || host == "::":

@@ -47,7 +47,8 @@ ENV LOCAL_ATHENA_CONTAINER=1 \
     LOCAL_ATHENA_NO_BROWSER=true \
     LOCAL_ATHENA_CACHE_DIR=/cache \
     LOCAL_ATHENA_QUERIES=/cache/queries \
-    LOCAL_ATHENA_ALLOWLIST=/cache/allowlist.txt
+    LOCAL_ATHENA_ALLOWLIST=/cache/allowlist.txt \
+    LOCAL_ATHENA_TEAM_DIR=/cache/team
 WORKDIR /data
 EXPOSE 8642
 ENTRYPOINT ["/usr/local/bin/local-athena"]

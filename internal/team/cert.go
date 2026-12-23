@@ -64,9 +64,14 @@ func Fingerprint(der []byte) string {
 }
 
 // LoadCert loads a certificate and its key from PEM files, as from a CA or
-// mkcert.
-func LoadCert(certPath, keyPath string) (*Cert, error) {
+// mkcert. It warns of a key others can read: its group too, unless
+// groupReads says that is how it is shared with this process (a container,
+// which runs as another user).
+func LoadCert(certPath, keyPath string, groupReads bool) (*Cert, error) {
 	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if errors.Is(err, fs.ErrPermission) && runtime.GOOS != "windows" {
+		return nil, fmt.Errorf("cannot load the team certificate: %w (local-athena runs as user %d)", err, os.Getuid())
+	}
 	if err != nil {
 		return nil, fmt.Errorf("cannot load the team certificate: %w", err)
 	}
@@ -75,8 +80,12 @@ func LoadCert(certPath, keyPath string) (*Cert, error) {
 		return nil, fmt.Errorf("cannot read the team certificate: %w", err)
 	}
 	c := &Cert{TLS: pair, Fingerprint: Fingerprint(leaf.Raw), NotAfter: leaf.NotAfter, Names: certNames(leaf)}
-	if fi, err := os.Stat(keyPath); err == nil && runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
-		c.Warning = fmt.Sprintf("others on this computer can read the key %s (%v); run chmod 600 on it", keyPath, fi.Mode().Perm())
+	others, fix := fs.FileMode(0o077), "chmod 600"
+	if groupReads {
+		others, fix = 0o007, "chmod 640"
+	}
+	if fi, err := os.Stat(keyPath); err == nil && runtime.GOOS != "windows" && fi.Mode().Perm()&others != 0 {
+		c.Warning = fmt.Sprintf("others on this computer can read the key %s (%v); run %s on it", keyPath, fi.Mode().Perm(), fix)
 	}
 	if time.Now().After(leaf.NotAfter) {
 		return nil, fmt.Errorf("the team certificate %s ran out on %s", certPath, leaf.NotAfter.Format("2006-01-02"))

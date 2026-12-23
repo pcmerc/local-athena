@@ -59,7 +59,7 @@ func setFromEnv(fs *flag.FlagSet, getenv func(string) string, skip func(string) 
 // uiSettings are the flags of a web UI that goes on running. A command run
 // with the same environment (in its container, say) leaves them to it.
 var uiSettings = []string{"follow", "follow-every", "notify", "digest", "alert-report", "alert-report-dir", "alert-link",
-	"team", "team-cert", "team-key", "sso-issuer", "sso-client-id", "sso-client-secret", "sso-url", "ask", "metrics", "metrics-token"}
+	"team", "team-url", "team-cert", "team-key", "sso-issuer", "sso-client-id", "sso-client-secret", "sso-url", "sso-verified-claim", "ask", "metrics", "metrics-token"}
 
 // fromEnv adds to c, whose command line has been read into fs, what the
 // environment says and the command line doesn't.

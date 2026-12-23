@@ -19,6 +19,7 @@ func TestFromEnv(t *testing.T) {
 		"LOCAL_ATHENA_ALERT_REPORT_DIR": "/reports",
 		"LOCAL_ATHENA_ALERT_LINK":       "https://athena.example.com/",
 		"LOCAL_ATHENA_TEAM":             ":8643",
+		"LOCAL_ATHENA_TEAM_URL":         "https://athena.example.com:8643/",
 		"LOCAL_ATHENA_METRICS":          "true",
 	}
 	read := func(c *cli, env map[string]string, args ...string) *cli {
@@ -88,7 +89,7 @@ func TestFromEnv(t *testing.T) {
 	} {
 		c := read(&m.c, with(m.env, m.envValue), m.args...)
 		if len(c.alerts) != m.alerts || len(c.slos) != m.slos || c.follow || len(c.notify) > 0 || c.digest != "" || c.alertReport != "" ||
-			c.alertReportDir != "" || c.alertLink != "" || c.teamAddr != "" || c.metrics {
+			c.alertReportDir != "" || c.alertLink != "" || c.teamAddr != "" || c.teamURL != "" || c.metrics {
 			t.Errorf("%s: took %+v", name, c)
 		}
 		var err error

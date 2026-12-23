@@ -15,6 +15,7 @@
     <button role="tab" class="view-btn" data-view="trace">Trace</button>
     <button role="tab" class="view-btn" data-view="client">Client</button>
     <button role="tab" class="view-btn" data-view="sql">SQL</button>
+    <button role="tab" class="view-btn hidden" data-view="report" title="The report a message linked to">Report</button>
   </nav>
   <div class="source" id="source" title="">loading…</div>
   <div class="top-right">
@@ -220,6 +221,20 @@
   </div>
 </div>
 
+<div class="dash hidden" id="view-report">
+  <div class="dash-bar">
+    <button class="btn ghost small share" id="report-link" disabled title="Copy a link to this report">Copy link</button>
+    <button class="btn ghost small" id="report-save" disabled title="Save this report as a file">Download</button>
+    <span class="report-name" id="report-name"></span>
+    <span class="spacer"></span>
+    <span class="dash-status" id="report-status"></span>
+  </div>
+  <div class="dash-body hidden" id="report-error-wrap"><div class="error" id="report-error"></div></div>
+  <!-- No script in it, and no access to this page: the server says so too. -->
+  <iframe class="report-frame hidden" id="report-frame" name="report-frame" title="Incident report"
+    sandbox="allow-top-navigation-by-user-activation" referrerpolicy="no-referrer"></iframe>
+</div>
+
 <div class="layout hidden" id="view-sql">
   <aside class="sidebar">
     <div class="side-tabs" role="tablist">
@@ -349,6 +364,9 @@
   <div id="team-body"></div>
 </dialog>
 
+<form id="report-form" method="post" class="hidden">
+  <input type="hidden" name="token"><input type="hidden" name="download">
+</form>
 <form id="export-form" method="post" action="/api/export" class="hidden">
   <input type="hidden" name="token"><input type="hidden" name="sql"><input type="hidden" name="filename"><input type="hidden" name="redact">
 </form>

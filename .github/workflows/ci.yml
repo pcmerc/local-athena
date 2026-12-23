@@ -156,3 +156,36 @@ jobs:
           code=0; docker compose exec -T local-athena /usr/local/bin/local-athena check || code=$?
           test "$code" = 1
           docker compose down -v
+      - name: Team mode in docker-compose.yml
+        env:
+          IMAGE: local-athena:ci
+          LOGS: ${{ runner.temp }}/demo
+          TEAM: "8644"
+          TEAM_URL: https://athena.test:8644/
+          ALERT: requests>0/1h
+          ALERT_REPORT: redacted
+          REPORTS: ${{ runner.temp }}/team-reports
+        run: |
+          mkdir -p "$REPORTS" && chmod 2770 "$REPORTS"
+          REPORTS_GROUP="$(id -g)"
+          export REPORTS_GROUP
+          docker compose up -d --no-build
+          for _ in $(seq 60); do compgen -G "$REPORTS/incident-*.html" > /dev/null && break; sleep 1; done
+          docker compose logs --no-color | tee "$RUNNER_TEMP/team.log" | sed 's/#token=.*/#token=.../'
+          # The link names the address teammates reach it at, and works there.
+          link="$(docker compose exec -T local-athena /usr/local/bin/local-athena team add ci --can view | grep -o 'https://athena.test:8644/#token=.*')"
+          echo "::add-mask::${link#*=}"
+          echo | openssl s_client -connect 127.0.0.1:8644 -servername athena.test 2>/dev/null | openssl x509 > "$RUNNER_TEMP/team.pem"
+          fingerprint="$(openssl x509 -in "$RUNNER_TEMP/team.pem" -noout -fingerprint -sha256)"
+          grep -qF "${fingerprint#*=}" "$RUNNER_TEMP/team.log"
+          team() { curl -sS --cacert "$RUNNER_TEMP/team.pem" --resolve athena.test:8644:127.0.0.1 "$@"; }
+          grep -q '"name":"ci"' <<< "$(team -f -H "X-Local-Athena-Token: ${link#*=}" https://athena.test:8644/api/info)"
+          # The report the alert's message links to opens there, for the team only.
+          report="$(basename "$(compgen -G "$REPORTS/incident-*.html" | head -n 1)")"
+          grep -q "<!DOCTYPE html>" <<< "$(team -f -d "token=${link#*=}" "https://athena.test:8644/api/reports/$report")"
+          test "$(team -o /dev/null -w '%{http_code}' -d token=wrong "https://athena.test:8644/api/reports/$report")" = 403
+          # The next container has the same team and the same certificate.
+          docker compose up -d --no-build --force-recreate
+          for _ in $(seq 60); do team -f -o /dev/null https://athena.test:8644/ && break; sleep 1; done
+          team -f -o /dev/null -H "X-Local-Athena-Token: ${link#*=}" https://athena.test:8644/api/info
+          docker compose down -v

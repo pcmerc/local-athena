@@ -265,9 +265,17 @@ func TestAlertReports(t *testing.T) {
 
 	for _, spec := range []alertReportSpec{{on: true}, {on: true, redact: true, markdown: true}} {
 		n := notify.New(targets, notify.Options{Client: hook.Client(), PerMinute: 100})
-		reports, err := newAlertReports(spec, kept, targets, n)
+		// With somewhere to open them, the messages link to the reports.
+		var links alertLinks
+		if spec.redact {
+			links.base = "https://athena.example.com:8643"
+		}
+		reports, err := newAlertReports(spec, kept, targets, n, links)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if got := reports.served(); (got == kept) != spec.redact || got != "" && got != kept {
+			t.Errorf("%+v: serves %q", spec, got)
 		}
 		e, err := engine.Open(engine.Options{Source: logs, Alerts: rules, Redactor: rd, OnAlert: func(a engine.AlertChange) {
 			reports.send(a, alertMessage(a, "the logs", time.Now()))
@@ -334,6 +342,13 @@ func TestAlertReports(t *testing.T) {
 				if got, _ := hooks[i]["reports"].([]any); !slices.Equal(got, []any{path}) {
 					t.Errorf("post %d names %v, not %s", i, got, path)
 				}
+				link := "https://athena.example.com:8643/#report=" + name
+				if got, _ := hooks[i]["report_links"].([]any); spec.redact != slices.Equal(got, []any{link}) || !spec.redact && got != nil {
+					t.Errorf("post %d links to %v, not %s", i, got, link)
+				}
+				if strings.Contains(text, "\nReport: "+link) != spec.redact || strings.Contains(text, "\nReport: `"+path+"`") == spec.redact {
+					t.Errorf("mail %d: %s", i, text)
+				}
 				// Redacted, it has none of the clients' addresses, nor the
 				// folder.
 				if full := strings.Contains(body, "TestAlertReports"); full == spec.redact {
@@ -359,7 +374,7 @@ func TestAlertReportsStopped(t *testing.T) {
 	}
 	targets := []notify.Target{tg}
 	n := notify.New(targets, notify.Options{PerMinute: 100})
-	r, err := newAlertReports(alertReportSpec{on: true}, "", targets, n)
+	r, err := newAlertReports(alertReportSpec{on: true}, "", targets, n, alertLinks{"https://athena.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,9 +396,12 @@ func TestAlertReportsStopped(t *testing.T) {
 		}
 	}
 	(*alertReports)(nil).start(nil, nil, "")
+	if got := (*alertReports)(nil).served() + r.served(); got != "" {
+		t.Errorf("no folder: serves %q", got)
+	}
 	(*alertReports)(nil).close()
 
-	if _, err := newAlertReports(alertReportSpec{on: true}, filepath.Join(sinkFile(t), "sub"), targets, n); err == nil {
+	if _, err := newAlertReports(alertReportSpec{on: true}, filepath.Join(sinkFile(t), "sub"), targets, n, alertLinks{}); err == nil {
 		t.Error("a folder in a file: no error")
 	}
 }
