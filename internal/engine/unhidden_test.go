@@ -161,6 +161,85 @@ Alert unhidden: what looks like personal data isn't hidden: what is under patien
 
 // Of more lines than there is time for, it looks at a part each time, and
 // so at all of them in a few.
+// Lines in a file of which none could be read have no time to go by: they
+// are looked at when the file is new.
+func TestUnhiddenAlertUnreadFile(t *testing.T) {
+	ctx := context.Background()
+	rules := func(s string) []AlertRule {
+		r, err := ParseAlertRule(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []AlertRule{r}
+	}
+	const bad = "nothing to go by but a call to 617-555-0142"
+	web := func(dir, name string, lines ...string) { writeGz(t, filepath.Join(dir, name+".log.gz"), lines...) }
+	get := func(min int) string {
+		return fmt.Sprintf(`203.0.113.7 - - [10/Dec/2026:10:%02d:00 +0000] "GET / HTTP/1.1" 200 12 "-" "curl/8"`, min)
+	}
+	reload := func(e *Engine, s string) {
+		t.Helper()
+		e.opts.Alerts = nil
+		if _, err := e.Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.opts.Alerts = rules(s)
+	}
+	tell := func(what, want string, cs []AlertChange) {
+		t.Helper()
+		got := ""
+		for _, c := range cs {
+			got += c.Message
+			noneTold(t, what, fmt.Sprintf("%+v", c))
+		}
+		if got != want {
+			t.Errorf("%s:\n%s\nwant\n%s", what, got, want)
+		}
+	}
+	const want = "Alert unhidden: what looks like personal data isn't hidden: phone numbers (lines that couldn't be read; 1 line), in the newest 15 min of logs in web_logs"
+	for _, lazy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lazy=%v", lazy), func(t *testing.T) {
+			dir := t.TempDir()
+			web(dir, "a", get(1), get(50))
+			e := open(t, Options{Source: dir, Lazy: lazy, Format: logformat.Web.Name})
+			reload(e, "unhidden")
+			now := time.Now()
+			tell("before", "", e.checkAlerts(ctx, now))
+			web(dir, "b", bad)
+			reload(e, "unhidden")
+			tell("a file with no line that can be read", want, e.checkAlerts(ctx, now.Add(time.Minute)))
+			noneTold(t, "the state", fmt.Sprintf("%+v", e.Alerts()))
+			res, err := e.Backtest(ctx, rules("unhidden"), BacktestOptions{})
+			if err != nil || len(res) != 1 || res[0].Fired != 0 || !strings.Contains(res[0].Note, "without the lines that couldn't be read") {
+				t.Errorf("backtest: %+v, %v", res, err)
+			}
+			if lazy {
+				return
+			}
+			// Loaded long ago, and not looked at since: as old as other logs
+			// from before the window.
+			if _, err := e.db.ExecContext(ctx, "UPDATE "+filesTable+" SET loaded_at = loaded_at - INTERVAL 1 HOUR"); err != nil {
+				t.Fatal(err)
+			}
+			e.alertState = nil
+			tell("loaded an hour ago", "", e.checkAlerts(ctx, now.Add(2*time.Minute)))
+			e.opts.Alerts = rules("unhidden/2h")
+			tell("in two hours", strings.NewReplacer("unhidden:", "unhidden/2h:", "15 min", "2 h").Replace(want), e.checkAlerts(ctx, now.Add(3*time.Minute)))
+		})
+	}
+	// Nothing else in the logs.
+	dir := t.TempDir()
+	web(dir, "a", bad)
+	e := open(t, Options{Source: dir, Format: logformat.Web.Name, AlertQuiet: time.Hour, EventsPath: filepath.Join(t.TempDir(), "events.json")})
+	reload(e, "unhidden")
+	now := time.Now()
+	tell("no line that can be read", want, e.checkAlerts(ctx, now))
+	tell("again", "", e.checkAlerts(ctx, now.Add(time.Minute)))
+	if ev := e.Events(time.Time{}, time.Time{}, 0); len(ev) != 1 || ev[0].Time != now.UTC().Truncate(time.Second).Format(time.RFC3339) {
+		t.Errorf("events: %+v", ev)
+	}
+}
+
 func TestUnhiddenAlertInParts(t *testing.T) {
 	ctx := context.Background()
 	defer func(n int64, d time.Duration) { findRows, findTime = n, d }(findRows, findTime)

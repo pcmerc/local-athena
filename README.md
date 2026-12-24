@@ -3434,7 +3434,8 @@ Alert unhidden: what looks like personal data isn't hidden: patients in paths (p
 - When more lines come in than there is time for in a few seconds, it looks at a part
   of them, another part at each check, and says so (`looking at one line in 4`).
   Lines that couldn't be read have no time of their own: it looks at those in the
-  files of the newest logs.
+  files of the newest logs, and in new files of which no line could be read.
+  `backtest` leaves them out, and says so.
 - As with `hide`, no alert isn't proof that there is nothing.
 
 ### Downloads with something hidden

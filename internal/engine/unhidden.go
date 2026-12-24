@@ -120,8 +120,9 @@ func unhiddenText(fresh []newItem) string {
 // An unhiddenLook is what an unhidden rule keeps of a table from one check
 // to the next.
 type unhiddenLook struct {
-	most int64 // how many lines a check has the time for
-	turn int64 // which part of them the next looks at
+	most int64     // how many lines a check has the time for
+	turn int64     // which part of them the next looks at
+	at   time.Time // when it last did
 	// What the last check found, and in which logs: the same ones need no
 	// second look when it saw them whole.
 	gen    int64
@@ -165,11 +166,24 @@ func sureFinds(into map[colWhat]int64, found []colFind, n int64) {
 	}
 }
 
+// unreadIn is SQL for the lines of t that couldn't be read and go with the
+// logs in: as they have no time of their own, those of the files with some
+// of these logs, and of files loaded in the last while in which no line at
+// all could be read.
+func (e *Engine) unreadIn(t *tableSet, in string, loaded time.Duration) string {
+	files := "SELECT path FROM " + filesTable + fmt.Sprintf(" WHERE loaded_at >= now()::TIMESTAMP - INTERVAL %d SECOND", int64(loaded/time.Second))
+	if e.opts.Lazy { // nothing is loaded
+		files = "SELECT source_file FROM " + t.errors
+	}
+	return "(source_file IN (SELECT source_file FROM " + t.name + " WHERE " + in + ")" +
+		" OR source_file IN (" + files + " EXCEPT SELECT source_file FROM " + t.name + "))"
+}
+
 // findUnhidden looks through the lines of t with a time in [from, to), and
-// those that couldn't be read of the files they are in: about most of them,
-// and of more the turn-th part. It is what it found, how many lines it
-// looked at and that these were one in every.
-func (e *Engine) findUnhidden(ctx context.Context, t *tableSet, from, to time.Time, most, turn int64) (found map[colWhat]int64, looked, every int64, err error) {
+// those that couldn't be read (unreadIn): about most of them, and of more
+// the turn-th part. It is what it found, how many lines it looked at and
+// that these were one in every.
+func (e *Engine) findUnhidden(ctx context.Context, t *tableSet, from, to time.Time, loaded time.Duration, most, turn int64) (found map[colWhat]int64, looked, every int64, err error) {
 	in := "time >= " + tsLiteral(from) + " AND time < " + tsLiteral(to)
 	type part struct {
 		calls       []string
@@ -178,7 +192,7 @@ func (e *Engine) findUnhidden(ctx context.Context, t *tableSet, from, to time.Ti
 	}
 	parts := []part{
 		{calls: findCalls(t.format), from: t.name, where: in},
-		{calls: findCalls(nil), from: t.errors, where: "source_file IN (SELECT DISTINCT source_file FROM " + t.name + " WHERE " + in + ")"},
+		{calls: findCalls(nil), from: t.errors, where: e.unreadIn(t, in, loaded)},
 	}
 	found, every = map[colWhat]int64{}, 1
 	for i := range parts {
@@ -215,11 +229,16 @@ func (e *Engine) findUnhidden(ctx context.Context, t *tableSet, from, to time.Ti
 // state.
 func (e *Engine) checkUnhidden(ctx context.Context, r AlertRule, t *tableSet, now time.Time, changes *[]AlertChange) {
 	var hi *time.Time
-	if err := e.db.QueryRowContext(ctx, "SELECT max(time) FROM "+t.name).Scan(&hi); err != nil || hi == nil {
+	var unread bool
+	err := e.db.QueryRowContext(ctx, "SELECT (SELECT max(time) FROM "+t.name+"), EXISTS (FROM "+t.errors+")").Scan(&hi, &unread)
+	if err != nil || hi == nil && !unread {
 		e.checkFresh(r, t, now, changes, nil, time.Time{}, err, unhiddenText, "no logs")
 		return
 	}
-	newest := hi.UTC()
+	var newest time.Time // none, when no line could be read
+	if hi != nil {
+		newest = hi.UTC()
+	}
 	e.statsMu.RLock()
 	gen := int64(e.generation)
 	e.statsMu.RUnlock()
@@ -233,10 +252,15 @@ func (e *Engine) checkUnhidden(ctx context.Context, r AlertRule, t *tableSet, no
 	if look.most == 0 {
 		look.most = findRows
 	}
-	var err error
 	if !look.whole || look.gen != gen {
-		err = e.lookUnhidden(ctx, &look, t, from, newest.Add(time.Microsecond), fmtWindow(read.Window))
-		look.gen = gen
+		began, loaded := time.Now(), r.Window
+		if !look.at.IsZero() { // whatever came since the last look, too
+			loaded += began.Sub(look.at)
+		}
+		err = e.lookUnhidden(ctx, &look, t, from, newest.Add(time.Microsecond), loaded, fmtWindow(read.Window))
+		if look.gen = gen; err == nil {
+			look.at = began
+		}
 	}
 	e.checkFresh(read, t, now, changes, look.items, newest, err, unhiddenText, look.detail)
 	e.alertMu.Lock()
@@ -247,14 +271,14 @@ func (e *Engine) checkUnhidden(ctx context.Context, r AlertRule, t *tableSet, no
 	e.alertMu.Unlock()
 }
 
-// lookUnhidden looks through [from, to) of t, as much of it as there is time
-// for, and has look say what it found.
-func (e *Engine) lookUnhidden(ctx context.Context, look *unhiddenLook, t *tableSet, from, to time.Time, win string) error {
+// lookUnhidden looks through [from, to) of t and what goes with it, as much
+// of it as there is time for, and has look say what it found.
+func (e *Engine) lookUnhidden(ctx context.Context, look *unhiddenLook, t *tableSet, from, to time.Time, loaded time.Duration, win string) error {
 	look.whole, look.items, look.detail = false, nil, ""
 	for {
 		began := time.Now()
 		limited, cancel := context.WithTimeout(ctx, findTime)
-		found, looked, every, err := e.findUnhidden(limited, t, from, to, look.most, look.turn)
+		found, looked, every, err := e.findUnhidden(limited, t, from, to, loaded, look.most, look.turn)
 		late := limited.Err() != nil && ctx.Err() == nil
 		cancel()
 		if err != nil && late {
@@ -288,6 +312,13 @@ func (b *btRun) replayUnhidden(ctx context.Context, r AlertRule, res *Backtest) 
 	w := r.Window
 	res.EverySeconds = int(w / time.Second)
 	addNote(res, "windows end to end, not overlapping")
+	var unread bool
+	if err := b.e.db.QueryRowContext(ctx, "SELECT EXISTS (FROM "+b.t.errors+")").Scan(&unread); err != nil {
+		return err
+	}
+	if unread {
+		addNote(res, "without the lines that couldn't be read, as they have no time")
+	}
 	start := b.from.Truncate(w)
 	win := fmt.Sprintf("(epoch_us(time) - %d) // %d", start.UnixMicro(), w.Microseconds())
 	in := func() string { return "time >= " + tsLiteral(start) + " AND time < " + tsLiteral(b.to) }
