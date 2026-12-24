@@ -6985,7 +6985,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("report-status").textContent = !d.reports.length ? "" : (words.length ? `${fmtInt(rows.length)} of ` : "") + plural(d.reports.length, "report", "reports");
     const keep = d.keep_seconds ? `Each is removed ${fmtSpan(d.keep_seconds)} after it was made.` : can("owner") ? "They are kept until you delete them (--alert-report-keep 30d would remove each after 30 days)." : "They are kept until someone deletes them.";
     const card = el("section", { class: "panel wide" }, el("div", { class: "panel-head" }, el("h3", { text: "Kept reports" })),
-      el("div", { class: "panel-hint", text: `The incident report of each alert, when it starts and when it resolves, and of each table in the daily digest, which has no rule. ${keep}` }));
+      el("div", { class: "panel-hint", text: `The incident report of each alert, when it starts and when it resolves, and of each table in the daily digest, which has no rule. ${d.sealed ? "They are encrypted on disk. " : ""}${keep}` }));
     if (!rows.length) {
       card.append(el("div", { class: "panel-empty", text: d.reports.length ? "No report matches the filter." : "None yet: the next alert makes the first." }));
     } else {
@@ -7007,6 +7007,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       card.append(el("div", { class: "mini-wrap whole" }, el("table", { class: "mini reports" }, el("thead", {}, head), body)));
     }
     if (d.more) card.append(el("div", { class: "panel-hint", text: `${plural(d.more, "older report is", "older reports are")} in the folder too.` }));
+    if (d.locked) {
+      const one = d.locked === 1;
+      card.append(el("div", { class: "panel-hint", text: `${plural(d.locked, "report", "reports")} here can't be opened: ` +
+        (d.sealed ? (one ? "it is encrypted with another key, or damaged." : "they are encrypted with another key, or damaged.") :
+          `${one ? "it is" : "they are"} encrypted. Start local-athena with the --encrypt-cache ${one ? "it was" : "they were"} made with to see ${one ? "it" : "them"}.`) }));
+    }
     const at = document.activeElement && box.contains(document.activeElement) && document.activeElement.dataset.by;
     box.replaceChildren(card);
     if (at) box.querySelector(`[data-by="${at}"]`).focus();

@@ -27,6 +27,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/hidepaths"
+	"github.com/pcmerc/local-athena/internal/kept"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/sso"
@@ -76,12 +77,11 @@ type Server struct {
 	// ParseKeep reads a --keep as the command line does (an age, a size,
 	// or both), for the owner's Preview a --keep; nil turns it off.
 	ParseKeep func(string) (age time.Duration, bytes int64, err error)
-	// ReportDir, if set, is where the reports sent with alerts are kept,
-	// for the page to list and open them (--alert-report-dir; see
-	// reports.go). ReportKeep is how long each stays there, 0 for good
+	// Reports, if set, is where the reports sent with alerts are kept, for
+	// the page to list and open them (--alert-report-dir; see reports.go). ReportKeep is how long each stays there, 0 for good
 	// (--alert-report-keep), and ReportRule, if set, the rule whose reports'
 	// names end in slug, "" for none now.
-	ReportDir  string
+	Reports    *kept.Store
 	ReportKeep time.Duration
 	ReportRule func(slug string) string
 	// TeamAddress, if set, is where browsers reach the team address
@@ -529,7 +529,7 @@ func (s *Server) info(r *http.Request) (any, error) {
 		KeepPreview bool `json:"keep_preview"`
 		// Reports: reports sent with alerts are kept, and can be listed.
 		Reports bool `json:"reports"`
-	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil, Whois: s.Whois != nil, Reports: s.ReportDir != ""}
+	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil, Whois: s.Whois != nil, Reports: s.Reports != nil}
 	c := callerOf(r)
 	v.KeepPreview = c.Owner && s.ParseKeep != nil && !v.Lazy
 	if s.allowFile() != nil {

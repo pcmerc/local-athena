@@ -237,6 +237,11 @@ type Message struct {
 // Kept is a report kept on this machine.
 type Kept struct {
 	Path string
+	// Name is what the report is called, and Sealed says that it is
+	// encrypted: Path is of no use to anybody then, and Name is what the web
+	// UI and local-athena reports export know it by.
+	Name   string
+	Sealed bool
 	// Link opens it in the web UI, "" where that can't be: an address as
 	// Message.Link is.
 	Link  string
@@ -296,7 +301,11 @@ func (m Message) fileLines(attached bool) []string {
 		}
 	}
 	for _, k := range m.Saved {
-		if k.Link == "" {
+		switch {
+		case k.Link != "":
+		case k.Sealed:
+			out = append(out, "Report (encrypted; it opens in the web UI): `"+strings.ReplaceAll(k.Name, "`", "'")+"`")
+		default:
 			out = append(out, "Report: `"+strings.ReplaceAll(k.Path, "`", "'")+"`")
 		}
 	}
@@ -322,7 +331,7 @@ type payload struct {
 	Source        string   `json:"source,omitempty"`
 	Message       string   `json:"message"`
 	Digest        any      `json:"digest,omitempty"`
-	Reports       []string `json:"reports,omitempty"`      // the files kept
+	Reports       []string `json:"reports,omitempty"`      // the files kept; an encrypted one's name
 	ReportLinks   []string `json:"report_links,omitempty"` // and where they open
 	Link          string   `json:"link,omitempty"`
 }
@@ -338,7 +347,11 @@ func (m Message) body(k Kind) ([]byte, error) {
 	p := payload{Type: "alert", State: m.State, Rule: m.Rule, Table: m.Table, Value: m.Value,
 		Detail: m.Detail, Peak: m.Peak, Causes: m.Causes, At: m.At.UTC().Format(time.RFC3339), Source: m.Source, Message: m.Text, Link: m.Link}
 	for _, k := range m.Saved {
-		p.Reports = append(p.Reports, k.Path)
+		if k.Sealed {
+			p.Reports = append(p.Reports, k.Name)
+		} else {
+			p.Reports = append(p.Reports, k.Path)
+		}
 	}
 	for _, l := range m.reportLinks() {
 		p.ReportLinks = append(p.ReportLinks, l.url)

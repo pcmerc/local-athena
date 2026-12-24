@@ -523,7 +523,7 @@ func TestHidePathsFlag(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		said = stderrOf(t, func() { f, err = c.openHide(rs) })
+		said = stderrOf(t, func() { f, err = c.openHide(rs, nil) })
 		return f, said, err
 	}
 

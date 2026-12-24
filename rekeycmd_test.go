@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/cachekey"
 	"github.com/pcmerc/local-athena/internal/duckext"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/filelock"
+	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/sealed"
 	"github.com/pcmerc/local-athena/internal/server"
@@ -58,6 +60,7 @@ func newRekeyRig(t *testing.T) *rekeyRig {
 	t.Helper()
 	ownConfig(t)
 	r := &rekeyRig{t: t, logs: t.TempDir()}
+	r.o.hide, r.o.allow, r.o.reportDir = hidepaths.DefaultPath(), allowlist.DefaultPath(), filepath.Join(t.TempDir(), "reports")
 	r.o.cacheDir, r.o.teamDir, r.o.queries = filepath.Join(t.TempDir(), "cache"), filepath.Join(t.TempDir(), "team"), queries.DefaultDir()
 	r.o.extDir = os.Getenv("LOCAL_ATHENA_TEST_EXT_DIR")
 	if r.o.extDir == "" {
@@ -75,8 +78,12 @@ func newRekeyRig(t *testing.T) *rekeyRig {
 	return r
 }
 
-// run is a run with the key: it adds a note, a query and a line to the
-// access log when add is set, and otherwise finds them.
+// rigReport is what the report that it keeps is called.
+const rigReport = "incident-alb_logs-quimby.html"
+
+// run is a run with the key: it adds a note, a query, a line to the access
+// log, someone to the team, a pattern to hide, a known-good client and a report
+// when add is set, and otherwise finds them.
 func (r *rekeyRig) run(key string, add bool) {
 	t := r.t
 	t.Helper()
@@ -119,6 +126,37 @@ func (r *rekeyRig) run(key string, add bool) {
 		t.Fatal(err)
 	}
 	if add {
+		// These two were there before, in plain text.
+		for path, text := range map[string]string{r.o.hide: "/quimby/*\n", r.o.allow: "203.0.113.9 # quimby\n"} {
+			writeFile(t, path, text)
+		}
+	}
+	c := cli{hidePaths: r.o.hide, allowlist: r.o.allow, cacheDir: r.o.cacheDir}
+	hide, err := c.openHide(nil, enc)
+	if err != nil || hide.Rules().Label("/quimby/1") != "/quimby/{hidden}" {
+		t.Errorf("what to hide: %v", err)
+	}
+	allow, err := c.openAllowlist(allowlist.Options{}, enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err := allow.Current(); err != nil || len(l.Entries) != 1 {
+		t.Errorf("the allowlist: %+v %v", l, err)
+	}
+	if err := os.MkdirAll(r.o.reportDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := openKept(r.o.reportDir, enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if add {
+		if _, err := reports.Save(rigReport, "quimby's"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ts.store.Add("quimby", nil, ""); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := e.AddEvent(engine.EventInput{Time: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), Label: "quimby moved"}); err != nil {
 			t.Fatal(err)
 		}
@@ -137,6 +175,12 @@ func (r *rekeyRig) run(key string, add bool) {
 	if q, err := srv.Queries.Get("quimby"); err != nil || q.SQL != "SELECT 'quimby'\n" {
 		t.Errorf("the query: %+v %v", q, err)
 	}
+	if l, locked, err := reports.List(context.Background()); err != nil || locked != 0 || len(l) != 1 || l[0].Name != rigReport {
+		t.Errorf("the report: %+v, %d locked, %v", l, locked, err)
+	}
+	if _, err := ts.store.Get("quimby"); err != nil {
+		t.Errorf("the team: %v", err)
+	}
 	if by := ts.store.QueryAuthor(srv.Queries.Dir(), srv.Queries.Ref("quimby")); by != "ann" {
 		t.Errorf("who saved it: %q", by)
 	}
@@ -150,7 +194,7 @@ func (r *rekeyRig) rekey() error { return rekeyCache(context.Background(), r.o) 
 // noPlain fails if anything it keeps has the text in plain.
 func (r *rekeyRig) noPlain() {
 	r.t.Helper()
-	for _, dir := range []string{r.o.cacheDir, r.o.teamDir, r.o.queries} {
+	for _, dir := range []string{r.o.cacheDir, r.o.teamDir, filepath.Dir(r.o.hide), r.o.reportDir} {
 		filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err

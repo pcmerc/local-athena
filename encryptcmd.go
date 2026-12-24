@@ -31,7 +31,14 @@ func (enc *encryption) sealer(purpose string) (*sealed.Key, error) {
 
 // What the keys made from the cache's are for, besides teamLogPurpose and
 // cwlogs.KeyPurpose.
-const eventsPurpose, queriesPurpose = "events", "queries"
+const (
+	eventsPurpose  = "events"
+	queriesPurpose = "queries"
+	reportsPurpose = "kept reports"
+	hidePurpose    = "what to hide"
+	allowPurpose   = "allowlist"
+	teamPurpose    = "team list"
+)
 
 // checkEncrypt refuses what --encrypt-cache can't go with.
 func checkEncrypt(c *cli, pos []string) error {
@@ -134,7 +141,7 @@ func openSaved(dir, cacheDir, teamDir string, enc *encryption) (*queries.Store, 
 		}
 	}
 	if len(taken) > 0 && team.Exists(teamDir) {
-		if err := moveAuthors(teamDir, st, taken); err != nil {
+		if err := moveAuthors(teamDir, enc, st, taken); err != nil {
 			eprintf("warning: who on the team saved the queries isn't known any more, so only you can change them: %v\n", err)
 		}
 	}
@@ -150,8 +157,12 @@ func openSaved(dir, cacheDir, teamDir string, enc *encryption) (*queries.Store, 
 // moveAuthors has the team list say who saved the queries that were taken
 // over by what they are called now. One that was there already, encrypted, is
 // whoever's it was.
-func moveAuthors(teamDir string, st *queries.Store, taken []queries.Taken) error {
-	list, err := team.Open(teamDir)
+func moveAuthors(teamDir string, enc *encryption, st *queries.Store, taken []queries.Taken) error {
+	key, err := enc.sealer(teamPurpose)
+	if err != nil {
+		return err
+	}
+	list, err := team.OpenSealed(teamDir, key)
 	if err != nil {
 		return err
 	}
@@ -184,11 +195,16 @@ func ownFolder(dir, cacheDir string) bool {
 	if def := queries.DefaultDir(); def != "" && dir == resolveLinks(def) {
 		return true
 	}
-	abs, err := filepath.Abs(cacheDir)
+	return inFolder(dir, cacheDir)
+}
+
+// inFolder is whether path, with its links followed, is folder or in it.
+func inFolder(path, folder string) bool {
+	abs, err := filepath.Abs(folder)
 	if err != nil {
 		return false
 	}
-	rel, err := filepath.Rel(resolveLinks(abs), dir)
+	rel, err := filepath.Rel(resolveLinks(abs), path)
 	return err == nil && filepath.IsLocal(rel)
 }
 

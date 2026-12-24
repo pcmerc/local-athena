@@ -31,7 +31,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +42,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/private"
+	"github.com/pcmerc/local-athena/internal/settings"
 )
 
 const (
@@ -277,6 +277,8 @@ type Options struct {
 	ASN bool
 	// Now is the time entries' until: dates are judged by; time.Now if nil.
 	Now func() time.Time
+	// Seal is how a File is kept: in plain text, unless it says so.
+	Seal settings.Seal
 }
 
 func (o Options) now() time.Time {
@@ -596,6 +598,7 @@ type File struct {
 	mu       sync.Mutex
 	cur      *List
 	err      error
+	sealed   bool // it is encrypted, or would be if it were there
 	checked  time.Time
 	versions []*List // the latest few, for queries made from them
 	next     int64
@@ -623,6 +626,25 @@ func Open(path string, o Options) (*File, error) {
 
 // Path is the file's path.
 func (f *File) Path() string { return f.path }
+
+// Encrypt encrypts the file if it is in plain text and to be encrypted
+// (Options.Seal): done says that it was. When it can't be, it goes on in plain
+// text.
+func (f *File) Encrypt() (done bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if done, err = f.opts.Seal.TakeOver(f.path); done {
+		f.sealed = true
+	}
+	return done, err
+}
+
+// Sealed reports whether the file is encrypted, or would be if it were there.
+func (f *File) Sealed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sealed
+}
 
 // Current returns the list as the file says now: it is read again (at most
 // every few seconds) and used anew when it has changed. When the file has
@@ -661,16 +683,16 @@ func (f *File) Version(v int64) *List {
 // reload reads the file, and keeps a new version when it has changed.
 func (f *File) reload() {
 	f.checked = time.Now()
-	b, err := read(f.path)
+	c, err := read(f.path, f.opts.Seal)
 	var l *List
 	if err == nil {
-		l, err = Parse(b, f.opts)
+		l, err = Parse(c.text, f.opts)
 	}
 	if err != nil {
 		f.cur, f.err = nil, fmt.Errorf("%s: %w", f.path, err)
 		return
 	}
-	f.err = nil
+	f.err, f.sealed = nil, c.sealed
 	// The same bytes are the same list, unless an entry has run out since.
 	if f.cur != nil && f.cur.sum == l.sum && len(f.cur.Expired) == len(l.Expired) {
 		return
@@ -684,36 +706,39 @@ func (f *File) reload() {
 	}
 }
 
-// read returns the file's bytes (none when there is no file), once it is
+// content is what was in the file: raw as it is on disk, and text as it reads.
+type content struct {
+	raw, text []byte
+	sealed    bool // it is encrypted, or would be if it were there
+}
+
+// read returns what is in the file (nothing when there is none), once it is
 // known to be the user's own: a list someone else can change could hide
 // their clients from the security views.
-func read(path string) ([]byte, error) {
+func read(path string, seal settings.Seal) (c content, err error) {
 	fh, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return content{sealed: seal.New()}, nil
 	}
 	if err != nil {
-		return nil, err
+		return c, err
 	}
 	defer fh.Close()
 	fi, err := fh.Stat()
 	if err != nil {
-		return nil, err
+		return c, err
 	}
 	if err := trusted(path, fi); err != nil {
-		return nil, err
+		return c, err
 	}
-	if fi.Size() > MaxBytes {
-		return nil, fmt.Errorf("larger than %d KiB", MaxBytes>>10)
+	if c.raw, err = io.ReadAll(io.LimitReader(fh, MaxBytes+settings.Overhead)); err != nil {
+		return c, err
 	}
-	b, err := io.ReadAll(io.LimitReader(fh, MaxBytes+1))
-	if err != nil {
-		return nil, err
+	c.text, c.sealed, err = seal.Open(c.raw)
+	if err == nil && len(c.text) > MaxBytes {
+		err = fmt.Errorf("larger than %d KiB", MaxBytes>>10)
 	}
-	if len(b) > MaxBytes {
-		return nil, fmt.Errorf("larger than %d KiB", MaxBytes>>10)
-	}
-	return b, nil
+	return c, err
 }
 
 // trusted checks the file (fi, from the open file: after any link) and
@@ -788,7 +813,12 @@ func (f *File) Add(a netip.Addr, note string, days int, now time.Time) (line int
 	if n := cleanNote(note); n != "" {
 		text += ": " + n
 	}
-	if err := appendLine(f.path, text); err != nil {
+	if f.sealed {
+		err = f.addSealed(text)
+	} else {
+		err = appendLine(f.path, text)
+	}
+	if err != nil {
 		return 0, false, err
 	}
 	f.reload()
@@ -840,14 +870,14 @@ func (f *File) Remove(line int, text string, now time.Time) error {
 	if e.Text != text {
 		return ErrChanged
 	}
-	b, err := read(f.path)
+	c, err := read(f.path, f.opts.Seal)
 	if err != nil {
 		return err
 	}
-	if sha256.Sum256(b) != f.cur.sum {
+	if sha256.Sum256(c.text) != f.cur.sum || c.sealed != f.sealed {
 		return ErrChanged
 	}
-	lines := strings.Split(string(b), "\n")
+	lines := strings.Split(string(c.text), "\n")
 	if line > len(lines) {
 		return ErrChanged
 	}
@@ -857,52 +887,17 @@ func (f *File) Remove(line int, text string, now time.Time) error {
 	if cr {
 		lines[line-1] += "\r"
 	}
-	if err := replaceFile(f.path, []byte(strings.Join(lines, "\n"))); err != nil {
+	write := settings.WritePlain
+	if c.sealed {
+		write = f.opts.Seal.Write
+	}
+	if err := write(f.path, c.raw, []byte(strings.Join(lines, "\n"))); errors.Is(err, settings.ErrChanged) {
+		return ErrChanged
+	} else if err != nil {
 		return err
 	}
 	f.reload()
 	return f.err
-}
-
-// replaceFile writes b as the file at path (after any links), through a
-// new private file in its folder moved over it.
-func replaceFile(path string, b []byte) error {
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(real)
-	if err := private.CheckDir(dir); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".allowlist-*")
-	if err != nil {
-		return err
-	}
-	done := false
-	defer func() {
-		if !done {
-			tmp.Close()
-			os.Remove(tmp.Name())
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), real); err != nil {
-		return err
-	}
-	done = true
-	return nil
 }
 
 // cleanNote makes a note one short line of plain text.
@@ -920,6 +915,35 @@ func cleanNote(s string) string {
 		n++
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// addSealed is appendLine for an encrypted file, which is written whole: it
+// makes the file where there is none.
+func (f *File) addSealed(line string) error {
+	for range settings.Tries {
+		c, err := read(f.path, f.opts.Seal)
+		if err != nil {
+			return err
+		}
+		if !c.sealed {
+			return ErrChanged // somebody put a plain one there just now
+		}
+		text := string(c.text)
+		switch {
+		case text == "":
+			text = header
+		case !strings.HasSuffix(text, "\n"):
+			text += "\n"
+		}
+		text += line + "\n"
+		if len(text) > MaxBytes {
+			return fmt.Errorf("the allowlist would be larger than %d KiB", MaxBytes>>10)
+		}
+		if err := f.opts.Seal.Write(f.path, c.raw, []byte(text)); !errors.Is(err, settings.ErrChanged) {
+			return err
+		}
+	}
+	return ErrChanged
 }
 
 // appendLine writes text as the file's last line, in one write, so a file
