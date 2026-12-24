@@ -29,6 +29,10 @@ func (enc *encryption) sealer(purpose string) (*sealed.Key, error) {
 	return sealed.NewKey(enc.key, purpose)
 }
 
+// What the keys made from the cache's are for, besides teamLogPurpose and
+// cwlogs.KeyPurpose.
+const eventsPurpose, queriesPurpose = "events", "queries"
+
 // checkEncrypt refuses what --encrypt-cache can't go with.
 func checkEncrypt(c *cli, pos []string) error {
 	if !c.encrypt.On {
@@ -105,7 +109,7 @@ func savedIn(dir, cacheDir string, enc *encryption) (*queries.Store, error) {
 	if enc == nil || !ownFolder(abs, cacheDir) {
 		return queries.New(abs), nil
 	}
-	key, err := enc.sealer("queries")
+	key, err := enc.sealer(queriesPurpose)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +222,7 @@ func (enc *encryption) apply(o *engine.Options, cacheDir string) (func(), error)
 		eprintf("Downloading DuckDB's %s extension (signed by DuckDB), which writing an encrypted cache needs…\n", name)
 		return (&duckext.Fetcher{}).Fetch(ctx, version, platform, name, dir)
 	}
-	k, err := enc.sealer("events")
+	k, err := enc.sealer(eventsPurpose)
 	if err != nil {
 		return nil, err
 	}

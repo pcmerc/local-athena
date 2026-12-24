@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -39,8 +40,13 @@ func TestParseUnhiddenRule(t *testing.T) {
 // planted is what the logs of these tests have of a made-up patient's.
 var planted = []string{"Zelda", "Quimby", "QUIMBY", "example.org", "44718", "1971-03", "0142", "/55"}
 
+// clock is what a printed time has after its seconds: any digits, so those of
+// a planted number now and then.
+var clock = regexp.MustCompile(`(:\d\d:\d\d)\.\d+| m=[+-]\d+\.\d+`)
+
 func noneTold(t *testing.T, what, s string) {
 	t.Helper()
+	s = clock.ReplaceAllString(s, "$1")
 	for _, p := range planted {
 		if strings.Contains(s, p) {
 			t.Errorf("%s has %s: %s", what, p, s)
@@ -206,7 +212,7 @@ func TestUnhiddenAlertUnreadFile(t *testing.T) {
 			web(dir, "a", get(1), get(50))
 			e := open(t, Options{Source: dir, SourceLabel: c.label, Lazy: lazy, Format: logformat.Web.Name})
 			reload(e, "unhidden")
-			now := time.Now()
+			now := time.Now().Truncate(time.Second).Add(201_421_803) // which has 0142 in it
 			tell("before", "", e.checkAlerts(ctx, now))
 			web(dir, "b", bad)
 			reload(e, "unhidden")

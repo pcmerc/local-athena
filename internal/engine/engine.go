@@ -135,6 +135,10 @@ type Options struct {
 	// Hide, if set, is the file of paths to hide: they are masked as the
 	// logs are read, before anything is stored. See hide.go.
 	Hide *hidepaths.File
+	// Ear, if set, is told which words strict messages hides, as the logs
+	// are read. They are in the clear: it is for the one command that lists
+	// them where local-athena runs.
+	Ear *hidepaths.Ear
 	// HideOff shows the paths again that a cache was made to hide; without
 	// it, opening that cache with nothing to hide is an error.
 	HideOff bool

@@ -78,6 +78,7 @@ Usage:
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
   local-athena hide <source> [flags] > hide-paths.txt  draft a --hide-paths file from what looks like personal data in the logs
+  local-athena hide words <source> [flags]             list the words "strict messages" hides, to allow your own services' names
   local-athena replay <source> --base URL > replay.js  a k6 load test that sends a range's requests again
   local-athena cost <source> [flags]                  what load balancers, CloudFront, API Gateway, WAF, CloudWatch Logs and Lambda cost on AWS, at list prices
   local-athena report <source> [flags]                write the web UI's incident report to a file, without a browser
@@ -87,7 +88,7 @@ Usage:
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download [LISTS]...           fetch crawler and cloud IP ranges, and known-bad and Tor exit lists
   local-athena whois <ip>...                          who holds an address: network, organization, abuse contact (asks its registry)
-  local-athena cache [prune | clear]                  list what is cached, or remove what has not been used, one source's or all of it
+  local-athena cache [prune | clear | rekey]          list what is cached, or remove what has not been used, one source's or all of it; change its key
   local-athena team add|list|link|rights|revoke|log   who the web UI is shared with in team mode (--team)
   local-athena token reset                            a new link token for --keep-token; the old link stops working
   local-athena queries export FOLDER|-                write your saved queries as .sql files, or print them; from an encrypted cache too
@@ -250,6 +251,7 @@ type cli struct {
 	export    bool // the export command: write the tables as Parquet, then exit
 	suggest   bool // the routes command: draft a routes file, then exit
 	hide      bool // the hide command: draft a hide-paths file, then exit
+	words     bool // hide words: list the words strict messages hides, then exit
 	replay    bool // the replay command: write a k6 script, then exit
 	cost      bool // the cost command: print what the traffic cost on AWS, then exit
 	report    bool // the report command: write the web UI's incident report, then exit
@@ -701,6 +703,11 @@ func runMain(args []string, mode string) error {
 		}
 		pos = append(pos, more...)
 	}
+	if c.hide && len(pos) > 0 && pos[0] == "words" { // a folder of that name is ./words
+		c.words, pos = true, pos[1:]
+		// It reads the logs afresh, into a cache of its own.
+		c.lazy, c.noCache, c.rebuild = false, false, false
+	}
 	if src := os.Getenv(envPrefix + "SOURCE"); len(pos) == 0 && src != "" {
 		// The Docker image's /data, unless sources are given.
 		pos = []string{src}
@@ -864,6 +871,14 @@ func runMain(args []string, mode string) error {
 		return err
 	}
 	defer reports.close() // before the notifier closes
+	if c.encrypt.On {
+		// Before the key is read: it may be about to change.
+		release, err := holdKey(c.cacheDir)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	enc, err := c.cacheKey()
 	if err != nil {
 		return err
@@ -963,8 +978,17 @@ func runMain(args []string, mode string) error {
 			ids = append(ids, cws[i].Identity())
 		}
 	}
+	scratch := "" // the folder of a run that keeps nothing
 	switch {
 	case c.lazy, c.noCache:
+	case c.words:
+		if scratch, err = scratchDir(c.cacheDir); err != nil {
+			return err
+		}
+		defer os.RemoveAll(scratch)
+		opts.DBPath = filepath.Join(scratch, "words.duckdb")
+		opts.RollupRows = -1
+		opts.Ear = hidepaths.NewEar()
 	case c.dbPath != "":
 		opts.DBPath = c.dbPath
 	case enc != nil:
@@ -989,11 +1013,17 @@ func runMain(args []string, mode string) error {
 		return err
 	}
 	opts.HideOff = opts.Hide == nil
+	if c.words && (opts.Hide == nil || !opts.Hide.Rules().Messages) {
+		return errNotStrict
+	}
 	// With something hidden, what is downloaded goes once it is read; with
 	// --encrypt-cache nothing is, and without a cache it is read at each start.
 	hiding := opts.Hide != nil && opts.Hide.Rules().Active()
 	down := downloads{dir: c.cacheDir}
-	if enc == nil && !c.keepPreview {
+	if enc == nil && c.words {
+		down = c.wordsDownloads(scratch, ids)
+		down.place(cws)
+	} else if enc == nil && !c.keepPreview {
 		down = c.placeDownloads(opts.DBPath, hiding && !c.keepDownloads, specs, cws)
 	} else if enc == nil {
 		down = downloadsFor(c.cacheDir, opts.DBPath, false)
@@ -1271,6 +1301,9 @@ func runMain(args []string, mode string) error {
 
 	e, err := engine.Open(opts)
 	if err != nil {
+		if enc != nil && !c.encrypt.Own() && errors.Is(err, engine.ErrOtherKey) && cachekey.HasPrevious() {
+			err = fmt.Errorf("%w\nThe key in the keychain was changed since, for another cache folder: to give what is in %s the new one too, run local-athena cache rekey --to keychain, with the --cache-dir this was run with", err, c.cacheDir)
+		}
 		return err
 	}
 	defer e.Close()
@@ -1287,6 +1320,9 @@ func runMain(args []string, mode string) error {
 	if c.lazy {
 		what = "Mapping"
 	}
+	if c.words {
+		what = "Reading"
+	}
 	eprintf("%s logs from %s\n", what, srcText)
 	st, err := e.Load(ctx)
 	if err != nil {
@@ -1299,6 +1335,9 @@ func runMain(args []string, mode string) error {
 		} else {
 			return err
 		}
+	}
+	if c.words {
+		return runHideWords(os.Stdout, opts.Ear, st, c)
 	}
 	printStats(st, opts, e.CacheCopy() != nil)
 	for _, l := range downloadsLines(st, down.dir, !e.HidePaths().Active()) {
@@ -1820,6 +1859,7 @@ const cacheUsage = `Usage:
                                             remove what no run has used for that long
   local-athena cache clear <source>... | --all [--dry-run] [--yes]
                                             remove what is cached of a source, or all of it, however lately it was used
+  local-athena cache rekey [--to KEY]       change the key of what --encrypt-cache encrypted
 
 Every run marks the cache of the source it reads as used, and at start
 removes what no run has used for --cache-max-age (30 days unless set).
@@ -1831,8 +1871,13 @@ Flags:
 
 // runCache is the cache command.
 func runCache(args []string) error {
-	if len(args) > 0 && args[0] == "clear" {
-		return runCacheClear(args[1:])
+	if len(args) > 0 {
+		switch args[0] {
+		case "clear":
+			return runCacheClear(args[1:])
+		case "rekey":
+			return runCacheRekey(args[1:])
+		}
 	}
 	prune := len(args) > 0 && args[0] == "prune"
 	if prune {

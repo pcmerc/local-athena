@@ -101,12 +101,14 @@ func (f *Flag) Where() string {
 var Keyring interface {
 	Get(service, account string) (string, error)
 	Set(service, account, secret string) error
+	Delete(service, account string) error
 } = osKeyring{}
 
 type osKeyring struct{}
 
 func (osKeyring) Get(s, a string) (string, error) { return keyring.Get(s, a) }
 func (osKeyring) Set(s, a, v string) error        { return keyring.Set(s, a, v) }
+func (osKeyring) Delete(s, a string) error        { return keyring.Delete(s, a) }
 
 // ErrNotFound is what a Keyring's Get returns for an entry it doesn't have.
 var ErrNotFound = keyring.ErrNotFound
@@ -176,16 +178,22 @@ func keychainKey() (string, bool, error) {
 		return "", false, fmt.Errorf("--encrypt-cache: reading the key from this machine's keychain: %w\n\n"+
 			"Unlock the keychain; or, where there is none (a server, a container), give a key of your own with --encrypt-cache=env:NAME or --encrypt-cache=file:PATH", err)
 	}
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
+	if key, err = randomKey(); err != nil {
 		return "", false, err
 	}
-	key = base64.StdEncoding.EncodeToString(b)
 	if err := Keyring.Set(Service, Account, key); err != nil {
 		return "", false, fmt.Errorf("--encrypt-cache: storing a new key in this machine's keychain: %w\n\n"+
 			"Where there is no keychain (a server, a container), give a key of your own with --encrypt-cache=env:NAME or --encrypt-cache=file:PATH", err)
 	}
 	return key, true, nil
+}
+
+func randomKey() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(b), nil
 }
 
 // Find is Key for reading what is encrypted already: with none in the

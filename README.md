@@ -1425,7 +1425,9 @@ container: the [paths](#hidden-paths) and
 the container runs as another user. Without `HIDE_PATHS`, the patterns are in
 `/cache/hide-paths.txt`, in the cache volume, where **Hide…** on the dashboard
 adds to them. To [draft one](#finding-what-to-hide) from the same logs:
-`docker compose run --rm -T local-athena hide > hide-paths.txt`.
+`docker compose run --rm -T local-athena hide > hide-paths.txt`. And to
+[list the words](#only-the-wording-of-messages) that `strict messages` hides:
+`docker compose run --rm -T local-athena hide words`.
 
 `docker compose up --build` builds the image from your
 checkout instead of pulling it; `docker compose down -v` also deletes the
@@ -1463,6 +1465,26 @@ again, into a cache of its own. To remove the plain one from before:
 docker compose run --rm local-athena cache clear --all --plain
 ```
 
+- To change the key later, make a new one, and keep a copy of it. Stop local-athena, have
+  it change the key, then put the new one in `.env` in the old one's place:
+
+  ```bash
+  export NEW_KEY="$(openssl rand -base64 32)" && echo "$NEW_KEY"
+  ```
+
+  ```bash
+  docker compose stop
+  ```
+
+  ```bash
+  docker compose run --rm -e NEW_KEY local-athena cache rekey --to env:NEW_KEY
+  ```
+
+  ```bash
+  docker compose up -d
+  ```
+
+  [Changing the encryption key](#changing-the-encryption-key) says what that covers.
 - Keep a copy of the key where you keep passwords. Without it the cache can't be read,
   and the logs are read from S3 again. What isn't in the logs is lost with it: the
   events and notes you added on the dashboard, the saved queries and the team's access
@@ -3364,6 +3386,45 @@ strict messages
 words orbitdb Falcon shards   # shown wherever they are in a message
 ```
 
+To see which of them are hidden, have it list them:
+
+```bash
+local-athena hide words 'cloudwatch:/aws/lambda/*' --since 1d --hide-paths hide-paths.txt
+```
+
+```text
+# Likely your code's: the same word in the same place each time.
+
+# 1,204 messages: saved chart to {hidden} for {hidden} in {hidden} ms
+#words orbitdb
+
+# May be yours, or somebody's name: with a capital, after a word such as by or
+# user, or one of a few in the same place.
+
+# 311 messages: Connected to {hidden}
+#words falcon
+```
+
+It tells your words from people's names by where they stand: `orbitdb` is in the
+same place in every such message, and the name after it is another one each time.
+Words that are rare, differ from message to message, or come after *patient* and
+the like are only counted.
+
+**A person's name can still be in the list**: of somebody many messages are about, or
+one of a few users. So it is for whoever may read the logs themselves. It is printed in
+the terminal alone, never on the page or to teammates, and every line is commented out.
+Copy the ones you want into the file without the `#`, and don't keep the rest.
+
+- The cache doesn't have the hidden words, so the logs are read again, into a folder in
+  `--cache-dir` that is deleted when the command ends. In there the messages are masked
+  as ever; the words are only in memory.
+- Logs from S3 and CloudWatch are downloaded again for it, and deleted with that folder,
+  unless `--keep-downloads` kept them. `--since 1d` is usually enough. With
+  `--encrypt-cache` S3 logs are read in place, and the folder is encrypted too.
+- `--format json` has every word; the list stops at the 200 hidden most often.
+
+What `strict messages` covers, and what it doesn't:
+
 - It covers what programs write: the messages in CloudWatch Logs, the errors AWS
   adds to CloudTrail and API Gateway records, and unread lines. Paths, hosts, user
   agents and the like in other logs keep to the patterns for those.
@@ -4910,6 +4971,7 @@ local-athena cache prune --older-than 7d    # remove what no run used for a week
 local-athena cache prune --dry-run          # just list what would go
 local-athena cache clear ./logs             # remove what is cached of one source, now
 local-athena cache clear --all              # or of all of them
+local-athena cache rekey                    # change the key of an encrypted cache
 local-athena ./logs --cache-max-age 90d     # keep things longer (off: never remove anything)
 ```
 
@@ -5132,7 +5194,40 @@ the file and the logs are imported again. The events, notes and saved queries,
 and the team's access log, are lost with the key, so keep a copy of it. A run
 with another key is refused, with a note saying so, and never overwrites the
 cache; a run without `--encrypt-cache` keeps a plain cache of its own, beside
-it, and says how many saved queries it can't read.
+it, and says how many saved queries it can't read. To use another key, change it:
+
+#### Changing the encryption key
+
+`local-athena cache rekey` gives all that is encrypted a new key: the cache
+databases, the events pulled from CloudWatch, dashboard events, notes and silences,
+saved queries, and the team's access log. No logs are read again, and nothing is lost.
+
+```bash
+local-athena cache rekey                                             # a new key in the keychain
+```
+
+```bash
+local-athena cache rekey --encrypt-cache=env:OLD_KEY --to env:NEW_KEY  # from a key of your own to another
+```
+
+- Put the new key where you keep passwords before you start, when it is one of your own:
+  local-athena doesn't store it.
+- Stop every local-athena that runs with `--encrypt-cache` first; it refuses while one
+  is open. `--dry-run` says what there is with which key, and changes nothing.
+- Name what you run with: `--cache-dir`, `--db`, `--queries` and `--team-dir`, or the
+  variables for them.
+- Each file is written with the new key, read back, and only then put in the old one's
+  place. A database takes as much free disk space as it is large while that is done.
+- If it is cut short, run the same command again and it goes on from there. Until then
+  local-athena won't start with `--encrypt-cache`, as some of it has the one key and some
+  the other.
+- What neither key opens is left as it is, with a warning.
+- The keychain has one key for all cache folders. After a change it still has the one
+  before, for another folder: `local-athena cache rekey --cache-dir FOLDER --to keychain`
+  gives that folder the new one too.
+- **The old key still opens what was copied before**: backups, and snapshots of the
+  disk. Deleting a file doesn't wipe it either. If the old key got out, delete those
+  copies as well.
 
 **DuckDB's httpfs extension.** DuckDB writes encrypted databases only with
 its httpfs extension loaded, so the first run downloads it from

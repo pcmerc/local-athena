@@ -115,7 +115,10 @@ func (e *Engine) hideRules() (r *hidepaths.Rules, err error) {
 	if e.opts.Hide == nil || e.opts.HideOff {
 		return nil, nil
 	}
-	if r = e.opts.Hide.Rules(); !r.Addresses() {
+	if r = e.opts.Hide.Rules(); e.opts.Ear != nil {
+		r = r.WithEar(e.opts.Ear)
+	}
+	if !r.Addresses() {
 		return r, nil
 	}
 	if e.opts.HideKey == nil {

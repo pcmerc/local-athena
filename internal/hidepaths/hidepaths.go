@@ -87,6 +87,10 @@ type Rules struct {
 	key   string
 	// lines are the file's rules, in its order.
 	lines []*entry
+	// ear is told of the words strict messages hides, and hears is it
+	// listening to one message (hear.go).
+	ear   *Ear
+	hears *hearing
 
 	// first finds rules by the start of their first segment, for the ones
 	// that start at the path's; other lists the rest, tried on every path.

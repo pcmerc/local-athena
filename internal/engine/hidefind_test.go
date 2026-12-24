@@ -127,6 +127,7 @@ func TestFindHide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.ElapsedMS = 0 // any digits
 	b, _ := json.Marshal(r)
 	for _, s := range []string{"Zelda", "Quimby", "QUIMBY", "example.org", "44718", "19710311", "00482", "1971-03", "0142"} {
 		if strings.Contains(string(b), s) {

@@ -81,12 +81,12 @@ func (r *Rules) Value(k Kind, row, v string) string {
 	}
 	switch said {
 	case Said, Refused, Unparsed:
-		return r.wording(v, 0)
-	case Message:
+		return r.heard(func(r *Rules) string { return r.wording(v, 0) })
+	case Message: // its row has the same as Said, and an ear heard that
 		return r.jsonWords(v, "", 0)
 	case JSON, Call:
 		if t := strings.TrimSpace(v); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
-			return r.sayings(v)
+			return r.heard(func(r *Rules) string { return r.sayings(v) })
 		}
 	}
 	return v
@@ -265,7 +265,7 @@ func (r *Rules) Field(row, key, v string) string {
 		v = r.loose(v, false, 0)
 	}
 	if r.Messages && faultKey[name(key)] {
-		v = r.wording(v, 1)
+		return r.heard(func(r *Rules) string { return r.wording(v, 1) })
 	}
 	return v
 }

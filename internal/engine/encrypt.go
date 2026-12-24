@@ -159,6 +159,9 @@ func (e *Engine) firstConn(ctx context.Context, ex driver.ExecerContext) error {
 	return nil
 }
 
+// ErrOtherKey is wrapped by Open's error for a cache that has another key.
+var ErrOtherKey = errors.New("encrypted with another key")
+
 // openError explains the errors opening a cache gives, and never quotes
 // the key.
 func (e *Engine) openError(err error) error {
@@ -172,7 +175,7 @@ func (e *Engine) openError(err error) error {
 	p := e.opts.DBPath
 	switch {
 	case strings.Contains(m, "Wrong encryption key"):
-		return fmt.Errorf("the cache %s was encrypted with another key: give the key it was made with, or delete the file (and %s.wal) to build it again", p, filepath.Base(p))
+		return fmt.Errorf("the cache %s was %w: give the key it was made with, or delete the file (and %s.wal) to build it again", p, ErrOtherKey, filepath.Base(p))
 	case strings.Contains(m, "is not encrypted"):
 		return fmt.Errorf("the cache %s was made without --encrypt-cache, so it can't be opened encrypted: pass --db with another path, or delete it to build an encrypted one", p)
 	case strings.Contains(m, "Cannot open encrypted database"), strings.Contains(m, "without a key"):

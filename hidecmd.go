@@ -17,6 +17,7 @@ import (
 )
 
 const hideUsage = `Usage: local-athena hide <folder | file | s3://bucket/prefix/ | cloudwatch:GROUP>... [flags] > hide-paths.txt
+       local-athena hide words <folder | file | s3://... | cloudwatch:GROUP>... [flags]
 
 Drafts a --hide-paths file: looks through every column of the logs for what
 looks like personal data and isn't hidden yet, and writes a pattern for each
@@ -38,11 +39,22 @@ To add to a file in use, write >> and not >: with > the shell empties it
 first. It reads the logs as local-athena always does, through the same
 cache, so --since, --until and --log-format work here too.
 
+hide words is for a file that says strict messages, which shows only the words
+it knows. It lists the ones that were hidden and may be your own (services,
+products, names in your code), each as a words line that is commented out,
+with how many messages have it. A person's name can be among them: read the
+list where you may read the logs, copy the lines you want into the file
+without the #, and don't keep the rest. It reads the logs afresh into a
+folder of its own in --cache-dir, and deletes that when it ends. Logs from S3
+and CloudWatch are downloaded again for it, as only masked ones were kept, so
+give it a day or two with --since.
+
 Examples:
   local-athena hide ./logs > hide-paths.txt
   local-athena hide 'cloudwatch:/aws/lambda/*' --region us-east-1 --since 2d > hide-paths.txt
   local-athena hide ./logs --hide-paths hide-paths.txt >> hide-paths.txt
   local-athena hide ./logs --format json
+  local-athena hide words 'cloudwatch:/aws/lambda/*' --since 1d --hide-paths hide-paths.txt
 
 To be told when some turns up in new logs: local-athena ./logs --follow --alert unhidden
 
