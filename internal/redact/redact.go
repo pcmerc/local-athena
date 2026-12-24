@@ -143,11 +143,15 @@ func makeKey(dir, p string) error {
 // label is kind-<8 hex digits>, from the key and what (with its kind, so
 // that values of different kinds never share one by design).
 func (r *Redactor) label(prefix, kind, what string) string {
+	return prefix + "-" + hex.EncodeToString(r.mac(kind, what)[:4])
+}
+
+func (r *Redactor) mac(kind, what string) []byte {
 	m := hmac.New(sha256.New, r.key)
 	m.Write([]byte(kind))
 	m.Write([]byte{0})
 	m.Write([]byte(what))
-	return prefix + "-" + hex.EncodeToString(m.Sum(nil)[:4])
+	return m.Sum(nil)
 }
 
 // addrLabel labels an address: prefix-<hex>, the hex the same for the
@@ -202,7 +206,8 @@ func init() {
 		Client: {"client_ip", "client", "clientip", "top_client", "c_ip", "request_ip", "remoteip", "remote_ip", "remote_addr", "srcaddr",
 			"pkt_srcaddr", "src_nat_addr", "src_addr", "src_ip", "source_ip", "sourceipaddress", "top_source", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
 		Target: {"target", "target_ip", "target_addr", "back_end", "backend", "backend_ip", "upstream_addr"},
-		Addr:   {"dest", "dstaddr", "pkt_dstaddr", "dst_nat_addr", "dst_addr", "dest_ip", "node", "ip_address"},
+		Addr: {"dest", "dstaddr", "pkt_dstaddr", "dst_nat_addr", "dst_addr", "dest_ip", "node", "ip_address",
+			"destination_ip", "gateway_ip", "resource_ip"},
 		Path: {"path", "top_path", "uri", "url", "request_url", "request_uri", "key", "redirect_url", "referrer", "referer",
 			"transformed_uri", "route", "cs_uri_stem"},
 		Remove: {"user_agent", "useragent", "cs_user_agent", "http_user_agent", "query", "query_string", "cs_uri_query", "args",
@@ -517,6 +522,8 @@ var (
 	// The names EC2 makes of an instance's address: ip-10-0-1-23.ec2.internal,
 	// ec2-203-0-113-25.compute-1.amazonaws.com.
 	dashedRe = regexp.MustCompile(`\b(?i:ip|ec2)((?:-[0-9]{1,3}){4})\b`)
+	// An IPv4 address written as an IPv6 one.
+	mappedRe = regexp.MustCompile(`(?i)::ffff:[0-9]{1,3}(?:\.[0-9]{1,3}){3}`)
 	ipv6Re   = regexp.MustCompile(`(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3})?(?:%[0-9a-z]+)?`)
 )
 
@@ -621,16 +628,64 @@ func digitRun(v string, n int) bool {
 	return false
 }
 
+// Addresses is v with label's text in place of each address in it that
+// label takes. In a user agent the four numbers after a name and a slash
+// are a version (Chrome/120.0.0.0), but not those of a link's host.
+func Addresses(v string, agent bool, label func(netip.Addr) (string, bool)) string {
+	put := func(old string, a netip.Addr) string {
+		if l, ok := label(a); ok {
+			return l
+		}
+		return old
+	}
+	if strings.Count(v, ":") >= 2 {
+		v = replaceEach(mappedRe, v, true, false, put)
+		v = replaceEach(ipv6Re, v, true, false, put)
+	}
+	if strings.Count(v, ".") >= 3 {
+		v = replaceEach(ipv4Re, v, false, agent, put)
+	}
+	if strings.Count(v, "-") >= 4 {
+		v = dashedRe.ReplaceAllStringFunc(v, func(n string) string {
+			_, dashed, _ := strings.Cut(n, "-")
+			if a, err := netip.ParseAddr(strings.ReplaceAll(dashed, "-", ".")); err == nil {
+				return put(n, a)
+			}
+			return n
+		})
+	}
+	return v
+}
+
+// StoredLabel is what an address reads as in tables that aren't to hold
+// any (--hide-paths): ip-7f3a9c21b04d. It is longer than a redacted copy's
+// label, as it stands for the address in every count, where two that share
+// one would be taken for one; and no redacted copy's label is like it.
+func (r *Redactor) StoredLabel(a netip.Addr) string {
+	return "ip-" + hex.EncodeToString(r.mac("stored ip", a.Unmap().WithZone("").String())[:6])
+}
+
+// StoredRe matches StoredLabel's labels.
+var StoredRe = regexp.MustCompile(`^ip-[0-9a-f]{12}$`)
+
+// KeyID tells labels made with one key from another's, and says nothing
+// of the key.
+func (r *Redactor) KeyID() string { return r.label("key", "id", "") }
+
 // replaceAddrs replaces the addresses re finds in v: only whole words, so
 // not a version number's part (Firefox/1.2.3.4.5) nor std::vector's. A
 // port after an IPv4 address stays. An _ next to one is a separator, as
 // in a log file's name.
 func replaceAddrs(re *regexp.Regexp, v string, v6 bool, label func(netip.Addr) string) string {
+	return replaceEach(re, v, v6, false, func(_ string, a netip.Addr) string { return label(a) })
+}
+
+func replaceEach(re *regexp.Regexp, v string, v6, agent bool, label func(string, netip.Addr) string) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range re.FindAllStringIndex(v, -1) {
 		i, j := m[0], m[1]
-		if i > 0 && (alnum(v[i-1]) || v[i-1] == '.' || v6 && v[i-1] == ':') {
+		if i > 0 && (alnum(v[i-1]) || v[i-1] == '.' || v6 && v[i-1] == ':' || agent && v[i-1] == '/' && i > 1 && alnum(v[i-2])) {
 			continue
 		}
 		if j < len(v) && (alnum(v[j]) || (v[j] == '.' || v6 && v[j] == ':') && j+1 < len(v) && alnum(v[j+1])) {
@@ -641,7 +696,7 @@ func replaceAddrs(re *regexp.Regexp, v string, v6 bool, label func(netip.Addr) s
 			continue
 		}
 		b.WriteString(v[last:i])
-		b.WriteString(label(a))
+		b.WriteString(label(v[i:j], a))
 		last = j
 	}
 	if last == 0 {

@@ -41,13 +41,72 @@ const (
 	Call
 	// Unparsed is a line that could not be read.
 	Unparsed
+	// Word is text no path is in: a host, a user's name. Addr is an
+	// address, or several. Data is JSON no path is in.
+	Word
+	Addr
+	Data
 )
+
+// cutRow tells a hidden request's label from what is hidden of its query
+// string alone.
+func cutRow(row string) (label, query string) {
+	if strings.HasPrefix(row, "?") {
+		return "", row[1:]
+	}
+	return row, ""
+}
 
 // Value is v, of the kind given, with what is hidden taken out. row is
 // Label for the request the value is about, "" when that isn't hidden: a
 // hidden request's query string and leftovers are hidden whole.
 func (r *Rules) Value(k Kind, row, v string) string {
 	if !r.Active() || v == "" {
+		return v
+	}
+	switch k {
+	case Addr:
+		return r.addresses(v, false)
+	case Word:
+		return r.loose(v, false, 0)
+	case Data:
+		if !r.Loose() {
+			return v
+		}
+		return r.data(v, 0)
+	}
+	row, query := cutRow(row)
+	if v = r.value(k, row, query, v); !r.Loose() || v == Hidden {
+		return v
+	}
+	switch k {
+	case Path, URL, Link:
+		return r.looseURL(v)
+	case RequestLine:
+		if meth, rest, ok := strings.Cut(v, " "); ok {
+			url, proto := rest, ""
+			if i := strings.LastIndexByte(rest, ' '); i >= 0 {
+				url, proto = rest[:i], rest[i:]
+			}
+			return r.loose(meth, false, 0) + " " + r.looseURL(url) + r.loose(proto, true, 0)
+		}
+	case Query:
+		return r.looseQuery(v)
+	case JSON, Message:
+		return r.data(v, 0)
+	case Call:
+		if t := strings.TrimSpace(v); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
+			return r.data(v, 0)
+		}
+	case Agent, Protocol:
+		return r.loose(v, true, 0)
+	}
+	return r.loose(v, false, 0)
+}
+
+// value is Value for the paths, and the query strings, that are hidden.
+func (r *Rules) value(k Kind, row, query, v string) string {
+	if !r.Paths() {
 		return v
 	}
 	switch k {
@@ -67,6 +126,16 @@ func (r *Rules) Value(k Kind, row, v string) string {
 		}
 		return strings.TrimPrefix(l, "/")
 	case URL:
+		if query != "" {
+			// The row knows of the path in another column too.
+			if u := split(v); u.hasQuery && row == "" && !r.Strict {
+				q := hideQuery(u.query, query)
+				v = u.front + u.path + "?" + q
+				if u.hasFrag {
+					v += "#" + u.frag
+				}
+			}
+		}
 		return r.url(v, row, false)
 	case Link:
 		return r.url(v, row, true)
@@ -74,7 +143,7 @@ func (r *Rules) Value(k Kind, row, v string) string {
 		if row != "" || r.Strict {
 			return Hidden
 		}
-		return r.query(v)
+		return r.query(hideQuery(v, query))
 	case RequestLine:
 		return r.requestLine(v, row)
 	case Method:
@@ -129,9 +198,14 @@ func (r *Rules) Error(s string) string {
 	case !r.Active():
 		return s
 	case r.Strict:
-		return r.text(s, true)
+		s = r.text(s, true)
+	default:
+		s = r.line(s)
 	}
-	return r.line(s)
+	if r.Loose() {
+		s = r.loose(s, false, 0)
+	}
+	return s
 }
 
 // Hides says whether something of the request logged with this method and
@@ -146,10 +220,18 @@ func (r *Rules) Field(row, key, v string) string {
 	if !r.Active() || v == "" {
 		return v
 	}
-	if (row != "" || r.Strict) && !keep[name(key)] {
+	row, _ = cutRow(row)
+	if (row != "" || r.Strict) && !keep[name(key)] || r.named(key) {
 		return Hidden
 	}
-	return r.text(v, r.Strict)
+	v = r.text(v, r.Strict)
+	if r.Loose() {
+		if r.crosses(key+"="+v, len(key)+1) {
+			return Hidden
+		}
+		v = r.loose(v, false, 0)
+	}
+	return v
 }
 
 // Header is Value for a request header.
@@ -157,6 +239,25 @@ func (r *Rules) Header(row, key, v string) string {
 	if !r.Active() || v == "" {
 		return v
 	}
+	row, _ = cutRow(row)
+	if r.named(key) {
+		return Hidden
+	}
+	v = r.header(row, key, v)
+	if r.Loose() && v != Hidden {
+		if r.crosses(key+": "+v, len(key)+2) {
+			return Hidden
+		}
+		n := strings.ToLower(strings.TrimSpace(key))
+		if n == "referer" || n == "referrer" {
+			return r.looseURL(v)
+		}
+		return r.loose(v, n == "user-agent" || strings.HasPrefix(n, "sec-"), 0)
+	}
+	return v
+}
+
+func (r *Rules) header(row, key, v string) string {
 	switch n := strings.ToLower(strings.TrimSpace(key)); {
 	case n == "referer" || n == "referrer":
 		return r.url(v, row, true)
@@ -198,12 +299,13 @@ func (r *Rules) word1(v, row string, re *regexp.Regexp) string {
 
 // Row is Label for a request logged with this method and these URLs, the
 // first that has one: the URL asked for, and what it was rewritten to. A
-// broken request line can have the path where the method goes.
+// broken request line can have the path where the method goes. With only
+// its query string to hide it is ? and what of that is: ?* or ?name,dob.
 func (r *Rules) Row(meth string, urls ...string) string {
 	if !r.Active() {
 		return ""
 	}
-	first := ""
+	first, query := "", ""
 	for _, u := range urls {
 		if u == "" || u == "-" {
 			continue
@@ -215,6 +317,9 @@ func (r *Rules) Row(meth string, urls ...string) string {
 			if l, ok := r.path(p); ok {
 				return l
 			}
+			if query == "" {
+				query = r.queryFor(p)
+			}
 		}
 	}
 	if meth != "" && !method.MatchString(meth) {
@@ -223,6 +328,8 @@ func (r *Rules) Row(meth string, urls ...string) string {
 		}
 	}
 	switch {
+	case !r.Strict && query != "":
+		return "?" + query
 	case !r.Strict:
 		return ""
 	case first == "":
@@ -324,7 +431,7 @@ func (r *Rules) url(v, row string, link bool) string {
 	}
 	out := u.front + u.path
 	if u.hasQuery {
-		out += "?" + r.query(u.query)
+		out += "?" + r.query(hideQuery(u.query, r.queryFor(u.path)))
 	}
 	if u.hasFrag {
 		out += "#" + r.text(u.frag, false)
@@ -383,6 +490,8 @@ func (r *Rules) requestLine(v, row string) string {
 		if _, key, ok := strings.Cut(strings.TrimPrefix(p, "/"), "/"); ok {
 			if l, ok := r.path("/" + key); ok {
 				u = l
+			} else if p := split(rest); p.hasQuery {
+				u = p.path + "?" + r.query(hideQuery(p.query, r.queryFor("/"+key)))
 			}
 		}
 	}
@@ -394,7 +503,7 @@ func (r *Rules) requestLine(v, row string) string {
 // text hides the paths in free text: from where one starts to the end of
 // the word it is in. With strict, those no route matches too.
 func (r *Rules) text(s string, strict bool) string {
-	if !strings.ContainsAny(s, `/%\`) {
+	if !r.Paths() || !strings.ContainsAny(s, `/%\`) {
 		return s
 	}
 	var b strings.Builder
@@ -417,6 +526,9 @@ func (r *Rules) text(s string, strict bool) string {
 // line is text for a line that could not be read: nothing after the first
 // hidden path in it is shown, as nothing says where the path ends.
 func (r *Rules) line(s string) string {
+	if !r.Paths() {
+		return s
+	}
 	out := s
 	r.words(s, func(from, to int) bool {
 		m, ok := r.word(s[from:to], false)
@@ -489,6 +601,19 @@ func (r *Rules) word(w string, strict bool) (string, bool) {
 		if i := pathStart(d); i >= 0 && (!found || i < at) {
 			p := strings.TrimRight(split(d[i:]).path, closing)
 			at, l, found = i, r.route(p), true
+		}
+	}
+	if !found && len(r.queries) > 0 && strings.IndexByte(d, '?') >= 0 {
+		if i := pathStart(d); i >= 0 {
+			if u := split(d[i:]); u.hasQuery {
+				q := strings.TrimRight(u.query, closing)
+				if q+"}" == Hidden || strings.HasSuffix(q+"}", "="+Hidden) {
+					q += "}" // its own
+				}
+				if m := hideQuery(q, r.queryFor(u.path)); m != q {
+					return printable(d[:i]+u.path) + "?" + printable(m) + u.query[len(q):], true
+				}
+			}
 		}
 	}
 	if !found {

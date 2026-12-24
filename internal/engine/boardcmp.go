@@ -141,7 +141,7 @@ func (e *Engine) compareBoard(ctx context.Context, sc *dashScope, out *DeployCom
 		}
 		return &DashboardPanel{SQL: sql + ";", Result: res}, nil
 	}
-	if c := boardChangesSQL(b.kind, sc.filter, e.opts.GeoIP != nil && b.client != "", e.severalSources()); c != "" {
+	if c := boardChangesSQL(b.kind, sc.filter, e.geoDB() != nil && b.client != "", e.severalSources()); c != "" {
 		run("what changed", func() (err error) {
 			out.Changed, err = panel(c)
 			return err

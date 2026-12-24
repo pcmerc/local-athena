@@ -200,7 +200,7 @@ func TestTeamHiddenPaths(t *testing.T) {
 	if h, all := info(f.teamURL, f.alice); fmt.Sprint(h) != "map[active:true]" || strings.Contains(all, path) {
 		t.Errorf("a teammate's: %v", h)
 	}
-	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add"} {
+	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add", "/api/hidden-paths/preview"} {
 		if code, out := f.do(t, f.teamURL, "POST", p, f.alice, `{"pattern":"/a/*"}`); code != 403 || strings.Contains(fmt.Sprint(out), path) {
 			t.Errorf("%s: %d %v", p, code, out)
 		}

@@ -90,7 +90,7 @@ func (e *Engine) registerGeo(ctx context.Context) error {
 }
 
 // GeoIP returns the GeoIP databases in use, or nil.
-func (e *Engine) GeoIP() *geoip.DB { return e.opts.GeoIP }
+func (e *Engine) GeoIP() *geoip.DB { return e.geoDB() }
 
 var (
 	countryFilter = regexp.MustCompile(`^[A-Za-z]{2}$`)

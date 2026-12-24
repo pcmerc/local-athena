@@ -64,7 +64,7 @@ type suspectOpts struct {
 // with a problem is left out: then nobody is.
 func (e *Engine) suspectOpts(export bool, limit int) suspectOpts {
 	allow, _ := e.allowList()
-	o := suspectOpts{geo: e.opts.GeoIP != nil, crawlers: e.crawlers(), clouds: e.clouds(), waf: e.wafTable(),
+	o := suspectOpts{geo: e.geoDB() != nil, crawlers: e.crawlers(), clouds: e.clouds(), waf: e.wafTable(),
 		export: export, limit: limit, allow: allow, listed: e.listedSQL("client_ip")}
 	if e.knownBad() {
 		o.bad = "ip_known_bad(client_ip)"

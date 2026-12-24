@@ -15,6 +15,16 @@
 // with nothing that varies (/reports/smith) hides its last part.
 //
 // It errs on the side of hiding: a pattern that could match does.
+//
+// The file can also say to hide a path's query string alone, and text that
+// is in no path (loose.go):
+//
+//	/search?*                    the query string of /search
+//	/search?name&dob             the values of these parameters
+//	text MRN-\d+                 what a regular expression matches, anywhere
+//	text patient ({name})        only what is in the brackets
+//	field patient_name mrn       the values under these names
+//	addresses                    public IP addresses, as labels
 package hidepaths
 
 import (
@@ -23,6 +33,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -58,6 +70,18 @@ type Rules struct {
 	rules  []*rule
 	routes *routes.Set
 
+	// queries are the rules for a query string alone; texts, fields (by
+	// name) and addrs are for text that is in no path.
+	queries []*rule
+	texts   []*textRule
+	fields  map[string]bool
+	addrs   addrs
+	// label is what an address reads as; key says with which key.
+	label func(netip.Addr) string
+	key   string
+	// lines are the file's rules, in its order.
+	lines []*entry
+
 	// first finds rules by the start of their first segment, for the ones
 	// that start at the path's; other lists the rest, tried on every path.
 	first map[string][]*rule
@@ -72,10 +96,13 @@ type Rules struct {
 // A rule is one line's pattern.
 type rule struct {
 	text string // as written
-	line int
-	segs []seg
-	rest bool // a * at the end: whatever follows
-	deep bool // ** in front: at any depth
+	// query is what of the query string a rule for that alone hides; "" for
+	// one that hides the path.
+	query string
+	every bool // /*: every path there is
+	segs  []seg
+	rest  bool // a * at the end: whatever follows
+	deep  bool // ** in front: at any depth
 }
 
 type seg struct {
@@ -108,35 +135,48 @@ func Parse(b []byte, rs *routes.Set) (*Rules, error) {
 			more++
 		}
 	}
+	r.fields = map[string]bool{}
 	seen := map[string]bool{}
 	for i, line := range strings.Split(string(bytes.TrimPrefix(b, []byte("\uFEFF"))), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) > 1 && !strings.HasPrefix(fields[1], "#") {
-			fail(i+1, "one pattern per line, with no spaces in it (after the pattern, only a # comment)")
-			continue
-		}
-		if strings.EqualFold(fields[0], "strict") {
+		if word, _ := cutWord(line); strings.EqualFold(word, "strict") {
+			if _, err := oneWord(line); err != nil {
+				fail(i+1, err.Error())
+				continue
+			}
 			r.Strict = true
 			continue
 		}
-		ru, err := parseRule(fields[0])
+		en, err := parseLine(line)
 		if err != nil {
 			fail(i+1, err.Error())
 			continue
 		}
-		ru.line = i + 1
-		if seen[ru.key()] {
+		en.line = i + 1
+		if seen[en.key()] {
 			continue
 		}
-		seen[ru.key()] = true
-		if len(r.rules) == MaxRules {
+		seen[en.key()] = true
+		if len(r.lines) == MaxRules {
 			return nil, fmt.Errorf("line %d: more than %d patterns", i+1, MaxRules)
 		}
-		r.rules = append(r.rules, ru)
+		r.lines = append(r.lines, en)
+		switch {
+		case en.path != nil && en.path.query != "":
+			r.queries = append(r.queries, en.path)
+		case en.path != nil:
+			r.rules = append(r.rules, en.path)
+		case en.re != nil:
+			r.texts = append(r.texts, en.re)
+		case en.addrs != noAddrs:
+			r.addrs = max(r.addrs, en.addrs)
+		}
+		for _, n := range en.fields {
+			r.fields[name(n)] = true
+		}
 	}
 	if len(errs) > 0 {
 		if more > 0 {
@@ -170,13 +210,16 @@ func (r *Rules) signature() string {
 	if !r.Active() {
 		return ""
 	}
-	keys := make([]string, 0, len(r.rules)+2)
-	for _, ru := range r.rules {
-		keys = append(keys, ru.key())
+	keys := make([]string, 0, len(r.lines)+3)
+	for _, en := range r.lines {
+		keys = append(keys, en.key())
 	}
 	slices.Sort(keys)
 	if r.Strict {
 		keys = append(keys, "strict", r.routes.Signature())
+	}
+	if r.key != "" {
+		keys = append(keys, "labels "+r.key)
 	}
 	h := sha256.Sum256([]byte(version + "\n" + strings.Join(keys, "\n")))
 	return hex.EncodeToString(h[:12])
@@ -191,24 +234,34 @@ func (r *Rules) Signature() string {
 }
 
 // Active is whether anything is hidden.
-func (r *Rules) Active() bool { return r != nil && (r.Strict || len(r.rules) > 0) }
+func (r *Rules) Active() bool { return r != nil && (r.Strict || len(r.lines) > 0) }
+
+// Paths is whether any path is hidden, or part of one's URL.
+func (r *Rules) Paths() bool {
+	return r != nil && (r.Strict || len(r.rules) > 0 || len(r.queries) > 0)
+}
+
+// OnlyQueries is whether of URLs only query strings are hidden.
+func (r *Rules) OnlyQueries() bool {
+	return r != nil && !r.Strict && len(r.rules) == 0 && len(r.queries) > 0
+}
 
 // Len is how many patterns there are.
 func (r *Rules) Len() int {
 	if r == nil {
 		return 0
 	}
-	return len(r.rules)
+	return len(r.lines)
 }
 
-// Shown is what paths that pattern hides read as; "" when it isn't one.
-func Shown(pattern string) string {
-	ru, err := parseRule(strings.TrimSpace(pattern))
+// Shown is what the text that a line of the file hides reads as; "" when
+// it isn't one.
+func Shown(line string) string {
+	en, err := parseLine(strings.TrimSpace(line))
 	if err != nil {
 		return ""
 	}
-	l := ru.label()
-	return l.String()
+	return en.shown()
 }
 
 // List is the rules, in the file's order.
@@ -216,20 +269,59 @@ func (r *Rules) List() []Rule {
 	if r == nil {
 		return nil
 	}
-	out := make([]Rule, len(r.rules))
-	for i, ru := range r.rules {
-		l := ru.label()
-		out[i] = Rule{ru.line, ru.text, l.String()}
+	out := make([]Rule, len(r.lines))
+	for i, en := range r.lines {
+		out[i] = Rule{en.line, en.text, en.shown()}
 	}
 	return out
 }
 
 var paramName = regexp.MustCompile(`\{[^{}/]{1,128}\}`)
 
-// CheckPattern is why p can't be a rule, or nil.
-func CheckPattern(p string) error {
-	_, err := parseRule(p)
+// CheckPattern is why line can't be a line of the file, or nil.
+func CheckPattern(line string) error {
+	_, err := parseLine(line)
 	return err
+}
+
+// parsePattern reads a path's pattern, or that of a query string alone:
+// /search?* or /search?name&dob.
+func parsePattern(p string) (*rule, error) {
+	path, q, ok := strings.Cut(p, "?")
+	if !ok || len(p) > maxPattern {
+		return parseRule(p)
+	}
+	ru, err := parseRule(path)
+	if err != nil {
+		return nil, err
+	}
+	ru.text = p
+	for i := range ru.segs { // nothing of the path is hidden
+		if s := &ru.segs[i]; s.lit != "" && s.show == "" {
+			s.show = escape(s.lit)
+		}
+	}
+	names := map[string]bool{}
+	for _, n := range strings.FieldsFunc(q, func(c rune) bool { return c == '&' || c == ',' }) {
+		k, v, _ := strings.Cut(n, "=")
+		if v != "" && v != "*" && paramName.FindString(v) != v || k != "*" && (name(k) == "" || strings.ContainsAny(k, "?#%")) {
+			names = nil
+			break
+		}
+		if k == "*" {
+			k = ""
+		}
+		names[name(k)] = true
+	}
+	switch {
+	case len(names) == 0:
+		return nil, fmt.Errorf("%q: after the ? goes * for the whole query string, or the names of the parameters to hide, as in /search?name&dob", short(p))
+	case names[""]:
+		ru.query = "*"
+	default:
+		ru.query = strings.Join(slices.Sorted(maps.Keys(names)), ",")
+	}
+	return ru, nil
 }
 
 func parseRule(p string) (*rule, error) {
@@ -239,7 +331,7 @@ func parseRule(p string) (*rule, error) {
 	case !strings.HasPrefix(p, "/"):
 		return nil, fmt.Errorf("%q: a pattern starts with /", short(p))
 	case strings.ContainsAny(p, "?#"):
-		return nil, fmt.Errorf("%q: a pattern is a path, without ? or #: the query string is hidden with the path", short(p))
+		return nil, fmt.Errorf("%q: a pattern has no # in it, and one ? at most", short(p))
 	case strings.IndexFunc(p, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }) >= 0:
 		return nil, fmt.Errorf("%q: a pattern has no spaces or control characters (write a space as %%20)", short(p))
 	}
@@ -281,7 +373,7 @@ func parseRule(p string) (*rule, error) {
 		return nil, fmt.Errorf("%q: hides nothing; /* hides every path", short(p))
 	case len(ru.segs) == 0:
 		// /*: any first segment, and what follows it.
-		ru.segs, ru.rest = []seg{{}}, false
+		ru.segs, ru.rest, ru.every = []seg{{}}, false, !ru.deep
 	case !varies:
 		// Nothing in it varies: what it names is what is to be hidden.
 		ru.segs[len(ru.segs)-1].show = ""
@@ -340,6 +432,9 @@ func (ru *rule) key() string {
 	}
 	if ru.rest {
 		b.WriteString("/*")
+	}
+	if ru.query != "" {
+		b.WriteString("?" + ru.query)
 	}
 	return b.String()
 }
@@ -661,10 +756,13 @@ func (r *Rules) Label(raw string) string {
 			return l
 		}
 	}
-	if !r.Strict {
-		return ""
+	if r.Strict {
+		return r.route(u.path)
 	}
-	return r.route(u.path)
+	if p := r.loosePart(u.path, false); p != u.path {
+		return p
+	}
+	return ""
 }
 
 // route is how a path no rule hides reads with Strict.
@@ -737,6 +835,19 @@ func Suggest(path string) []string {
 		add("/" + esc[0])
 	}
 	return out
+}
+
+// SuggestQuery is the pattern that hides the query string of the requests
+// to path, and to the others Suggest's first would hide; "" for none.
+func SuggestQuery(path string) string {
+	s := Suggest(path)
+	switch {
+	case len(s) == 0:
+		return ""
+	case len(s) == 2 && s[0] == s[1]+"/*": // /search
+		return s[1] + "?*"
+	}
+	return s[0] + "?*"
 }
 
 // looksVaried is whether a segment looks like an ID or a name rather than

@@ -59,7 +59,7 @@ func (l allowLookup) ASN(a netip.Addr) uint64 {
 }
 
 func (e *Engine) allowLookup() allowLookup {
-	return allowLookup{ranges: e.opts.IPRanges, geo: e.opts.GeoIP}
+	return allowLookup{ranges: e.ranges(), geo: e.geoDB()}
 }
 
 // AllowlistOptions are what an allowlist's entries can use with these

@@ -385,11 +385,11 @@ func (e *Engine) trace(ctx context.Context, req TraceRequest, rd *redact.Redacto
 		Client: aClient.String, Time: FormatTime(aTime, "TIMESTAMP"),
 		Related: []*TracePart{}, WindowSeconds: int(traceWindow / time.Second),
 	}
-	if e.opts.GeoIP != nil && out.Client != "" {
-		g := e.opts.GeoIP.Lookup(out.Client)
+	if e.geoDB() != nil && out.Client != "" {
+		g := e.geoDB().Lookup(out.Client)
 		out.ClientGeo = &g
 	}
-	if r := e.opts.IPRanges; r != nil && out.Client != "" {
+	if r := e.ranges(); r != nil && out.Client != "" {
 		out.ClientCloud, out.ClientCrawler = r.Cloud(out.Client), r.Crawler(out.Client)
 		out.ClientBad, out.ClientTor = r.Bad(out.Client), r.Tor(out.Client)
 		if tr.UserAgent != "" && r.HasCrawlers() {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/queries"
+	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/sample"
 )
 
@@ -727,7 +729,22 @@ func TestHiddenPathsAPI(t *testing.T) {
 			t.Errorf("%s: %d %v", body, code, out)
 		}
 	}
-	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add"} {
+	if p := picks[len(picks)-1].(map[string]any); p["pattern"] != "/api/items/*?*" || p["shown"] != "/api/items/{hidden}?{hidden}" {
+		t.Errorf("suggested last: %v", p)
+	}
+	// A preview says what it would hide, and hides nothing.
+	code, out = do(t, ts, "POST", "/api/hidden-paths/preview", s.Token, `{"pattern":"/api/items/*"}`)
+	tables, _ := out["tables"].([]any)
+	if code != 200 || len(tables) == 0 || out["hits"].(float64) == 0 || out["hits"].(float64) >= out["rows"].(float64) {
+		t.Errorf("preview: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "POST", "/api/hidden-paths/preview", s.Token, `{"pattern":"text ("}`); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "regular expression") {
+		t.Errorf("preview of a mistake: %d %v", code, out)
+	}
+	if h := info(); h["active"] != false {
+		t.Errorf("a preview hid something: %v", h)
+	}
+	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add", "/api/hidden-paths/preview"} {
 		if code, _ := do(t, ts, "POST", p, "", `{"pattern":"/api/*"}`); code != 403 {
 			t.Errorf("%s without the token: %d", p, code)
 		}
@@ -747,7 +764,7 @@ func TestHiddenPathsAPI(t *testing.T) {
 	if code, out := do(t, ts, "POST", "/api/hidden-paths/add", s.Token, `{"pattern":"/api/items/*"}`); code != 200 || out["added"] != false || out["patterns"] != 1.0 {
 		t.Errorf("again: %d %v", code, out)
 	}
-	if code, out := do(t, ts, "POST", "/api/hidden-paths", s.Token, `{}`); code != 200 || fmt.Sprint(out["rules"]) != "[map[line:6 pattern:/api/items/* shown:/api/items/{hidden}]]" {
+	if code, out := do(t, ts, "POST", "/api/hidden-paths", s.Token, `{}`); code != 200 || fmt.Sprint(out["rules"]) != "[map[line:10 pattern:/api/items/* shown:/api/items/{hidden}]]" {
 		t.Errorf("list: %d %v", code, out)
 	}
 
@@ -789,6 +806,61 @@ func TestHiddenPathsAPI(t *testing.T) {
 	}
 	if code, out := do(t, ts, "POST", "/api/hidden-paths/add", s.Token, `{"pattern":"/api/*"}`); code != 409 || out["kind"] != "no_hide_paths" {
 		t.Errorf("off: %d %v", code, out)
+	}
+}
+
+// With addresses hidden, a client is a label everywhere: its page opens by
+// the label, and for the owner by the address too.
+func TestHiddenAddressesAPI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hide.txt")
+	if err := os.WriteFile(path, []byte("addresses all\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := hidepaths.Open(path, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := redact.New([]byte("k"))
+	plain, plainTS := setup(t)
+	code, out := do(t, plainTS, "POST", "/api/query", plain.Token, `{"sql":"SELECT client_ip, count(*) FROM alb_logs GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1"}`)
+	if code != 200 {
+		t.Fatal(code, out)
+	}
+	ip := out["rows"].([]any)[0].([]any)[0].(string)
+	n := out["rows"].([]any)[0].([]any)[1]
+
+	s, ts := setupWith(t, func(o *engine.Options) {
+		o.Hide, o.HideKey = f, func() (*redact.Redactor, error) { return key, nil }
+	})
+	code, out = do(t, ts, "GET", "/api/info", s.Token, "")
+	if h, _ := out["hide_paths"].(map[string]any); code != 200 || h["addresses"] != true || out["geoip"] != nil || out["ip_ranges"] != nil {
+		t.Errorf("info: %d %v", code, h)
+	}
+	label := key.StoredLabel(netip.MustParseAddr(ip))
+	for _, who := range []string{label, ip} {
+		code, out := do(t, ts, "POST", "/api/client", s.Token, `{"client":"`+who+`"}`)
+		if code != 200 || out["client"] != label {
+			t.Fatalf("%s: %d %v", who, code, out)
+		}
+		if src := out["sources"].([]any)[0].(map[string]any); src["rows"] != n {
+			t.Errorf("%s: %v rows, want %v", who, src["rows"], n)
+		}
+		if strings.Contains(fmt.Sprint(out), ip) {
+			t.Errorf("%s: the reply has the address", who)
+		}
+	}
+	code, out = do(t, ts, "POST", "/api/allowlist", s.Token, `{"client":"`+label+`"}`)
+	if code == 200 {
+		t.Errorf("a label on the allowlist: %v", out)
+	}
+	for _, f := range []string{`{"country":"US"}`, `{"asn":"AS1"}`, `{"listed":"tor"}`} {
+		code, out := do(t, ts, "POST", "/api/dashboard", s.Token, `{"filter":`+f+`}`)
+		if code == 200 || !strings.Contains(fmt.Sprint(out), "addresses in these logs are hidden") {
+			t.Errorf("%s: %d %v", f, code, out)
+		}
+	}
+	if _, err := s.Engine.ClientView(t.Context(), engine.ClientRequest{Client: ip}); err == nil || strings.Contains(err.Error(), label) {
+		t.Errorf("someone else is told an address's label: %v", err)
 	}
 }
 

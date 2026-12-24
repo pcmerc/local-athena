@@ -120,7 +120,7 @@ func (f *Format) Docs() map[string]string {
 }
 
 // All lists the formats, in the order their tables are listed.
-var All = []*Format{ALB, ALBConnections, ALBHealthChecks, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, VPCLattice, HAProxy, Envoy, Traefik, Cloudflare,
+var All = []*Format{ALB, ALBConnections, ALBHealthChecks, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, VPCLattice, VPCLatticeResources, HAProxy, Envoy, Traefik, Cloudflare,
 	VPC, TransitGateway, WAF, NetworkFirewall, Resolver, CloudTrail, CloudWatch}
 
 // HTTPLogs names the formats with an HTTP dashboard (a Dash), for messages.
@@ -151,6 +151,8 @@ func ByName(name string) *Format {
 		name = "tgw"
 	case "vpc-lattice", "vpclattice":
 		name = "lattice"
+	case "lattice-resources", "vpc-lattice-resource", "vpc-lattice-resources":
+		name = "lattice-resource"
 	case "trail", "ct":
 		name = "cloudtrail"
 	case "nginx", "apache", "httpd", "access":
@@ -408,4 +410,15 @@ func (s Sample) For(table, errors string) Sample {
 
 func unparsedSample() Sample {
 	return Sample{"Lines that did not parse", "SELECT source_file, line\nFROM {errors}\nLIMIT 100;"}
+}
+
+// StructType is the type json_transform makes a format's STRUCT column, or
+// list of them, with.
+func StructType(format, column string) string {
+	return map[string]string{
+		"cloudtrail.useridentity": cloudTrailIdentityType,
+		"cloudtrail.tlsdetails":   cloudTrailTLSType,
+		"netfw.event":             netFirewallEventType,
+		"resolver.answers":        resolverAnswersType,
+	}[format+"."+column]
 }

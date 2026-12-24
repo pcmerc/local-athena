@@ -1,11 +1,81 @@
 package engine
 
-import "github.com/pcmerc/local-athena/internal/logformat"
+import (
+	"strings"
+
+	"github.com/pcmerc/local-athena/internal/logformat"
+)
 
 // The board of CloudWatch Logs events: what applications and Lambda
 // functions wrote, by how serious each event is.
 
-const (
+// cwSays are how a plain-text event with no level in it says that it is an
+// error, and a warning: how languages write what nothing caught, and how
+// loggers mark a line in words cloudwatch.go doesn't take for a level. Each
+// is what the event starts with, after the time if it has one, so an event
+// that only quotes an error isn't one. All of an event's first line at most
+// is read for them.
+var cwSays = struct{ err, warn string }{
+	err: strings.Join([]string{
+		// Python; Java, Kotlin and Scala, whose loggers write "SEVERE: "; and
+		// Node.js, Deno and Dart. "ValueError: …", "java.lang.…Exception: …",
+		// "App\Exceptions\X…Exception: …", Rails' "NoMethodError (…):" and
+		// "ActiveRecord::RecordNotFound (…):".
+		`Traceback \(most recent call last\)`,
+		`Exception in thread `, `SEVERE: `, `Terminating due to java\.lang\.`, `# A fatal error has been detected by the Java Runtime`,
+		`(error: |\(node:\d+\) )?(Unhandled |Uncaught |UnhandledPromiseRejection)`,
+		`[\w.$:\\]*(Error|Exception)\b(\s*(:|$)|\s\([^\n]*\):?\s*(\n|$))`,
+		`[A-Z]\w*(::[A-Z]\w*)+ \([^\n]*\):\s*(\n|$)`,
+		// Ruby: "app.rb:3:in 'Shop#pay': no card (CardError)", and Logger's
+		// "E, [2026-12-21T05:00:00.000000 #1] ERROR -- : …".
+		"[^\\s:]+\\.(rb|ru|rake|erb):\\d+:in [`''][^\\n]*(\\([A-Z][\\w:]*\\)|: unhandled exception)\\s*(\\n|$)",
+		`[EF], \[\d{4}-[^\]\n]*\]\s`,
+		// PHP, as it logs and as it shows an error, alone and through
+		// PHP-FPM; and Monolog (Laravel, Symfony): "production.ERROR: …".
+		`((NOTICE: )?PHP message: )?PHP (Fatal|Parse|Core|Compile|Recoverable fatal) error:`, `(Parse|Fatal) error: `,
+		`[\w-]+\.(ERROR|CRITICAL|ALERT|EMERGENCY): `,
+		// Rust, Go (and the loggers glog and klog: "E1221 05:00:00.000000
+		// 1 main.go:7] …"), Zig, and Swift.
+		`thread ''[^''\n]*'' (\(\d+\) )?panicked at `, `thread \d+ panic: `,
+		`panic: `, `fatal error: `, `runtime error: `, `http: panic serving `, `[EF]\d{4} \d\d:\d\d:\d\d\.\d+\s`,
+		`[^\s:]+\.swift:\d+: Fatal error`,
+		// .NET: the console's "fail: Shop.Pay[13]", Serilog's "[05:00:00 ERR]"
+		// and Lambda's.
+		`(fail|crit): [\w.]+\[\d+\]`, `\[\d\d:\d\d:\d\d (ERR|FTL)\]`, `[0-9a-f-]{36}\t(fail|crit)\t`,
+		// Elixir and Erlang, Perl's die (and its warn, which reads the same),
+		// R, and Clojure.
+		`\*\* \([A-Z][^)\n]*\) `, `=(ERROR|CRASH|SUPERVISOR) REPORT====`,
+		`[^\n]* at \S+\.(pl|pm|cgi|psgi) line \d+[.,]`,
+		`Error in [^\n]*: `, `Execution error (\([\w.]+\) )?at `,
+		// C and C++, and what a shell or the kernel says of any process.
+		`([^\n]*: line \d+:\s+\d+ )?(Segmentation fault|Bus error|Illegal instruction|Aborted|Killed)\b\s*(\(core dumped\)|\n|$)`,
+		`([^\n]*: line \d+:\s+\d+ )(Segmentation fault|Bus error|Illegal instruction|Aborted|Killed) `,
+		`terminate called `, `[^\n]*: Assertion [^\n]* failed\.`, `==\d+==\s?ERROR: `, `Out of memory: Killed process `,
+		`\*\*\* (stack smashing|buffer overflow) detected `, `(free|malloc|realloc|munmap_chunk)\(\): `, `(double free|corrupted size|malloc_consolidate)`,
+		// nginx and Apache ("[error]", "[php:error]"), zap, and command-line
+		// programs.
+		`\[([\w-]+:)?(error|crit|critical|alert|emerg|fatal)\]`, `(error|fatal|panic|dpanic)\t`, `(error|fatal): +\S+ +\S`,
+	}, "|"),
+	warn: strings.Join([]string{
+		`((NOTICE: )?PHP message: )?PHP Warning:`, `Warning: `, `[\w-]+\.WARNING: `, `W, \[\d{4}-[^\]\n]*\]\s`, `W\d{4} \d\d:\d\d:\d\d\.\d+\s`,
+		`warn: [\w.]+\[\d+\]`, `\[\d\d:\d\d:\d\d WRN\]`, `[0-9a-f-]{36}\twarn\t`, `\[([\w-]+:)?(warn|warning)\]`, `(warn|warning)\t`, `(warn|warning): +\S`,
+		`\(node:\d+\) (\[\w+\] )?([A-TV-Z]\w*)?Warning\b`, `[^\n:]*\.py:\d+: \w*Warning: `,
+		// Perl's own warnings, before what else it says "at x.pl line 3."
+		`(Use of uninitialized value|Argument [^\n]* isn''t numeric|Odd number of elements|Useless use of|Deep recursion on|Subroutine [^\n]* redefined)\b`,
+	}, "|"),
+}
+
+// cwTime is the time an event may start with: "2026-12-21T05:00:00.000Z ",
+// "2026/12/21 05:00:00 ", "[21-Dec-2026 05:00:00 UTC] ",
+// "[Mon Dec 21 05:00:00.000000 2026] " or "05:00:00.000 ".
+const cwTime = `(\[[^\]\n]*\d\d:\d\d:\d\d[0-9.,]*(Z| ?[+-]\d\d:?\d\d| [A-Z]{2,5}| \d{4})?\]:?\s+|\[?(\d{4}[-/]\d\d[-/]\d\d[T ])?\d\d:\d\d:\d\d[0-9.,]*(Z| ?[+-]\d\d:?\d\d)?\]?\s+)`
+
+// cwStarts: the event's text starts with one of these, after its time.
+func cwStarts(says string) string {
+	return `regexp_matches(left(message, 2000), '^\s*` + cwTime + `?(` + says + `)')`
+}
+
+var (
 	// cwReport: Lambda's own summary of an invocation, one each.
 	cwReport = `coalesce(platform_event IN ('REPORT', 'platform.report'), false)`
 	// cwTimeout and cwCrash: a Lambda invocation that ran out of time, and
@@ -25,13 +95,14 @@ const (
 	cwUnhandled = `coalesce(platform_event IS NULL AND regexp_matches(message,
       '(?s)^\[ERROR\] [\w.]+(: .*)?\sTraceback \(most recent call last\):|^[^\t\n]*\t[^\t\n]*\tERROR\tInvoke Error\b'), false)`
 	// cwKind is how serious an event is: error, warning or other. It goes by
-	// the level; 40, 50 and 60 are pino's. An event with no level is an
-	// error only when it starts as an exception or a crash does.
+	// the level; 40, 50 and 60 are pino's. An event with no level is one of
+	// them only when it starts as they do (cwSays).
 	cwKind = `(CASE WHEN level IN ('ERROR', 'FATAL', 'PANIC', 'SEVERE', 'ALERT', 'EMERG', 'EMERGENCY', '50', '60') THEN 'error'
     WHEN level IN ('WARN', '40') THEN 'warning'
     WHEN ` + cwTimeout + ` OR ` + cwCrash + ` THEN 'error'
-    WHEN level IS NULL AND platform_event IS NULL
-      AND regexp_matches(message, '^\s*(Traceback \(most recent call last\)|Exception in thread |Unhandled |Uncaught |panic: |[\w.$]*(Error|Exception)\b\s*(:|$))') THEN 'error'
+    WHEN level IS NOT NULL OR platform_event IS NOT NULL OR message IS NULL THEN 'other'
+    WHEN ` + cwStarts(cwSays.warn) + ` THEN 'warning'
+    WHEN ` + cwStarts(cwSays.err) + ` THEN 'error'
     ELSE 'other' END)`
 	// cwText is what an event says: a JSON event's message, else all of it.
 	// Lambda's own events in JSON have none: their kind and status do.
@@ -42,7 +113,7 @@ const (
 	// before it, and e-mail addresses, IDs and numbers in it (as #). Control
 	// characters and line ends are spaces: a filter's value has none.
 	cwPattern = `trim(left(regexp_replace(regexp_replace(regexp_replace(left(` + cwText + `, 2000),
-      '^(\[[A-Z]+\]\s+)?\d{4}-\d\d-\d\d[T ][0-9:.,]+Z?\s+([0-9a-f-]{36}\s+)?([A-Z]+\t)?', ''),
+      '^(\[[A-Z]+\]\s+)?` + cwTime + `([0-9a-f-]{36}\s+)?([A-Z]+\t)?', ''),
       '[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F-]{22}|0x[0-9a-fA-F]+|\b[0-9a-f]{12,}\b|\d+(\.\d+)*', '#', 'g'),
       '[\s\p{Cc}\x{FFFD}]+', ' ', 'g'), 200))`
 )

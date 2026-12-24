@@ -14,6 +14,8 @@ const cloudTrailIdentityType = `{"type":"VARCHAR","principalId":"VARCHAR","arn":
 	`"sessionIssuer":{"type":"VARCHAR","principalId":"VARCHAR","arn":"VARCHAR","accountId":"VARCHAR","userName":"VARCHAR"},` +
 	`"sourceIdentity":"VARCHAR","ec2RoleDelivery":"VARCHAR"}}`
 
+const cloudTrailTLSType = `{"tlsVersion":"VARCHAR","cipherSuite":"VARCHAR","clientProvidedHostHeader":"VARCHAR"}`
+
 // MaxCloudTrailFile is the largest CloudTrail file, uncompressed, that is
 // read: each is one JSON document, and AWS writes them every few minutes,
 // so even a busy account's are well under this.
@@ -59,7 +61,7 @@ var CloudTrail = func() *Format {
 		{"sharedeventid", "e->>'sharedEventID'", "Links the copies of an event logged in several accounts"},
 		{"vpcendpointid", "e->>'vpcEndpointId'", "VPC endpoint the call came through"},
 		{"eventcategory", "e->>'eventCategory'", "Management, Data or Insight"},
-		{"tlsdetails", `json_transform(e->'tlsDetails', '{"tlsVersion":"VARCHAR","cipherSuite":"VARCHAR","clientProvidedHostHeader":"VARCHAR"}')`, "TLS of the call: tlsversion, ciphersuite, clientprovidedhostheader (struct)"},
+		{"tlsdetails", "json_transform(e->'tlsDetails', " + SQLString(cloudTrailTLSType) + ")", "TLS of the call: tlsversion, ciphersuite, clientprovidedhostheader (struct)"},
 		{"actor", actor, "Who made the call, in short: the user, the role and session, root, or the service"},
 		{"day", "CAST(TRY_CAST(e->>'eventTime' AS TIMESTAMPTZ) AS DATE)", "Date of the call (UTC)"},
 	}

@@ -114,18 +114,22 @@ func (f *File) trusted(fi fs.FileInfo) error {
 	return private.CheckSettings(f.path, fi)
 }
 
-const header = `# local-athena: request paths to hide, before anything of them is stored.
-# One pattern a line: /patients/* hides /patients and all beneath it,
-# {name} is any one segment, /**/ in front is any depth. A line saying
-# strict shows only the paths --routes names. The logs are read again
-# when this changes.
+const header = `# local-athena: what to hide of the logs, before anything of it is stored.
+# One pattern a line. The logs are read again when this changes.
+#   /patients/*        a path, and all beneath it ({name} is any one part,
+#                      /**/ in front is any depth)
+#   /search?name       only this parameter's value (?* the whole query string)
+#   text MRN-\d+       text a regular expression matches, wherever it is
+#   field patient_name the value under this name, wherever it is
+#   addresses          public IP addresses, as labels
+#   strict             every path but the ones --routes names
 `
 
 // Add puts a pattern at the end of the file and reads it again; added is
 // false when a rule there hides the same.
 func (f *File) Add(pattern string) (added bool, err error) {
 	pattern = strings.TrimSpace(pattern)
-	ru, err := parseRule(pattern)
+	en, err := parseLine(pattern)
 	if err != nil {
 		return false, err
 	}
@@ -134,18 +138,28 @@ func (f *File) Add(pattern string) (added bool, err error) {
 	if err := f.reload(); err != nil {
 		return false, err
 	}
-	for _, have := range f.cur.rules {
-		if have.key() == ru.key() {
+	for _, have := range f.cur.lines {
+		if have.key() == en.key() {
 			return false, nil
 		}
 	}
-	if len(f.cur.rules) >= MaxRules {
+	if len(f.cur.lines) >= MaxRules {
 		return false, fmt.Errorf("%s has %d patterns already, the most there can be", f.path, MaxRules)
 	}
 	if err := f.appendLine(pattern); err != nil {
 		return false, err
 	}
 	return true, f.reload()
+}
+
+// Try is the rules a file with only this line in it has: what it would
+// hide.
+func (f *File) Try(line string) (*Rules, error) {
+	line = strings.TrimSpace(line)
+	if err := CheckPattern(line); err != nil {
+		return nil, err
+	}
+	return Parse([]byte(line), f.routes)
 }
 
 // appendLine writes text as the file's last line, in one write, so a file
