@@ -12,6 +12,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/redact"
 )
@@ -22,6 +23,8 @@ type ClientRequest struct {
 	Client string `json:"client"`
 	From   string `json:"from"`
 	To     string `json:"to"`
+	// Owner: whoever asks may know which label an address has.
+	Owner bool `json:"-"`
 }
 
 // ClientCount is a value and how many of the client's rows have it.
@@ -115,6 +118,9 @@ func clientMatch(p *logformat.Peers, addr string, val func(string) string) strin
 		// The address as a word of its own: not 10.0.0.1 in 10.0.0.12.
 		q := regexp.QuoteMeta(addr)
 		text, re := p.Text, `(^|[^0-9.])`+q+`($|[^0-9.]|\.([^0-9]|$))`
+		if strings.HasPrefix(addr, "ip-") {
+			re = q
+		}
 		if v6 {
 			text, re = "lower("+p.Text+")", `(?i)(^|[^0-9a-f:])`+q+`($|[^0-9a-f:])`
 		}
@@ -173,6 +179,18 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 		return nil, errors.New("these logs name no addresses")
 	}
 	addr, ok := parseClient(req.Client)
+	if h := e.hide.Load(); h.Addresses() {
+		switch {
+		case redact.StoredRe.MatchString(req.Client):
+			addr, ok = req.Client, true // what the logs have here
+		case ok:
+			masked := h.Value(hidepaths.Addr, "", addr)
+			if masked != addr && !req.Owner {
+				return nil, errors.New("the addresses in these logs are hidden (--hide-paths): give the label one reads as, such as ip-7f3a9c21b04d")
+			}
+			addr = masked
+		}
+	}
 	if !ok && e.opts.Redactor != nil && redact.LabelRe.MatchString(req.Client) &&
 		(strings.HasPrefix(req.Client, "client-") || strings.HasPrefix(req.Client, "ip-")) && !strings.Contains(req.Client, ":") {
 		// A redacted link's address: its label, turned back here.
@@ -205,14 +223,14 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 	}
 
 	out := &ClientView{Client: addr, Sources: []ClientSource{}, Buckets: []string{}, Searched: []string{}}
-	if e.opts.GeoIP != nil {
-		g := e.opts.GeoIP.Lookup(addr)
+	if e.geoDB() != nil {
+		g := e.geoDB().Lookup(addr)
 		out.Geo = &g
 	}
-	if r := e.opts.IPRanges; r != nil {
+	if r := e.ranges(); r != nil {
 		out.Cloud, out.Crawler, out.Bad, out.Tor = r.Cloud(addr), r.Crawler(addr), r.Bad(addr), r.Tor(addr)
 	}
-	if l, err := e.allowList(); err == nil && l != nil {
+	if l, err := e.allowList(); err == nil && l != nil && !redact.StoredRe.MatchString(addr) {
 		lk := e.allowLookup()
 		if line := l.Covers(addr, lk); line > 0 {
 			out.Allowlisted = line

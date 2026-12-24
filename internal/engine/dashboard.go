@@ -772,9 +772,9 @@ func (e *Engine) filterConds(spec *logformat.Dash, board *boardSpec, t string, f
 	if board == nil {
 		return e.httpConds(spec, t, f, lit)
 	}
-	conds, err := board.where(f, t, e.opts.GeoIP != nil, e.opts.Routes != nil, lit)
+	conds, err := board.where(f, t, e.geoDB() != nil, e.opts.Routes != nil, lit)
 	if err != nil {
-		return nil, err
+		return nil, e.noAddresses(err)
 	}
 	if conds, err = e.listedCond(conds, t, board.client, f.Listed); err != nil {
 		return nil, err
@@ -786,9 +786,9 @@ func (e *Engine) filterConds(spec *logformat.Dash, board *boardSpec, t string, f
 // by lit. The scope's are quoted; SQL that runs here alone can bind them
 // instead.
 func (e *Engine) httpConds(spec *logformat.Dash, t string, f DashboardFilter, lit func(string) string) ([]string, error) {
-	conds, err := f.where(spec, t, e.opts.GeoIP != nil, e.opts.Routes != nil, lit)
+	conds, err := f.where(spec, t, e.geoDB() != nil, e.opts.Routes != nil, lit)
 	if err != nil {
-		return nil, err
+		return nil, e.noAddresses(err)
 	}
 	if conds, err = e.listedCond(conds, t, spec.Client, f.Listed); err != nil {
 		return nil, err
@@ -930,7 +930,7 @@ func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *da
 	span := to.Sub(from)
 	bucket := bucketFor(span)
 	heatBucket := heatBucketFor(span)
-	geo := e.opts.GeoIP != nil
+	geo := e.geoDB() != nil
 
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
 	where := strings.Join(append([]string{inRange}, conds...), "\n  AND ")

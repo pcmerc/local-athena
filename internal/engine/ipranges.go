@@ -140,10 +140,10 @@ type RangesInfo struct {
 }
 
 func (e *Engine) rangesInfo() *RangesInfo {
-	if e.opts.IPRanges == nil {
+	if e.ranges() == nil {
 		return nil
 	}
-	return &RangesInfo{Lists: e.opts.IPRanges.Lists(), Functions: e.rangeFunctions()}
+	return &RangesInfo{Lists: e.ranges().Lists(), Functions: e.rangeFunctions()}
 }
 
 // rangeFunctions are the functions the lists loaded answer.
@@ -160,10 +160,10 @@ func (e *Engine) rangeFunctions() []SQLFunction {
 
 // crawlers, clouds, knownBad and tor: whether the lists of each kind are
 // loaded.
-func (e *Engine) crawlers() bool { return e.opts.IPRanges.HasCrawlers() }
-func (e *Engine) clouds() bool   { return e.opts.IPRanges.HasClouds() }
-func (e *Engine) knownBad() bool { return e.opts.IPRanges.HasBad() }
-func (e *Engine) tor() bool      { return e.opts.IPRanges.HasTor() }
+func (e *Engine) crawlers() bool { return e.ranges().HasCrawlers() }
+func (e *Engine) clouds() bool   { return e.ranges().HasClouds() }
+func (e *Engine) knownBad() bool { return e.ranges().HasBad() }
+func (e *Engine) tor() bool      { return e.ranges().HasTor() }
 
 // listedSQL is SQL for what the known-bad and Tor lists say of the
 // address in ip (an expression), for a column people read: "Tor exit",
@@ -250,6 +250,9 @@ func (e *Engine) listedCond(conds []string, table, client, v string) ([]string, 
 		return nil, errors.New("these logs have no client address to filter by")
 	}
 	var match string
+	if e.hide.Load().Addresses() {
+		return nil, errAddressesHidden
+	}
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "tor":
 		if !e.tor() {

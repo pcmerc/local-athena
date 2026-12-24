@@ -25,6 +25,8 @@ var peers = map[string]Peers{
 		Summary: "time, interface_id, srcaddr, srcport, dstaddr, dstport, protocol_name AS protocol, action, packets, bytes, flow_direction"},
 	"tgw": {Columns: []string{"srcaddr", "dstaddr", "src_nat_addr", "dst_nat_addr"},
 		Summary: "time, tgw_attachment_id, srcaddr, srcport, dstaddr, dstport, protocol_name AS protocol, flow_direction, packets, bytes, packets_lost, loss_reason"},
+	"lattice-resource": {Columns: []string{"client_ip", "destination_ip", "gateway_ip", "resource_ip"},
+		Summary: "time, client_ip, client_port, source_vpc_id, resource_configuration_id, resource_ip, resource_port, protocol, gateway_ip, vpc_endpoint_id"},
 	"netfw": {Columns: []string{"src_ip", "dest_ip"},
 		Summary: "time, firewall_name, event_type, src_ip, src_port, dest_ip, dest_port, proto, app_proto, action, signature, sni, http_host"},
 	"resolver": {Columns: []string{"srcaddr"},

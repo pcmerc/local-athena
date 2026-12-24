@@ -68,30 +68,43 @@ func TestHideColumnsKnown(t *testing.T) {
 			_, kind := spec.kinds[c.Name]
 			_, custom := spec.custom[c.Name]
 			n := 0
-			for _, b := range []bool{kind, custom, slices.Contains(spec.shown, c.Name)} {
+			for _, b := range []bool{kind, custom || slices.Contains(spec.structs, c.Name), slices.Contains(spec.shown, c.Name)} {
 				if b {
 					n++
 				}
 			}
-			if text && n != 1 && c.Name != "source_file" && !slices.Contains(spec.shown, "*") {
+			if text && n != 1 && c.Name != "source_file" {
 				t.Errorf("%s: %s %s is named %d times in hideSpecs, not once", f.Name, c.Name, c.Type, n)
+			}
+			if slices.Contains(spec.shown, c.Name) && notText[c.Name] != (c.Type != "VARCHAR") {
+				t.Errorf("%s: %s is %s; notText says %v", f.Name, c.Name, c.Type, notText[c.Name])
 			}
 		}
 		names := append(slices.Clone(spec.shown), spec.urls...)
+		names = append(names, spec.structs...)
 		for n := range spec.kinds {
 			names = append(names, n)
 		}
 		for _, n := range names {
-			if !have[n] && n != "*" {
+			if !have[n] {
 				t.Errorf("%s: hideSpecs names %s, which it doesn't have", f.Name, n)
 			}
 		}
 		// The columns stay as they are, types and all.
-		hidden, err := parquetColumns(context.Background(), e.db, "("+hideParsed(f, f.ParseSQL(emptyLines, "filename"))+")")
-		if err != nil {
-			t.Errorf("%s: %v", f.Name, err)
-		} else if fmt.Sprint(hidden) != fmt.Sprint(cols) {
-			t.Errorf("%s: columns with hiding\n%v\nwithout\n%v", f.Name, hidden, cols)
+		every := []string{}
+		for _, c := range cols {
+			if c.Name != "source_file" {
+				every = append(every, "field "+c.Name)
+			}
+		}
+		for _, rules := range [][]string{{"/*"}, {"text x"}, {"addresses"}, {"/*", "text x", "addresses", "field x"}, every} {
+			sql := hideParsed(f, f.ParseSQL(emptyLines, "filename"), hideFile(t, nil, rules...).Rules())
+			hidden, err := parquetColumns(context.Background(), e.db, "("+sql+")")
+			if err != nil {
+				t.Errorf("%s with %q: %v", f.Name, rules, err)
+			} else if fmt.Sprint(hidden) != fmt.Sprint(cols) {
+				t.Errorf("%s with %q: columns with hiding\n%v\nwithout\n%v", f.Name, rules, hidden, cols)
+			}
 		}
 	}
 }

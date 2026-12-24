@@ -1223,7 +1223,7 @@ local-athena ./demo-logs
 That writes ALB logs. `--log-format cloudfront` (or `alb-conn`, `alb-health`, `nlb`, `elb`, `s3`,
 `vpc`, `waf`, `cloudtrail`, `web`, `apigw`, `cloudfront-realtime`,
 `resolver`, `netfw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `cloudwatch`,
-`tgw`, `lattice`) writes another kind, and `--log-format all` writes every kind
+`tgw`, `lattice`, `lattice-resource`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
 WAF also logs each request it let through to the load balancer under the
 request's trace ID, as AWS does, so the trace view has something to follow,
@@ -1412,7 +1412,8 @@ SOURCES=./accounts.txt SINCE=1d docker compose up
 ```
 
 `HIDE_PATHS` and `ROUTES` name files on your machine too, read-only in the
-container: the [paths to hide](#hidden-paths) and your app's
+container: the [paths](#hidden-paths) and
+[text](#hidden-text-and-addresses) to hide, and your app's
 [routes](#route-rules). They must be readable by everyone (`chmod 644`), as
 the container runs as another user. Without `HIDE_PATHS`, the patterns are in
 `/cache/hide-paths.txt`, in the cache volume, where **Hide…** on the dashboard
@@ -1691,7 +1692,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   See [Attacks, logins and secrets in URLs](#attacks-logins-and-secrets-in-urls).
 - **Hide…** on a path keeps it, and those like it, out of every view from
   then on: for paths with patient data or the like in them. Their requests
-  still count. See [Hidden paths](#hidden-paths).
+  still count. See [Hidden paths](#hidden-paths), and
+  [hidden text and addresses](#hidden-text-and-addresses).
 - **TLS**, for the question before tightening a load balancer's security
   policy: who would it cut off? **TLS versions and ciphers** lists what
   clients connected with (`none` is plain HTTP), noting old protocols (TLS
@@ -2203,9 +2205,14 @@ The **CloudTrail** board:
 The **CloudWatch** board:
 
 - An event is an **error** or a **warning** by its level. One with no level
-  is an error when it starts as an exception or a crash does (`Traceback`,
-  `ValueError: …`, `panic: …`), or is Lambda's word that a function timed
-  out or died.
+  is an error when it starts, after its time, as an exception or a crash does,
+  or is Lambda's word that a function timed out or died. That covers how
+  Python, Java, Kotlin, Scala, Node.js, Deno, Dart, Ruby (and Rails), PHP (and
+  PHP-FPM), Go, Rust, .NET, Elixir, Erlang, Swift, Perl, R, Clojure, Zig, C and
+  C++ write one, what a shell or the kernel says of a process that died, and
+  the marks of loggers that write no plain level: Monolog and Laravel, Ruby's
+  Logger, Serilog, the .NET console, glog and klog, nginx and Apache. One that
+  only mentions an error further on isn't counted.
 - Figures: events and log groups, errors (marked past 5%), warnings and how
   much text there is; with Lambda logs, also the invocations and cold
   starts, how long they took, and the timeouts and crashes (marked if there
@@ -3112,6 +3119,8 @@ report, an alert, or to your [team](#team-mode).
 /orgs/{org}/members/{id}        # {name} is any one part
 /files/report-{id}.pdf          # or a piece of one
 /**/ssn/*                       # /**/ in front: at any depth
+/search?*                       # only the query string: the path still shows
+/book?name&dob                  # only these parameters of it
 ```
 
 ```bash
@@ -3134,6 +3143,12 @@ terminal and at the top of the page. Hidden paths are
 left out of [New paths](#the-browser-ui) and its alert, of drafted routes and
 of [replays](#replaying-a-range-as-a-load-test), and have no curl command.
 
+**Only the query string.** With `?*` after it, a pattern leaves the path as it
+is and hides its query string: `/search?name=jane&page=2` reads as
+`/search?{hidden}`. With names, only their values go:
+`/book?name={hidden}&page=2`. The rest of the request (its referrer, cookies
+and the like) is left alone. `/*?*` hides every query string there is.
+
 A pattern covers what is beneath it too, and matches in any case,
 percent-encoded or not, with doubled slashes or with dots in it. When in
 doubt it hides. One in which nothing varies (`/reports/smith`) hides its
@@ -3143,11 +3158,15 @@ other requests, in WAF, Network Firewall and CloudTrail records, in S3 keys
 as far as a path can be told apart there.
 
 **From the dashboard.** **Hide…** on a path's row, and on a request's trace,
-suggests patterns for it (`/patients/*`, `/patients/{id}/chart`); pick one or
-write your own. It goes at the end of the file, and the logs are read again.
-**Hide paths…** at the top lists the patterns. Only you, the person running
-local-athena, have them: teammates see that some paths are hidden, not which.
-The page can't show a path again: for that, edit the file.
+suggests patterns for it (`/patients/*`, `/patients/{id}/chart`, or
+`/patients/*?*` for its query string alone); pick one or write your own. **Hide…**
+at the top does the same for anything, and lists the patterns. Before anything
+is hidden, the window shows what the pattern would do to the logs you have: how
+many requests and paths it matches, the busiest of them, and how each would
+read. **Hide** then puts it at the end of the file, and the logs are read again.
+Only you, the person running local-athena, have the patterns and the preview:
+teammates see that something is hidden, not what. The page can't show a path
+again: for that, edit the file.
 
 **Only the paths you know.** With a list, a path nobody thought of still
 shows. A line that says `strict` turns it round: only paths your
@@ -3164,7 +3183,7 @@ local-athena ./logs --routes routes.txt          # with strict in hide-paths.txt
 
 **When the patterns change**, or the routes do under `strict`, the tables are
 dropped and the logs imported again, which takes as long as the first time;
-hiding makes an import about a tenth slower. While local-athena runs with
+hiding paths makes an import about a tenth slower. While local-athena runs with
 `--follow`, it looks at the file each time it looks for new logs; otherwise
 **Reload logs** or the next start does. A mistake in the file, or a file that
 is gone or emptied while it runs, never shows more: it goes on hiding what it
@@ -3192,13 +3211,63 @@ held back, as whoever runs that can open the files anyway.
 - a version of local-athena from before this, which doesn't know the file: run
   on the same logs, it shows every path.
 
-It hides **paths**, not patients. A name or a record number in the words of an
-application's log message, in a host name or in a user agent stays, and so
-does a path in a message that isn't written as one. The client's address is
-personal data too: [redacted copies](#redacted-copies) leave those out of what
-you share. [Secrets and personal data in URLs](#attacks-logins-and-secrets-in-urls)
+A path's pattern hides **paths**, not patients. A name or a record number in the
+words of an application's log message, in a host name or in a user agent stays,
+and so does a path in a message that isn't written as one: those are for
+[hidden text](#hidden-text-and-addresses).
+[Secrets and personal data in URLs](#attacks-logins-and-secrets-in-urls)
 is a good place to look for paths to hide: a hidden path is no longer checked
 for secrets or attacks, as nothing of it is left to check.
+
+### Hidden text and addresses
+
+The same file hides text wherever it is: in application log messages, host
+names, user agents, paths, query strings, JSON and the lines that couldn't be
+read. All of it before anything is stored, and none of it until you add a line:
+
+```bash
+# ~/.config/local-athena/hide-paths.txt, next to the patterns for paths
+text MRN-\d+                    # what a regular expression matches: "chart {hidden} opened"
+text patient (\w+ \w+)          # with ( ) in it, only what is in them
+text {email}                    # ready-made: {email}, {ssn}, {phone}, {date}, {name}
+field patient_name dob mrn      # the value under a name, wherever it has one
+addresses                       # public IP addresses, as labels
+```
+
+- **`text`** takes a [regular expression](https://github.com/google/re2/wiki/Syntax),
+  in any case. `{name}` is two or more words that start with a capital, so it
+  hides `Jane Doe`, and `Internal Server Error` too. `{date}` and `{phone}` are
+  guesses of the same kind: preview them. For digits alone, say where they end:
+  `\b\d{8}\b`, not `\d{8}`, which would also match inside longer numbers.
+- **`field`** hides a value by the name it is under: `"patient_name": "…"` in
+  JSON, at any depth; `dob=1971-03-11` in a query string or a message; a header;
+  and the column of that name, if a log has one (`field user_agent`). `-`, `_` and
+  case don't matter: `field patient_name` hides `patientName` and `patient-name`.
+- **`addresses`** gives each public address one label, `ip-7f3a9c21b04d`, in
+  every log, column and message. The same address always has the same label, so
+  Top clients, Suspicious clients, traces, filters and a client's page still
+  work, by the label. Private addresses, such as your load balancers' targets',
+  stay; `addresses all` labels those too.
+
+What an address is needed for stops working with it hidden: **whois**, countries
+and networks, the crawler, cloud and known-bad lists (and the alerts that go by
+them), the blocklist, and addresses on the allowlist. The page leaves those out
+or says why. Text and field patterns don't have that cost.
+
+The labels are made with the key in `redact.key` in `--cache-dir`, which never
+leaves your machine. Whoever has that file can find out which address a label
+stands for, by trying them all; without it, nobody can. Delete it and the labels
+change, and the logs are read again. On a client's page you can also type the
+address itself; a teammate can't, as that would tell them its label.
+
+Every column of every line is looked through, so an import takes longer: about a
+third with a few text patterns, about half with addresses too.
+
+**What text patterns don't cover:** the names of log files, load balancers, log
+groups and buckets, ARNs, and the IDs of requests and traces, which the logs are
+matched up by. A text pattern sees a message as it was written: a name spelled
+another way, or split over two events, isn't it. So look through **Latest** and a
+few searches after adding one.
 
 ### Who holds an address (whois)
 
@@ -3945,6 +4014,7 @@ mostly run unchanged:
 | Cloudflare HTTP requests (Logpush) | `cloudflare_logs` | a JSON object a line, whatever fields the job picked: the web table's columns and `request_id` (the Ray ID), `colo`, `cache_status`, `security_action`, `security_rule_id`, `bot_score`, `country`, `asn`, `zone`, …, and the whole entry as `record` |
 | API Gateway access logs | `apigw_logs` | JSON, by the field names AWS's examples use: `request_id`, `client_ip`, `method`, `path`, `route`, `status`, `response_latency_ms`, `integration_latency_ms`, `integration_status`, `error_message`, `domain_name`, `stage`, …, and the whole entry as `record` (`record->>'yourField'`) |
 | VPC Lattice access logs | `vpc_lattice_logs` | JSON, an entry a request: the web table's columns and `service_id`, `service_network_id`, `target_group_id`, `source_vpc_id`, `destination_vpc_id`, `resolved_user` (who called), `auth_denied_reason`, `failure_reason`, …, and the whole entry as `record` (see [below](#vpc-lattice-and-transit-gateway-logs)) |
+| VPC Lattice resource access logs | `vpc_lattice_resource_logs` | JSON, an entry a connection: `client_ip`, `source_vpc_id`, `resource_configuration_id`, `resource_ip`, `resource_port`, `gateway_ip`, `vpc_endpoint_id`, `service_network_id`, …, and the whole entry as `record` (see [below](#vpc-lattice-and-transit-gateway-logs)) |
 | VPC Flow Logs | `vpc_flow_logs` | the default format or a custom one (read from the header line); `srcaddr`, `dstaddr`, `dstport`, `protocol`, `action`, the [tags and next hops](#tags-and-next-hops-in-vpc-flow-logs) of version 11 and the [Kubernetes pods](#kubernetes-pods-in-vpc-flow-logs) of version 12, plus `protocol_name`, `end_time`, and `fields` for any field without a column |
 | Transit Gateway flow logs | `tgw_flow_logs` | the default format or a custom one (read from the header line); `tgw_id`, `tgw_attachment_id`, `tgw_src_vpc_id`, `tgw_dst_vpc_id`, `srcaddr`, `dstaddr`, `dstport`, `flow_direction`, the `packets_lost_…` counts, plus `packets_lost` (all of them), `loss_reason`, `protocol_name`, `end_time`, and `fields` for any field AWS added since (see [below](#vpc-lattice-and-transit-gateway-logs)) |
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
@@ -3974,7 +4044,8 @@ local-athena ./exports --log-format cloudfront
 (It's `--log-format` because `--format` is the terminal's output format.)
 With a single kind of log, `--table` renames its table. The names it takes
 are `alb`, `alb-conn` (ALB connection logs), `alb-health` (ALB health check logs), `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`,
-`apigw`, `lattice` (VPC Lattice), `haproxy`, `envoy` (or `istio`), `traefik`,
+`apigw`, `lattice` (VPC Lattice), `lattice-resource` (its resource
+configurations), `haproxy`, `envoy` (or `istio`), `traefik`,
 `cloudflare` (or `logpush`), `vpc`, `tgw` (Transit Gateway), `waf`, `netfw` (Network Firewall), `resolver` (Route 53
 Resolver) and `cloudtrail`.
 
@@ -4275,8 +4346,15 @@ clusters and labels. A node's name that says its address
   - A TLS listener passes connections through unread, so theirs have no method,
     path or status. A Lambda function has no address: its target group stands
     for it in the targets.
-  - The logs of resource configurations (`VpcLatticeResourceAccessLogs`) are of
-    connections, in another format, and aren't read.
+- **VPC Lattice resources** (`vpc_lattice_resource_logs`): the access logs of
+  resource configurations (`VpcLatticeResourceAccessLogs`), such as a database
+  shared with other VPCs, a JSON object for each connection. They say who
+  connected (`client_ip`, `source_vpc_id`), to what (`resource_configuration_id`,
+  `resource_ip`, `resource_port`) and through where (`destination_ip`,
+  `vpc_endpoint_id`, `gateway_ip`, `association_id`). AWS doesn't log how long a
+  connection lasted, how much it carried or whether it worked, so there is no
+  dashboard for them: they are for SQL, with queries to start from in the sidebar,
+  and for a client's page.
 - **Transit Gateway** (`tgw_flow_logs`): a row for each flow at each attachment,
   with a [board of its own](#the-transit-gateway-board).
   - AWS names these files exactly as it does a VPC's flow logs, so local-athena
@@ -4461,7 +4539,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
 | `--rebuild` | | throw the cache away and import everything again |
 | `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
-| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `lattice`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `tgw`, `waf`, `netfw`, `resolver` or `cloudtrail` |
+| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `lattice`, `lattice-resource`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `tgw`, `waf`, `netfw`, `resolver` or `cloudtrail` |
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cloudfront-realtime-fields` | all 43 | the fields your CloudFront real-time log configuration takes, as `aws cloudfront get-realtime-log-config` lists them (see [CloudFront real-time logs](#cloudfront-real-time-logs)) |
@@ -4489,7 +4567,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; `off` to turn it off |
-| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of [request paths to hide](#hidden-paths), such as `/patients/*`, a pattern a line: they read as `/patients/{hidden}` before anything is stored, and still count; `strict` in it shows only the paths `--routes` names; read again when it changes; `off` to show every path |
+| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names; read again when it changes; `off` to hide nothing |
 | `--sources` | | a file of sources, one a line, read after the command line's (`#` lines skipped); see [Several AWS accounts in one run](#several-aws-accounts-in-one-run) |
 | `--profile`, `--region` | `AWS_PROFILE` or default; the profile's region, or the bucket's | AWS access for `s3://` and `cloudwatch:` sources without `?profile=` or `?region=` of their own; `--region` is where the log groups are (a bucket's region is found by itself) |
 | `--s3-endpoint`, `--cloudwatch-endpoint` | | S3 or CloudWatch Logs elsewhere (MinIO, LocalStack); `https://`, or `http://` on this machine |

@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 // MaxBlocklist is the most addresses a blocklist holds: as many as an AWS
@@ -56,6 +58,9 @@ type BlocklistFile struct {
 // as an address is used, written back in its canonical form, so nothing
 // else from a log reaches a script.
 func blockAddress(s string) (string, string) {
+	if redact.StoredRe.MatchString(s) {
+		return "", "its address is hidden (--hide-paths): only a label for it is stored"
+	}
 	a, err := netip.ParseAddr(strings.TrimSpace(s))
 	if err != nil {
 		if ap, err2 := netip.ParseAddrPort(strings.TrimSpace(s)); err2 == nil {

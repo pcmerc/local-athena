@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
 func latticeEntry(at, more string) string {
@@ -71,5 +73,54 @@ func TestVPCLattice(t *testing.T) {
 	tr, err := e.Trace(ctx, TraceRequest{Table: "vpc_lattice_logs", Time: "2026-12-01T10:00:00Z", Client: "10.0.1.5"})
 	if err != nil || tr.Table != "vpc_lattice_logs" || len(tr.Request.Result.Rows) != 1 {
 		t.Errorf("trace: %+v, %v", tr, err)
+	}
+}
+
+// latticeResourceLines: AWS's own example of a resource configuration's
+// log, one over IPv6 with what some connections don't have, and one cut
+// short.
+var latticeResourceLines = []string{
+	`{"eventTimestamp":"2024-12-02T10:10:10.123Z","serviceNetworkArn":"arn:aws:vpc-lattice:us-west-2:1234567890:servicenetwork/sn-1a2b3c4d","serviceNetworkResourceAssociationId":"snra-1a2b3c4d",` +
+		`"vpcEndpointId":"vpce-01a2b3c4d","sourceVpcArn":"arn:aws:ec2:us-west-2:1234567890:vpc/vpc-01a2b3c4d","resourceConfigurationArn":"arn:aws:vpc-lattice:us-west-2:0987654321:resourceconfiguration/rcfg-01a2b3c4d",` +
+		`"protocol":"tcp","sourceIpPort":"172.31.23.56:44076","destinationIpPort":"172.31.31.226:80","gatewayIpPort":"10.0.28.57:49288","resourceIpPort":"10.0.18.190:80"}`,
+	`{"eventTimestamp":"2024-12-02T10:11:10Z","serviceNetworkArn":"-","serviceNetworkResourceAssociationId":"-","vpcEndpointId":"vpce-2","sourceVpcArn":"-","newField":"x",` +
+		`"resourceConfigurationArn":"arn:aws:vpc-lattice:us-west-2:0987654321:resourceconfiguration/rcfg-2","protocol":"tcp","sourceIpPort":"[fd00::5]:40000","destinationIpPort":"[fd00::1]:5432","gatewayIpPort":"-","resourceIpPort":"10.0.18.191:5432"}`,
+	`{"eventTimestamp":"2024-12-02T10:12:10Z","resourceConfigurationArn":"arn:aws:vpc-lattice:us-west-2:0987654321:resourceconfiguration/rcfg-2","proto`,
+}
+
+func TestVPCLatticeResources(t *testing.T) {
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/VpcLattice/ResourceAccessLogs/us-west-2/2024/12/02/rcfg-1/1_VpcLatticeResourceAccessLogs_us-west-2_rcfg-1_20241202T1010Z_a.json.gz"), latticeResourceLines...)
+	// With no name to tell by, and next to the access logs of a service.
+	writeGz(t, filepath.Join(dir, "other.json.gz"), latticeResourceLines[1])
+	writeGz(t, filepath.Join(dir, "service.json.gz"), latticeLines[0])
+	e := open(t, Options{Source: dir})
+	ctx := context.Background()
+	st, err := e.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Tables) != 2 || st.Tables[0].Table != "vpc_lattice_logs" || st.Tables[0].Rows != 1 || st.Tables[1].Table != "vpc_lattice_resource_logs" || st.Tables[1].Rows != 3 || st.UnparsedRows != 1 {
+		t.Fatalf("loaded %+v", st)
+	}
+	for q, want := range map[string]string{
+		`SELECT CAST(time AS VARCHAR), client_ip, client_port, source_vpc_id, resource_configuration_id, resource_ip, resource_port, protocol, destination_ip, destination_port, gateway_ip, gateway_port,
+		   service_network_id, association_id, vpc_endpoint_id, region, account_id, day FROM vpc_lattice_resource_logs ORDER BY time LIMIT 1`: "2024-12-02 10:10:10.123|172.31.23.56|44076|vpc-01a2b3c4d|rcfg-01a2b3c4d|10.0.18.190|80|tcp|172.31.31.226|80|10.0.28.57|49288|sn-1a2b3c4d|snra-1a2b3c4d|vpce-01a2b3c4d|us-west-2|0987654321|2024-12-02",
+		`SELECT client_ip, client_port, source_vpc_id, destination_ip, gateway_ip, gateway_port, service_network_id, association_id, record->>'newField', count(*)
+		   FROM vpc_lattice_resource_logs WHERE resource_configuration_id = 'rcfg-2' GROUP BY ALL`: "fd00::5|40000|NULL|fd00::1|NULL|NULL|NULL|NULL|x|2",
+	} {
+		if got := rowString(t, e, q); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", q, got, want)
+		}
+	}
+	// Who made a connection is a client, in every one of its addresses.
+	for _, ip := range []string{"172.31.23.56", "10.0.18.190", "10.0.28.57", "172.31.31.226"} {
+		c, err := e.ClientView(ctx, ClientRequest{Client: ip})
+		if err != nil || len(c.Sources) != 1 || c.Sources[0].Rows != 1 {
+			t.Errorf("%s: %+v, %v", ip, c, err)
+		}
+	}
+	if logformat.ByName("vpc-lattice-resources") != logformat.VPCLatticeResources || logformat.ByName("lattice") != logformat.VPCLattice {
+		t.Error("names")
 	}
 }

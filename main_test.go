@@ -532,14 +532,14 @@ func TestHidePathsFlag(t *testing.T) {
 		t.Errorf("nothing set up: %v %q %v", f, said, err)
 	}
 	write(def, "/a/*\n/b/*\n")
-	if f, said, err := open("", false); err != nil || f.Rules().Len() != 2 || said != "Hiding the paths of 2 patterns from "+def+"\n" {
+	if f, said, err := open("", false); err != nil || f.Rules().Len() != 2 || said != "Hiding what 2 patterns match, from "+def+"\n" {
 		t.Errorf("the default file: %v %q %v", f, said, err)
 	}
 	// Named, on the command line or in the environment.
 	if _, _, err := open("", false, "--hide-paths", file); err == nil || !strings.Contains(err.Error(), "no such file") {
 		t.Errorf("a file that isn't there: %v", err)
 	}
-	if _, said, err := open(file, false); err != nil || !strings.HasPrefix(said, "Hiding no paths: ") {
+	if _, said, err := open(file, false); err != nil || !strings.HasPrefix(said, "Hiding nothing: ") {
 		t.Errorf("a file in the environment that isn't there: %q %v", said, err)
 	}
 	write(file, "strict\n/orders/*\n")
@@ -547,7 +547,7 @@ func TestHidePathsFlag(t *testing.T) {
 		env  string
 		args []string
 	}{{"", []string{"--hide-paths", file}}, {file, nil}, {"off", []string{"--hide-paths", file}}} {
-		if f, said, err := open(how.env, false, how.args...); err != nil || f.Path() != file || !strings.HasPrefix(said, "Hiding every path that --routes doesn't name, and 1 pattern,") {
+		if f, said, err := open(how.env, false, how.args...); err != nil || f.Path() != file || !strings.HasPrefix(said, "Hiding every path that --routes doesn't name, and what 1 pattern matches,") {
 			t.Errorf("%v: %v %q %v", how, f, said, err)
 		}
 	}

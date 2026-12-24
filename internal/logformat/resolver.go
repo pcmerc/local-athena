@@ -10,6 +10,8 @@ import (
 // does in Athena's r53_rlogs table.
 const resolverSrcIDsType = `{"instance":"VARCHAR","resolver_endpoint":"VARCHAR","resolver_network_interface":"VARCHAR"}`
 
+const resolverAnswersType = `[{"Rdata":"VARCHAR","Type":"VARCHAR","Class":"VARCHAR"}]`
+
 // Resolver is the Route 53 Resolver query log: one JSON object per line,
 // a DNS query made from a VPC (or through a Resolver endpoint) each.
 var Resolver = func() *Format {
@@ -25,7 +27,7 @@ var Resolver = func() *Format {
 		{"query_type", "j->>'query_type'", "Record type asked for: A, AAAA, CNAME, MX, TXT, ..."},
 		{"query_class", "j->>'query_class'", "Class of the query, nearly always IN"},
 		{"rcode", "j->>'rcode'", "Response code: NOERROR, NXDOMAIN (no such name), SERVFAIL, REFUSED, ..."},
-		{"answers", `json_transform(j->'answers', '[{"Rdata":"VARCHAR","Type":"VARCHAR","Class":"VARCHAR"}]')`, "The answers (list of {rdata, type, class}); empty when there were none"},
+		{"answers", "json_transform(j->'answers', " + SQLString(resolverAnswersType) + ")", "The answers (list of {rdata, type, class}); empty when there were none"},
 		{"srcaddr", "j->>'srcaddr'", "Address the query came from"},
 		{"srcport", "TRY_CAST(j->>'srcport' AS INTEGER)", "Port the query came from"},
 		{"transport", "j->>'transport'", "UDP or TCP"},

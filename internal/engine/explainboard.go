@@ -118,10 +118,7 @@ func (e *Engine) explainBoard(ctx context.Context, sc *dashScope, req ExplainReq
 	// here, so they bind them as parameters, as the HTTP explanation's do.
 	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
 	var args sqlArgs
-	bound, err := b.where(sc.filter, t, e.opts.GeoIP != nil, e.opts.Routes != nil, args.bind)
-	if err == nil {
-		bound, err = e.sourceCond(bound, sc.filter.Source, args.bind)
-	}
+	bound, err := e.filterConds(nil, b, t, sc.filter, args.bind)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +147,7 @@ WHERE {prev_where}`)), args...).Scan(&n, &bn, &nb, &bnb)
 	x.Selected = boardFigures(n, nb, selMin)
 	x.Rest = boardFigures(bn, bnb, restMin)
 
-	geo, sources := e.opts.GeoIP != nil && b.client != "", e.severalSources()
+	geo, sources := e.geoDB() != nil && b.client != "", e.severalSources()
 	if c := boardChangesSQL(b.kind, req.Filter, geo, sources); c != "" && n > 0 && bn > 0 {
 		x.SQL = q(c)
 		if x.Result, err = e.Query(ctx, x.SQL, 100, ""); err != nil {

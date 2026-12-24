@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -95,10 +96,10 @@ into a cache; later runs import only new files. Each file's format is
 worked out from its name or first lines, and each format gets its own
 table: alb_logs, alb_connection_logs, alb_health_check_logs, nlb_logs,
 elb_logs, cloudfront_logs, cloudfront_realtime_logs, s3_access_logs,
-web_logs, apigw_logs, vpc_lattice_logs, haproxy_logs, envoy_logs,
-traefik_logs, cloudflare_logs, vpc_flow_logs, tgw_flow_logs, waf_logs,
-network_firewall_logs, resolver_query_logs and cloudtrail_logs; a log group
-of any other kind goes to cloudwatch_logs.
+web_logs, apigw_logs, vpc_lattice_logs, vpc_lattice_resource_logs,
+haproxy_logs, envoy_logs, traefik_logs, cloudflare_logs, vpc_flow_logs,
+tgw_flow_logs, waf_logs, network_firewall_logs, resolver_query_logs and
+cloudtrail_logs; a log group of any other kind goes to cloudwatch_logs.
 cloudwatch:GROUP reads a log group, cloudwatch:PREFIX* every group whose
 name starts with PREFIX, in --region (or the AWS profile's region): new
 events are pulled into --cache-dir on every run. CloudTrail calls that change
@@ -361,7 +362,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.allowlist, "allowlist", allowlist.DefaultPath(), "`file` of known-good clients, which the suspicious clients, attack attempts and login abuse panels, the blocklist, the suspects alert and the digest leave out: an address or range a line, list:NAME (a crawler list), asn:N, path:/p, or ua:\"…\" with an address, and until:YYYY-MM-DD to end one; read again when it changes, and Known good… on the dashboard adds to it; off to turn it off")
-	fs.StringVar(&c.hidePaths, "hide-paths", hidepaths.DefaultPath(), "`file` of request paths to hide, such as those with patient data in them, a pattern a line: /patients/* (and all beneath it), /users/{id}/records, or strict, to show only the paths --routes names. They read as /patients/{hidden}, with their query strings and referrers, before anything is stored, so no view, SQL, export, report or alert has them; the requests still count. The log files aren't changed. A change reads the logs again, and Hide… on the dashboard adds to the file; off shows every path")
+	fs.StringVar(&c.hidePaths, "hide-paths", hidepaths.DefaultPath(), "`file` of what to hide, such as paths with patient data in them, a pattern a line: /patients/* (and all beneath it), /search?name (only that parameter), strict (every path --routes doesn't name), text MRN-\\d+ (what a regular expression matches, in any text), field patient_name (the value under that name), or addresses (public IP addresses, as labels). They read as {hidden} before anything is stored, so no view, SQL, export, report or alert has them; the requests still count. The log files aren't changed. A change reads the logs again, and Hide… on the dashboard adds to the file; off hides nothing")
 	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins alert rule add them to /login, /signin, /session, /oauth/token and the like")
 	fs.StringVar(&c.whois, "whois", "on", "on: the web UI's Whois buttons look up who holds a client's address when you click one, sending that address (and nothing else) to its internet registry over HTTPS, at most 20 a minute, kept for a day under --cache-dir; off turns them off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
@@ -1142,6 +1143,10 @@ func runMain(args []string, mode string) error {
 		return err
 	}
 	opts.HideOff = opts.Hide == nil
+	// The key the labels of hidden addresses are made with: the one redacted
+	// copies are, so the page and every command here agree on them. Read,
+	// or made, only when there are some.
+	opts.HideKey = sync.OnceValues(func() (*redact.Redactor, error) { return redact.Open(c.cacheDir) })
 	opts.Progress = func(p engine.LoadProgress) {
 		if !following.Load() { // a --follow check prints one line when it is done
 			progress(p)
@@ -1228,7 +1233,7 @@ func runMain(args []string, mode string) error {
 	}
 	printStats(st, opts, e.CacheCopy() != nil)
 	if st.Rebuilt == engine.HideRebuilt && e.HidePaths().Active() {
-		eprintf("note: the log files still have the paths that are hidden, as do copies of them under %s (S3 downloads, CloudWatch logs, caches of other sources) and reports saved before now.\n", c.cacheDir)
+		eprintf("note: the log files still have what is hidden, as do copies of them under %s (S3 downloads, CloudWatch logs, caches of other sources) and reports saved before now.\n", c.cacheDir)
 	}
 	if c.keepPreview {
 		p, err := e.KeepPreview(ctx, keep.Age, keep.Bytes)
@@ -2211,13 +2216,24 @@ func (c *cli) openHide(rs *routes.Set) (*hidepaths.File, error) {
 	r := f.Rules()
 	switch {
 	case r.Active() && r.Strict:
-		eprintf("Hiding every path that --routes doesn't name, and %s, from %s\n", plural(r.Len(), "pattern"), abs)
+		eprintf("Hiding every path that --routes doesn't name, and what %s, from %s\n", matchWhat(r.Len()), abs)
 	case r.Active():
-		eprintf("Hiding the paths of %s from %s\n", plural(r.Len(), "pattern"), abs)
+		eprintf("Hiding what %s, from %s\n", matchWhat(r.Len()), abs)
 	case path != def:
-		eprintf("Hiding no paths: %s is empty or not there yet\n", abs)
+		eprintf("Hiding nothing: %s is empty or not there yet\n", abs)
+	}
+	if r.Addresses() {
+		eprintln("IP addresses read as labels (ip-…), so whois, countries and networks, crawler, cloud and known-bad lists, the blocklist, and the allowlist's addresses can't be used on them.")
 	}
 	return f, nil
+}
+
+// matchWhat is "2 patterns match".
+func matchWhat(n int) string {
+	if n == 1 {
+		return "1 pattern matches"
+	}
+	return plural(n, "pattern") + " match"
 }
 
 // savedQueries is the --queries folder, or nil when saving is off.
@@ -2565,9 +2581,9 @@ func followReport(last engine.LoadStats, keep keepSpec) func(engine.LoadStats, e
 		}
 		if st.HideProblem != problem {
 			if problem = st.HideProblem; problem != "" {
-				eprintf("%s warning: paths to hide: %s\n", at, problem)
+				eprintf("%s warning: hiding: %s\n", at, problem)
 			} else {
-				eprintf("%s the paths to hide are read again\n", at)
+				eprintf("%s what to hide is read again\n", at)
 			}
 		}
 		if st.Rebuilt == engine.HideRebuilt {
@@ -2890,7 +2906,7 @@ func printStats(st engine.LoadStats, o engine.Options, copied bool) {
 	}
 	eprintf(" in %.1fs\n", st.Seconds)
 	if st.HideProblem != "" {
-		eprintf("warning: paths to hide: %s\n", st.HideProblem)
+		eprintf("warning: hiding: %s\n", st.HideProblem)
 	}
 	if line := keptLine(st, keepSpec{o.Keep, o.KeepBytes}); line != "" {
 		eprintln(line)

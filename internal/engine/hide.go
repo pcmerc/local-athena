@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	duckdb "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/hidepaths"
+	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
@@ -53,6 +56,8 @@ type hideState struct {
 	// hideDrop: the tables were made with other rules. hideScrub: the
 	// database file may still hold their text.
 	hideDrop, hideScrub bool
+	// tries are the rules of the previews that are running, by ID.
+	tries sync.Map
 	// hideNew: the cache was deleted and made anew for other rules, which
 	// the first load is to say.
 	hideNew bool
@@ -61,6 +66,9 @@ type hideState struct {
 // ErrHidden is for a request that can't be sent again, as its path is
 // hidden.
 var ErrHidden = errors.New("this request's path is hidden (--hide-paths), so there is no telling what was asked for")
+
+// errAddressesHidden is for what needs to know an address, not its label.
+var errAddressesHidden = errors.New("the addresses in these logs are hidden (--hide-paths), so no list can be looked up for them")
 
 // HidePaths is the rules in use; nothing is hidden unless they are Active.
 func (e *Engine) HidePaths() *hidepaths.Rules { return e.hide.Load() }
@@ -92,7 +100,51 @@ func (e *Engine) hideSQL(f *logformat.Format, parse, unparsed string) (string, s
 	if !e.hide.Load().Active() {
 		return parse, unparsed
 	}
-	return hideParsed(f, parse), hideUnparsed(unparsed)
+	return hideParsed(f, parse, e.hide.Load()), hideUnparsed(unparsed)
+}
+
+// hideRules is the rules the file has now, with the key for the labels
+// addresses read as. Without one they read as {hidden}, and err says why.
+func (e *Engine) hideRules() (r *hidepaths.Rules, err error) {
+	if e.opts.Hide == nil || e.opts.HideOff {
+		return nil, nil
+	}
+	if r = e.opts.Hide.Rules(); !r.Addresses() {
+		return r, nil
+	}
+	if e.opts.HideKey == nil {
+		return r, errors.New("there is no key to make the labels of addresses with")
+	}
+	k, err := e.opts.HideKey()
+	if err != nil {
+		return r, fmt.Errorf("the labels of addresses: %w", err)
+	}
+	return r.WithLabels(k.StoredLabel, k.KeyID()), nil
+}
+
+// geoDB and ranges are what is known of addresses: nil while the logs'
+// own aren't kept, as nothing can be looked up by a label.
+func (e *Engine) geoDB() *geoip.DB {
+	if e.hide.Load().Addresses() {
+		return nil
+	}
+	return e.opts.GeoIP
+}
+
+func (e *Engine) ranges() *ipranges.Set {
+	if e.hide.Load().Addresses() {
+		return nil
+	}
+	return e.opts.IPRanges
+}
+
+// noAddresses is err, unless it says a GeoIP database is missing when it is
+// the addresses that are.
+func (e *Engine) noAddresses(err error) error {
+	if errors.Is(err, ErrNoGeoIP) && e.hide.Load().Addresses() {
+		return errAddressesHidden
+	}
+	return err
 }
 
 func (e *Engine) hideError(err error) error {
@@ -145,18 +197,26 @@ func (f hideFunc) Config() duckdb.ScalarFuncConfig {
 
 func (f hideFunc) Executor() duckdb.ScalarFuncExecutor {
 	return duckdb.ScalarFuncExecutor{RowExecutor: func(v []driver.Value) (any, error) {
-		var s [3]string
+		var s [4]string
 		for i, x := range v {
 			s[i], _ = x.(string)
 		}
-		return f.fn(f.e.hide.Load(), s[:len(v)]), nil
+		r := f.e.hide.Load()
+		if strings.HasPrefix(s[0], tryRow) { // a preview's (hidepreview.go)
+			if r, s[0] = f.e.tried(s[0]); r == nil {
+				return nil, errPreviewOver
+			}
+		}
+		return f.fn(r, s[:len(v)]), nil
 	}}
 }
 
 func (e *Engine) registerHide(ctx context.Context) error {
-	if e.opts.Hide != nil && !e.opts.HideOff {
-		e.hide.Store(e.opts.Hide.Rules())
+	r, err := e.hideRules()
+	if err != nil {
+		return err
 	}
+	e.hide.Store(r)
 	c, err := e.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -164,6 +224,7 @@ func (e *Engine) registerHide(ctx context.Context) error {
 	defer c.Close()
 	fns := map[string]hideFunc{
 		"_hide_row":    {e, 3, func(r *hidepaths.Rules, v []string) string { return r.Row(v[0], v[1], v[2]) }},
+		"_hide_try":    {e, 4, func(_ *hidepaths.Rules, v []string) string { return e.tryRow(v[0], v[1], v[2], v[3]) }},
 		"_hide_field":  {e, 3, func(r *hidepaths.Rules, v []string) string { return r.Field(v[0], v[1], v[2]) }},
 		"_hide_header": {e, 3, func(r *hidepaths.Rules, v []string) string { return r.Header(v[0], v[1], v[2]) }},
 	}
@@ -183,7 +244,7 @@ func (e *Engine) notHidden(col string) string {
 	if !e.hide.Load().Active() {
 		return "true"
 	}
-	return "NOT contains(_hide_row('', coalesce(CAST(" + col + " AS VARCHAR), ''), ''), " + logformat.SQLString(hidepaths.Hidden) + ")"
+	return "NOT contains(coalesce(CAST(" + col + " AS VARCHAR), ''), " + logformat.SQLString(hidepaths.Hidden) + ")"
 }
 
 // cantResend says whether a logged request is hidden, or its rest (its
@@ -382,7 +443,11 @@ func (e *Engine) checkHide(stats *LoadStats) {
 	if err := e.opts.Hide.Reload(); err != nil {
 		stats.HideProblem = err.Error()
 	}
-	old, now := e.hide.Load(), e.opts.Hide.Rules()
+	old := e.hide.Load()
+	now, err := e.hideRules()
+	if err != nil && stats.HideProblem == "" {
+		stats.HideProblem = err.Error()
+	}
 	e.hide.Store(now)
 	if old.Signature() == now.Signature() {
 		return

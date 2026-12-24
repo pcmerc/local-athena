@@ -142,7 +142,7 @@ WHERE {prev_where}`)), args...).Scan(&n, &bn, &n5, &bn5, &n4, &bn4, &p95, &bp95)
 	x.Rest = figures(bn, bn5, bn4, bp95, restMin)
 
 	sources := e.severalSources()
-	if c := changesSQL(spec, req.Filter, e.opts.GeoIP != nil, sources, true); c != "" && n > 0 && bn > 0 {
+	if c := changesSQL(spec, req.Filter, e.geoDB() != nil, sources, true); c != "" && n > 0 && bn > 0 {
 		x.SQL = q(c)
 		if x.Result, err = e.Query(ctx, x.SQL, 100, ""); err != nil {
 			return nil, explainErr(ctx, err)
@@ -154,7 +154,7 @@ WHERE {prev_where}`)), args...).Scan(&n, &bn, &n5, &bn5, &n4, &bn4, &p95, &bp95)
 		few, rest, class, cond = n4, bn4, "4xx", "{status} BETWEEN 400 AND 499"
 	}
 	if x.Few, err = e.explainFew(ctx, few, rest, class+" "+unitOf(few, "responses"), "requests", cond,
-		httpDims(spec, e.opts.GeoIP != nil, sources), httpFiltered(req.Filter), q); err != nil {
+		httpDims(spec, e.geoDB() != nil, sources), httpFiltered(req.Filter), q); err != nil {
 		return nil, explainErr(ctx, err)
 	}
 	if x.Health, err = e.explainHealth(ctx, sc.tbl, sc.filter, sc.from, sc.to, sf, st); err != nil {

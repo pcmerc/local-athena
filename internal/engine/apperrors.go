@@ -55,8 +55,8 @@ func appErrorsSQL(logs string, tr *logformat.Trace, failed string, from, to time
 		near = "INTERVAL 16 MINUTE" // traceLogWindow
 		// tells is followable.
 		tells = "coalesce(length(request_id) BETWEEN 8 AND 256 AND regexp_matches(request_id, '[0-9]'), false)"
-		said  = cwKind + " AS kind, " + cwPattern + " AS pattern, coalesce(function_name, log_group) AS logged_by"
 	)
+	said := cwKind + " AS kind, " + cwPattern + " AS pattern, coalesce(function_name, log_group) AS logged_by"
 	return fmt.Sprintf(`WITH failed AS (
   SELECT row_number() OVER () AS n, *
   FROM (

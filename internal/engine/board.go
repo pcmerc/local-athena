@@ -751,7 +751,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	from, to := sc.from, sc.to
 	span := to.Sub(from)
 	bucket := bucketFor(span)
-	geo := e.opts.GeoIP != nil
+	geo := e.geoDB() != nil
 
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
 	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")

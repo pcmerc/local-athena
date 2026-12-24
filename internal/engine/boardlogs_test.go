@@ -416,3 +416,104 @@ func TestBoardsComplete(t *testing.T) {
 		}
 	}
 }
+
+// How languages and loggers write an error in plain text, with no level
+// that cloudwatch.go reads: each is one, and what only mentions one isn't.
+func TestCloudWatchLanguages(t *testing.T) {
+	kinds := map[string][]string{
+		"error": {
+			// Python, Java, Node.js, Deno, Dart.
+			"Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>",
+			"2026-12-21 05:00:00,123 ValueError: bad thing",
+			"Exception in thread \"main\" java.lang.IllegalStateException: no",
+			"java.lang.OutOfMemoryError: Java heap space", "SEVERE: could not start", "Terminating due to java.lang.OutOfMemoryError: Java heap space",
+			"Uncaught TypeError: x is not a function", "(node:17) UnhandledPromiseRejectionWarning: Error: no", "error: Uncaught (in promise) Error: no",
+			"Unhandled exception:\nBad state: no element", "    TypeError: Cannot read properties of undefined (reading 'id')",
+			// Ruby and Rails.
+			"app.rb:3:in `pay': no card (CardError)\n\tfrom app.rb:9:in `<main>'", "/srv/app/lib/shop.rb:12:in 'Shop#pay': divided by 0 (ZeroDivisionError)",
+			"app.rb:1:in `<main>': unhandled exception", "E, [2026-12-21T05:00:00.123456 #1] ERROR -- : no card", "F, [2026-12-21T05:00:00.123456 #1] FATAL -- : ",
+			"NoMethodError (undefined method `id' for nil:NilClass):", "ActiveRecord::RecordNotFound (Couldn't find User with 'id'=1):",
+			// PHP.
+			"PHP Fatal error:  Uncaught Exception: no in /app/x.php:3", "[21-Dec-2026 05:00:00 UTC] PHP Parse error:  syntax error, unexpected end of file in /app/x.php on line 3",
+			"NOTICE: PHP message: PHP Fatal error:  Allowed memory size of 134217728 bytes exhausted", "Fatal error: Uncaught Error: no in /app/x.php:3",
+			"[2026-12-21 05:00:00] production.ERROR: Call to undefined method App\\User::pay() {\"exception\":\"\"}", "[2026-12-21T05:00:00.123456+00:00] app.CRITICAL: no database [] []",
+			"App\\Exceptions\\CardException: no card", "Symfony\\Component\\HttpKernel\\Exception\\NotFoundHttpException: No route",
+			// Rust, Go, Zig, Swift.
+			"thread 'main' panicked at src/main.rs:3:5:\nno card", "thread 'tokio-runtime-worker' (41) panicked at 'no card', src/main.rs:3:5", "thread 41 panic: index out of bounds",
+			"panic: runtime error: index out of range [3] with length 3", "fatal error: concurrent map writes", "2026/12/21 05:00:00 http: panic serving 10.0.0.1:5000: no",
+			"E1221 05:00:00.123456       1 reflector.go:7] no", "F1221 05:00:00.123456 1 main.go:7] no",
+			"Shop/main.swift:3: Fatal error: Index out of range", "Fatal error: Index out of range: file Swift/x.swift, line 3",
+			// .NET.
+			"Unhandled exception. System.InvalidOperationException: no", "fail: Microsoft.AspNetCore.Server.Kestrel[13]", "crit: Shop.Pay[0]\n      no card",
+			"[05:00:00 ERR] no card", "[05:00:00 FTL] no database", "2026-12-21T05:00:00.123Z\tc0ffee00-0000-4000-8000-000000000001\tfail\tno card",
+			"      System.InvalidOperationException: no card",
+			// Elixir, Erlang, Perl, R, Clojure.
+			"** (RuntimeError) no card\n    app.exs:3: (file)", "05:00:00.123 [error] GenServer Shop.Pay terminating", "=CRASH REPORT==== 21-Dec-2026::05:00:00 ===",
+			"no card at /srv/app/pay.pl line 10.", "Can't locate Shop.pm in @INC at pay.cgi line 3, <STDIN> line 1.",
+			"Error in pay(card) : no card", "Execution error (ArithmeticException) at user/eval1 (REPL:1).\nDivide by zero",
+			// C, C++, the shell and the kernel.
+			"Segmentation fault (core dumped)", "/entrypoint.sh: line 5:    12 Segmentation fault      (core dumped) ./app", "/entrypoint.sh: line 5: 12 Killed ./app", "Killed", "Aborted\n",
+			"terminate called after throwing an instance of 'std::runtime_error'\n  what():  no", "app: x.c:12: pay: Assertion `card != NULL' failed.",
+			"*** stack smashing detected ***: terminated", "double free or corruption (out)", "free(): invalid pointer", "==12==ERROR: AddressSanitizer: heap-use-after-free",
+			// Servers and programs.
+			"2026/12/21 05:00:00 [error] 29#29: *1 connect() failed (111: Connection refused) while connecting to upstream", "[Mon Dec 21 05:00:00.123456 2026] [php:error] [pid 1] no",
+			"[Mon Dec 21 05:00:00.123456 2026] [core:crit] [pid 1] no", "[error] no database", "2026-12-21T05:00:00.123Z\terror\tpay/main.go:3\tno card",
+			"fatal: not a git repository", "error: no such file or directory",
+		},
+		"warning": {
+			"PHP Warning:  Undefined variable $x in /app/x.php on line 3", "[21-Dec-2026 05:00:00 UTC] PHP Warning:  foreach() in /app/x.php on line 3",
+			"W, [2026-12-21T05:00:00.123456 #1]  WARN -- : slow", "[2026-12-21 05:00:00] production.WARNING: slow", "W1221 05:00:00.123456       1 reflector.go:7] slow",
+			"warn: Shop.Pay[0]\n      slow", "[05:00:00 WRN] slow", "2026/12/21 05:00:00 [warn] 29#29: *1 a client request body is buffered", "05:00:00.123 [warning] slow",
+			"(node:17) [DEP0005] DeprecationWarning: Buffer() is deprecated", "(node:17) ExperimentalWarning: no", "/app/x.py:3: DeprecationWarning: no",
+			"Use of uninitialized value $x in addition (+) at pay.pl line 3.", "warning: slow", "2026-12-21T05:00:00.123Z\twarn\tpay/main.go:3\tslow",
+		},
+		"other": {
+			"finished with 0 errors, no Exception: fine", "no errors", "errors: 0", "error: 0", "the last panic: was fixed", "retry after TypeError: x", "saw a Segmentation fault earlier",
+			"at handleError (/app/x.js:3:4)", "[info] ready", "2026/12/21 05:00:00 [notice] 1#1: start worker processes", "PHP Deprecated:  no in x.php on line 3", "NOTICE: ready to handle connections",
+			"info: Shop.Pay[0]\n      paid", "[05:00:00 INF] paid", "I1221 05:00:00.123456 1 main.go:7] ready", "I, [2026-12-21T05:00:00.123456 #1]  INFO -- : ready", "[2026-12-21 05:00:00] production.INFO: ready",
+			"thread 'main' started", "10.0.0.1 - - [21/Dec/2026:05:00:00 +0000] \"GET /error: HTTP/1.1\" 200 3", "Killed by order", "Aborted transactions: 3", "read page at line 3", "Error rate 0%", "",
+			"==> starting", "*** ready ***", "GET /fatal error: x", "\t", "ErrorHandler registered", "Exceptions (0)", "[error-reporter] ready", "terminated normally",
+		},
+	}
+	t0 := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	want := map[string]string{}
+	var lines []string
+	for kind, texts := range kinds {
+		for i, s := range texts {
+			id := fmt.Sprintf("%s-%d", kind, i)
+			want[id] = kind + "|" + s
+			lines = append(lines, cwEvent(t, t0.Add(time.Duration(len(lines))*time.Second), "/ecs/app", id, s))
+		}
+	}
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "2026/12/21", logformat.ChunkName(t0, "p1", 1, logformat.CloudWatch)), lines...)
+	e := open(t, Options{Source: dir})
+	if _, err := e.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := e.db.Query("SELECT log_stream, " + cwKind + ", coalesce(level, ''), " + cwPattern + " FROM cloudwatch_logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var id, kind, level, pattern string
+		if err := rows.Scan(&id, &kind, &level, &pattern); err != nil {
+			t.Fatal(err)
+		}
+		n++
+		w, text, _ := strings.Cut(want[id], "|")
+		if kind != w && !(w == "other" && level != "") {
+			t.Errorf("%q is %s (level %q), not %s", text, kind, level, w)
+		}
+		for _, clock := range []string{"2026", "2026", "05:00", "Mon Dec"} {
+			if strings.Contains(pattern, clock) {
+				t.Errorf("%q: the time is left in %q", text, pattern)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil || n != len(lines) {
+		t.Errorf("%d of %d events: %v", n, len(lines), err)
+	}
+}

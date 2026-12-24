@@ -11,10 +11,11 @@ import (
 // Transit Gateway flow logs and VPC Lattice access logs of the same shop's
 // network. On the incident, the transit gateway's route to the data VPC
 // turns into a blackhole, and Lattice shows what the load balancer's logs
-// do: one target down and the others slow.
+// do: one target down and the others slow. Its log of connections to the
+// databases it shares shows one worker connecting over and over.
 
 func init() {
-	Formats = append(Formats, "tgw", "lattice")
+	Formats = append(Formats, "tgw", "lattice", "lattice-resource")
 	layouts["tgw"] = layout{gzip: true, header: []string{tgwHeader},
 		path: func(r *rand.Rand, day, start time.Time, i int) string {
 			// AWS names a transit gateway's files as it does a VPC's.
@@ -30,6 +31,37 @@ func init() {
 		},
 		line: latticeLine,
 	}
+	layouts["lattice-resource"] = layout{gzip: true,
+		path: func(r *rand.Rand, day, start time.Time, i int) string {
+			id := latticeResources[i%len(latticeResources)].id
+			return filepath.Join(dayDirs(filepath.Join("AWSLogs", account, "VpcLattice", "ResourceAccessLogs", region), day), id,
+				fmt.Sprintf("%s_VpcLatticeResourceAccessLogs_%s_%s_%s_%08x.json.gz", account, region, id, start.Format("20060102T1504Z"), r.Uint32()))
+		},
+		line: latticeResourceLine,
+	}
+}
+
+// latticeResources are the databases Lattice shares with other VPCs.
+var latticeResources = []struct {
+	id, assoc, gateway, addr string
+}{
+	{"rcfg-0a1b2c3d4e5f60718", "snra-0a1b2c3d4e5f60718", "10.20.4.200", "10.20.4.10:5432"},
+	{"rcfg-0b2c3d4e5f6071829", "snra-0b2c3d4e5f6071829", "10.20.4.201", "10.20.4.11:6379"},
+}
+
+func latticeResourceLine(r *rand.Rand, ts time.Time, incident bool) string {
+	res := pick(r, latticeResources)
+	vpc, net, host, endpoint, dest := vpcID, "10.0.1.", 10+r.Intn(6), "vpce-0a11111111111111a", "10.0.9.21"
+	if r.Intn(4) == 0 { // the reports, in a VPC of their own
+		vpc, net, host, endpoint, dest = "vpc-0c33333333333333c", "10.30.7.", 10+r.Intn(3), "vpce-0c33333333333333c", "10.30.9.21"
+	}
+	if incident && r.Intn(3) > 0 { // its pool is broken: a connection for every query
+		res, vpc, net, host, endpoint, dest = latticeResources[0], vpcID, "10.0.3.", 100, "vpce-0a11111111111111a", "10.0.9.21"
+	}
+	port := res.addr[strings.LastIndex(res.addr, ":"):]
+	return fmt.Sprintf(`{"eventTimestamp":"%s","serviceNetworkArn":"arn:aws:vpc-lattice:%s:%s:servicenetwork/%s","serviceNetworkResourceAssociationId":"%s","vpcEndpointId":"%s","sourceVpcArn":"arn:aws:ec2:%s:%s:vpc/%s","resourceConfigurationArn":"arn:aws:vpc-lattice:%s:%s:resourceconfiguration/%s","protocol":"tcp","sourceIpPort":"%s%d:%d","destinationIpPort":"%s%s","gatewayIpPort":"%s:%d","resourceIpPort":"%s"}`,
+		ts.UTC().Format("2006-01-02T15:04:05.000Z"), region, account, latticeNet, res.assoc, endpoint, region, account, vpc,
+		region, account, res.id, net, host, 1024+r.Intn(64512), dest, port, res.gateway, 1024+r.Intn(64512), res.addr)
 }
 
 // The VPC's flow log has the fields of versions 11 and 12: the Name and

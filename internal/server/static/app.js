@@ -484,14 +484,15 @@
       "Left out: " + (s.unknown || []).join("\n") + (s.files_unknown > (s.unknown || []).length ? "\n…" : "") + "\nStart with --log-format to read them as one kind of log.");
     if (s.files_skipped) add("unreadable files", fmtInt(s.files_skipped), "warn",
       (s.skipped || []).map(f => `${f.path}: ${f.reason}`).join("\n"));
-    if (s.hide_problem) add("", "paths to hide: a problem", "warn", s.hide_problem);
+    if (s.hide_problem) add("", "hiding: a problem", "warn", s.hide_problem);
     const hp = info.hide_paths;
     if (hp && hp.can_add) {
-      stats.append(el("button", { class: "btn ghost tiny", type: "button", id: "hide-btn", text: !hp.active ? "Hide paths…" : hp.strict ? "Hidden paths: strict…" : `Hidden paths: ${fmtInt(hp.count)}…`,
-        title: "Request paths to keep out of sight, such as those with patient data in them: which are hidden, and hiding more", onclick: () => openHide("") }));
+      stats.append(el("button", { class: "btn ghost tiny", type: "button", id: "hide-btn", text: !hp.active ? "Hide…" : hp.strict ? "Hidden: strict…" : `Hidden: ${plural(hp.count, "pattern", "patterns")}…`,
+        title: "What to keep out of sight, such as patient data in paths, messages and names: what is hidden, and hiding more", onclick: () => openHide("") }));
     } else if (hp && hp.active) {
-      add("", "some paths hidden", "", "The person running local-athena hides some request paths: they read as {hidden} everywhere here, and their requests still count");
+      add("", "some text hidden", "", "The person running local-athena hides some paths or text: they read as {hidden} everywhere here, and their requests still count");
     }
+    if (hp && hp.addresses) add("", "addresses hidden", "", "IP addresses read as labels (ip-…), one for each address. " + NO_ADDRESSES);
     if (info.keep_preview) {
       stats.append(el("button", { class: "btn ghost tiny", type: "button", id: "keep-btn", text: "Keep…",
         title: (info.keep ? `This run keeps ${keepWords(info.keep)} (--keep ${keepFlag(info.keep)}). ` : "") +
@@ -3959,7 +3960,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (whoisCol) {
         // CloudTrail names an AWS service where it made the call: no address.
         const ip = key === "client_ip" && value != null && value !== "" && !/\.amazonaws\.com$|^AWS Internal$/.test(value) ? String(value) : "";
-        tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...(whoisOn() ? [whoisButton(ip)] : [])] : [])));
+        tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...(whoisOn() && !isLabel(ip) ? [whoisButton(ip)] : [])] : [])));
       }
       if (p.mark) p.mark(tr, res, r);
       body.append(tr);
@@ -5094,7 +5095,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function allowButton(res, r) {
     const ip = r[res.columns.indexOf("client_ip")];
     const k = res.columns.indexOf("allowlisted"), q = res.columns.indexOf("requests");
-    if (ip == null || ip === "" || (k >= 0 && q >= 0 && num(r[k]) >= num(r[q]))) return null;
+    if (ip == null || ip === "" || isLabel(ip) || (k >= 0 && q >= 0 && num(r[k]) >= num(r[q]))) return null;
     const b = el("button", { class: "btn ghost tiny", text: "Known good…", title: `Add ${ip} to the allowlist, so the security views leave it out` });
     b.addEventListener("click", (e) => { e.stopPropagation(); openAllow(String(ip)); });
     return b;
@@ -5114,6 +5115,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   hideDlg.addEventListener("close", () => { if (hidMore) location.reload(); });
   const canHide = () => !!(info && info.hide_paths && info.hide_paths.can_add);
   const canHideThis = (v) => canHide() && v != null && v !== "" && v !== "-" && v !== "/" && !String(v).includes("{hidden}");
+  // With the addresses hidden (a line saying addresses), a client is a
+  // label. What needs the address itself can't be used on it.
+  const isLabel = (v) => /^ip-[0-9a-f]{12}$/.test(String(v));
+  const NO_ADDRESSES = "Whois, countries and networks, the crawler, cloud and known-bad lists, the blocklist and the allowlist's addresses need the real ones, so they can't be used on them.";
   // The columns with a request's path, by log.
   const REQUEST_PATHS = ["request_url", "path", "url", "uri", "key", "http_url"];
   function hideButton(path, cls = "btn ghost tiny") {
@@ -5133,31 +5138,57 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
       return;
     }
-    const pat = el("input", { type: "text", maxlength: "1000", spellcheck: "false", autocomplete: "off", placeholder: "/patients/*", "aria-label": "Pattern of the paths to hide" });
+    const pat = el("input", { type: "text", maxlength: "1000", spellcheck: "false", autocomplete: "off", placeholder: "/patients/*", "aria-label": "What to hide" });
     if (r.suggest.length) pat.value = r.suggest[0].pattern;
+    const seen = el("div", { class: "hide-preview", role: "status" });
+    let looking = null, soon = 0;
+    // look counts what the pattern would hide, in the logs as they are.
+    const look = async (wait) => {
+      clearTimeout(soon);
+      if (looking) looking.abort();
+      looking = null;
+      const line = pat.value.trim();
+      if (!line) { seen.replaceChildren(); return; }
+      if (wait) { soon = setTimeout(look, 700); return; }
+      const ctrl = looking = new AbortController();
+      seen.replaceChildren(el("p", { class: "muted", text: "Looking for it in the logs…" }));
+      try {
+        const p = await api("/api/hidden-paths/preview", { pattern: line }, ctrl.signal);
+        if (ctrl === looking) seen.replaceChildren(...hidePreview(p));
+      } catch (e) {
+        if (ctrl === looking) seen.replaceChildren(el("p", { class: "panel-error", text: sentence(e.message) }));
+      }
+    };
+    const stopLooking = () => { clearTimeout(soon); if (looking) looking.abort(); looking = null; };
+    hideDlg.addEventListener("close", stopLooking, { once: true });
     const picks = r.suggest.map((x, i) => {
       const radio = el("input", { type: "radio", name: "hide-pick" });
       radio.checked = i === 0;
-      radio.addEventListener("change", () => { pat.value = x.pattern; });
+      radio.addEventListener("change", () => { pat.value = x.pattern; look(); });
       return el("label", {}, radio, el("span", {}, el("code", { text: x.pattern }), el("span", { class: "muted" }, " reads as ", el("code", { text: x.shown }))));
     });
-    pat.addEventListener("input", () => { for (const l of picks) l.firstChild.checked = l.querySelector("code").textContent === pat.value.trim(); });
+    pat.addEventListener("input", () => { for (const l of picks) l.firstChild.checked = l.querySelector("code").textContent === pat.value.trim(); look(true); });
     const add = el("button", { class: "btn", type: "submit", text: "Hide" });
+    const preview = el("button", { class: "btn ghost", type: "button", text: "Preview", title: "What this would hide in the logs here. Nothing is hidden yet", onclick: () => look() });
     const done = el("button", { class: "btn ghost", type: "button", text: path ? "Cancel" : "Close", onclick: () => hideDlg.close() });
     const status = el("p", { class: "muted", role: "status" });
-    const form = el("form", { class: "allow-form" }, pat, el("div", { class: "row" }, add, done));
+    const form = el("form", { class: "allow-form" }, pat, el("div", { class: "row" }, add, preview, done));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!pat.value.trim()) { pat.focus(); return; }
-      add.disabled = pat.disabled = done.disabled = true;
+      stopLooking();
+      add.disabled = pat.disabled = preview.disabled = done.disabled = true;
       status.className = "muted";
       status.textContent = "Hiding it, and reading the logs again…";
       try {
         const a = await api("/api/hidden-paths/add", { pattern: pat.value });
         if (a.added) {
           hidMore = true;
-          forgetPaths();
+          forgetHidden();
         }
+        seen.replaceChildren(); // it has what was hidden just now
+        kinds.remove();
+        preview.remove();
         status.textContent = a.added ? `Hidden from now on. The logs were read again: ${plural(a.stats.rows, "row", "rows")} in ${fmtMs(a.stats.load_seconds * 1000)}. Close loads the page anew, without what it still shows.` :
           `That pattern is in ${a.file} already.`;
         if (a.stats.hide_problem) form.after(el("div", { class: "dlg-warn", role: "alert", text: sentence(a.stats.hide_problem) }));
@@ -5174,10 +5205,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       } catch (err) {
         status.className = "panel-error";
         status.textContent = sentence(err.message);
-        add.disabled = pat.disabled = done.disabled = false;
+        add.disabled = pat.disabled = preview.disabled = done.disabled = false;
       }
     });
-    const listOf = (r) => !r.rules.length ? [el("p", { class: "muted", text: r.strict ? "No patterns of its own: strict hides every path your routes don't name." : "No paths are hidden yet." })] : [
+    const kinds = el("details", { class: "hide-kinds" }, el("summary", { text: "What else can be hidden" }), el("ul", {}, ...HIDE_KINDS.map(([line, what]) => el("li", {},
+      el("button", { class: "btn ghost tiny", type: "button", text: line, title: "Put this in the box, to change",
+        onclick: () => { pat.value = line; for (const l of picks) l.firstChild.checked = false; pat.focus(); look(); } }), el("span", { class: "muted", text: what })))));
+    kinds.open = !path;
+    const listOf = (r) => !r.rules.length ? [el("p", { class: "muted", text: r.strict ? "No patterns of its own: strict hides every path your routes don't name." : "Nothing is hidden yet." })] : [
       el("div", { class: "table-wrap" }, el("table", { class: "mini allow-review" },
         el("thead", {}, el("tr", {}, el("th", { class: "n", text: "Line" }), el("th", { text: "Hides" }), el("th", { text: "Reads as" }))),
         el("tbody", {}, ...r.rules.map((x) => el("tr", {}, el("td", { class: "n", text: String(x.line) }),
@@ -5188,23 +5223,63 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     body.replaceChildren(
       ...(problem ? [el("div", { class: "dlg-warn", role: "alert", text: sentence(problem) })] : []),
       ...(path ? [el("p", {}, "Hide ", el("code", { text: visible(path) }), " and the paths like it?")] : []),
-      el("p", {}, "A hidden path is written as {hidden} before it is stored, with its query string and its referrer: no view, SQL, download, report or alert here has it any more. Its requests still count in the traffic, errors, latency and alerts."),
+      el("p", {}, "What is hidden reads as {hidden} before it is stored, a path with its query string and its referrer: no view, SQL, download, report or alert here has it any more. The requests still count in the traffic, errors, latency and alerts."),
       ...(picks.length > 1 ? [el("div", { class: "hide-picks", role: "radiogroup", "aria-label": "Suggested patterns" }, ...picks)] : []),
-      form, status,
+      form, status, seen, kinds,
       el("div", { class: "dlg-warn", text: "Leave names, record numbers and the like out of the pattern: it is kept as you write it. * is everything beneath, {id} any one part." }),
-      el("p", { class: "muted", text: "The logs are read again, which takes about as long as the first time. Your log files aren't changed, nor are downloads of them and reports made before now: those still have the path." }),
+      el("p", { class: "muted", text: "The logs are read again, which takes about as long as the first time. Your log files aren't changed, nor are downloads of them and reports made before now: those still have it." }),
       list,
-      el("p", { class: "muted" }, "Kept in ", el("code", { text: r.file }), ". To show paths again, take their line out of it."));
+      el("p", { class: "muted" }, "Kept in ", el("code", { text: r.file }), ". To show something again, take its line out of it."));
     pat.focus();
+    look();
   }
 
-  // forgetPaths drops the filters on a path that this page and its address
-  // have: it may be the one hidden just now.
-  function forgetPaths() {
+  const HIDE_KINDS = [
+    ["/patients/*", "a path and all beneath it; {id} is any one part, /**/ in front is any depth"],
+    ["/search?name&dob", "only these parameters of a path; ?* is its whole query string, /*?* every one there is"],
+    ["text MRN-\\d+", "text a regular expression matches, wherever it is: messages, hosts, user agents, paths. With (…) in it, only that part"],
+    ["text {email}", "e-mail addresses. Also {ssn}, {phone}, {date}, {name} (two or more capitalised words)"],
+    ["field patient_name", "the value under this name: in JSON, name=value, query strings, headers and columns"],
+    ["addresses", "public IP addresses, as one label each. Whois, countries, blocklists and the like need the real ones, and stop working"],
+  ];
+
+  // hidePreview is what a pattern would hide, from the server's count.
+  function hidePreview(p) {
+    const share = p.rows ? p.hits / p.rows : 0;
+    const out = [];
+    if (!p.hits) {
+      out.push(el("div", { class: "dlg-warn", text: p.rows ? `Nothing in the ${plural(p.rows, "row", "rows")} here matches it.` : "There was no time to look at any log." }));
+    } else {
+      const paths = p.tables.reduce((n, t) => n + (t.paths || 0), 0);
+      const one = p.tables.length === 1;
+      out.push(el("p", {}, el("strong", { text: `It would hide something in ${fmtInt(p.hits)} of ${plural(p.rows, "row", "rows")}` }),
+        ` (${fmtPct(100 * share)})` + (paths && one ? `, ${plural(paths, "path", "paths")}` : "") + (one ? "" : `, in ${fmtInt(p.tables.length)} logs`) + "."));
+      if (share > 0.5 && p.pattern[0] === "/") out.push(el("div", { class: "dlg-warn", text: "That is most of the logs: check that the pattern isn't broader than you mean." }));
+      for (const t of p.tables.slice(0, 4)) {
+        const top = t.top || [];
+        const rows = top.length ? top.map((s) => [fmtInt(s.requests), s.was, s.now]) : t.columns.slice(0, 6).map((c) => [fmtInt(c.rows), c.was, c.now, c.name]);
+        out.push(el("h3", { text: `${t.title}: ${fmtInt(t.hits)} of ${plural(t.rows, "row", "rows")}` + (t.paths ? `, ${plural(t.paths, "path", "paths")}` : "") }),
+          el("div", { class: "table-wrap" }, el("table", { class: "mini allow-review" },
+            el("thead", {}, el("tr", {}, el("th", { class: "n", text: top.length ? "Requests" : "Rows" }), ...(top.length ? [] : [el("th", { text: "Column" })]), el("th", { text: top.length ? "Path now" : "One now" }), el("th", { text: "Would read as" }))),
+            el("tbody", {}, ...rows.map(([n, was, now, col]) => el("tr", {}, el("td", { class: "n", text: n }), ...(col ? [el("td", { class: "name" }, el("code", { text: col }))] : []),
+              el("td", {}, el("code", { text: visible(was) })), el("td", {}, el("code", { text: visible(now) }))))))));
+        if (t.paths > top.length && top.length) out.push(el("p", { class: "muted", text: `The ${fmtInt(top.length)} asked for most of ${fmtInt(t.paths)}.` }));
+      }
+      if (p.tables.length > 4) out.push(el("p", { class: "muted", text: "And in " + p.tables.slice(4).map((t) => `${t.table} (${fmtInt(t.hits)})`).join(", ") + "." }));
+    }
+    if (p.skipped) out.push(el("p", { class: "muted", text: "Not counted, as it took too long: " + p.skipped.join(", ") + "." }));
+    out.push(el("p", { class: "muted", text: "Nothing is hidden yet: this is what Hide would do to the logs here." }));
+    return out;
+  }
+
+  // forgetHidden drops the filters this page and its address have that may
+  // be on what was hidden just now: a path, an address, a user agent.
+  function forgetHidden() {
     dashHistory = [];
-    if (!dash.filter.path) return;
-    const { path, ...filter } = dash.filter;
-    dash = { ...dash, filter };
+    clientReq = "";
+    store.set("client", "");
+    if (!Object.keys(dash.filter).length) return;
+    dash = { ...dash, filter: {} };
     saveDash();
   }
 
@@ -6279,7 +6354,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const who = traceWho(d);
     const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${who ? " · " + who : ""}`, d.request.sql);
     if (d.client) req.querySelector(".panel-head").append(clientButton(String(d.client), "btn ghost small"));
-    if (d.client && whoisOn()) req.querySelector(".panel-head").append(whoisButton(String(d.client), "btn ghost small"));
+    if (d.client && whoisOn() && !isLabel(d.client)) req.querySelector(".panel-head").append(whoisButton(String(d.client), "btn ghost small"));
     const path = canHide() && REQUEST_PATHS.map((c) => row[res.columns.indexOf(c)]).find(Boolean);
     if (canHideThis(path)) req.querySelector(".panel-head").append(hideButton(String(path), "btn ghost small"));
     for (const text of traceWarnings(d)) req.append(el("p", { class: "trace-warn", role: "note", text }));
@@ -6555,7 +6630,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // What the address is.
     const who = [d.geo ? geoText(d.geo) : "", d.cloud, d.crawler && `a ${d.crawler} crawler address`, d.tor && "a Tor exit"].filter(Boolean).join(" · ");
     const head = tracePanel(`Client ${d.client}`, who);
-    if (whoisOn()) head.querySelector(".panel-head").append(whoisButton(d.client, "btn ghost small"));
+    if (whoisOn() && !isLabel(d.client)) head.querySelector(".panel-head").append(whoisButton(d.client, "btn ghost small"));
     if (d.bad) head.append(el("p", { class: "trace-warn", role: "note", text: `On a known-bad list: ${d.bad}.` }));
     if (d.allowlisted) head.append(el("p", { class: "panel-hint", text: `On the allowlist (line ${d.allowlisted})${d.allow_some ? ", for some of its requests" : ""}: the security panels leave it out.` }));
     head.append(el("p", { class: "panel-hint", text: d.sources.length ?

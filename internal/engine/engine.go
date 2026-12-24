@@ -176,6 +176,9 @@ type Options struct {
 	// Redactor, if set, makes redacted copies: ExportRedactedCSV,
 	// RedactedCurl, and labels in a filter turned back into the values.
 	Redactor *redact.Redactor
+	// HideKey reads the key for the labels addresses read as, when Hide
+	// says to keep none.
+	HideKey func() (*redact.Redactor, error)
 	// Allowlist, if set, names known-good clients: the suspicious clients,
 	// attack attempts and login abuse panels, the blocklist, the suspects
 	// alert and the digest leave out the requests it covers. It is read
@@ -843,7 +846,7 @@ type GeoInfo struct {
 
 func (e *Engine) Info() Info {
 	var geo *GeoInfo
-	if db := e.opts.GeoIP; db != nil {
+	if db := e.geoDB(); db != nil {
 		geo = &GeoInfo{Files: db.Files(), Attribution: db.Attribution(), Functions: GeoFunctions}
 	}
 	var keep *KeepInfo

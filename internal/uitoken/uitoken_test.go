@@ -200,8 +200,9 @@ func TestWatch(t *testing.T) {
 	if c[0].tok != second || c[0].err != nil || second == first {
 		t.Fatalf("after reset: %v (file %q)", c, second)
 	}
-	// Removed: a new one is made, and taken.
-	if err := os.Remove(filepath.Join(dir, File)); err != nil {
+	// Removed: a new one is made, and taken. Windows doesn't remove a file
+	// while Watch has it open.
+	if err := whenFree(func() error { return os.Remove(filepath.Join(dir, File)) }); err != nil {
 		t.Fatal(err)
 	}
 	c = wait(2)

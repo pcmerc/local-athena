@@ -598,7 +598,7 @@ func (n newError) String() string {
 	return s + ")"
 }
 
-const cwIsError = cwKind + " = 'error'"
+var cwIsError = cwKind + " = 'error'"
 
 // errorsIn lists the error messages in [from, to) of a CloudWatch table,
 // the most frequent first, among the rows that meet conds (args are what

@@ -252,6 +252,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/allowlist/remove", s.api(ownerOnly, s.allowlistRemove))
 	// Which paths are hidden: the patterns can say what they hide.
 	mux.HandleFunc("POST /api/hidden-paths", s.api(ownerOnly, s.hiddenPaths))
+	mux.HandleFunc("POST /api/hidden-paths/preview", s.api(ownerOnly, s.hiddenPathsPreview))
 	mux.HandleFunc("POST /api/hidden-paths/add", s.api(ownerOnly, s.hiddenPathsAdd))
 	// A silence quiets everyone's alerts: the owner's call.
 	mux.HandleFunc("POST /api/silences", s.api(ownerOnly, s.silenceAdd))
@@ -820,16 +821,18 @@ func (s *Server) allowlistAdd(r *http.Request) (any, error) {
 // hideInfo says that paths are hidden, and to the owner where the patterns
 // are.
 type hideInfo struct {
-	Active bool   `json:"active"`
-	Strict bool   `json:"strict,omitempty"`
-	CanAdd bool   `json:"can_add,omitempty"`
-	Count  int    `json:"count,omitempty"`
-	File   string `json:"file,omitempty"`
+	Active bool `json:"active"`
+	Strict bool `json:"strict,omitempty"`
+	// Addresses: the logs' IP addresses read as labels, ip-7f3a9c21b04d.
+	Addresses bool   `json:"addresses,omitempty"`
+	CanAdd    bool   `json:"can_add,omitempty"`
+	Count     int    `json:"count,omitempty"`
+	File      string `json:"file,omitempty"`
 }
 
 func (s *Server) hideInfo(owner bool) *hideInfo {
 	r, f := s.Engine.HidePaths(), s.Engine.HideFile()
-	h := &hideInfo{Active: r.Active(), Strict: r.Active() && r.Strict}
+	h := &hideInfo{Active: r.Active(), Strict: r.Active() && r.Strict, Addresses: r.Addresses()}
 	if owner && f != nil {
 		h.CanAdd, h.Count, h.File = true, r.Len(), f.Path()
 	}
@@ -871,10 +874,31 @@ func (s *Server) hiddenPaths(r *http.Request) (any, error) {
 		Shown   string `json:"shown"`
 	}
 	suggest := []pick{}
-	for _, p := range hidepaths.Suggest(req.Path) {
-		suggest = append(suggest, pick{p, hidepaths.Shown(p)})
+	for _, p := range append(hidepaths.Suggest(req.Path), hidepaths.SuggestQuery(req.Path)) {
+		if p != "" {
+			suggest = append(suggest, pick{p, hidepaths.Shown(p)})
+		}
 	}
 	return map[string]any{"file": f.Path(), "strict": rules.Active() && rules.Strict, "rules": append([]hidepaths.Rule{}, rules.List()...), "suggest": suggest}, nil
+}
+
+// hiddenPathsPreview counts what a line would hide in the logs here,
+// before it is in the file. Only the owner sees it, as it has some of the
+// text that would be hidden.
+func (s *Server) hiddenPathsPreview(r *http.Request) (any, error) {
+	if _, err := s.hideFile(); err != nil {
+		return nil, err
+	}
+	var req struct {
+		Pattern string `json:"pattern"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if err := hidepaths.CheckPattern(strings.TrimSpace(req.Pattern)); err != nil {
+		return nil, badRequest(err.Error())
+	}
+	return s.Engine.PreviewHide(r.Context(), req.Pattern)
 }
 
 // hiddenPathsAdd hides more paths: the dashboard's Hide. The pattern goes
@@ -1266,6 +1290,7 @@ func (s *Server) client(r *http.Request) (any, error) {
 		return nil, err
 	}
 	c := callerOf(r)
+	req.Owner = c.Owner
 	done, err := s.startQuery(c)
 	if err != nil {
 		return nil, err
