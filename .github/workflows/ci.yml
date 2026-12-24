@@ -19,7 +19,9 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: go test ./...
+      # The engine's tests take 4 to 10 minutes, as the runner is fast or slow:
+      # Go's own limit for a package is 10.
+      - run: go test -timeout 20m ./...
       # What the release attaches and pushes to the tap, from stand-in checksums:
       # a broken script would otherwise fail a release after its tag is out.
       - name: Homebrew formula and Scoop manifest
@@ -91,7 +93,7 @@ jobs:
           dist/local-athena.exe "$RUNNER_TEMP/demo" -e "SELECT count(*) FROM alb_logs" --format csv
           # Second run uses the cache: nothing new to import.
           dist/local-athena.exe "$RUNNER_TEMP/demo" -e "SELECT count(DISTINCT source_file) FROM alb_logs" --format csv
-      - run: go test ./...
+      - run: go test -timeout 20m ./...
         env:
           CGO_ENABLED: "1"
 
@@ -117,7 +119,7 @@ jobs:
           # Second run uses the cache: nothing new to import.
           dist/local-athena "$RUNNER_TEMP/demo" -e "SELECT count(DISTINCT source_file) FROM alb_logs" --format csv 2>&1 | tee out.txt
           grep -q "(0 new)" out.txt
-      - run: go test ./...
+      - run: go test -timeout 20m ./...
         env:
           CGO_ENABLED: "1"
 

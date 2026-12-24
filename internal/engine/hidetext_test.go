@@ -22,23 +22,39 @@ func hideKeyFor(key string) func() (*redact.Redactor, error) {
 	return func() (*redact.Redactor, error) { return redact.New([]byte(key)), nil }
 }
 
-// columnText is allText by table and column, without the columns whose text
-// is the log's own.
-func columnText(t *testing.T, e *Engine, shown bool) map[string][]string {
+// columnText is allText by table and column: the columns text can be hidden
+// in, and the ones whose text is the log's own. The tables are read once: a
+// lazy one parses its logs, and hides them, each time.
+func columnText(t *testing.T, e *Engine) (hides, shown map[string][]string) {
 	t.Helper()
 	format := map[string]hideSpec{}
 	for _, f := range logformat.All {
 		format[f.Table] = hideSpecs[f.Name]
 	}
-	out := map[string][]string{}
+	hides, shown = map[string][]string{}, map[string][]string{}
 	for _, l := range strings.Split(allText(t, e), "\n") {
 		at, v, _ := strings.Cut(l, "\t")
 		table, col, _ := strings.Cut(at, ".")
-		if s, ok := format[table]; ok && slices.Contains(s.shown, col) == shown {
-			out[at] = append(out[at], v)
+		if s, ok := format[table]; ok && slices.Contains(s.shown, col) {
+			shown[at] = append(shown[at], v)
+		} else if ok {
+			hides[at] = append(hides[at], v)
 		}
 	}
-	return out
+	return hides, shown
+}
+
+// distinct counts the values in each of cols, in one query.
+func distinct(t *testing.T, e *Engine, table string, cols []string) []int {
+	t.Helper()
+	n, dest, q := make([]int, len(cols)), make([]any, len(cols)), make([]string, len(cols))
+	for i, c := range cols {
+		dest[i], q[i] = &n[i], "count(DISTINCT "+c+")"
+	}
+	if err := e.db.QueryRow("SELECT " + strings.Join(q, ", ") + " FROM " + table).Scan(dest...); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 var (
@@ -66,7 +82,10 @@ func TestHideTextEveryFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	ref := load(t, Options{Source: dir})
-	was := columnText(t, ref, false)
+	was, wasShown := columnText(t, ref)
+	for _, vs := range wasShown {
+		slices.Sort(vs)
+	}
 	addrs := map[string]bool{}
 	for _, vs := range was {
 		for _, v := range vs {
@@ -109,7 +128,7 @@ func TestHideTextEveryFormat(t *testing.T) {
 			t.Parallel()
 			o.Source, o.Hide, o.HideKey = dir, hideFile(t, nil, rules...), hideKeyFor("k")
 			e := load(t, o)
-			now := columnText(t, e, false)
+			now, shown := columnText(t, e)
 			bad := 0
 			for at, vs := range now {
 				all := strings.Join(vs, "\n")
@@ -127,7 +146,7 @@ func TestHideTextEveryFormat(t *testing.T) {
 				}
 			}
 			// Nor is an address in a column that is said to have no text.
-			for at, vs := range columnText(t, e, true) {
+			for at, vs := range shown {
 				for _, a := range addressesIn(strings.Join(vs, "\n")) {
 					if addrs[a] && bad < 20 {
 						bad++
@@ -142,33 +161,29 @@ func TestHideTextEveryFormat(t *testing.T) {
 				// A label stands for one address.
 				f := logformat.ByName(ts.Format)
 				p := f.Peers()
-				if p == nil {
+				if p == nil || len(p.Columns) == 0 {
 					continue
 				}
-				for _, c := range p.Columns {
-					q := "SELECT count(DISTINCT " + c + ") FROM " + ts.Table
-					var a, b int
-					if err := ref.db.QueryRowContext(ctx, q).Scan(&a); err != nil {
-						t.Fatal(err)
-					}
-					if err := e.db.QueryRowContext(ctx, q).Scan(&b); err != nil {
-						t.Fatal(err)
-					}
-					if a != b {
-						t.Errorf("%s.%s: %d labels for %d addresses", ts.Table, c, b, a)
+				a, b := distinct(t, ref, ts.Table, p.Columns), distinct(t, e, ts.Table, p.Columns)
+				for i, c := range p.Columns {
+					if a[i] != b[i] {
+						t.Errorf("%s.%s: %d labels for %d addresses", ts.Table, c, b[i], a[i])
 					}
 				}
 			}
-			shown := columnText(t, e, true)
-			for at, vs := range columnText(t, ref, true) {
-				slices.Sort(vs)
+			for at, vs := range wasShown {
 				slices.Sort(shown[at])
 				if !slices.Equal(vs, shown[at]) {
 					t.Errorf("%s isn't as it was", at)
 				}
 			}
 			for _, s := range e.Samples() {
-				if _, err := e.Query(ctx, s.SQL, 10, ""); err != nil && !strings.Contains(err.Error(), "GeoIP") {
+				q := s.SQL
+				if o.Lazy {
+					// It fits the views; what it answers is the cache's.
+					q = "EXPLAIN " + q
+				}
+				if _, err := e.Query(ctx, q, 10, ""); err != nil && !strings.Contains(err.Error(), "GeoIP") {
 					t.Errorf("the sample %q: %v", s.Name, err)
 				}
 			}
@@ -333,13 +348,19 @@ func TestHidePreview(t *testing.T) {
 				}
 				for _, ts := range e.Stats().Tables {
 					f := logformat.ByName(ts.Format)
-					for _, c := range hits[ts.Table].Columns {
-						var now int
-						if err := h.db.QueryRowContext(ctx, "SELECT count(*) FROM "+ts.Table+" WHERE contains(CAST("+c.Name+" AS VARCHAR), '{hidden}') OR regexp_matches(CAST("+c.Name+" AS VARCHAR), 'ip-[0-9a-f]{12}')").Scan(&now); err != nil {
+					cols := hits[ts.Table].Columns
+					now, dest, q := make([]int64, len(cols)), make([]any, len(cols)), make([]string, len(cols))
+					for i, c := range cols {
+						dest[i], q[i] = &now[i], "count(*) FILTER (contains(CAST("+c.Name+" AS VARCHAR), '{hidden}') OR regexp_matches(CAST("+c.Name+" AS VARCHAR), 'ip-[0-9a-f]{12}'))"
+					}
+					if len(cols) > 0 {
+						if err := h.db.QueryRowContext(ctx, "SELECT "+strings.Join(q, ", ")+" FROM "+ts.Table).Scan(dest...); err != nil {
 							t.Fatal(err)
 						}
-						if int64(now) != c.Rows {
-							t.Errorf("%s: %s.%s: %d rows in the preview, %d hidden", line, ts.Table, c.Name, c.Rows, now)
+					}
+					for i, c := range cols {
+						if now[i] != c.Rows {
+							t.Errorf("%s: %s.%s: %d rows in the preview, %d hidden", line, ts.Table, c.Name, c.Rows, now[i])
 						}
 						if c.Was == c.Now || c.Was == "" {
 							t.Errorf("%s: %s.%s: %q reads as %q", line, ts.Table, c.Name, c.Was, c.Now)
