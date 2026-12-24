@@ -2,6 +2,8 @@ package filelock
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -59,5 +61,23 @@ func TestLock(t *testing.T) {
 	var none *Lock
 	if err := none.Close(); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestFree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.duckdb")
+	if ok, err := Free(path); !ok || err != nil {
+		t.Errorf("no file: %v, %v", ok, err)
+	}
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // asking takes nothing
+		if ok, err := Free(path); !ok || err != nil {
+			t.Errorf("not open: %v, %v", ok, err)
+		}
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "x" {
+		t.Errorf("the file: %q, %v", b, err)
 	}
 }

@@ -492,6 +492,18 @@ type PruneOptions struct {
 	Now    time.Time
 }
 
+// removeParts removes what DuckDB keeps next to a database, and what a change
+// of its key that was cut short left.
+func removeParts(root *os.Root, name string) error {
+	var first error
+	for _, end := range []string{".wal", ".tmp", ".rekey", ".rekey.wal", ".rekey.tmp"} {
+		if err := root.RemoveAll(name + end); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
 // Prune removes what has not been used for o.OlderThan and returns it.
 func Prune(cacheDir string, o PruneOptions) ([]Entry, error) {
 	if o.Now.IsZero() {
@@ -546,8 +558,7 @@ func Prune(cacheDir string, o PruneOptions) ([]Entry, error) {
 			out = append(out, en)
 			if !o.DryRun {
 				note(root.Remove(en.Name))
-				note(root.Remove(en.Name + ".wal"))
-				note(root.RemoveAll(en.Name + ".tmp"))
+				note(removeParts(root, en.Name))
 			}
 		}
 		if root != nil {

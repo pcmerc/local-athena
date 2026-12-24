@@ -38,6 +38,14 @@ func (k *fakeKeyring) Set(s, a, v string) error {
 	return nil
 }
 
+func (k *fakeKeyring) Delete(s, a string) error {
+	if _, ok := k.m[s+"/"+a]; !ok {
+		return ErrNotFound
+	}
+	delete(k.m, s+"/"+a)
+	return nil
+}
+
 func useKeyring(t *testing.T, k *fakeKeyring) {
 	old := Keyring
 	Keyring = k

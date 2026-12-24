@@ -256,7 +256,7 @@ func Open(ctx context.Context, o Options) (*Client, error) {
 		}
 	})
 	if o.Key != "" {
-		if c.key, err = sealed.NewKey(o.Key, "cloudwatch"); err != nil {
+		if c.key, err = sealed.NewKey(o.Key, KeyPurpose); err != nil {
 			return nil, err
 		}
 	}

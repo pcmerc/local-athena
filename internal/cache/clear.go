@@ -208,8 +208,7 @@ func (c *clearing) removeDatabase(root *os.Root, name string) (free bool) {
 		c.note(err)
 		return true
 	}
-	c.note(root.Remove(name + ".wal"))
-	c.note(root.RemoveAll(name + ".tmp"))
+	c.note(removeParts(root, name))
 	return true
 }
 
@@ -224,6 +223,25 @@ func (c *clearing) removeCopy(root *os.Root, dir string) bool {
 	}
 	c.note(root.RemoveAll(dir))
 	return true
+}
+
+// RemoveCopies removes the copies of cache databases that commands made to
+// read (engine.Options.CopyDir) and that no program has open.
+func RemoveCopies(cacheDir string) error {
+	c := &clearing{dir: cacheDir}
+	root := c.open("db")
+	if root == nil {
+		return c.err
+	}
+	defer root.Close()
+	ents, err := fs.ReadDir(root.FS(), ".")
+	c.note(err)
+	for _, e := range ents {
+		if e.IsDir() && strings.HasPrefix(e.Name(), CopyPrefix) {
+			c.removeCopy(root, e.Name())
+		}
+	}
+	return c.err
 }
 
 // downloads removes a folder in downloads/, unless its database stays.

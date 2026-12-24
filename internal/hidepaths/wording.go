@@ -239,6 +239,9 @@ type bit struct {
 	head bool // at the start of a sentence, as far as can be told
 	// after is the name it is the value of, with a colon or = between.
 	after bool
+	// raw is the word that was hidden and as how it was written, for an Ear.
+	raw string
+	as  heardAs
 }
 
 type bitKind uint8
@@ -263,6 +266,7 @@ type speech struct {
 
 func (p *speech) put(kind bitKind, text string) {
 	if kind == between {
+		p.r.hears.place(len(p.bits), len(p.sep))
 		p.sep = append(p.sep, text...)
 	} else if text != "" {
 		p.add(bit{text: text, kind: kind})
@@ -271,6 +275,7 @@ func (p *speech) put(kind bitKind, text string) {
 
 func (p *speech) add(b bit) {
 	p.flush()
+	p.r.hears.place(len(p.bits), 0)
 	p.bits = append(p.bits, b)
 }
 
@@ -290,6 +295,7 @@ func (r *Rules) wording(s string, deep int) string {
 		s = strings.ToValidUTF8(s, "\uFFFD")
 	}
 	p := &speech{r: r, deep: deep, head: true}
+	heard := r.hears.count()
 	i := 0
 	if at := startTime.FindString(s); at != "" {
 		p.put(between, at)
@@ -298,6 +304,7 @@ func (r *Rules) wording(s string, deep int) string {
 	p.read(s, i)
 	p.flush()
 	p.names()
+	p.hear(heard)
 	return p.String()
 }
 
@@ -713,11 +720,30 @@ func (p *speech) word(w string, value bool) {
 		if !plain {
 			k = goneNum
 		}
+		raw, as := "", asWord
+		if r.hears != nil && k == gone {
+			raw = w
+			if l := p.labelled(); l != 0 {
+				as = l
+			} else if capital(w) && p.head {
+				as = asHead
+			} else if capital(w) {
+				as = asMaybe
+			}
+		}
 		p.put(k, Hidden)
-		p.bits[len(p.bits)-1].after = p.key != "" && person[name(p.key)]
+		b := &p.bits[len(p.bits)-1]
+		b.after = p.key != "" && person[name(p.key)]
+		b.raw, b.as = raw, as
 		return
 	}
+	heard := r.hears.count()
 	m := r.ident(w)
+	if n := r.hears.count(); n > heard {
+		for i, l := heard, p.labelled(); l != 0 && i < n; i++ {
+			r.hears.parts[i].as = l
+		}
+	}
 	if m == Hidden {
 		k := gone
 		if strings.IndexFunc(w, unicode.IsNumber) >= 0 {
@@ -768,6 +794,9 @@ func (r *Rules) ident(s string) string {
 		name      bool
 	}
 	var parts []part
+	type unheard struct{ text, before string }
+	var raw []unheard // for an Ear
+	before := ""
 	for i := 0; i < len(s); {
 		if strings.HasPrefix(s[i:], Hidden) {
 			parts = append(parts, part{text: Hidden})
@@ -786,6 +815,9 @@ func (r *Rules) ident(s string) string {
 		if w := pt.text; w != "" {
 			pt.show, pt.name = r.camelWords(w)
 			if !pt.show {
+				if r.hears != nil {
+					raw = append(raw, unheard{w, before})
+				}
 				pt.text = Hidden
 				// What kind of error it is still shows.
 				for _, end := range [...]string{"Exception", "Error", "Warning", "Fault"} {
@@ -794,6 +826,7 @@ func (r *Rules) ident(s string) string {
 					}
 				}
 			}
+			before = w
 		}
 		parts = append(parts, pt)
 		i = k
@@ -811,6 +844,9 @@ func (r *Rules) ident(s string) string {
 		default:
 			others++
 		}
+	}
+	for _, w := range raw {
+		r.hears.ident(r, w.text, w.before, others == 0 && len(parts) > 1)
 	}
 	if names > 0 && others == 0 && (hidden || names > 1) {
 		return Hidden
@@ -849,20 +885,7 @@ func (r *Rules) camelWords(w string) (known, names bool) {
 	names = true
 	n := 0
 	for i := 0; i < len(w); {
-		j := i + 1
-		upper := w[i] >= 'A' && w[i] <= 'Z'
-		if upper && j < len(w) && w[j] >= 'A' && w[j] <= 'Z' {
-			// HTTPServer: the last capital is the next word's.
-			for j < len(w) && w[j] >= 'A' && w[j] <= 'Z' {
-				j++
-			}
-			if j < len(w) && w[j] >= 'a' && w[j] <= 'z' && w[j:] != "s" {
-				j--
-			}
-		}
-		for j < len(w) && !(w[j] >= 'A' && w[j] <= 'Z') {
-			j++
-		}
+		j := camelEnd(w, i)
 		k := r.know(w[i:j])
 		if k&isWordy == 0 {
 			return false, false
@@ -874,11 +897,44 @@ func (r *Rules) camelWords(w string) (known, names bool) {
 	return n > 0, names && n > 0
 }
 
+// camelEnd is where the word of w that starts at i ends.
+func camelEnd(w string, i int) int {
+	j := i + 1
+	if capital(w[i:]) && capital(w[j:]) {
+		// HTTPServer: the last capital is the next word's.
+		for capital(w[j:]) {
+			j++
+		}
+		if j < len(w) && w[j] >= 'a' && w[j] <= 'z' && w[j:] != "s" {
+			j--
+		}
+	}
+	for j < len(w) && !capital(w[j:]) {
+		j++
+	}
+	return j
+}
+
 // ---- names among the words ----------------------------------------------
 
 // beside is whether two words are, with the text t between them.
 func beside(t string) bool {
 	return t == " " || t == ", " || t == "  " || t == ". "
+}
+
+// near is the word before the i'th bit (d is -1) or after it (1).
+func (p *speech) near(i, d int) *bit {
+	j := i + d
+	if j >= 0 && j < len(p.bits) && p.bits[j].kind == between {
+		if !beside(p.bits[j].text) {
+			return nil
+		}
+		j += d
+	}
+	if j < 0 || j >= len(p.bits) || p.bits[j].kind == between {
+		return nil
+	}
+	return &p.bits[j]
 }
 
 // names hides the words that are people's names here: with a capital in
@@ -891,19 +947,7 @@ func (p *speech) names() {
 	if !some {
 		return
 	}
-	near := func(i, d int) *bit { // the word before or after the i'th bit
-		j := i + d
-		if j >= 0 && j < len(p.bits) && p.bits[j].kind == between {
-			if !beside(p.bits[j].text) {
-				return nil
-			}
-			j += d
-		}
-		if j < 0 || j >= len(p.bits) || p.bits[j].kind == between {
-			return nil
-		}
-		return &p.bits[j]
-	}
+	near := p.near
 	check := func(i int) bool {
 		b := &p.bits[i]
 		if b.kind != word || b.know&isName == 0 {
@@ -931,7 +975,7 @@ func (p *speech) names() {
 			of = is // patient grace long
 		}
 		if is {
-			*b = bit{text: Hidden, kind: gone, after: of}
+			*b = bit{text: Hidden, kind: gone, after: of, as: asPerson}
 		}
 		return is
 	}
@@ -1003,6 +1047,7 @@ func (r *Rules) jsonWords(v, key string, deep int) string {
 		return string(q)
 	}
 	keys := []string{key} // of the values at each depth
+	heard := r.hears.count()
 	for i := 0; i < len(v); {
 		top := len(keys) - 1
 		switch c := v[i]; {
@@ -1019,6 +1064,7 @@ func (r *Rules) jsonWords(v, key string, deep int) string {
 			if next < len(v) && v[next] == ':' {
 				keys[top] = s
 				if m := r.ident(s); m != s {
+					r.hears.place(0, b.Len()+i-done)
 					put(i, end, quoted(m))
 				}
 				i = next + 1
@@ -1051,6 +1097,7 @@ func (r *Rules) jsonWords(v, key string, deep int) string {
 		return v
 	}
 	b.WriteString(v[done:])
+	r.hears.around(heard, b.String(), func(p hiddenPart) int { return p.off })
 	return b.String()
 }
 

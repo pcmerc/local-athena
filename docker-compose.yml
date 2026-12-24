@@ -24,6 +24,7 @@
 #            can't be read without it (see "An encrypted cache with Docker Compose" in the README). To
 #            make one:
 #            echo "LOG_CACHE_KEY=$(openssl rand -base64 32)" >> .env
+#            Don't just put another one here later: cache rekey changes the key (see there too)
 #   ROUTES   a file on this machine of your app's routes, which the dashboard groups paths by
 #   IMAGE    image to run (default ghcr.io/pcmerc/local-athena:latest; pin one like :0.4)
 #

@@ -61,6 +61,13 @@ func runQueries(args []string, w io.Writer) error {
 	}
 	var enc *encryption
 	if encrypt.On {
+		if isDir(*cacheDir) {
+			release, err := holdKey(*cacheDir)
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
 		key, err := encrypt.Find()
 		if err != nil {
 			return err

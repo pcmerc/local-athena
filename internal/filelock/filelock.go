@@ -4,6 +4,7 @@ package filelock
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -31,6 +32,25 @@ func Use(dir string, patience time.Duration) (*Lock, error) {
 	return l, nil
 }
 
+// ErrBusy is Use's error when another program has the folder for itself.
+var ErrBusy = errors.New("another local-athena is deleting files there")
+
+// Free reports whether no other program has the database at path open. One
+// that isn't there is free.
+func Free(path string) (bool, error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return true, nil
+	case err != nil && Shut(err):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	defer f.Close()
+	return Take(f)
+}
+
 // share locks the file with whoever else uses the folder.
 func (l *Lock) share(patience time.Duration) error {
 	for stop := time.Now().Add(patience); ; time.Sleep(20 * time.Millisecond) {
@@ -41,7 +61,7 @@ func (l *Lock) share(patience time.Duration) error {
 		case ok:
 			return nil
 		case time.Now().After(stop):
-			return errors.New("another local-athena is deleting files there")
+			return ErrBusy
 		}
 	}
 }

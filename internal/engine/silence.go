@@ -251,6 +251,9 @@ type silenceStore struct {
 	Silences []Silence `json:"silences"`
 }
 
+// silencesName tells the sealed silences from the events, whose key is the same.
+const silencesName = "silences"
+
 // loadSilences reads the silences saved before, leaving out those that are
 // over. A file that can't be read is not overwritten: adding and ending
 // silences are refused until it is fixed, and the alerts are not silenced.
@@ -276,7 +279,7 @@ func readSilences(path string, key *sealed.Key, now time.Time) (out []Silence, b
 		return nil, 0, nil
 	}
 	if err == nil && key != nil {
-		b, err = key.OpenFor(b, "silences")
+		b, err = key.OpenFor(b, silencesName)
 	}
 	var st silenceStore
 	if err == nil {
@@ -438,7 +441,7 @@ func saveSilences(path string, list []Silence, e *Engine) error {
 	}
 	b = append(b, '\n')
 	if k := e.opts.EventsKey; k != nil {
-		if b, err = k.SealFor(b, "silences"); err != nil {
+		if b, err = k.SealFor(b, silencesName); err != nil {
 			return err
 		}
 	}
