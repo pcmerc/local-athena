@@ -42,8 +42,14 @@ const (
 	// local-athena didn't make, which it leaves alone: they may have been
 	// made from logs with the paths in.
 	hideOthers = "others:"
-	// hideFill is the table that is written over the old text.
-	hideFill = "_local_athena_fill"
+	// hideFill is the table that is written over the old text, and
+	// hideFillMeta the one whose comments are written over what the
+	// database's metadata had of it.
+	hideFill, hideFillMeta = "_local_athena_fill", "_local_athena_fill_meta"
+	// hideCleared, in metaTable, is how the file was last cleared of old
+	// text: hideClearedAll by scrub as it is now. Earlier versions left the
+	// metadata as it was, so such a cache is cleared once more.
+	hideCleared, hideClearedAll = "hide_cleared", "2"
 )
 
 // hideState is an Engine's part of hiding paths. Load's, but for rules
@@ -324,7 +330,10 @@ func (e *Engine) noteHidden(ctx context.Context) error {
 	}
 	sig := e.hide.Load().Signature()
 	if sig == "" {
-		return e.exec(ctx, "DELETE FROM "+metaTable+" WHERE key = '"+hideKey+"'")
+		return e.exec(ctx, "DELETE FROM "+metaTable+" WHERE key IN ('"+hideKey+"', '"+hideCleared+"')")
+	}
+	if err := e.setMeta(ctx, hideCleared, hideClearedAll); err != nil {
+		return err
 	}
 	if o := e.others.Load(); o != nil && len(*o) > 0 {
 		sig = hideOthers + sig
@@ -371,6 +380,9 @@ func (e *Engine) hideFresh(ctx context.Context) (bool, error) {
 	case same:
 		if made != sig {
 			e.setOthers(others)
+		}
+		if sig != "" && e.meta(ctx, hideCleared) != hideClearedAll {
+			e.hideScrub = true
 		}
 		return false, nil
 	case len(ours) == 0 && made == "":
@@ -540,12 +552,19 @@ func (e *Engine) finishHide(ctx context.Context, stats *LoadStats) {
 // old tables. Shorter in tests.
 var scrubFor = 15 * time.Second
 
-// scrub writes over the free blocks of the database file.
+// scrub writes over the free blocks of the database file, and the free parts
+// of the blocks its metadata is in: that has the start of each column's
+// lowest and highest values.
 func (e *Engine) scrub(ctx context.Context) error {
 	if err := e.checkpoint(ctx); err != nil {
 		return err
 	}
-	defer func() { _ = e.exec(context.WithoutCancel(ctx), "DROP TABLE IF EXISTS "+hideFill, "CHECKPOINT") }()
+	defer func() {
+		_ = e.exec(context.WithoutCancel(ctx), "DROP TABLE IF EXISTS "+hideFill, "DROP TABLE IF EXISTS "+hideFillMeta, "CHECKPOINT")
+	}()
+	if err := e.fillMetadata(ctx); err != nil {
+		return err
+	}
 	for range 6 {
 		var size, free int64
 		if err := e.db.QueryRowContext(ctx, "SELECT block_size, free_blocks FROM pragma_database_size() WHERE database_name = current_database()").Scan(&size, &free); err != nil {
@@ -565,6 +584,36 @@ func (e *Engine) scrub(ctx context.Context) error {
 		}
 	}
 	return errors.New("other work kept freeing parts of it")
+}
+
+// fillMetadata writes over the free parts of the metadata's blocks. DuckDB
+// uses those up before it adds a block, and writes a comment as it is.
+func (e *Engine) fillMetadata(ctx context.Context) error {
+	const parts = 64 // of a block
+	var size, free int64
+	if err := e.db.QueryRowContext(ctx, `SELECT any_value(block_size), (SELECT coalesce(sum(free_blocks), 0)::BIGINT FROM pragma_metadata_info())
+		FROM pragma_database_size() WHERE database_name = current_database()`).Scan(&size, &free); err != nil {
+		return err
+	}
+	if free == 0 {
+		return nil
+	}
+	const most = 1 << 20 // a comment's length
+	need := (free + 2) * (size / parts)
+	n := (need + most - 1) / most
+	cols := make([]string, n)
+	for i := range cols {
+		cols[i] = fmt.Sprintf("c%d INTEGER", i)
+	}
+	if err := e.exec(ctx, "DROP TABLE IF EXISTS "+hideFillMeta, "CREATE TABLE "+hideFillMeta+" ("+strings.Join(cols, ", ")+")"); err != nil {
+		return err
+	}
+	for i := range n {
+		if err := e.exec(ctx, fmt.Sprintf("COMMENT ON COLUMN %s.c%d IS '%s'", hideFillMeta, i, strings.Repeat("x", int(min(need-i*most, most))))); err != nil {
+			return err
+		}
+	}
+	return e.checkpoint(ctx)
 }
 
 // checkpoint writes the database's changes to its file, once no query is

@@ -13,7 +13,10 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/cachekey"
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/queries"
+	"github.com/pcmerc/local-athena/internal/sealed"
 	"github.com/pcmerc/local-athena/internal/server"
 	"github.com/pcmerc/local-athena/internal/sso"
 	"github.com/pcmerc/local-athena/internal/team"
@@ -60,6 +63,9 @@ Commands:
   local-athena team revoke NAME                 NAME's link, or sign-in, stops working
   local-athena team log [--who NAME] [-n 50]    the newest requests on the team address
 
+With --encrypt-cache the access log is encrypted: team log and team list take
+the same --encrypt-cache as local-athena --team to read it.
+
 Flags:
 `
 
@@ -74,6 +80,13 @@ func runTeam(args []string, w io.Writer) error {
 	who := fs.String("who", "", "log: only this person's requests")
 	n := fs.Int("n", 50, "log: how many of the newest requests")
 	email := fs.String("email", "", "add: the `address` they sign in as with single sign-on, in place of a link")
+	var encrypt cachekey.Flag
+	fs.Var(&encrypt, "encrypt-cache", "log and list: read the access log with this key, as local-athena --team was given it: alone (the key in this machine's keychain), =env:NAME or =file:PATH")
+	if v := os.Getenv(envName("encrypt-cache")); v != "" {
+		if err := encrypt.Set(v); err != nil {
+			return fmt.Errorf("%s: %w", envName("encrypt-cache"), err)
+		}
+	}
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), teamUsage)
 		printFlags(fs)
@@ -189,9 +202,18 @@ func runTeam(args []string, w io.Writer) error {
 		}
 		fmt.Fprintf(w, "Revoked %s: their link no longer works. The access log keeps what they did.\n", p.Name)
 	case "list":
-		return listTeam(w, store, time.Now())
+		key, err := teamLogKey(&encrypt)
+		if err != nil {
+			// The list itself is there without it.
+			eprintf("warning: when they were last seen isn't known: %v\n", err)
+		}
+		return listTeam(w, store, key, time.Now())
 	case "log":
-		return printTeamLog(w, store.Dir(), *n, *who)
+		key, err := teamLogKey(&encrypt)
+		if err != nil {
+			return err
+		}
+		return printTeamLog(w, store.Dir(), key, *n, *who)
 	}
 	return nil
 }
@@ -256,7 +278,7 @@ func printLink(w io.Writer, store *team.Store, token string) {
 	fmt.Fprintln(w, "(Put the team address before #token=: local-athena prints it when started with --team.)")
 }
 
-func listTeam(w io.Writer, store *team.Store, now time.Time) error {
+func listTeam(w io.Writer, store *team.Store, key *sealed.Key, now time.Time) error {
 	people, err := store.People()
 	if err != nil {
 		return err
@@ -265,7 +287,7 @@ func listTeam(w io.Writer, store *team.Store, now time.Time) error {
 		fmt.Fprintln(w, "No one is on the team yet: local-athena team add NAME puts someone on it.")
 		return nil
 	}
-	seen := team.LastSeen(store.Dir())
+	seen, locked := team.LastSeen(store.Dir(), key)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tCAN\tADDED\tLAST SEEN\tLINK OR SIGN-IN")
 	for _, p := range people {
@@ -276,6 +298,8 @@ func listTeam(w io.Writer, store *team.Store, now time.Time) error {
 		last := "never"
 		if t, ok := seen[strings.ToLower(p.Name)]; ok {
 			last = ago(now, t)
+		} else if locked > 0 {
+			last = "?"
 		}
 		link := "works (made " + p.Linked.Local().Format("2006-01-02") + ")"
 		switch {
@@ -288,8 +312,37 @@ func listTeam(w io.Writer, store *team.Store, now time.Time) error {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.Name, can, p.Added.Local().Format("2006-01-02"), last, link)
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if locked > 0 {
+		eprintln(lockedLines(locked, key))
+	}
+	return nil
 }
+
+// lockedLines says that n lines of the access log can't be read.
+func lockedLines(n int, key *sealed.Key) string {
+	if key == nil {
+		return "note: " + plural(n, "line") + " of the access log can't be read, being encrypted: give the --encrypt-cache that local-athena --team has."
+	}
+	return "note: " + plural(n, "line") + " of the access log can't be read: encrypted with another key, or damaged."
+}
+
+// teamLogKey is the key the access log is read with, nil for none.
+func teamLogKey(f *cachekey.Flag) (*sealed.Key, error) {
+	if !f.On {
+		return nil, nil
+	}
+	key, err := f.Find()
+	if err != nil {
+		return nil, err
+	}
+	return (&encryption{key: key}).sealer(teamLogPurpose)
+}
+
+// teamLogPurpose is what the key for the access log is made for.
+const teamLogPurpose = "access log"
 
 // ago is how long before now t was, roughly.
 func ago(now, t time.Time) string {
@@ -305,10 +358,16 @@ func ago(now, t time.Time) string {
 	return t.Local().Format("2006-01-02")
 }
 
-func printTeamLog(w io.Writer, dir string, n int, who string) error {
-	list, err := team.ReadLog(dir, n, who)
+func printTeamLog(w io.Writer, dir string, key *sealed.Key, n int, who string) error {
+	list, locked, err := team.ReadLog(dir, key, n, who)
 	if err != nil {
 		return err
+	}
+	if locked > 0 {
+		defer eprintln(lockedLines(locked, key))
+	}
+	if len(list) == 0 && locked > 0 {
+		return nil
 	}
 	if len(list) == 0 {
 		fmt.Fprintln(w, "Nothing in the access log yet.")
@@ -348,7 +407,7 @@ type teamStart struct {
 
 // startTeam opens the team folder, its access log and the certificate,
 // for srv to serve the team address with.
-func startTeam(c cli, srv *server.Server, sources []engine.Source, inContainer bool) (*teamStart, error) {
+func startTeam(c cli, srv *server.Server, sources []engine.Source, enc *encryption, inContainer bool) (*teamStart, error) {
 	store, err := team.Open(c.teamDir)
 	if err != nil {
 		return nil, err
@@ -384,9 +443,35 @@ func startTeam(c cli, srv *server.Server, sources []engine.Source, inContainer b
 	if err != nil {
 		return nil, err
 	}
-	log, err := team.OpenLog(store.Dir())
+	key, err := enc.sealer(teamLogPurpose)
+	if err != nil {
+		return nil, err
+	}
+	if key != nil {
+		// What runs without --encrypt-cache left. The log goes on without it.
+		if n, err := team.SealLog(store.Dir(), key); err != nil {
+			eprintf("warning: the team's access log from before --encrypt-cache stays in plain text: %v\n", err)
+		} else if n > 0 {
+			eprintf("Encrypted the team's access log from before (%s); the plain one is deleted.\n", plural(n, "line"))
+		}
+	}
+	log, err := team.OpenLog(store.Dir(), key)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open the team's access log: %w", err)
+	}
+	if q := srv.Queries; q != nil && q.Sealed() {
+		// The list says who saved which query, by its name before it was
+		// encrypted: openSaved changed that for those it took over. Any other
+		// is of a query that is gone, and must not name whose another is.
+		err := store.RenameQueries(q.Dir(), func(name string) string {
+			if queries.IsRef(name) || q.HasPlain(name) {
+				return name
+			}
+			return ""
+		})
+		if err != nil {
+			return nil, fmt.Errorf("the team list: %w", err)
+		}
 	}
 	srv.Team, srv.TeamLog = store, log
 	return &teamStart{srv: srv, store: store, log: log, cert: cert, inContainer: inContainer}, nil
@@ -471,7 +556,7 @@ func (t *teamStart) startSSO(c cli, getenv func(string) string) error {
 
 func (t *teamStart) report() {
 	url := t.srv.TeamURL()
-	eprintf("\nTeam address: %s (HTTPS only; access log in %s)\n", url, filepath.Join(t.store.Dir(), "access.log"))
+	eprintf("\nTeam address: %s (HTTPS only; access log in %s)\n", url, t.log.Path())
 	kind := "from --team-cert"
 	if t.cert.SelfSigned {
 		kind = "self-signed"

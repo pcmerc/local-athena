@@ -76,7 +76,7 @@ func newTeamFixtureWith(t *testing.T, setup func(*teamFixture), mods ...func(*en
 	if _, f.carol, err = store.Add("carol", []string{team.Notes}, ""); err != nil {
 		t.Fatal(err)
 	}
-	log, err := team.OpenLog(f.teamDir)
+	log, err := team.OpenLog(f.teamDir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,8 +200,8 @@ func TestTeamHiddenPaths(t *testing.T) {
 	if h, all := info(f.teamURL, f.alice); fmt.Sprint(h) != "map[active:true]" || strings.Contains(all, path) {
 		t.Errorf("a teammate's: %v", h)
 	}
-	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add", "/api/hidden-paths/preview", "/api/hidden-paths/find"} {
-		if code, out := f.do(t, f.teamURL, "POST", p, f.alice, `{"pattern":"/a/*"}`); code != 403 || strings.Contains(fmt.Sprint(out), path) {
+	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add", "/api/hidden-paths/preview", "/api/hidden-paths/find", "/api/hidden-paths/change", "/api/hidden-paths/remove"} {
+		if code, out := f.do(t, f.teamURL, "POST", p, f.alice, `{"line":1,"was":"/api/items/*","pattern":"/a/*"}`); code != 403 || strings.Contains(fmt.Sprint(out), path) {
 			t.Errorf("%s: %d %v", p, code, out)
 		}
 	}

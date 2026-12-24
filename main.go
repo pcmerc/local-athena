@@ -90,6 +90,7 @@ Usage:
   local-athena cache [prune | clear]                  list what is cached, or remove what has not been used, one source's or all of it
   local-athena team add|list|link|rights|revoke|log   who the web UI is shared with in team mode (--team)
   local-athena token reset                            a new link token for --keep-token; the old link stops working
+  local-athena queries export FOLDER|-                write your saved queries as .sql files, or print them; from an encrypted cache too
   local-athena version
 
 Opens a SQL editor in your browser. The first run parses every log file
@@ -354,7 +355,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.dbPath, "db", "", "DuckDB file to cache parsed logs in (default: one per source under --cache-dir)")
 	fs.BoolVar(&c.noCache, "no-cache", false, "keep parsed logs in memory only; every start re-reads every file")
 	fs.BoolVar(&c.lazy, "lazy", false, "do not import: parse the files on every query (no cache, slower queries)")
-	fs.Var(&c.encrypt, "encrypt-cache", "encrypt the cache (AES-256-GCM, DuckDB's own encryption) and read s3:// logs in place instead of downloading them, so no log line is left on disk in plain text. Alone, the key is made the first time and kept in this machine's keychain; --encrypt-cache=env:NAME or =file:PATH gives a key of your own (32 characters or more), which local-athena never stores. Fetches DuckDB's signed httpfs extension the first time")
+	fs.Var(&c.encrypt, "encrypt-cache", "encrypt the cache (AES-256-GCM, DuckDB's own encryption) and read s3:// logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, and the team's access log, are encrypted too, and the plain ones from before are taken over. Alone, the key is made the first time and kept in this machine's keychain; --encrypt-cache=env:NAME or =file:PATH gives a key of your own (32 characters or more), which local-athena never stores. Fetches DuckDB's signed httpfs extension the first time")
 	fs.BoolVar(&c.rebuild, "rebuild", false, "throw away the cache and import every file again")
 	fs.StringVar(&c.logFormat, "log-format", "", "read every file as this kind of log instead of detecting it: "+strings.Join(logformat.Names(), ", "))
 	fs.StringVar(&c.webFormat, "web-log-format", "", "how web server logs are laid out: your nginx `log_format` or Apache LogFormat (as in the config file, quotes and all), or "+strings.Join(logformat.WebPresets(), ", ")+" (default: combined and common, as found)")
@@ -372,7 +373,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.hidePaths, "hide-paths", hidepaths.DefaultPath(), "`file` of what to hide, such as paths with patient data in them, a pattern a line: /patients/* (and all beneath it), /search?name (only that parameter), strict (every path --routes doesn't name), text MRN-\\d+ (what a regular expression matches, in any text), field patient_name (the value under that name), strict messages (all of what programs log but its fixed wording), or addresses (public IP addresses, as labels). They read as {hidden} before anything is stored, so no view, SQL, export, report or alert has them; the requests still count. Your log files aren't changed; downloads from S3 and CloudWatch are deleted once read (--keep-downloads). A change reads the logs again. local-athena hide drafts the file, and Hide… on the dashboard adds to it; off hides nothing")
 	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins alert rule add them to /login, /signin, /session, /oauth/token and the like")
 	fs.StringVar(&c.whois, "whois", "on", "on: the web UI's Whois buttons look up who holds a client's address when you click one, sending that address (and nothing else) to its internet registry over HTTPS, at most 20 a minute, kept for a day under --cache-dir; off turns them off")
-	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
+	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); --encrypt-cache encrypts those in the default folder, not in one of your own; off to turn saving off")
 	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging known-bad clients (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
 	fs.StringVar(&c.geoip, "geoip", "", "GeoIP `files`: .mmdb files or folders, comma-separated, for geo_country() and friends (default: what local-athena geoip download saved under --cache-dir, if anything; off to disable)")
 
@@ -581,6 +582,8 @@ func run(args []string) error {
 			return runTeam(args[1:], os.Stdout)
 		case "token":
 			return runToken(args[1:], os.Stdout)
+		case "queries":
+			return runQueries(args[1:], os.Stdout)
 		case "version":
 			fmt.Println("local-athena", version)
 			return nil
@@ -756,10 +759,6 @@ func runMain(args []string, mode string) error {
 		}
 		digest = &d
 	}
-	saved, err := c.savedQueries()
-	if err != nil {
-		return err
-	}
 	callRules, err := engine.ParseCallRules(c.ctMarks)
 	if err != nil {
 		return fmt.Errorf("--cloudtrail-marks: %w", err)
@@ -788,18 +787,6 @@ func runMain(args []string, mode string) error {
 	metricsToken, metricsFrom, metricsMade, err := c.metricsTokenFor(os.Getenv)
 	if err != nil {
 		return err
-	}
-	// -e @NAME: found now, so that a wrong name fails before the logs load.
-	var runSaved *queries.Query
-	if name, ok := strings.CutPrefix(strings.TrimSpace(c.execute), "@"); ok {
-		if saved == nil {
-			return errors.New("-e @NAME runs a saved query, but saved queries are off (--queries off)")
-		}
-		q, err := saved.Get(name)
-		if err != nil {
-			return fmt.Errorf("-e @%s: %w", name, err)
-		}
-		runSaved = &q
 	}
 	if len(c.maintenance) > 0 && len(c.alerts) == 0 && len(c.slos) == 0 {
 		return errors.New("--maintenance silences alerts: give the rules with --alert or --slo")
@@ -880,6 +867,35 @@ func runMain(args []string, mode string) error {
 	enc, err := c.cacheKey()
 	if err != nil {
 		return err
+	}
+	var saved *queries.Store
+	if !c.command() && !c.keepPreview || c.report || c.trace { // the others run none
+		if saved, err = openSaved(c.queries, c.cacheDir, c.teamDir, enc); err != nil {
+			return err
+		}
+	}
+	// -e @NAME: found now, so that a wrong name fails before the logs load.
+	var runSaved *queries.Query
+	if name, ok := strings.CutPrefix(strings.TrimSpace(c.execute), "@"); ok {
+		if saved == nil {
+			return errors.New("-e @NAME runs a saved query, but saved queries are off (--queries off)")
+		}
+		q, err := saved.Get(name)
+		if err != nil {
+			if note := lockedNote(saved); note != "" {
+				eprintln(note)
+			}
+			return fmt.Errorf("-e @%s: %w", name, err)
+		}
+		runSaved = &q
+	}
+	if !c.command() && c.execute == "" {
+		if enc != nil && saved != nil && !saved.Sealed() {
+			eprintf("note: the saved queries in %s stay in plain text, as it is a folder of your own (--queries).\n", saved.Dir())
+		}
+		if note := lockedNote(saved); note != "" {
+			eprintln(note)
+		}
 	}
 	costPrices, err := c.costPrices()
 	if err != nil {
@@ -1153,17 +1169,22 @@ func runMain(args []string, mode string) error {
 	progress := loadProgress(interactive)
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
-	opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".json")
+	notes := filepath.Join(c.cacheDir, "events", sourcesKey(ids))
+	opts.EventsPath = notes + ".json"
 	// Silences set on the page, beside them; check honours them too.
-	opts.SilencesPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".silences.json")
+	opts.SilencesPath = notes + ".silences.json"
 	if enc != nil {
 		cleanup, err := enc.apply(&opts, c.cacheDir)
 		if err != nil {
 			return err
 		}
 		defer cleanup()
-		opts.EventsPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".sealed")
-		opts.SilencesPath = filepath.Join(c.cacheDir, "events", sourcesKey(ids)+".silences.sealed")
+		opts.EventsWere, opts.SilencesWere = opts.EventsPath, opts.SilencesPath
+		opts.EventsPath, opts.SilencesPath = notes+".sealed", notes+".silences.sealed"
+		// A web UI may have the encrypted ones open next to a command.
+		opts.LeavePlain = c.once()
+	} else if !c.once() && (isFile(notes+".sealed") || isFile(notes+".silences.sealed")) {
+		eprintln("note: the events, notes and silences added with --encrypt-cache are encrypted: this run, without it, doesn't have them.")
 	}
 	if c.report {
 		opts.OnAlert = nil // the events here are in the report
@@ -1257,6 +1278,9 @@ func runMain(args []string, mode string) error {
 	if cp := e.CacheCopy(); cp != nil {
 		eprintln(copyLine(cp))
 		go cache.KeepUsing(context.Background(), c.cacheDir, cp.Path, nil)
+	}
+	for _, l := range takenLines(e.TakenOver()) {
+		eprintln(l)
 	}
 
 	what := "Importing"
@@ -1413,7 +1437,7 @@ func runMain(args []string, mode string) error {
 				srv.AllowedHosts = append(srv.AllowedHosts, u.Hostname())
 			}
 		}
-		if teamSetup, err = startTeam(c, srv, opts.Sources, inContainer); err != nil {
+		if teamSetup, err = startTeam(c, srv, opts.Sources, enc, inContainer); err != nil {
 			return err
 		}
 		defer teamSetup.close()
@@ -2294,19 +2318,6 @@ func matchWhat(n int) string {
 		return "1 pattern matches"
 	}
 	return plural(n, "pattern") + " match"
-}
-
-// savedQueries is the --queries folder, or nil when saving is off.
-func (c *cli) savedQueries() (*queries.Store, error) {
-	dir := strings.TrimSpace(c.queries)
-	if dir == "" || strings.EqualFold(dir, "off") {
-		return nil, nil
-	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, fmt.Errorf("--queries %s: %w", dir, err)
-	}
-	return queries.New(abs), nil
 }
 
 // notifyTargets reads the --notify webhooks, and refuses them where no alert

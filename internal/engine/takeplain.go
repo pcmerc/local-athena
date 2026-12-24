@@ -1,0 +1,171 @@
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A run with EventsKey takes over what runs without one kept in plain text
+// (Options.EventsWere, SilencesWere): it is written to the sealed file, that
+// is read back, and only then does the plain one go. What can't be taken
+// over whole stays where it is, and the run says so.
+
+// TakenOver is what a run took over from the plain files of earlier ones.
+type TakenOver struct {
+	Events, Silences int
+	// Problem is why some of it stays in plain text, or "".
+	Problem string
+}
+
+// TakenOver is what this run took over from runs without EventsKey.
+func (e *Engine) TakenOver() TakenOver { return e.taken }
+
+func (e *Engine) takePlain(now time.Time) {
+	if e.opts.EventsKey == nil {
+		return
+	}
+	var problems []string
+	for _, f := range []struct {
+		was, path string
+		take      func(string) (int, error)
+		n         *int
+	}{
+		{e.opts.EventsWere, e.opts.EventsPath, e.takeEvents, &e.taken.Events},
+		{e.opts.SilencesWere, e.opts.SilencesPath, func(p string) (int, error) { return e.takeSilences(p, now) }, &e.taken.Silences},
+	} {
+		if f.was == "" || f.path == "" {
+			continue
+		}
+		fi, err := os.Lstat(f.was)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		n := 0
+		if err == nil && !fi.Mode().IsRegular() {
+			err = errors.New("not a plain file")
+		}
+		if err == nil {
+			n, err = f.take(f.was)
+		}
+		if err == nil && !e.opts.LeavePlain {
+			err = os.Remove(f.was)
+			*f.n = n
+		}
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s stays in plain text: %v", f.was, err))
+		}
+	}
+	e.taken.Problem = strings.Join(problems, "; ")
+}
+
+// errBad is for a plain file with entries that can't be read, which would be
+// lost with it.
+func errBad(n int) error {
+	what := "an entry in it that"
+	if n > 1 {
+		what = fmt.Sprintf("%d entries in it that", n)
+	}
+	return fmt.Errorf("there is %s can't be read; correct or remove that, and start again", what)
+}
+
+// takeEvents adds the events in the plain file at path to the ones there
+// are, and saves them unless LeavePlain. It returns how many it added.
+func (e *Engine) takeEvents(path string) (int, error) {
+	was, bad, err := readEvents(path, nil)
+	switch {
+	case err != nil:
+		return 0, err
+	case bad > 0:
+		return 0, errBad(bad)
+	}
+	e.evMu.Lock()
+	defer e.evMu.Unlock()
+	if e.uiEventsErr != "" {
+		return 0, errors.New("the encrypted events can't be read")
+	}
+	// One there already was taken over before, by a run that then ended. One
+	// that a run without the key has changed since is kept as well.
+	all := slices.Clone(e.uiEvents)
+	for _, ev := range was {
+		if slices.ContainsFunc(e.uiEvents, func(x Event) bool { x.ID = ev.ID; return sameEvent(x, ev) }) {
+			continue
+		}
+		if slices.ContainsFunc(e.uiEvents, func(x Event) bool { return x.ID == ev.ID }) {
+			ev.ID = newEventID()
+		}
+		all = append(all, ev)
+	}
+	n := len(all) - len(e.uiEvents)
+	if len(all) > MaxEvents {
+		return 0, fmt.Errorf("with it there would be more than %d events; delete some, and start again", MaxEvents)
+	}
+	if n > 0 && !e.opts.LeavePlain {
+		if err := saveEvents(e.opts.EventsPath, all, e.opts.EventsKey); err != nil {
+			return 0, err
+		}
+		got, _, err := readEvents(e.opts.EventsPath, e.opts.EventsKey)
+		if err != nil {
+			return 0, err
+		}
+		if !slices.EqualFunc(got, all, sameEvent) {
+			return 0, errors.New("the encrypted copy doesn't read the same")
+		}
+	}
+	e.uiEvents = all
+	return n, nil
+}
+
+// sameEvent compares what is saved of two events: the text of their time, to
+// the second.
+func sameEvent(a, b Event) bool {
+	a.t, b.t = time.Time{}, time.Time{}
+	return a == b
+}
+
+// takeSilences is takeEvents for the silences that aren't over.
+func (e *Engine) takeSilences(path string, now time.Time) (int, error) {
+	was, bad, err := readSilences(path, nil, now)
+	switch {
+	case err != nil:
+		return 0, err
+	case bad > 0:
+		return 0, errBad(bad)
+	}
+	e.alertMu.Lock()
+	defer e.alertMu.Unlock()
+	if e.silencesErr != "" {
+		return 0, errors.New("the encrypted silences can't be read")
+	}
+	all := slices.Clone(e.silences)
+	for _, s := range was {
+		if !slices.ContainsFunc(e.silences, func(x Silence) bool { return x.ID == s.ID }) {
+			all = append(all, s)
+		}
+	}
+	n := len(all) - len(e.silences)
+	if len(all) > maxSilences {
+		return 0, fmt.Errorf("with it there would be more than %d silences; end some, and start again", maxSilences)
+	}
+	if n > 0 && !e.opts.LeavePlain {
+		if err := saveSilences(e.opts.SilencesPath, all, e); err != nil {
+			return 0, err
+		}
+		got, _, err := readSilences(e.opts.SilencesPath, e.opts.EventsKey, now)
+		if err != nil {
+			return 0, err
+		}
+		if !slices.EqualFunc(got, all, func(a, b Silence) bool {
+			a.start, a.until, b.start, b.until = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+			return a == b
+		}) {
+			return 0, errors.New("the encrypted copy doesn't read the same")
+		}
+	}
+	e.silences = all
+	return n, nil
+}

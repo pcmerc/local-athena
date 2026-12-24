@@ -93,3 +93,21 @@ func TestTooLarge(t *testing.T) {
 		t.Errorf("one byte over: %v", err)
 	}
 }
+
+func TestName(t *testing.T) {
+	k, err := NewKey("a cache key of thirty-two characters", "queries")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := NewKey("another cache key, thirty-two chars", "queries")
+	events, _ := NewKey("a cache key of thirty-two characters", "events")
+	a := k.Name("Jane Doe")
+	if len(a) != NameLen || a != k.Name("Jane Doe") {
+		t.Errorf("name %q", a)
+	}
+	for _, b := range []string{k.Name("jane doe"), k.Name(""), other.Name("Jane Doe"), events.Name("Jane Doe")} {
+		if a == b {
+			t.Errorf("the same name for another: %q", b)
+		}
+	}
+}

@@ -257,6 +257,8 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/hidden-paths/preview", s.api(ownerOnly, s.hiddenPathsPreview))
 	mux.HandleFunc("POST /api/hidden-paths/find", s.api(ownerOnly, s.hiddenPathsFind))
 	mux.HandleFunc("POST /api/hidden-paths/add", s.api(ownerOnly, s.hiddenPathsAdd))
+	mux.HandleFunc("POST /api/hidden-paths/change", s.api(ownerOnly, s.hiddenPathsChange))
+	mux.HandleFunc("POST /api/hidden-paths/remove", s.api(ownerOnly, s.hiddenPathsRemove))
 	// A silence quiets everyone's alerts: the owner's call.
 	mux.HandleFunc("POST /api/silences", s.api(ownerOnly, s.silenceAdd))
 	mux.HandleFunc("POST /api/silences/end", s.api(ownerOnly, s.silenceEnd))
@@ -929,8 +931,7 @@ const maxHideAdd = 200
 
 // hiddenPathsAdd hides more paths: the dashboard's Hide. The pattern, or
 // several, goes in the file, and the logs are read again, as what was read
-// before has the paths in it. There is no taking one out here: whoever can
-// edit the file can.
+// before has the paths in it.
 func (s *Server) hiddenPathsAdd(r *http.Request) (any, error) {
 	f, err := s.hideFile()
 	if err != nil {
@@ -959,13 +960,74 @@ func (s *Server) hiddenPathsAdd(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, &apiError{http.StatusConflict, err.Error(), "hide_paths"}
 	}
+	out, err := s.hiddenPathsLoad(r, f)
+	if err != nil {
+		return nil, err
+	}
+	out["added"], out["lines"] = added > 0, added
+	return out, nil
+}
+
+// hiddenPathsLoad reads the logs again after the file of patterns changed.
+func (s *Server) hiddenPathsLoad(r *http.Request, f *hidepaths.File) (map[string]any, error) {
 	// Not the request's context: a page closed meanwhile leaves the tables
 	// filled all the same.
 	st, err := s.Engine.Load(context.WithoutCancel(r.Context()))
 	if err != nil && !errors.Is(err, engine.ErrNoLogs) {
-		return nil, &apiError{http.StatusInternalServerError, "the pattern is in " + f.Path() + ", but reading the logs again failed: " + err.Error(), "error"}
+		return nil, &apiError{http.StatusInternalServerError, f.Path() + " is changed, but reading the logs again failed: " + err.Error(), "error"}
 	}
-	return map[string]any{"added": added > 0, "lines": added, "file": f.Path(), "patterns": f.Rules().Len(), "stats": st}, nil
+	rules := f.Rules()
+	return map[string]any{"file": f.Path(), "patterns": rules.Len(), "active": rules.Active(), "stats": st}, nil
+}
+
+// hiddenPathsChange writes another pattern in place of one, which can show
+// what only the old one hid. Only the owner can, as with all of these.
+func (s *Server) hiddenPathsChange(r *http.Request) (any, error) {
+	return s.hiddenPathsEdit(r, true)
+}
+
+// hiddenPathsRemove takes a pattern out: what only it hid is shown again,
+// here and on the team address.
+func (s *Server) hiddenPathsRemove(r *http.Request) (any, error) {
+	return s.hiddenPathsEdit(r, false)
+}
+
+// hiddenPathsEdit changes or removes the pattern on a line. The page says
+// what the line had, so a file edited since it was read isn't changed on
+// the wrong one.
+func (s *Server) hiddenPathsEdit(r *http.Request, change bool) (any, error) {
+	f, err := s.hideFile()
+	if err != nil {
+		return nil, err
+	}
+	var req struct {
+		Line    int    `json:"line"`
+		Was     string `json:"was"`
+		Pattern string `json:"pattern"` // change's: what is to be there
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if req.Line < 1 || req.Was == "" {
+		return nil, badRequest("say which line, and what is on it")
+	}
+	to := strings.TrimSpace(req.Pattern)
+	switch {
+	case !change && to != "":
+		return nil, badRequest("a pattern to remove has none in its place")
+	case change:
+		// None, or a mistake, must not turn into taking the old one out.
+		if err := hidepaths.CheckPattern(to); err != nil {
+			return nil, badRequest(err.Error())
+		}
+	}
+	switch err := f.Change(req.Line, req.Was, to); {
+	case errors.Is(err, hidepaths.ErrChanged):
+		return nil, &apiError{http.StatusConflict, err.Error(), "hide_changed"}
+	case err != nil:
+		return nil, &apiError{http.StatusConflict, err.Error(), "hide_paths"}
+	}
+	return s.hiddenPathsLoad(r, f)
 }
 
 // allowlistReview says what each allowlist entry covered in the
@@ -1280,7 +1342,7 @@ func (s *Server) panels(r *http.Request) (any, error) {
 		if s.Team != nil {
 			authors := s.Team.QueryAuthors(s.Queries.Dir())
 			for i := range out.Panels {
-				out.Panels[i].Author = authors[out.Panels[i].Name]
+				out.Panels[i].Author = authors[s.Queries.Ref(out.Panels[i].Name)]
 			}
 		}
 	}
@@ -1567,25 +1629,29 @@ type savedList struct {
 	Enabled bool            `json:"enabled"`
 	Dir     string          `json:"dir,omitempty"`
 	Queries []queries.Query `json:"queries"`
+	// Encrypted: they are, in Dir (--encrypt-cache). Locked is how many more
+	// there are that can't be read, encrypted with a key this run hasn't.
+	Encrypted bool `json:"encrypted,omitempty"`
+	Locked    int  `json:"locked,omitempty"`
 }
 
 func (s *Server) listQueries(r *http.Request) (any, error) {
 	if s.Queries == nil {
 		return savedList{Queries: []queries.Query{}}, nil
 	}
-	qs, err := s.Queries.List()
+	qs, locked, err := s.Queries.ListAll()
 	if err != nil {
 		return nil, queryError(err)
 	}
 	if s.Team != nil {
 		authors := s.Team.QueryAuthors(s.Queries.Dir())
 		for i := range qs {
-			qs[i].Author = authors[qs[i].Name]
+			qs[i].Author = authors[s.Queries.Ref(qs[i].Name)]
 		}
 	}
-	out := savedList{Enabled: true, Dir: s.Queries.Dir(), Queries: qs}
+	out := savedList{Enabled: true, Dir: s.Queries.Dir(), Queries: qs, Encrypted: s.Queries.Sealed(), Locked: locked}
 	if !callerOf(r).Owner {
-		out.Dir = "" // where it is on this computer
+		out.Dir, out.Encrypted, out.Locked = "", false, 0 // where it is on this computer, and how
 	}
 	return out, nil
 }
@@ -1595,7 +1661,7 @@ func (s *Server) queryAuthor(name string) string {
 	if s.Team == nil || s.Queries == nil {
 		return ""
 	}
-	return s.Team.QueryAuthor(s.Queries.Dir(), name)
+	return s.Team.QueryAuthor(s.Queries.Dir(), s.Queries.Ref(name))
 }
 
 // notYourQuery is the refusal for a teammate's change to a saved query
@@ -1672,7 +1738,7 @@ func (s *Server) saveQuery(r *http.Request) (any, error) {
 	}
 	// It is the caller's now: the owner's (no author), or the teammate's.
 	if s.Team != nil && !strings.EqualFold(author, c.author()) {
-		if err := s.Team.SetQueryAuthor(st.Dir(), name, c.author()); err != nil {
+		if err := s.Team.SetQueryAuthor(st.Dir(), st.Ref(name), c.author()); err != nil {
 			return nil, err
 		}
 	}
@@ -1700,7 +1766,7 @@ func (s *Server) deleteQuery(r *http.Request) (any, error) {
 		return nil, queryError(err)
 	}
 	if author != "" {
-		if err := s.Team.SetQueryAuthor(st.Dir(), name, ""); err != nil {
+		if err := s.Team.SetQueryAuthor(st.Dir(), st.Ref(name), ""); err != nil {
 			return nil, err
 		}
 	}

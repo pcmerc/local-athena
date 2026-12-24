@@ -712,6 +712,14 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .hide-preview td code { white-space: pre-wrap; }
 .hide-rules { overflow-x: auto; }
 .hide-rules td { white-space: normal; max-width: none; }
+.hide-rules td.hide-edit { white-space: nowrap; text-align: right; }
+.hide-rules td.hide-edit .btn + .btn { margin-left: 6px; }
+.hide-rules .hide-ask td { padding: 0; }
+.hide-rules .hide-ask td, .hide-rules .hide-edit .btn { font-family: var(--sans); }
+.hide-rules .hide-ask .row, .hide-change .row { display: flex; gap: 8px; }
+.hide-change { display: grid; gap: 6px; text-align: left; }
+.hide-change input { width: 100%; box-sizing: border-box; padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel); color: var(--text); font-family: var(--mono); font-size: calc(12px * var(--ts)); }
 .hide-preview td.name code { white-space: nowrap; overflow-wrap: normal; }
 .allow-review tbody tr { cursor: default; }
 .allow-review tbody tr:hover td { background: none; }

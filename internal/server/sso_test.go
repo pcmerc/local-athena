@@ -191,7 +191,7 @@ func TestSSOSignIn(t *testing.T) {
 		t.Errorf("provider's error: %d %s", code, page)
 	}
 	// Each went to the access log.
-	list, err := team.ReadLog(f.teamDir, 100, "")
+	list, _, err := team.ReadLog(f.teamDir, nil, 100, "")
 	if err != nil {
 		t.Fatal(err)
 	}

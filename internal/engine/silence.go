@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pcmerc/local-athena/internal/plainfile"
+	"github.com/pcmerc/local-athena/internal/sealed"
 )
 
 // Silences and maintenance windows hold back an alert's notifications: the
@@ -260,20 +261,29 @@ func (e *Engine) loadSilences(now time.Time) {
 	if e.opts.SilencesPath == "" {
 		return
 	}
-	b, err := plainfile.ReadFile(e.opts.SilencesPath, maxSilencesFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return
+	var err error
+	if e.silences, _, err = readSilences(e.opts.SilencesPath, e.opts.EventsKey, now); err != nil {
+		e.silencesErr = fmt.Sprintf("can't read the saved silences in %s: %v", e.opts.SilencesPath, err)
 	}
-	if err == nil && e.opts.EventsKey != nil {
-		b, err = e.opts.EventsKey.OpenFor(b, "silences")
+}
+
+// readSilences reads the silences saved in the file at path that aren't over,
+// sealed with key unless that is nil; none if there is no file. bad is how
+// many are left out as they were edited by hand, badly.
+func readSilences(path string, key *sealed.Key, now time.Time) (out []Silence, bad int, err error) {
+	b, err := plainfile.ReadFile(path, maxSilencesFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err == nil && key != nil {
+		b, err = key.OpenFor(b, "silences")
 	}
 	var st silenceStore
 	if err == nil {
 		err = json.Unmarshal(b, &st)
 	}
 	if err != nil {
-		e.silencesErr = fmt.Sprintf("can't read the saved silences in %s: %v", e.opts.SilencesPath, err)
-		return
+		return nil, 0, err
 	}
 	for _, s := range st.Silences {
 		start, err1 := time.Parse(time.RFC3339, s.Start)
@@ -281,18 +291,20 @@ func (e *Engine) loadSilences(now time.Time) {
 		note, err3 := cleanSilenceNote(s.Note)
 		if err1 != nil || err2 != nil || err3 != nil || s.ID == "" || len(s.ID) > 64 ||
 			len(s.Rule) > 256 || len(s.Table) > 256 || !until.After(start) || until.Sub(start) > MaxSilence {
-			continue // edited by hand, badly: leave that one out
+			bad++
+			continue
 		}
 		if !until.After(now) {
 			continue
 		}
 		x := Silence{ID: s.ID, Rule: s.Rule, Table: s.Table, Note: note, By: cleanAuthor(s.By), start: start.UTC(), until: until.UTC()}
 		x.Start, x.Until = x.start.Format(time.RFC3339), x.until.Format(time.RFC3339)
-		e.silences = append(e.silences, x)
-		if len(e.silences) == maxSilences {
+		out = append(out, x)
+		if len(out) == maxSilences {
 			break
 		}
 	}
+	return out, bad, nil
 }
 
 // Silences returns the silences that hold now, the soonest to end first.
@@ -449,6 +461,10 @@ func writePrivate(path string, b []byte, pattern string) error {
 		return err
 	}
 	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
 	}

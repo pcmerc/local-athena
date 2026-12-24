@@ -59,7 +59,7 @@ func TestTeamCommand(t *testing.T) {
 	if out, err = run("revoke", "bob"); err != nil || !strings.Contains(out, "Revoked bob") {
 		t.Errorf("revoke: %v %s", err, out)
 	}
-	log, _ := team.OpenLog(dir)
+	log, _ := team.OpenLog(dir, nil)
 	log.Write(team.Entry{Time: time.Now().Add(-5 * time.Minute), Who: "Ann Lee", IP: "10.0.0.2", Method: "POST", Path: "/api/query\x1b[2J", Status: 200, SQL: "SELECT 1\n-- \x1b]0;x\x07"})
 	log.Close()
 	out, err = run("list")
@@ -142,7 +142,7 @@ func TestContainerCertificate(t *testing.T) {
 		t.Helper()
 		srv := server.New(nil)
 		srv.AllowedHosts = []string{"athena.example.com"}
-		ts, err := startTeam(c, srv, nil, inContainer)
+		ts, err := startTeam(c, srv, nil, nil, inContainer)
 		if err != nil {
 			t.Fatal(err)
 		}

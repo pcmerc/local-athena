@@ -215,35 +215,46 @@ func (e *Engine) loadUIEvents() {
 	if e.opts.EventsPath == "" {
 		return
 	}
-	b, err := plainfile.ReadFile(e.opts.EventsPath, maxEventsFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return
+	var err error
+	if e.uiEvents, _, err = readEvents(e.opts.EventsPath, e.opts.EventsKey); err != nil {
+		e.uiEventsErr = fmt.Sprintf("can't read the saved events in %s: %v", e.opts.EventsPath, err)
 	}
-	if err == nil && e.opts.EventsKey != nil {
-		b, err = e.opts.EventsKey.Open(b)
+}
+
+// readEvents reads the events saved in the file at path, sealed with key
+// unless that is nil; none if there is no file. bad is how many are left out
+// as they were edited by hand, badly.
+func readEvents(path string, key *sealed.Key) (out []Event, bad int, err error) {
+	b, err := plainfile.ReadFile(path, maxEventsFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err == nil && key != nil {
+		b, err = key.Open(b)
 	}
 	var st eventStore
 	if err == nil {
 		err = json.Unmarshal(b, &st)
 	}
 	if err != nil {
-		e.uiEventsErr = fmt.Sprintf("can't read the saved events in %s: %v", e.opts.EventsPath, err)
-		return
+		return nil, 0, err
 	}
 	for _, ev := range st.Events {
 		t, err1 := ParseEventTime(ev.Time)
 		label, err2 := CleanEventLabel(ev.Label)
 		note, err3 := CleanEventNote(ev.Note)
 		if err1 != nil || err2 != nil || err3 != nil || ev.ID == "" || len(ev.ID) > 64 {
-			continue // edited by hand, badly: leave that one out
+			bad++
+			continue
 		}
 		x := newEvent(t, label, ev.ID, "")
 		x.Note, x.Author = note, cleanAuthor(ev.Author)
 		if ed, err := ParseEventTime(ev.Edited); err == nil {
 			x.Edited = ed.Format(time.RFC3339)
 		}
-		e.uiEvents = append(e.uiEvents, x)
+		out = append(out, x)
 	}
+	return out, bad, nil
 }
 
 // loadFileEvents reads the --events files again, so new lines show up on
@@ -360,15 +371,19 @@ func (in EventInput) clean() (EventInput, error) {
 	return in, nil
 }
 
+func newEventID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
 // AddEvent marks a moment, and saves it with the others added in the UI.
 func (e *Engine) AddEvent(in EventInput) (Event, error) {
 	in, err := in.clean()
 	if err != nil {
 		return Event{}, err
 	}
-	b := make([]byte, 8)
-	_, _ = rand.Read(b)
-	ev := newEvent(in.Time, in.Label, hex.EncodeToString(b), "")
+	ev := newEvent(in.Time, in.Label, newEventID(), "")
 	ev.Note, ev.Author = in.Note, in.Author
 	err = e.editEvents(func(list []Event) ([]Event, error) {
 		if len(list) >= MaxEvents {
@@ -470,6 +485,9 @@ func saveEvents(path string, list []Event, key *sealed.Key) error {
 		if b, err = key.Seal(b); err != nil {
 			return err
 		}
+	}
+	if len(b) > maxEventsFile {
+		return fmt.Errorf("the events and their notes would be more than %d KB together, the most there can be; shorten or delete some", maxEventsFile>>10)
 	}
 	return writePrivate(path, b, ".events-*.json")
 }
