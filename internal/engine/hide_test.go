@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -466,6 +467,9 @@ func TestHideWhileRunning(t *testing.T) {
 	}
 	e := open(t, Options{Source: dir, DBPath: db, Hide: hide, RollupRows: 1, Alerts: []AlertRule{rule}})
 	uncompressed(t, e)
+	// On Windows no one else can read the database's file while it is open:
+	// there, only the look at it after closing tells.
+	canRead := runtime.GOOS != "windows"
 	if _, err := e.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +479,7 @@ func TestHideWhileRunning(t *testing.T) {
 	if err := e.exec(ctx, "CHECKPOINT"); err != nil {
 		t.Fatal(err)
 	}
-	if !fileHas(t, db, hideMark) {
+	if canRead && !fileHas(t, db, hideMark) {
 		t.Fatal("the test can't see the paths in the file")
 	}
 	tmp, err := e.db.Conn(ctx)
@@ -517,21 +521,25 @@ func TestHideWhileRunning(t *testing.T) {
 	if st.HideProblem != "" || st.FilesLoadedNow != 0 || e.meta(ctx, hideKey) != e.HidePaths().Signature() {
 		t.Errorf("the next load: %+v", st)
 	}
-	if fileHas(t, db, hideMark) {
+	if canRead && fileHas(t, db, hideMark) {
 		t.Error("the paths are still in the file")
 	}
 	if h := fmt.Sprintf("%+v %+v", e.AlertHistory(), e.Alerts()); strings.Contains(h, hideMark) {
 		t.Errorf("the alerts still say %s", h)
 	}
+	var conns []*sql.Conn
 	for range 4 {
 		c, err := e.db.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer c.Close()
+		conns = append(conns, c)
 		if _, err := c.ExecContext(ctx, "SELECT * FROM mine"); err == nil {
 			t.Error("a temporary table with the paths is still there")
 		}
+	}
+	for _, c := range conns {
+		c.Close()
 	}
 
 	// A mistake in the file changes nothing.
@@ -542,6 +550,10 @@ func TestHideWhileRunning(t *testing.T) {
 	setHide(t, hide.Path(), "")
 	if st, err = e.Load(ctx); err != nil || st.HideProblem == "" || st.Rebuilt != "" || !e.HidePaths().Active() {
 		t.Errorf("an emptied file: %+v %v", st, err)
+	}
+	e.Close()
+	if fileHas(t, db, hideMark) {
+		t.Error("the paths are in the file once it is closed")
 	}
 }
 
