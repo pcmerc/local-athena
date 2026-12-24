@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -59,6 +60,24 @@ func TestPeers(t *testing.T) {
 			if c != "" && !has[c] {
 				t.Errorf("%s: no column %s", f.Name, c)
 			}
+		}
+	}
+}
+
+// A JSON entry is read once for all its values. Read for each of them, a
+// thousand lines of Lattice's took a gigabyte. The layout, by which a cache
+// is known to fit, is that of the SQL that did so.
+func TestJSONEntriesReadOnce(t *testing.T) {
+	for _, f := range []*Format{VPCLattice, Cloudflare, Traefik, Envoy} {
+		sql := f.ParseSQL("REL", "SRC")
+		if n := strings.Count(sql, "j->>"); n != 0 {
+			t.Errorf("%s: %d values are read out of the entry one by one", f.Name, n)
+		}
+		if n := strings.Count(sql, "json_extract_string(j, "); n != 1 {
+			t.Errorf("%s: the entry is read %d times", f.Name, n)
+		}
+		if f.layout == hashOf(f.Name, f.parse("REL", "SRC"), f.unparsed("REL", "SRC")) {
+			t.Errorf("%s: the layout goes by how the values are read", f.Name)
 		}
 	}
 }
