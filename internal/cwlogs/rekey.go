@@ -36,6 +36,9 @@ func Rekey(ctx context.Context, dir string, c *sealed.Change, look bool) (n map[
 	sub := filepath.Base(dir)
 	if look {
 		st, err := c.File(root, sealedState, sub+"/"+sealedState, true)
+		if errors.Is(err, sealed.ErrNotSealed) {
+			err = nil // damaged
+		}
 		if err == nil {
 			n[st]++
 		}
@@ -81,6 +84,9 @@ func Rekey(ctx context.Context, dir string, c *sealed.Change, look bool) (n map[
 	if errors.Is(err, fs.ErrNotExist) {
 		return n, nil
 	}
+	if errors.Is(err, sealed.ErrNotSealed) {
+		err = nil
+	}
 	if err == nil {
 		n[st]++
 	}
@@ -99,6 +105,9 @@ func finishCommit(root *os.Root, dir string, c *sealed.Change) error {
 		return err
 	}
 	plain, key, _, err := c.Open(data, sub+"/"+sealedState)
+	if errors.Is(err, sealed.ErrNotSealed) {
+		return nil
+	}
 	if err != nil || key == nil {
 		return err
 	}

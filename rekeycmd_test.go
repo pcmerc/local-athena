@@ -207,8 +207,16 @@ func TestCacheRekey(t *testing.T) {
 	r.o.from = from
 	r.run(testCacheKey, false)
 
+	// What a crash damaged is left, and the rest gets the new key.
+	damaged := filepath.Join(r.o.cacheDir, "events", "y.sealed")
+	if err := os.WriteFile(damaged, []byte("LA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.rekey(); err != nil {
 		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(damaged); err != nil || string(b) != "LA" {
+		t.Errorf("the damaged file: %q %v", b, err)
 	}
 	r.noPlain()
 	r.run(testNewKey, false)

@@ -266,4 +266,13 @@ func TestRekeyNotes(t *testing.T) {
 	if b, err := key(newKey).OpenFor(b, silencesName); err != nil || string(b) != "deploy of zebra" {
 		t.Errorf("silences: %q %v", b, err)
 	}
+	// One that a crash left empty is no reason to stop.
+	if err := os.WriteFile(filepath.Join(dir, "y.sealed"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, look := range []bool{true, false} {
+		if st, err := RekeyNotes(root, "y.sealed", c, look); st != sealed.Unknown || err != nil {
+			t.Errorf("an empty one: %v %v", st, err)
+		}
+	}
 }

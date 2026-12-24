@@ -148,6 +148,17 @@ func TestRekey(t *testing.T) {
 	if n, err := Rekey(ctx, dir, third, true); err != nil || n[sealed.Unknown] != 1 || len(n) != 1 {
 		t.Errorf("neither key: %v %v", n, err)
 	}
+
+	// A state that a crash left empty is no reason to stop.
+	if err := os.WriteFile(filepath.Join(dir, sealedState), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := Rekey(ctx, dir, ch, true); err != nil || n[sealed.Unknown] != 1 || len(n) != 1 {
+		t.Errorf("a look at an empty state: %v %v", n, err)
+	}
+	if n, err := Rekey(ctx, dir, ch, false); err != nil || n[sealed.Unknown] != 1 || n[sealed.New] != len(before)-1 {
+		t.Errorf("an empty state: %v %v", n, err)
+	}
 }
 
 // A commit that a crash cut short is finished before the key changes: its

@@ -36,14 +36,19 @@ type Rekeyer struct {
 }
 
 // RekeyNotes gives the sealed file of events and notes, or of silences, called
-// file in root the new key, and says which it had. With look nothing is
-// written. c is for EventsKey's.
+// file in root the new key, and says which it had. One that isn't sealed at
+// all is damaged, and stays as it is. With look nothing is written. c is for
+// EventsKey's.
 func RekeyNotes(root *os.Root, file string, c *sealed.Change, look bool) (sealed.State, error) {
 	name := ""
 	if strings.HasSuffix(file, ".silences.sealed") {
 		name = silencesName
 	}
-	return c.File(root, file, name, look)
+	st, err := c.File(root, file, name, look)
+	if errors.Is(err, sealed.ErrNotSealed) {
+		return sealed.Unknown, nil
+	}
+	return st, err
 }
 
 // Prepare sees that DuckDB can write an encrypted database.
@@ -148,25 +153,30 @@ func (r *Rekeyer) Database(ctx context.Context, path string) (sealed.State, erro
 	if err := removeRekey(to); err != nil { // an earlier try's
 		return state, err
 	}
-	if err := r.copy(ctx, path, key, to); err != nil {
+	err = r.copy(ctx, path, key, to)
+	if err == nil {
+		err = os.RemoveAll(to + ".tmp")
+	}
+	if err == nil {
+		err = os.Chmod(to, fi.Mode().Perm())
+	}
+	if err == nil {
+		err = os.Chtimes(to, fi.ModTime(), fi.ModTime())
+	}
+	if err == nil {
+		err = syncFile(to)
+	}
+	if err == nil {
+		// The last thing that can go wrong: with an error, the database has
+		// the key it had.
+		err = os.Rename(to, path)
+	}
+	if err != nil {
 		if rerr := removeRekey(to); rerr != nil {
 			err = fmt.Errorf("%w (and %v)", err, rerr)
 		}
-		return state, err
 	}
-	if err := os.Chmod(to, fi.Mode().Perm()); err != nil {
-		return state, err
-	}
-	if err := os.Chtimes(to, fi.ModTime(), fi.ModTime()); err != nil {
-		return state, err
-	}
-	if err := syncFile(to); err != nil {
-		return state, err
-	}
-	if err := os.Rename(to, path); err != nil {
-		return state, err
-	}
-	return state, os.RemoveAll(to + ".tmp")
+	return state, err
 }
 
 func removeRekey(to string) error {
