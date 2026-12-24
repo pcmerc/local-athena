@@ -394,6 +394,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `logins>50/5m` | over 50 [logins failed](#attacks-logins-and-secrets-in-urls) (401, 403 or 429) in the newest 5 minutes, from anyone: password guessing or credential stuffing |
 | `suspects` | a new scanner, prober, attacker, fake crawler or client on a [known-bad list](#known-bad-addresses-and-tor-exits) turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
 | `newpaths` | a path that no earlier log line went to is answered (2xx or 3xx from a target) in the newest 15 minutes of logs (`newpaths/1h` for an hour) |
+| `unhidden` | [what looks like personal data](#an-alert-on-personal-data), a patient's say, and isn't [hidden](#hidden-paths) turns up in the newest 15 minutes of any of the logs (`unhidden/1h` for an hour) |
 | `cost>2/h` | a load balancer, distribution, transit gateway or other line of the [cost estimate](#what-the-traffic-cost-on-aws) is over $2 an hour over the newest hour of logs (`cost>2/h/30m` for 30 minutes) |
 | `anomaly` | for 15 minutes, the 5xx rate or p95 stays above its normal range, or requests below it (`anomaly/30m` for 30 minutes) |
 | `anomaly:5xx` | the 5xx rate alone stays above its normal range (also `anomaly:p95`; `anomaly:requests` both ways, drops and spikes) |
@@ -411,8 +412,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   Lattice, HAProxy, Envoy, Traefik and Cloudflare logs); `cost` for each
   table with a [cost estimate](#what-the-traffic-cost-on-aws) (ALB, NLB,
   Classic ELB, CloudFront, API Gateway, WAF, CloudWatch, Transit Gateway, VPC
-  Lattice, Network Firewall and Route 53 Resolver logs). Repeat `--alert`, or
-  separate rules with commas.
+  Lattice, Network Firewall and Route 53 Resolver logs), and `unhidden` for
+  every table with text in it. Repeat `--alert`, or separate rules with commas.
 - <a id="causes-in-alerts"></a>**What is behind it**: an alert on a count, share or percentile of
   HTTP logs (`5xx`, `4xx`, `p95`…, `anomaly`), and on an
   [objective](#objectives-and-error-budgets), says under the message what the
@@ -606,8 +607,8 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
   of messages that are new to the part, and
   [`cost`](#an-alert-on-cost) takes a `group` or a `source`
   (`group=app/web/50dc6c495c0c9188 cost>2/h`).
-- `suspects` and `newpaths` watch every client and path of a table, so they
-  take no part.
+- `suspects` and `newpaths` watch every client and path of a table, and
+  `unhidden` all the logs, so they take no part.
 - With several kinds of HTTP log, a rule for a load balancer or a source is
   only checked on the tables it is in. A name that isn't in the logs isn't an
   error, as a function may not have run yet, but local-athena warns of it at
@@ -918,6 +919,8 @@ local-athena ./logs --follow --alert '5xx>2%' --notify email:ops@example.com --a
 local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-report full --alert-report-dir /srv/reports
 ```
 
+- An [`unhidden`](#an-alert-on-personal-data) alert gets no report: it would
+  send on the very logs the alert warns of.
 - **Slack, Teams, Discord and JSON** can't carry a file. With
   `--alert-report-dir` the reports are kept in that folder, and the messages
   link to them. It works with email too, or with no `--notify` at all.
@@ -1426,12 +1429,53 @@ adds to them. To [draft one](#finding-what-to-hide) from the same logs:
 
 `docker compose up --build` builds the image from your
 checkout instead of pulling it; `docker compose down -v` also deletes the
-cache. `docker compose run --rm local-athena geoip download` puts the GeoIP
+cache, with all that is in its volume. To [clear](#clearing-the-cache) the logs alone,
+and keep the team, saved queries and patterns:
+
+```bash
+docker compose stop
+```
+
+```bash
+docker compose run --rm local-athena cache clear --all
+```
+
+`docker compose run --rm local-athena geoip download` puts the GeoIP
 databases in the cache volume, `ipranges download` the crawler and
 cloud lists, and `ipranges download known-bad tor` the known-bad and Tor
 exit lists.
 
 To build the image yourself: `docker build -t local-athena .`
+
+#### An encrypted cache with Docker Compose
+
+`LOG_CACHE_KEY` in `.env` [encrypts the cache](#encrypting-the-cache) in the volume,
+with that key, and keeps S3 logs out of it altogether:
+
+```bash
+echo "LOG_CACHE_KEY=$(openssl rand -base64 32)" >> .env && chmod 600 .env
+```
+
+The log says `The cache is encrypted` when it next starts. That start reads the logs
+again, into a cache of its own. To remove the plain one from before:
+
+```bash
+docker compose run --rm local-athena cache clear --all --plain
+```
+
+- Keep a copy of the key where you keep passwords. Without it the cache can't be read,
+  and the logs are read from S3 again (the events and notes you added on the dashboard
+  are lost).
+- The key is in `.env`, on the same machine as the volume. So it protects copies and
+  backups of the volume alone, but not from anyone who has `.env` as well: someone who
+  can read it or run Docker on this machine, or a backup of the whole disk.
+- Events, notes and silences you added on the dashboard before aren't taken over. They
+  stay in the volume, in plain text (`/cache/events`), and are there again without
+  the key.
+- The container downloads DuckDB's httpfs extension from `extensions.duckdb.org` the
+  first time, into the volume.
+- What stays in plain text is [listed below](#encrypting-the-cache): the team list and
+  its access log, saved queries and patterns, and the `REPORTS` folder on your machine.
 
 #### Alerts with Docker Compose
 
@@ -3358,6 +3402,41 @@ file you have, use `>>`, not `>`, which empties the file before local-athena rea
 it: `local-athena hide ./logs --hide-paths hide-paths.txt >> hide-paths.txt`.
 `--format json` prints the same for a script.
 
+### An alert on personal data
+
+An app changes, and names or record numbers turn up where there were none. The
+`unhidden` [alert](#alerts) looks for them in new logs as they come in, so you don't
+have to run the scan yourself:
+
+```bash
+local-athena ./logs --follow --hide-paths hide-paths.txt --alert unhidden --notify env:SLACK_HOOK
+local-athena check ./logs --alert unhidden/24h         # once, for a script: exit 1 if there is any
+local-athena backtest ./logs --alert unhidden          # when it would have told you, so far
+```
+
+With [Docker Compose](#alerts-with-docker-compose), it is `ALERT=unhidden` in `.env`.
+
+```text
+Alert unhidden: what looks like personal data isn't hidden: patients in paths (path, url; 2 lines), phone numbers (lines that couldn't be read; 1 line), in the newest 15 min of logs in web_logs
+```
+
+- It looks where `hide` does, in every table and column with text in it, but tells
+  only of what is likely personal data: the lines that `hide` leaves on, not those it
+  comments out. A name on its own in a message isn't told of.
+- The message has the kind, the columns and how many lines, and **nothing of what
+  was found**, as it goes to chats and mailboxes. For the same reason no
+  [report](#a-report-with-each-alert) is attached.
+- It tells of each kind in each column once, and again after a day without any.
+  *Resolved* means that nothing new came for a while, not that what was found is
+  hidden now.
+- What to do then: **Hide…** next to the alert on the page (or `local-athena hide`)
+  finds the pattern for it. What you hide is hidden in the logs already read too.
+- When more lines come in than there is time for in a few seconds, it looks at a part
+  of them, another part at each check, and says so (`looking at one line in 4`).
+  Lines that couldn't be read have no time of their own: it looks at those in the
+  files of the newest logs.
+- As with `hide`, no alert isn't proof that there is nothing.
+
 ### Downloads with something hidden
 
 The logs that local-athena downloads from S3, and the events it pulls from
@@ -4673,7 +4752,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, which the web UI [lists](#a-report-with-each-alert) and the messages link to, or name |
 | `--alert-report-keep` | `off` | with `--alert-report-dir`: remove each report from the folder once it is this old (`30d`, `12h`; an hour or more); only files named as reports are go |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
-| `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `unhidden`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%`, `latency=p95<500ms/7d` for another kind of log, `nlb availability=99.9%`, or for [a part of one](#objectives-for-a-part-of-the-logs), `cloudwatch function=checkout availability=99%`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack, Teams or Discord webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook)); repeatable |
@@ -4795,6 +4874,8 @@ downloads, or pulls) it again.
 local-athena cache                          # what is cached, how big, and when it was last used
 local-athena cache prune --older-than 7d    # remove what no run used for a week, now
 local-athena cache prune --dry-run          # just list what would go
+local-athena cache clear ./logs             # remove what is cached of one source, now
+local-athena cache clear --all              # or of all of them
 local-athena ./logs --cache-max-age 90d     # keep things longer (off: never remove anything)
 ```
 
@@ -4828,6 +4909,44 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
   cache databases you would read, or point `s3/` at your files for the
   cleanup to remove. With no home folder, the default is
   `local-athena-<uid>` in the temp folder, under the same rule.
+
+#### Clearing the cache
+
+`local-athena cache clear` removes what is cached of the sources you name, however
+lately it was used: to start afresh, or because it has something in it that
+shouldn't stay.
+
+```bash
+local-athena cache clear s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/
+```
+
+```text
+database      14.0 MB  elasticloadbalancing-6757fb5742.duckdb
+s3           812.4 MB  s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/
+The logs are read, downloaded or pulled again when they are next opened.
+Remove 2 entries (826.4 MB)? [y/N]
+```
+
+- Give a source as you start local-athena with it; its `?profile=…` options don't
+  matter. Its cache database goes, with its S3 downloads or its log groups' events.
+  With several sources, so does the database of all of them read together
+  (`--sources FILE` takes them from the file you run with).
+- A database's name, as `local-athena cache` lists it, works too, and removes that
+  one alone, with what was downloaded [just for it](#downloads-with-something-hidden).
+- A source that nothing is cached of is an error, and then nothing is removed: a slip
+  shouldn't pass for a clean cache. When other databases are left, it says so, as one
+  made from a longer or shorter prefix, or together with other sources, has the same
+  logs. `--all` leaves none.
+- It asks first. `--dry-run` only lists, and `--yes` doesn't ask, for a script.
+- What a running local-athena is using stays, and the command says so and exits
+  with 1. Stop that one, and run it again.
+- `--plain` removes only what isn't encrypted: what is left from before
+  [`--encrypt-cache`](#encrypting-the-cache).
+- Events that a log group no longer keeps can't be pulled again: their only copy may
+  be the one in the cache.
+- Your own log files aren't touched, nor is what `prune` leaves: dashboard events,
+  saved queries, reports, the REPL history and the rest. Those are yours to look
+  through: an event's label or a saved query can have a path in it.
 
 ### Keeping only recent logs
 
@@ -4937,8 +5056,10 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
 - **The cache database** is encrypted with DuckDB's own encryption
   (AES-256-GCM), and so are the files DuckDB spills to while it works. It
   is a separate file (`db/<source>.enc.duckdb`), so a plain cache from
-  earlier runs is not mixed in: local-athena says where any such copy is,
-  and `--cache-max-age` removes it once no run uses it.
+  earlier runs is not mixed in: local-athena says where any such copy is.
+  [`local-athena cache clear --plain`](#clearing-the-cache) removes it, or
+  `--cache-max-age` does once no run uses it. (Dashboard events added in
+  those runs stay in `events/`, for you to delete.)
 - **S3 logs are read in place**, not downloaded: each new file is read
   from S3 as it is imported, straight into the encrypted cache. That takes
   `s3:ListBucket` and `s3:GetObject`, as downloading does, and `--rebuild`
@@ -4959,7 +5080,8 @@ the Windows Credential Manager, or the Secret Service on Linux, as GNOME
 Keyring and KWallet provide). A machine with no keychain, such as a server
 or a container, takes a key of your own: `--encrypt-cache=env:NAME` or
 `--encrypt-cache=file:PATH`, of 32 characters or more (`openssl rand
--base64 32` makes one), which local-athena never stores. Write it with an
+-base64 32` makes one), which local-athena never stores. With Docker Compose it is
+[a line in `.env`](#an-encrypted-cache-with-docker-compose). Write the flag with an
 `=`: after a space, `env:NAME` would be read as a log source, and
 local-athena refuses that. Lose the key and the cache can't be read: delete
 the file and the logs are imported again (the events and notes you added

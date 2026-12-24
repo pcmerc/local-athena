@@ -208,8 +208,13 @@ func (e *Engine) checkSuspects(ctx context.Context, r AlertRule, t *tableSet, no
 
 // A newItem is one thing a rule that tells of new things found (a
 // suspicious client, a new path): its key, told of once until forgotten,
-// and its words.
-type newItem struct{ key, text string }
+// and its words. What an unhidden rule found is in a column, on so many
+// lines.
+type newItem struct {
+	key, text string
+	in        string
+	lines     int64
+}
 
 func suspectItems(list []suspect) []newItem {
 	out := make([]newItem, len(list))

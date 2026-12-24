@@ -31,7 +31,7 @@ import (
 //     logs closes (that's when its figures change);
 //   - stale fires once a gap between log entries passes its threshold, up
 //     to the newest entry;
-//   - suspects, newpaths and cost are checked once per window, end to
+//   - suspects, newpaths, unhidden and cost are checked once per window, end to
 //     end, rather than once a minute over overlapping windows; the last
 //     cost window ends with the logs.
 
@@ -89,8 +89,8 @@ type Backtest struct {
 	// how long in all.
 	Fired         int     `json:"fired"`
 	FiringSeconds float64 `json:"firing_seconds"`
-	// Again: for suspects and newpaths, the times it would have told of more while
-	// already firing.
+	// Again: for suspects, newpaths and other rules that tell of new
+	// things, the times it would have told of more while already firing.
 	Again int `json:"again,omitempty"`
 	// Silenced: of the times it fired, those that started in a maintenance
 	// window (--maintenance), so would not have been sent.
@@ -323,6 +323,8 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 			err = b.replaySuspects(ctx, r, res)
 		case r.Metric == "newpaths":
 			err = b.replayNewPaths(ctx, r, res)
+		case r.Metric == "unhidden":
+			err = b.replayUnhidden(ctx, r, res)
 		case r.Metric == "findings" || r.Metric == "newerrors":
 			err = b.replayBoardFresh(ctx, r, res)
 		case r.Metric == "cost":
@@ -392,7 +394,7 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 // a figure.
 func (r AlertRule) tellsNew() bool {
 	switch r.Metric {
-	case "suspects", "newpaths", "findings", "newerrors":
+	case "suspects", "newpaths", "unhidden", "findings", "newerrors":
 		return true
 	}
 	return false

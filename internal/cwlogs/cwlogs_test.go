@@ -804,3 +804,27 @@ func TestQualify(t *testing.T) {
 		t.Errorf("label %s, identity %s", srcs[0].Label, c.Identity())
 	}
 }
+
+func TestInFolder(t *testing.T) {
+	long := "/aws/" + strings.Repeat("long-", 30) + "x"
+	for src, want := range map[string]map[string]bool{
+		"cloudwatch:/app":                 {"/app": true, "/app2": false, "/App": false, "/": false},
+		"cloudwatch:/App":                 {"/App": true, "/app": false},
+		"cloudwatch:/ap*":                 {"/app": true, "/app2": true, "/apple/X": true, "/App": false, "ap": false, "/a": false},
+		"cloudwatch:*":                    {"/app": true, long: true, "X": true, "con": true},
+		"cloudwatch:" + long:              {long: true, long + "y": false},
+		"cloudwatch:/aws/long-*":          {long: true, "/aws/longer": false},
+		"cloudwatch:" + long[:130] + "x*": {long: true, "/aws/long-": false}, // the folder doesn't say
+		"cloudwatch:con*":                 {"con": true, "console": true, "co": false},
+	} {
+		spec, err := ParseSpec(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for group, w := range want {
+			if got := spec.InFolder(groupDir(group)); got != w {
+				t.Errorf("%s has %s (%s): %v", src, group, groupDir(group), got)
+			}
+		}
+	}
+}

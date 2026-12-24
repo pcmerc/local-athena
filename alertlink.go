@@ -127,6 +127,9 @@ func dashboardHash(req report.Request) string {
 // explained against what came before.
 func alertView(a engine.AlertChange) report.Request {
 	req := report.Request{Table: a.Table}
+	if a.NoDashboard {
+		req.Table = "" // the page says there is no such one, so not
+	}
 	if f := a.About.Set(); len(f) > 0 {
 		req.Filter = f
 	}

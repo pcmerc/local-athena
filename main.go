@@ -87,7 +87,7 @@ Usage:
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download [LISTS]...           fetch crawler and cloud IP ranges, and known-bad and Tor exit lists
   local-athena whois <ip>...                          who holds an address: network, organization, abuse contact (asks its registry)
-  local-athena cache [prune]                          list what is cached, or remove what has not been used
+  local-athena cache [prune | clear]                  list what is cached, or remove what has not been used, one source's or all of it
   local-athena team add|list|link|rights|revoke|log   who the web UI is shared with in team mode (--team)
   local-athena token reset                            a new link token for --keep-token; the old link stops working
   local-athena version
@@ -141,10 +141,12 @@ const backtestUsage = `Usage: local-athena backtest <folder | file | s3://bucket
 
 Replays alert rules over the logs, as --follow would have checked them while
 the logs came in: once a minute of logs (anomaly rules as each 5 minutes
-closes; suspects, newpaths, findings, newerrors and cost once a window), each rule over its window up to then, with
-the same minimum of requests and the same quiet time (--alert-quiet). Says when each would have fired, for how long, how often,
-and the worst it measured: how close it came, if it never fired. An
-objective (--slo) is tested as its fast and slow burn alerts.
+closes; suspects, newpaths, unhidden, findings, newerrors and cost once a
+window), each rule over its window up to then, with the same minimum of
+requests and the same quiet time (--alert-quiet). Says when each would have
+fired, for how long, how often, and the worst it measured: how close it came,
+if it never fired. An objective (--slo) is tested as its fast and slow burn
+alerts.
 
 It reads the logs as local-athena always does, through the same cache;
 --since and --until pick the days to replay. Nothing is sent and no events
@@ -154,7 +156,7 @@ Examples:
   local-athena backtest ./logs --alert '5xx>2%' --alert 'p95>800ms/10m'
   local-athena backtest ./logs --alert '/checkout p95>500ms' --alert-quiet 10m --since 7d
   local-athena backtest ./logs --slo 'availability=99.9%' --format json
-  local-athena backtest ./logs --alert 'cost>2/h' --alert newpaths
+  local-athena backtest ./logs --alert 'cost>2/h' --alert newpaths --alert unhidden
   local-athena backtest ./logs --alert 'cloudtrail findings' --alert 'cloudwatch errors>5%'
 
 Flags:
@@ -378,7 +380,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), cost>2/h (a load balancer, distribution, API, transit gateway or other line of the cost estimate over $2 an hour, over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, tgw, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); key=value before the rule watches that part of the logs alone: 'cloudwatch function=checkout errors>5%', 'group=app/web/50dc6c495c0c9188 5xx>1%' (one load balancer), 'vpc tag=web rejected>20%'; repeat it or separate rules with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), unhidden (what looks like personal data in the newest 15 minutes of any of the logs, a patient's name or record number say, and no pattern of --hide-paths hides: it says what kind, in which column and on how many lines, and never what), cost>2/h (a load balancer, distribution, API, transit gateway or other line of the cost estimate over $2 an hour, over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, tgw, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); key=value before the rule watches that part of the logs alone: 'cloudwatch function=checkout errors>5%', 'group=app/web/50dc6c495c0c9188 5xx>1%' (one load balancer), 'vpc tag=web rejected>20%'; repeat it or separate rules with commas")
 	fs.BoolVar(&c.alertCauses, "alert-causes", true, "with --alert, --slo or --digest: an alert on 5xx, 4xx or latency, and the digest, also say what is behind the failed or slow requests, when those logs are here too: the errors your applications logged for them in CloudWatch Logs (cut short, and what looks like a secret hidden), and the targets failing their health checks; --alert-causes=false leaves it out, here and in what --notify sends")
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; a kind of log first (nlb, alb-conn, alb-health, tgw, resolver, cloudtrail or cloudwatch) is an objective for those logs: 'nlb availability=99.9%' (TLS handshakes that succeed), 'cloudwatch availability=99%' (Lambda runs that don't fail), 'cloudwatch latency=p95<3s'; key=value before the objective makes it for that part of the logs alone: 'cloudwatch function=checkout availability=99%', 'group=app/web/50dc6c495c0c9188 availability=99.9%' (one load balancer); the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
@@ -952,7 +954,7 @@ func runMain(args []string, mode string) error {
 	case enc != nil:
 		plain := defaultDBPath(c.cacheDir, ids...)
 		opts.DBPath = strings.TrimSuffix(plain, ".duckdb") + ".enc.duckdb"
-		warnPlain(plain, "The logs imported by runs without --encrypt-cache")
+		warnPlain(plain, "The logs imported by runs without --encrypt-cache", filepath.Base(plain))
 	default:
 		opts.DBPath = defaultDBPath(c.cacheDir, ids...)
 	}
@@ -981,9 +983,7 @@ func runMain(args []string, mode string) error {
 		down = downloadsFor(c.cacheDir, opts.DBPath, false)
 		down.place(cws)
 	}
-	if enc == nil {
-		defer down.hold(specs)()
-	}
+	defer down.hold(specs, enc != nil)()
 	opts.KeepDownloads, opts.SharedDownloads = c.keepDownloads, !down.own
 	// The SQS queues sources name (?queue=), by URL: one reader each, with
 	// the credentials of the sources it tells of.
@@ -1079,7 +1079,7 @@ func runMain(args []string, mode string) error {
 				}
 				return d
 			}
-			warnPlain(dir, "Logs downloaded from "+u.String()+" by runs without --encrypt-cache")
+			warnPlain(dir, "Logs downloaded from "+u.String()+" by runs without --encrypt-cache", u.String())
 			opts.Sources = append(opts.Sources, engine.Source{
 				Path:       r.Path(),
 				NamePrefix: strings.TrimPrefix(u.Prefix, u.DirPrefix()),
@@ -1794,6 +1794,8 @@ const cacheUsage = `Usage:
   local-athena cache                        list each source's cache database, S3 downloads and log groups' events
   local-athena cache prune [--older-than 30d] [--dry-run]
                                             remove what no run has used for that long
+  local-athena cache clear <source>... | --all [--dry-run] [--yes]
+                                            remove what is cached of a source, or all of it, however lately it was used
 
 Every run marks the cache of the source it reads as used, and at start
 removes what no run has used for --cache-max-age (30 days unless set).
@@ -1805,6 +1807,9 @@ Flags:
 
 // runCache is the cache command.
 func runCache(args []string) error {
+	if len(args) > 0 && args[0] == "clear" {
+		return runCacheClear(args[1:])
+	}
 	prune := len(args) > 0 && args[0] == "prune"
 	if prune {
 		args = args[1:]

@@ -112,8 +112,31 @@ var windowsNames = regexp.MustCompile(`^(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])$`
 // mix up), or that Windows keeps, is cut short and ends in = and a hash of
 // the full name. Escaping never writes =, so names stay apart either way.
 func groupDir(group string) string {
+	s, upper := escape(group)
+	if upper || len(s) > 120 || windowsNames.MatchString(s) {
+		sum := sha256.Sum256([]byte(group))
+		s = s[:min(len(s), cutName)] + "=" + hex.EncodeToString(sum[:8])
+	}
+	return s
+}
+
+// cutName is how much of a name that is cut short stays.
+const cutName = 100
+
+// InFolder is whether the group in the folder named name is one of the
+// spec's. Where a long name was cut and the spec says more than is left of
+// it, that is taken for one.
+func (s Spec) InFolder(name string) bool {
+	if !s.Prefix {
+		return name == groupDir(s.Group)
+	}
+	want, _ := escape(s.Group)
+	start, _, _ := strings.Cut(name, "=")
+	return strings.HasPrefix(start, want) || len(start) == cutName && strings.HasPrefix(want, start)
+}
+
+func escape(group string) (s string, upper bool) {
 	var b strings.Builder
-	upper := false
 	for i := 0; i < len(group); i++ {
 		c := group[i]
 		switch {
@@ -126,12 +149,7 @@ func groupDir(group string) string {
 			fmt.Fprintf(&b, "~%02X", c)
 		}
 	}
-	s := b.String()
-	if upper || len(s) > 120 || windowsNames.MatchString(s) {
-		sum := sha256.Sum256([]byte(group))
-		s = s[:min(len(s), 100)] + "=" + hex.EncodeToString(sum[:8])
-	}
-	return s
+	return b.String(), upper
 }
 
 // Options says what to read and where to keep it.

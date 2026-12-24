@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -108,7 +107,7 @@ func (e *Engine) FindHide(ctx context.Context, every bool) (*HideFinds, error) {
 	}
 	slices.SortStableFunc(jobs, func(a, b job) int { return int(min(max(a.rows-b.rows, -1), 1)) })
 	finds := map[string]*HideFind{}
-	numbers := map[string]map[string]bool{} // by the line for the letters before them
+	numbers := map[string]map[uint32]bool{} // by the line for the letters before them
 	for _, j := range jobs {
 		out.Of += j.rows
 		if j.rows == 0 {
@@ -174,44 +173,23 @@ func (e *Engine) FindHide(ctx context.Context, every bool) (*HideFinds, error) {
 
 // findIn looks through one table, or about most rows of it, and is how many
 // it looked at.
-func (e *Engine) findIn(ctx context.Context, f *logformat.Format, table string, rows, most int64, finds map[string]*HideFind, numbers map[string]map[string]bool) (int64, error) {
-	var parts []string
-	look := func(k hidepaths.Kind, col, text string) {
-		parts = append(parts, fmt.Sprintf("_hide_find('%d', %s, %s)", int(k), logformat.SQLString(col), text))
-	}
-	if f == nil {
-		look(hidepaths.Unparsed, "line", "line")
-	} else {
-		spec := hideSpecs[f.Name]
-		for _, c := range f.Columns {
-			_, several := spec.custom[c.Name]
-			col := alb.SQLIdent(c.Name)
-			if several || slices.Contains(spec.structs, c.Name) {
-				look(hidepaths.Data, c.Name, "CAST(to_json("+col+") AS VARCHAR)")
-			} else if k, ok := spec.kinds[c.Name]; ok && k != hidepaths.Addr && k != hidepaths.Method && k != hidepaths.Protocol {
-				look(k, c.Name, "CAST("+col+" AS VARCHAR)")
-			}
-		}
-	}
-	if len(parts) == 0 {
+func (e *Engine) findIn(ctx context.Context, f *logformat.Format, table string, rows, most int64, finds map[string]*HideFind, numbers map[string]map[uint32]bool) (int64, error) {
+	calls := findCalls(f)
+	if len(calls) == 0 {
 		return rows, nil
 	}
 	some := ""
 	if every := (rows-1)/most + 1; every > 1 {
-		if e.opts.Lazy {
-			some = fmt.Sprintf(" WHERE random() * %d < 1", every)
-		} else {
-			some = fmt.Sprintf(" WHERE hash(rowid) %% %d = 0", every)
-		}
+		some = " WHERE " + e.oneIn(every, 0)
 	}
-	res, err := e.db.QueryContext(ctx, fmt.Sprintf("SELECT f, count(*) FROM (SELECT concat_ws('', %s) AS f FROM %s%s) GROUP BY f", strings.Join(parts, ", "), alb.SQLIdent(table), some))
+	res, err := e.db.QueryContext(ctx, fmt.Sprintf("SELECT f, count(*) FROM (SELECT concat_ws('', %s) AS f FROM %s%s) GROUP BY f", strings.Join(calls, ", "), alb.SQLIdent(table), some))
 	if err != nil {
 		return 0, err
 	}
 	defer res.Close()
 	// Only a table looked through whole counts.
 	type at struct{ line, col string }
-	picks, inCol, seen, total := map[string]hidepaths.Pick{}, map[at]int64{}, map[string]map[string]bool{}, int64(0)
+	picks, inCol, seen, total := map[string]hidepaths.Pick{}, map[at]int64{}, map[string]map[uint32]bool{}, int64(0)
 	inRow := map[string]int64{}
 	for res.Next() {
 		var got string
@@ -220,23 +198,22 @@ func (e *Engine) findIn(ctx context.Context, f *logformat.Format, table string, 
 			return 0, err
 		}
 		total += n
+		found, err := readFinds(got)
+		if err != nil {
+			return 0, err
+		}
 		row := map[at]bool{}
-		for l := range strings.Lines(got) {
-			p := strings.Split(strings.TrimSuffix(l, "\n"), "\t")
-			if len(p) != 4 {
-				return 0, errors.New("looking for personal data: not what was expected")
-			}
-			pick, _ := strconv.Atoi(p[1])
-			found := hidepaths.Found{Pick: pick, Prefix: p[2]}.Line()
-			line := found.Line
-			picks[line] = found
-			row[at{line, ""}], row[at{line, p[0]}] = true, true
-			if p[2] != "" {
+		for _, f := range found {
+			pick := f.Line()
+			line := pick.Line
+			picks[line] = pick
+			row[at{line, ""}], row[at{line, f.col}] = true, true
+			if f.Prefix != "" {
 				if seen[line] == nil {
-					seen[line] = map[string]bool{}
+					seen[line] = map[uint32]bool{}
 				}
 				if len(seen[line]) < findNumbers {
-					seen[line][p[3]] = true
+					seen[line][f.Of] = true
 				}
 			}
 		}
@@ -264,7 +241,7 @@ func (e *Engine) findIn(ctx context.Context, f *logformat.Format, table string, 
 	}
 	for line, s := range seen {
 		if numbers[line] == nil {
-			numbers[line] = map[string]bool{}
+			numbers[line] = map[uint32]bool{}
 		}
 		for n := range s {
 			numbers[line][n] = true

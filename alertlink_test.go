@@ -93,6 +93,12 @@ func TestAlertLink(t *testing.T) {
 		t.Errorf("one function: %s", got)
 	}
 
+	// A table that has no dashboard: the page would only say so.
+	a.Table, a.About, a.Metric, a.NoDashboard = "vpc_lattice_resource_logs", engine.DashboardFilter{}, "unhidden", true
+	if got := l.alert(a); strings.Contains(got, "table=") || !strings.Contains(got, "/#dashboard&from=") {
+		t.Errorf("no dashboard: %s", got)
+	}
+
 	d := &engine.Digest{From: at("2026-12-14T09:00:00Z"), To: at("2026-12-15T09:00:00Z"),
 		Tables: []engine.DigestTable{{Table: "alb_logs", Requests: 5}, {Table: "cloudfront_logs"}}}
 	if got := l.digest(d); got != "https://athena.example.com:8643/#dashboard&table=alb_logs&from=2026-12-14T09:00:00Z&to=2026-12-15T09:00:00Z" {

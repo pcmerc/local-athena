@@ -78,7 +78,8 @@ func (enc *encryption) apply(o *engine.Options, cacheDir string) (func(), error)
 
 // warnPlain says that what an earlier run without --encrypt-cache left
 // at path is still there, in plain text: it is not this run's to delete.
-func warnPlain(path, what string) {
+// source is what "cache clear" is given to do it.
+func warnPlain(path, what, source string) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return
@@ -88,5 +89,8 @@ func warnPlain(path, what string) {
 			return
 		}
 	}
-	eprintf("%s, in plain text, are still at %s: delete them if they shouldn't stay (--cache-max-age removes them once no run has used them for that long)\n", what, path)
+	if strings.Contains(source, "*") {
+		source = "'" + source + "'"
+	}
+	eprintf("%s, in plain text, are still at %s. To remove them: local-athena cache clear --plain %s (--cache-max-age does once no run has used them for that long)\n", what, path, source)
 }

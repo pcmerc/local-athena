@@ -133,8 +133,13 @@ func openCloudWatch(ctx context.Context, c *cli, sp sourceSpec, enc *encryption,
 		eprintf("%s is %s in %s%s: %s\n", spec, plural(len(cw.Groups()), "log group"), cw.Region(), asWho(sp), strings.Join(names, ", "))
 	}
 	if enc != nil {
-		warnPlain(filepath.Join(c.cacheDir, "cloudwatch", cw.Account(), cw.Region()),
-			"Events pulled from log groups in "+cw.Region()+" by runs without --encrypt-cache")
+		plain := filepath.Join(c.cacheDir, "cloudwatch", cw.Account(), cw.Region())
+		for _, dir := range cw.Dirs() {
+			if st, err := os.Stat(filepath.Join(plain, filepath.Base(dir))); err == nil && st.IsDir() {
+				warnPlain(plain, "Events pulled from "+spec.String()+" by runs without --encrypt-cache", spec.String())
+				break
+			}
+		}
 	}
 	return cw, nil
 }

@@ -44,6 +44,8 @@ Examples:
   local-athena hide ./logs --hide-paths hide-paths.txt >> hide-paths.txt
   local-athena hide ./logs --format json
 
+To be told when some turns up in new logs: local-athena ./logs --follow --alert unhidden
+
 Flags:
 `
 

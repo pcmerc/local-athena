@@ -19,6 +19,9 @@
 #            /patients/*, text, such as text MRN-\d+, or IP addresses (see "Hidden paths" and "Hidden text
 #            and addresses" in the README). Without one, Hide on the dashboard keeps its own. To draft one:
 #            docker compose run --rm -T local-athena hide > hide-paths.txt
+#   LOG_CACHE_KEY  encrypts what is kept of the logs in the "cache" volume, with this key of 32 characters
+#            or more (see "An encrypted cache with Docker Compose" in the README). To make one:
+#            echo "LOG_CACHE_KEY=$(openssl rand -base64 32)" >> .env
 #   ROUTES   a file on this machine of your app's routes, which the dashboard groups paths by
 #   IMAGE    image to run (default ghcr.io/pcmerc/local-athena:latest; pin one like :0.4)
 #
@@ -41,7 +44,8 @@
 # logs every minute, unless FOLLOW=false. In .env, which git ignores here:
 #
 #   ALERT         rules to watch, separated by commas: 5xx>2%, /checkout p95>500ms, waf blocked>10%,
-#                 cloudwatch function=checkout errors>5% (one function, load balancer, …)
+#                 cloudwatch function=checkout errors>5% (one function, load balancer, …), unhidden (what
+#                 looks like a patient's name or number and isn't hidden)
 #   SLO           objectives, the same way: availability=99.9%, /checkout latency=p95<500ms, nlb availability=99.9%,
 #                 cloudwatch function=checkout availability=99% (one function, load balancer, …)
 #   NOTIFY        where to send them, one or several with a space between: a Slack, Teams or Discord
@@ -88,7 +92,9 @@
 #   docker compose exec local-athena /usr/local/bin/local-athena team add "Alice Ng"
 #
 # Parsed logs are cached in the "cache" volume, so restarts import only new
-# files; the team list is there too. `docker compose down -v` deletes it.
+# files; the team list is there too. `docker compose down -v` deletes it all;
+# to clear the logs alone, `docker compose stop` and then
+# `docker compose run --rm local-athena cache clear --all`.
 
 services:
   local-athena:
@@ -120,6 +126,8 @@ services:
       LOCAL_ATHENA_SOURCES: ${SOURCES:+/config/sources.txt}
       LOCAL_ATHENA_HIDE_PATHS: ${HIDE_PATHS:+/config/hide-paths.txt}
       LOCAL_ATHENA_ROUTES: ${ROUTES:+/config/routes.txt}
+      LOCAL_ATHENA_ENCRYPT_CACHE: ${LOG_CACHE_KEY:+env:LOG_CACHE_KEY}
+      LOG_CACHE_KEY: ${LOG_CACHE_KEY:-}
       LOCAL_ATHENA_SINCE: ${SINCE:-}
       LOCAL_ATHENA_FOLLOW: ${FOLLOW:-}
       LOCAL_ATHENA_FOLLOW_EVERY: ${FOLLOW_EVERY:-}
