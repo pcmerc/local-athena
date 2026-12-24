@@ -626,6 +626,7 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .panel-head h3 { margin: 0; font-size: calc(13px * var(--ts)); font-weight: 650; }
 .panel-head .btn.small { margin: 0 0 0 auto; }
 .panel-hint { color: var(--muted); font-size: calc(11.5px * var(--ts)); padding: 2px 12px 0; }
+.panel > .panel-hint:last-child { padding-bottom: 8px; }
 .panel-note { margin: 6px 12px 0; padding: 5px 9px; border-radius: 6px; background: var(--accent-soft); font-size: calc(12px * var(--ts)); }
 .panel-note.quiet { background: none; padding: 2px 0 0; color: var(--muted); }
 .panel-note.warn { background: var(--danger-soft); }

@@ -31,6 +31,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/pcmerc/local-athena/internal/private"
+	"github.com/pcmerc/local-athena/internal/sealed"
+	"github.com/pcmerc/local-athena/internal/settings"
 )
 
 // The rights a person can be given, on top of seeing the dashboards,
@@ -225,12 +227,15 @@ type data struct {
 
 // Store is a team's folder.
 type Store struct {
-	dir string
+	dir  string
+	seal settings.Seal
 
-	mu    sync.Mutex
-	d     data
-	mtime time.Time
-	size  int64
+	mu sync.Mutex
+	// sealed: people.json is encrypted, or would be if it were there.
+	sealed bool
+	d      data
+	mtime  time.Time
+	size   int64
 	// readAt: when people.json was last read. A file read within a couple
 	// of seconds of its last change is read again next time, as a change
 	// in the same tick of a coarse clock leaves the time as it was.
@@ -251,7 +256,11 @@ func DefaultDir() string {
 
 // Open opens the team folder dir, making it if it isn't there, and checks
 // that it is this user's alone.
-func Open(dir string) (*Store, error) {
+func Open(dir string) (*Store, error) { return OpenSealed(dir, nil) }
+
+// OpenSealed is Open for a team list that is encrypted with key, or is to be
+// where there is none yet. A plain one stays so until Encrypt.
+func OpenSealed(dir string, key *sealed.Key) (*Store, error) {
 	if dir == "" {
 		return nil, errors.New("there is no folder to keep the team in: pass --team-dir")
 	}
@@ -262,7 +271,7 @@ func Open(dir string) (*Store, error) {
 	if err := private.CheckDir(dir); err != nil {
 		return nil, fmt.Errorf("the team folder is not safe to use: %w", err)
 	}
-	s := &Store{dir: dir}
+	s := &Store{dir: dir, seal: settings.Seal{Key: key, Own: true}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.reload(); err != nil {
@@ -280,12 +289,29 @@ func Exists(dir string) bool {
 // Dir is the team folder.
 func (s *Store) Dir() string { return s.dir }
 
+// Encrypt encrypts a team list that is in plain text, for a store with a key:
+// done says that it was.
+func (s *Store) Encrypt() (done bool, err error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if done, err = s.seal.TakeOver(filepath.Join(s.dir, peopleFile)); err != nil || !done {
+		return false, err
+	}
+	s.mtime, s.size = time.Time{}, -1 // read it back
+	return true, s.reload()
+}
+
 // reload reads people.json again if it changed. s.mu is held.
 func (s *Store) reload() error {
 	name := filepath.Join(s.dir, peopleFile)
 	fi, err := os.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		s.d, s.mtime, s.size, s.hashes = data{}, time.Time{}, 0, nil
+		s.d, s.mtime, s.size, s.hashes, s.sealed = data{}, time.Time{}, 0, nil, s.seal.New()
 		return nil
 	}
 	if err != nil {
@@ -295,11 +321,11 @@ func (s *Store) reload() error {
 		return nil
 	}
 	readAt := time.Now()
-	d, err := read(name, fi)
+	d, was, err := read(name, fi, s.seal)
 	if err != nil {
 		return err
 	}
-	s.d, s.mtime, s.size, s.readAt = d, fi.ModTime(), fi.Size(), readAt
+	s.d, s.mtime, s.size, s.readAt, s.sealed = d, fi.ModTime(), fi.Size(), readAt, was
 	s.hashes = s.hashes[:0]
 	for _, p := range d.People {
 		if h, err := hex.DecodeString(p.Hash); err == nil && p.Active() && !p.SignsIn() && len(h) == sha256.Size {
@@ -309,22 +335,24 @@ func (s *Store) reload() error {
 	return nil
 }
 
-func read(name string, fi fs.FileInfo) (data, error) {
-	var d data
+func read(name string, fi fs.FileInfo, seal settings.Seal) (d data, was bool, err error) {
 	if err := private.CheckFileInfo(name, fi); err != nil {
-		return d, fmt.Errorf("the team list is not safe to use: %w", err)
+		return d, false, fmt.Errorf("the team list is not safe to use: %w", err)
 	}
 	if fi.Size() > 4<<20 {
-		return d, fmt.Errorf("%s is too large to be a team list", name)
+		return d, false, fmt.Errorf("%s is too large to be a team list", name)
 	}
 	b, err := os.ReadFile(name)
 	if err != nil {
-		return d, err
+		return d, false, err
+	}
+	if b, was, err = seal.Open(b); err != nil {
+		return d, was, fmt.Errorf("the team list in %s: %w", name, err)
 	}
 	if err := json.Unmarshal(b, &d); err != nil {
-		return d, fmt.Errorf("cannot read %s: %w", name, err)
+		return d, was, fmt.Errorf("cannot read %s: %w", name, err)
 	}
-	return d, nil
+	return d, was, nil
 }
 
 // People lists everyone on the team, revoked people included, by name.
@@ -761,7 +789,17 @@ func (s *Store) edit(fn func(*data) error) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFile(filepath.Join(s.dir, peopleFile), append(b, '\n')); err != nil {
+	write := writeFile
+	if s.sealed {
+		write = func(name string, b []byte) error {
+			was, err := os.ReadFile(name)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			return s.seal.Write(name, was, b)
+		}
+	}
+	if err := write(filepath.Join(s.dir, peopleFile), append(b, '\n')); err != nil {
 		return err
 	}
 	s.mtime, s.size = time.Time{}, -1 // read it back
@@ -769,29 +807,13 @@ func (s *Store) edit(fn func(*data) error) error {
 }
 
 // lock takes the folder's lock file, so that the command line and a
-// running local-athena don't write at once. One left by a crash is taken
-// over after a while.
+// running local-athena don't write at once.
 func (s *Store) lock() (func(), error) {
-	name := filepath.Join(s.dir, lockFile)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err == nil {
-			f.Close()
-			return func() { os.Remove(name) }, nil
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-		if fi, err := os.Lstat(name); err == nil && time.Since(fi.ModTime()) > 30*time.Second {
-			os.Remove(name)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("the team list is being changed elsewhere (%s is there); try again", name)
-		}
-		time.Sleep(50 * time.Millisecond)
+	unlock, err := settings.Lock(filepath.Join(s.dir, lockFile))
+	if errors.Is(err, settings.ErrBusy) {
+		return nil, fmt.Errorf("the team list: %w", err)
 	}
+	return unlock, err
 }
 
 // writeFile writes b to name, 0600, by way of a new file renamed over it,

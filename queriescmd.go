@@ -59,21 +59,11 @@ func runQueries(args []string, w io.Writer) error {
 	case len(pos) != 2:
 		return errors.New("queries export takes the folder to write to: local-athena queries export FOLDER, or - to print them")
 	}
-	var enc *encryption
-	if encrypt.On {
-		if isDir(*cacheDir) {
-			release, err := holdKey(*cacheDir)
-			if err != nil {
-				return err
-			}
-			defer release()
-		}
-		key, err := encrypt.Find()
-		if err != nil {
-			return err
-		}
-		enc = &encryption{key: key}
+	enc, release, err := heldKey(&encrypt, *cacheDir)
+	if err != nil {
+		return err
 	}
+	defer release()
 	st, err := savedIn(*dir, *cacheDir, enc)
 	if err != nil {
 		return err

@@ -92,6 +92,8 @@ Usage:
   local-athena team add|list|link|rights|revoke|log   who the web UI is shared with in team mode (--team)
   local-athena token reset                            a new link token for --keep-token; the old link stops working
   local-athena queries export FOLDER|-                write your saved queries as .sql files, or print them; from an encrypted cache too
+  local-athena reports list|export                    list the reports kept with alerts, or write them out; encrypted ones too
+  local-athena settings print|replace FILE            read or edit the encrypted hide-paths or allowlist file
   local-athena version
 
 Opens a SQL editor in your browser. The first run parses every log file
@@ -357,7 +359,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.dbPath, "db", "", "DuckDB file to cache parsed logs in (default: one per source under --cache-dir)")
 	fs.BoolVar(&c.noCache, "no-cache", false, "keep parsed logs in memory only; every start re-reads every file")
 	fs.BoolVar(&c.lazy, "lazy", false, "do not import: parse the files on every query (no cache, slower queries)")
-	fs.Var(&c.encrypt, "encrypt-cache", "encrypt the cache (AES-256-GCM, DuckDB's own encryption) and read s3:// logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, and the team's access log, are encrypted too, and the plain ones from before are taken over. Alone, the key is made the first time and kept in this machine's keychain; --encrypt-cache=env:NAME or =file:PATH gives a key of your own (32 characters or more), which local-athena never stores. Fetches DuckDB's signed httpfs extension the first time")
+	fs.Var(&c.encrypt, "encrypt-cache", "encrypt the cache (AES-256-GCM, DuckDB's own encryption) and read s3:// logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, the reports kept with alerts (--alert-report-dir), the patterns to hide, the allowlist, the team list and its access log are encrypted too, and the plain ones from before are taken over; a file or --queries folder of your own that a flag names stays as it is. Alone, the key is made the first time and kept in this machine's keychain; --encrypt-cache=env:NAME or =file:PATH gives a key of your own (32 characters or more), which local-athena never stores. Fetches DuckDB's signed httpfs extension the first time")
 	fs.BoolVar(&c.rebuild, "rebuild", false, "throw away the cache and import every file again")
 	fs.StringVar(&c.logFormat, "log-format", "", "read every file as this kind of log instead of detecting it: "+strings.Join(logformat.Names(), ", "))
 	fs.StringVar(&c.webFormat, "web-log-format", "", "how web server logs are laid out: your nginx `log_format` or Apache LogFormat (as in the config file, quotes and all), or "+strings.Join(logformat.WebPresets(), ", ")+" (default: combined and common, as found)")
@@ -370,9 +372,9 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.keepPreview, "keep-preview", false, "with --keep: say where it would cut the logs already here, and how many rows and S3 downloads it would delete, then stop. Nothing is deleted or downloaded; with --format json, as JSON")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
-	fs.StringVar(&c.allowlist, "allowlist", allowlist.DefaultPath(), "`file` of known-good clients, which the suspicious clients, attack attempts and login abuse panels, the blocklist, the suspects alert and the digest leave out: an address or range a line, list:NAME (a crawler list), asn:N, path:/p, or ua:\"…\" with an address, and until:YYYY-MM-DD to end one; read again when it changes, and Known good… on the dashboard adds to it; off to turn it off")
+	fs.StringVar(&c.allowlist, "allowlist", allowlist.DefaultPath(), "`file` of known-good clients, which the suspicious clients, attack attempts and login abuse panels, the blocklist, the suspects alert and the digest leave out: an address or range a line, list:NAME (a crawler list), asn:N, path:/p, or ua:\"…\" with an address, and until:YYYY-MM-DD to end one; read again when it changes, and Known good… on the dashboard adds to it; --encrypt-cache encrypts the default one (local-athena settings prints and replaces it); off to turn it off")
 	fs.BoolVar(&c.keepDownloads, "keep-downloads", false, "keep the logs downloaded from S3 and CloudWatch even with something hidden (--hide-paths), which they still have. Without this they are deleted once the cache has their rows")
-	fs.StringVar(&c.hidePaths, "hide-paths", hidepaths.DefaultPath(), "`file` of what to hide, such as paths with patient data in them, a pattern a line: /patients/* (and all beneath it), /search?name (only that parameter), strict (every path --routes doesn't name), text MRN-\\d+ (what a regular expression matches, in any text), field patient_name (the value under that name), strict messages (all of what programs log but its fixed wording), or addresses (public IP addresses, as labels). They read as {hidden} before anything is stored, so no view, SQL, export, report or alert has them; the requests still count. Your log files aren't changed; downloads from S3 and CloudWatch are deleted once read (--keep-downloads). A change reads the logs again. local-athena hide drafts the file, and Hide… on the dashboard adds to it; off hides nothing")
+	fs.StringVar(&c.hidePaths, "hide-paths", hidepaths.DefaultPath(), "`file` of what to hide, such as paths with patient data in them, a pattern a line: /patients/* (and all beneath it), /search?name (only that parameter), strict (every path --routes doesn't name), text MRN-\\d+ (what a regular expression matches, in any text), field patient_name (the value under that name), strict messages (all of what programs log but its fixed wording), or addresses (public IP addresses, as labels). They read as {hidden} before anything is stored, so no view, SQL, export, report or alert has them; the requests still count. Your log files aren't changed; downloads from S3 and CloudWatch are deleted once read (--keep-downloads). A change reads the logs again. local-athena hide drafts the file, and Hide… on the dashboard adds to it; --encrypt-cache encrypts the default one (local-athena settings prints and replaces it); off hides nothing")
 	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins alert rule add them to /login, /signin, /session, /oauth/token and the like")
 	fs.StringVar(&c.whois, "whois", "on", "on: the web UI's Whois buttons look up who holds a client's address when you click one, sending that address (and nothing else) to its internet registry over HTTPS, at most 20 a minute, kept for a day under --cache-dir; off turns them off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); --encrypt-cache encrypts those in the default folder, not in one of your own; off to turn saving off")
@@ -389,7 +391,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; a kind of log first (nlb, alb-conn, alb-health, tgw, resolver, cloudtrail or cloudwatch) is an objective for those logs: 'nlb availability=99.9%' (TLS handshakes that succeed), 'cloudwatch availability=99%' (Lambda runs that don't fail), 'cloudwatch latency=p95<3s'; key=value before the objective makes it for that part of the logs alone: 'cloudwatch function=checkout availability=99%', 'group=app/web/50dc6c495c0c9188 availability=99.9%' (one load balancer); the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack, Teams or Discord webhook, or any other HTTPS URL as JSON (slack:, teams:, discord: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
 	fs.StringVar(&c.alertReport, "alert-report", "", "with --follow and --alert, --slo or --digest: make the incident report the page's Report menu saves for each alert, when it starts and when it resolves, and for each table of the digest, and attach it to what --notify email: sends; `full`, with everything as logged, or redacted, as the page's redacted reports are; add ,md for Markdown instead of a page. The other destinations' messages link to the report, or name its file, with --alert-report-dir")
-	fs.StringVar(&c.alertReportDir, "alert-report-dir", "", "with --alert-report: keep the reports in this `folder` (made if it isn't there), which the web UI lists, and link to each in the messages, or name it where they have no link (see --alert-link)")
+	fs.StringVar(&c.alertReportDir, "alert-report-dir", "", "with --alert-report: keep the reports in this `folder` (made if it isn't there), which the web UI lists, and link to each in the messages, or name it where they have no link (see --alert-link); --encrypt-cache encrypts them, and local-athena reports exports them")
 	fs.StringVar(&c.alertReportKeep, "alert-report-keep", "off", "with --alert-report-dir: remove each report from the folder once it is this old, an `age` such as 30d or 12h; only files named as reports are go, incident-….html and .md (off keeps every one)")
 	fs.StringVar(&c.alertLink, "alert-link", "", "with --notify: the web UI's `address` as those who get the messages reach it, such as https://athena.example.com:8643/: each alert and digest then links to the dashboard there, at the moment and the table it is about, and to the report --alert-report-dir kept of it; or off (default: the team address, with --team). The links hold no token: people open them with their own link or sign-in")
 	fs.StringVar(&c.digest, "digest", "", "with --follow and --notify: send a summary of the last day to the webhooks each day at this `time`, HH:MM on this machine's clock, or in a time zone: '09:00 Europe/Berlin'")
@@ -435,7 +437,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.teamURL, "team-url", "", "with --team: the team `address` as browsers reach it, such as https://athena.example.com:8643/, when it isn't this computer's own: by a DNS name, through a proxy or in a container. Teammates' links, alerts' links, the self-signed certificate and single sign-on go by it (default: this computer's address on the network)")
 	fs.StringVar(&c.teamCert, "team-cert", "", "with --team: the certificate `file` (PEM) to serve, from your CA or mkcert, say, with --team-key (default: a self-signed one kept in --team-dir, whose fingerprint is printed for teammates to check)")
 	fs.StringVar(&c.teamKey, "team-key", "", "with --team-cert: its private key `file` (PEM)")
-	fs.StringVar(&c.teamDir, "team-dir", team.DefaultDir(), "`folder` the team list, its access log and the self-signed certificate are kept in")
+	fs.StringVar(&c.teamDir, "team-dir", team.DefaultDir(), "`folder` the team list, its access log and the self-signed certificate are kept in; --encrypt-cache encrypts the list and the log")
 	fs.StringVar(&c.ssoIssuer, "sso-issuer", "", "with --team: sign teammates in with single sign-on, from this OpenID Connect `issuer` (Okta, Entra ID, Google and the like: see the README), as the email address the team list has for them (team add NAME --email ADDRESS); people with no address keep using links")
 	fs.StringVar(&c.ssoClientID, "sso-client-id", "", "with --sso-issuer: the client `id` the provider gave local-athena's app")
 	fs.StringVar(&c.ssoClientSecret, "sso-client-secret", "", "with --sso-issuer: where the app's client `secret` comes from: env:NAME or a file holding it (never the secret itself, which ps would show); leave it out for a provider that takes PKCE alone")
@@ -586,6 +588,10 @@ func run(args []string) error {
 			return runToken(args[1:], os.Stdout)
 		case "queries":
 			return runQueries(args[1:], os.Stdout)
+		case "reports":
+			return runReports(args[1:], os.Stdout)
+		case "settings":
+			return runSettings(args[1:], os.Stdin, os.Stdout)
 		case "version":
 			fmt.Println("local-athena", version)
 			return nil
@@ -866,11 +872,6 @@ func runMain(args []string, mode string) error {
 			notifier.Close(ctx)
 		}()
 	}
-	reports, err := newAlertReports(reportSpec, c.alertReportDir, targets, notifier, links)
-	if err != nil {
-		return err
-	}
-	defer reports.close() // before the notifier closes
 	if c.encrypt.On {
 		// Before the key is read: it may be about to change.
 		release, err := holdKey(c.cacheDir)
@@ -883,6 +884,11 @@ func runMain(args []string, mode string) error {
 	if err != nil {
 		return err
 	}
+	reports, err := newAlertReports(reportSpec, c.alertReportDir, enc, targets, notifier, links)
+	if err != nil {
+		return err
+	}
+	defer reports.close() // before the notifier closes
 	var saved *queries.Store
 	if !c.command() && !c.keepPreview || c.report || c.trace { // the others run none
 		if saved, err = openSaved(c.queries, c.cacheDir, c.teamDir, enc); err != nil {
@@ -1009,7 +1015,7 @@ func runMain(args []string, mode string) error {
 		}
 		opts.Routes = rs
 	}
-	if opts.Hide, err = c.openHide(opts.Routes); err != nil {
+	if opts.Hide, err = c.openHide(opts.Routes, enc); err != nil {
 		return err
 	}
 	opts.HideOff = opts.Hide == nil
@@ -1257,7 +1263,7 @@ func runMain(args []string, mode string) error {
 	if opts.IPRanges, err = openIPRanges(c.ipranges, c.cacheDir); err != nil {
 		return err
 	}
-	if opts.Allowlist, err = c.openAllowlist(engine.AllowlistOptions(opts.IPRanges, opts.GeoIP)); err != nil {
+	if opts.Allowlist, err = c.openAllowlist(engine.AllowlistOptions(opts.IPRanges, opts.GeoIP), enc); err != nil {
 		return err
 	}
 	// The web UI's redacted copies are labelled with a key of this user's
@@ -1440,7 +1446,7 @@ func runMain(args []string, mode string) error {
 		return k.Age, k.Bytes, err
 	}
 	srv.MetricsToken, srv.Version = metricsToken, version
-	srv.ReportDir = reports.served()
+	srv.Reports = reports.served()
 	srv.ReportKeep, srv.ReportRule = reportSpec.keep, reportRules(c.alerts)
 	switch strings.ToLower(strings.TrimSpace(c.whois)) {
 	case "", "on":
@@ -2285,19 +2291,19 @@ func pruneCache(cacheDir string, maxAge time.Duration, db string, keepDirs []str
 }
 
 // openAllowlist reads the --allowlist file: nil when it is off.
-func (c *cli) openAllowlist(o allowlist.Options) (*allowlist.File, error) {
-	path := strings.TrimSpace(c.allowlist)
-	if path == "" || strings.EqualFold(path, "off") {
-		return nil, nil
+func (c *cli) openAllowlist(o allowlist.Options, enc *encryption) (*allowlist.File, error) {
+	path, abs, err := allowlistPath(c.allowlist)
+	if err != nil || abs == "" {
+		return nil, err
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return nil, fmt.Errorf("--allowlist %s: %w", path, err)
+	if o.Seal, err = enc.settings(abs, allowlist.DefaultPath(), c.cacheDir, allowPurpose); err != nil {
+		return nil, err
 	}
 	f, err := allowlist.Open(abs, o)
 	if err != nil {
-		return nil, fmt.Errorf("--allowlist: %w", err)
+		return nil, settingsProblem("--allowlist", "leave nobody out", abs, err)
 	}
+	c.encryptSettings(f, "allowlist", enc)
 	l, _ := f.Current()
 	switch {
 	case !l.Empty():
@@ -2313,35 +2319,29 @@ func (c *cli) openAllowlist(o allowlist.Options) (*allowlist.File, error) {
 }
 
 // openHide reads the --hide-paths file: nil when hiding is off.
-func (c *cli) openHide(rs *routes.Set) (*hidepaths.File, error) {
-	path, def := strings.TrimSpace(c.hidePaths), hidepaths.DefaultPath()
-	mounted := os.Getenv("LOCAL_ATHENA_CONTAINER") != ""
-	switch {
-	case strings.EqualFold(path, "off"):
-		return nil, nil
-	case path == "" && c.hideGiven:
+func (c *cli) openHide(rs *routes.Set, enc *encryption) (*hidepaths.File, error) {
+	if strings.TrimSpace(c.hidePaths) == "" && c.hideGiven {
 		return nil, errors.New("--hide-paths: name the file, or off")
-	case path == "" || path == def:
-		if mounted { // a container keeps only its cache folder
-			def = filepath.Join(c.cacheDir, "hide-paths.txt")
-		}
-		if path = def; path == "" {
-			return nil, nil // no config folder
-		}
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return nil, fmt.Errorf("--hide-paths %s: %w", path, err)
+	mounted := os.Getenv("LOCAL_ATHENA_CONTAINER") != ""
+	path, abs, def, err := hidePath(c.hidePaths, c.cacheDir, mounted)
+	if err != nil || abs == "" {
+		return nil, err
 	}
 	if c.hideGiven {
 		if _, err := os.Stat(abs); errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("--hide-paths %s: there is no such file, so nothing would be hidden; make it, with a pattern such as /patients/* on each line", path)
 		}
 	}
-	f, err := hidepaths.Open(abs, rs, mounted)
+	seal, err := enc.settings(abs, def, c.cacheDir, hidePurpose)
 	if err != nil {
-		return nil, fmt.Errorf("--hide-paths: %w", err)
+		return nil, err
 	}
+	f, err := hidepaths.OpenSealed(abs, rs, mounted, seal)
+	if err != nil {
+		return nil, settingsProblem("--hide-paths", "hide nothing", abs, err)
+	}
+	c.encryptSettings(f, "hide-paths", enc)
 	r := f.Rules()
 	switch {
 	case r.Active() && r.Strict:

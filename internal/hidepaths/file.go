@@ -13,6 +13,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/private"
 	"github.com/pcmerc/local-athena/internal/routes"
+	"github.com/pcmerc/local-athena/internal/settings"
 )
 
 // A File is a file of rules, read again when asked. Someone who could
@@ -21,9 +22,12 @@ type File struct {
 	path   string
 	routes *routes.Set
 	mount  bool
+	seal   settings.Seal
 
 	mu  sync.Mutex
 	cur *Rules
+	// sealed: it is encrypted, or would be if it were there.
+	sealed bool
 }
 
 // Open reads the rules in the file at path, for an app with these routes
@@ -31,11 +35,34 @@ type File struct {
 // It must be the user's own or root's, unless this is a container (mount),
 // where whoever started it put the file there, as a user it doesn't know.
 func Open(path string, rs *routes.Set, mount bool) (*File, error) {
-	f := &File{path: path, routes: rs, mount: mount}
+	return OpenSealed(path, rs, mount, settings.Seal{})
+}
+
+// OpenSealed is Open for a file that may be, or is to be, encrypted.
+func OpenSealed(path string, rs *routes.Set, mount bool, seal settings.Seal) (*File, error) {
+	f := &File{path: path, routes: rs, mount: mount, seal: seal}
 	if err := f.Reload(); err != nil {
 		return nil, err
 	}
 	return f, nil
+}
+
+// Encrypt encrypts the file if it is in plain text and to be encrypted: done
+// says that it was. When it can't be, it goes on in plain text.
+func (f *File) Encrypt() (done bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if done, err = f.seal.TakeOver(f.path); done {
+		f.sealed = true
+	}
+	return done, err
+}
+
+// Sealed reports whether the file is encrypted, or would be if it were there.
+func (f *File) Sealed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sealed
 }
 
 // Path is where the file is.
@@ -65,10 +92,10 @@ func (f *File) Reload() error {
 }
 
 func (f *File) reload() error {
-	b, err := f.read()
+	c, err := f.read()
 	var r *Rules
 	if err == nil {
-		r, err = Parse(b, f.routes)
+		r, err = Parse(c.text, f.routes)
 	}
 	if err == nil && f.cur.Active() && !r.Active() {
 		err = ErrFewer
@@ -76,39 +103,44 @@ func (f *File) reload() error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", f.path, err)
 	}
-	f.cur = r
+	f.cur, f.sealed = r, c.sealed
 	return nil
 }
 
-func (f *File) read() ([]byte, error) {
-	fh, err := os.Open(f.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer fh.Close()
-	b, _, err := f.readFrom(fh)
-	return b, err
+// content is what was in the file: raw as it is on disk, and text as it reads.
+type content struct {
+	raw, text []byte
+	sealed    bool // it is encrypted, or would be if it were there
+	fi        fs.FileInfo
 }
 
-func (f *File) readFrom(fh *os.File) ([]byte, fs.FileInfo, error) {
-	fi, err := fh.Stat()
+func (f *File) read() (content, error) {
+	fh, err := os.Open(f.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return content{sealed: f.seal.New()}, nil
+	}
 	if err != nil {
-		return nil, nil, err
+		return content{}, err
 	}
-	if err := f.trusted(fi); err != nil {
-		return nil, nil, err
+	defer fh.Close()
+	return f.readFrom(fh)
+}
+
+func (f *File) readFrom(fh *os.File) (c content, err error) {
+	if c.fi, err = fh.Stat(); err != nil {
+		return c, err
 	}
-	b, err := io.ReadAll(io.LimitReader(fh, MaxBytes+1))
-	if err != nil {
-		return nil, nil, err
+	if err := f.trusted(c.fi); err != nil {
+		return c, err
 	}
-	if len(b) > MaxBytes {
-		return nil, nil, fmt.Errorf("larger than %d KiB", MaxBytes>>10)
+	if c.raw, err = io.ReadAll(io.LimitReader(fh, MaxBytes+settings.Overhead)); err != nil {
+		return c, err
 	}
-	return b, fi, nil
+	c.text, c.sealed, err = f.seal.Open(c.raw)
+	if err == nil && len(c.text) > MaxBytes {
+		err = fmt.Errorf("larger than %d KiB", MaxBytes>>10)
+	}
+	return c, err
 }
 
 // trusted checks the open file and the folder it is in, which whoever can
@@ -169,7 +201,11 @@ func (f *File) Add(patterns ...string) (added int, err error) {
 	if n := len(f.cur.lines); n+len(lines) > MaxRules {
 		return 0, fmt.Errorf("%s has %d patterns already, and there can be %d", f.path, n, MaxRules)
 	}
-	if err := f.appendLines(lines); err != nil {
+	write := f.appendLines
+	if f.sealed {
+		write = f.addSealed
+	}
+	if err := write(lines); err != nil {
 		return 0, err
 	}
 	return len(lines), f.reload()
@@ -205,17 +241,25 @@ func (f *File) Change(line int, was, to string) error {
 	}
 
 	// In place, as Add does: the file stays what and where it is, with its
-	// owner and mode, also where it alone is mounted in a container.
-	fh, err := os.OpenFile(f.path, os.O_RDWR, 0)
+	// owner and mode, also where it alone is mounted in a container. An
+	// encrypted one, local-athena's own, is written whole instead.
+	mode := os.O_RDWR
+	if f.sealed {
+		mode = os.O_RDONLY
+	}
+	fh, err := os.OpenFile(f.path, mode, 0)
 	if err != nil {
 		return fmt.Errorf("nothing was changed, as the file can't be written: %w. Change line %d of it yourself", err, line)
 	}
 	defer fh.Close()
-	old, fi, err := f.readFrom(fh)
+	old, err := f.readFrom(fh)
 	if err != nil {
 		return err
 	}
-	lines := strings.Split(string(old), "\n")
+	if old.sealed != f.sealed {
+		return ErrChanged
+	}
+	lines := strings.Split(string(old.text), "\n")
 	at := func(i int) (string, *entry) {
 		text := lines[i]
 		if i == 0 {
@@ -267,13 +311,23 @@ func (f *File) Change(line int, was, to string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", f.path, err)
 	}
+	if old.sealed {
+		fh.Close() // Windows replaces no open file
+		if err := f.seal.Write(f.path, old.raw, b); errors.Is(err, settings.ErrChanged) {
+			return ErrChanged
+		} else if err != nil {
+			return fmt.Errorf("nothing was changed: writing %s: %w", f.path, err)
+		}
+		f.cur = r
+		return nil
+	}
 	if n, err := fh.Stat(); err != nil {
 		return err
-	} else if n.Size() != fi.Size() || !n.ModTime().Equal(fi.ModTime()) {
+	} else if n.Size() != old.fi.Size() || !n.ModTime().Equal(old.fi.ModTime()) {
 		return ErrChanged // by an editor, or another local-athena, just now
 	}
 	if err := overwrite(fh, b); err != nil {
-		if e := overwrite(fh, old); e != nil {
+		if e := overwrite(fh, old.raw); e != nil {
 			return fmt.Errorf("writing %s, which may have lines missing now: look at it: %w", f.path, err)
 		}
 		return fmt.Errorf("nothing was changed: writing %s: %w", f.path, err)
@@ -305,6 +359,39 @@ func (f *File) Try(line string) (*Rules, error) {
 		return nil, err
 	}
 	return Parse([]byte(line), f.routes)
+}
+
+// addSealed is appendLines for an encrypted file, which is written whole: it
+// makes the file where there is none. What another local-athena adds at the
+// same time stays.
+func (f *File) addSealed(lines []string) error {
+	for range settings.Tries {
+		c, err := f.read()
+		if err != nil {
+			return err
+		}
+		if !c.sealed {
+			return ErrChanged // somebody put a plain one there just now
+		}
+		text := string(c.text)
+		switch {
+		case text == "":
+			text = header
+		case !strings.HasSuffix(text, "\n"):
+			text += "\n"
+		}
+		text += strings.Join(lines, "\n") + "\n"
+		if len(text) > MaxBytes {
+			return fmt.Errorf("%s would be larger than %d KiB", f.path, MaxBytes>>10)
+		}
+		switch err := f.seal.Write(f.path, c.raw, []byte(text)); {
+		case err == nil:
+			return nil
+		case !errors.Is(err, settings.ErrChanged):
+			return fmt.Errorf("nothing was hidden, as the file can't be written: %w", err)
+		}
+	}
+	return ErrChanged
 }
 
 // appendLines writes lines at the file's end, in one write, so a file kept

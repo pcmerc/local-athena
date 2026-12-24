@@ -1,25 +1,27 @@
 package server
 
 import (
-	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"net/http"
-	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/kept"
+	"github.com/pcmerc/local-athena/internal/sealed"
 )
 
 // Kept reports: the incident reports that go with alerts and the digest, in
-// ReportDir (--alert-report-dir), listed in the page (#reports) and opened
-// there by name (#report=NAME), as the messages link to them. Everyone who
-// can see the dashboards, which is what the reports are of, can open one:
+// Reports (--alert-report-dir; see the kept package), listed in the page
+// (#reports) and opened there by name (#report=NAME), as the messages link to
+// them. Everyone who can see the dashboards, which is what the reports are of,
+// can open one:
 //
 //   - GET /api/reports lists them, the newest first, by what their names say;
 //   - GET /api/reports/NAME says whether it is there, how large and from
@@ -28,17 +30,9 @@ import (
 //     it, is the report itself, for a frame in the page;
 //   - DELETE /api/reports/NAME removes it, for whoever runs local-athena.
 //
-// Only a file with a report's name, straight in the folder, is served or
-// removed: no other file, no link, no folder. What is in it is shown with no script, as
-// a page of no origin: the folder may be shared with others, and what they
-// put there must not act as this page.
-
-// reportName is what a kept report is called: incident-, then what the page
-// and --alert-report make of the table, the range and the rule.
-var reportName = regexp.MustCompile(`^incident-[A-Za-z0-9][A-Za-z0-9._-]{0,220}\.(html|md)$`)
-
-// IsReportName is whether the web UI opens a kept report called name.
-func IsReportName(name string) bool { return reportName.MatchString(name) }
+// Only reports are served or removed: no other file, no link, no folder. What
+// is in one is shown with no script, as a page of no origin: the folder may be
+// shared with others, and what they put there must not act as this page.
 
 // reportCSP is the policy a kept report is shown under. A click on its link
 // to the dashboard may take the whole tab there.
@@ -97,56 +91,28 @@ func (s *Server) reportList(r *http.Request) (any, error) {
 		Reports []listedReport `json:"reports"`
 		// More are older ones left out, past maxReports.
 		More int `json:"more,omitempty"`
+		// Locked are encrypted ones that can't be read, without the key they
+		// have; Sealed says that there is one here.
+		Locked int  `json:"locked,omitempty"`
+		Sealed bool `json:"sealed,omitempty"`
 		// KeepSeconds is how long each is kept, 0 for good.
 		KeepSeconds int64 `json:"keep_seconds"`
 	}{Reports: []listedReport{}, KeepSeconds: int64(s.ReportKeep / time.Second)}
-	if s.ReportDir == "" {
+	if s.Reports == nil {
 		return nil, errReportsOff
 	}
-	root, err := os.OpenRoot(s.ReportDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return out, nil
-	}
+	list, locked, err := s.Reports.List(r.Context())
 	if err != nil {
 		return nil, reportFailed("the list of reports", err)
 	}
-	defer root.Close()
-	d, err := root.Open(".")
-	if err != nil {
-		return nil, reportFailed("the list of reports", err)
+	out.Locked, out.Sealed = locked, s.Reports.Sealed()
+	if n := len(list); n > maxReports {
+		list, out.More = list[:maxReports], n-maxReports
 	}
-	defer d.Close()
-	for {
-		names, err := d.Readdirnames(1000)
-		for _, name := range names {
-			if !IsReportName(name) {
-				continue
-			}
-			// Not through a link, and one that has just gone is not there.
-			if fi, err := root.Lstat(name); err == nil && fi.Mode().IsRegular() {
-				out.Reports = append(out.Reports, listedReport{Name: name, Size: fi.Size(), At: fi.ModTime().UTC()})
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err == nil {
-			err = r.Context().Err()
-		}
-		if err != nil {
-			return nil, reportFailed("the list of reports", err)
-		}
-	}
-	slices.SortFunc(out.Reports, func(a, b listedReport) int {
-		return cmp.Or(b.At.Compare(a.At), strings.Compare(a.Name, b.Name))
-	})
-	if n := len(out.Reports); n > maxReports {
-		out.Reports, out.More = out.Reports[:maxReports], n-maxReports
-	}
-	for i, l := range out.Reports {
+	for _, l := range list {
 		n := s.reportNamed(l.Name)
 		n.Size, n.At = l.Size, l.At
-		out.Reports[i] = n
+		out.Reports = append(out.Reports, n)
 	}
 	return out, nil
 }
@@ -157,47 +123,27 @@ var errReportsOff = &apiError{http.StatusNotFound, "this local-athena keeps no r
 // errReportGone: a report's name, and no such report.
 var errReportGone = &apiError{http.StatusNotFound, "that report isn't here any more: it was deleted, moved or renamed since it was made", "report"}
 
-// openReport opens the kept report called name.
-func (s *Server) openReport(name string) (*os.File, fs.FileInfo, error) {
-	if s.ReportDir == "" {
-		return nil, nil, errReportsOff
-	}
-	gone := errReportGone
-	if !IsReportName(name) {
-		return nil, nil, &apiError{http.StatusNotFound, "that isn't the name of a report: open the link in the message again, all of it", "report"}
-	}
-	// A root, so that nothing outside the folder is reached whatever is in it.
-	root, err := os.OpenRoot(s.ReportDir)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, gone
+// errReportLocked: it isn't here, or it is one of those that can't be read.
+var errReportLocked = &apiError{http.StatusNotFound, "that report can't be read: it was deleted, or it is encrypted with a key this local-athena doesn't have (--encrypt-cache)", "report"}
+
+// reportError is what the page is told when the report called name can't be
+// had: that there is none, or only that it can't be read.
+func (s *Server) reportError(name string, err error) error {
+	switch {
+	case s.Reports == nil:
+		return errReportsOff
+	case !kept.IsName(name):
+		return &apiError{http.StatusNotFound, "that isn't the name of a report: open the link in the message again, all of it", "report"}
+	case errors.Is(err, fs.ErrNotExist):
+		if _, locked, err := s.Reports.List(context.Background()); err == nil && locked > 0 {
+			return errReportLocked
 		}
-		return nil, nil, reportFailed("that report", err)
+		return errReportGone
+	case errors.Is(err, sealed.ErrKey):
+		log.Printf("kept reports: %v", err)
+		return errReportLocked
 	}
-	defer root.Close()
-	fi, err := root.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && !fi.Mode().IsRegular() {
-		return nil, nil, gone
-	}
-	if err != nil {
-		return nil, nil, reportFailed("that report", err)
-	}
-	f, err := root.Open(name)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, gone
-		}
-		return nil, nil, reportFailed("that report", err)
-	}
-	if fi, err = f.Stat(); err != nil {
-		f.Close()
-		return nil, nil, reportFailed("that report", err)
-	}
-	if !fi.Mode().IsRegular() {
-		f.Close()
-		return nil, nil, gone
-	}
-	return f, fi, nil
+	return reportFailed("that report", err)
 }
 
 // reportFailed says that what, a report or the list of them, can't be read,
@@ -210,43 +156,31 @@ func reportFailed(what string, err error) error {
 
 // reportInfo is a kept report's name, size and time.
 func (s *Server) reportInfo(r *http.Request) (any, error) {
-	f, fi, err := s.openReport(r.PathValue("name"))
-	if err != nil {
-		return nil, err
+	name := r.PathValue("name")
+	if s.Reports == nil {
+		return nil, errReportsOff
 	}
-	f.Close()
+	k, err := s.Reports.Get(name)
+	if err != nil {
+		return nil, s.reportError(name, err)
+	}
 	return struct {
 		Name string    `json:"name"`
 		Size int64     `json:"size"`
 		At   time.Time `json:"at"`
-	}{fi.Name(), fi.Size(), fi.ModTime().UTC()}, nil
+	}{k.Name, k.Size, k.At}, nil
 }
 
 // reportDelete removes a kept report for good.
 func (s *Server) reportDelete(r *http.Request) (any, error) {
 	name := r.PathValue("name")
-	if s.ReportDir == "" {
+	if s.Reports == nil {
 		return nil, errReportsOff
 	}
-	if !IsReportName(name) {
+	if !kept.IsName(name) {
 		return nil, &apiError{http.StatusNotFound, "that isn't the name of a report", "report"}
 	}
-	root, err := os.OpenRoot(s.ReportDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, errReportGone
-	}
-	if err == nil {
-		defer root.Close()
-		// As for opening one: a link or a folder is no report, whatever its name.
-		var fi fs.FileInfo
-		if fi, err = root.Lstat(name); err == nil && !fi.Mode().IsRegular() {
-			return nil, errReportGone
-		}
-	}
-	if err == nil {
-		err = root.Remove(name)
-	}
-	switch {
+	switch err := s.Reports.Delete(name); {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, errReportGone
 	case err != nil:
@@ -264,11 +198,17 @@ func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
+	name := r.PathValue("name")
 	err := s.check(r, r.PostForm.Get("token"), anyone)
-	var f *os.File
-	var fi fs.FileInfo
+	if err == nil && s.Reports == nil {
+		err = errReportsOff
+	}
+	var k kept.Report
+	var f io.ReadCloser
 	if err == nil {
-		f, fi, err = s.openReport(r.PathValue("name"))
+		if k, f, err = s.Reports.Open(name); err != nil {
+			err = s.reportError(name, err)
+		}
 	}
 	if err != nil {
 		status, msg, _ := errorReply(err)
@@ -278,14 +218,14 @@ func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	if strings.HasSuffix(fi.Name(), ".md") {
+	if strings.HasSuffix(k.Name, ".md") {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 	}
 	h.Set("Content-Security-Policy", reportCSP)
 	h.Set("X-Frame-Options", "SAMEORIGIN")
-	h.Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
+	h.Set("Content-Length", strconv.FormatInt(k.Size, 10))
 	if r.PostForm.Get("download") == "1" {
-		h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fi.Name()))
+		h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, k.Name))
 	}
-	_, _ = io.Copy(w, io.LimitReader(f, fi.Size()))
+	_, _ = io.Copy(w, io.LimitReader(f, k.Size))
 }

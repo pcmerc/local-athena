@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/pcmerc/local-athena/internal/sealed"
+	"github.com/pcmerc/local-athena/internal/settings"
 )
 
 // RekeyLog gives the lines of the encrypted access log in dir the new key,
@@ -124,6 +125,27 @@ func rekeyLogFile(path string, c *sealed.Change, look bool, n map[sealed.State]i
 	}
 	return os.Rename(tmp.Name(), path)
 }
+
+// RekeyList gives the encrypted team list in dir the new key, and says which
+// it had. With look nothing is written.
+func RekeyList(dir string, c *sealed.Change, look bool) (sealed.State, error) {
+	if !look {
+		unlock, err := (&Store{dir: dir}).lock()
+		if err != nil {
+			return sealed.Unknown, err
+		}
+		defer unlock()
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return sealed.Unknown, err
+	}
+	defer root.Close()
+	return c.File(root, peopleFile, "", look)
+}
+
+// HasSealedList reports whether the team list in dir is encrypted.
+func HasSealedList(dir string) bool { return settings.IsSealed(filepath.Join(dir, peopleFile)) }
 
 // HasSealedLog reports whether there is an encrypted access log in dir.
 func HasSealedLog(dir string) bool {

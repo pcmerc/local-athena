@@ -19,9 +19,10 @@
 #            /patients/*, text, such as text MRN-\d+, or IP addresses (see "Hidden paths" and "Hidden text
 #            and addresses" in the README). Without one, Hide on the dashboard keeps its own. To draft one:
 #            docker compose run --rm -T local-athena hide > hide-paths.txt
-#   LOG_CACHE_KEY  encrypts what is kept of the logs in the "cache" volume, and the notes, saved queries
-#            and team access log there, with this key of 32 characters or more. Keep a copy of it: they
-#            can't be read without it (see "An encrypted cache with Docker Compose" in the README). To
+#   LOG_CACHE_KEY  encrypts what is kept of the logs in the "cache" volume, and the notes, saved queries,
+#            patterns to hide, allowlist, team list and access log there, and the reports in REPORTS, with
+#            this key of 32 characters or more. Keep a copy of it: they can't be read without it, and
+#            local-athena doesn't start (see "An encrypted cache with Docker Compose" in the README). To
 #            make one:
 #            echo "LOG_CACHE_KEY=$(openssl rand -base64 32)" >> .env
 #            Don't just put another one here later: cache rekey changes the key (see there too)
@@ -61,6 +62,8 @@
 #   REPORTS       a folder on this machine to keep those reports in, such as ./reports. On Linux, make it
 #                 first, for your group to share with the container, and say which group that is:
 #                   mkdir -p reports && chmod 2770 reports && echo "REPORTS_GROUP=$(id -g)" >> .env
+#                 With LOG_CACHE_KEY they are encrypted: open them on the dashboard, or see "Encrypted
+#                 reports" in the README
 #   REPORTS_KEEP  how long to keep each report there: 30d, 12h (for good unless you say)
 #   SMTP_HOST, SMTP_FROM, SMTP_USER, SMTP_PASSWORD
 #                 the mail server for email:, as smtp.example.com:587, and who it is sent as

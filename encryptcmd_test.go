@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/server"
+	"github.com/pcmerc/local-athena/internal/settings"
 	"github.com/pcmerc/local-athena/internal/team"
 )
 
@@ -179,15 +181,23 @@ func TestTeamEncrypted(t *testing.T) {
 		}
 		return b.String()
 	}
-	run("add", "ann")
+	refused := func(args ...string) {
+		t.Helper()
+		var b bytes.Buffer
+		if err := runTeam(append(args, "--team-dir", dir), &b); !errors.Is(err, settings.ErrLocked) || b.Len() > 0 {
+			t.Errorf("%s without the key: %v\n%s", args[0], err, &b)
+		}
+	}
+	for _, args := range [][]string{{"add", "ann"}, {"list"}, {"log"}, {"revoke", "ann"}} {
+		refused(args...)
+	}
+	const key = "--encrypt-cache=env:TEST_CACHE_KEY"
+	run("add", "ann", key)
+	if b, err := os.ReadFile(filepath.Join(dir, "people.json")); err != nil || bytes.Contains(b, []byte("ann")) {
+		t.Errorf("the team list: %v %q", err, b)
+	}
 	if out := run("log", "--encrypt-cache=env:TEST_CACHE_KEY"); !strings.Contains(out, "MRN-1") || !strings.Contains(out, "MRN-2") {
 		t.Errorf("log:\n%s", out)
-	}
-	if out := run("log"); out != "" {
-		t.Errorf("log without the key:\n%s", out)
-	}
-	if out := run("list"); !strings.Contains(out, "?") || strings.Contains(out, "never") {
-		t.Errorf("list without the key:\n%s", out)
 	}
 	if out := run("list", "--encrypt-cache=env:TEST_CACHE_KEY"); !strings.Contains(out, "just now") {
 		t.Errorf("list:\n%s", out)
@@ -198,9 +208,7 @@ func TestTeamEncrypted(t *testing.T) {
 		t.Errorf("log with the key from the environment:\n%s", out)
 	}
 	t.Setenv("LOCAL_ATHENA_ENCRYPT_CACHE", "")
-	if out := run("log"); out != "" {
-		t.Errorf("log with an empty setting:\n%s", out)
-	}
+	refused("log")
 }
 
 // A teammate's plain query with the name of an encrypted one of the owner's

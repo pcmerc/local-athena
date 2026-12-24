@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/kept"
 	"github.com/pcmerc/local-athena/internal/report"
 	"github.com/pcmerc/local-athena/internal/server"
 )
@@ -88,7 +89,7 @@ func (l alertLinks) digest(d *engine.Digest) string {
 // report is the link to the kept report called name, "" without an address
 // or for a name the page doesn't open.
 func (l alertLinks) report(name string) string {
-	if l.base == "" || !server.IsReportName(name) {
+	if l.base == "" || !kept.IsName(name) {
 		return ""
 	}
 	return l.base + "/#report=" + name
