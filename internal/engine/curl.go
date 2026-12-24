@@ -84,6 +84,9 @@ func (e *Engine) curlFor(ctx context.Context, f *found, rd *redact.Redactor) (*C
 	if !u.Valid || u.String == "" {
 		return nil, nil
 	}
+	if e.cantResend(method.String, u.String, u.String) {
+		return nil, ErrHidden
+	}
 	var c *Curl
 	if rd != nil {
 		c = redactCurl(rd, method.String, u.String)

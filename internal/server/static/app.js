@@ -484,6 +484,14 @@
       "Left out: " + (s.unknown || []).join("\n") + (s.files_unknown > (s.unknown || []).length ? "\n…" : "") + "\nStart with --log-format to read them as one kind of log.");
     if (s.files_skipped) add("unreadable files", fmtInt(s.files_skipped), "warn",
       (s.skipped || []).map(f => `${f.path}: ${f.reason}`).join("\n"));
+    if (s.hide_problem) add("", "paths to hide: a problem", "warn", s.hide_problem);
+    const hp = info.hide_paths;
+    if (hp && hp.can_add) {
+      stats.append(el("button", { class: "btn ghost tiny", type: "button", id: "hide-btn", text: !hp.active ? "Hide paths…" : hp.strict ? "Hidden paths: strict…" : `Hidden paths: ${fmtInt(hp.count)}…`,
+        title: "Request paths to keep out of sight, such as those with patient data in them: which are hidden, and hiding more", onclick: () => openHide("") }));
+    } else if (hp && hp.active) {
+      add("", "some paths hidden", "", "The person running local-athena hides some request paths: they read as {hidden} everywhere here, and their requests still count");
+    }
     if (info.keep_preview) {
       stats.append(el("button", { class: "btn ghost tiny", type: "button", id: "keep-btn", text: "Keep…",
         title: (info.keep ? `This run keeps ${keepWords(info.keep)} (--keep ${keepFlag(info.keep)}). ` : "") +
@@ -3903,6 +3911,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // rowAct: a button of the panel's own on each row, when on says so.
     const acts = !!(p.rowAct && p.rowAct.on());
     if (acts) table.tHead.rows[0].append(el("th", { class: "act" }));
+    // Hide on each row that is a path.
+    const hideCol = canHide() && (p.key === "path" || p.id === "url_secrets") ? res.columns.indexOf("path") : -1;
+    if (hideCol >= 0) table.tHead.rows[0].append(el("th", { class: "act" }));
     // Client and Whois buttons on each row that is a client.
     const whoisCol = p.key === "client_ip" || (p.rowKey && res.rows.some((r) => String(r[keyIdx]) === "client_ip"));
     if (whoisCol) table.tHead.rows[0].append(el("th", { class: "act" }));
@@ -3944,6 +3955,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const b = p.rowAct.button(res, r);
         tr.append(b ? el("td", { class: "act" }, b) : el("td", { class: "act" }));
       }
+      if (hideCol >= 0) tr.append(el("td", { class: "act" }, ...(canHideThis(r[hideCol]) ? [hideButton(String(r[hideCol]))] : [])));
       if (whoisCol) {
         // CloudTrail names an AWS service where it made the call: no address.
         const ip = key === "client_ip" && value != null && value !== "" && !/\.amazonaws\.com$|^AWS Internal$/.test(value) ? String(value) : "";
@@ -5088,6 +5100,114 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return b;
   }
 
+  // --------------------------------------------------------- hidden paths
+  // Paths that may hold what nobody should see here, patient data say, are
+  // written as {hidden} before anything is stored (--hide-paths). The
+  // person running local-athena can hide more from a path's row: the server
+  // suggests and checks the patterns, writes the line and reads the logs
+  // again. Showing one again takes editing the file, on purpose.
+  const hideDlg = $("hide-dlg");
+  let hidMore = false;
+  $("hide-close").addEventListener("click", () => hideDlg.close());
+  hideDlg.addEventListener("click", (e) => { if (e.target === hideDlg) hideDlg.close(); }); // the backdrop
+  // The page still has the path in it: in results, in the other views.
+  hideDlg.addEventListener("close", () => { if (hidMore) location.reload(); });
+  const canHide = () => !!(info && info.hide_paths && info.hide_paths.can_add);
+  const canHideThis = (v) => canHide() && v != null && v !== "" && v !== "-" && v !== "/" && !String(v).includes("{hidden}");
+  // The columns with a request's path, by log.
+  const REQUEST_PATHS = ["request_url", "path", "url", "uri", "key", "http_url"];
+  function hideButton(path, cls = "btn ghost tiny") {
+    const b = el("button", { class: cls, type: "button", text: "Hide…", title: "Hide paths like this one: they read as {hidden}, and their requests still count" });
+    b.addEventListener("click", (e) => { e.stopPropagation(); openHide(path); });
+    return b;
+  }
+
+  async function openHide(path) {
+    const body = $("hide-body");
+    body.replaceChildren(el("p", { class: "muted", role: "status", text: "Reading the patterns…" }));
+    if (!hideDlg.open) hideDlg.showModal();
+    let r;
+    try {
+      r = await api("/api/hidden-paths", { path });
+    } catch (e) {
+      body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    const pat = el("input", { type: "text", maxlength: "1000", spellcheck: "false", autocomplete: "off", placeholder: "/patients/*", "aria-label": "Pattern of the paths to hide" });
+    if (r.suggest.length) pat.value = r.suggest[0].pattern;
+    const picks = r.suggest.map((x, i) => {
+      const radio = el("input", { type: "radio", name: "hide-pick" });
+      radio.checked = i === 0;
+      radio.addEventListener("change", () => { pat.value = x.pattern; });
+      return el("label", {}, radio, el("span", {}, el("code", { text: x.pattern }), el("span", { class: "muted" }, " reads as ", el("code", { text: x.shown }))));
+    });
+    pat.addEventListener("input", () => { for (const l of picks) l.firstChild.checked = l.querySelector("code").textContent === pat.value.trim(); });
+    const add = el("button", { class: "btn", type: "submit", text: "Hide" });
+    const done = el("button", { class: "btn ghost", type: "button", text: path ? "Cancel" : "Close", onclick: () => hideDlg.close() });
+    const status = el("p", { class: "muted", role: "status" });
+    const form = el("form", { class: "allow-form" }, pat, el("div", { class: "row" }, add, done));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!pat.value.trim()) { pat.focus(); return; }
+      add.disabled = pat.disabled = done.disabled = true;
+      status.className = "muted";
+      status.textContent = "Hiding it, and reading the logs again…";
+      try {
+        const a = await api("/api/hidden-paths/add", { pattern: pat.value });
+        if (a.added) {
+          hidMore = true;
+          forgetPaths();
+        }
+        status.textContent = a.added ? `Hidden from now on. The logs were read again: ${plural(a.stats.rows, "row", "rows")} in ${fmtMs(a.stats.load_seconds * 1000)}. Close loads the page anew, without what it still shows.` :
+          `That pattern is in ${a.file} already.`;
+        if (a.stats.hide_problem) form.after(el("div", { class: "dlg-warn", role: "alert", text: sentence(a.stats.hide_problem) }));
+        add.remove();
+        done.textContent = "Close";
+        done.disabled = false;
+        done.focus();
+        if (hidMore && !hideDlg.open) { // closed meanwhile
+          location.reload();
+          return;
+        }
+        // The list with the new one; without it, the message says enough.
+        api("/api/hidden-paths", {}).then((now) => list.replaceChildren(...listOf(now)), () => {});
+      } catch (err) {
+        status.className = "panel-error";
+        status.textContent = sentence(err.message);
+        add.disabled = pat.disabled = done.disabled = false;
+      }
+    });
+    const listOf = (r) => !r.rules.length ? [el("p", { class: "muted", text: r.strict ? "No patterns of its own: strict hides every path your routes don't name." : "No paths are hidden yet." })] : [
+      el("div", { class: "table-wrap" }, el("table", { class: "mini allow-review" },
+        el("thead", {}, el("tr", {}, el("th", { class: "n", text: "Line" }), el("th", { text: "Hides" }), el("th", { text: "Reads as" }))),
+        el("tbody", {}, ...r.rules.map((x) => el("tr", {}, el("td", { class: "n", text: String(x.line) }),
+          el("td", {}, el("code", { text: x.pattern })), el("td", {}, el("code", { text: x.shown }))))))),
+      ...(r.strict ? [el("p", { class: "muted", text: "And strict: every path your routes (--routes) don't name is hidden too." })] : [])];
+    const list = el("div", {}, ...listOf(r));
+    const problem = info.stats && info.stats.hide_problem;
+    body.replaceChildren(
+      ...(problem ? [el("div", { class: "dlg-warn", role: "alert", text: sentence(problem) })] : []),
+      ...(path ? [el("p", {}, "Hide ", el("code", { text: visible(path) }), " and the paths like it?")] : []),
+      el("p", {}, "A hidden path is written as {hidden} before it is stored, with its query string and its referrer: no view, SQL, download, report or alert here has it any more. Its requests still count in the traffic, errors, latency and alerts."),
+      ...(picks.length > 1 ? [el("div", { class: "hide-picks", role: "radiogroup", "aria-label": "Suggested patterns" }, ...picks)] : []),
+      form, status,
+      el("div", { class: "dlg-warn", text: "Leave names, record numbers and the like out of the pattern: it is kept as you write it. * is everything beneath, {id} any one part." }),
+      el("p", { class: "muted", text: "The logs are read again, which takes about as long as the first time. Your log files aren't changed, nor are downloads of them and reports made before now: those still have the path." }),
+      list,
+      el("p", { class: "muted" }, "Kept in ", el("code", { text: r.file }), ". To show paths again, take their line out of it."));
+    pat.focus();
+  }
+
+  // forgetPaths drops the filters on a path that this page and its address
+  // have: it may be the one hidden just now.
+  function forgetPaths() {
+    dashHistory = [];
+    if (!dash.filter.path) return;
+    const { path, ...filter } = dash.filter;
+    dash = { ...dash, filter };
+    saveDash();
+  }
+
   // ---------------------------------------------------------------- whois
   // Whois asks the address's internet registry who holds it: the one
   // lookup that sends anything about the logs off this machine, so only
@@ -6160,6 +6280,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${who ? " · " + who : ""}`, d.request.sql);
     if (d.client) req.querySelector(".panel-head").append(clientButton(String(d.client), "btn ghost small"));
     if (d.client && whoisOn()) req.querySelector(".panel-head").append(whoisButton(String(d.client), "btn ghost small"));
+    const path = canHide() && REQUEST_PATHS.map((c) => row[res.columns.indexOf(c)]).find(Boolean);
+    if (canHideThis(path)) req.querySelector(".panel-head").append(hideButton(String(path), "btn ghost small"));
     for (const text of traceWarnings(d)) req.append(el("p", { class: "trace-warn", role: "note", text }));
     req.append(dl);
     if (d.curl) {

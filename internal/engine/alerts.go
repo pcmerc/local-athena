@@ -603,7 +603,9 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				newest       time.Time
 				measureErr   error
 			)
-			if r.Metric == "cost" {
+			if measureErr = e.ruleHidden(r.ruleRoute()); measureErr != nil {
+				// It would find no requests, and say all is well.
+			} else if r.Metric == "cost" {
 				k := key{t: t, w: r.Window, about: r.about()}
 				cn, seen := costCache[k]
 				if !seen {

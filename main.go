@@ -41,6 +41,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/cwlogs"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/notify"
@@ -231,6 +232,8 @@ type cli struct {
 	ipranges   string
 	queries    string
 	allowlist  string
+	hidePaths  string
+	hideGiven  bool // on the command line, not in the environment
 	loginPaths string
 	whois      string
 
@@ -358,6 +361,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.allowlist, "allowlist", allowlist.DefaultPath(), "`file` of known-good clients, which the suspicious clients, attack attempts and login abuse panels, the blocklist, the suspects alert and the digest leave out: an address or range a line, list:NAME (a crawler list), asn:N, path:/p, or ua:\"…\" with an address, and until:YYYY-MM-DD to end one; read again when it changes, and Known good… on the dashboard adds to it; off to turn it off")
+	fs.StringVar(&c.hidePaths, "hide-paths", hidepaths.DefaultPath(), "`file` of request paths to hide, such as those with patient data in them, a pattern a line: /patients/* (and all beneath it), /users/{id}/records, or strict, to show only the paths --routes names. They read as /patients/{hidden}, with their query strings and referrers, before anything is stored, so no view, SQL, export, report or alert has them; the requests still count. The log files aren't changed. A change reads the logs again, and Hide… on the dashboard adds to the file; off shows every path")
 	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins alert rule add them to /login, /signin, /session, /oauth/token and the like")
 	fs.StringVar(&c.whois, "whois", "on", "on: the web UI's Whois buttons look up who holds a client's address when you click one, sending that address (and nothing else) to its internet registry over HTTPS, at most 20 a minute, kept for a day under --cache-dir; off turns them off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
@@ -1134,6 +1138,10 @@ func runMain(args []string, mode string) error {
 		}
 		opts.Routes = rs
 	}
+	if opts.Hide, err = c.openHide(opts.Routes); err != nil {
+		return err
+	}
+	opts.HideOff = opts.Hide == nil
 	opts.Progress = func(p engine.LoadProgress) {
 		if !following.Load() { // a --follow check prints one line when it is done
 			progress(p)
@@ -1219,6 +1227,9 @@ func runMain(args []string, mode string) error {
 		}
 	}
 	printStats(st, opts, e.CacheCopy() != nil)
+	if st.Rebuilt == engine.HideRebuilt && e.HidePaths().Active() {
+		eprintf("note: the log files still have the paths that are hidden, as do copies of them under %s (S3 downloads, CloudWatch logs, caches of other sources) and reports saved before now.\n", c.cacheDir)
+	}
 	if c.keepPreview {
 		p, err := e.KeepPreview(ctx, keep.Age, keep.Bytes)
 		if err != nil {
@@ -2167,6 +2178,48 @@ func (c *cli) openAllowlist(o allowlist.Options) (*allowlist.File, error) {
 	return f, nil
 }
 
+// openHide reads the --hide-paths file: nil when hiding is off.
+func (c *cli) openHide(rs *routes.Set) (*hidepaths.File, error) {
+	path, def := strings.TrimSpace(c.hidePaths), hidepaths.DefaultPath()
+	mounted := os.Getenv("LOCAL_ATHENA_CONTAINER") != ""
+	switch {
+	case strings.EqualFold(path, "off"):
+		return nil, nil
+	case path == "" && c.hideGiven:
+		return nil, errors.New("--hide-paths: name the file, or off")
+	case path == "" || path == def:
+		if mounted { // a container keeps only its cache folder
+			def = filepath.Join(c.cacheDir, "hide-paths.txt")
+		}
+		if path = def; path == "" {
+			return nil, nil // no config folder
+		}
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("--hide-paths %s: %w", path, err)
+	}
+	if c.hideGiven {
+		if _, err := os.Stat(abs); errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("--hide-paths %s: there is no such file, so nothing would be hidden; make it, with a pattern such as /patients/* on each line", path)
+		}
+	}
+	f, err := hidepaths.Open(abs, rs, mounted)
+	if err != nil {
+		return nil, fmt.Errorf("--hide-paths: %w", err)
+	}
+	r := f.Rules()
+	switch {
+	case r.Active() && r.Strict:
+		eprintf("Hiding every path that --routes doesn't name, and %s, from %s\n", plural(r.Len(), "pattern"), abs)
+	case r.Active():
+		eprintf("Hiding the paths of %s from %s\n", plural(r.Len(), "pattern"), abs)
+	case path != def:
+		eprintf("Hiding no paths: %s is empty or not there yet\n", abs)
+	}
+	return f, nil
+}
+
 // savedQueries is the --queries folder, or nil when saving is off.
 func (c *cli) savedQueries() (*queries.Store, error) {
 	dir := strings.TrimSpace(c.queries)
@@ -2492,6 +2545,7 @@ func recentDates(d engine.DateRange, now time.Time) engine.DateRange {
 // failure once (not every minute while it lasts), then when it is over.
 func followReport(last engine.LoadStats, keep keepSpec) func(engine.LoadStats, error) {
 	var failing string
+	problem := last.HideProblem
 	// What the terminal calls new logs: more or fewer rows or files, or a
 	// newer entry. The generation also moves for event markers, which aren't.
 	logs := func(st engine.LoadStats) string { return fmt.Sprint(st.Rows, st.FilesTotal, st.MaxTime) }
@@ -2508,6 +2562,16 @@ func followReport(last engine.LoadStats, keep keepSpec) func(engine.LoadStats, e
 		if failing != "" {
 			eprintf("%s checking for new logs works again\n", at)
 			failing = ""
+		}
+		if st.HideProblem != problem {
+			if problem = st.HideProblem; problem != "" {
+				eprintf("%s warning: paths to hide: %s\n", at, problem)
+			} else {
+				eprintf("%s the paths to hide are read again\n", at)
+			}
+		}
+		if st.Rebuilt == engine.HideRebuilt {
+			eprintf("%s read the logs again: %s\n", at, st.Rebuilt)
 		}
 		if st.RowsDropped > 0 || st.CopiesDeleted > 0 {
 			eprintf("%s %s\n", at, keptLine(st, keep))
@@ -2825,6 +2889,9 @@ func printStats(st engine.LoadStats, o engine.Options, copied bool) {
 		eprintf(", %v to %v UTC", st.MinTime, st.MaxTime)
 	}
 	eprintf(" in %.1fs\n", st.Seconds)
+	if st.HideProblem != "" {
+		eprintf("warning: paths to hide: %s\n", st.HideProblem)
+	}
 	if line := keptLine(st, keepSpec{o.Keep, o.KeepBytes}); line != "" {
 		eprintln(line)
 	}

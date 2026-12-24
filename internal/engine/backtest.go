@@ -157,7 +157,7 @@ func (r AlertRule) ruleRoute() string {
 func (e *Engine) checkBacktestRules(rules []AlertRule) error {
 	for _, r := range rules {
 		if route := r.ruleRoute(); route != "" {
-			if err := checkRuleRoute(route, e.opts.Routes); err != nil {
+			if err := checkRuleRoute(route, e.opts.Routes, e.HidePaths()); err != nil {
 				return err
 			}
 		}

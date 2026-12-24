@@ -66,12 +66,12 @@ func openCopy(opts Options) (*Engine, error) {
 	e, err := func() (*Engine, error) {
 		if opts.Rebuild {
 			c.Fresh = "--rebuild"
-			return openEngine(opts)
+			return openHiding(opts)
 		}
 		n, err := copyDatabase(context.Background(), from, c.Path, copyFor)
 		if err == nil {
 			c.Bytes = n
-			e, err := openEngine(opts)
+			e, err := openHiding(opts)
 			if err == nil || !damaged(err) {
 				return e, err
 			}
@@ -86,7 +86,7 @@ func openCopy(opts Options) (*Engine, error) {
 		if err := removeDatabase(c.Path); err != nil {
 			return nil, err
 		}
-		return openEngine(opts)
+		return openHiding(opts)
 	}()
 	if err != nil {
 		os.RemoveAll(dir)

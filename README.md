@@ -16,7 +16,8 @@ local-athena ./logs
 
 Under the hood it's a single Go binary with [DuckDB](https://duckdb.org)
 built in. The first run parses every log file into a local cache, so queries take milliseconds. Later runs import only the files that
-are new.
+are new. Paths that may hold patient data or the like can be
+[kept out of sight](#hidden-paths) from the start.
 
 ## Install
 
@@ -1382,6 +1383,7 @@ Good to know:
   `LOCAL_ATHENA_NO_BROWSER=true`, `LOCAL_ATHENA_CACHE_DIR=/cache`,
   `LOCAL_ATHENA_QUERIES=/cache/queries`,
   `LOCAL_ATHENA_ALLOWLIST=/cache/allowlist.txt`,
+  `LOCAL_ATHENA_HIDE_PATHS=/cache/hide-paths.txt`,
   `LOCAL_ATHENA_TEAM_DIR=/cache/team`). Every
   flag works that way, e.g. `-e LOCAL_ATHENA_MEMORY_LIMIT=4GB`. A command run
   in the same container (`docker exec NAME /usr/local/bin/local-athena check`)
@@ -1408,6 +1410,13 @@ on your machine, which is mounted read-only and read in place of `LOGS` and
 eval "$(aws configure export-credentials --format env)"
 SOURCES=./accounts.txt SINCE=1d docker compose up
 ```
+
+`HIDE_PATHS` and `ROUTES` name files on your machine too, read-only in the
+container: the [paths to hide](#hidden-paths) and your app's
+[routes](#route-rules). They must be readable by everyone (`chmod 644`), as
+the container runs as another user. Without `HIDE_PATHS`, the patterns are in
+`/cache/hide-paths.txt`, in the cache volume, where **Hide…** on the dashboard
+adds to them.
 
 `docker compose up --build` builds the image from your
 checkout instead of pulling it; `docker compose down -v` also deletes the
@@ -1680,6 +1689,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   passwords and credential stuffing spread over many addresses (any with a
   2xx first), and URLs that leak a password, token, key or email address.
   See [Attacks, logins and secrets in URLs](#attacks-logins-and-secrets-in-urls).
+- **Hide…** on a path keeps it, and those like it, out of every view from
+  then on: for paths with patient data or the like in them. Their requests
+  still count. See [Hidden paths](#hidden-paths).
 - **TLS**, for the question before tightening a load balancer's security
   policy: who would it cut off? **TLS versions and ciphers** lists what
   clients connected with (`none` is plain HTTP), noting old protocols (TLS
@@ -3065,7 +3077,8 @@ name (`password=`, `access_token=`, `api_key=`) and a key or token by its
 look wherever it is. The panel says what kind, in which parameter, the path,
 and how many requests and clients; it never shows the value. A path that
 holds one is shown with it as `{secret}`, and its rows can't be clicked, so
-a value can't end up in a filter or a link. The allowlist doesn't apply
+a value can't end up in a filter or a link. **Hide…** on a row keeps the
+path [out of sight](#hidden-paths) altogether. The allowlist doesn't apply
 here: a leak from a known-good client is still a leak.
 
 In SQL, these come as three functions (`.functions` in the terminal lists
@@ -3083,6 +3096,109 @@ FROM alb_logs
 WHERE kinds IS NOT NULL
 GROUP BY 1, 2 ORDER BY 3 DESC;
 ```
+
+### Hidden paths
+
+A request's path can say who it was about: `/patients/jane-doe`,
+`/records/MRN-1234567`, `/reset?email=…`. Name the ones that may hold
+patient data, or anything else nobody should see here, and local-athena
+hides them **before it stores anything**. No real path reaches its database,
+so none can show on the dashboard, in New paths, a trace, SQL, a download, a
+report, an alert, or to your [team](#team-mode).
+
+```bash
+# ~/.config/local-athena/hide-paths.txt: one pattern a line
+/patients/*                     # /patients, and everything beneath it
+/orgs/{org}/members/{id}        # {name} is any one part
+/files/report-{id}.pdf          # or a piece of one
+/**/ssn/*                       # /**/ in front: at any depth
+```
+
+```bash
+local-athena ./logs                              # reads that file by itself
+local-athena ./logs --hide-paths ./phi-paths.txt # or one you name
+```
+
+A hidden path reads as its pattern, with `{hidden}` for each part that
+varies: `/patients/jane-doe/labs?dob=1971-03-11` is `/patients/{hidden}`. Its
+query string and its referrer are hidden with it (`/reset/*` has
+`/reset?email=…` read as `/reset`), as is what else the log
+has of the request that could repeat them (cookies, headers, fields without a
+column of their own). The request itself **still counts**, in the traffic,
+errors, latency, clients, costs and alerts, so a rise in 5xx on
+`/patients/{hidden}` still shows and you can filter by it. An
+[alert rule](#alerts) or an [objective](#objectives-and-error-budgets) for one
+path names it as it reads, `/patients/{hidden} 5xx>2%`; one for a path that is
+hidden while local-athena runs says that it isn't checked any more, in the
+terminal and at the top of the page. Hidden paths are
+left out of [New paths](#the-browser-ui) and its alert, of drafted routes and
+of [replays](#replaying-a-range-as-a-load-test), and have no curl command.
+
+A pattern covers what is beneath it too, and matches in any case,
+percent-encoded or not, with doubled slashes or with dots in it. When in
+doubt it hides. One in which nothing varies (`/reports/smith`) hides its
+last part. The same patterns hide the paths in referrers and redirects of
+other requests, in WAF, Network Firewall and CloudTrail records, in S3 keys
+(`/patients/*` hides `patients/1.pdf`), and in the text of application logs,
+as far as a path can be told apart there.
+
+**From the dashboard.** **Hide…** on a path's row, and on a request's trace,
+suggests patterns for it (`/patients/*`, `/patients/{id}/chart`); pick one or
+write your own. It goes at the end of the file, and the logs are read again.
+**Hide paths…** at the top lists the patterns. Only you, the person running
+local-athena, have them: teammates see that some paths are hidden, not which.
+The page can't show a path again: for that, edit the file.
+
+**Only the paths you know.** With a list, a path nobody thought of still
+shows. A line that says `strict` turns it round: only paths your
+[routes](#route-rules) match are shown, as the route
+(`/patients/{id}/chart`), and everything else is `/{hidden}`, with every
+query string hidden. It needs `--routes`. A good way there: start with a list
+of patterns, [draft a routes file](#drafting-routes-from-the-logs) from the
+logs, read it through, then add the `strict` line.
+
+```bash
+local-athena routes ./logs > routes.txt
+local-athena ./logs --routes routes.txt          # with strict in hide-paths.txt
+```
+
+**When the patterns change**, or the routes do under `strict`, the tables are
+dropped and the logs imported again, which takes as long as the first time;
+hiding makes an import about a tenth slower. While local-athena runs with
+`--follow`, it looks at the file each time it looks for new logs; otherwise
+**Reload logs** or the next start does. A mistake in the file, or a file that
+is gone or emptied while it runs, never shows more: it goes on hiding what it
+hid, and says so in the terminal and at the top of the page. A cache made with
+paths hidden doesn't open without patterns either, unless you say
+`--hide-paths off`. The file must be yours (or root's) and not writable by
+anyone else, and holds at most 1,000 patterns.
+
+While anything is hidden, SQL in the browser is read-only for you too, as it
+always is for a team, since other SQL can read your log files: no `CREATE`,
+`COPY`, `ATTACH` or `read_csv`. SQL in the terminal (`-e`, `--repl`) isn't
+held back, as whoever runs that can open the files anyway.
+
+**What still has the paths:**
+
+- your log files themselves, which local-athena never changes, and the copies
+  of them it keeps in `--cache-dir`: S3 downloads and CloudWatch Logs events
+  (with [`--encrypt-cache`](#encrypting-the-cache) there are no S3 downloads,
+  and the events are encrypted);
+- reports, exports and messages made before you hid them, and the caches of
+  other sources until you open those again;
+- what you typed: saved queries, notes on the charts, the browser's own
+  history, the terminal's, and the team's access log;
+- the patterns: write `/patients/*`, not a patient's name;
+- a version of local-athena from before this, which doesn't know the file: run
+  on the same logs, it shows every path.
+
+It hides **paths**, not patients. A name or a record number in the words of an
+application's log message, in a host name or in a user agent stays, and so
+does a path in a message that isn't written as one. The client's address is
+personal data too: [redacted copies](#redacted-copies) leave those out of what
+you share. [Secrets and personal data in URLs](#attacks-logins-and-secrets-in-urls)
+is a good place to look for paths to hide: a hidden path is no longer checked
+for secrets or attacks, as nothing of it is left to check.
 
 ### Who holds an address (whois)
 
@@ -4373,6 +4489,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; `off` to turn it off |
+| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of [request paths to hide](#hidden-paths), such as `/patients/*`, a pattern a line: they read as `/patients/{hidden}` before anything is stored, and still count; `strict` in it shows only the paths `--routes` names; read again when it changes; `off` to show every path |
 | `--sources` | | a file of sources, one a line, read after the command line's (`#` lines skipped); see [Several AWS accounts in one run](#several-aws-accounts-in-one-run) |
 | `--profile`, `--region` | `AWS_PROFILE` or default; the profile's region, or the bucket's | AWS access for `s3://` and `cloudwatch:` sources without `?profile=` or `?region=` of their own; `--region` is where the log groups are (a bucket's region is found by itself) |
 | `--s3-endpoint`, `--cloudwatch-endpoint` | | S3 or CloudWatch Logs elsewhere (MinIO, LocalStack); `https://`, or `http://` on this machine |
@@ -4677,7 +4794,7 @@ roles).
   `report` and `trace` save, the REPL's `.output`, the reports in
   `--alert-report-dir`, and the downloads and reports you save from the
   browser;
-- saved queries, the allowlist, and the team list and its access log
+- saved queries, the allowlist, the [paths to hide](#hidden-paths), and the team list and its access log
   (which holds the SQL teammates ran);
 - the [redaction key](#redacted-copies) and the `--keep-token` token,
   each readable by you alone;

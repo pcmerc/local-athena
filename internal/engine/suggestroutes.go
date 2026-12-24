@@ -122,6 +122,9 @@ func (e *Engine) suggestFrom(ctx context.Context, q string, args []any, tables [
 		if err := rows.Scan(&pc.Path, &pc.Requests); err != nil {
 			return nil, err
 		}
+		if e.cantResend("", pc.Path, pc.Path) {
+			continue // no path of the app's
+		}
 		paths = append(paths, pc)
 	}
 	if err := rows.Err(); err != nil {

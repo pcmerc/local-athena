@@ -100,6 +100,49 @@ func TestOpenRefuses(t *testing.T) {
 	}
 }
 
+// TestResetWhileRead: a token is replaced while it is being read, and read
+// while it is being replaced. Windows does neither with the file open.
+func TestResetWhileRead(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(filepath.Join(dir, File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := time.AfterFunc(100*time.Millisecond, func() { f.Close() })
+	defer closed.Stop()
+	if err := Reset(dir); err != nil {
+		t.Fatalf("with the file open: %v", err)
+	}
+
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := Open(dir); err != nil {
+				t.Errorf("reading: %v", err)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	for i := range 100 {
+		if err := Reset(dir); err != nil {
+			t.Errorf("reset %d: %v", i, err)
+			break
+		}
+	}
+	close(stop)
+	<-done
+}
+
 func TestWatch(t *testing.T) {
 	defer func(d time.Duration) { WatchEvery = d }(WatchEvery)
 	WatchEvery = 10 * time.Millisecond

@@ -27,6 +27,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/ipranges"
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/redact"
@@ -125,6 +126,12 @@ type Options struct {
 	// they came from, source_file says which, and log_source(source_file)
 	// gives the source's short name.
 	Sources []Source
+	// Hide, if set, is the file of paths to hide: they are masked as the
+	// logs are read, before anything is stored. See hide.go.
+	Hide *hidepaths.File
+	// HideOff shows the paths again that a cache was made to hide; without
+	// it, opening that cache with nothing to hide is an error.
+	HideOff bool
 	// GeoIP, if set, answers the geo_ SQL functions and adds countries and
 	// networks to the dashboard. The engine does not close it.
 	GeoIP *geoip.DB
@@ -263,6 +270,11 @@ type LoadStats struct {
 	Unknown      []string `json:"unknown,omitempty"`
 
 	minT, maxT time.Time
+	// hide is what the reasons files were skipped for are shown through.
+	hide func() *hidepaths.Rules
+	// HideProblem says what kept a change of the paths to hide from being
+	// read, or the old text from being cleared from the cache.
+	HideProblem string `json:"hide_problem,omitempty"`
 	// Files that could not be read (empty, corrupt or truncated gzip, ...).
 	// Skipped lists at most the first 20; FilesSkipped counts them all.
 	FilesSkipped int           `json:"files_skipped,omitempty"`
@@ -346,6 +358,8 @@ type Engine struct {
 	queriesRun, queriesFailed, queryNanos atomic.Int64
 	started                               time.Time
 
+	hideState // the paths to hide (hide.go)
+
 	redactOnceState // the redacting SQL function, for export --redact
 
 	// With Options.EncryptionKey: the first connection attaches the
@@ -377,7 +391,7 @@ var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Open creates an Engine. Call Load before querying.
 func Open(opts Options) (*Engine, error) {
-	e, err := openEngine(opts)
+	e, err := openHiding(opts)
 	if err != nil && opts.CopyDir != "" && errors.As(err, &inUseError{}) {
 		return openCopy(opts)
 	}
@@ -395,7 +409,11 @@ func openEngine(opts Options) (*Engine, error) {
 		}
 		opts.Format = f.Name
 	}
-	if err := checkRuleRoutes(opts.Alerts, opts.SLOs, opts.Routes); err != nil {
+	var hide *hidepaths.Rules
+	if opts.Hide != nil && !opts.HideOff {
+		hide = opts.Hide.Rules()
+	}
+	if err := checkRuleRoutes(opts.Alerts, opts.SLOs, opts.Routes, hide); err != nil {
 		return nil, err
 	}
 	if opts.Redactor != nil && opts.Routes != nil {
@@ -499,6 +517,10 @@ func openEngine(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	if err := e.registerRoutes(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
+	if err := e.registerHide(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
 	}
@@ -687,6 +709,7 @@ func (e *Engine) parquetSQL(ctx context.Context, f *logformat.Format, files []st
 			return nil, nil, err
 		}
 		p, u := f.ParquetSQL(rel, cols, src)
+		p, u = e.hideSQL(f, p, u)
 		parse, unparsed = append(parse, p), append(unparsed, u)
 	}
 	return parse, unparsed, nil
@@ -924,7 +947,7 @@ func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn 
 	}
 	defer conn.Close()
 	if selectOnly {
-		if err := readOnly(ctx, conn, query); err != nil {
+		if err := e.readOnly(ctx, conn, query); err != nil {
 			return err
 		}
 	}
@@ -961,6 +984,9 @@ func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn 
 	}
 	if err != nil {
 		e.queriesFailed.Add(1)
+		if e.opts.Lazy {
+			err = e.hideError(err) // it can quote a line of a file
+		}
 	}
 	return err
 }

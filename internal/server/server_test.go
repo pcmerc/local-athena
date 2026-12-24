@@ -16,6 +16,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/sample"
 )
@@ -673,6 +674,121 @@ func TestBacktestAPI(t *testing.T) {
 	s.backtesting.Unlock()
 	if code != 429 {
 		t.Errorf("while busy: %d %v", code, out)
+	}
+}
+
+// TestHiddenPathsAPI hides a path from the page, as its Hide… does: the
+// pattern goes in the file, the logs are read again, and nothing the page
+// can ask for has the path any more.
+func TestHiddenPathsAPI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hide.txt")
+	f, err := hidepaths.Open(path, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ts := setupWith(t, func(o *engine.Options) { o.Hide = f })
+	info := func() map[string]any {
+		t.Helper()
+		code, out := do(t, ts, "GET", "/api/info", s.Token, "")
+		if code != 200 {
+			t.Fatal(code, out)
+		}
+		h, _ := out["hide_paths"].(map[string]any)
+		return h
+	}
+	if h := info(); h["file"] != path || h["can_add"] != true || h["active"] != false {
+		t.Errorf("info: %v", h)
+	}
+	sql := func(q string) (int, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(map[string]string{"sql": q})
+		return do(t, ts, "POST", "/api/query", s.Token, string(b))
+	}
+	const byPath = "SELECT regexp_extract(request_url, '://[^/]+(/[^?]*)', 1), count(*) FROM alb_logs GROUP BY 1 ORDER BY 1"
+	code, before := sql(byPath)
+	if code != 200 || !strings.Contains(fmt.Sprint(before["rows"]), "/api/items") {
+		t.Fatalf("before: %d %v", code, before)
+	}
+	// Until something is hidden, the owner's SQL can do as it likes.
+	if code, out := sql("CREATE TEMP TABLE mine AS SELECT 1"); code != 200 {
+		t.Errorf("SQL with nothing hidden: %d %v", code, out)
+	}
+
+	code, out := do(t, ts, "POST", "/api/hidden-paths", s.Token, `{"path":"/api/items/{n}"}`)
+	picks, _ := out["suggest"].([]any)
+	if code != 200 || out["file"] != path || out["strict"] != false || len(picks) == 0 || len(out["rules"].([]any)) != 0 {
+		t.Fatalf("list: %d %v", code, out)
+	}
+	if p := picks[0].(map[string]any); p["pattern"] != "/api/items/*" || p["shown"] != "/api/items/{hidden}" {
+		t.Errorf("suggested: %v", p)
+	}
+	for _, body := range []string{`{"pattern":""}`, `{"pattern":"/"}`, `{"pattern":"api"}`, `{"pattern":"/a\n/b"}`, `{"pattern":"/a b"}`, `{"pattern":"strict"}`} {
+		if code, out := do(t, ts, "POST", "/api/hidden-paths/add", s.Token, body); code != 400 {
+			t.Errorf("%s: %d %v", body, code, out)
+		}
+	}
+	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add"} {
+		if code, _ := do(t, ts, "POST", p, "", `{"pattern":"/api/*"}`); code != 403 {
+			t.Errorf("%s without the token: %d", p, code)
+		}
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("a refused pattern made the file")
+	}
+
+	code, out = do(t, ts, "POST", "/api/hidden-paths/add", s.Token, `{"pattern":"/api/items/*"}`)
+	st, _ := out["stats"].(map[string]any)
+	if code != 200 || out["added"] != true || out["patterns"] != 1.0 || st["rebuilt"] != engine.HideRebuilt || st["hide_problem"] != nil {
+		t.Fatalf("add: %d %v", code, out)
+	}
+	if h := info(); h["active"] != true || h["count"] != 1.0 {
+		t.Errorf("info: %v", h)
+	}
+	if code, out := do(t, ts, "POST", "/api/hidden-paths/add", s.Token, `{"pattern":"/api/items/*"}`); code != 200 || out["added"] != false || out["patterns"] != 1.0 {
+		t.Errorf("again: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "POST", "/api/hidden-paths", s.Token, `{}`); code != 200 || fmt.Sprint(out["rules"]) != "[map[line:6 pattern:/api/items/* shown:/api/items/{hidden}]]" {
+		t.Errorf("list: %d %v", code, out)
+	}
+
+	// The same requests, without the paths.
+	code, after := sql(byPath)
+	got := fmt.Sprint(after["rows"])
+	if code != 200 || strings.Contains(strings.ReplaceAll(got, "/api/items/{hidden}", ""), "/api/items/") || !strings.Contains(got, "/api/items/{hidden}") {
+		t.Errorf("after: %d %s", code, got)
+	}
+	total := func(m map[string]any) (n float64) {
+		for _, r := range m["rows"].([]any) {
+			c, _ := r.([]any)[1].(float64)
+			n += c
+		}
+		return n
+	}
+	if total(before) == 0 || total(before) != total(after) {
+		t.Errorf("%v requests before, %v after", total(before), total(after))
+	}
+	// The log files still have them, which no SQL here can read now, the
+	// owner's own either.
+	for _, q := range []string{"SELECT * FROM read_text('" + path + "')", "CREATE TEMP TABLE mine2 AS SELECT 1", "ATTACH 'x.duckdb'"} {
+		if code, out := sql(q); code != 400 {
+			t.Errorf("%s: %d %v", q, code, out)
+		}
+		resp, err := http.PostForm(ts.URL+"/api/export", url.Values{"token": {s.Token}, "sql": {q}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := io.ReadAll(resp.Body); resp.StatusCode != 400 {
+			t.Errorf("exported %s: %d %s", q, resp.StatusCode, b)
+		}
+		resp.Body.Close()
+	}
+
+	s, ts = setupWith(t, func(o *engine.Options) { o.HideOff = true })
+	if h := info(); h != nil {
+		t.Errorf("off: %v", h)
+	}
+	if code, out := do(t, ts, "POST", "/api/hidden-paths/add", s.Token, `{"pattern":"/api/*"}`); code != 409 || out["kind"] != "no_hide_paths" {
+		t.Errorf("off: %d %v", code, out)
 	}
 }
 

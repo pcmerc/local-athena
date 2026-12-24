@@ -289,13 +289,17 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	defer e.loadMu.Unlock()
 	started := time.Now()
 
+	stats := LoadStats{hide: e.hide.Load}
+	e.checkHide(&stats)
+	if err := e.dropShown(ctx, &stats); err != nil {
+		return stats, err
+	}
 	dates := e.keepDates(ctx)
 	if e.opts.Refresh != nil {
 		if err := e.opts.Refresh(ctx, dates); err != nil {
 			return LoadStats{}, err
 		}
 	}
-	var stats LoadStats
 	var files []string
 	seen := map[string]bool{}
 	e.remoteFiles, e.remoteHeads = map[string]RemoteFile{}, map[string][]byte{}
@@ -406,12 +410,16 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 		stats.UnparsedRows += ts.UnparsedRows
 		stats.Tables = append(stats.Tables, ts)
 	}
+	e.finishHide(ctx, &stats)
+	if stats.HideProblem == "" {
+		stats.HideProblem = e.hiddenRules()
+	}
 	stats.Seconds = time.Since(started).Seconds()
 	e.statsMu.Lock()
 	prev := e.stats
 	// Lazy views map every file on each load, so there only the totals tell.
 	imported := !e.opts.Lazy && (stats.FilesLoadedNow > 0 || stats.FilesRemoved > 0)
-	if e.generation == 0 || imported || stats.Rebuilt != "" ||
+	if e.generation == 0 || imported || stats.Rebuilt != "" || stats.HideProblem != prev.HideProblem ||
 		stats.Rows != prev.Rows || stats.UnparsedRows != prev.UnparsedRows || stats.FilesTotal != prev.FilesTotal {
 		e.generation++
 		e.changedAt = time.Now()
@@ -510,7 +518,7 @@ func (e *Engine) createViews(ctx context.Context, t *tableSet, files []string, s
 			rel = "(" + strings.Join(lines, " UNION ALL ") + ")"
 		}
 		src := e.sourceExpr()
-		parse, unparsed := t.format.ParseSQL(rel, src), t.format.UnparsedSQL(rel, src)
+		parse, unparsed := e.hideSQL(t.format, t.format.ParseSQL(rel, src), t.format.UnparsedSQL(rel, src))
 		if pq := groups[compParquet]; len(pq) > 0 {
 			pp, pu, err := e.parquetSQL(ctx, t.format, pq)
 			if err != nil {
@@ -556,7 +564,7 @@ const emptyLines = "(SELECT NULL::VARCHAR AS line, NULL::VARCHAR AS filename WHE
 // loadTables brings the cached tables up to date with the files.
 func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[*logformat.Format][]string, stats *LoadStats) error {
 	if err := e.exec(ctx,
-		"CREATE TABLE IF NOT EXISTS "+metaTable+" (key VARCHAR PRIMARY KEY, value VARCHAR)",
+		createMeta,
 		"CREATE TABLE IF NOT EXISTS "+filesTable+" (path VARCHAR PRIMARY KEY, size BIGINT, mtime BIGINT, loaded_at TIMESTAMP, format VARCHAR DEFAULT 'alb')",
 		"ALTER TABLE "+filesTable+" ADD COLUMN IF NOT EXISTS format VARCHAR DEFAULT 'alb'",
 	); err != nil {
@@ -580,7 +588,7 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 	byFormat := map[string]*tableSet{}
 	for _, t := range tables {
 		byFormat[t.format.Name] = t
-		want := t.format.Layout()
+		want := e.layout(t.format)
 		var stored string
 		_ = e.db.QueryRowContext(ctx, "SELECT value FROM "+metaTable+" WHERE key = ?", metaKey(t.format)).Scan(&stored)
 		var exists bool
@@ -598,11 +606,7 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 				return fmt.Errorf("dropping cached tables: %w", err)
 			}
 		}
-		if err := e.exec(ctx,
-			fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s AS %s", t.name, t.format.ParseSQL(emptyLines, "filename")),
-			fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s AS %s", t.errors, t.format.UnparsedSQL(emptyLines, "filename")),
-			"INSERT OR REPLACE INTO "+metaTable+" VALUES ("+logformat.SQLString(metaKey(t.format))+", "+logformat.SQLString(want)+")",
-		); err != nil {
+		if err := e.createTables(ctx, t); err != nil {
 			return err
 		}
 		t.rollupKept = e.rollupsKept(ctx, t)
@@ -702,6 +706,14 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 	return nil
 }
 
+// createTables makes a format's tables, empty, unless they are there.
+func (e *Engine) createTables(ctx context.Context, t *tableSet) error {
+	return e.exec(ctx,
+		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s AS %s", t.name, t.format.ParseSQL(emptyLines, "filename")),
+		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s AS %s", t.errors, t.format.UnparsedSQL(emptyLines, "filename")),
+		"INSERT OR REPLACE INTO "+metaTable+" VALUES ("+logformat.SQLString(metaKey(t.format))+", "+logformat.SQLString(e.layout(t.format))+")")
+}
+
 // MaxUnparsedKept caps the lines an imported table's errors table keeps:
 // they are there to see what went wrong, and a small file of junk can hold
 // tens of millions. A variable for the tests.
@@ -792,8 +804,8 @@ func (e *Engine) importFiles(ctx context.Context, t *tableSet, batch []fileInfo,
 		}
 	} else {
 		rel := linesRelation(paths, encoding, compression, t.format)
-		parse = []string{t.format.ParseSQL(rel, e.sourceExpr())}
-		unparsed = []string{t.format.UnparsedSQL(rel, e.sourceExpr())}
+		p, u := e.hideSQL(t.format, t.format.ParseSQL(rel, e.sourceExpr()), t.format.UnparsedSQL(rel, e.sourceExpr()))
+		parse, unparsed = []string{p}, []string{u}
 	}
 	tx, err := e.db.BeginTx(ctx, nil)
 	if err != nil {

@@ -47,7 +47,7 @@ func TestParseRouteRules(t *testing.T) {
 		"/checkout": "", "/orders/{n}": "", "/x/{uuid}": "", "/orders/7": "/orders/{n}", "/users/{id}": "{id} comes from a routes file",
 		"/static/*": "* comes from a routes file",
 	} {
-		err := checkRuleRoute(route, nil)
+		err := checkRuleRoute(route, nil, nil)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("no routes, %s: %v, want %q", route, err, want)
 		}
@@ -56,7 +56,7 @@ func TestParseRouteRules(t *testing.T) {
 		"/users/{id}": "", "/static/*": "", "/orders/{n}": "", "/users/7": "as /users/{id}", "/static/app.js": "as /static/*",
 		"/users/{user_id}": "as /users/{id}", "/orders/{id}": "not one of the --routes patterns",
 	} {
-		err := checkRuleRoute(route, rs)
+		err := checkRuleRoute(route, rs, nil)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("routes, %s: %v, want %q", route, err, want)
 		}

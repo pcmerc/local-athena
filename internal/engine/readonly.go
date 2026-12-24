@@ -44,6 +44,18 @@ var readTableFuncs = map[string]bool{
 	"pg_timezone_names": true, "icu_calendar_names": true,
 }
 
+// fileFuncs are the ones among them that read files, or the table a string
+// names, which can be a file.
+var fileFuncs = map[string]bool{
+	"read_text": true, "read_blob": true, "glob": true, "sniff_csv": true,
+	"read_csv": true, "read_csv_auto": true,
+	"read_json": true, "read_json_auto": true, "read_json_objects": true, "read_json_objects_auto": true,
+	"read_ndjson": true, "read_ndjson_auto": true, "read_ndjson_objects": true,
+	"read_parquet": true, "parquet_scan": true, "parquet_metadata": true, "parquet_schema": true,
+	"parquet_file_metadata": true, "parquet_kv_metadata": true,
+	"histogram": true, "histogram_values": true,
+}
+
 // deniedFuncs are scalar functions read-only SQL may not call, and why.
 var deniedFuncs = map[string]string{
 	"current_setting":             "it shows this machine's settings",
@@ -73,7 +85,7 @@ func (e *notAllowed) Is(target error) bool { return target == ErrNotAllowed }
 // binds the statement without running it. The functions are checked from
 // the parse, before binding: binding a table function runs some of its
 // work (enable_logging() changes a setting then).
-func readOnly(ctx context.Context, conn *sql.Conn, query string) error {
+func (e *Engine) readOnly(ctx context.Context, conn *sql.Conn, query string) error {
 	if err := oneStatement(conn, query, false); err != nil {
 		return err
 	}
@@ -81,15 +93,20 @@ func readOnly(ctx context.Context, conn *sql.Conn, query string) error {
 	if err := conn.QueryRowContext(ctx, "SELECT json_serialize_sql(?)::VARCHAR", query).Scan(&tree); err != nil {
 		return err
 	}
-	if err := checkFuncs(tree); err != nil {
+	hiding, err := e.hidingSQL()
+	if err != nil {
+		return err
+	}
+	if err := checkFuncs(tree, hiding); err != nil {
 		return err
 	}
 	return oneStatement(conn, query, true)
 }
 
 // checkFuncs checks the functions a statement calls, from DuckDB's parse
-// of it (json_serialize_sql).
-func checkFuncs(tree string) error {
+// of it (json_serialize_sql); with hiding, also that it reads no file,
+// which has the paths that are hidden.
+func checkFuncs(tree string, hiding bool) error {
 	var v any
 	dec := json.NewDecoder(strings.NewReader(tree))
 	dec.UseNumber()
@@ -100,10 +117,10 @@ func checkFuncs(tree string) error {
 	if m, ok := v.(map[string]any); !ok || m["error"] != false {
 		return ErrNotSelect
 	}
-	return walkFuncs(v)
+	return walkFuncs(v, hiding)
 }
 
-func walkFuncs(v any) error {
+func walkFuncs(v any, hiding bool) error {
 	switch x := v.(type) {
 	case map[string]any:
 		if x["type"] == "TABLE_FUNCTION" {
@@ -112,6 +129,13 @@ func walkFuncs(v any) error {
 			if !readTableFuncs[strings.ToLower(name)] {
 				return &notAllowed{fmt.Sprintf("the table function %s() is not allowed (the ones read-only SQL can use: %s)", name, tableFuncList())}
 			}
+			if hiding && fileFuncs[strings.ToLower(name)] {
+				return &notAllowed{name + "() can read the log files, which have the paths that are hidden, so it is not allowed in the page"}
+			}
+		}
+		// FROM 'file.csv' is a table by that name, until DuckDB finds none.
+		if name, _ := x["table_name"].(string); hiding && strings.ContainsAny(name, `./\:*?[`) {
+			return &notAllowed{"a file can't be read in the page while paths are hidden: the log files have them"}
 		}
 		if name, ok := x["function_name"].(string); ok {
 			if why, bad := deniedFuncs[strings.ToLower(name)]; bad {
@@ -125,13 +149,13 @@ func walkFuncs(v any) error {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if err := walkFuncs(x[k]); err != nil {
+			if err := walkFuncs(x[k], hiding); err != nil {
 				return err
 			}
 		}
 	case []any:
 		for _, y := range x {
-			if err := walkFuncs(y); err != nil {
+			if err := walkFuncs(y, hiding); err != nil {
 				return err
 			}
 		}
@@ -179,5 +203,5 @@ func (e *Engine) CheckReadOnly(ctx context.Context, query string) error {
 		return err
 	}
 	defer conn.Close()
-	return readOnly(ctx, conn, query)
+	return e.readOnly(ctx, conn, query)
 }

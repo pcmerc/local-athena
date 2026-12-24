@@ -17,6 +17,8 @@ import (
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/geoip/geoiptest"
+	"github.com/pcmerc/local-athena/internal/hidepaths"
+	"github.com/pcmerc/local-athena/internal/routes"
 )
 
 func newFlags() (*cli, *flag.FlagSet) {
@@ -477,6 +479,98 @@ func TestBudgetText(t *testing.T) {
 		if got := budgetText(c.st); got != c.want {
 			t.Errorf("got  %s\nwant %s", got, c.want)
 		}
+	}
+}
+
+// TestHidePathsFlag: which file --hide-paths reads, and that a run asked to
+// hide paths never goes on without the patterns.
+func TestHidePathsFlag(t *testing.T) {
+	home, cache := t.TempDir(), t.TempDir()
+	for _, v := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(v, home)
+	}
+	t.Setenv("LOCAL_ATHENA_CONTAINER", "")
+	def := hidepaths.DefaultPath()
+	file := filepath.Join(home, "phi.txt")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := routes.Parse([]byte("/orders/{id}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(env string, container bool, args ...string) (f *hidepaths.File, said string, err error) {
+		t.Helper()
+		if container {
+			t.Setenv("LOCAL_ATHENA_CONTAINER", "1")
+			defer t.Setenv("LOCAL_ATHENA_CONTAINER", "")
+		}
+		c, fs := newFlags()
+		if _, err := parseArgs(fs, append(args, "--cache-dir", cache)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.fromEnv(fs, func(k string) string {
+			if k == "LOCAL_ATHENA_HIDE_PATHS" {
+				return env
+			}
+			return ""
+		}); err != nil {
+			t.Fatal(err)
+		}
+		said = stderrOf(t, func() { f, err = c.openHide(rs) })
+		return f, said, err
+	}
+
+	// Nothing set up: the default file, which Hide… makes.
+	if f, said, err := open("", false); err != nil || f.Path() != def || f.Rules().Active() || said != "" {
+		t.Errorf("nothing set up: %v %q %v", f, said, err)
+	}
+	write(def, "/a/*\n/b/*\n")
+	if f, said, err := open("", false); err != nil || f.Rules().Len() != 2 || said != "Hiding the paths of 2 patterns from "+def+"\n" {
+		t.Errorf("the default file: %v %q %v", f, said, err)
+	}
+	// Named, on the command line or in the environment.
+	if _, _, err := open("", false, "--hide-paths", file); err == nil || !strings.Contains(err.Error(), "no such file") {
+		t.Errorf("a file that isn't there: %v", err)
+	}
+	if _, said, err := open(file, false); err != nil || !strings.HasPrefix(said, "Hiding no paths: ") {
+		t.Errorf("a file in the environment that isn't there: %q %v", said, err)
+	}
+	write(file, "strict\n/orders/*\n")
+	for _, how := range []struct {
+		env  string
+		args []string
+	}{{"", []string{"--hide-paths", file}}, {file, nil}, {"off", []string{"--hide-paths", file}}} {
+		if f, said, err := open(how.env, false, how.args...); err != nil || f.Path() != file || !strings.HasPrefix(said, "Hiding every path that --routes doesn't name, and 1 pattern,") {
+			t.Errorf("%v: %v %q %v", how, f, said, err)
+		}
+	}
+	// A file with a mistake in it stops the run.
+	write(file, "patients\n")
+	if _, _, err := open(file, false); err == nil || !strings.Contains(err.Error(), "line 1") {
+		t.Errorf("a mistake: %v", err)
+	}
+	// Off is off only when it says so.
+	if f, said, err := open("", false, "--hide-paths", "OFF"); f != nil || said != "" || err != nil {
+		t.Errorf("off: %v %q %v", f, said, err)
+	}
+	if _, _, err := open("", false, "--hide-paths", ""); err == nil {
+		t.Error("a blank --hide-paths was taken for something")
+	}
+	// A container keeps its cache folder alone, so the file is there.
+	inCache := filepath.Join(cache, "hide-paths.txt")
+	if f, said, err := open("", true); err != nil || f.Path() != inCache || said != "" {
+		t.Errorf("in a container: %v %q %v", f, said, err)
+	}
+	write(inCache, "/c/*\n")
+	if f, _, err := open("", true); err != nil || f.Rules().Len() != 1 {
+		t.Errorf("in a container: %v %v", f, err)
 	}
 }
 
