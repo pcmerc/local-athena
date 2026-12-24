@@ -164,6 +164,7 @@ type Client struct {
 	groups  []*Group
 	key     *sealed.Key // nil: kept in plain text
 	where   bool        // labels name the account and region (Qualify)
+	using   string      // the folder whose lock says that the files are in use
 
 	mu     sync.Mutex
 	srv    *server // with a key: what DuckDB reads through
@@ -252,20 +253,29 @@ func Open(ctx context.Context, o Options) (*Client, error) {
 		}
 	}
 	c.account = account
+	for _, g := range groups {
+		g.c = c
+		g.sub = groupDir(g.Name)
+		c.groups = append(c.groups, g)
+	}
+	c.Place(o.CacheDir, "")
+	return c, nil
+}
+
+// Place puts the groups' folders under dir (Options.CacheDir, at first),
+// before anything is pulled. using is the folder whose lock says that they
+// are in use (engine.Fetched): "" for the one all groups' folders are in.
+func (c *Client) Place(dir, using string) {
 	top := "cloudwatch"
 	if c.key != nil {
 		top = "cloudwatch-enc"
 	}
-	for _, g := range groups {
-		g.c = c
-		g.sub = groupDir(g.Name)
-		g.dir = filepath.Join(o.CacheDir, top, account, c.region, g.sub)
-		if err := os.MkdirAll(g.dir, 0o700); err != nil {
-			return nil, err
-		}
-		c.groups = append(c.groups, g)
+	if c.using = using; using == "" {
+		c.using = filepath.Join(dir, top)
 	}
-	return c, nil
+	for _, g := range c.groups {
+		g.dir = filepath.Join(dir, top, c.account, c.region, g.sub)
+	}
 }
 
 // checkEndpoint refuses an endpoint that is not https, or http on this
@@ -405,18 +415,24 @@ func (c *Client) Label(g *Group) string {
 }
 
 // Sources are the groups as the engine reads them, labelled as Label says.
-func (c *Client) Sources() []engine.Source {
+// It makes their folders.
+func (c *Client) Sources() ([]engine.Source, error) {
 	var out []engine.Source
 	for _, g := range c.groups {
+		if err := os.MkdirAll(g.dir, 0o700); err != nil {
+			return nil, err
+		}
 		src := engine.Source{Path: g.dir, Label: c.Label(g), Account: c.account}
 		if c.key != nil {
 			src.Path, src.Remote = g.uri(), &remote{g: g}
+		} else {
+			src.Fetched = &engine.Fetched{Dir: c.using, Deleting: g.deleting}
 		}
 		// Not Mirror: Pull itself deletes the files --keep cuts, as it must
 		// forget at the same time that they were pulled.
 		out = append(out, src)
 	}
-	return out
+	return out, nil
 }
 
 // Dirs are the groups' folders.

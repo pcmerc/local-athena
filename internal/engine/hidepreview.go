@@ -117,7 +117,7 @@ func (e *Engine) PreviewHide(ctx context.Context, line string) (*HidePreview, er
 	}
 	out := &HidePreview{Pattern: line, Shown: hidepaths.Shown(line), Tables: []HideTable{}}
 	if !rules.Active() {
-		return nil, errors.New("this hides nothing")
+		return nil, errors.New("this hides nothing: it is for strict messages to show, once the logs are read again")
 	}
 	id := rand.Text()
 	e.tries.Store(id, rules)
@@ -173,7 +173,7 @@ func (e *Engine) previewTable(ctx context.Context, t *HideTable, f *logformat.Fo
 	if f != nil {
 		cols, row = hiddenCols(f, r), hideRow(f)
 		spec := hideSpecs[f.Name]
-		if urls = spec.urls; len(urls) > 0 && !r.Loose() {
+		if urls = spec.urls; len(urls) > 0 && !r.InText() {
 			// A path's pattern: the requests to it, not what else of them,
 			// or of others, is hidden with it.
 			cols = slices.DeleteFunc(cols, func(c hiddenCol) bool {
@@ -201,7 +201,7 @@ func (e *Engine) previewTable(ctx context.Context, t *HideTable, f *logformat.Fo
 	from := fmt.Sprintf(`FROM (SELECT *, %s FROM (SELECT %s FROM (SELECT *, _hide_try(%s, %s) AS _hide_row FROM %s)))`,
 		strings.Join(flags, ", "), strings.Join(now, ", "), logformat.SQLString(id), row, alb.SQLIdent(t.Table))
 	path := -1
-	if len(urls) > 0 && !r.Loose() {
+	if len(urls) > 0 && !r.InText() {
 		path = slices.IndexFunc(cols, func(c hiddenCol) bool { return c.name == urls[0] })
 	}
 	paths := "0"

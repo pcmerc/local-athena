@@ -226,6 +226,7 @@ func (e *Engine) registerHide(ctx context.Context) error {
 		"_hide_row":    {e, 3, func(r *hidepaths.Rules, v []string) string { return r.Row(v[0], v[1], v[2]) }},
 		"_hide_try":    {e, 4, func(_ *hidepaths.Rules, v []string) string { return e.tryRow(v[0], v[1], v[2], v[3]) }},
 		"_hide_field":  {e, 3, func(r *hidepaths.Rules, v []string) string { return r.Field(v[0], v[1], v[2]) }},
+		"_hide_find":   {e, 3, findUDF},
 		"_hide_header": {e, 3, func(r *hidepaths.Rules, v []string) string { return r.Header(v[0], v[1], v[2]) }},
 	}
 	for kind, name := range kindFuncs {
@@ -376,7 +377,7 @@ func (e *Engine) hideFresh(ctx context.Context) (bool, error) {
 		// Nothing was read into it yet.
 		e.setOthers(others)
 		return false, e.noteHidden(ctx)
-	case len(others) > 0:
+	case len(others) > 0 || e.anyGone(ctx):
 		e.hideDrop, e.hideScrub = true, true
 		return false, nil
 	}
@@ -476,15 +477,27 @@ func (e *Engine) dropShown(ctx context.Context, stats *LoadStats) error {
 	for _, t := range e.tablesNow() {
 		e.setRollup(t.name, false, false)
 	}
-	for _, name := range ours {
-		if err := e.exec(ctx, "DROP TABLE IF EXISTS "+alb.SQLIdent(name)); err != nil {
-			return fmt.Errorf("dropping the tables with the paths that are hidden now: %w", err)
-		}
-	}
-	if err := e.exec(ctx,
-		"DROP TABLE IF EXISTS "+filesTable,
-		"DELETE FROM "+metaTable+" WHERE key LIKE 'layout%' OR key LIKE 'rollup:%'"); err != nil {
+	gone, err := e.goneFiles(ctx)
+	if err != nil {
 		return err
+	}
+	if len(gone) > 0 {
+		// What was deleted can't be read again: its rows are masked.
+		if err := e.carryHidden(ctx, gone); err != nil {
+			return err
+		}
+		stats.MaskedFiles = len(gone)
+	} else {
+		for _, name := range ours {
+			if err := e.exec(ctx, "DROP TABLE IF EXISTS "+alb.SQLIdent(name)); err != nil {
+				return fmt.Errorf("dropping the tables with the paths that are hidden now: %w", err)
+			}
+		}
+		if err := e.exec(ctx,
+			"DROP TABLE IF EXISTS "+filesTable,
+			"DELETE FROM "+metaTable+" WHERE key LIKE 'layout%' OR key LIKE 'rollup:%'"); err != nil {
+			return err
+		}
 	}
 	e.closeConns()
 	e.setOthers(others)
@@ -576,10 +589,11 @@ func (e *Engine) hideAlerts(r *hidepaths.Rules) {
 	e.alertMu.Lock()
 	defer e.alertMu.Unlock()
 	hide := func(s *string) { *s = r.Value(hidepaths.Text, "", *s) }
+	said := func(s *string) { *s = r.Value(hidepaths.Said, "", *s) }
 	list := func(l []string) []string {
 		l = slices.Clone(l)
 		for i := range l {
-			hide(&l[i])
+			said(&l[i])
 		}
 		return l
 	}
@@ -594,7 +608,7 @@ func (e *Engine) hideAlerts(r *hidepaths.Rules) {
 		hide(&st.err)
 		st.causes = list(st.causes)
 		for k := range st.seen {
-			if r.Value(hidepaths.Text, "", k) != k {
+			if r.Value(hidepaths.Said, "", k) != k {
 				delete(st.seen, k)
 			}
 		}

@@ -17,7 +17,8 @@
 #   PORT     port on this machine (default 8642)
 #   HIDE_PATHS  a file on this machine of what to keep out of sight, one a line: request paths, such as
 #            /patients/*, text, such as text MRN-\d+, or IP addresses (see "Hidden paths" and "Hidden text
-#            and addresses" in the README). Without one, Hide on the dashboard keeps its own
+#            and addresses" in the README). Without one, Hide on the dashboard keeps its own. To draft one:
+#            docker compose run --rm -T local-athena hide > hide-paths.txt
 #   ROUTES   a file on this machine of your app's routes, which the dashboard groups paths by
 #   IMAGE    image to run (default ghcr.io/pcmerc/local-athena:latest; pin one like :0.4)
 #

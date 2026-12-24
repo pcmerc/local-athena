@@ -290,15 +290,22 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	started := time.Now()
 
 	stats := LoadStats{hide: e.hide.Load}
+	done, err := e.useDownloads()
+	if err != nil {
+		return stats, err
+	}
+	defer done()
 	e.checkHide(&stats)
 	if err := e.dropShown(ctx, &stats); err != nil {
 		return stats, err
 	}
 	dates := e.keepDates(ctx)
-	if e.opts.Refresh != nil {
-		if err := e.opts.Refresh(ctx, dates); err != nil {
-			return LoadStats{}, err
-		}
+	gone, err := e.goneFiles(ctx)
+	if err != nil {
+		return stats, err
+	}
+	if err := e.refresh(ctx, dates, gone); err != nil {
+		return LoadStats{}, err
 	}
 	var files []string
 	seen := map[string]bool{}
@@ -348,6 +355,7 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 		e.prefetchHeads(ctx, files, known)
 	}
 	groups := e.classify(ctx, files, known, &stats)
+	e.addGone(gone, seen, dates, groups)
 	for _, fs := range groups {
 		stats.FilesTotal += len(fs)
 	}
@@ -369,7 +377,11 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 		if err := e.loadTables(ctx, tables, groups, &stats); err != nil {
 			return stats, err
 		}
+		e.opts.Rebuild = false // done: a refresh reads only what is new
 		if err := e.trim(ctx, tables, &stats); err != nil {
+			return stats, err
+		}
+		if err := e.removeRead(ctx, dates, &stats); err != nil {
 			return stats, err
 		}
 	}
@@ -563,11 +575,9 @@ const emptyLines = "(SELECT NULL::VARCHAR AS line, NULL::VARCHAR AS filename WHE
 
 // loadTables brings the cached tables up to date with the files.
 func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[*logformat.Format][]string, stats *LoadStats) error {
-	if err := e.exec(ctx,
-		createMeta,
-		"CREATE TABLE IF NOT EXISTS "+filesTable+" (path VARCHAR PRIMARY KEY, size BIGINT, mtime BIGINT, loaded_at TIMESTAMP, format VARCHAR DEFAULT 'alb')",
-		"ALTER TABLE "+filesTable+" ADD COLUMN IF NOT EXISTS format VARCHAR DEFAULT 'alb'",
-	); err != nil {
+	if err := e.exec(ctx, append([]string{createMeta,
+		"CREATE TABLE IF NOT EXISTS " + filesTable + " (path VARCHAR PRIMARY KEY, size BIGINT, mtime BIGINT, loaded_at TIMESTAMP, format VARCHAR DEFAULT 'alb', " + goneCol + " BOOLEAN DEFAULT false)",
+	}, filesColumns...)...); err != nil {
 		return err
 	}
 	skippedBefore := stats.FilesSkipped
@@ -595,12 +605,16 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 		_ = e.db.QueryRowContext(ctx, "SELECT count(*) > 0 FROM information_schema.tables WHERE table_name = ?", t.name).Scan(&exists)
 		if !e.opts.Rebuild && exists && stored != want {
 			stats.Rebuilt = fmt.Sprintf("the cached %s table was built by a different version of local-athena", t.name)
-			if err := e.exec(ctx,
-				"DROP TABLE IF EXISTS "+t.name,
-				"DROP TABLE IF EXISTS "+t.errors,
-				"DELETE FROM "+filesTable+" WHERE coalesce(format, 'alb') = "+logformat.SQLString(t.format.Name),
-			); err != nil {
-				return fmt.Errorf("dropping cached tables: %w", err)
+			if carried, err := e.carryOver(ctx, t); err != nil {
+				return fmt.Errorf("making the cached %s table anew: %w", t.name, err)
+			} else if !carried {
+				if err := e.exec(ctx,
+					"DROP TABLE IF EXISTS "+t.name,
+					"DROP TABLE IF EXISTS "+t.errors,
+					"DELETE FROM "+filesTable+" WHERE coalesce(format, 'alb') = "+logformat.SQLString(t.format.Name),
+				); err != nil {
+					return fmt.Errorf("dropping cached tables: %w", err)
+				}
 			}
 			if err := e.dropRollups(ctx, t.name); err != nil {
 				return fmt.Errorf("dropping cached tables: %w", err)
@@ -639,6 +653,9 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 	for _, t := range tables {
 		for _, p := range groups[t.format] {
 			present[p] = true
+			if _, ok := e.goneNow[p]; ok {
+				continue // deleted once it was read
+			}
 			size, mtime, err := e.fileStat(p)
 			if err != nil {
 				continue

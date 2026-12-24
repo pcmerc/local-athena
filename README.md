@@ -16,8 +16,9 @@ local-athena ./logs
 
 Under the hood it's a single Go binary with [DuckDB](https://duckdb.org)
 built in. The first run parses every log file into a local cache, so queries take milliseconds. Later runs import only the files that
-are new. Paths that may hold patient data or the like can be
-[kept out of sight](#hidden-paths) from the start.
+are new. Paths and messages that may hold patient data or the like can be
+[kept out of sight](#hidden-paths) from the start, and it can
+[look for what to hide](#finding-what-to-hide).
 
 ## Install
 
@@ -71,8 +72,9 @@ This uses your normal AWS credentials (environment variables,
 `~/.aws/config`, SSO, `--profile`). It needs `s3:ListBucket` and
 `s3:GetObject`, and it detects the bucket's region. New files are downloaded
 to `--cache-dir` (default `~/.cache/local-athena/s3/…`) and then imported;
-files you already have are never downloaded again. With
-[`--encrypt-cache`](#encrypting-the-cache) nothing is downloaded: the files
+files you already have are never downloaded again. With something
+[hidden](#hidden-paths), each is [deleted once read](#downloads-with-something-hidden).
+With [`--encrypt-cache`](#encrypting-the-cache) nothing is downloaded: the files
 are read from S3 in place, into an encrypted cache. An object larger than
 4 GB is skipped with a warning (AWS writes log files of megabytes; one that
 size would fill the disk). With `--since` and a
@@ -103,7 +105,9 @@ The events are pulled with the CloudWatch Logs API into `--cache-dir`
 (`cloudwatch/<account>/<region>/<group>/`, a gzip file per UTC hour) and
 imported from there like any folder of logs. local-athena keeps track of the
 times it has pulled, so the next run, and each [`--follow`](#following-new-logs)
-check, pulls only what is new. Each group's events go where they belong:
+check, pulls only what is new. With something [hidden](#hidden-paths), those
+files are [deleted once read](#downloads-with-something-hidden). Each group's
+events go where they belong:
 
 - VPC and Transit Gateway flow logs (in their default formats), AWS WAF,
   Route 53 Resolver query logs, Network Firewall, API Gateway and VPC Lattice
@@ -1417,7 +1421,8 @@ container: the [paths](#hidden-paths) and
 [routes](#route-rules). They must be readable by everyone (`chmod 644`), as
 the container runs as another user. Without `HIDE_PATHS`, the patterns are in
 `/cache/hide-paths.txt`, in the cache volume, where **Hide…** on the dashboard
-adds to them.
+adds to them. To [draft one](#finding-what-to-hide) from the same logs:
+`docker compose run --rm -T local-athena hide > hide-paths.txt`.
 
 `docker compose up --build` builds the image from your
 checkout instead of pulling it; `docker compose down -v` also deletes the
@@ -1692,8 +1697,10 @@ It opens on the **Dashboard**, built for "what just happened?":
   See [Attacks, logins and secrets in URLs](#attacks-logins-and-secrets-in-urls).
 - **Hide…** on a path keeps it, and those like it, out of every view from
   then on: for paths with patient data or the like in them. Their requests
-  still count. See [Hidden paths](#hidden-paths), and
-  [hidden text and addresses](#hidden-text-and-addresses).
+  still count. **Hide…** at the top looks through the logs for
+  [names, record numbers and the like](#finding-what-to-hide) too. See
+  [Hidden paths](#hidden-paths), [hidden text and addresses](#hidden-text-and-addresses)
+  and [only the wording of messages](#only-the-wording-of-messages).
 - **TLS**, for the question before tightening a load balancer's security
   policy: who would it cut off? **TLS versions and ciphers** lists what
   clients connected with (`none` is plain HTTP), noting old protocols (TLS
@@ -3128,6 +3135,9 @@ local-athena ./logs                              # reads that file by itself
 local-athena ./logs --hide-paths ./phi-paths.txt # or one you name
 ```
 
+Not sure what is in there? Have local-athena
+[look for personal data](#finding-what-to-hide) and draft the file.
+
 A hidden path reads as its pattern, with `{hidden}` for each part that
 varies: `/patients/jane-doe/labs?dob=1971-03-11` is `/patients/{hidden}`. Its
 query string and its referrer are hidden with it (`/reset/*` has
@@ -3199,10 +3209,8 @@ held back, as whoever runs that can open the files anyway.
 
 **What still has the paths:**
 
-- your log files themselves, which local-athena never changes, and the copies
-  of them it keeps in `--cache-dir`: S3 downloads and CloudWatch Logs events
-  (with [`--encrypt-cache`](#encrypting-the-cache) there are no S3 downloads,
-  and the events are encrypted);
+- your log files themselves, which local-athena never changes. What it
+  downloads from S3 and CloudWatch Logs it [deletes once read](#downloads-with-something-hidden);
 - reports, exports and messages made before you hid them, and the caches of
   other sources until you open those again;
 - what you typed: saved queries, notes on the charts, the browser's own
@@ -3267,7 +3275,115 @@ third with a few text patterns, about half with addresses too.
 groups and buckets, ARNs, and the IDs of requests and traces, which the logs are
 matched up by. A text pattern sees a message as it was written: a name spelled
 another way, or split over two events, isn't it. So look through **Latest** and a
-few searches after adding one.
+few searches after adding one, or hide everything in messages but their wording:
+
+### Only the wording of messages
+
+An application's messages can have anything in them, and a list of patterns only
+hides what somebody thought of. The line `strict messages` turns that round: of
+each message only its fixed wording is shown, the part that is the same each time.
+
+| Written | Reads as |
+|---|---|
+| `Error: order 8814 not found for Jane Doe` | `Error: order {hidden} not found for {hidden}` |
+| `saved chart for jane doe (MRN-4471829) in 35 ms` | `saved chart for {hidden} (MRN-{hidden}) in {hidden} ms` |
+| `{"level":"error","msg":"payment failed for Jane Doe","order_id":8814}` | `{"level":"error","msg":"payment failed for {hidden}","order_id":"{hidden}"}` |
+| `SQLException: Duplicate entry 'jane@example.org' for key 'users.email'` | `SQLException: Duplicate entry '{hidden}' for key '{hidden}'` |
+
+A word is shown if it is on a list of words that logs use, and hidden if it isn't;
+numbers, quoted text, paths, addresses and values are always hidden. Names of
+fields, log levels and the errors of common languages and AWS services stay, and so
+do the lines Lambda writes itself (`REPORT`, `Task timed out`), so errors are still
+counted, grouped and found behind the 5xx. Lines that couldn't be read are treated
+the same way. If it hides too many words of your own, list them:
+
+```bash
+# ~/.config/local-athena/hide-paths.txt
+strict messages
+words orbitdb Falcon shards   # shown wherever they are in a message
+```
+
+- It covers what programs write: the messages in CloudWatch Logs, the errors AWS
+  adds to CloudTrail and API Gateway records, and unread lines. Paths, hosts, user
+  agents and the like in other logs keep to the patterns for those.
+- A name that is an everyday word can stay when it is written like one, without a
+  capital: `saved for grant` shows, `saved for Grant` doesn't.
+- It knows English. Messages in another language are hidden almost whole.
+- Reading messages the first time takes about half as long again.
+
+### Finding what to hide
+
+`local-athena hide` looks through every column of your logs for what looks like
+personal data and isn't hidden yet, and drafts the file:
+
+```bash
+local-athena hide ./logs > hide-paths.txt        # read it through, then
+local-athena ./logs --hide-paths hide-paths.txt
+```
+
+```text
+# Record numbers: 6,185 in alb_logs.request_url, cloudwatch_logs.message and 10 more
+text \bMRN(?: (?:number|no\.?|id|is))*[\W_]{0,3}((?:\b[A-Z]{1,3}-?)?\d{4,})
+
+# Dates of birth: 2,158 in cloudwatch_logs.fields, alb_logs.request_url
+field dob
+
+# What may be people's names: words with capitals that aren't everyday ones: 4,230 in cloudwatch_logs.message
+#text {name}
+```
+
+**Hide…** at the top of the page does the same: **Look for personal data** lists
+what it found, with the likely ones ticked. **Preview** shows what a pattern would
+hide; **Hide the chosen** adds them together, so that the logs are read again once.
+
+- It knows e-mail addresses, phone and Social Security numbers, dates of birth,
+  record, member and claim numbers after a word that says so, patients and the
+  like in paths, names under such fields as `patient_name` or `last_name`, names
+  after *patient* or *Dr*, and words that look like a person's name.
+- What is likely personal data is on. What may be something else (a product's
+  name, a build's number, a search) is commented out, or unticked: look at it
+  first.
+- It gives patterns, counts and columns, and no text from the logs. The one
+  exception is the letters in front of numbers, when many numbers share them: `EP`
+  for `EP-0048213`.
+- Finding nothing isn't proof that there is none: it knows common forms, not
+  every one. [`strict messages`](#only-the-wording-of-messages) and
+  [`strict`](#hidden-paths) don't depend on finding it.
+- Client IP addresses aren't looked for, as every request has one: `addresses`
+  hides them.
+
+The command looks at every row; the page at up to 2 million of each log, picked from
+all over it, for at most 40 seconds, and says so when it left some out. To add to a
+file you have, use `>>`, not `>`, which empties the file before local-athena reads
+it: `local-athena hide ./logs --hide-paths hide-paths.txt >> hide-paths.txt`.
+`--format json` prints the same for a script.
+
+### Downloads with something hidden
+
+The logs that local-athena downloads from S3, and the events it pulls from
+CloudWatch Logs, have in them what you hide. So with anything to hide, each file is
+deleted from `--cache-dir` as soon as its rows are stored. Later runs know what they
+have read, and download only what is new, as before. A new pattern is put on the rows
+that are stored, so it needs no new download either.
+
+What that changes:
+
+- **`--rebuild` downloads the logs again**, and so does going back to days you had
+  left out, with an earlier `--since` or a longer `--keep`. What the bucket or the log
+  group doesn't have any more is gone then.
+- **Taking a pattern away** doesn't bring back what it hid: rows already read stay as
+  they are until a `--rebuild`. For the same reason, a new pattern can't find what an
+  earlier one has hidden part of.
+- The first pattern you add while the page is open hides at once, but the downloads
+  from before are deleted at the next start. The page says so.
+- The downloads are kept apart from those of runs that hide nothing. The same bucket
+  read with and without `--hide-paths off`, or in two different lists of sources,
+  is downloaded for each.
+
+A file that can't be read is kept, for you to look at. `--keep-downloads` keeps them
+all, with what is hidden still in them; `--no-cache` and `--lazy` do too, as they read
+the files each time. [`--encrypt-cache`](#encrypting-the-cache) never stores a
+download in plain text to begin with. Files in your own folders are never touched.
 
 ### Who holds an address (whois)
 
@@ -4567,7 +4683,8 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; `off` to turn it off |
-| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names; read again when it changes; `off` to hide nothing |
+| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; `off` to hide nothing |
+| `--keep-downloads` | off | keep the logs downloaded from S3 and CloudWatch Logs though something is hidden, which they still have; otherwise they are [deleted once read](#downloads-with-something-hidden) |
 | `--sources` | | a file of sources, one a line, read after the command line's (`#` lines skipped); see [Several AWS accounts in one run](#several-aws-accounts-in-one-run) |
 | `--profile`, `--region` | `AWS_PROFILE` or default; the profile's region, or the bucket's | AWS access for `s3://` and `cloudwatch:` sources without `?profile=` or `?region=` of their own; `--region` is where the log groups are (a bucket's region is found by itself) |
 | `--s3-endpoint`, `--cloudwatch-endpoint` | | S3 or CloudWatch Logs elsewhere (MinIO, LocalStack); `https://`, or `http://` on this machine |
@@ -4689,7 +4806,9 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
 
 - Only cache databases (`db/`), S3 downloads (`s3/`) and log groups'
   events (`cloudwatch/`, and `cloudwatch-enc/` for encrypted ones) are
-  removed, a log group's as a whole. GeoIP
+  removed, a log group's as a whole; and with something
+  [hidden](#downloads-with-something-hidden), what is left of both
+  (`downloads/`), a folder for each cache database. GeoIP
   databases, dashboard events, saved queries, the REPL history and the
   redaction key stay.
 - S3 downloads are judged file by file: a file goes only when no source
@@ -4704,7 +4823,7 @@ in the last hour    14.0 MB  database  logs-71cbca8131.duckdb
   they hold your logs and the queries you typed.
 - The cache folder must be yours alone, as `ssh` wants of `~/.ssh`:
   local-athena refuses to start with one that someone else owns or that
-  other users can change (as it does if `db/`, `s3/`, `cloudwatch/`,
+  other users can change (as it does if `db/`, `s3/`, `cloudwatch/`, `downloads/`,
   `geoip/`, `events/` or the history are like that). Someone who could change it could plant
   cache databases you would read, or point `s3/` at your files for the
   cleanup to remove. With no home folder, the default is

@@ -132,6 +132,12 @@ type Options struct {
 	// HideOff shows the paths again that a cache was made to hide; without
 	// it, opening that cache with nothing to hide is an error.
 	HideOff bool
+	// KeepDownloads keeps the files of Fetched sources though something is
+	// hidden, which those files still hold.
+	KeepDownloads bool
+	// SharedDownloads says that other caches read those files too, which
+	// keeps them.
+	SharedDownloads bool
 	// GeoIP, if set, answers the geo_ SQL functions and adds countries and
 	// networks to the dashboard. The engine does not close it.
 	GeoIP *geoip.DB
@@ -210,6 +216,10 @@ type Source struct {
 	// S3), which Options.Keep may delete once they are old. The files of a
 	// folder that is not a Mirror are never touched.
 	Mirror bool
+	// Fetched, if set, says that local-athena brought the files here: with
+	// something to hide, they are deleted once they are read, but for
+	// Options.KeepDownloads. See downloads.go.
+	Fetched *Fetched
 	// Name is the source's short name: what log_source(source_file) gives
 	// its rows, and the dashboard's Source filter lists. Sources may share
 	// one, to count as one (say, an account's load balancers). Default:
@@ -239,6 +249,7 @@ type source struct {
 	named    bool     // name is Source.Name, not worked out
 	account  string   // Source.Account
 	mirror   bool     // Source.Mirror
+	fetched  *Fetched // Source.Fetched
 	remote   Remote   // Source.Remote; root is then its URI
 	secret   string   // with remote: the name of its DuckDB secret
 }
@@ -289,6 +300,15 @@ type LoadStats struct {
 	RowsDropped      int64  `json:"rows_dropped,omitempty"`
 	CopiesDeleted    int    `json:"copies_deleted,omitempty"`
 	CopyBytesDeleted int64  `json:"copy_bytes_deleted,omitempty"`
+	// The Fetched files this load deleted once they were read, how many it
+	// couldn't read and left there, and what kept it from deleting
+	// (Options.Hide). MaskedFiles are those deleted earlier whose rows it
+	// masked by other rules than they were read with.
+	DownloadsDeleted     int    `json:"downloads_deleted,omitempty"`
+	DownloadBytesDeleted int64  `json:"download_bytes_deleted,omitempty"`
+	DownloadsUnread      int    `json:"downloads_unread,omitempty"`
+	DownloadsLeft        string `json:"downloads_left,omitempty"`
+	MaskedFiles          int    `json:"masked_files,omitempty"`
 	// With Options.KeepBytes: about how much the kept logs take (the
 	// cache file's share and the copies), and whether the newest hour
 	// alone takes more than the limit (it is kept all the same).
@@ -362,6 +382,7 @@ type Engine struct {
 	started                               time.Time
 
 	hideState // the paths to hide (hide.go)
+	downloads // the files deleted once they were read (downloads.go)
 
 	redactOnceState // the redacting SQL function, for export --redact
 
@@ -443,6 +464,7 @@ func openEngine(opts Options) (*Engine, error) {
 		running: map[string]*runningQuery{},
 		started: time.Now(),
 	}
+	e.stand = map[string]map[string]bool{}
 	sort.SliceStable(e.byRoot, func(i, j int) bool { return len(e.byRoot[i].root) > len(e.byRoot[j].root) })
 	if err := e.findMissingMacros(); err != nil {
 		return nil, err
@@ -588,6 +610,7 @@ func (e *Engine) Close() error {
 	}
 	e.runMu.Unlock()
 	err := e.db.Close()
+	e.leaveDownloads()
 	if e.copyDir != "" {
 		err = errors.Join(err, os.RemoveAll(e.copyDir))
 	}

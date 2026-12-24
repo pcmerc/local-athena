@@ -18,10 +18,10 @@ func TestFile(t *testing.T) {
 	if f.Rules().Active() {
 		t.Error("a file that isn't there hides something")
 	}
-	if added, err := f.Add(" /patients/* "); err != nil || !added {
+	if added, err := f.Add(" /patients/* "); err != nil || added != 1 {
 		t.Fatal(added, err)
 	}
-	if added, err := f.Add("/PATIENTS/*"); err != nil || added {
+	if added, err := f.Add("/PATIENTS/*"); err != nil || added != 0 {
 		t.Errorf("the same rule was added again: %v %v", added, err)
 	}
 	if _, err := f.Add("/"); err == nil {

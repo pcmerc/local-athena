@@ -744,7 +744,17 @@ func TestHiddenPathsAPI(t *testing.T) {
 	if h := info(); h["active"] != false {
 		t.Errorf("a preview hid something: %v", h)
 	}
-	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add", "/api/hidden-paths/preview"} {
+	// Looking for more to hide says what and where, and hides nothing.
+	code, out = do(t, ts, "POST", "/api/hidden-paths/find", s.Token, `{}`)
+	if _, ok := out["finds"].([]any); code != 200 || !ok || out["rows"].(float64) == 0 || out["rows"] != out["of"] {
+		t.Errorf("find: %d %v", code, out)
+	}
+	s.finding.Lock()
+	if code, _ := do(t, ts, "POST", "/api/hidden-paths/find", s.Token, `{}`); code != 409 {
+		t.Errorf("find twice at once: %d", code)
+	}
+	s.finding.Unlock()
+	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add", "/api/hidden-paths/preview", "/api/hidden-paths/find"} {
 		if code, _ := do(t, ts, "POST", p, "", `{"pattern":"/api/*"}`); code != 403 {
 			t.Errorf("%s without the token: %d", p, code)
 		}
@@ -764,7 +774,7 @@ func TestHiddenPathsAPI(t *testing.T) {
 	if code, out := do(t, ts, "POST", "/api/hidden-paths/add", s.Token, `{"pattern":"/api/items/*"}`); code != 200 || out["added"] != false || out["patterns"] != 1.0 {
 		t.Errorf("again: %d %v", code, out)
 	}
-	if code, out := do(t, ts, "POST", "/api/hidden-paths", s.Token, `{}`); code != 200 || fmt.Sprint(out["rules"]) != "[map[line:10 pattern:/api/items/* shown:/api/items/{hidden}]]" {
+	if code, out := do(t, ts, "POST", "/api/hidden-paths", s.Token, `{}`); code != 200 || fmt.Sprint(out["rules"]) != "[map[line:12 pattern:/api/items/* shown:/api/items/{hidden}]]" {
 		t.Errorf("list: %d %v", code, out)
 	}
 

@@ -325,7 +325,7 @@ func TestHidePreview(t *testing.T) {
 	e := load(t, o)
 	before := allText(t, e)
 	t.Run("lines", func(t *testing.T) {
-		for _, line := range []string{"/orders/*", "/**/orders/{id}", "/*?*", "/*", "text MRN-\\d+", "text curl/[\\d.]+", "text {email}", "field patient_name cookie user-agent", "addresses", "addresses all", "text zzzzzz"} {
+		for _, line := range []string{"/orders/*", "/**/orders/{id}", "/*?*", "/*", "text MRN-\\d+", "text curl/[\\d.]+", "text {email}", "field patient_name cookie user-agent", "addresses", "addresses all", "strict messages", "text zzzzzz"} {
 			t.Run(line, func(t *testing.T) {
 				t.Parallel()
 				p, err := e.PreviewHide(ctx, line)

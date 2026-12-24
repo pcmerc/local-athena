@@ -3,6 +3,7 @@ package engine
 import (
 	"strings"
 
+	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
@@ -14,7 +15,8 @@ import (
 // loggers mark a line in words cloudwatch.go doesn't take for a level. Each
 // is what the event starts with, after the time if it has one, so an event
 // that only quotes an error isn't one. All of an event's first line at most
-// is read for them.
+// is read for them. What is hidden in an event reads as 0 (cwRead), so the
+// name of a class may be one.
 var cwSays = struct{ err, warn string }{
 	err: strings.Join([]string{
 		// Python; Java, Kotlin and Scala, whose loggers write "SEVERE: "; and
@@ -25,10 +27,10 @@ var cwSays = struct{ err, warn string }{
 		`Exception in thread `, `SEVERE: `, `Terminating due to java\.lang\.`, `# A fatal error has been detected by the Java Runtime`,
 		`(error: |\(node:\d+\) )?(Unhandled |Uncaught |UnhandledPromiseRejection)`,
 		`[\w.$:\\]*(Error|Exception)\b(\s*(:|$)|\s\([^\n]*\):?\s*(\n|$))`,
-		`[A-Z]\w*(::[A-Z]\w*)+ \([^\n]*\):\s*(\n|$)`,
+		`[A-Z0]\w*(::[A-Z0]\w*)+ \([^\n]*\):\s*(\n|$)`,
 		// Ruby: "app.rb:3:in 'Shop#pay': no card (CardError)", and Logger's
 		// "E, [2026-12-21T05:00:00.000000 #1] ERROR -- : …".
-		"[^\\s:]+\\.(rb|ru|rake|erb):\\d+:in [`''][^\\n]*(\\([A-Z][\\w:]*\\)|: unhandled exception)\\s*(\\n|$)",
+		"[^\\s:]+\\.(rb|ru|rake|erb):\\d+:in [`''][^\\n]*(\\([A-Z0][\\w:]*\\)|: unhandled exception)\\s*(\\n|$)",
 		`[EF], \[\d{4}-[^\]\n]*\]\s`,
 		// PHP, as it logs and as it shows an error, alone and through
 		// PHP-FPM; and Monolog (Laravel, Symfony): "production.ERROR: …".
@@ -44,7 +46,7 @@ var cwSays = struct{ err, warn string }{
 		`(fail|crit): [\w.]+\[\d+\]`, `\[\d\d:\d\d:\d\d (ERR|FTL)\]`, `[0-9a-f-]{36}\t(fail|crit)\t`,
 		// Elixir and Erlang, Perl's die (and its warn, which reads the same),
 		// R, and Clojure.
-		`\*\* \([A-Z][^)\n]*\) `, `=(ERROR|CRASH|SUPERVISOR) REPORT====`,
+		`\*\* \([A-Z0][^)\n]*\) `, `=(ERROR|CRASH|SUPERVISOR) REPORT====`,
 		`[^\n]* at \S+\.(pl|pm|cgi|psgi) line \d+[.,]`,
 		`Error in [^\n]*: `, `Execution error (\([\w.]+\) )?at `,
 		// C and C++, and what a shell or the kernel says of any process.
@@ -70,9 +72,13 @@ var cwSays = struct{ err, warn string }{
 // "[Mon Dec 21 05:00:00.000000 2026] " or "05:00:00.000 ".
 const cwTime = `(\[[^\]\n]*\d\d:\d\d:\d\d[0-9.,]*(Z| ?[+-]\d\d:?\d\d| [A-Z]{2,5}| \d{4})?\]:?\s+|\[?(\d{4}[-/]\d\d[-/]\d\d[T ])?\d\d:\d\d:\d\d[0-9.,]*(Z| ?[+-]\d\d:?\d\d)?\]?\s+)`
 
+// cwRead is an event's text as those patterns read it: what is hidden in it
+// (--hide-paths) may have been a number, a name or a file.
+const cwRead = `replace(left(message, 2000), '` + hidepaths.Hidden + `', '0')`
+
 // cwStarts: the event's text starts with one of these, after its time.
 func cwStarts(says string) string {
-	return `regexp_matches(left(message, 2000), '^\s*` + cwTime + `?(` + says + `)')`
+	return `regexp_matches(` + cwRead + `, '^\s*` + cwTime + `?(` + says + `)')`
 }
 
 var (
@@ -92,7 +98,7 @@ var (
 	// as JSON. (A logger's own [ERROR] lines have a tab after it.) In JSON,
 	// cwCrash has them. A Node.js error no promise caught ends the runtime,
 	// which cwCrash has too.
-	cwUnhandled = `coalesce(platform_event IS NULL AND regexp_matches(message,
+	cwUnhandled = `coalesce(platform_event IS NULL AND regexp_matches(replace(message, '` + hidepaths.Hidden + `', '0'),
       '(?s)^\[ERROR\] [\w.]+(: .*)?\sTraceback \(most recent call last\):|^[^\t\n]*\t[^\t\n]*\tERROR\tInvoke Error\b'), false)`
 	// cwKind is how serious an event is: error, warning or other. It goes by
 	// the level; 40, 50 and 60 are pino's. An event with no level is one of

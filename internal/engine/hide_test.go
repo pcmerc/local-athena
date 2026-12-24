@@ -97,7 +97,7 @@ func TestHideColumnsKnown(t *testing.T) {
 				every = append(every, "field "+c.Name)
 			}
 		}
-		for _, rules := range [][]string{{"/*"}, {"text x"}, {"addresses"}, {"/*", "text x", "addresses", "field x"}, every} {
+		for _, rules := range [][]string{{"/*"}, {"text x"}, {"addresses"}, {"/*", "text x", "addresses", "field x"}, {"strict messages"}, {"strict messages", "/*", "text x", "addresses"}, every} {
 			sql := hideParsed(f, f.ParseSQL(emptyLines, "filename"), hideFile(t, nil, rules...).Rules())
 			hidden, err := parquetColumns(context.Background(), e.db, "("+sql+")")
 			if err != nil {
@@ -504,7 +504,7 @@ func TestHideWhileRunning(t *testing.T) {
 	}
 	tmp.Close()
 
-	if added, err := hide.Add("/patients/*"); err != nil || !added {
+	if added, err := hide.Add("/patients/*"); err != nil || added != 1 {
 		t.Fatal(added, err)
 	}
 	defer func(d time.Duration) { scrubFor = d }(scrubFor)

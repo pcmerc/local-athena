@@ -77,6 +77,7 @@ Usage:
   local-athena backtest <source> --alert RULE [flags] replay alert rules over the logs: when each would have fired, how often
   local-athena export <source> --to DIR [flags]       write the tables as Parquet, a folder per day, for Athena or Spark
   local-athena routes <source> [flags] > routes.txt   draft a --routes file from the paths in the logs
+  local-athena hide <source> [flags] > hide-paths.txt  draft a --hide-paths file from what looks like personal data in the logs
   local-athena replay <source> --base URL > replay.js  a k6 load test that sends a range's requests again
   local-athena cost <source> [flags]                  what load balancers, CloudFront, API Gateway, WAF, CloudWatch Logs and Lambda cost on AWS, at list prices
   local-athena report <source> [flags]                write the web UI's incident report to a file, without a browser
@@ -234,15 +235,18 @@ type cli struct {
 	queries    string
 	allowlist  string
 	hidePaths  string
-	hideGiven  bool // on the command line, not in the environment
-	loginPaths string
-	whois      string
+	// keepDownloads: --keep-downloads.
+	keepDownloads bool
+	hideGiven     bool // on the command line, not in the environment
+	loginPaths    string
+	whois         string
 
 	follow    bool
 	check     bool // the check command: the --alert rules once, then exit
 	backtest  bool // the backtest command: replay the --alert rules over the logs, then exit
 	export    bool // the export command: write the tables as Parquet, then exit
 	suggest   bool // the routes command: draft a routes file, then exit
+	hide      bool // the hide command: draft a hide-paths file, then exit
 	replay    bool // the replay command: write a k6 script, then exit
 	cost      bool // the cost command: print what the traffic cost on AWS, then exit
 	report    bool // the report command: write the web UI's incident report, then exit
@@ -324,7 +328,7 @@ type cli struct {
 // command is whether this run is one of the commands that do one thing and
 // exit, rather than the web UI or the terminal.
 func (c cli) command() bool {
-	return c.check || c.backtest || c.export || c.suggest || c.replay || c.cost || c.report || c.trace || c.compare
+	return c.check || c.backtest || c.export || c.suggest || c.hide || c.replay || c.cost || c.report || c.trace || c.compare
 }
 
 // once is whether this run only reads the logs: it can work beside another
@@ -356,13 +360,14 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.table, "table", "", "name of the table of parsed logs, when there is one kind (default: alb_logs, cloudfront_logs, ...)")
 	fs.StringVar(&c.since, "since", "", "only files from this UTC day on (YYYY-MM-DD, or e.g. 7d for the last 7 days)")
 	fs.StringVar(&c.until, "until", "", "only files up to this UTC day (YYYY-MM-DD)")
-	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads and cache databases live")
+	fs.StringVar(&c.cacheDir, "cache-dir", defaultCacheDir(), "where S3 downloads, CloudWatch events and cache databases live")
 	fs.StringVar(&c.keep, "keep", "", "keep only the logs within this `limit`, counted back from the newest: an age such as 14d or 36h, a size such as 20GB (the cache file and the S3 downloads; at least 100MB), or both, as 14d,20GB (whichever keeps less). Older rows leave the cache and its summaries, and older S3 downloads are deleted and not fetched again; files in your own folders are never touched")
 	fs.BoolVar(&c.keepPreview, "keep-preview", false, "with --keep: say where it would cut the logs already here, and how many rows and S3 downloads it would delete, then stop. Nothing is deleted or downloaded; with --format json, as JSON")
 	fs.StringVar(&c.cacheAge, "cache-max-age", "30d", "at start, remove the cache database and S3 downloads of sources no run has used for this long: an `age` such as 30d or 12h (off keeps everything)")
 	fs.StringVar(&c.rollups, "rollups", "auto", "per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours (counts exact, p50/p95/p99 within a few percent): auto (tables of 5 million rows or more), on (every table) or off")
 	fs.StringVar(&c.allowlist, "allowlist", allowlist.DefaultPath(), "`file` of known-good clients, which the suspicious clients, attack attempts and login abuse panels, the blocklist, the suspects alert and the digest leave out: an address or range a line, list:NAME (a crawler list), asn:N, path:/p, or ua:\"…\" with an address, and until:YYYY-MM-DD to end one; read again when it changes, and Known good… on the dashboard adds to it; off to turn it off")
-	fs.StringVar(&c.hidePaths, "hide-paths", hidepaths.DefaultPath(), "`file` of what to hide, such as paths with patient data in them, a pattern a line: /patients/* (and all beneath it), /search?name (only that parameter), strict (every path --routes doesn't name), text MRN-\\d+ (what a regular expression matches, in any text), field patient_name (the value under that name), or addresses (public IP addresses, as labels). They read as {hidden} before anything is stored, so no view, SQL, export, report or alert has them; the requests still count. The log files aren't changed. A change reads the logs again, and Hide… on the dashboard adds to the file; off hides nothing")
+	fs.BoolVar(&c.keepDownloads, "keep-downloads", false, "keep the logs downloaded from S3 and CloudWatch even with something hidden (--hide-paths), which they still have. Without this they are deleted once the cache has their rows")
+	fs.StringVar(&c.hidePaths, "hide-paths", hidepaths.DefaultPath(), "`file` of what to hide, such as paths with patient data in them, a pattern a line: /patients/* (and all beneath it), /search?name (only that parameter), strict (every path --routes doesn't name), text MRN-\\d+ (what a regular expression matches, in any text), field patient_name (the value under that name), strict messages (all of what programs log but its fixed wording), or addresses (public IP addresses, as labels). They read as {hidden} before anything is stored, so no view, SQL, export, report or alert has them; the requests still count. Your log files aren't changed; downloads from S3 and CloudWatch are deleted once read (--keep-downloads). A change reads the logs again. local-athena hide drafts the file, and Hide… on the dashboard adds to it; off hides nothing")
 	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins alert rule add them to /login, /signin, /session, /oauth/token and the like")
 	fs.StringVar(&c.whois, "whois", "on", "on: the web UI's Whois buttons look up who holds a client's address when you click one, sending that address (and nothing else) to its internet registry over HTTPS, at most 20 a minute, kept for a day under --cache-dir; off turns them off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); off to turn saving off")
@@ -548,6 +553,8 @@ func run(args []string) error {
 			return runMain(args[1:], "export")
 		case "routes":
 			return runMain(args[1:], "routes")
+		case "hide":
+			return runMain(args[1:], "hide")
 		case "replay":
 			return runMain(args[1:], "replay")
 		case "cost":
@@ -592,9 +599,9 @@ func runOrTwo(args []string, mode string) error {
 }
 
 // runMain runs local-athena in mode: "" (the UI or the terminal), "check",
-// "backtest", "export", "routes", "replay", "cost", "report", "trace" or "compare".
+// "backtest", "export", "routes", "hide", "replay", "cost", "report", "trace" or "compare".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", compare: mode == "compare"}
+	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", hide: mode == "hide", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", compare: mode == "compare"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -623,6 +630,13 @@ func runMain(args []string, mode string) error {
 			printFlags(fs)
 		}
 		fs.StringVar(&c.tablesOnly, "tables", "", "only the paths of these `tables`, comma-separated (default: every table of HTTP logs)")
+	}
+	if c.hide {
+		fs.Init("local-athena hide", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), hideUsage)
+			printFlags(fs)
+		}
 	}
 	if c.replay {
 		fs.Init("local-athena replay", flag.ContinueOnError)
@@ -805,6 +819,10 @@ func runMain(args []string, mode string) error {
 		if err := checkSuggest(c); err != nil {
 			return err
 		}
+	case c.hide:
+		if err := checkHide(c); err != nil {
+			return err
+		}
 	case c.replay:
 		if err := checkReplay(c); err != nil {
 			return err
@@ -920,6 +938,53 @@ func runMain(args []string, mode string) error {
 	// they nor labels, which name the sources in alerts, say which profile
 	// read a source: that is this machine's business.
 	var keepDirs, labels, ids []string
+	for i, sp := range specs {
+		if !cwlogs.IsCloudWatch(sp.Source) {
+			ids = append(ids, sp.Source)
+		} else if cws[i] != nil { // nil: groups another source reads
+			ids = append(ids, cws[i].Identity())
+		}
+	}
+	switch {
+	case c.lazy, c.noCache:
+	case c.dbPath != "":
+		opts.DBPath = c.dbPath
+	case enc != nil:
+		plain := defaultDBPath(c.cacheDir, ids...)
+		opts.DBPath = strings.TrimSuffix(plain, ".duckdb") + ".enc.duckdb"
+		warnPlain(plain, "The logs imported by runs without --encrypt-cache")
+	default:
+		opts.DBPath = defaultDBPath(c.cacheDir, ids...)
+	}
+	if c.routes != "" {
+		rs, err := routes.Load(c.routes)
+		if err != nil {
+			return fmt.Errorf("--routes: %w", err)
+		}
+		eprintf("%s from %s (%s)\n", plural(rs.Len(), "route"), c.routes, rs.Kind())
+		for _, w := range rs.Warnings() {
+			eprintf("--routes: %s\n", w)
+		}
+		opts.Routes = rs
+	}
+	if opts.Hide, err = c.openHide(opts.Routes); err != nil {
+		return err
+	}
+	opts.HideOff = opts.Hide == nil
+	// With something hidden, what is downloaded goes once it is read; with
+	// --encrypt-cache nothing is, and without a cache it is read at each start.
+	hiding := opts.Hide != nil && opts.Hide.Rules().Active()
+	down := downloads{dir: c.cacheDir}
+	if enc == nil && !c.keepPreview {
+		down = c.placeDownloads(opts.DBPath, hiding && !c.keepDownloads, specs, cws)
+	} else if enc == nil {
+		down = downloadsFor(c.cacheDir, opts.DBPath, false)
+		down.place(cws)
+	}
+	if enc == nil {
+		defer down.hold(specs)()
+	}
+	opts.KeepDownloads, opts.SharedDownloads = c.keepDownloads, !down.own
 	// The SQS queues sources name (?queue=), by URL: one reader each, with
 	// the credentials of the sources it tells of.
 	queues := map[string]*queueUse{}
@@ -931,13 +996,16 @@ func runMain(args []string, mode string) error {
 			if cw == nil {
 				continue // groups another source reads
 			}
-			for _, s := range cw.Sources() {
+			groups, err := cw.Sources()
+			if err != nil {
+				return err
+			}
+			for _, s := range groups {
 				s.Name = sp.Label
 				opts.Sources = append(opts.Sources, s)
 			}
 			keepDirs = append(keepDirs, cw.Dirs()...)
 			labels = append(labels, src)
-			ids = append(ids, cw.Identity())
 			syncs = append(syncs, func(ctx context.Context, dates engine.DateRange) error {
 				if engine.Woken(ctx) {
 					return nil // a queue's news, for an S3 source; this one keeps to its interval
@@ -947,7 +1015,6 @@ func runMain(args []string, mode string) error {
 			})
 			continue
 		}
-		ids = append(ids, src)
 		if !s3sync.IsS3(src) {
 			abs, err := filepath.Abs(src)
 			if err != nil {
@@ -977,7 +1044,7 @@ func runMain(args []string, mode string) error {
 			}
 		}
 		so := s3sync.Options{
-			URI: u, CacheDir: filepath.Join(c.cacheDir, "s3"), Dates: dates, Keep: keep.Age, KeepBytes: keep.Bytes,
+			URI: u, CacheDir: filepath.Join(down.dir, "s3"), Dates: dates, Keep: keep.Age, KeepBytes: keep.Bytes,
 			Profile: profile, Role: sp.Role, Region: region, Endpoint: c.s3Endpoint, AllowHTTP: c.s3AllowHTTP,
 			Progress: syncProgress(interactive),
 			Logf:     func(f string, a ...any) { eprintf(f+"\n", a...) },
@@ -1031,6 +1098,7 @@ func runMain(args []string, mode string) error {
 			NamePrefix: strings.TrimPrefix(u.Prefix, u.DirPrefix()),
 			Name:       sp.Label,
 			Mirror:     true, // downloads: --keep deletes the old ones
+			Fetched:    &engine.Fetched{Dir: down.using("s3")},
 		})
 		keepDirs = append(keepDirs, dir)
 		labels = append(labels, u.String())
@@ -1082,17 +1150,6 @@ func runMain(args []string, mode string) error {
 	notifySource = strings.Join(labels, ", ")
 	srcText := termsafe.Line(notifySource)
 
-	switch {
-	case c.lazy, c.noCache:
-	case c.dbPath != "":
-		opts.DBPath = c.dbPath
-	case enc != nil:
-		plain := defaultDBPath(c.cacheDir, ids...)
-		opts.DBPath = strings.TrimSuffix(plain, ".duckdb") + ".enc.duckdb"
-		warnPlain(plain, "The logs imported by runs without --encrypt-cache")
-	default:
-		opts.DBPath = defaultDBPath(c.cacheDir, ids...)
-	}
 	progress := loadProgress(interactive)
 	// Events added in the dashboard are kept per source, next to the cache
 	// (even with --no-cache: they are notes, not parsed logs).
@@ -1128,21 +1185,6 @@ func runMain(args []string, mode string) error {
 	if opts.LoginPaths, err = engine.ParseLoginPaths(c.loginPaths); err != nil {
 		return fmt.Errorf("--login-paths: %w", err)
 	}
-	if c.routes != "" {
-		rs, err := routes.Load(c.routes)
-		if err != nil {
-			return fmt.Errorf("--routes: %w", err)
-		}
-		eprintf("%s from %s (%s)\n", plural(rs.Len(), "route"), c.routes, rs.Kind())
-		for _, w := range rs.Warnings() {
-			eprintf("--routes: %s\n", w)
-		}
-		opts.Routes = rs
-	}
-	if opts.Hide, err = c.openHide(opts.Routes); err != nil {
-		return err
-	}
-	opts.HideOff = opts.Hide == nil
 	// The key the labels of hidden addresses are made with: the one redacted
 	// copies are, so the page and every command here agree on them. Read,
 	// or made, only when there are some.
@@ -1187,6 +1229,9 @@ func runMain(args []string, mode string) error {
 		opts.Redactor = rd
 	}
 
+	if down.own {
+		keepDirs = []string{down.dir}
+	}
 	// This run's cache is marked as used before anything unused is removed,
 	// and again while it runs, so another local-athena never removes it.
 	if err := cache.Use(c.cacheDir, opts.DBPath, keepDirs, time.Now()); err != nil {
@@ -1232,8 +1277,15 @@ func runMain(args []string, mode string) error {
 		}
 	}
 	printStats(st, opts, e.CacheCopy() != nil)
+	for _, l := range downloadsLines(st, down.dir, !e.HidePaths().Active()) {
+		eprintln(l)
+	}
 	if st.Rebuilt == engine.HideRebuilt && e.HidePaths().Active() {
-		eprintf("note: the log files still have what is hidden, as do copies of them under %s (S3 downloads, CloudWatch logs, caches of other sources) and reports saved before now.\n", c.cacheDir)
+		other := "caches of other sources"
+		if !down.own {
+			other = "S3 downloads, CloudWatch logs, " + other
+		}
+		eprintf("note: the log files still have what is hidden, as do copies of them under %s (%s) and reports saved before now.\n", c.cacheDir, other)
 	}
 	if c.keepPreview {
 		p, err := e.KeepPreview(ctx, keep.Age, keep.Bytes)
@@ -1247,6 +1299,9 @@ func runMain(args []string, mode string) error {
 	}
 	if c.suggest {
 		return runSuggest(ctx, os.Stdout, e, c)
+	}
+	if c.hide {
+		return runHide(ctx, os.Stdout, e, c)
 	}
 	if c.replay {
 		return runReplay(ctx, os.Stdout, e, c)
@@ -2561,7 +2616,7 @@ func recentDates(d engine.DateRange, now time.Time) engine.DateRange {
 // failure once (not every minute while it lasts), then when it is over.
 func followReport(last engine.LoadStats, keep keepSpec) func(engine.LoadStats, error) {
 	var failing string
-	problem := last.HideProblem
+	problem, left := last.HideProblem, last.DownloadsLeft != ""
 	// What the terminal calls new logs: more or fewer rows or files, or a
 	// newer entry. The generation also moves for event markers, which aren't.
 	logs := func(st engine.LoadStats) string { return fmt.Sprint(st.Rows, st.FilesTotal, st.MaxTime) }
@@ -2584,6 +2639,13 @@ func followReport(last engine.LoadStats, keep keepSpec) func(engine.LoadStats, e
 				eprintf("%s warning: hiding: %s\n", at, problem)
 			} else {
 				eprintf("%s what to hide is read again\n", at)
+			}
+		}
+		if now := st.DownloadsLeft != ""; now != left {
+			if left = now; left {
+				eprintf("%s warning: %s\n", at, downloadsLeft(st))
+			} else {
+				eprintf("%s the downloaded files that still had what is hidden are deleted\n", at)
 			}
 		}
 		if st.Rebuilt == engine.HideRebuilt {

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,6 +27,13 @@ type state struct {
 	// event time), at most: a pull goes back over about this much.
 	LagMS int64  `json:"lag_ms,omitempty"`
 	Spans []span `json:"spans,omitempty"`
+	// Files are the files the spans' events are in, by path under the
+	// folder. The engine may delete one once it has read it
+	// (engine.Fetched). None: a version that kept no list wrote this.
+	Files []string `json:"files,omitempty"`
+	// Lost are the hours (by their start) whose files were lost, until they
+	// are pulled again.
+	Lost []int64 `json:"lost,omitempty"`
 	// Journal is what the last commit was to do to the files: if it was
 	// cut short, the next run does the rest.
 	Journal []step `json:"journal,omitempty"`
@@ -39,7 +47,8 @@ type span struct {
 	Lo int64 `json:"lo"`
 	Hi int64 `json:"hi"`
 	// HiFrom is where a pull that carries the span on starts: before Hi,
-	// for events that came in late. Tail are the events from HiFrom on (time,
+	// for events that came in late, or just after it, when what came next
+	// was lost. Tail are the events from HiFrom on (time,
 	// hash of the event ID), which that pull skips.
 	HiFrom int64      `json:"hi_from"`
 	Tail   [][2]int64 `json:"tail,omitempty"`
@@ -64,9 +73,8 @@ func (g *Group) stateName() string {
 	return ".state.json"
 }
 
-// loadState reads the group's state, finishing what a commit that was cut
-// short left undone and clearing .staging of what no commit took.
-func (g *Group) loadState(root *os.Root) (*state, error) {
+// readState reads the group's state as the last commit left it.
+func (g *Group) readState(root *os.Root) (*state, error) {
 	st := &state{V: stateVersion, Group: g.Name}
 	data, err := root.ReadFile(g.stateName())
 	switch {
@@ -96,6 +104,16 @@ func (g *Group) loadState(root *os.Root) (*state, error) {
 			return nil, fmt.Errorf("%s: %w: delete the folder to pull %s again", g.dir, err, g.Name)
 		}
 	}
+	return st, nil
+}
+
+// loadState reads the group's state, finishing what a commit that was cut
+// short left undone and clearing .staging of what no commit took.
+func (g *Group) loadState(root *os.Root) (*state, error) {
+	st, err := g.readState(root)
+	if err != nil {
+		return nil, err
+	}
 	if len(st.Journal) > 0 {
 		if err := g.apply(root, st.Journal); err != nil {
 			return nil, err
@@ -116,13 +134,18 @@ func (g *Group) loadState(root *os.Root) (*state, error) {
 // check refuses a state that makes no sense, rather than pull by it.
 func (st *state) check() error {
 	for i, s := range st.Spans {
-		if s.Hi < s.Lo || s.HiFrom > s.Hi || (i > 0 && s.Lo <= st.Spans[i-1].Hi) {
+		if s.Hi < s.Lo || s.HiFrom > s.Hi+1 || (i > 0 && s.Lo <= st.Spans[i-1].Hi) {
 			return errors.New("the state's spans of time are out of order")
 		}
 	}
 	for _, j := range st.Journal {
 		if !safeRel(j.From) || (j.To != "" && !safeRel(j.To)) {
 			return fmt.Errorf("the state names a file outside the folder (%q)", j.From)
+		}
+	}
+	for _, f := range st.Files {
+		if !safeRel(f) || !isChunk(f) {
+			return fmt.Errorf("the state names a file that is not one of a log group's (%q)", f)
 		}
 	}
 	return nil
@@ -230,6 +253,52 @@ func (st *state) trim(cut int64) {
 		out = append(out, s)
 	}
 	st.Spans = out
+}
+
+// lose forgets that lo to hi was pulled.
+func (st *state) lose(lo, hi int64) {
+	var out []span
+	for _, s := range st.Spans {
+		if s.Hi < lo || s.Lo > hi {
+			out = append(out, s)
+			continue
+		}
+		if s.Lo < lo {
+			l := s
+			l.Hi, l.HiFrom = lo-1, min(s.HiFrom, lo)
+			l.Tail = s.Tail[:len(s.Tail)-len(tailFrom(s.Tail, lo))]
+			out = append(out, l)
+		}
+		if s.Hi > hi {
+			s.Lo = hi + 1
+			if s.HiFrom < s.Lo {
+				s.HiFrom, s.Tail = s.Lo, tailFrom(s.Tail, s.Lo)
+			}
+			out = append(out, s)
+		}
+	}
+	st.Spans = out
+}
+
+// did is the list of files once steps are done.
+func did(files []string, steps []step) []string {
+	gone := map[string]bool{}
+	var out []string
+	for _, s := range steps {
+		switch {
+		case s.To == "":
+			gone[s.From] = true
+		default:
+			out = append(out, s.To)
+		}
+	}
+	for _, f := range files {
+		if !gone[f] {
+			out = append(out, f)
+		}
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
 }
 
 // tailFrom is the part of a tail from time t on.

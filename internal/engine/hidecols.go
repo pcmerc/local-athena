@@ -34,7 +34,7 @@ func cols(spec string) map[string]hidepaths.Kind {
 	kinds := map[string]hidepaths.Kind{
 		"path": hidepaths.Path, "url": hidepaths.URL, "query": hidepaths.Query, "link": hidepaths.Link, "line": hidepaths.RequestLine,
 		"method": hidepaths.Method, "protocol": hidepaths.Protocol, "text": hidepaths.Text, "agent": hidepaths.Agent, "rest": hidepaths.Rest,
-		"json": hidepaths.JSON, "message": hidepaths.Message, "call": hidepaths.Call,
+		"json": hidepaths.JSON, "message": hidepaths.Message, "call": hidepaths.Call, "said": hidepaths.Said, "refused": hidepaths.Refused,
 		"word": hidepaths.Word, "addr": hidepaths.Addr,
 	}
 	m := map[string]hidepaths.Kind{}
@@ -105,7 +105,7 @@ var hideSpecs = func() map[string]hideSpec {
 			"scheme request_id router service entrypoint trace_id"),
 		"cloudflare": webSpec("link: referrer; json: record",
 			"scheme request_id country device_type colo cache_status security_action security_rule_id security_rule_description zone"),
-		"lattice": webSpec("text: auth_denied_reason failure_reason; json: record; word: sni resolved_user caller_principal",
+		"lattice": webSpec("said: auth_denied_reason failure_reason; json: record; word: sni resolved_user caller_principal",
 			`service_id service_network_id target_group_id source_vpc_id destination_vpc_id listener_type service_arn service_network_arn target_group_arn`),
 		"lattice-resource": {
 			kinds: cols("addr: client_ip resource_ip destination_ip gateway_ip; json: record"),
@@ -114,7 +114,7 @@ var hideSpecs = func() map[string]hideSpec {
 		},
 		"apigw": {
 			method: "method", urls: []string{"path"},
-			kinds: cols(`url: path; text: route error_message integration_error authorizer_error; method: method; protocol: protocol; agent: user_agent; json: record;
+			kinds: cols(`url: path; text: route; said: error_message integration_error authorizer_error; method: method; protocol: protocol; agent: user_agent; json: record;
 				addr: client_ip; word: domain_name caller user`),
 			shown: strings.Fields("request_id extended_request_id integration_request_id api_id stage xray_trace_id"),
 		},
@@ -138,7 +138,7 @@ var hideSpecs = func() map[string]hideSpec {
 			shown:   strings.Fields("firewall_name availability_zone log_type event_type proto app_proto action signature category"),
 		},
 		"cloudtrail": {
-			kinds: cols("agent: useragent; call: errormessage requestparameters responseelements additionaleventdata serviceeventdetails; addr: sourceipaddress; word: actor"),
+			kinds: cols("agent: useragent; refused: errormessage; call: requestparameters responseelements additionaleventdata serviceeventdetails; addr: sourceipaddress; word: actor"),
 			custom: map[string]string{
 				"resources": `list_transform(resources, lambda x: {'ARN': {call}(x.ARN), 'accountId': x.accountId, 'type': x."type"})`},
 			structs: []string{"useridentity", "tlsdetails"},
@@ -146,7 +146,7 @@ var hideSpecs = func() map[string]hideSpec {
 				apiversion recipientaccountid sharedeventid vpcendpointid eventcategory`),
 		},
 		"cloudwatch": {
-			kinds: cols("text: message; message: fields; word: log_stream"),
+			kinds: cols("said: message; message: fields; word: log_stream"),
 			shown: strings.Fields("log_group event_id level request_id function_name platform_event"),
 		},
 
@@ -207,8 +207,12 @@ var kindFuncs = map[hidepaths.Kind]string{
 	hidepaths.Path: "path", hidepaths.URL: "url", hidepaths.Query: "query", hidepaths.Link: "link", hidepaths.RequestLine: "line",
 	hidepaths.Method: "method", hidepaths.Protocol: "protocol", hidepaths.Text: "text", hidepaths.Agent: "agent", hidepaths.Rest: "rest",
 	hidepaths.JSON: "json", hidepaths.Message: "message", hidepaths.Call: "call", hidepaths.Unparsed: "unparsed",
+	hidepaths.Said: "said", hidepaths.Refused: "refused",
 	hidepaths.Word: "word", hidepaths.Addr: "addr", hidepaths.Data: "data",
 }
+
+// sayKinds are the kinds that strict messages alone hides something of.
+var sayKinds = []hidepaths.Kind{hidepaths.Said, hidepaths.Refused, hidepaths.Message, hidepaths.JSON, hidepaths.Call}
 
 // hiddenCol is a column and the SQL for it with what the rules hide masked,
 // which reads _hide_row (see hideRow).
@@ -232,7 +236,7 @@ func hiddenCols(f *logformat.Format, r *hidepaths.Rules) []hiddenCol {
 			switch {
 			case several || inJSON || notText[c.Name]:
 				col = "CASE WHEN false THEN " + c.Name + " END" // NULL, of its type
-			case ok && isJSON(kind, c.Name):
+			case ok && isJSON(kind):
 				col = `CASE WHEN ` + c.Name + ` IS NOT NULL THEN CAST('"` + hidepaths.Hidden + `"' AS JSON) END`
 			case ok || slices.Contains(spec.shown, c.Name):
 				col = "CASE WHEN " + c.Name + " IS NOT NULL THEN " + logformat.SQLString(hidepaths.Hidden) + " END"
@@ -255,11 +259,12 @@ func hiddenCols(f *logformat.Format, r *hidepaths.Rules) []hiddenCol {
 			}
 			continue
 		}
-		if !ok || kind == hidepaths.Word && !r.Loose() || kind == hidepaths.Addr && !r.Addresses() {
+		if !ok || kind == hidepaths.Word && !r.Loose() || kind == hidepaths.Addr && !r.Addresses() ||
+			!r.Paths() && !r.Loose() && !slices.Contains(sayKinds, kind) {
 			continue // a number, a time, in shown, or nothing to hide in it
 		}
 		expr := "_hide_" + kindFuncs[kind] + "(_hide_row, CAST(" + c.Name + " AS VARCHAR))"
-		if isJSON(kind, c.Name) {
+		if isJSON(kind) {
 			expr = "CAST(" + expr + " AS JSON)"
 		}
 		out = append(out, hiddenCol{c.Name, expr})
@@ -297,8 +302,8 @@ func hideParsed(f *logformat.Format, parse string, r *hidepaths.Rules) string {
 		"FROM (SELECT *, _hide_row(" + hideRow(f) + ") AS _hide_row FROM (" + parse + "))"
 }
 
-func isJSON(kind hidepaths.Kind, column string) bool {
-	return kind == hidepaths.JSON || kind == hidepaths.Message || kind == hidepaths.Call && column != "errormessage"
+func isJSON(kind hidepaths.Kind) bool {
+	return kind == hidepaths.JSON || kind == hidepaths.Message || kind == hidepaths.Call
 }
 
 func hideUnparsed(unparsed string) string {
