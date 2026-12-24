@@ -171,7 +171,7 @@ func sureFinds(into map[colWhat]int64, found []colFind, n int64) {
 // of these logs, and of files loaded in the last while in which no line at
 // all could be read.
 func (e *Engine) unreadIn(t *tableSet, in string, loaded time.Duration) string {
-	files := "SELECT path FROM " + filesTable + fmt.Sprintf(" WHERE loaded_at >= now()::TIMESTAMP - INTERVAL %d SECOND", int64(loaded/time.Second))
+	files := "SELECT " + e.sourceExprFor("path") + " FROM " + filesTable + fmt.Sprintf(" WHERE loaded_at >= now()::TIMESTAMP - INTERVAL %d SECOND", int64(loaded/time.Second))
 	if e.opts.Lazy { // nothing is loaded
 		files = "SELECT source_file FROM " + t.errors
 	}

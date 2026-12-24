@@ -197,11 +197,14 @@ func TestUnhiddenAlertUnreadFile(t *testing.T) {
 		}
 	}
 	const want = "Alert unhidden: what looks like personal data isn't hidden: phone numbers (lines that couldn't be read; 1 line), in the newest 15 min of logs in web_logs"
-	for _, lazy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("lazy=%v", lazy), func(t *testing.T) {
-			dir := t.TempDir()
+	for _, c := range []struct {
+		name, label string // of a folder of downloads: where they are from
+		lazy        bool
+	}{{"folder", "", false}, {"downloads", "s3://logs", false}, {"lazy", "", true}, {"lazy downloads", "s3://logs", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, lazy := t.TempDir(), c.lazy
 			web(dir, "a", get(1), get(50))
-			e := open(t, Options{Source: dir, Lazy: lazy, Format: logformat.Web.Name})
+			e := open(t, Options{Source: dir, SourceLabel: c.label, Lazy: lazy, Format: logformat.Web.Name})
 			reload(e, "unhidden")
 			now := time.Now()
 			tell("before", "", e.checkAlerts(ctx, now))
