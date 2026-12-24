@@ -63,6 +63,13 @@ func TestRekeyDatabase(t *testing.T) {
 	if err := os.Chtimes(db, used, used); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(db, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	was, err := os.Stat(db)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := &Rekeyer{Old: []string{"some third key of thirty-two characters", testKey}, New: newKey, ExtensionDir: o.ExtensionDir}
 	if st, err := r.State(ctx, db); st != sealed.Old || err != nil {
 		t.Fatalf("before: %v %v", st, err)
@@ -70,8 +77,8 @@ func TestRekeyDatabase(t *testing.T) {
 	if st, err := r.Database(ctx, db); st != sealed.Old || err != nil {
 		t.Fatalf("changing: %v %v", st, err)
 	}
-	if fi, err := os.Stat(db); err != nil || !fi.ModTime().Equal(used) || fi.Mode().Perm()&0o077 != 0 && fi.Mode().Perm() != 0o644 {
-		t.Errorf("the new file: %v %v", fi, err)
+	if now, err := os.Stat(db); err != nil || !now.ModTime().Equal(used) || now.Mode() != was.Mode() {
+		t.Errorf("the new file: %v %v, was %v", now, err, was)
 	}
 	if ents, _ := os.ReadDir(filepath.Dir(db)); len(ents) != 1 {
 		t.Errorf("left behind: %v", ents)
@@ -119,15 +126,19 @@ func TestRekeyAfterCrash(t *testing.T) {
 	ctx := context.Background()
 	r := &Rekeyer{Old: []string{testKey}, New: newKey, ExtensionDir: o.ExtensionDir}
 
-	// A database that is open with rows in its log only, as a kill leaves it.
+	// A database with rows in its log only, as a kill leaves it. It is closed
+	// before it is copied, as Windows lets nobody read one that is open.
 	c, err := r.open(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{attach(db, "was", testKey, ""), "SET checkpoint_threshold = '1GB'", "INSERT INTO was.mine VALUES (3, 'late', NULL)"} {
+	for _, s := range []string{attach(db, "was", testKey, ""), "SET checkpoint_threshold = '1GB'", "PRAGMA disable_checkpoint_on_shutdown", "INSERT INTO was.mine VALUES (3, 'late', NULL)"} {
 		if _, err := c.ExecContext(ctx, s); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
 	}
 	there := filepath.Join(t.TempDir(), "c.enc.duckdb")
 	for _, end := range []string{"", ".wal"} {
@@ -139,7 +150,6 @@ func TestRekeyAfterCrash(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c.Close()
 	if err := os.WriteFile(there+RekeyExt, []byte("half a copy"), 0o600); err != nil {
 		t.Fatal(err)
 	}
