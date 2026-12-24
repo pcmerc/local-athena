@@ -84,6 +84,7 @@ func TestFromEnv(t *testing.T) {
 		"cost":     {c: cli{cost: true}, check: checkCost},
 		"trace":    {c: cli{trace: true, traceID: "x"}, check: checkTrace},
 		"routes":   {c: cli{suggest: true}, check: checkSuggest},
+		"hide":     {c: cli{hide: true}, check: checkHide},
 		"-e":       {args: []string{"-e", "SELECT 1"}},
 		"--repl":   {args: []string{"--repl"}},
 		"EXECUTE":  {env: "EXECUTE", envValue: "SELECT 1"},

@@ -321,3 +321,47 @@ func TestPruneCopies(t *testing.T) {
 		t.Errorf("left %v, used %v, another folder %v, the cache %v", exists(left), exists(used), exists(other), exists(cp))
 	}
 }
+
+func TestPruneDownloads(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	days := func(n int) time.Time { return now.Add(-time.Duration(n) * 24 * time.Hour) }
+	dir := t.TempDir()
+	j := func(p ...string) string { return filepath.Join(append([]string{dir, "downloads"}, p...)...) }
+	write(t, filepath.Join(dir, sinceFile), 0, days(90))
+	for name, used := range map[string]int{"old": 50, "emptied": 50, "recent": 2, "current": 60} {
+		if err := Use(dir, "", []string{j(name)}, days(used)); err != nil {
+			t.Fatal(err)
+		}
+		write(t, j(name, ".using"), 0, days(1))
+		write(t, j(name, "cloudwatch", "1", "us-east-1", "g", ".state.json"), 50, days(used))
+		write(t, j(name, "cloudwatch", "1", "us-east-1", "g", ".lock"), 0, days(used))
+		if name != "emptied" {
+			write(t, j(name, "s3", "bucket", "AWSLogs", "a.log.gz"), 10, days(1))
+			write(t, j(name, "s3", "bucket", "AWSLogs", ".part-1"), 5, days(1))
+		}
+	}
+	list, err := List(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, en := range list {
+		got = append(got, en.Kind+" "+en.Name+" "+strconv.FormatInt(en.Bytes, 10))
+	}
+	if want := "downloads for recent 15, downloads for old 15, downloads for current 15"; strings.Join(got, ", ") != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	opts := PruneOptions{OlderThan: 30 * 24 * time.Hour, Now: now, DryRun: true, Keep: []string{j("current")}}
+	if gone, err := Prune(dir, opts); err != nil || len(gone) != 1 || gone[0].Name != "for old" || !exists(j("old")) {
+		t.Errorf("dry run: %v, %v", gone, err)
+	}
+	opts.DryRun = false
+	if gone, err := Prune(dir, opts); err != nil || len(gone) != 1 || gone[0].Bytes != 15 {
+		t.Errorf("%v, %v", gone, err)
+	}
+	for name, want := range map[string]bool{"old": false, "emptied": false, "recent": true, "current": true} {
+		if exists(j(name)) != want {
+			t.Errorf("%s is there: %v", name, !want)
+		}
+	}
+}

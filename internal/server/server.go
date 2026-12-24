@@ -113,6 +113,8 @@ type Server struct {
 	// backtesting: a rule is being tested against the logs; one at a time,
 	// since a test reads every minute of them.
 	backtesting sync.Mutex
+	// finding: the logs are being looked through for what to hide, as above.
+	finding sync.Mutex
 }
 
 // New creates a server with a fresh random token.
@@ -253,6 +255,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	// Which paths are hidden: the patterns can say what they hide.
 	mux.HandleFunc("POST /api/hidden-paths", s.api(ownerOnly, s.hiddenPaths))
 	mux.HandleFunc("POST /api/hidden-paths/preview", s.api(ownerOnly, s.hiddenPathsPreview))
+	mux.HandleFunc("POST /api/hidden-paths/find", s.api(ownerOnly, s.hiddenPathsFind))
 	mux.HandleFunc("POST /api/hidden-paths/add", s.api(ownerOnly, s.hiddenPathsAdd))
 	// A silence quiets everyone's alerts: the owner's call.
 	mux.HandleFunc("POST /api/silences", s.api(ownerOnly, s.silenceAdd))
@@ -828,13 +831,16 @@ type hideInfo struct {
 	CanAdd    bool   `json:"can_add,omitempty"`
 	Count     int    `json:"count,omitempty"`
 	File      string `json:"file,omitempty"`
+	// Downloads is what becomes of the logs downloaded from S3 and
+	// CloudWatch, which have what is hidden: see engine.Downloaded.
+	Downloads string `json:"downloads,omitempty"`
 }
 
 func (s *Server) hideInfo(owner bool) *hideInfo {
 	r, f := s.Engine.HidePaths(), s.Engine.HideFile()
 	h := &hideInfo{Active: r.Active(), Strict: r.Active() && r.Strict, Addresses: r.Addresses()}
 	if owner && f != nil {
-		h.CanAdd, h.Count, h.File = true, r.Len(), f.Path()
+		h.CanAdd, h.Count, h.File, h.Downloads = true, r.Len(), f.Path(), s.Engine.Downloaded()
 	}
 	if !h.Active && !h.CanAdd {
 		return nil
@@ -879,7 +885,7 @@ func (s *Server) hiddenPaths(r *http.Request) (any, error) {
 			suggest = append(suggest, pick{p, hidepaths.Shown(p)})
 		}
 	}
-	return map[string]any{"file": f.Path(), "strict": rules.Active() && rules.Strict, "rules": append([]hidepaths.Rule{}, rules.List()...), "suggest": suggest}, nil
+	return map[string]any{"file": f.Path(), "strict": rules.Active() && rules.Strict, "downloads": s.Engine.Downloaded(), "rules": append([]hidepaths.Rule{}, rules.List()...), "suggest": suggest}, nil
 }
 
 // hiddenPathsPreview counts what a line would hide in the logs here,
@@ -901,25 +907,55 @@ func (s *Server) hiddenPathsPreview(r *http.Request) (any, error) {
 	return s.Engine.PreviewHide(r.Context(), req.Pattern)
 }
 
-// hiddenPathsAdd hides more paths: the dashboard's Hide. The pattern goes
-// in the file, and the logs are read again, as what was read before has the
-// paths in it. There is no taking one out here: whoever can edit the file
-// can.
+// hiddenPathsFind looks through the logs for what looks like personal data
+// and isn't hidden: the lines that would hide it, and in how many rows. The
+// text itself isn't told, but which columns have some is the owner's to know.
+func (s *Server) hiddenPathsFind(r *http.Request) (any, error) {
+	if _, err := s.hideFile(); err != nil {
+		return nil, err
+	}
+	if err := decode(r, &struct{}{}); err != nil {
+		return nil, err
+	}
+	if !s.finding.TryLock() {
+		return nil, &apiError{http.StatusConflict, "the logs are being looked through already: wait for that to end", "busy"}
+	}
+	defer s.finding.Unlock()
+	return s.Engine.FindHide(r.Context(), false)
+}
+
+// maxHideAdd bounds how many patterns are added at once.
+const maxHideAdd = 200
+
+// hiddenPathsAdd hides more paths: the dashboard's Hide. The pattern, or
+// several, goes in the file, and the logs are read again, as what was read
+// before has the paths in it. There is no taking one out here: whoever can
+// edit the file can.
 func (s *Server) hiddenPathsAdd(r *http.Request) (any, error) {
 	f, err := s.hideFile()
 	if err != nil {
 		return nil, err
 	}
 	var req struct {
-		Pattern string `json:"pattern"`
+		Pattern  string   `json:"pattern"`
+		Patterns []string `json:"patterns"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	if err := hidepaths.CheckPattern(strings.TrimSpace(req.Pattern)); err != nil {
-		return nil, badRequest(err.Error())
+	lines := req.Patterns
+	if len(lines) == 0 || req.Pattern != "" {
+		lines = append(lines, req.Pattern)
 	}
-	added, err := f.Add(req.Pattern)
+	if len(lines) > maxHideAdd {
+		return nil, badRequest(fmt.Sprintf("at most %d patterns at a time", maxHideAdd))
+	}
+	for _, p := range lines {
+		if err := hidepaths.CheckPattern(strings.TrimSpace(p)); err != nil {
+			return nil, badRequest(err.Error())
+		}
+	}
+	added, err := f.Add(lines...)
 	if err != nil {
 		return nil, &apiError{http.StatusConflict, err.Error(), "hide_paths"}
 	}
@@ -929,7 +965,7 @@ func (s *Server) hiddenPathsAdd(r *http.Request) (any, error) {
 	if err != nil && !errors.Is(err, engine.ErrNoLogs) {
 		return nil, &apiError{http.StatusInternalServerError, "the pattern is in " + f.Path() + ", but reading the logs again failed: " + err.Error(), "error"}
 	}
-	return map[string]any{"added": added, "file": f.Path(), "patterns": f.Rules().Len(), "stats": st}, nil
+	return map[string]any{"added": added > 0, "lines": added, "file": f.Path(), "patterns": f.Rules().Len(), "stats": st}, nil
 }
 
 // allowlistReview says what each allowlist entry covered in the

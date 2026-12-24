@@ -3,12 +3,12 @@ package engine
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -174,44 +174,13 @@ func (e *Engine) keepDates(ctx context.Context) DateRange {
 // day, and every file whose path has no date. It runs in loadTables,
 // before the files table is read.
 func (e *Engine) untrim(ctx context.Context, byFormat map[string]*tableSet) error {
-	if e.opts.KeepHold {
-		return nil
-	}
-	e.keepState(ctx)
-	old := e.keepCut
-	if old.IsZero() {
-		return nil
-	}
-	var from time.Time // the new first day; zero: every day
-	if e.keeping() {
-		if b := e.keepBound(time.Now()); !b.IsZero() {
-			if !b.Before(old) {
-				return nil
-			}
-			from = keepFromDay(b)
-		}
-	}
-	last := old.UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
-	rows, err := e.db.QueryContext(ctx, "SELECT path, size, mtime, coalesce(format, 'alb') FROM "+filesTable)
-	if err != nil {
+	files, longer, err := e.cutFiles(ctx)
+	if err != nil || !longer {
 		return err
 	}
-	var files []fileInfo
-	for rows.Next() {
-		var f fileInfo
-		if err := rows.Scan(&f.path, &f.size, &f.mtime, &f.format); err != nil {
-			rows.Close()
-			return err
-		}
-		day, ok := PathDate(e.underSource(f.path))
-		if !ok || (!day.After(last) && (from.IsZero() || !day.Before(from))) {
-			files = append(files, f)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
+	// Those that were deleted once read, and couldn't be fetched again, stay
+	// as they were cut.
+	files = slices.DeleteFunc(files, func(f fileInfo) bool { _, ok := e.goneNow[f.path]; return ok })
 	if len(files) > 0 {
 		for _, t := range byFormat {
 			if t.rollupKept {
@@ -231,6 +200,45 @@ func (e *Engine) untrim(ctx context.Context, byFormat map[string]*tableSet) erro
 		e.keepNewest, e.keepCut, e.keepSizeCut, e.keepSize = time.Time{}, time.Time{}, time.Time{}, 0
 	}
 	return nil
+}
+
+// cutFiles are the files that untrim forgets, and whether the cut may be
+// earlier than it was, or gone, at all.
+func (e *Engine) cutFiles(ctx context.Context) (files []fileInfo, longer bool, err error) {
+	if e.opts.KeepHold || e.opts.Lazy {
+		return nil, false, nil
+	}
+	e.keepState(ctx)
+	old := e.keepCut
+	if old.IsZero() || !e.tableExists(ctx, e.db, filesTable) {
+		return nil, false, nil
+	}
+	var from time.Time // the new first day; zero: every day
+	if e.keeping() {
+		if b := e.keepBound(time.Now()); !b.IsZero() {
+			if !b.Before(old) {
+				return nil, false, nil
+			}
+			from = keepFromDay(b)
+		}
+	}
+	last := old.UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
+	rows, err := e.db.QueryContext(ctx, "SELECT path, size, mtime, coalesce(format, 'alb') FROM "+filesTable)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f fileInfo
+		if err := rows.Scan(&f.path, &f.size, &f.mtime, &f.format); err != nil {
+			return nil, false, err
+		}
+		day, ok := PathDate(e.underSource(f.path))
+		if !ok || (!day.After(last) && (from.IsZero() || !day.Before(from))) {
+			files = append(files, f)
+		}
+	}
+	return files, true, rows.Err()
 }
 
 // underSource is a file's path under the source it was found in (as
@@ -465,7 +473,7 @@ func (e *Engine) measureKeep(ctx context.Context, tables []*tableSet) (*keepSize
 	s.hours, s.rows = newestFirst(byHour)
 
 	byDay := map[time.Time]int64{}
-	rows, err := e.db.QueryContext(ctx, "SELECT path, size FROM "+filesTable)
+	rows, err := e.db.QueryContext(ctx, "SELECT path, size FROM "+filesTable+" WHERE NOT coalesce("+goneCol+", false)")
 	if err != nil {
 		return nil, err
 	}
@@ -604,22 +612,7 @@ func (e *Engine) oldCopies(from time.Time, remove bool) (n int, bytes int64) {
 			}
 			return nil
 		})
-		// Deepest first: a day's folder, then its month's, and so on, as
-		// long as each is empty (Remove refuses a folder that is not).
-		dirs := make([]string, 0, len(emptied))
-		for d := range emptied {
-			dirs = append(dirs, d)
-		}
-		sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
-		gone := map[string]bool{}
-		for _, d := range dirs {
-			for ; d != "." && d != "/" && !gone[d]; d = path.Dir(d) {
-				if err := root.Remove(filepath.FromSlash(d)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					break
-				}
-				gone[d] = true
-			}
-		}
+		removeEmptied(root, emptied)
 		root.Close()
 	}
 	return n, bytes

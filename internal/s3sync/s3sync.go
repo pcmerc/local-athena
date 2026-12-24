@@ -377,9 +377,12 @@ func SyncWith(ctx context.Context, client *s3.Client, o Options) (*Result, error
 		}
 	}
 	var todo []object
+	have := engine.DownloadsOf(ctx)
 	for _, obj := range listed {
 		if st, err := root.Stat(obj.rel); err == nil && st.Mode().IsRegular() && st.Size() == obj.size {
 			continue // log files never change once written
+		} else if err != nil && have.Read(filepath.Join(o.CacheDir, o.URI.Bucket, obj.rel), obj.size) {
+			continue // deleted once it was read
 		}
 		todo = append(todo, obj)
 		prog.ToDownload++
@@ -607,7 +610,7 @@ func download(ctx context.Context, client *s3.Client, root *os.Root, o Options, 
 	defer out.Body.Close()
 	var rnd [8]byte
 	_, _ = rand.Read(rnd[:])
-	tmp := filepath.Join(dir, ".part-"+hex.EncodeToString(rnd[:]))
+	tmp := filepath.Join(dir, engine.PartPrefix+hex.EncodeToString(rnd[:]))
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fail(err)

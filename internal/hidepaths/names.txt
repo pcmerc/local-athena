@@ -1,0 +1,39 @@
+# Words of words.txt that are people's names too (or are with an ending taken
+# off). With a capital they are taken for one, but where a sentence starts.
+apache april archer athena atlas august aurora baker ball bank banks bean bell bill bills bishop black blank board bolt bond book books border box brand bridge bridges brown buck bush butler
+buyer camp cannon card carpenter carrier case cash cassandra castle chain chambers champion chance child church clay clean clerk cliff close cloud coin cold cook cooper corner cost couch court cross
+curry custom cutter dash dawn day days dean dear dennis deno docker drew driver duke east edge elder ever faith farm farmer field fields finch fine flood flower foreman forest foster freed freeman french frost
+gage gates gauge gay gem gift glass gold good goodman gore grant grants gray great green grove groves guest hall ham hammer hand hands hard harp hart harvest hawk heath heather helm hide high hill holder holiday
+holly hood hook hooks hope house hudson hunt hunter ivy jack jackson january jenkins jetty jobs joy judge june juniper justice key keys kind king kit knight lab lamb lambert lane lark law lay lazy lean leaf lease light
+link little lock long love low lucky luna magic major male maple march mark marker marks marsh marshal marshall martin mason master masters match may mean means mercer merchant merry mesh miles mill miller mills miner moon
+moss mount neal nest nice noble noon north oak olive pace pack packer page pages paid paris park parker parks parsons peak pearl penny pepper perl piece pierce pike pilot pitt place plank player pole pool poor
+pope porter post posts pound power powers press price prime prince purchase quick rail rails rain ranger ray redis reed rich right ring rise rock roman root rose rough round royal ruby rush sage sales sally salt
+sanders sandy savage scala school seal self seller sessions shade sharp shell shepherd shields ship shipper shore short silver simple singer small smart smith smooth snow solid song south spark sparks speed spencer spring
+stack stacks staff stage stamp star stark steel stern stewart still stock stone storm story strange street streets strong stuck summer summers sun swan sweet swift swing taylor teller temple terra terry tiger tony tower
+town traveler trip trout truck tucker turner twist valley vance vault vaults victor viola violet virgin vital vue wade waiter walker walks wall walls ward wards warden warner waters weaver webb webster week weeks
+weir well wells west wheel wheeler white wild will wills winner winter wise wolf wood woods wool works worth wright yale york young younger
+# These are first names, or taken for one: hidden beside a word that is, in
+# small letters too.
+!al angel ann april art august ben bill bob cal carol cassandra chance dale dan dawn dean don dot drew ed eve faith frank gene grace grant guy heath hope ivy jack jackson jan jean jo joy june kay
+!ken kim kit lance lee lou love mark martin mason max may miles pat pearl penny perry ray rich rob robin rose ross roy ruby sage sam sandy sky star sue sunny terry tim tom tony ty val victor vi viola violet wade will
+# Rarer ones that logs are full of: with a capital they are names only next to
+# a word that is hidden, or where the words around have none.
+~alt alter ami an azure back bad banner bare barrier bash begin best big bigger billings bitting block body boots born bounds brace branch bump button call cancel cargo
+~carry center centers channel check class clear click client colon comes commons constant cool core corpus counts cover cron current daily dates deal degree delay delta
+~desire dial dials do downs drain dry due early echo elem else even factor fails fall falls fan fast favors fee fell fells few file files fitting fix fleet font force
+~forward frame free freeze friday gain gains gathers given go goings golden goto grow guard guess guice handler hang hash haven havens he head heal heap heard height held
+~her holding homes host huges human hurt ide in job joiner july jump jun just lack land lang large leader leak leaks learned ledger len line lines linker list lively loan
+~locker look loop loose lower macie main man manual many mar mask matter meta million millis min mines minor miss mix mock monday more morning my nan near new null
+~numbers ok ours overall overly pair parent pass patch peek peer pick ping pipes plain pointer poll port poss prior profit proper proto province race range rank rather re
+~reach read reader reading ready real reason record register render riding risk roles roll rolling row rule runner running rust said sale sample samples say scales seats
+~see september service session settle settles severe sha shield shorter shows sides singleton sink sites six slack so soon span spikes stall stalling standard start
+~states stops straight styles sum sunday super surface swallow tell test than thrift thu till tiny to trader trail treat trim true tune vanish via wait waits wake walk
+~wedding weekly weight welcome winston wire won word work worm you
+# And ones that only look like a word with an ending: never shown.
+-alles alling alls altes amis andes anding arens ares arning arns backes banes banning bares biggers bodily borns botos broking buss bussing calles canes canning clausing
+-comly crites denyes dobes downes downing edis etling evens fanning feely fontes fors fried fries fulling gaines gately gaves gibes gitting givens hass hassing havely
+-headly heally heaps hering herring highers himes hiss hites howes iams james jared jares jarred jobes joines jules junes landes lening lenning loges lossing mades mailes
+-maines mains manes manly manning mans mapes mares maring mars mathes metting mimes minning mones mons morely moring nanes nevers newes niles nored norred ormes ownes
+-payes peres perring pers pines portales portes rames ranes respes ress roling saling sames savely sayed sayyed seely shely showes shutes soapes somes stred tarring
+-telles thesing thuss tookes tooks tooles topping turnes vares vias waites walkes wass weakly
+-aring buyes enis fars founds gones killings lessly nones orms pring rams weaks whiles

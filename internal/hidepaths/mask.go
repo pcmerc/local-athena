@@ -26,7 +26,7 @@ const (
 	// request line: a space in the path puts a piece of the path in them.
 	Method
 	Protocol
-	// Text is free text: a log message, a cookie.
+	// Text is free text: a cookie, a reason.
 	Text
 	// Agent is a user agent: text whose slashes aren't paths.
 	Agent
@@ -39,6 +39,10 @@ const (
 	// Call is an AWS call's JSON or text (CloudTrail): object keys and
 	// URLs in it are paths, and other names with slashes aren't.
 	Call
+	// Said is what a program said, in free text: a log message, an error.
+	Said
+	// Refused is Said for why AWS refused a call (CloudTrail).
+	Refused
 	// Unparsed is a line that could not be read.
 	Unparsed
 	// Word is text no path is in: a host, a user's name. Addr is an
@@ -64,6 +68,32 @@ func (r *Rules) Value(k Kind, row, v string) string {
 	if !r.Active() || v == "" {
 		return v
 	}
+	said := k
+	switch k {
+	case Said:
+		k = Text
+	case Refused:
+		k = Call
+	}
+	v = r.mask(k, row, v)
+	if !r.Messages || v == Hidden {
+		return v
+	}
+	switch said {
+	case Said, Refused, Unparsed:
+		return r.wording(v, 0)
+	case Message:
+		return r.jsonWords(v, "", 0)
+	case JSON, Call:
+		if t := strings.TrimSpace(v); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
+			return r.sayings(v)
+		}
+	}
+	return v
+}
+
+// mask is Value for all but strict messages.
+func (r *Rules) mask(k Kind, row, v string) string {
 	switch k {
 	case Addr:
 		return r.addresses(v, false)
@@ -205,6 +235,9 @@ func (r *Rules) Error(s string) string {
 	if r.Loose() {
 		s = r.loose(s, false, 0)
 	}
+	if r.Messages {
+		s = r.wording(s, 0)
+	}
 	return s
 }
 
@@ -230,6 +263,9 @@ func (r *Rules) Field(row, key, v string) string {
 			return Hidden
 		}
 		v = r.loose(v, false, 0)
+	}
+	if r.Messages && faultKey[name(key)] {
+		v = r.wording(v, 1)
 	}
 	return v
 }

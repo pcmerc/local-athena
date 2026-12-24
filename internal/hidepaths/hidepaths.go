@@ -25,6 +25,8 @@
 //	text patient ({name})        only what is in the brackets
 //	field patient_name mrn       the values under these names
 //	addresses                    public IP addresses, as labels
+//	strict messages              of log messages only the wording (wording.go)
+//	words orbitdb shards         words of the app's own that it shows
 package hidepaths
 
 import (
@@ -76,6 +78,10 @@ type Rules struct {
 	texts   []*textRule
 	fields  map[string]bool
 	addrs   addrs
+	// Messages shows only the wording of what programs log; own are the
+	// words the file adds to the ones it knows.
+	Messages bool
+	own      map[string]bool
 	// label is what an address reads as; key says with which key.
 	label func(netip.Addr) string
 	key   string
@@ -142,11 +148,7 @@ func Parse(b []byte, rs *routes.Set) (*Rules, error) {
 		if line == "" || line[0] == '#' {
 			continue
 		}
-		if word, _ := cutWord(line); strings.EqualFold(word, "strict") {
-			if _, err := oneWord(line); err != nil {
-				fail(i+1, err.Error())
-				continue
-			}
+		if word, rest := cutWord(line); strings.EqualFold(word, "strict") && (rest == "" || strings.EqualFold(rest, "paths")) {
 			r.Strict = true
 			continue
 		}
@@ -173,6 +175,14 @@ func Parse(b []byte, rs *routes.Set) (*Rules, error) {
 			r.texts = append(r.texts, en.re)
 		case en.addrs != noAddrs:
 			r.addrs = max(r.addrs, en.addrs)
+		case en.messages:
+			r.Messages = true
+		}
+		for _, w := range en.words {
+			if r.own == nil {
+				r.own = map[string]bool{}
+			}
+			r.own[strings.ToLower(w)] = true
 		}
 		for _, n := range en.fields {
 			r.fields[name(n)] = true
@@ -212,7 +222,9 @@ func (r *Rules) signature() string {
 	}
 	keys := make([]string, 0, len(r.lines)+3)
 	for _, en := range r.lines {
-		keys = append(keys, en.key())
+		if len(en.words) == 0 || r.Messages {
+			keys = append(keys, en.key())
+		}
 	}
 	slices.Sort(keys)
 	if r.Strict {
@@ -233,8 +245,10 @@ func (r *Rules) Signature() string {
 	return r.sum
 }
 
-// Active is whether anything is hidden.
-func (r *Rules) Active() bool { return r != nil && (r.Strict || len(r.lines) > 0) }
+// Active is whether anything is hidden. A words line alone hides nothing.
+func (r *Rules) Active() bool {
+	return r != nil && (r.Strict || slices.ContainsFunc(r.lines, func(en *entry) bool { return len(en.words) == 0 }))
+}
 
 // Paths is whether any path is hidden, or part of one's URL.
 func (r *Rules) Paths() bool {

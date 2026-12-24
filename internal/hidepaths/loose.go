@@ -24,6 +24,9 @@ type entry struct {
 	re     *textRule
 	fields []string
 	addrs  addrs
+	// messages is strict messages; words are ones it shows.
+	messages bool
+	words    []string
 }
 
 type addrs int
@@ -155,13 +158,35 @@ func parseLine(line string) (*entry, error) {
 			return &entry{text: "addresses all", addrs: allAddrs}, nil
 		}
 		return nil, fmt.Errorf("addresses %q: write addresses for the public ones, or addresses all", short(rest))
+	case "strict":
+		switch strings.ToLower(rest) {
+		case "messages":
+			return &entry{text: "strict messages", messages: true}, nil
+		case "", "paths":
+			return nil, errors.New("strict shows only the paths --routes names: write it in the file yourself. For what programs log, it is strict messages")
+		}
+		return nil, fmt.Errorf("strict %q: write strict for paths, or strict messages for what programs log", short(rest))
+	case "words":
+		words := strings.FieldsFunc(rest, func(c rune) bool { return c == ' ' || c == '\t' || c == ',' })
+		if len(words) == 0 {
+			return nil, errors.New("words: write the words strict messages is to show after it, as in words orbitdb shards")
+		}
+		if len(words) > maxFields {
+			return nil, fmt.Errorf("words takes at most %d words", maxFields)
+		}
+		for _, w := range words {
+			if len(w) > maxWord || strings.IndexFunc(w, func(c rune) bool { return !fieldChar(c) || c == '_' || c == '-' }) >= 0 || strings.Trim(w, "0123456789") == "" {
+				return nil, fmt.Errorf("words %q: a word is up to %d letters and digits, and not only digits", short(w), maxWord)
+			}
+		}
+		return &entry{text: "words " + strings.Join(words, " "), words: words}, nil
 	}
 	p, err := oneWord(line)
 	if err != nil {
 		return nil, err
 	}
 	if !strings.HasPrefix(p, "/") && len(p) <= maxPattern {
-		return nil, fmt.Errorf("%q: a path's pattern starts with /; the other lines start with text, field, addresses or strict", short(p))
+		return nil, fmt.Errorf("%q: a path's pattern starts with /; the other lines start with text, field, addresses, strict or words", short(p))
 	}
 	ru, err := parsePattern(p)
 	if err != nil {
@@ -183,13 +208,19 @@ func (en *entry) key() string {
 		return "text " + en.re.re.String()
 	case en.addrs != noAddrs:
 		return en.text
+	case en.messages:
+		return en.text + " " + vocabulary().sum
 	}
-	names := make([]string, len(en.fields))
-	for i, n := range en.fields {
+	kind, list := "field ", en.fields
+	if len(en.words) > 0 {
+		kind, list = "words ", en.words
+	}
+	names := make([]string, len(list))
+	for i, n := range list {
 		names[i] = name(n)
 	}
 	slices.Sort(names)
-	return "field " + strings.Join(slices.Compact(names), " ")
+	return kind + strings.Join(slices.Compact(names), " ")
 }
 
 func (en *entry) shown() string {
@@ -208,6 +239,10 @@ func (en *entry) shown() string {
 		return "ip-7f3a9c21b04d"
 	case en.re != nil:
 		return Hidden
+	case en.messages:
+		return "Error: order " + Hidden + " not found"
+	case len(en.words) > 0:
+		return strings.Join(en.words, " ")
 	}
 	return en.fields[0] + ": " + Hidden
 }
@@ -219,6 +254,10 @@ func (en *entry) shown() string {
 func (r *Rules) Loose() bool {
 	return r != nil && (len(r.texts) > 0 || len(r.fields) > 0 || r.addrs != noAddrs)
 }
+
+// InText is whether anything is hidden that is in no path.
+func (r *Rules) InText() bool { return r.Loose() || r != nil && r.Messages }
+
 func (r *Rules) Addresses() bool { return r != nil && r.addrs != noAddrs }
 
 // WithLabels is r writing addresses as label does, with the key that id

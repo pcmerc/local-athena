@@ -372,7 +372,7 @@ func TestPull(t *testing.T) {
 		t.Errorf("CloudTrail file: %s", doc)
 	}
 
-	e, counts := load(t, c.Sources(), engine.Options{})
+	e, counts := load(t, sources(t, c), engine.Options{})
 	want := map[string]string{"cloudwatch_logs": "8/0", "vpc_flow_logs": "5/0", "waf_logs": "2/0", "cloudtrail_logs": "3/0"}
 	if fmt.Sprint(counts) != fmt.Sprint(want) {
 		t.Errorf("rows/unparsed per table:\n got %v\nwant %v", counts, want)
@@ -407,7 +407,7 @@ func TestPull(t *testing.T) {
 	if len(fake.starts) == 0 || fake.starts[0] != testNow.Add(-2*time.Minute).UnixMilli() {
 		t.Errorf("pulled again from %v", fake.starts)
 	}
-	_, counts = load(t, c.Sources(), engine.Options{})
+	_, counts = load(t, sources(t, c), engine.Options{})
 	if counts["cloudwatch_logs"] != "10/0" {
 		t.Errorf("after the second pull: %v", counts)
 	}
@@ -442,7 +442,7 @@ func TestPullResumes(t *testing.T) {
 	if err != nil || res.Events != 5 {
 		t.Fatalf("resumed: %+v %v", res, err)
 	}
-	_, counts := load(t, c.Sources(), engine.Options{})
+	_, counts := load(t, sources(t, c), engine.Options{})
 	if counts["cloudwatch_logs"] != "9/0" {
 		t.Errorf("rows: %v", counts)
 	}
@@ -625,7 +625,7 @@ func TestSealed(t *testing.T) {
 	if ext == "" {
 		ext = filepath.Join(os.TempDir(), fmt.Sprintf("local-athena-test-extensions-%d", os.Getuid()))
 	}
-	e, counts := load(t, c.Sources(), engine.Options{
+	e, counts := load(t, sources(t, c), engine.Options{
 		DBPath: filepath.Join(t.TempDir(), "c.enc.duckdb"), EncryptionKey: key, ExtensionDir: ext, FetchExtension: fetchExtension,
 	})
 	want := map[string]string{"cloudwatch_logs": "8/0", "vpc_flow_logs": "5/0", "waf_logs": "2/0", "cloudtrail_logs": "3/0"}
@@ -695,6 +695,7 @@ func TestBusy(t *testing.T) {
 	fake := &fakeLogs{page: 10}
 	fake.add("/app", testNow.Add(-time.Hour), "x")
 	c := openTest(t, fake, "cloudwatch:/app", t.TempDir(), &clock{t: testNow}, "")
+	sources(t, c)
 	g := c.Groups()[0]
 	// Another process holds the lock: a second open file description
 	// stands in for it.
@@ -790,12 +791,12 @@ func TestQualify(t *testing.T) {
 	fake := &fakeLogs{page: 2}
 	fill(fake)
 	c := openTest(t, fake, "cloudwatch:/aws/lambda/*", t.TempDir(), &clock{t: testNow}, "")
-	srcs := c.Sources()
+	srcs := sources(t, c)
 	if len(srcs) != 1 || srcs[0].Label != "cloudwatch:/aws/lambda/checkout" || srcs[0].Account != "123456789012" || c.Qualified() {
 		t.Fatalf("%+v", srcs)
 	}
 	c.Qualify()
-	srcs = c.Sources()
+	srcs = sources(t, c)
 	if len(srcs) != 1 || srcs[0].Label != "cloudwatch://123456789012/us-east-1//aws/lambda/checkout" || !c.Qualified() {
 		t.Fatalf("qualified: %+v", srcs)
 	}

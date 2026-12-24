@@ -5,8 +5,8 @@
 // databases, S3 downloads that no recently used source covers, and log
 // groups' events.
 //
-// Only db/, s3/, cloudwatch/ and cloudwatch-enc/ under the cache folder are
-// ever touched. GeoIP databases, dashboard events, the REPL history and
+// Only db/, s3/, cloudwatch/, cloudwatch-enc/ and downloads/ under the cache
+// folder are ever touched. GeoIP databases, dashboard events, the REPL history and
 // anything else are left alone. Removal never follows a link: it goes
 // through os.Root, and links found inside are skipped. The cache folder, and
 // those in it, must be this user's alone (see package private): someone else
@@ -16,6 +16,8 @@ package cache
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/filelock"
 	"github.com/pcmerc/local-athena/internal/private"
 )
 
@@ -40,10 +43,11 @@ const (
 )
 
 // Entry is one thing in the cache: a source's cache database, a source's
-// S3 downloads, or the events pulled from a log group.
+// S3 downloads, the events pulled from a log group, or what is downloaded for
+// one cache database alone.
 type Entry struct {
-	Kind     string    `json:"kind"` // "database", "s3" or "cloudwatch"
-	Name     string    `json:"name"` // the file name, the s3:// URI, or cloudwatch: and the group
+	Kind     string    `json:"kind"` // "database", "s3", "cloudwatch" or "downloads"
+	Name     string    `json:"name"` // the file name, the s3:// URI, cloudwatch: and the group, or the database's name
 	Path     string    `json:"path"`
 	Bytes    int64     `json:"bytes"`
 	Files    int       `json:"files"`
@@ -61,7 +65,26 @@ const (
 
 // subdirs are the folders under the cache folder that this package looks
 // after, besides the folder itself.
-var subdirs = []string{"db", "s3", "cloudwatch", "cloudwatch-enc"}
+var subdirs = []string{"db", "s3", "cloudwatch", "cloudwatch-enc", downloadsDir}
+
+// downloadsDir has a folder for each cache database whose downloads are
+// deleted once they are read.
+const downloadsDir = "downloads"
+
+// DownloadsDir is the folder under cacheDir for what is downloaded for the
+// cache database db alone. It has s3/ and cloudwatch/ in it, as cacheDir has.
+func DownloadsDir(cacheDir, db string) string {
+	name := strings.TrimSuffix(filepath.Base(db), ".duckdb")
+	abs, err := filepath.Abs(db)
+	if err != nil {
+		abs = db
+	}
+	if dir, err := filepath.Abs(filepath.Join(cacheDir, "db")); err != nil || filepath.Dir(abs) != dir {
+		sum := sha256.Sum256([]byte(abs)) // --db: any name, in any folder
+		name = "db-" + hex.EncodeToString(sum[:])[:16]
+	}
+	return filepath.Join(cacheDir, downloadsDir, name)
+}
 
 // cloudwatchDirs hold log groups' events, plain and sealed:
 // <dir>/<account>/<region>/<group>.
@@ -219,6 +242,15 @@ func List(cacheDir string) ([]Entry, error) {
 	for _, g := range groups {
 		out = append(out, g.Entry)
 	}
+	own, err := listDownloads(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, en := range own {
+		if en.Files > 0 { // mostly they were all deleted
+			out = append(out, en)
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].LastUsed.After(out[j].LastUsed) })
 	return out, nil
 }
@@ -313,7 +345,7 @@ func listS3(cacheDir string) ([]file, map[string]time.Time, error) {
 				if err := walk(p, group, used); err != nil {
 					return err
 				}
-			case e.Type().IsRegular() && e.Name() != Marker:
+			case e.Type().IsRegular() && e.Name() != Marker && e.Name() != filelock.Name:
 				fi, err := e.Info()
 				if err != nil {
 					continue
@@ -355,6 +387,49 @@ func groupS3(cacheDir string, files []file, markers map[string]time.Time, only f
 		out = append(out, *by[g])
 	}
 	return out
+}
+
+// listDownloads lists the folders in downloads/. Each was last used when its
+// marker says, which is when its database was.
+func listDownloads(cacheDir string) ([]Entry, error) {
+	root, err := os.OpenRoot(filepath.Join(cacheDir, downloadsDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	ents, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	var out []Entry
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		en := Entry{Kind: "downloads", Name: "for " + e.Name(), Path: filepath.Join(cacheDir, downloadsDir, e.Name())}
+		if fi, err := root.Lstat(path.Join(e.Name(), Marker)); err == nil && fi.Mode().IsRegular() {
+			en.LastUsed = fi.ModTime()
+		} else if fi, err := e.Info(); err == nil {
+			en.LastUsed = fi.ModTime()
+		}
+		fs.WalkDir(root.FS(), e.Name(), func(p string, d fs.DirEntry, err error) error {
+			switch {
+			case err != nil || !d.Type().IsRegular(), d.Name() == Marker, d.Name() == filelock.Name, d.Name() == ".lock", strings.HasPrefix(d.Name(), ".state."):
+				// What is kept about the files, without their logs.
+			default:
+				if fi, err := d.Info(); err == nil {
+					en.Bytes += fi.Size()
+					en.Files++
+				}
+			}
+			return nil
+		})
+		out = append(out, en)
+	}
+	return out, nil
 }
 
 // CopyPrefix starts the name of a folder in db/ that holds a run's own copy
@@ -527,6 +602,27 @@ func Prune(cacheDir string, o PruneOptions) ([]Entry, error) {
 		// The region's and account's folders, once nothing is left in them.
 		for dir := path.Dir(g.rel); dir != "." && root.Remove(dir) == nil; dir = path.Dir(dir) {
 		}
+		root.Close()
+	}
+
+	own, err := listDownloads(cacheDir)
+	note(err)
+	for _, en := range own {
+		if !en.LastUsed.Before(cutoff) || kept(en.Path) {
+			continue
+		}
+		if en.Files > 0 {
+			out = append(out, en)
+		}
+		if o.DryRun {
+			continue
+		}
+		root, err := os.OpenRoot(filepath.Join(cacheDir, downloadsDir))
+		if err != nil {
+			note(err)
+			continue
+		}
+		note(root.RemoveAll(filepath.Base(en.Path)))
 		root.Close()
 	}
 	return out, first

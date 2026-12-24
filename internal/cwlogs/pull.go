@@ -11,6 +11,7 @@ import (
 	"hash/fnv"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -148,6 +149,9 @@ type wkey struct {
 
 func (g *Group) pull(ctx context.Context, dates engine.DateRange, now time.Time, idx int, quiet bool) (groupResult, error) {
 	var res groupResult
+	if err := os.MkdirAll(g.dir, 0o700); err != nil {
+		return res, err
+	}
 	root, err := os.OpenRoot(g.dir)
 	if err != nil {
 		return res, err
@@ -163,6 +167,9 @@ func (g *Group) pull(ctx context.Context, dates engine.DateRange, now time.Time,
 	} else if !ok {
 		if !quiet {
 			g.c.o.Logf("%s%s is being pulled by another local-athena now: reading what it has kept so far", Scheme, g.Name)
+		}
+		if st, err := g.readState(root); err == nil && st.Files != nil {
+			g.stand(ctx, st)
 		}
 		res.busy = true
 		return res, nil
@@ -183,6 +190,10 @@ func (g *Group) pull(ctx context.Context, dates engine.DateRange, now time.Time,
 		}
 	}
 
+	if err := r.reconcile(dates, engine.DownloadsOf(ctx)); err != nil {
+		return res, err
+	}
+
 	// A later start than --since is --keep's cut: what came before goes.
 	if !dates.Since.IsZero() && dates.Since.After(g.c.o.Since) {
 		if err := r.cut(dates.Since); err != nil {
@@ -190,18 +201,35 @@ func (g *Group) pull(ctx context.Context, dates engine.DateRange, now time.Time,
 		}
 	}
 	start, end := r.span(dates, now)
+	var times [][2]int64 // to pull: what was lost before the start, and on from it
+	lost, hours := r.lost(dates)
+	for _, h := range lost {
+		if lo, hi := max(h[0], r.oldest(now)), min(h[1], start-1, end); lo <= hi {
+			times = append(times, [2]int64{lo, hi})
+		}
+	}
 	if start <= end {
-		r.from, r.to = start, end
-		for c := start; ; {
-			gp, ok := st.nextGap(c, end)
+		times = append(times, [2]int64{start, end})
+	}
+	for _, t := range times {
+		for c := t[0]; ; {
+			gp, ok := st.nextGap(c, t[1])
 			if !ok {
 				break
 			}
 			r.total += gp.hi - gp.lo + 1
 			c = gp.hi + 1
 		}
-		for c := start; ; {
-			gp, ok := st.nextGap(c, end)
+	}
+	for i, t := range times {
+		if i == 0 {
+			r.from = t[0]
+		}
+		r.to = t[1]
+	}
+	for _, t := range times {
+		for c := t[0]; ; {
+			gp, ok := st.nextGap(c, t[1])
 			if !ok {
 				break
 			}
@@ -212,9 +240,16 @@ func (g *Group) pull(ctx context.Context, dates engine.DateRange, now time.Time,
 			c = gp.hi + 1
 		}
 	}
+	if len(hours) > 0 {
+		st.Lost = slices.DeleteFunc(st.Lost, func(h int64) bool { return hours[h] })
+		if err := r.do(nil); err != nil {
+			return r.result(), err
+		}
+	}
 	if err := r.compact(); err != nil {
 		return r.result(), err
 	}
+	g.stand(ctx, st)
 	r.report(true)
 	return r.result(), nil
 }
@@ -264,14 +299,20 @@ func (r *run) span(dates engine.DateRange, now time.Time) (int64, int64) {
 		}
 		start = max(start, def)
 	}
-	if g.retention > 0 {
-		start = max(start, now.AddDate(0, 0, -g.retention).UnixMilli())
+	return max(start, r.oldest(now)), end
+}
+
+// oldest is the time CloudWatch keeps nothing from before.
+func (r *run) oldest(now time.Time) int64 {
+	var start int64
+	if r.g.retention > 0 {
+		start = now.AddDate(0, 0, -r.g.retention).UnixMilli()
 	}
-	if g.created > 0 {
+	if r.g.created > 0 {
 		// Events may be sent up to 14 days after they happened.
-		start = max(start, g.created-14*24*time.Hour.Milliseconds())
+		start = max(start, r.g.created-14*24*time.Hour.Milliseconds())
 	}
-	return start, end
+	return start
 }
 
 // cut deletes the files from days before from, and forgets that they were
@@ -282,11 +323,19 @@ func (r *run) cut(from time.Time) error {
 	for _, rel := range r.chunkFiles(time.Time{}, from.AddDate(0, 0, -1)) {
 		steps = append(steps, step{From: rel})
 	}
-	before := append([]span(nil), r.st.Spans...)
+	before, files := append([]span(nil), r.st.Spans...), len(r.st.Files)
 	r.st.trim(from.UnixMilli())
-	if len(steps) == 0 && sameSpans(before, r.st.Spans) {
+	r.st.Files = slices.DeleteFunc(r.st.Files, func(f string) bool { return chunkHour(f) < from.UnixMilli() })
+	r.st.Lost = slices.DeleteFunc(r.st.Lost, func(h int64) bool { return h < from.UnixMilli() })
+	if len(steps) == 0 && files == len(r.st.Files) && sameSpans(before, r.st.Spans) {
 		return nil
 	}
+	return r.do(steps)
+}
+
+// do saves the state with steps to do, and does them.
+func (r *run) do(steps []step) error {
+	r.st.Files = did(r.st.Files, steps)
 	r.st.Journal = steps
 	if err := r.g.saveState(r.root, r.st); err != nil {
 		return err
@@ -326,8 +375,8 @@ func (r *run) chunkFiles(first, last time.Time) []string {
 				}
 				names, _ := readDirNames(r.root, y+"/"+m+"/"+d)
 				for _, n := range names {
-					if logformat.FromChunkName(strings.TrimSuffix(n, ".sealed")) != nil {
-						out = append(out, y+"/"+m+"/"+d+"/"+n)
+					if rel := y + "/" + m + "/" + d + "/" + n; isChunk(rel) {
+						out = append(out, rel)
 					}
 				}
 			}
@@ -461,7 +510,7 @@ func (r *run) cover(gp gap, cur int, hi int64, whole bool) int {
 	if hi > r.now-maxLag.Milliseconds() {
 		hiFrom = hi - overlap(st.LagMS)
 	}
-	hiFrom = min(max(hiFrom, floor), hi)
+	hiFrom = min(max(hiFrom, floor), hi+1)
 	sort.Slice(r.window, func(i, j int) bool { return less(r.window[i], r.window[j]) })
 	tail := mergeTails(tailFrom(old, hiFrom), tailFrom(r.window, hiFrom))
 	if len(tail) > maxTail {
@@ -870,14 +919,10 @@ func (r *run) commit(update func()) error {
 	if update != nil {
 		update()
 	}
-	r.st.Journal = r.pending
-	if err := r.g.saveState(r.root, r.st); err != nil {
+	if err := r.do(r.pending); err != nil {
 		return err
 	}
-	if err := r.g.apply(r.root, r.pending); err != nil {
-		return err
-	}
-	r.st.Journal, r.pending = nil, nil
+	r.pending = nil
 	r.lastCommit, r.sinceCommit = time.Now(), 0
 	return nil
 }

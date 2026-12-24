@@ -700,9 +700,18 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .hide-kinds ul { margin: 6px 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 .hide-kinds li { display: flex; gap: 8px; align-items: baseline; }
 .hide-kinds li button { font-family: var(--mono); white-space: nowrap; }
+.hide-find { margin: 10px 0; }
+.hide-find h3 { margin: 12px 0 4px; font-size: calc(13px * var(--ts)); }
+.hide-find ul { margin: 4px 0 10px; padding: 0; list-style: none; display: grid; gap: 8px; }
+.hide-find li { display: flex; gap: 8px; align-items: flex-start; }
+.hide-find label { display: flex; gap: 8px; align-items: baseline; flex: 1; min-width: 0; cursor: pointer; }
+.hide-find label > span { min-width: 0; overflow-wrap: anywhere; }
+.hide-find label code { display: block; color: var(--muted); }
 .hide-preview { margin: 8px 0; }
 .hide-preview h3 { margin: 10px 0 4px; font-size: calc(13px * var(--ts)); }
 .hide-preview td code { white-space: pre-wrap; }
+.hide-rules { overflow-x: auto; }
+.hide-rules td { white-space: normal; max-width: none; }
 .hide-preview td.name code { white-space: nowrap; overflow-wrap: normal; }
 .allow-review tbody tr { cursor: default; }
 .allow-review tbody tr:hover td { background: none; }

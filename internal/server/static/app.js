@@ -485,6 +485,7 @@
     if (s.files_skipped) add("unreadable files", fmtInt(s.files_skipped), "warn",
       (s.skipped || []).map(f => `${f.path}: ${f.reason}`).join("\n"));
     if (s.hide_problem) add("", "hiding: a problem", "warn", s.hide_problem);
+    if (s.downloads_left) add("", "downloads not deleted", "warn", `Files downloaded from S3 or CloudWatch still have what is hidden, and could not be deleted: ${s.downloads_left}. The next refresh or start tries again.`);
     const hp = info.hide_paths;
     if (hp && hp.can_add) {
       stats.append(el("button", { class: "btn ghost tiny", type: "button", id: "hide-btn", text: !hp.active ? "Hide…" : hp.strict ? "Hidden: strict…" : `Hidden: ${plural(hp.count, "pattern", "patterns")}…`,
@@ -5173,24 +5174,26 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const done = el("button", { class: "btn ghost", type: "button", text: path ? "Cancel" : "Close", onclick: () => hideDlg.close() });
     const status = el("p", { class: "muted", role: "status" });
     const form = el("form", { class: "allow-form" }, pat, el("div", { class: "row" }, add, preview, done));
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (!pat.value.trim()) { pat.focus(); return; }
+    // hide adds the lines, and shows the page what is left.
+    const hide = async (lines) => {
       stopLooking();
       add.disabled = pat.disabled = preview.disabled = done.disabled = true;
+      find.busy(true);
       status.className = "muted";
       status.textContent = "Hiding it, and reading the logs again…";
+      status.scrollIntoView({ block: "nearest" });
       try {
-        const a = await api("/api/hidden-paths/add", { pattern: pat.value });
+        const a = await api("/api/hidden-paths/add", { patterns: lines });
         if (a.added) {
           hidMore = true;
           forgetHidden();
         }
         seen.replaceChildren(); // it has what was hidden just now
         kinds.remove();
+        find.box.remove();
         preview.remove();
-        status.textContent = a.added ? `Hidden from now on. The logs were read again: ${plural(a.stats.rows, "row", "rows")} in ${fmtMs(a.stats.load_seconds * 1000)}. Close loads the page anew, without what it still shows.` :
-          `That pattern is in ${a.file} already.`;
+        status.textContent = a.added ? `Hidden from now on${lines.length > 1 ? `, with ${plural(a.lines, "new pattern", "new patterns")}` : ""}. The logs were read again: ${plural(a.stats.rows, "row", "rows")} in ${fmtMs(a.stats.load_seconds * 1000)}. Close loads the page anew, without what it still shows.` :
+          `${lines.length > 1 ? "Those patterns are" : "That pattern is"} in ${a.file} already.`;
         if (a.stats.hide_problem) form.after(el("div", { class: "dlg-warn", role: "alert", text: sentence(a.stats.hide_problem) }));
         add.remove();
         done.textContent = "Close";
@@ -5206,14 +5209,26 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         status.className = "panel-error";
         status.textContent = sentence(err.message);
         add.disabled = pat.disabled = preview.disabled = done.disabled = false;
+        find.busy(false);
       }
+    };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!pat.value.trim()) { pat.focus(); return; }
+      hide([pat.value]);
+    });
+    const find = hideFinder(hide, (line) => {
+      pat.value = line;
+      for (const l of picks) l.firstChild.checked = false;
+      pat.scrollIntoView({ block: "nearest" });
+      look();
     });
     const kinds = el("details", { class: "hide-kinds" }, el("summary", { text: "What else can be hidden" }), el("ul", {}, ...HIDE_KINDS.map(([line, what]) => el("li", {},
       el("button", { class: "btn ghost tiny", type: "button", text: line, title: "Put this in the box, to change",
         onclick: () => { pat.value = line; for (const l of picks) l.firstChild.checked = false; pat.focus(); look(); } }), el("span", { class: "muted", text: what })))));
     kinds.open = !path;
     const listOf = (r) => !r.rules.length ? [el("p", { class: "muted", text: r.strict ? "No patterns of its own: strict hides every path your routes don't name." : "Nothing is hidden yet." })] : [
-      el("div", { class: "table-wrap" }, el("table", { class: "mini allow-review" },
+      el("div", { class: "hide-rules" }, el("table", { class: "mini allow-review" },
         el("thead", {}, el("tr", {}, el("th", { class: "n", text: "Line" }), el("th", { text: "Hides" }), el("th", { text: "Reads as" }))),
         el("tbody", {}, ...r.rules.map((x) => el("tr", {}, el("td", { class: "n", text: String(x.line) }),
           el("td", {}, el("code", { text: x.pattern })), el("td", {}, el("code", { text: x.shown }))))))),
@@ -5225,13 +5240,87 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...(path ? [el("p", {}, "Hide ", el("code", { text: visible(path) }), " and the paths like it?")] : []),
       el("p", {}, "What is hidden reads as {hidden} before it is stored, a path with its query string and its referrer: no view, SQL, download, report or alert here has it any more. The requests still count in the traffic, errors, latency and alerts."),
       ...(picks.length > 1 ? [el("div", { class: "hide-picks", role: "radiogroup", "aria-label": "Suggested patterns" }, ...picks)] : []),
-      form, status, seen, kinds,
+      form, status, seen, ...(path ? [] : [find.box]), kinds,
       el("div", { class: "dlg-warn", text: "Leave names, record numbers and the like out of the pattern: it is kept as you write it. * is everything beneath, {id} any one part." }),
-      el("p", { class: "muted", text: "The logs are read again, which takes about as long as the first time. Your log files aren't changed, nor are downloads of them and reports made before now: those still have it." }),
+      el("p", { class: "muted", text: "The logs are read again, which takes about as long as the first time. Your log files aren't changed, nor are reports made before now: those still have it. " + (HIDE_DOWNLOADS[r.downloads] || "") }),
       list,
       el("p", { class: "muted" }, "Kept in ", el("code", { text: r.file }), ". To show something again, take its line out of it."));
     pat.focus();
     look();
+  }
+
+  // What becomes of the logs downloaded from S3 and CloudWatch.
+  const HIDE_DOWNLOADS = {
+    deleted: "What is downloaded from S3 and CloudWatch is deleted once it is read, as it has it too.",
+    next: "So do the logs downloaded from S3 and CloudWatch: from the next start of local-athena on, those are deleted once they are read.",
+    kept: "So do the logs downloaded from S3 and CloudWatch, which this run keeps.",
+  };
+
+  // hideFinder is the part that looks through the logs for what may have to
+  // be hidden: the lines that would hide it, to choose from. The server
+  // tells where and how often, and nothing of the text itself.
+  function hideFinder(hide, preview) {
+    const box = el("section", { class: "hide-find", "aria-label": "Look for personal data" });
+    const start = el("button", { class: "btn ghost", type: "button", text: "Look for personal data" });
+    const said = el("p", { class: "muted", role: "status", text: "Finds what looks like names, record numbers, birth dates, e-mail addresses and phone numbers that aren't hidden yet, and suggests a pattern for each." });
+    const list = el("div");
+    box.append(el("div", { class: "row" }, start), said, list);
+    let looking = null;
+    hideDlg.addEventListener("close", () => { if (looking) looking.abort(); }, { once: true });
+    start.addEventListener("click", async () => {
+      const ctrl = looking = new AbortController();
+      start.disabled = true;
+      said.className = "muted";
+      said.textContent = "Looking through the logs. It can take up to a minute…";
+      list.replaceChildren();
+      try {
+        const r = await api("/api/hidden-paths/find", {}, ctrl.signal);
+        said.textContent = foundIn(r);
+        list.replaceChildren(...choices(r.finds));
+      } catch (e) {
+        if (ctrl.signal.aborted) return;
+        said.className = "panel-error";
+        said.textContent = sentence(e.message);
+      }
+      start.textContent = "Look again";
+      start.disabled = false;
+    });
+    const foundIn = (r) => {
+      const all = r.rows >= r.of, left = (r.skipped || []).length ? ` There was no time for ${r.skipped.join(", ")}.` : "";
+      const where = all ? plural(r.rows, "row", "rows") : `${fmtInt(r.rows)} of ${plural(r.of, "row", "rows")}, picked from all over them`;
+      return (r.finds.length ? `Looked at ${where}.` : `Found nothing that looks like it, in ${where}. That isn't proof there is none: it knows common forms, not every one.`) + left;
+    };
+    let count = () => {};
+    const choices = (finds) => {
+      if (!finds.length) return [];
+      const boxes = [];
+      const go = el("button", { class: "btn", type: "button", onclick: () => hide(boxes.filter((b) => b.checked).map((b) => b.value)) });
+      count = () => {
+        const n = boxes.filter((b) => b.checked).length;
+        go.disabled = !n;
+        go.textContent = n ? `Hide the ${fmtInt(n)} chosen` : "Hide the chosen";
+      };
+      const part = (title, some) => !some.length ? [] : [el("h3", { text: title }), el("ul", {}, ...some.map((f) => {
+        const pick = el("input", { type: "checkbox", value: f.pattern });
+        pick.checked = f.sure;
+        pick.addEventListener("change", count);
+        boxes.push(pick);
+        const cols = f.columns.map((c) => `${c.table}.${c.column}`);
+        const more = cols.length > 3 ? ` and ${fmtInt(cols.length - 3)} more` : "";
+        return el("li", {}, el("label", {}, pick, el("span", {}, el("strong", { text: sentence(f.what) }), el("span", { class: "muted", title: cols.join("\n"), text: ` in ${plural(f.rows, "row", "rows")}: ${cols.slice(0, 3).join(", ")}${more}` }), el("code", { text: f.pattern }))),
+          el("button", { class: "btn ghost tiny", type: "button", text: "Preview", "aria-label": `Preview ${f.pattern}`, title: "What this one would hide, with some of the text itself", onclick: () => preview(f.pattern) }));
+      }))];
+      const out = [...part("Looks like personal data", finds.filter((f) => f.sure)), ...part("May be, or may be something else: preview it first", finds.filter((f) => !f.sure)),
+        el("div", { class: "row" }, go)];
+      count();
+      return out;
+    };
+    const busy = (on) => {
+      if (looking) looking.abort();
+      for (const x of box.querySelectorAll("button, input")) x.disabled = on;
+      if (!on) count();
+    };
+    return { box, busy };
   }
 
   const HIDE_KINDS = [
@@ -5239,6 +5328,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ["/search?name&dob", "only these parameters of a path; ?* is its whole query string, /*?* every one there is"],
     ["text MRN-\\d+", "text a regular expression matches, wherever it is: messages, hosts, user agents, paths. With (…) in it, only that part"],
     ["text {email}", "e-mail addresses. Also {ssn}, {phone}, {date}, {name} (two or more capitalised words)"],
+    ["strict messages", "of each message, only its fixed wording stays: names, numbers, quoted text and values are hidden"],
     ["field patient_name", "the value under this name: in JSON, name=value, query strings, headers and columns"],
     ["addresses", "public IP addresses, as one label each. Whois, countries, blocklists and the like need the real ones, and stop working"],
   ];

@@ -419,6 +419,7 @@ func TestBoardsComplete(t *testing.T) {
 
 // How languages and loggers write an error in plain text, with no level
 // that cloudwatch.go reads: each is one, and what only mentions one isn't.
+// With only the fixed wording of them left, each still is.
 func TestCloudWatchLanguages(t *testing.T) {
 	kinds := map[string][]string{
 		"error": {
@@ -487,33 +488,33 @@ func TestCloudWatchLanguages(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeGz(t, filepath.Join(dir, "2026/12/21", logformat.ChunkName(t0, "p1", 1, logformat.CloudWatch)), lines...)
-	e := open(t, Options{Source: dir})
-	if _, err := e.Load(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := e.db.Query("SELECT log_stream, " + cwKind + ", coalesce(level, ''), " + cwPattern + " FROM cloudwatch_logs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		var id, kind, level, pattern string
-		if err := rows.Scan(&id, &kind, &level, &pattern); err != nil {
+	for _, o := range []Options{{Source: dir}, {Source: dir, Hide: hideFile(t, nil, "strict messages")}} {
+		e := load(t, o)
+		rows, err := e.db.Query("SELECT log_stream, " + cwKind + ", coalesce(level, ''), " + cwPattern + ", message FROM cloudwatch_logs")
+		if err != nil {
 			t.Fatal(err)
 		}
-		n++
-		w, text, _ := strings.Cut(want[id], "|")
-		if kind != w && !(w == "other" && level != "") {
-			t.Errorf("%q is %s (level %q), not %s", text, kind, level, w)
-		}
-		for _, clock := range []string{"2026", "2026", "05:00", "Mon Dec"} {
-			if strings.Contains(pattern, clock) {
-				t.Errorf("%q: the time is left in %q", text, pattern)
+		n := 0
+		for rows.Next() {
+			var id, kind, level, pattern, message string
+			if err := rows.Scan(&id, &kind, &level, &pattern, &message); err != nil {
+				t.Fatal(err)
+			}
+			n++
+			w, text, _ := strings.Cut(want[id], "|")
+			if kind != w && !(w == "other" && level != "") {
+				t.Errorf("%q (%q) is %s (level %q), not %s", message, text, kind, level, w)
+			}
+			for _, clock := range []string{"2026", "05:00", "Mon Dec"} {
+				if strings.Contains(pattern, clock) {
+					t.Errorf("%q: the time is left in %q", message, pattern)
+				}
 			}
 		}
-	}
-	if err := rows.Err(); err != nil || n != len(lines) {
-		t.Errorf("%d of %d events: %v", n, len(lines), err)
+		if err := rows.Err(); err != nil || n != len(lines) {
+			t.Errorf("%d of %d events: %v", n, len(lines), err)
+		}
+		rows.Close()
+		e.Close()
 	}
 }

@@ -123,33 +123,47 @@ const header = `# local-athena: what to hide of the logs, before anything of it 
 #   field patient_name the value under this name, wherever it is
 #   addresses          public IP addresses, as labels
 #   strict             every path but the ones --routes names
+#   strict messages    all but the wording of what programs log
+#   words orbitdb      words of your own that strict messages is to show
 `
 
-// Add puts a pattern at the end of the file and reads it again; added is
-// false when a rule there hides the same.
-func (f *File) Add(pattern string) (added bool, err error) {
-	pattern = strings.TrimSpace(pattern)
-	en, err := parseLine(pattern)
-	if err != nil {
-		return false, err
+// Add puts patterns at the end of the file, all or none of them, and reads
+// it again; added is how many no rule there hid the same as already.
+func (f *File) Add(patterns ...string) (added int, err error) {
+	var entries []*entry
+	for _, p := range patterns {
+		en, err := parseLine(strings.TrimSpace(p))
+		if err != nil {
+			return 0, err
+		}
+		entries = append(entries, en)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.reload(); err != nil {
-		return false, err
+		return 0, err
 	}
-	for _, have := range f.cur.lines {
-		if have.key() == en.key() {
-			return false, nil
+	have := map[string]bool{}
+	for _, en := range f.cur.lines {
+		have[en.key()] = true
+	}
+	var lines []string
+	for i, en := range entries {
+		if !have[en.key()] {
+			have[en.key()] = true
+			lines = append(lines, strings.TrimSpace(patterns[i]))
 		}
 	}
-	if len(f.cur.lines) >= MaxRules {
-		return false, fmt.Errorf("%s has %d patterns already, the most there can be", f.path, MaxRules)
+	if len(lines) == 0 {
+		return 0, nil
 	}
-	if err := f.appendLine(pattern); err != nil {
-		return false, err
+	if n := len(f.cur.lines); n+len(lines) > MaxRules {
+		return 0, fmt.Errorf("%s has %d patterns already, and there can be %d", f.path, n, MaxRules)
 	}
-	return true, f.reload()
+	if err := f.appendLines(lines); err != nil {
+		return 0, err
+	}
+	return len(lines), f.reload()
 }
 
 // Try is the rules a file with only this line in it has: what it would
@@ -162,10 +176,10 @@ func (f *File) Try(line string) (*Rules, error) {
 	return Parse([]byte(line), f.routes)
 }
 
-// appendLine writes text as the file's last line, in one write, so a file
-// kept in git, or reached by a link, stays where and what it is.
-func (f *File) appendLine(text string) error {
-	path, line := f.path, text
+// appendLines writes lines at the file's end, in one write, so a file kept
+// in git, or reached by a link, stays where and what it is.
+func (f *File) appendLines(lines []string) error {
+	path, text := f.path, strings.Join(lines, "\n")
 	fh, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		dir := filepath.Dir(path)
@@ -179,7 +193,11 @@ func (f *File) appendLine(text string) error {
 		text = header + text
 	}
 	if err != nil {
-		return fmt.Errorf("nothing was hidden, as the file can't be written: %w. Add the line %s to it yourself", err, line)
+		which := "the line " + lines[0]
+		if len(lines) > 1 {
+			which = "these lines"
+		}
+		return fmt.Errorf("nothing was hidden, as the file can't be written: %w. Add %s to it yourself", err, which)
 	}
 	defer fh.Close()
 	fi, err := fh.Stat()
