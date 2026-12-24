@@ -60,8 +60,30 @@ func Reset(dir string) error {
 	return write(dir, filepath.Join(dir, File), New(), true)
 }
 
+// busyFor is how long whenFree waits for the token's file.
+const busyFor = time.Second
+
+// whenFree does f, again for a moment while another local-athena has the
+// token's file open: one reads it every WatchEvery, for "token reset" to
+// replace it at any time.
+func whenFree(f func() error) error {
+	for end := time.Now().Add(busyFor); ; time.Sleep(5 * time.Millisecond) {
+		if err := f(); err == nil || !busy(err) || time.Now().After(end) {
+			return err
+		}
+	}
+}
+
 // read reads the token in p, refusing a file that isn't this user's alone.
-func read(p string) (string, error) {
+func read(p string) (tok string, err error) {
+	err = whenFree(func() error {
+		tok, err = readNow(p)
+		return err
+	})
+	return tok, err
+}
+
+func readNow(p string) (string, error) {
 	fi, err := os.Lstat(p)
 	if err != nil {
 		return "", err
@@ -109,7 +131,7 @@ func write(dir, p, tok string, replace bool) error {
 	}
 	if replace {
 		// A link where the token was is replaced, not followed.
-		return os.Rename(tmp, p)
+		return whenFree(func() error { return os.Rename(tmp, p) })
 	}
 	if err := os.Link(tmp, p); err == nil || errors.Is(err, fs.ErrExist) {
 		return err
