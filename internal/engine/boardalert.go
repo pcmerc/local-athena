@@ -187,6 +187,9 @@ func parseBoardRule(s string) (r AlertRule, ok bool, err error) {
 	if err != nil {
 		return AlertRule{}, true, err
 	}
+	if unhiddenRe.MatchString(rest) {
+		return bad("unhidden takes no kind of log: it looks through all the logs, these too")
+	}
 	if costRulePrefix.MatchString(rest) {
 		one := ""
 		if f.Group != "" {
@@ -316,14 +319,16 @@ func boardRuleHint(s string) string {
 }
 
 // watches says whether a rule is checked on a table: a rule with a kind on
-// that kind's, a cost rule on those with a cost estimate, and the rest on
-// HTTP logs.
+// that kind's, a cost rule on those with a cost estimate, an unhidden one on
+// all that have text in them, and the rest on HTTP logs.
 func (r AlertRule) watches(t *tableSet) bool {
 	switch {
 	case r.Kind != "":
 		return strings.EqualFold(t.format.Name, r.Kind)
 	case r.Metric == "cost":
 		return costable(t)
+	case r.Metric == "unhidden":
+		return len(findCalls(t.format)) > 0
 	}
 	return t.format.Dash != nil
 }
@@ -667,10 +672,30 @@ func newErrorsText(fresh []newItem) string {
 	return freshText(fresh, "new error", "no new errors", freshListed)
 }
 
+// freshSpan is where a rule for new things starts to read t, up to its
+// newest log line: a window back, or a window before the newest line of the
+// check before, so that nothing that came in between, or late, is missed.
+// read is the rule with what is read for its window, in whole minutes (or
+// hours), as the message has it.
+func (e *Engine) freshSpan(r AlertRule, t *tableSet, newest time.Time) (from time.Time, read AlertRule) {
+	from = newest.Add(-r.Window)
+	e.alertMu.Lock()
+	if st := e.alertState[alertKey(r.Text, t.name)]; st != nil && !st.upTo.IsZero() {
+		if back := st.upTo.Add(-r.Window); back.Before(from) {
+			from = back
+		}
+	}
+	e.alertMu.Unlock()
+	unit := time.Minute
+	if newest.Sub(from) > 2*time.Hour {
+		unit = time.Hour
+	}
+	r.Window = (newest.Sub(from) + unit - 1).Truncate(unit)
+	return from, r
+}
+
 // checkBoardFresh measures a findings or newerrors rule on one table and
-// updates its state. It reads its window up to the newest log line, and
-// back to a window before the newest line of the check before, so nothing
-// that came in between, or late, is missed.
+// updates its state.
 func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, now time.Time, changes *[]AlertChange) {
 	describe, none := findingsText, "nothing worth a look in the newest %s of logs"
 	if r.Metric == "newerrors" {
@@ -692,14 +717,7 @@ func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, 
 		return
 	}
 	newest := hi.UTC()
-	from := newest.Add(-r.Window)
-	e.alertMu.Lock()
-	if st := e.alertState[alertKey(r.Text, t.name)]; st != nil && !st.upTo.IsZero() {
-		if back := st.upTo.Add(-r.Window); back.Before(from) {
-			from = back
-		}
-	}
-	e.alertMu.Unlock()
+	from, read := e.freshSpan(r, t, newest)
 	if r.Metric == "newerrors" && !from.After(lo.UTC()) {
 		// Every error would be new: too little to go on.
 		e.alertUnknown(r, t, "no logs"+r.of()+" before the newest "+fmtWindow(r.Window)+" to compare with")
@@ -716,14 +734,6 @@ func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, 
 		list, err = e.errorsOf(ctx, t.name, from, to, true, freshLimit, len(conds) > 0, conds, args...)
 		items = newErrorItems(list)
 	}
-	// What the message calls the window: what was read, in whole minutes
-	// (or hours).
-	read := r
-	unit := time.Minute
-	if newest.Sub(from) > 2*time.Hour {
-		unit = time.Hour
-	}
-	read.Window = (newest.Sub(from) + unit - 1).Truncate(unit)
 	win := fmtWindow(read.Window)
 	detail := fmt.Sprintf(none, win)
 	if n := int64(len(items)); n > 0 {

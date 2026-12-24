@@ -1443,6 +1443,9 @@
       const li = el("li", { class: (a.firing ? "firing" : "") + (a.silenced ? " silenced" : "") }, el("span", { class: "what" }, `${a.rule} on ${a.table}`,
         el("span", { class: "sub", text: how + (a.detail ? ` (${a.detail})` : "") }), ...causeLines(a.causes),
         a.silenced ? el("span", { class: "sub hush", text: "🔕 " + a.silenced }) : ""));
+      // While it is there, told of before or not.
+      if (/^unhidden/.test(a.rule) && (a.firing || /^\d/.test(a.detail || "")) && info.hide_paths && info.hide_paths.can_add) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Hide…",
+        title: "Look for it in the logs, and choose what to hide", onclick: () => openHide("") }));
       if (isOwner()) li.append(silenceMenu(`Silence ${a.rule} on ${a.table}`, { rule: a.rule, table: a.table }));
       return li;
     }));
@@ -1532,7 +1535,12 @@
     if (!$("live").classList.contains("has-alerts")) return;
     const open = pop.classList.toggle("hidden") === false;
     $("live").setAttribute("aria-expanded", String(open));
-    if (open) renderAlertsPop();
+    if (!open) return;
+    renderAlertsPop();
+    // On a phone the badge isn't at the edge: keep the list on the screen.
+    pop.style.right = "";
+    const off = 8 - pop.getBoundingClientRect().left;
+    if (off > 0) pop.style.right = `${-off}px`;
   });
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".live-wrap") && !$("alerts-pop").classList.contains("hidden")) {
@@ -2121,7 +2129,7 @@
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "newpaths", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
     waf: ["waf blocked>10%", "waf anomaly", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
@@ -2168,12 +2176,12 @@
     dl.replaceChildren();
     const kind = btBoard();
     $("bt-rule").placeholder = kind ? BT_BOARD_EXAMPLES[kind][0] : "5xx>2%";
-    $("bt-takes").textContent = kind ? `(as --alert or --slo takes it, starting with ${kind})` : "(as --alert or --slo takes it)";
+    $("bt-takes").textContent = kind ? `(as --alert or --slo takes it, starting with ${kind}, or unhidden)` : "(as --alert or --slo takes it)";
     const parts = btParts(kind);
-    for (const r of [...parts, ...((info && info.rules) || []), ...(kind ? BT_BOARD_EXAMPLES[kind] : BT_EXAMPLES)]) {
+    for (const r of [...parts, ...((info && info.rules) || []), ...(kind ? [...BT_BOARD_EXAMPLES[kind], "unhidden"] : BT_EXAMPLES)]) {
       // Only rules that watch these logs: on a board, those of its kind.
       const of = Object.keys(BT_BOARD_EXAMPLES).find((k) => r.startsWith(k + " ")) || "";
-      if (seen.has(r) || of !== kind && !(COST_FORMATS.includes(kind) && r.startsWith("cost"))) continue;
+      if (seen.has(r) || of !== kind && !(COST_FORMATS.includes(kind) && r.startsWith("cost")) && !r.startsWith("unhidden")) continue;
       seen.add(r);
       dl.append(el("option", { value: r }));
     }

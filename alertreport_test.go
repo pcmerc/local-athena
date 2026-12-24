@@ -581,6 +581,12 @@ func TestAlertReportRequest(t *testing.T) {
 	if q, ok = r.request(a); !ok || q.From != "" || q.Last != 0 {
 		t.Errorf("no times: %+v", q)
 	}
+	// What looks like a patient's data isn't sent on in a report.
+	a.Metric = "unhidden"
+	if q, ok = r.request(a); ok {
+		t.Errorf("unhidden: %+v", q)
+	}
+	a.Metric = "5xx"
 	a.Table = "events"
 	if _, ok = r.request(a); ok {
 		t.Error("a table with no dashboard")

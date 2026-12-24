@@ -459,6 +459,10 @@ func (r *alertReports) why(ctx context.Context, what string, err error) string {
 // request is the report an alert gets: its stretch of the logs, explained
 // against what came before.
 func (r *alertReports) request(a engine.AlertChange) (report.Request, bool) {
+	if a.Metric == "unhidden" {
+		// A report shows the logs, and these have what nobody should send on.
+		return report.Request{}, false
+	}
 	select {
 	case <-r.ready:
 	default:

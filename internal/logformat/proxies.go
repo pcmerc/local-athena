@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -73,7 +74,24 @@ type proxySpec struct {
 	cols   []col
 }
 
+// jsonField is a value read out of an entry by its name.
+var jsonField = regexp.MustCompile(`\bj->>('(?:[^']|'')*')`)
+
 func (s proxySpec) apply(f *Format) {
+	f.parse, f.unparsed = s.sql(false)
+	// The layout, which says whether tables made before still fit, goes by
+	// the SQL as it was written: how the values are read makes no difference
+	// to them.
+	f.layout = hashOf(f.Name, f.parse("REL", "SRC"), f.unparsed("REL", "SRC"))
+	f.parse, f.unparsed = s.sql(true)
+	f.Columns = columnsOf(s.cols)
+}
+
+// sql is the SQL that parses the entries, and that for the lines that aren't
+// any. With once, an entry is read once for all of its values: DuckDB reads
+// it whole again for each j->>'name', and NULLIF, which most have around
+// theirs, writes it twice more. That took a gigabyte for a thousand lines.
+func (s proxySpec) sql(once bool) (parse, unparsed func(rel, src string) string) {
 	j := "CAST(NULL AS JSON)"
 	if s.isJSON != "" {
 		j = "CASE WHEN starts_with(ltrim(body), '{') AND json_valid(body) THEN json(body) END"
@@ -100,6 +118,25 @@ func (s proxySpec) apply(f *Format) {
 	if s.re != "" {
 		ok = append(ok, "(j IS NULL AND coalesce(m."+s.key+" <> '', false))")
 	}
+	values, isOK := strings.Join(vals, ",\n        "), strings.Join(ok, " OR ")
+	x := ""
+	if once {
+		var keys []string
+		read := func(sql string) string {
+			return jsonField.ReplaceAllStringFunc(sql, func(m string) string {
+				k := strings.TrimPrefix(m, "j->>")
+				i := slices.Index(keys, k)
+				if i < 0 {
+					i = len(keys)
+					keys = append(keys, k)
+				}
+				return fmt.Sprintf("x[%d]", i+1)
+			})
+		}
+		if values, isOK = read(values), read(isOK); len(keys) > 0 {
+			x = ", json_extract_string(j, [" + strings.Join(keys, ", ") + "]) AS x"
+		}
+	}
 	ctes := func(rel string) string {
 		return fmt.Sprintf(`
 WITH l AS MATERIALIZED (
@@ -109,15 +146,15 @@ WITH l AS MATERIALIZED (
 ), b AS (
     SELECT line, filename, body, %[3]s AS j FROM l
 ), r AS MATERIALIZED (
-    SELECT line, filename, j%[4]s FROM b
+    SELECT line, filename, j%[7]s%[4]s FROM b
 ), v AS (
     SELECT line, filename, j,
         %[5]s,
         %[6]s AS ok
     FROM r
-)`, rel, bodySQL, j, m, strings.Join(vals, ",\n        "), strings.Join(ok, " OR "))
+)`, rel, bodySQL, j, m, values, isOK, x)
 	}
-	f.parse = func(rel, src string) string {
+	parse = func(rel, src string) string {
 		return ctes(rel) + fmt.Sprintf(`
 SELECT
     %s,
@@ -126,15 +163,14 @@ FROM v
 WHERE ok
 `, selectList(s.cols), src)
 	}
-	f.unparsed = func(rel, src string) string {
+	unparsed = func(rel, src string) string {
 		return ctes(rel) + fmt.Sprintf(`
 SELECT %s AS source_file, line
 FROM v
 WHERE NOT ok
 `, src)
 	}
-	f.Columns = columnsOf(s.cols)
-	f.layout = hashOf(f.Name, f.parse("REL", "SRC"), f.unparsed("REL", "SRC"))
+	return parse, unparsed
 }
 
 // SQL helpers over a proxy's fields.

@@ -146,16 +146,22 @@ func downloadsLines(st engine.LoadStats, dir string, off bool) []string {
 }
 
 // hold keeps another local-athena from taking over the shared folders while
-// this one runs, which would have it download the logs again.
-func (d downloads) hold(specs []sourceSpec) (release func()) {
+// this one runs, which would have it download the logs again, and "cache
+// clear" from deleting what is in them. sealed: with --encrypt-cache.
+func (d downloads) hold(specs []sourceSpec, sealed bool) (release func()) {
 	var locks []*filelock.Lock
 	held := map[string]bool{}
 	for _, sp := range specs {
 		kind := "cloudwatch"
 		if s3sync.IsS3(sp.Source) {
+			if sealed {
+				continue // read where they are
+			}
 			kind = "s3"
 		} else if !cwlogs.IsCloudWatch(sp.Source) {
 			continue
+		} else if sealed {
+			kind = "cloudwatch-enc"
 		}
 		if dir := filepath.Join(d.dir, kind); !d.own && !held[kind] && os.MkdirAll(dir, 0o700) == nil {
 			held[kind] = true

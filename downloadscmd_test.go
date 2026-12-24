@@ -40,7 +40,7 @@ func TestDownloadsFor(t *testing.T) {
 	write("s3/logs/a/b/2.gz")
 	write("s3/logs/c/3.gz")
 	write("s3/other/x/y/4.gz")
-	release := d.hold(specs)
+	release := d.hold(specs, false)
 	if there("cloudwatch") {
 		t.Error("made a folder no source needs")
 	}

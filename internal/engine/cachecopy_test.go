@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/cache"
 )
 
 // copyRows is how many lines each of these tests' log files holds.
@@ -310,5 +312,54 @@ func TestCopyDatabase(t *testing.T) {
 	os.Chtimes(from, now, now)
 	if _, err := copyDatabase(stopped, from, to, time.Minute); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: %v", err)
+	}
+}
+
+// A cache another process has open isn't cleared, nor what is downloaded for
+// it.
+func TestClearOpenCache(t *testing.T) {
+	cacheDir, dir := t.TempDir(), t.TempDir()
+	writeCopyLog(t, dir, 0)
+	open, shut := filepath.Join(cacheDir, "db", "open.duckdb"), filepath.Join(cacheDir, "db", "shut.duckdb")
+	if err := os.MkdirAll(filepath.Dir(open), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := load(t, Options{Source: dir, DBPath: shut})
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	down := filepath.Join(cache.DownloadsDir(cacheDir, open), "s3", "b")
+	if err := os.MkdirAll(down, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(down, "a.gz"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("held", func(t *testing.T) {
+		holdCache(t, dir, open)
+		for _, dry := range []bool{true, false} {
+			list, err := cache.Clear(cacheDir, cache.ClearOptions{All: true, DryRun: dry})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, c := range list {
+				got += fmt.Sprint(c.Name, " ", c.InUse, "; ")
+			}
+			if got != "open.duckdb true; for open true; shut.duckdb false; " {
+				t.Errorf("dry %v: %s", dry, got)
+			}
+		}
+		for p, want := range map[string]bool{open: true, filepath.Join(down, "a.gz"): true, shut: false} {
+			if _, err := os.Stat(p); (err == nil) != want {
+				t.Errorf("%s: %v", p, err)
+			}
+		}
+	})
+	if list, err := cache.Clear(cacheDir, cache.ClearOptions{All: true}); err != nil || len(list) != 2 || list[0].InUse {
+		t.Errorf("once closed: %+v, %v", list, err)
+	}
+	if _, err := os.Stat(open); err == nil {
+		t.Error("the database is left")
 	}
 }
