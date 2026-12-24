@@ -63,6 +63,7 @@ func openCopy(opts Options) (*Engine, error) {
 	// The file keeps its name: DuckDB names the database after it.
 	c := &CacheCopy{Path: filepath.Join(dir, filepath.Base(from))}
 	opts.DBPath = c.Path
+	opts.LeavePlain = true // it is the other's to take over
 	e, err := func() (*Engine, error) {
 		if opts.Rebuild {
 			c.Fresh = "--rebuild"

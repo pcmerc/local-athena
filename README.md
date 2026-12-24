@@ -1464,18 +1464,25 @@ docker compose run --rm local-athena cache clear --all --plain
 ```
 
 - Keep a copy of the key where you keep passwords. Without it the cache can't be read,
-  and the logs are read from S3 again (the events and notes you added on the dashboard
-  are lost).
+  and the logs are read from S3 again. What isn't in the logs is lost with it: the
+  events and notes you added on the dashboard, the saved queries and the team's access
+  log.
 - The key is in `.env`, on the same machine as the volume. So it protects copies and
   backups of the volume alone, but not from anyone who has `.env` as well: someone who
   can read it or run Docker on this machine, or a backup of the whole disk.
-- Events, notes and silences you added on the dashboard before aren't taken over. They
-  stay in the volume, in plain text (`/cache/events`), and are there again without
-  the key.
+- Events, notes and silences you added on the dashboard before, the saved queries and
+  the team's access log are taken over: that start encrypts them, checks that it can
+  read them back, and deletes the plain copies. The log says how many. Without the key
+  they aren't there any more.
+- To have the saved queries in plain text again, in one file on your machine:
+
+  ```bash
+  docker compose run --rm -T local-athena queries export - > queries.sql
+  ```
 - The container downloads DuckDB's httpfs extension from `extensions.duckdb.org` the
   first time, into the volume.
-- What stays in plain text is [listed below](#encrypting-the-cache): the team list and
-  its access log, saved queries and patterns, and the `REPORTS` folder on your machine.
+- What stays in plain text is [listed below](#encrypting-the-cache): the team list, the
+  patterns, and the `REPORTS` folder on your machine.
 
 #### Alerts with Docker Compose
 
@@ -3219,8 +3226,18 @@ is hidden, the window shows what the pattern would do to the logs you have: how
 many requests and paths it matches, the busiest of them, and how each would
 read. **Hide** then puts it at the end of the file, and the logs are read again.
 Only you, the person running local-athena, have the patterns and the preview:
-teammates see that something is hidden, not what. The page can't show a path
-again: for that, edit the file.
+teammates see that something is hidden, not what.
+
+The same list changes a pattern (**Edit**) or takes one out (**Remove…**). What
+only that pattern hid then comes back into view, on the dashboard, in SQL, in
+new reports and alerts, and for your team, so it says so and asks first. The
+line is gone from the file for good, not kept as a comment. If you or an editor
+changed the file since the window opened, nothing is changed and the list is
+read again. Three things it can't do: a `strict` line for paths is changed only in
+the file; a file that can't be written, such as `HIDE_PATHS` in Docker Compose,
+is changed where it is; and the rows of downloads that were
+[deleted once read](#downloads-with-something-hidden) stay hidden until a
+`--rebuild` downloads them again.
 
 **Only the paths you know.** With a list, a path nobody thought of still
 shows. A line that says `strict` turns it round: only paths your
@@ -3808,6 +3825,19 @@ local-athena ./logs --queries ./queries     # the UI's Saved tab reads and write
 local-athena ./logs -e @"slow targets" --format csv   # run one from a script
 ```
 
+With [`--encrypt-cache`](#encrypting-the-cache) they are encrypted, names and all,
+unless `--queries` names a folder of your own. `queries export` writes them as
+`.sql` files again, to keep in git or to go on without encryption, or prints them
+all as one script, each under a comment with its name. They stay saved as well:
+
+```bash
+local-athena queries export ./queries --encrypt-cache
+```
+
+```bash
+local-athena queries export - --encrypt-cache > queries.sql
+```
+
 A `--` comment on a query's first line shows in the Saved tab as what it is
 for. Saving under a name that's taken asks before replacing it; saving the
 query a tab was opened from replaces it without asking. In the terminal,
@@ -4065,6 +4095,9 @@ long it took, with the SQL a query ran (cut at 4 KB). The page's own
 progress and status polls are left out. It moves to `access.log.1` at
 10 MB. Wrong or missing links are logged too, and an address that sends 20
 in a minute is held off for the rest of that minute.
+`local-athena team log` prints it. With [`--encrypt-cache`](#encrypting-the-cache)
+it is encrypted, line by line, in `access.sealed.log`: give `team log`, and `team list`
+for when each person was last seen, the same `--encrypt-cache`.
 
 **The team folder** (`--team-dir`, by default `local-athena/team` in your
 config folder) holds the list, the log and the self-signed certificate, as
@@ -4718,7 +4751,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--team` | off | also serve the web UI at this address (`:8643`, `192.168.1.20:8643`), over HTTPS only, to the people on the team list, each with their own link and rights; every request there is logged (see [Team mode](#team-mode)) |
 | `--team-url` | this computer's address on the network | with `--team`: the team address as browsers reach it, such as `https://athena.example.com:8643/`: by a DNS name, through a proxy or in a container |
 | `--team-cert`, `--team-key` | a self-signed certificate | with `--team`, the certificate and key (PEM) to serve |
-| `--team-dir` | `local-athena/team` in your config folder | where the team list, its access log and the self-signed certificate are kept |
+| `--team-dir` | `local-athena/team` in your config folder | where the team list, its access log (encrypted with `--encrypt-cache`) and the self-signed certificate are kept |
 | `--sso-issuer`, `--sso-client-id`, `--sso-client-secret` | off | with `--team`: teammates with an email address on the team list sign in with this OpenID Connect provider instead of a link; the secret from `env:NAME` or a file (see [Single sign-on](#single-sign-on)) |
 | `--sso-url` | the team address | with `--sso-issuer`: the team address as browsers reach it to sign in, if it isn't `--team-url`; its `sso/callback` is the redirect URI |
 | `--sso-verified-claim` | `email_verified` | with `--sso-issuer`: the ID token claim that says the address is verified (Entra ID: `xms_edov`) |
@@ -4728,11 +4761,11 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
 | `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price`, `--waf-price`, `--logs-price`, `--lambda-price`, `--tgw-price`, `--lattice-price`, `--netfw-price`, `--resolver-price`, `--nat-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out); `REQUESTS` (a million) for WAF, then if you like `,WEBACL,RESOURCE` (a month, an hour); `GB` for CloudWatch Logs; `REQUESTS,GB-SECOND` (a million, one) for Lambda; `ATTACHMENT,GB` (an hour, one) for Transit Gateway; `SERVICE,GB,REQUESTS` (an hour, one, a million) for VPC Lattice; `ENDPOINT,GB` for Network Firewall, then if you like `,INSPECTION` (an endpoint an hour); `INTERFACE,QUERIES,FIREWALL` (an hour, a million each) for Route 53 Resolver; `HOUR,GB` for a NAT gateway, then if you like `,CROSS` (a GB each way between Availability Zones) |
 | `--realtime-sampling` | all logged | the percent of requests CloudFront's real-time logs sample (1 to 100), so the cost estimate counts them up |
-| `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept; `off` to turn saving off |
+| `--queries` | `local-athena/queries` in your config folder | where [saved queries](#saved-queries) are kept, encrypted there with `--encrypt-cache` (a folder of your own isn't); `off` to turn saving off |
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
-| `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
+| `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, and the team's access log, are encrypted too; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
 | `--rebuild` | | throw the cache away and import everything again |
 | `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
 | `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `lattice`, `lattice-resource`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `tgw`, `waf`, `netfw`, `resolver` or `cloudtrail` |
@@ -5059,8 +5092,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   is a separate file (`db/<source>.enc.duckdb`), so a plain cache from
   earlier runs is not mixed in: local-athena says where any such copy is.
   [`local-athena cache clear --plain`](#clearing-the-cache) removes it, or
-  `--cache-max-age` does once no run uses it. (Dashboard events added in
-  those runs stay in `events/`, for you to delete.)
+  `--cache-max-age` does once no run uses it.
 - **S3 logs are read in place**, not downloaded: each new file is read
   from S3 as it is imported, straight into the encrypted cache. That takes
   `s3:ListBucket` and `s3:GetObject`, as downloading does, and `--rebuild`
@@ -5069,9 +5101,20 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   from the cache's, each file bound to its name) under `cloudwatch-enc/`,
   and DuckDB reads them through a relay on `127.0.0.1` that opens them for
   it, answering only requests signed with a key made for that run.
-- **Events and timeline notes** you add in the browser are sealed
-  (AES-256-GCM, with a key derived from the cache's), the REPL keeps no
-  history, and whois answers aren't kept.
+- **What you add in the browser** is sealed too (AES-256-GCM, with keys derived
+  from the cache's): events, timeline notes and [silences](#silences-and-maintenance-windows),
+  and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
+  in git, stays as it is.
+- **The [team's](#team-mode) access log**, which holds the SQL teammates ran, is
+  sealed line by line.
+- **What was in plain text before** of these is taken over by the first run with
+  the flag: written encrypted, read back to check, then deleted. It says how much.
+  Events, notes and silences are kept per source, so each source's are taken over
+  when that source is next opened. What can't be read, or is there twice, isn't
+  thrown away: a warning says which file stays, and a saved query whose name is
+  taken gets a number after it. Deleting a file doesn't wipe it: the disk, a
+  snapshot or a backup may still have it.
+- The REPL keeps no history, and whois answers aren't kept.
 - **Your own folders** are read where they are, as always; local-athena
   never copies them.
 
@@ -5085,10 +5128,11 @@ or a container, takes a key of your own: `--encrypt-cache=env:NAME` or
 [a line in `.env`](#an-encrypted-cache-with-docker-compose). Write the flag with an
 `=`: after a space, `env:NAME` would be read as a log source, and
 local-athena refuses that. Lose the key and the cache can't be read: delete
-the file and the logs are imported again (the events and notes you added
-are lost with the key). A run with another key is refused, with a note
-saying so, and never overwrites the cache; a run without `--encrypt-cache`
-keeps a plain cache of its own, beside it.
+the file and the logs are imported again. The events, notes and saved queries,
+and the team's access log, are lost with the key, so keep a copy of it. A run
+with another key is refused, with a note saying so, and never overwrites the
+cache; a run without `--encrypt-cache` keeps a plain cache of its own, beside
+it, and says how many saved queries it can't read.
 
 **DuckDB's httpfs extension.** DuckDB writes encrypted databases only with
 its httpfs extension loaded, so the first run downloads it from
@@ -5114,8 +5158,10 @@ roles).
   `report` and `trace` save, the REPL's `.output`, the reports in
   `--alert-report-dir`, and the downloads and reports you save from the
   browser;
-- saved queries, the allowlist, the [paths to hide](#hidden-paths), and the team list and its access log
-  (which holds the SQL teammates ran);
+- the allowlist, the [paths to hide](#hidden-paths), the team list, and saved
+  queries in a `--queries` folder of your own;
+- what your browser keeps: the page's SQL tabs and the queries you ran, and the
+  browser's own history;
 - the [redaction key](#redacted-copies) and the `--keep-token` token,
   each readable by you alone;
 - public data: GeoIP databases, IP range lists and the httpfs extension.

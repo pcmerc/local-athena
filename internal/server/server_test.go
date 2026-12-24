@@ -754,7 +754,7 @@ func TestHiddenPathsAPI(t *testing.T) {
 		t.Errorf("find twice at once: %d", code)
 	}
 	s.finding.Unlock()
-	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add", "/api/hidden-paths/preview", "/api/hidden-paths/find"} {
+	for _, p := range []string{"/api/hidden-paths", "/api/hidden-paths/add", "/api/hidden-paths/preview", "/api/hidden-paths/find", "/api/hidden-paths/change", "/api/hidden-paths/remove"} {
 		if code, _ := do(t, ts, "POST", p, "", `{"pattern":"/api/*"}`); code != 403 {
 			t.Errorf("%s without the token: %d", p, code)
 		}
@@ -810,12 +810,72 @@ func TestHiddenPathsAPI(t *testing.T) {
 		resp.Body.Close()
 	}
 
+	// Changing it, which takes saying what is on the line.
+	for body, want := range map[string]int{
+		`{"line":12,"was":"/api/items/*","pattern":""}`:       400,
+		`{"line":12,"was":"/api/items/*","pattern":"/"}`:      400,
+		`{"line":12,"was":"/api/items/*","pattern":"/a\n/b"}`: 400,
+		`{"line":12,"was":"","pattern":"/a/*"}`:               400,
+		`{"line":0,"was":"/api/items/*","pattern":"/a/*"}`:    400,
+		`{"line":11,"was":"/api/items/*","pattern":"/a/*"}`:   409,
+		`{"line":12,"was":"/api/other/*","pattern":"/a/*"}`:   409,
+		`{"line":12,"was":"/api/items/*","to":"/a/*"}`:        400,
+	} {
+		if code, out := do(t, ts, "POST", "/api/hidden-paths/change", s.Token, body); code != want {
+			t.Errorf("change %s: %d %v", body, code, out)
+		}
+	}
+	for body, want := range map[string]int{
+		`{"line":12,"was":"/api/items/*","pattern":"/a/*"}`: 400,
+		`{"line":12}`:                      400,
+		`{"line":12,"was":"/api/other/*"}`: 409,
+	} {
+		if code, out := do(t, ts, "POST", "/api/hidden-paths/remove", s.Token, body); code != want {
+			t.Errorf("remove %s: %d %v", body, code, out)
+		}
+	}
+	if code, again := sql(byPath); code != 200 || fmt.Sprint(again["rows"]) != got {
+		t.Errorf("a refused change showed something: %d %v", code, again)
+	}
+	code, out = do(t, ts, "POST", "/api/hidden-paths/change", s.Token, `{"line":12,"was":"/api/items/*","pattern":"/static/*"}`)
+	if code != 200 || out["patterns"] != 1.0 || out["active"] != true || out["stats"].(map[string]any)["rebuilt"] != engine.HideRebuilt {
+		t.Fatalf("change: %d %v", code, out)
+	}
+	if _, now := sql(byPath); !strings.Contains(fmt.Sprint(now["rows"]), "/static/{hidden}") || !strings.Contains(fmt.Sprint(now["rows"]), "/api/items/42") || total(now) != total(before) {
+		t.Errorf("changed: %v", now["rows"])
+	}
+	if code, _ := sql("CREATE TEMP TABLE mine3 AS SELECT 1"); code != 400 {
+		t.Errorf("the SQL fence is down with a pattern left: %d", code)
+	}
+	// The last one goes: all is as it was before.
+	code, out = do(t, ts, "POST", "/api/hidden-paths/remove", s.Token, `{"line":12,"was":"/static/*"}`)
+	if code != 200 || out["patterns"] != 0.0 || out["active"] != false || out["stats"].(map[string]any)["hide_problem"] != nil {
+		t.Fatalf("remove: %d %v", code, out)
+	}
+	if h := info(); h["active"] != false || h["can_add"] != true {
+		t.Errorf("info: %v", h)
+	}
+	if _, now := sql(byPath); fmt.Sprint(now["rows"]) != fmt.Sprint(before["rows"]) {
+		t.Errorf("removed: %v, want %v", now["rows"], before["rows"])
+	}
+	if code, out := do(t, ts, "POST", "/api/reload", s.Token, `{}`); code != 200 {
+		t.Errorf("reload: %d %v", code, out)
+	}
+	if h := info(); h["active"] != false {
+		t.Errorf("info after a reload: %v", h)
+	}
+	if b, _ := os.ReadFile(path); strings.Contains(string(b), "/api/items") {
+		t.Errorf("the file still says what was hidden: %s", b)
+	}
+
 	s, ts = setupWith(t, func(o *engine.Options) { o.HideOff = true })
 	if h := info(); h != nil {
 		t.Errorf("off: %v", h)
 	}
-	if code, out := do(t, ts, "POST", "/api/hidden-paths/add", s.Token, `{"pattern":"/api/*"}`); code != 409 || out["kind"] != "no_hide_paths" {
-		t.Errorf("off: %d %v", code, out)
+	for _, p := range []string{"add", "change", "remove"} {
+		if code, out := do(t, ts, "POST", "/api/hidden-paths/"+p, s.Token, `{"line":1,"was":"/api/*","pattern":"/api/*"}`); code != 409 || out["kind"] != "no_hide_paths" {
+			t.Errorf("off, %s: %d %v", p, code, out)
+		}
 	}
 }
 

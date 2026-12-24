@@ -131,7 +131,7 @@ func TestKeptReports(t *testing.T) {
 	}
 
 	// Who opened which is in the access log.
-	log, err := team.ReadLog(f.teamDir, 200, "bob")
+	log, _, err := team.ReadLog(f.teamDir, nil, 200, "bob")
 	if err != nil {
 		t.Fatal(err)
 	}

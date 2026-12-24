@@ -271,6 +271,12 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
+// Exists reports whether there is a team list in dir.
+func Exists(dir string) bool {
+	fi, err := os.Lstat(filepath.Join(dir, peopleFile))
+	return err == nil && fi.Mode().IsRegular()
+}
+
 // Dir is the team folder.
 func (s *Store) Dir() string { return s.dir }
 
@@ -615,7 +621,8 @@ func (s *Store) Revoke(name string) (Person, error) {
 }
 
 // QueryAuthor is who on the team saved the query name in the saved
-// queries folder dir, or "" for the owner.
+// queries folder dir, or "" for the owner. Names here are as the folder's
+// store refers to them (queries.Store's Ref).
 func (s *Store) QueryAuthor(dir, name string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -660,6 +667,35 @@ func (s *Store) SetQueryAuthor(dir, name, author string) error {
 			d.Shared[key] = map[string]string{}
 		}
 		d.Shared[key][name] = author
+		return nil
+	})
+}
+
+// RenameQueries records who saved each query in dir under what name makes of
+// its name now. With "" that is forgotten: the query is the owner's alone.
+// One recorded under the new name already stays.
+func (s *Store) RenameQueries(dir string, name func(string) string) error {
+	key := folderKey(dir)
+	change := false
+	for old := range s.QueryAuthors(dir) {
+		change = change || name(old) != old
+	}
+	if !change {
+		return nil
+	}
+	return s.edit(func(d *data) error {
+		m := map[string]string{}
+		for old, author := range d.Shared[key] {
+			if name(old) == old {
+				m[old] = author
+			}
+		}
+		for old, author := range d.Shared[key] {
+			if now := name(old); now != "" && m[now] == "" {
+				m[now] = author
+			}
+		}
+		d.Shared[key] = m
 		return nil
 	})
 }

@@ -143,7 +143,7 @@ func Parse(b []byte, rs *routes.Set) (*Rules, error) {
 	}
 	r.fields = map[string]bool{}
 	seen := map[string]bool{}
-	for i, line := range strings.Split(string(bytes.TrimPrefix(b, []byte("\uFEFF"))), "\n") {
+	for i, line := range strings.Split(string(bytes.TrimPrefix(b, []byte(bom))), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' {
 			continue

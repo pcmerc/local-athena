@@ -570,6 +570,88 @@ func TestHideWhileRunning(t *testing.T) {
 	}
 }
 
+// The lowest and highest value of a column are in the database's metadata,
+// parts of whose blocks can be free while others are used.
+func TestHideMetadata(t *testing.T) {
+	ctx := context.Background()
+	dir, db := t.TempDir(), filepath.Join(t.TempDir(), "c.duckdb")
+	at := time.Now().Add(-time.Hour)
+	for f := range 6 {
+		var b strings.Builder
+		for i := range 400 {
+			line := albLine(at.Add(time.Duration(i)*time.Second), 200, "10.0.0.1:80", "/", 0.01)
+			b.WriteString(strings.Replace(line, `"agent/`, fmt.Sprintf(`"MRN-%d%05d agent/`, f, i), 1) + "\n")
+		}
+		writeGz(t, filepath.Join(dir, fmt.Sprintf("%d.log.gz", f)), b.String())
+	}
+	hide := hideFile(t, nil, "# nothing yet")
+	e := open(t, Options{Source: dir, DBPath: db, Hide: hide, RollupRows: 1})
+	if _, err := e.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const rule = `text MRN-\d+`
+	for i := range 3 {
+		setHide(t, hide.Path(), rule, fmt.Sprintf("/other/%d", i))
+		if st, err := e.Load(ctx); err != nil || st.HideProblem != "" || st.Rebuilt == "" || st.Rows != 2400 {
+			t.Fatalf("hidden: %+v %v", st, err)
+		}
+		if text := allText(t, e); strings.Contains(text, "MRN-") {
+			t.Fatal(lineWith(text, "MRN-"))
+		}
+		if runtime.GOOS != "windows" && fileHas(t, db, "MRN-") {
+			t.Errorf("round %d: still in the file", i)
+		}
+		if i == 2 {
+			break
+		}
+		setHide(t, hide.Path(), "/other/*")
+		if st, err := e.Load(ctx); err != nil || st.HideProblem != "" {
+			t.Fatalf("shown: %+v %v", st, err)
+		}
+		if err := e.exec(ctx, "CHECKPOINT"); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && !fileHas(t, db, "MRN-") {
+			t.Fatal("the test can't see them in the file")
+		}
+	}
+	e.Close()
+	if fileHas(t, db, "MRN-") {
+		t.Error("in the file once it is closed")
+	}
+
+	// An earlier version left some there: it goes at the next start, which
+	// reads no log again for it.
+	again := func(before ...string) {
+		t.Helper()
+		e, err := Open(Options{Source: dir, DBPath: db, Hide: hide, RollupRows: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st, err := e.Load(ctx); err != nil || st.HideProblem != "" || st.FilesLoadedNow != 0 || st.Rows != 2400 {
+			t.Errorf("a later start: %+v %v", st, err)
+		}
+		if got := e.meta(ctx, hideCleared); got != hideClearedAll {
+			t.Errorf("a later start: cleared %q", got)
+		}
+		if err := e.exec(ctx, before...); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again("CREATE TABLE left_over (a INTEGER)", "COMMENT ON TABLE left_over IS 'MRN-4471'", "CHECKPOINT", "DROP TABLE left_over",
+		"DELETE FROM "+metaTable+" WHERE key = '"+hideCleared+"'", "CHECKPOINT")
+	if !fileHas(t, db, "MRN-") {
+		t.Fatal("the test can't leave any in the file")
+	}
+	again()
+	if fileHas(t, db, "MRN-") {
+		t.Error("what an earlier version left is still there")
+	}
+}
+
 // Tables local-athena didn't make stay, and SQL from the page can't read
 // them.
 func TestHideOthersTables(t *testing.T) {

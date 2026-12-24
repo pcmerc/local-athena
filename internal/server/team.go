@@ -480,7 +480,7 @@ func (s *Server) teamInfo(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	seen := team.LastSeen(s.Team.Dir())
+	seen := s.TeamLog.LastSeen()
 	out := struct {
 		URL         string       `json:"url"`
 		Fingerprint string       `json:"fingerprint"`
@@ -561,7 +561,7 @@ func (s *Server) teamChange(r *http.Request) (any, error) {
 	out := struct {
 		Person teamPerson `json:"person"`
 		Link   string     `json:"link,omitempty"`
-	}{Person: showPerson(p, team.LastSeen(s.Team.Dir()))}
+	}{Person: showPerson(p, s.TeamLog.LastSeen())}
 	if token != "" {
 		out.Link = s.TeamLink(token)
 	}
@@ -579,7 +579,7 @@ func (s *Server) teamLog(r *http.Request) (any, error) {
 	if n <= 0 || n > 2000 {
 		n = 200
 	}
-	list, err := team.ReadLog(s.Team.Dir(), n, q.Get("who"))
+	list, err := s.TeamLog.Read(n, q.Get("who"))
 	if err != nil {
 		return nil, err
 	}

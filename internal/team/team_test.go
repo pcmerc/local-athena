@@ -204,31 +204,31 @@ func TestStoreUnsafe(t *testing.T) {
 
 func TestLog(t *testing.T) {
 	dir := t.TempDir()
-	l, err := OpenLog(dir)
+	l, err := OpenLog(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t0 := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	l.Write(Entry{Time: t0, Who: "alice", IP: "10.0.0.2", Method: "POST", Path: "/api/query", Status: 200, SQL: strings.Repeat("é", maxLogSQL)})
+	l.Write(Entry{Time: t0, Who: "alice", IP: "10.0.0.2", Method: "POST", Path: "/api/query", Status: 200, SQL: strings.Repeat("é", maxLogText)})
 	l.Write(Entry{Time: t0.Add(time.Minute), IP: "10.0.0.9", Method: "GET", Path: "/api/info", Status: 403, Note: "bad link"})
 	l.Write(Entry{Time: t0.Add(2 * time.Minute), Who: "bob", IP: "10.0.0.3", Method: "GET", Path: "/api/info", Status: 200})
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	all, err := ReadLog(dir, 0, "")
+	all, _, err := ReadLog(dir, nil, 0, "")
 	if err != nil || len(all) != 3 {
 		t.Fatalf("%d entries, %v", len(all), err)
 	}
-	if len(all[0].SQL) > maxLogSQL+len("…") || !strings.HasSuffix(all[0].SQL, "…") {
+	if len(all[0].SQL) > maxLogText+len("…") || !strings.HasSuffix(all[0].SQL, "…") {
 		t.Errorf("SQL kept: %d bytes", len(all[0].SQL))
 	}
-	if last, _ := ReadLog(dir, 1, ""); len(last) != 1 || last[0].Who != "bob" {
+	if last, _, _ := ReadLog(dir, nil, 1, ""); len(last) != 1 || last[0].Who != "bob" {
 		t.Errorf("last: %+v", last)
 	}
-	if a, _ := ReadLog(dir, 0, "ALICE"); len(a) != 1 || a[0].Who != "alice" {
+	if a, _, _ := ReadLog(dir, nil, 0, "ALICE"); len(a) != 1 || a[0].Who != "alice" {
 		t.Errorf("alice's: %+v", a)
 	}
-	seen := LastSeen(dir)
+	seen, _ := LastSeen(dir, nil)
 	if !seen["alice"].Equal(t0) || !seen["bob"].Equal(t0.Add(2*time.Minute)) || len(seen) != 2 {
 		t.Errorf("last seen: %v", seen)
 	}
@@ -239,17 +239,17 @@ func TestLog(t *testing.T) {
 	}
 
 	// It moves aside when full.
-	l, err = OpenLog(dir)
+	l, err = OpenLog(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	l.size = MaxLogSize - 10
 	l.Write(Entry{Time: t0.Add(3 * time.Minute), Who: "carol", Status: 200})
 	l.Close()
-	if _, err := os.Stat(filepath.Join(dir, oldLogFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, logFile+oldLog)); err != nil {
 		t.Fatal(err)
 	}
-	all, _ = ReadLog(dir, 0, "")
+	all, _, _ = ReadLog(dir, nil, 0, "")
 	if len(all) != 4 || all[3].Who != "carol" {
 		t.Errorf("after moving: %+v", all)
 	}

@@ -148,6 +148,22 @@ func TestKeychain(t *testing.T) {
 		t.Errorf("where: %s", f.Where())
 	}
 
+	if key, err := f.Find(); err != nil || key != first {
+		t.Errorf("find: %q %v", key, err)
+	}
+
+	// A command that only looks makes no key.
+	empty := &fakeKeyring{m: map[string]string{}}
+	useKeyring(t, empty)
+	if key, err := f.Find(); key != "" || !errors.Is(err, ErrNotFound) || empty.setCall != 0 || len(empty.m) != 0 {
+		t.Errorf("find with none: %q %v, %d sets", key, err, empty.setCall)
+	}
+	t.Setenv("CACHEKEY_TEST_FIND", first)
+	own := Flag{On: true, From: "env:CACHEKEY_TEST_FIND"}
+	if key, err := own.Find(); err != nil || key != first {
+		t.Errorf("find one's own: %q %v", key, err)
+	}
+
 	// A keychain that can't be read gets no new key over the old one.
 	locked := &fakeKeyring{m: map[string]string{}, getErr: errors.New("the keychain is locked")}
 	useKeyring(t, locked)

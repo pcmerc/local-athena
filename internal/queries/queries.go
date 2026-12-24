@@ -8,6 +8,10 @@
 // cannot leave the folder; symbolic links and anything else that is not a
 // plain file are refused; and saves write a new 0600 file and rename it over
 // the old one, so a query is never left half written.
+//
+// With a key (NewSealed) the queries are encrypted, their names too: a file
+// is then called after its query's name as the key makes it (sealed.Key's
+// Name), and holds the name and the SQL. See sealed.go.
 package queries
 
 import (
@@ -17,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pcmerc/local-athena/internal/private"
+	"github.com/pcmerc/local-athena/internal/sealed"
 )
 
 const (
@@ -69,6 +75,7 @@ type Query struct {
 // Store is a folder of saved queries. The folder is made on the first save.
 type Store struct {
 	dir string
+	key *sealed.Key // nil: plain .sql files
 	mu  sync.Mutex
 }
 
@@ -144,38 +151,51 @@ func (s *Store) open() (*os.Root, error) {
 
 // List returns the saved queries by name, without their SQL.
 func (s *Store) List() ([]Query, error) {
+	out, _, err := s.ListAll()
+	return out, err
+}
+
+// ListAll is List, and how many more there are that can't be read here:
+// encrypted ones without the key, or with another.
+func (s *Store) ListAll() (list []Query, locked int, err error) {
 	root, err := s.open()
 	if errors.Is(err, fs.ErrNotExist) {
-		return []Query{}, nil
+		return []Query{}, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer root.Close()
-	f, err := root.Open(".")
+	entries, err := readDir(root)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	entries, err := f.ReadDir(-1)
-	f.Close()
-	if err != nil {
-		return nil, err
-	}
+	out := []Query{}
 	var names []string
 	for _, e := range entries {
-		name, ok := strings.CutSuffix(e.Name(), ext)
-		if ok && e.Type().IsRegular() && ValidName(name) == nil {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if isSealedName(e.Name()) {
+			if s.key == nil {
+				locked++
+				continue
+			}
+			q, err := s.readSealed(root, e.Name())
+			switch {
+			case errors.Is(err, sealed.ErrKey), errors.Is(err, sealed.ErrNotSealed):
+				locked++
+			case err == nil:
+				q.SQL = ""
+				out = append(out, q)
+			}
+			continue
+		}
+		if name, ok := strings.CutSuffix(e.Name(), ext); ok && s.key == nil && ValidName(name) == nil {
 			names = append(names, name)
 		}
 	}
-	sort.Slice(names, func(i, j int) bool {
-		a, b := strings.ToLower(names[i]), strings.ToLower(names[j])
-		if a != b {
-			return a < b
-		}
-		return names[i] < names[j]
-	})
-	out := []Query{}
+	sortNames(names, func(n string) string { return n })
 	for _, n := range names {
 		if len(out) == MaxList {
 			break
@@ -185,7 +205,29 @@ func (s *Store) List() ([]Query, error) {
 			out = append(out, q)
 		}
 	}
-	return out, nil
+	sortNames(out, func(q Query) string { return q.Name })
+	return out[:min(len(out), MaxList)], locked, nil
+}
+
+func readDir(root *os.Root) ([]fs.DirEntry, error) {
+	f, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.ReadDir(-1)
+}
+
+// sortNames sorts by name, in any case.
+func sortNames[T any](list []T, name func(T) string) {
+	sort.Slice(list, func(i, j int) bool {
+		x, y := name(list[i]), name(list[j])
+		a, b := strings.ToLower(x), strings.ToLower(y)
+		if a != b {
+			return a < b
+		}
+		return x < y
+	})
 }
 
 // Get returns one saved query with its SQL.
@@ -201,51 +243,78 @@ func (s *Store) Get(name string) (Query, error) {
 		return Query{}, err
 	}
 	defer root.Close()
+	return s.read(root, name)
+}
+
+// read reads the whole of the query name.
+func (s *Store) read(root *os.Root, name string) (Query, error) {
+	if s.key != nil {
+		return s.readSealed(root, s.file(name))
+	}
 	return read(root, name, true)
 }
 
-// read reads name's file: all of it with full, else just enough for the
-// description.
-func read(root *os.Root, name string, full bool) (Query, error) {
-	file := name + ext
+// file is the name of the query name's file.
+func (s *Store) file(name string) string {
+	if s.key != nil {
+		return s.key.Name(name) + sealedExt
+	}
+	return name + ext
+}
+
+// readFile reads at most most bytes of file, which is to be a plain one, and
+// this user's alone; one of more than size bytes is refused.
+func readFile(root *os.Root, file string, size, most int64) ([]byte, fs.FileInfo, error) {
 	fi, err := root.Lstat(file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Query{}, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	if err != nil {
-		return Query{}, err
+		return nil, nil, err
 	}
 	if !fi.Mode().IsRegular() {
-		return Query{}, fmt.Errorf("%s is not a plain file (a link, say), so it is not read", file)
+		return nil, nil, fmt.Errorf("%s is not a plain file (a link, say), so it is not read", file)
 	}
 	// Nor one someone else owns or can change, in a folder that is yours.
 	if err := private.CheckFileInfo(file, fi); err != nil {
-		return Query{}, fmt.Errorf("%w, so it is not run", err)
+		return nil, nil, fmt.Errorf("%w, so it is not run", err)
 	}
-	if full && fi.Size() > MaxSize {
-		return Query{}, fmt.Errorf("%s is larger than %d KB, the most a saved query can be", file, MaxSize>>10)
+	if fi.Size() > size {
+		return nil, nil, tooLarge(file)
 	}
 	f, err := root.Open(file)
 	if err != nil {
-		return Query{}, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	// The same file as the one checked above, not one put in its place.
 	if fi2, err := f.Stat(); err != nil || !os.SameFile(fi, fi2) {
-		return Query{}, fmt.Errorf("%s changed while it was read; try again", file)
+		return nil, nil, fmt.Errorf("%s changed while it was read; try again", file)
 	}
-	n := int64(headLen)
+	b, err := io.ReadAll(io.LimitReader(f, most))
+	return b, fi, err
+}
+
+func tooLarge(file string) error {
+	return fmt.Errorf("%s is larger than %d KB, the most a saved query can be", file, MaxSize>>10)
+}
+
+// read reads name's .sql file: all of it with full, else just enough for the
+// description.
+func read(root *os.Root, name string, full bool) (Query, error) {
+	file := name + ext
+	size, most := int64(math.MaxInt64), int64(headLen)
 	if full {
-		n = MaxSize + 1
+		size, most = MaxSize, MaxSize+1
 	}
-	b, err := io.ReadAll(io.LimitReader(f, n))
+	b, fi, err := readFile(root, file, size, most)
 	if err != nil {
 		return Query{}, err
 	}
 	q := Query{Name: name, Modified: fi.ModTime().UTC(), Size: fi.Size(), Description: describe(b), Panel: PanelOf(string(b))}
 	if full {
 		if len(b) > MaxSize {
-			return Query{}, fmt.Errorf("%s is larger than %d KB, the most a saved query can be", file, MaxSize>>10)
+			return Query{}, tooLarge(file)
 		}
 		if !utf8.Valid(b) {
 			return Query{}, fmt.Errorf("%s is not UTF-8 text", file)
@@ -336,25 +405,39 @@ func (s *Store) Save(name, sql string, replace bool) (Query, error) {
 		return Query{}, err
 	}
 	defer root.Close()
-	file := name + ext
+	if err := s.write(root, name, sql, replace); err != nil {
+		return Query{}, err
+	}
+	return s.read(root, name)
+}
+
+// write writes name's file.
+func (s *Store) write(root *os.Root, name, sql string, replace bool) error {
+	file := s.file(name)
 	fi, err := root.Lstat(file)
 	switch {
 	case err == nil && !fi.Mode().IsRegular():
-		return Query{}, fmt.Errorf("%s is not a plain file (a link, say), so it is not replaced", file)
+		return fmt.Errorf("%s is not a plain file (a link, say), so it is not replaced", file)
 	case err == nil && !replace:
-		return Query{}, ErrExists
+		return ErrExists
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		return Query{}, err
+		return err
+	}
+	b := []byte(sql)
+	if s.key != nil {
+		if b, err = s.seal(name, sql); err != nil {
+			return err
+		}
 	}
 	rb := make([]byte, 8)
 	_, _ = rand.Read(rb)
 	// A dot name, which List skips, so a failed save never shows up.
-	tmp := ".save-" + hex.EncodeToString(rb) + ".tmp"
+	tmp := tmpPrefix + hex.EncodeToString(rb) + tmpSuffix
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return Query{}, err
+		return err
 	}
-	_, err = io.WriteString(f, sql)
+	_, err = f.Write(b)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -366,10 +449,12 @@ func (s *Store) Save(name, sql string, replace bool) (Query, error) {
 	}
 	if err != nil {
 		root.Remove(tmp)
-		return Query{}, fmt.Errorf("cannot save %s: %w", file, err)
+		return fmt.Errorf("cannot save %s: %w", name, err)
 	}
-	return read(root, name, true)
+	return nil
 }
+
+const tmpPrefix, tmpSuffix = ".save-", ".tmp"
 
 // Delete removes a saved query.
 func (s *Store) Delete(name string) error {
@@ -386,7 +471,7 @@ func (s *Store) Delete(name string) error {
 		return err
 	}
 	defer root.Close()
-	file := name + ext
+	file := s.file(name)
 	fi, err := root.Lstat(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ErrNotFound

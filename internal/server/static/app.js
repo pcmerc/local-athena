@@ -1196,8 +1196,9 @@
   $("clear-history").addEventListener("click", () => { store.set("history", []); renderHistory(); });
 
   // --------------------------------------------------------------- saved
-  // Saved queries are .sql files in a folder on this machine (--queries);
-  // the server checks every name, so this only shows what it says.
+  // Saved queries are .sql files in a folder on this machine (--queries),
+  // or encrypted there; the server checks every name, so this only shows
+  // what it says.
   let saved = { enabled: false, queries: [] };
   let savedErr = "";
   const sentence = (m) => m.charAt(0).toUpperCase() + m.slice(1);
@@ -1206,7 +1207,7 @@
     try {
       saved = await api("/api/queries");
     } catch (e) {
-      saved = { enabled: saved.enabled, dir: saved.dir, queries: [] };
+      saved = { enabled: saved.enabled, dir: saved.dir, encrypted: saved.encrypted, queries: [] };
       savedErr = sentence(e.message);
     }
     renderSaved();
@@ -1247,7 +1248,9 @@
     } else if (!qs.length) {
       note.append("No saved query matches.");
     }
-    if (saved.dir) note.append(el("div", { class: "saved-dir", text: "Kept as .sql files in " + saved.dir }));
+    if (saved.locked) note.append(el("div", { class: "saved-dir", text: (saved.locked === 1 ? "1 more can't be read: it is" : `${fmtInt(saved.locked)} more can't be read: they are`) +
+      (saved.encrypted ? " encrypted with another key, or damaged." : " encrypted, and local-athena was started without --encrypt-cache.") }));
+    if (saved.dir) note.append(el("div", { class: "saved-dir", text: (saved.encrypted ? "Kept encrypted in " : "Kept as .sql files in ") + saved.dir }));
   }
   $("saved-filter").addEventListener("input", renderSaved);
   async function openSaved(name) {
@@ -1264,7 +1267,7 @@
     }
   }
   async function deleteSaved(name) {
-    if (!window.confirm(saved.dir ? `Delete the saved query "${name}"?\n\nThis removes ${name}.sql from ${saved.dir}.` : `Delete the saved query "${name}" for everyone?`)) return;
+    if (!window.confirm(saved.dir ? `Delete the saved query "${name}"?\n\nThis removes ${saved.encrypted ? "it" : name + ".sql"} from ${saved.dir}.` : `Delete the saved query "${name}" for everyone?`)) return;
     try {
       await api(savedPath(name), undefined, undefined, "DELETE");
       savedErr = "";
@@ -5115,7 +5118,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // written as {hidden} before anything is stored (--hide-paths). The
   // person running local-athena can hide more from a path's row: the server
   // suggests and checks the patterns, writes the line and reads the logs
-  // again. Showing one again takes editing the file, on purpose.
+  // again. Changing or removing one can show what it hid, so that says what
+  // it does and asks first.
   const hideDlg = $("hide-dlg");
   let hidMore = false;
   $("hide-close").addEventListener("click", () => hideDlg.close());
@@ -5202,7 +5206,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         preview.remove();
         status.textContent = a.added ? `Hidden from now on${lines.length > 1 ? `, with ${plural(a.lines, "new pattern", "new patterns")}` : ""}. The logs were read again: ${plural(a.stats.rows, "row", "rows")} in ${fmtMs(a.stats.load_seconds * 1000)}. Close loads the page anew, without what it still shows.` :
           `${lines.length > 1 ? "Those patterns are" : "That pattern is"} in ${a.file} already.`;
-        if (a.stats.hide_problem) form.after(el("div", { class: "dlg-warn", role: "alert", text: sentence(a.stats.hide_problem) }));
+        if (a.stats.hide_problem) form.after(el("div", { class: "dlg-warn hide-after", role: "alert", text: sentence(a.stats.hide_problem) }));
         add.remove();
         done.textContent = "Close";
         done.disabled = false;
@@ -5212,7 +5216,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           return;
         }
         // The list with the new one; without it, the message says enough.
-        api("/api/hidden-paths", {}).then((now) => list.replaceChildren(...listOf(now)), () => {});
+        relist().catch(() => {});
       } catch (err) {
         status.className = "panel-error";
         status.textContent = sentence(err.message);
@@ -5237,11 +5241,89 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     kinds.open = !path;
     const listOf = (r) => !r.rules.length ? [el("p", { class: "muted", text: r.strict ? "No patterns of its own: strict hides every path your routes don't name." : "Nothing is hidden yet." })] : [
       el("div", { class: "hide-rules" }, el("table", { class: "mini allow-review" },
-        el("thead", {}, el("tr", {}, el("th", { class: "n", text: "Line" }), el("th", { text: "Hides" }), el("th", { text: "Reads as" }))),
-        el("tbody", {}, ...r.rules.map((x) => el("tr", {}, el("td", { class: "n", text: String(x.line) }),
-          el("td", {}, el("code", { text: x.pattern })), el("td", {}, el("code", { text: x.shown }))))))),
-      ...(r.strict ? [el("p", { class: "muted", text: "And strict: every path your routes (--routes) don't name is hidden too." })] : [])];
+        el("thead", {}, el("tr", {}, el("th", { class: "n", text: "Line" }), el("th", { text: "Hides" }), el("th", { text: "Reads as" }), el("th", { "aria-label": "Change or remove it" }))),
+        el("tbody", {}, ...r.rules.map((x) => {
+          const row = el("tr", {}, el("td", { class: "n", text: String(x.line) }), el("td", {}, el("code", { text: x.pattern })), el("td", {}, el("code", { text: x.shown })),
+            el("td", { class: "hide-edit" }, el("button", { class: "btn ghost tiny", type: "button", text: "Edit", "aria-label": `Edit ${x.pattern}`, onclick: () => change(x, row) }),
+              el("button", { class: "btn ghost tiny", type: "button", text: "Remove…", "aria-label": `Remove ${x.pattern}`, onclick: () => askFirst(x, "", row) })));
+          return row;
+        })))),
+      ...(r.strict ? [el("p", { class: "muted", text: "And strict: every path your routes (--routes) don't name is hidden too. That is changed in the file." })] : [])];
     const list = el("div", {}, ...listOf(r));
+    const relist = async () => { r = await api("/api/hidden-paths", {}); list.replaceChildren(...listOf(r)); };
+    // edit changes (to) or removes the pattern on a line, once confirmed in
+    // ask, a box under the table.
+    const edit = async (x, to, ask) => {
+      stopLooking();
+      for (const b of body.querySelectorAll("button, input")) b.disabled = true;
+      find.busy(true);
+      const said = (cls, text) => { ask.className = cls; ask.replaceChildren(text); };
+      said("muted", "Reading the logs again…");
+      try {
+        const a = await api("/api/hidden-paths/" + (to ? "change" : "remove"), to ? { line: x.line, was: x.pattern, pattern: to } : { line: x.line, was: x.pattern });
+        hidMore = true;
+        forgetHidden();
+        if (!hideDlg.open) { // closed meanwhile
+          location.reload();
+          return;
+        }
+        for (const gone of [...body.querySelectorAll(".hide-picks, .hide-find, .hide-kinds, .hide-preview, .hide-after")]) gone.remove();
+        form.replaceChildren(el("div", { class: "row" }, done));
+        status.replaceChildren(to ? "Changed. " : "Removed. ", a.active ? "" : "Nothing is hidden any more. ",
+          `The logs were read again: ${plural(a.stats.rows, "row", "rows")} in ${fmtMs(a.stats.load_seconds * 1000)}. Close loads the page anew.`);
+        if (a.stats.masked_files) form.after(el("div", { class: "dlg-warn hide-after", role: "alert", text: `${plural(a.stats.masked_files, "file", "files")} had been deleted once read, so what was hidden in their rows stays hidden. Starting local-athena with --rebuild downloads them again.` }));
+        if (a.stats.hide_problem) form.after(el("div", { class: "dlg-warn hide-after", role: "alert", text: sentence(a.stats.hide_problem) }));
+        await relist().catch(() => list.replaceChildren());
+        for (const b of list.querySelectorAll("button")) b.disabled = false;
+        done.textContent = "Close";
+        done.disabled = false;
+        done.focus();
+        status.scrollIntoView({ block: "nearest" });
+      } catch (err) {
+        const text = sentence(err.message);
+        for (const b of body.querySelectorAll("button, input")) b.disabled = false;
+        find.busy(false);
+        if (err.kind === "hide_changed") {
+          await relist().catch(() => {});
+          list.append(el("p", { class: "panel-error", role: "alert", text }));
+          return;
+        }
+        said("panel-error", text);
+        ask.append(el("div", { class: "row" }, el("button", { class: "btn ghost", type: "button", text: "OK", onclick: () => relist().catch(() => {}) })));
+      }
+    };
+    // askFirst says what changing or removing a pattern does, and does it
+    // if told so.
+    const askFirst = (x, to, row) => {
+      const words = x.pattern.startsWith("words ");
+      const only = words ? (to ? "Words no longer in it are hidden in messages again." : "Its words are hidden in messages again.") :
+        `What only ${to ? "the old pattern" : "this pattern"} hides comes back into view: here, in SQL, downloads, reports and alerts from now on${info.team ? ", and for your team" : ""}.`;
+      const yes = el("button", { class: "btn", type: "button", text: to ? "Change it" : "Remove it" });
+      const no = el("button", { class: "btn ghost", type: "button", text: "Cancel", onclick: () => list.replaceChildren(...listOf(r)) });
+      const ask = el("div", { class: "dlg-warn", role: "alert" }, el("p", {}, to ? "Hide " : "Stop hiding ", el("code", { text: to || x.pattern }),
+        ...(to ? [" in place of ", el("code", { text: x.pattern })] : []), "? " + only), el("div", { class: "row" }, yes, no));
+      yes.addEventListener("click", () => edit(x, to, ask));
+      for (const b of list.querySelectorAll(".hide-edit button, .hide-edit input")) b.disabled = true;
+      row.after(el("tr", { class: "hide-ask" }, el("td", { colspan: "4" }, ask)));
+      no.focus();
+      ask.scrollIntoView({ block: "nearest" });
+    };
+    // change puts the pattern in a box, in its row.
+    const change = (x, row) => {
+      const to = el("input", { type: "text", maxlength: "1000", spellcheck: "false", autocomplete: "off", "aria-label": `The pattern on line ${x.line}` });
+      to.value = x.pattern;
+      const go = el("form", { class: "hide-change" }, to, el("div", { class: "row" }, el("button", { class: "btn tiny", type: "submit", text: "Change…" }),
+        el("button", { class: "btn ghost tiny", type: "button", text: "Cancel", onclick: () => list.replaceChildren(...listOf(r)) })));
+      go.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const line = to.value.trim();
+        if (!line || line === x.pattern) { to.focus(); return; }
+        askFirst(x, line, row);
+      });
+      for (const b of list.querySelectorAll(".hide-edit button")) b.disabled = true;
+      row.replaceChildren(el("td", { class: "n", text: String(x.line) }), el("td", { class: "hide-edit", colspan: "3" }, go));
+      to.focus();
+    };
     const problem = info.stats && info.stats.hide_problem;
     body.replaceChildren(
       ...(problem ? [el("div", { class: "dlg-warn", role: "alert", text: sentence(problem) })] : []),
@@ -5252,7 +5334,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("div", { class: "dlg-warn", text: "Leave names, record numbers and the like out of the pattern: it is kept as you write it. * is everything beneath, {id} any one part." }),
       el("p", { class: "muted", text: "The logs are read again, which takes about as long as the first time. Your log files aren't changed, nor are reports made before now: those still have it. " + (HIDE_DOWNLOADS[r.downloads] || "") }),
       list,
-      el("p", { class: "muted" }, "Kept in ", el("code", { text: r.file }), ". To show something again, take its line out of it."));
+      el("p", { class: "muted" }, "Kept in ", el("code", { text: r.file }), "."));
     pat.focus();
     look();
   }

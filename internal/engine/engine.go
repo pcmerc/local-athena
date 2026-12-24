@@ -83,6 +83,12 @@ type Options struct {
 	TempDir string
 	// EventsKey, if set, encrypts the EventsPath file.
 	EventsKey *sealed.Key
+	// EventsWere and SilencesWere are the plain files that runs without
+	// EventsKey kept these in: what they have is taken over into EventsPath
+	// and SilencesPath, and they are deleted. With LeavePlain it is only
+	// read, for a run next to which another may have the sealed files open.
+	EventsWere, SilencesWere string
+	LeavePlain               bool
 	// Lazy maps the files as views and parses them on every query instead
 	// of importing them. Implies an in-memory database.
 	Lazy bool
@@ -393,6 +399,7 @@ type Engine struct {
 	// With Options.CopyDir: the copy of the cache this engine opened, and
 	// the folder it is in.
 	copied  *CacheCopy
+	taken   TakenOver
 	copyDir string
 	// The files of Remote sources this Load listed, by path, and the
 	// first bytes read of those whose name doesn't say what they are.
@@ -551,6 +558,7 @@ func openEngine(opts Options) (*Engine, error) {
 	}
 	e.loadUIEvents()
 	e.loadSilences(time.Now())
+	e.takePlain(time.Now())
 	return e, nil
 }
 

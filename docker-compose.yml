@@ -19,8 +19,10 @@
 #            /patients/*, text, such as text MRN-\d+, or IP addresses (see "Hidden paths" and "Hidden text
 #            and addresses" in the README). Without one, Hide on the dashboard keeps its own. To draft one:
 #            docker compose run --rm -T local-athena hide > hide-paths.txt
-#   LOG_CACHE_KEY  encrypts what is kept of the logs in the "cache" volume, with this key of 32 characters
-#            or more (see "An encrypted cache with Docker Compose" in the README). To make one:
+#   LOG_CACHE_KEY  encrypts what is kept of the logs in the "cache" volume, and the notes, saved queries
+#            and team access log there, with this key of 32 characters or more. Keep a copy of it: they
+#            can't be read without it (see "An encrypted cache with Docker Compose" in the README). To
+#            make one:
 #            echo "LOG_CACHE_KEY=$(openssl rand -base64 32)" >> .env
 #   ROUTES   a file on this machine of your app's routes, which the dashboard groups paths by
 #   IMAGE    image to run (default ghcr.io/pcmerc/local-athena:latest; pin one like :0.4)

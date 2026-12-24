@@ -1,7 +1,7 @@
 // Package sealed encrypts the small files local-athena keeps next to an
-// encrypted cache (the dashboard's timeline notes and alert marks), so that
-// with --encrypt-cache nothing taken from the logs is left on disk in plain
-// text.
+// encrypted cache (the dashboard's timeline notes and silences, saved
+// queries, the team's access log), so that with --encrypt-cache nothing taken
+// from the logs is left on disk in plain text.
 //
 // A sealed file is a header, a random nonce and AES-256-GCM ciphertext. The
 // key is derived from the cache key with HKDF-SHA256, a different one for
@@ -15,8 +15,10 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 )
 
@@ -41,6 +43,7 @@ const MaxPlain = 1 << 30
 // A Key seals and opens files of one purpose.
 type Key struct {
 	aead    cipher.AEAD
+	names   []byte // what Name keys names with
 	purpose string
 }
 
@@ -61,8 +64,23 @@ func NewKey(cacheKey, purpose string) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Key{aead: aead, purpose: purpose}, nil
+	names, err := hkdf.Key(sha256.New, []byte(cacheKey), []byte("local-athena"), "sealed name: "+purpose, 32)
+	if err != nil {
+		return nil, err
+	}
+	return &Key{aead: aead, names: names, purpose: purpose}, nil
 }
+
+// Name is a file name for what is called name: always the same with this
+// key, and telling nothing of name without it.
+func (k *Key) Name(name string) string {
+	h := hmac.New(sha256.New, k.names)
+	h.Write([]byte(name))
+	return hex.EncodeToString(h.Sum(nil)[:NameLen/2])
+}
+
+// NameLen is how long what Name returns is.
+const NameLen = 32
 
 // Seal encrypts plain.
 func (k *Key) Seal(plain []byte) ([]byte, error) { return k.seal(plain, k.purpose) }

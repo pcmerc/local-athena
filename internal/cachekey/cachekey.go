@@ -188,6 +188,18 @@ func keychainKey() (string, bool, error) {
 	return key, true, nil
 }
 
+// Find is Key for reading what is encrypted already: with none in the
+// keychain it makes none, and returns ErrNotFound.
+func (f *Flag) Find() (string, error) {
+	if !f.Own() {
+		if _, err := Keyring.Get(Service, Account); errors.Is(err, ErrNotFound) {
+			return "", fmt.Errorf("--encrypt-cache: there is no key in this machine's keychain: %w", err)
+		}
+	}
+	key, _, err := f.Key()
+	return key, err
+}
+
 // Scrub replaces key in s, for error messages that might quote it.
 func Scrub(s, key string) string {
 	if key == "" {
