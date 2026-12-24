@@ -5,18 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/kept"
 	"github.com/pcmerc/local-athena/internal/notify"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/report"
@@ -124,7 +123,7 @@ func checkAlertReport(c cli, targets []notify.Target) (alertReportSpec, error) {
 // wait for one.
 type alertReports struct {
 	alertReportSpec
-	dir string // where they are kept, "" for nowhere
+	kept *kept.Store // where they are kept, nil for nowhere
 	// links are to the page that opens the ones kept, if there is one.
 	links alertLinks
 	mail  bool // some go by mail
@@ -153,14 +152,15 @@ type alertJob struct {
 }
 
 // newAlertReports is nil when none are asked for. The folder is made, and
-// tried, so that a wrong one is known now rather than at the first alert.
-func newAlertReports(s alertReportSpec, folder string, targets []notify.Target, n *notify.Notifier, links alertLinks) (*alertReports, error) {
+// tried, so that a wrong one is known now rather than at the first alert. With
+// a key the reports kept there are encrypted, those from before too.
+func newAlertReports(s alertReportSpec, folder string, enc *encryption, targets []notify.Target, n *notify.Notifier, links alertLinks) (*alertReports, error) {
 	if !s.on {
 		return nil, nil
 	}
-	dir := ""
+	var store *kept.Store
 	if folder != "" {
-		var err error
+		dir, err := "", error(nil)
 		// Whole, as the messages are read elsewhere.
 		if dir, err = filepath.Abs(folder); err == nil {
 			err = os.MkdirAll(dir, 0o700)
@@ -177,21 +177,47 @@ func newAlertReports(s alertReportSpec, folder string, targets []notify.Target, 
 		}
 		f.Close()
 		os.Remove(f.Name())
+		if store, err = openKept(dir, enc); err != nil {
+			return nil, err
+		}
 	}
-	r := &alertReports{alertReportSpec: s, dir: dir, links: links, n: n, ready: make(chan struct{}), queue: make(chan alertJob, 64), done: make(chan struct{}),
+	r := &alertReports{alertReportSpec: s, kept: store, links: links, n: n, ready: make(chan struct{}), queue: make(chan alertJob, 64), done: make(chan struct{}),
 		mail: slices.ContainsFunc(targets, func(t notify.Target) bool { return t.Kind == notify.Email })}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	go r.run()
 	return r, nil
 }
 
-// served is the folder the web UI lists and opens kept reports from, "" for
-// none.
-func (r *alertReports) served() string {
-	if r == nil {
-		return ""
+// openKept is the store of the reports kept in dir, for a run with this
+// encryption, which takes over the plain ones.
+func openKept(dir string, enc *encryption) (*kept.Store, error) {
+	key, err := enc.sealer(reportsPurpose)
+	if err != nil {
+		return nil, err
 	}
-	return r.dir
+	st := kept.New(dir, key)
+	if key == nil {
+		return st, nil
+	}
+	n, left, err := st.TakePlain()
+	if n > 0 {
+		eprintf("Encrypted %s kept in %s; the plain copies are deleted. They open in the web UI, or with local-athena reports export.\n", plural(n, "report"), termsafe.Line(dir))
+	}
+	for _, l := range left {
+		eprintf("warning: in %s, this stays in plain text: %s\n", termsafe.Line(dir), termsafe.Line(l))
+	}
+	if err != nil {
+		eprintf("warning: the reports kept in %s from before --encrypt-cache stay in plain text: %s\n", termsafe.Line(dir), termsafe.Line(err.Error()))
+	}
+	return st, nil
+}
+
+// served is where the web UI lists and opens kept reports from, nil for none.
+func (r *alertReports) served() *kept.Store {
+	if r == nil {
+		return nil
+	}
+	return r.kept
 }
 
 // start lets it make reports, from the web UI's own pages in this process,
@@ -202,7 +228,7 @@ func (r *alertReports) start(e *engine.Engine, saved *queries.Store, origin stri
 	}
 	r.page, r.stats = reportPage(e, saved, origin), e.Stats
 	close(r.ready)
-	if r.dir != "" && r.keep > 0 {
+	if r.kept != nil && r.keep > 0 {
 		r.clears.Go(r.clear)
 	}
 }
@@ -213,10 +239,10 @@ func (r *alertReports) clear() {
 	defer every.Stop()
 	said := ""
 	for {
-		n, err := clearReports(r.dir, r.keep, time.Now())
+		n, err := r.kept.Clear(r.keep, time.Now())
 		stamp := time.Now().Format("15:04:05")
 		if n > 0 {
-			eprintf("%s %s over %s old removed from %s\n", stamp, plural(n, "report"), humanDuration(r.keep), termsafe.Line(r.dir))
+			eprintf("%s %s over %s old removed from %s\n", stamp, plural(n, "report"), humanDuration(r.keep), termsafe.Line(r.kept.Dir()))
 		}
 		if err != nil && err.Error() != said { // once, not every hour
 			said = err.Error()
@@ -228,48 +254,6 @@ func (r *alertReports) clear() {
 			return
 		}
 	}
-}
-
-// halfReport is the name of a report still being written: one that is as
-// old as those to remove was never finished.
-var halfReport = regexp.MustCompile(`^\.local-athena-[0-9]+$`)
-
-// clearReports removes the reports in dir made over age ago, and says how
-// many. Only what has a report's name goes, a file straight in the folder:
-// the folder may hold other things too. The error is the first one's.
-func clearReports(dir string, age time.Duration, now time.Time) (int, error) {
-	root, err := os.OpenRoot(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	defer root.Close()
-	d, err := root.Open(".")
-	if err != nil {
-		return 0, err
-	}
-	names, first := d.Readdirnames(-1)
-	d.Close()
-	n := 0
-	for _, name := range names {
-		half := halfReport.MatchString(name)
-		if !half && !server.IsReportName(name) {
-			continue
-		}
-		fi, err := root.Lstat(name)
-		if err != nil || !fi.Mode().IsRegular() || now.Sub(fi.ModTime()) <= age {
-			continue
-		}
-		switch err := root.Remove(name); {
-		case err == nil && !half:
-			n++
-		case err != nil && !errors.Is(err, fs.ErrNotExist) && first == nil:
-			first = err
-		}
-	}
-	return n, first
 }
 
 // reportPage is the web UI for reports to be taken from, by calling it: it
@@ -299,7 +283,7 @@ func (r *alertReports) close() {
 // carries is whether messages to k have a report, or name one. A page to
 // PagerDuty or Opsgenie goes at once, without.
 func (r *alertReports) carries(k notify.Kind) bool {
-	return k.TakesDigest() && (k == notify.Email || r.dir != "")
+	return k.TakesDigest() && (k == notify.Email || r.kept != nil)
 }
 
 // send sends m, and what goes with a, to where it goes.
@@ -422,10 +406,10 @@ func (r *alertReports) put(m *notify.Message, table string, f notify.File) {
 			m.NoFile = "some are too large together to attach"
 		}
 	}
-	if r.dir == "" {
+	if r.kept == nil {
 		return
 	}
-	path, err := saveReport(r.dir, f.Name, f.Text)
+	path, err := r.kept.Save(f.Name, f.Text)
 	stamp := time.Now().Format("15:04:05")
 	if err != nil {
 		eprintf("%s report not kept: %v\n", stamp, err)
@@ -434,10 +418,13 @@ func (r *alertReports) put(m *notify.Message, table string, f notify.File) {
 		}
 		return
 	}
-	link := r.links.report(filepath.Base(path))
-	m.Saved = append(m.Saved, notify.Kept{Path: path, Link: link, Table: table})
+	link := r.links.report(f.Name)
+	m.Saved = append(m.Saved, notify.Kept{Path: path, Name: f.Name, Sealed: r.kept.Sealed(), Link: link, Table: table})
 	if link != "" {
 		link = "\n  " + link
+	}
+	if r.kept.Sealed() {
+		path = f.Name + " (encrypted, in " + r.kept.Dir() + ")"
 	}
 	eprintf("%s report: %s%s\n", stamp, termsafe.Line(path), link)
 }
@@ -515,31 +502,6 @@ func slug(s string) string {
 	return strings.Trim(b.String(), "-.")
 }
 
-// saveReport writes a report to name in dir, whole or not at all: a name
-// that is there already is replaced, a link not followed.
-func saveReport(dir, name, text string) (string, error) {
-	f, err := os.CreateTemp(dir, ".local-athena-*") // 0600: it holds what the logs do
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, filepath.Base(name))
-	_, err = io.WriteString(f, text)
-	// A folder made for a group to share (chmod 2770: it writes there, and
-	// what is made there is the group's) has reports it can read: how
-	// someone reads what a container, another user, keeps for them.
-	if fi, serr := os.Stat(dir); serr == nil && fi.Mode()&fs.ModeSetgid != 0 && fi.Mode().Perm()&0o020 != 0 {
-		err = errors.Join(err, f.Chmod(0o640))
-	}
-	if err = errors.Join(err, f.Close()); err == nil {
-		err = os.Rename(f.Name(), path)
-	}
-	if err != nil {
-		os.Remove(f.Name())
-		return "", err
-	}
-	return path, nil
-}
-
 // text says what --alert-report does, for the terminal.
 func (r *alertReports) text() string {
 	what := "in full"
@@ -550,8 +512,11 @@ func (r *alertReports) text() string {
 	if r.mail {
 		to = append(to, "attached to the mail")
 	}
-	if r.dir != "" {
-		kept := "kept in " + termsafe.Line(r.dir)
+	if r.kept != nil {
+		kept := "kept in " + termsafe.Line(r.kept.Dir())
+		if r.kept.Sealed() {
+			kept = "kept encrypted in " + termsafe.Line(r.kept.Dir())
+		}
 		if r.keep > 0 {
 			kept += " for " + humanDuration(r.keep)
 		}

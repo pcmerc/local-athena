@@ -13,24 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/kept"
+	"github.com/pcmerc/local-athena/internal/sealed"
 	"github.com/pcmerc/local-athena/internal/team"
 )
-
-func TestReportNames(t *testing.T) {
-	for name, want := range map[string]bool{
-		"incident-alb_logs-2026-12-19T08-20-2026-12-19T09-21-5xx-over-2.html": true,
-		"incident-waf_logs-2026-12-19T08-20-2026-12-19T09-21-alert-1-p95.md":  true,
-		"incident-a.html": true,
-		"":                false, "incident-.html": false, "incident-..html": false, "incident-a.txt": false, "incident-a.html.exe": false,
-		"incident-../x.html": false, "../incident-a.html": false, "incident-a/b.html": false, `incident-a\b.html`: false, "incident-a:b.html": false,
-		"incident-a.html\n": false, "Incident-a.html": false, ".incident-a.html": false, "notes.html": false, "incident-é.html": false,
-		"incident-" + strings.Repeat("a", 300) + ".html": false,
-	} {
-		if got := IsReportName(name); got != want {
-			t.Errorf("%q: %v", name, got)
-		}
-	}
-}
 
 // A kept report opens for whoever sees the dashboards, on both addresses,
 // shown so that nothing in it runs; and nothing else in the folder does.
@@ -62,7 +48,7 @@ func TestKeptReports(t *testing.T) {
 			}
 		}
 	}
-	f := newTeamFixtureWith(t, func(f *teamFixture) { f.s.ReportDir = dir })
+	f := newTeamFixtureWith(t, func(f *teamFixture) { f.s.Reports = kept.New(dir, nil) })
 	post := func(base, name string, form url.Values) (int, http.Header, string) {
 		t.Helper()
 		res, err := f.client.PostForm(base+"/api/reports/"+name, form)
@@ -188,7 +174,7 @@ func TestReportList(t *testing.T) {
 		}
 	}
 	f := newTeamFixtureWith(t, func(f *teamFixture) {
-		f.s.ReportDir, f.s.ReportKeep = dir, 30*24*time.Hour
+		f.s.Reports, f.s.ReportKeep = kept.New(dir, nil), 30*24*time.Hour
 		f.s.ReportRule = func(slug string) string { return map[string]string{"5xx-over-2": "5xx>2%"}[slug] }
 	})
 	want := []string{
@@ -209,7 +195,7 @@ func TestReportList(t *testing.T) {
 			r := x.(map[string]any)
 			s := func(k string) string { v, _ := r[k].(string); return v }
 			got = append(got, s("rule")+" "+s("table"))
-			if !IsReportName(s("name")) || r["size"] != float64(5) || s("at") == "" {
+			if !kept.IsName(s("name")) || r["size"] != float64(5) || s("at") == "" {
 				t.Errorf("%s: %v", who, r)
 			}
 			if s("table") != "" && (s("from") != "2026-12-19T08:20:00Z" || s("to") != "2026-12-19T09:21:00Z") {
@@ -264,7 +250,7 @@ func TestDeleteReport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f := newTeamFixtureWith(t, func(f *teamFixture) { f.s.ReportDir = dir })
+	f := newTeamFixtureWith(t, func(f *teamFixture) { f.s.Reports = kept.New(dir, nil) })
 	there := func(n string) bool { _, err := os.Lstat(filepath.Join(dir, n)); return err == nil }
 	for who, token := range map[string]string{"alice": f.alice, "bob": f.bob, "nobody": "", "the owner's link, at the team's address": f.s.Token} {
 		if code, v := f.do(t, f.teamURL, "DELETE", "/api/reports/"+name, token, ""); code != 403 || !there(name) {
@@ -291,6 +277,83 @@ func TestDeleteReport(t *testing.T) {
 	}
 	if _, v := f.do(t, f.owner, "GET", "/api/reports", f.s.Token, ""); len(v["reports"].([]any)) != 1 {
 		t.Errorf("left: %v", v["reports"])
+	}
+}
+
+// Encrypted ones open, are listed and are deleted as the plain ones are; what
+// another key encrypted is only counted.
+func TestSealedReports(t *testing.T) {
+	dir := t.TempDir()
+	store := func(k string) *kept.Store {
+		t.Helper()
+		key, err := sealed.NewKey(strings.Repeat(k, 32), "kept reports")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kept.New(dir, key)
+	}
+	const name, lost = "incident-alb_logs-2026-12-19T08-20-2026-12-19T09-21-5xx-over-2.html", "incident-waf_logs.html"
+	st := store("a")
+	if _, err := st.Save(name, "<p>Jane"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store("b").Save(lost, "x"); err != nil {
+		t.Fatal(err)
+	}
+	f := newTeamFixtureWith(t, func(f *teamFixture) { f.s.Reports = st })
+	list := func(token string) (int, map[string]any) {
+		t.Helper()
+		code, v := f.do(t, f.teamURL, "GET", "/api/reports", token, "")
+		if code != 200 || v["sealed"] != true || v["locked"] != float64(1) {
+			t.Fatalf("%d %v", code, v)
+		}
+		return len(v["reports"].([]any)), v
+	}
+	n, v := list(f.bob)
+	if r := v["reports"].([]any)[0].(map[string]any); n != 1 || r["name"] != name || r["size"] != float64(7) || r["table"] != "alb_logs" {
+		t.Errorf("%v", v)
+	}
+	res, err := f.client.PostForm(f.teamURL+"/api/reports/"+name, url.Values{"token": {f.bob}, "download": {"1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if string(b) != "<p>Jane" || !strings.Contains(res.Header.Get("Content-Security-Policy"), "sandbox") || res.Header.Get("Content-Length") != "7" {
+		t.Errorf("%q %v", b, res.Header)
+	}
+	if code, v := f.do(t, f.teamURL, "GET", "/api/reports/"+lost, f.bob, ""); code != 404 || v["kind"] != "report" {
+		t.Errorf("another key's: %d %v", code, v)
+	}
+	// One that is damaged says so, and not what is wrong with the file.
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range es {
+		p := filepath.Join(dir, e.Name())
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(p, fi.Size()-1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err = f.client.PostForm(f.teamURL+"/api/reports/"+name, url.Values{"token": {f.bob}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if msg := string(b); res.StatusCode != 404 || !strings.Contains(msg, "can't be read") || strings.Contains(msg, dir) || strings.Contains(msg, ".sealed") {
+		t.Errorf("damaged: %d %q", res.StatusCode, b)
+	}
+	if code, v := f.do(t, f.owner, "DELETE", "/api/reports/"+name, f.s.Token, ""); code != 200 {
+		t.Errorf("deleting: %d %v", code, v)
+	}
+	if n, _ := list(f.bob); n != 0 {
+		t.Errorf("%d left", n)
 	}
 }
 

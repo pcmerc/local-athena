@@ -63,8 +63,8 @@ Commands:
   local-athena team revoke NAME                 NAME's link, or sign-in, stops working
   local-athena team log [--who NAME] [-n 50]    the newest requests on the team address
 
-With --encrypt-cache the access log is encrypted: team log and team list take
-the same --encrypt-cache as local-athena --team to read it.
+With --encrypt-cache the team list and the access log are encrypted: give these
+commands the same --encrypt-cache as local-athena --team.
 
 Flags:
 `
@@ -81,10 +81,13 @@ func runTeam(args []string, w io.Writer) error {
 	n := fs.Int("n", 50, "log: how many of the newest requests")
 	email := fs.String("email", "", "add: the `address` they sign in as with single sign-on, in place of a link")
 	var encrypt cachekey.Flag
-	fs.Var(&encrypt, "encrypt-cache", "log and list: read the access log with this key, as local-athena --team was given it: alone (the key in this machine's keychain), =env:NAME or =file:PATH")
-	if v := os.Getenv(envName("encrypt-cache")); v != "" {
-		if err := encrypt.Set(v); err != nil {
-			return fmt.Errorf("%s: %w", envName("encrypt-cache"), err)
+	fs.Var(&encrypt, "encrypt-cache", "the key of the team list and the access log, as local-athena --team was given it: alone (the key in this machine's keychain), =env:NAME or =file:PATH")
+	cacheDir := fs.String("cache-dir", defaultCacheDir(), "with --encrypt-cache: the cache folder local-athena runs with")
+	for _, name := range []string{"encrypt-cache", "cache-dir"} {
+		if v := os.Getenv(envName(name)); v != "" {
+			if err := fs.Set(name, v); err != nil {
+				return fmt.Errorf("%s: %w", envName(name), err)
+			}
 		}
 	}
 	fs.Usage = func() {
@@ -139,7 +142,20 @@ func runTeam(args []string, w io.Writer) error {
 	if emailSet && cmd != "add" {
 		return fmt.Errorf("--email is for team add; local-athena team email %s ADDRESS changes someone's address", quoteName(name))
 	}
-	store, err := team.Open(*dir)
+	enc, release, err := heldKey(&encrypt, *cacheDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	listKey, err := enc.sealer(teamPurpose)
+	if err != nil {
+		return err
+	}
+	logKey, err := enc.sealer(teamLogPurpose)
+	if err != nil {
+		return err
+	}
+	store, err := team.OpenSealed(*dir, listKey)
 	if err != nil {
 		return err
 	}
@@ -202,18 +218,9 @@ func runTeam(args []string, w io.Writer) error {
 		}
 		fmt.Fprintf(w, "Revoked %s: their link no longer works. The access log keeps what they did.\n", p.Name)
 	case "list":
-		key, err := teamLogKey(&encrypt)
-		if err != nil {
-			// The list itself is there without it.
-			eprintf("warning: when they were last seen isn't known: %v\n", err)
-		}
-		return listTeam(w, store, key, time.Now())
+		return listTeam(w, store, logKey, time.Now())
 	case "log":
-		key, err := teamLogKey(&encrypt)
-		if err != nil {
-			return err
-		}
-		return printTeamLog(w, store.Dir(), key, *n, *who)
+		return printTeamLog(w, store.Dir(), logKey, *n, *who)
 	}
 	return nil
 }
@@ -329,18 +336,6 @@ func lockedLines(n int, key *sealed.Key) string {
 	return "note: " + plural(n, "line") + " of the access log can't be read: encrypted with another key, or damaged."
 }
 
-// teamLogKey is the key the access log is read with, nil for none.
-func teamLogKey(f *cachekey.Flag) (*sealed.Key, error) {
-	if !f.On {
-		return nil, nil
-	}
-	key, err := f.Find()
-	if err != nil {
-		return nil, err
-	}
-	return (&encryption{key: key}).sealer(teamLogPurpose)
-}
-
 // teamLogPurpose is what the key for the access log is made for.
 const teamLogPurpose = "access log"
 
@@ -408,9 +403,20 @@ type teamStart struct {
 // startTeam opens the team folder, its access log and the certificate,
 // for srv to serve the team address with.
 func startTeam(c cli, srv *server.Server, sources []engine.Source, enc *encryption, inContainer bool) (*teamStart, error) {
-	store, err := team.Open(c.teamDir)
+	listKey, err := enc.sealer(teamPurpose)
 	if err != nil {
 		return nil, err
+	}
+	store, err := team.OpenSealed(c.teamDir, listKey)
+	if err != nil {
+		return nil, err
+	}
+	if listKey != nil {
+		if done, err := store.Encrypt(); err != nil {
+			eprintf("warning: the team list in %s stays in plain text: %v\n", store.Dir(), err)
+		} else if done {
+			eprintf("Encrypted the team list in %s; the plain one is gone. The local-athena team commands take the same --encrypt-cache from now on.\n", store.Dir())
+		}
 	}
 	// The served folders are what SQL on the web UI can read, teammates'
 	// included: the access log, the team list and a key are not to be.

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/kept"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/report"
 	"github.com/pcmerc/local-athena/internal/termsafe"
@@ -311,7 +312,7 @@ func writeReport(out string, rep *report.Report) (string, error) {
 			}
 		}
 		// The page's own name for it: letters, digits, dots, - and _.
-		return saveReport(dir, rep.Name, rep.Text)
+		return kept.WriteFile(dir, rep.Name, []byte(rep.Text))
 	}
 	// 0600: it holds what the logs do.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)

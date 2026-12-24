@@ -815,8 +815,10 @@ local-athena notify-test env:SLACK_HOOK                   # check it works first
 
   `causes` is there when the logs say [what is behind
   it](#causes-in-alerts); the other destinations get the same lines under the
-  message. `reports` is there with [`--alert-report-dir`](#a-report-with-each-alert),
-  and `link` and `report_links` with [an address to link to](#a-link-to-the-dashboard).
+  message. `reports` is there with [`--alert-report-dir`](#a-report-with-each-alert)
+  (the path of each file, or the report's name when they are
+  [encrypted](#encrypted-reports)), and `link` and `report_links` with
+  [an address to link to](#a-link-to-the-dashboard).
   `state` is `firing`, `resolved`, or `test` from `notify-test` (and
   `digest` for the [daily digest](#daily-digest)). Put
   `slack:` or `json:` in front of the URL to pick the format yourself (for a
@@ -965,8 +967,8 @@ local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-re
   no report.
 - **The files** are yours alone (`0600`, in a `0700` folder if local-athena
   makes it; a folder made to share with a group, `chmod 2770`, has files that
-  group can read) and hold what the logs do.
-  [`--encrypt-cache`](#encrypting-the-cache) doesn't cover them.
+  group can read) and hold what the logs do. With
+  [`--encrypt-cache`](#encrypting-the-cache) they are [encrypted](#encrypted-reports).
 - `redacted` covers the report. The message around it is the alert as it
   always was, with the paths, callers and addresses its rule names.
 - In Docker, make a folder your group shares with the container, and mount it
@@ -982,6 +984,34 @@ local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-re
   The messages name the path inside the container. With
   `--alert-link http://localhost:8642/` they link to the report instead, which
   opens in your own page.
+
+##### Encrypted reports
+
+With [`--encrypt-cache`](#encrypting-the-cache) every report in `--alert-report-dir`
+is encrypted, its name included: a rule's name can have a path in it. The files are
+called `incident-….sealed`, with nothing in the name about what they are. Nothing
+changes in the web UI: the list, the links in messages, **Download** and **Delete…**
+work as before, for your team too. To open one without the web UI, or to hand some on:
+
+```bash
+local-athena reports list --alert-report-dir /srv/reports --encrypt-cache
+```
+
+```bash
+local-athena reports export ./handover --alert-report-dir /srv/reports --encrypt-cache
+```
+
+Names after the folder export only those, and `reports export - NAME` prints one.
+
+- **Reports from before**, in plain text, are encrypted when local-athena next starts
+  with the flag, and keep their dates. The plain copy is deleted once the encrypted
+  one has been read back.
+- Without the key, or with another one, they aren't lost: the list says how many there
+  are that it can't open. `--alert-report-keep` removes those as they get old too.
+- A message with no link to the web UI names the report instead of its file, as no
+  other program can open that.
+- **What a message carries isn't encrypted**: the report attached to an email is as
+  readable as before. Pick `redacted` if that matters.
 
 #### Daily digest
 
@@ -1487,24 +1517,45 @@ docker compose run --rm local-athena cache clear --all --plain
   [Changing the encryption key](#changing-the-encryption-key) says what that covers.
 - Keep a copy of the key where you keep passwords. Without it the cache can't be read,
   and the logs are read from S3 again. What isn't in the logs is lost with it: the
-  events and notes you added on the dashboard, the saved queries and the team's access
-  log.
+  events and notes you added on the dashboard, the saved queries, the patterns to hide,
+  the allowlist, the team list and its access log, and the reports in `REPORTS`.
 - The key is in `.env`, on the same machine as the volume. So it protects copies and
   backups of the volume alone, but not from anyone who has `.env` as well: someone who
   can read it or run Docker on this machine, or a backup of the whole disk.
-- Events, notes and silences you added on the dashboard before, the saved queries and
-  the team's access log are taken over: that start encrypts them, checks that it can
-  read them back, and deletes the plain copies. The log says how many. Without the key
-  they aren't there any more.
+- What was there before is taken over: events, notes and silences you added on the
+  dashboard, saved queries, the patterns and the allowlist in the volume, the team list,
+  its access log, and the reports in `REPORTS`. That start encrypts them, checks that it
+  can read them back, and deletes the plain copies. The log says how many.
+- Once the patterns or the allowlist are encrypted, it doesn't start without the key:
+  with no patterns to go by, it would show what they hide.
 - To have the saved queries in plain text again, in one file on your machine:
 
   ```bash
   docker compose run --rm -T local-athena queries export - > queries.sql
   ```
+- The [kept reports](#encrypted-reports) open in the web UI. To have one as a file, take
+  its name from the list:
+
+  ```bash
+  docker compose run --rm -T local-athena reports list
+  ```
+
+  ```bash
+  docker compose run --rm -T local-athena reports export - NAME > report.html
+  ```
+- To read or change the patterns to hide by hand (`allowlist` works the same way):
+
+  ```bash
+  docker compose run --rm -T local-athena settings print hide-paths > patterns.txt
+  ```
+
+  ```bash
+  docker compose run --rm -T local-athena settings replace hide-paths - < patterns.txt
+  ```
 - The container downloads DuckDB's httpfs extension from `extensions.duckdb.org` the
   first time, into the volume.
-- What stays in plain text is [listed below](#encrypting-the-cache): the team list, the
-  patterns, and the `REPORTS` folder on your machine.
+- What stays in plain text is [listed below](#encrypting-the-cache). Here that is mostly
+  the files you mount: your logs, and `HIDE_PATHS`, `ROUTES` and `SOURCES`.
 
 #### Alerts with Docker Compose
 
@@ -3283,7 +3334,9 @@ is gone or emptied while it runs, never shows more: it goes on hiding what it
 hid, and says so in the terminal and at the top of the page. A cache made with
 paths hidden doesn't open without patterns either, unless you say
 `--hide-paths off`. The file must be yours (or root's) and not writable by
-anyone else, and holds at most 1,000 patterns.
+anyone else, and holds at most 1,000 patterns. With
+[`--encrypt-cache`](#encrypting-the-cache) the default file is encrypted, and
+[edited with `settings`](#editing-encrypted-settings) or from the dashboard.
 
 While anything is hidden, SQL in the browser is read-only for you too, as it
 always is for a team, since other SQL can read your log files: no `CREATE`,
@@ -3669,7 +3722,9 @@ dashboard says what is wrong and on which line, and **Block…** refuses to
 run, so a typo can't hide a scanner or let a known-good address onto the
 blocklist. local-athena reads the file again within a few seconds of a
 change, so you can edit it while the UI is open. The file must be yours and
-not writable by anyone else, as the saved queries folder must be.
+not writable by anyone else, as the saved queries folder must be. With
+[`--encrypt-cache`](#encrypting-the-cache) the default file is encrypted, and
+[edited with `settings`](#editing-encrypted-settings).
 
 `--allowlist FILE` names the file; the default is `local-athena/allowlist.txt`
 in your config folder (`~/.config` on Linux, `~/Library/Application Support`
@@ -4157,8 +4212,9 @@ progress and status polls are left out. It moves to `access.log.1` at
 10 MB. Wrong or missing links are logged too, and an address that sends 20
 in a minute is held off for the rest of that minute.
 `local-athena team log` prints it. With [`--encrypt-cache`](#encrypting-the-cache)
-it is encrypted, line by line, in `access.sealed.log`: give `team log`, and `team list`
-for when each person was last seen, the same `--encrypt-cache`.
+it is encrypted, line by line, in `access.sealed.log`, and so is the team list. Give
+every `team` command the same `--encrypt-cache` then. Without the key they stop with an
+error, and so does `--team`.
 
 **The team folder** (`--team-dir`, by default `local-athena/team` in your
 config folder) holds the list, the log and the self-signed certificate, as
@@ -4812,7 +4868,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--team` | off | also serve the web UI at this address (`:8643`, `192.168.1.20:8643`), over HTTPS only, to the people on the team list, each with their own link and rights; every request there is logged (see [Team mode](#team-mode)) |
 | `--team-url` | this computer's address on the network | with `--team`: the team address as browsers reach it, such as `https://athena.example.com:8643/`: by a DNS name, through a proxy or in a container |
 | `--team-cert`, `--team-key` | a self-signed certificate | with `--team`, the certificate and key (PEM) to serve |
-| `--team-dir` | `local-athena/team` in your config folder | where the team list, its access log (encrypted with `--encrypt-cache`) and the self-signed certificate are kept |
+| `--team-dir` | `local-athena/team` in your config folder | where the team list and its access log (both encrypted with `--encrypt-cache`) and the self-signed certificate are kept |
 | `--sso-issuer`, `--sso-client-id`, `--sso-client-secret` | off | with `--team`: teammates with an email address on the team list sign in with this OpenID Connect provider instead of a link; the secret from `env:NAME` or a file (see [Single sign-on](#single-sign-on)) |
 | `--sso-url` | the team address | with `--sso-issuer`: the team address as browsers reach it to sign in, if it isn't `--team-url`; its `sso/callback` is the redirect URI |
 | `--sso-verified-claim` | `email_verified` | with `--sso-issuer`: the ID token claim that says the address is verified (Entra ID: `xms_edov`) |
@@ -4826,7 +4882,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
-| `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, and the team's access log, are encrypted too; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
+| `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, the reports kept with alerts, the patterns to hide, the allowlist, the team list and its access log are encrypted too; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
 | `--rebuild` | | throw the cache away and import everything again |
 | `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
 | `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `lattice`, `lattice-resource`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `tgw`, `waf`, `netfw`, `resolver` or `cloudtrail` |
@@ -4844,7 +4900,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--alert-causes` | on | with `--alert`, `--slo` or `--digest`: say [what is behind](#causes-in-alerts) 5xx, 4xx and slow requests, from the application's and the health check logs loaded with them; `--alert-causes=false` leaves it out |
 | `--alert-link` | the team address, with `--team` | with `--notify`: the web UI's address as those who get the messages reach it, for the [links to the dashboard](#a-link-to-the-dashboard) and the report in each; `off` for none |
 | `--alert-report` | | with `--follow` and `--alert`, `--slo` or `--digest`: an [incident report with each alert](#a-report-with-each-alert) and the digest, `full` or `redacted`, attached to email; `,md` after it for Markdown |
-| `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, which the web UI [lists](#a-report-with-each-alert) and the messages link to, or name |
+| `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, which the web UI [lists](#a-report-with-each-alert) and the messages link to, or name; with `--encrypt-cache` they are [encrypted](#encrypted-reports) |
 | `--alert-report-keep` | `off` | with `--alert-report-dir`: remove each report from the folder once it is this old (`30d`, `12h`; an hour or more); only files named as reports are go |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `unhidden`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
@@ -4856,8 +4912,8 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits); `off` to disable |
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
-| `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; `off` to turn it off |
-| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; `off` to hide nothing |
+| `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to turn it off |
+| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |
 | `--keep-downloads` | off | keep the logs downloaded from S3 and CloudWatch Logs though something is hidden, which they still have; otherwise they are [deleted once read](#downloads-with-something-hidden) |
 | `--sources` | | a file of sources, one a line, read after the command line's (`#` lines skipped); see [Several AWS accounts in one run](#several-aws-accounts-in-one-run) |
 | `--profile`, `--region` | `AWS_PROFILE` or default; the profile's region, or the bucket's | AWS access for `s3://` and `cloudwatch:` sources without `?profile=` or `?region=` of their own; `--region` is where the log groups are (a bucket's region is found by itself) |
@@ -5167,12 +5223,19 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   from the cache's): events, timeline notes and [silences](#silences-and-maintenance-windows),
   and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
   in git, stays as it is.
-- **The [team's](#team-mode) access log**, which holds the SQL teammates ran, is
-  sealed line by line.
+- **The reports kept with alerts**, in `--alert-report-dir`, are sealed
+  [with their names](#encrypted-reports).
+- **The [patterns to hide](#hidden-paths) and the [allowlist](#known-good-clients-allowlist)**,
+  which can name patients, hosts and addresses, are sealed where local-athena keeps them:
+  the default files, and any in the cache folder. A file of your own, that `--hide-paths` or
+  `--allowlist` names, stays as it is, and local-athena says so.
+- **The [team](#team-mode) list and its access log**, which holds the SQL teammates ran, are
+  sealed, the log line by line.
 - **What was in plain text before** of these is taken over by the first run with
   the flag: written encrypted, read back to check, then deleted. It says how much.
   Events, notes and silences are kept per source, so each source's are taken over
-  when that source is next opened. What can't be read, or is there twice, isn't
+  when that source is next opened; reports, when it is started with their folder, and the
+  team list, with `--team`. What can't be read, or is there twice, isn't
   thrown away: a warning says which file stays, and a saved query whose name is
   taken gets a number after it. Deleting a file doesn't wipe it: the disk, a
   snapshot or a backup may still have it.
@@ -5190,17 +5253,50 @@ or a container, takes a key of your own: `--encrypt-cache=env:NAME` or
 [a line in `.env`](#an-encrypted-cache-with-docker-compose). Write the flag with an
 `=`: after a space, `env:NAME` would be read as a log source, and
 local-athena refuses that. Lose the key and the cache can't be read: delete
-the file and the logs are imported again. The events, notes and saved queries,
-and the team's access log, are lost with the key, so keep a copy of it. A run
+the file and the logs are imported again. Everything else that is sealed is lost with
+the key, the kept reports and the patterns to hide among it, so keep a copy of it. A run
 with another key is refused, with a note saying so, and never overwrites the
 cache; a run without `--encrypt-cache` keeps a plain cache of its own, beside
-it, and says how many saved queries it can't read. To use another key, change it:
+it, and says how many saved queries it can't read.
+
+**Without the key it doesn't start** once the patterns to hide are encrypted, nor do
+`check`, `export` and the other commands that read logs: with no patterns to go by, it
+would show, and store, what they hide. So give every one of them the same
+`--encrypt-cache`, or set `LOCAL_ATHENA_ENCRYPT_CACHE` (`true`, `env:NAME` or `file:PATH`)
+where they run. The allowlist and the team list are the same. `--hide-paths off` and
+`--allowlist off` go on without them.
+
+#### Editing encrypted settings
+
+**Hide…** and **Known good…** on the dashboard add to the encrypted files as they do to
+plain ones, and [the patterns can be changed there](#hidden-paths) too. To edit them by
+hand, print the file, change it, and put it back:
+
+```bash
+local-athena settings print hide-paths --encrypt-cache > patterns.txt
+```
+
+```bash
+local-athena settings replace hide-paths patterns.txt --encrypt-cache
+```
+
+- `allowlist` in place of `hide-paths` does the same for the allowlist.
+- What it says is checked before anything is written: a mistake in it changes nothing, and
+  neither does a file with no patterns in it, when there were some. If it has fewer than
+  there were, it says so: one may have been added on the dashboard in between.
+- `patterns.txt` is plain text, so delete it when you are done.
+- To go back to plain text for good, print it, then put the printed file in the encrypted
+  one's place, and run without `--encrypt-cache`.
+- The team list can't be printed like this. For `--team` without the key, delete
+  `people.json` from the [team folder](#team-mode) and add everyone again, which gives
+  them new links.
 
 #### Changing the encryption key
 
 `local-athena cache rekey` gives all that is encrypted a new key: the cache
 databases, the events pulled from CloudWatch, dashboard events, notes and silences,
-saved queries, and the team's access log. No logs are read again, and nothing is lost.
+saved queries, the patterns to hide, the allowlist, the team list and its access log, and
+the kept reports. No logs are read again, and nothing is lost.
 
 ```bash
 local-athena cache rekey                                             # a new key in the keychain
@@ -5214,14 +5310,18 @@ local-athena cache rekey --encrypt-cache=env:OLD_KEY --to env:NEW_KEY  # from a 
   local-athena doesn't store it.
 - Stop every local-athena that runs with `--encrypt-cache` first; it refuses while one
   is open. `--dry-run` says what there is with which key, and changes nothing.
-- Name what you run with: `--cache-dir`, `--db`, `--queries` and `--team-dir`, or the
-  variables for them.
+- Name what you run with: `--cache-dir`, `--db`, `--queries`, `--team-dir`,
+  `--alert-report-dir`, `--hide-paths` and `--allowlist`, or the variables for them. The
+  folder of reports has no default, so without it the reports keep the old key.
 - Each file is written with the new key, read back, and only then put in the old one's
   place. A database takes as much free disk space as it is large while that is done.
 - If it is cut short, run the same command again and it goes on from there. Until then
   local-athena won't start with `--encrypt-cache`, as some of it has the one key and some
   the other.
 - What neither key opens is left as it is, with a warning.
+- The patterns, the allowlist, the saved queries and the team are shared by every cache
+  folder that uses the default ones, and have the new key from then on. Change the key of
+  the other folders as well, as below.
 - The keychain has one key for all cache folders. After a change it still has the one
   before, for another folder: `local-athena cache rekey --cache-dir FOLDER --to keychain`
   gives that folder the new one too.
@@ -5250,11 +5350,13 @@ roles).
 **What stays in plain text:**
 
 - what you write out yourself: `export` files, `replay` scripts, what
-  `report` and `trace` save, the REPL's `.output`, the reports in
-  `--alert-report-dir`, and the downloads and reports you save from the
-  browser;
-- the allowlist, the [paths to hide](#hidden-paths), the team list, and saved
-  queries in a `--queries` folder of your own;
+  `report` and `trace` save, `reports export`, `settings print`, the REPL's `.output`,
+  and the downloads and reports you save from the browser;
+- reports attached to an email, once it is sent;
+- files of your own that a flag names: `--hide-paths`, `--allowlist`, `--routes`,
+  `--sources`, and a `--queries` folder;
+- in the team folder, the address the team uses and the self-signed certificate with its
+  key, readable by you alone;
 - what your browser keeps: the page's SQL tabs and the queries you ran, and the
   browser's own history;
 - the [redaction key](#redacted-copies) and the `--keep-token` token,

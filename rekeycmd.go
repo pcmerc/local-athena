@@ -15,16 +15,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/cache"
 	"github.com/pcmerc/local-athena/internal/cachekey"
 	"github.com/pcmerc/local-athena/internal/cwlogs"
 	"github.com/pcmerc/local-athena/internal/duckext"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/filelock"
+	"github.com/pcmerc/local-athena/internal/hidepaths"
+	"github.com/pcmerc/local-athena/internal/kept"
 	"github.com/pcmerc/local-athena/internal/private"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/s3sync"
 	"github.com/pcmerc/local-athena/internal/sealed"
+	"github.com/pcmerc/local-athena/internal/settings"
 	"github.com/pcmerc/local-athena/internal/team"
 	"github.com/pcmerc/local-athena/internal/termsafe"
 )
@@ -37,8 +41,10 @@ const cacheRekeyUsage = `Usage:
   local-athena cache rekey --dry-run ...            say what has which key, and change nothing
 
 Changes the key of what --encrypt-cache encrypted: the cache databases, events
-pulled from CloudWatch, dashboard events, notes and silences, saved queries, and
-the team's access log. Nothing is read from the logs again, and nothing is lost.
+pulled from CloudWatch, dashboard events, notes and silences, saved queries, the
+patterns to hide, the allowlist, the team list and its access log, and the
+reports kept with alerts, if --alert-report-dir names their folder. Nothing is
+read from the logs again, and nothing is lost.
 
 --encrypt-cache is the key it has now, as local-athena was given it, and --to
 the new one, of 32 characters or more (openssl rand -base64 32 makes one). Put
@@ -60,6 +66,7 @@ Flags:
 // rekeyOptions are what cache rekey goes by.
 type rekeyOptions struct {
 	cacheDir, db, queries, teamDir string
+	reportDir, hide, allow         string
 	from                           cachekey.Flag
 	to                             *cachekey.Flag // nil: a new one in the keychain
 	dryRun                         bool
@@ -78,6 +85,9 @@ func runCacheRekey(args []string) error {
 	fs.StringVar(&o.db, "db", "", "also the cache database at this path, if local-athena runs with --db")
 	fs.StringVar(&o.queries, "queries", queries.DefaultDir(), "the `folder` queries are saved in, as local-athena runs with")
 	fs.StringVar(&o.teamDir, "team-dir", team.DefaultDir(), "the `folder` the team list and its access log are kept in, as local-athena runs with")
+	fs.StringVar(&o.reportDir, "alert-report-dir", "", "also the reports kept in this `folder`, if local-athena runs with one")
+	fs.StringVar(&o.hide, "hide-paths", hidepaths.DefaultPath(), "the `file` of what to hide, as local-athena runs with")
+	fs.StringVar(&o.allow, "allowlist", allowlist.DefaultPath(), "the allowlist `file`, as local-athena runs with")
 	fs.Var(&o.from, "encrypt-cache", "the key everything has now: alone or left out (the key in this machine's keychain), =env:NAME or =file:PATH")
 	if err := flagsFromEnv(fs, os.Getenv); err != nil {
 		return err
@@ -459,6 +469,44 @@ func rekeyParts(ctx context.Context, o rekeyOptions, plan *cachekey.Change) ([]r
 		out = append(out, p)
 	}
 
+	// The settings files that are encrypted. The team list comes before the
+	// queries, whose new names go into it.
+	_, hide, _, err := hidePath(o.hide, o.cacheDir, os.Getenv("LOCAL_ATHENA_CONTAINER") != "")
+	if err != nil {
+		return nil, err
+	}
+	_, allow, err := allowlistPath(o.allow)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range []struct{ kind, path, purpose string }{{"list of what to hide", hide, hidePurpose}, {"allowlist", allow, allowPurpose}} {
+		if s.path == "" || !settings.IsSealed(s.path) {
+			continue
+		}
+		c, err := change(s.purpose)
+		if err != nil {
+			return nil, err
+		}
+		path := resolveLinks(s.path)
+		out = append(out, rekeyPart{kind: s.kind, name: path, do: func(look bool) (map[sealed.State]int, error) {
+			root, err := os.OpenRoot(filepath.Dir(path))
+			if err != nil {
+				return nil, err
+			}
+			defer root.Close()
+			return one(c.File(root, filepath.Base(path), "", look))
+		}})
+	}
+	if o.teamDir != "" && team.HasSealedList(o.teamDir) {
+		c, err := change(teamPurpose)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rekeyPart{kind: "team list", name: "the team list in " + o.teamDir, do: func(look bool) (map[sealed.State]int, error) {
+			return one(team.RekeyList(o.teamDir, c, look))
+		}})
+	}
+
 	if dir := strings.TrimSpace(o.queries); dir != "" && !strings.EqualFold(dir, "off") && queries.HasSealed(dir) {
 		abs, err := filepath.Abs(dir)
 		if err != nil {
@@ -470,7 +518,7 @@ func rekeyParts(ctx context.Context, o rekeyOptions, plan *cachekey.Change) ([]r
 		}
 		out = append(out, rekeyPart{kind: "saved query", name: "saved queries in " + abs, do: func(look bool) (map[sealed.State]int, error) {
 			return queries.Rekey(abs, c, look, func(moved []queries.Moved) error {
-				return moveRefs(o.teamDir, abs, moved)
+				return moveRefs(o.teamDir, plan.New, abs, moved)
 			})
 		}})
 	}
@@ -484,16 +532,37 @@ func rekeyParts(ctx context.Context, o rekeyOptions, plan *cachekey.Change) ([]r
 			return team.RekeyLog(o.teamDir, c, look)
 		}})
 	}
+
+	if dir := strings.TrimSpace(o.reportDir); dir != "" && kept.HasSealed(dir) {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, err
+		}
+		c, err := change(reportsPurpose)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rekeyPart{kind: "kept report", name: "the reports in " + abs, bytes: folderSize(abs), do: func(look bool) (map[sealed.State]int, error) {
+			return kept.Rekey(ctx, abs, c, look)
+		}})
+	}
 	return out, nil
 }
 
 // moveRefs has the team list say who saved the queries by what they are
-// called with the new key.
-func moveRefs(teamDir, dir string, moved []queries.Moved) error {
+// called with the new key, which it has by now if it is encrypted.
+func moveRefs(teamDir, newKey, dir string, moved []queries.Moved) error {
 	if teamDir == "" || !team.Exists(teamDir) {
 		return nil
 	}
-	list, err := team.Open(teamDir)
+	key, err := sealed.NewKey(newKey, teamPurpose)
+	if err != nil {
+		return err
+	}
+	list, err := team.OpenSealed(teamDir, key)
+	if errors.Is(err, sealed.ErrKey) {
+		return nil // neither key opens it, which is said of it at the end
+	}
 	if err != nil {
 		return err
 	}
@@ -601,6 +670,8 @@ func kindOf(kind string, n int) string {
 		switch {
 		case kind == "saved query":
 			kind = "saved queries"
+		case strings.HasPrefix(kind, "list of "):
+			kind = "lists" + kind[4:]
 		case strings.HasPrefix(kind, "file of "):
 			kind = "files" + kind[4:]
 		case strings.HasPrefix(kind, "line of "):

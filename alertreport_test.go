@@ -6,8 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"io/fs"
 	"mime"
 	"mime/multipart"
 	"net"
@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/kept"
 	"github.com/pcmerc/local-athena/internal/notify"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/sample"
@@ -152,7 +153,7 @@ func TestClearReports(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	n, err := clearReports(dir, 30*day, now)
+	n, err := kept.New(dir, nil).Clear(30*day, now)
 	if n != 2 || err != nil {
 		t.Errorf("removed %d, %v", n, err)
 	}
@@ -174,14 +175,14 @@ func TestClearReports(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if n, err := clearReports(filepath.Join(dir, "none"), day, now); n != 0 || err != nil {
+	if n, err := kept.New(filepath.Join(dir, "none"), nil).Clear(day, now); n != 0 || err != nil {
 		t.Errorf("no folder: %d, %v", n, err)
 	}
 
 	// Asked for, it is done as the web UI starts; and not otherwise.
 	for _, keep := range []time.Duration{0, day} {
 		old := filepath.Join(dir, "incident-alb_logs-new.html")
-		r, err := newAlertReports(alertReportSpec{on: true, keep: keep}, dir, nil, nil, alertLinks{})
+		r, err := newAlertReports(alertReportSpec{on: true, keep: keep}, dir, nil, nil, nil, alertLinks{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -233,36 +234,6 @@ func TestSlug(t *testing.T) {
 		if got := slug(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
-	}
-}
-
-func TestSaveReport(t *testing.T) {
-	dir, other := t.TempDir(), filepath.Join(t.TempDir(), "mine")
-	if err := os.WriteFile(other, []byte("mine"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// A link by the report's name is replaced, not written through.
-	if err := os.Symlink(other, filepath.Join(dir, "r.html")); err != nil && runtime.GOOS != "windows" {
-		t.Fatal(err)
-	}
-	for _, text := range []string{"one", "two"} {
-		p, err := saveReport(dir, "../x/r.html", text)
-		b, _ := os.ReadFile(filepath.Join(dir, "r.html"))
-		if err != nil || p != filepath.Join(dir, "r.html") || string(b) != text {
-			t.Errorf("%s: %s %v: %q", text, p, err, b)
-		}
-	}
-	if b, _ := os.ReadFile(other); string(b) != "mine" {
-		t.Errorf("wrote through a link: %q", b)
-	}
-	if fi, err := os.Lstat(filepath.Join(dir, "r.html")); err != nil || runtime.GOOS != "windows" && fi.Mode() != 0o600 {
-		t.Errorf("mode %v %v", fi.Mode(), err)
-	}
-	if es, _ := os.ReadDir(dir); len(es) != 1 {
-		t.Errorf("left behind: %v", es)
-	}
-	if _, err := saveReport(filepath.Join(dir, "none"), "r.html", "x"); err == nil {
-		t.Error("no folder: no error")
 	}
 }
 
@@ -363,7 +334,7 @@ func attachments(t *testing.T, raw string) (string, map[string]string) {
 }
 
 func TestAlertReports(t *testing.T) {
-	logs, kept := t.TempDir(), filepath.Join(t.TempDir(), "new", "reports")
+	logs, folders := t.TempDir(), t.TempDir()
 	if _, err := sample.Write(logs, sample.Options{Days: 1, Rows: 3000, Seed: 3, FilesPerDay: 2}); err != nil {
 		t.Fatal(err)
 	}
@@ -395,19 +366,24 @@ func TestAlertReports(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, spec := range []alertReportSpec{{on: true}, {on: true, redact: true, markdown: true}} {
+	for i, spec := range []struct {
+		alertReportSpec
+		enc *encryption
+	}{{alertReportSpec: alertReportSpec{on: true}}, {alertReportSpec: alertReportSpec{on: true, redact: true, markdown: true}},
+		{alertReportSpec{on: true}, &encryption{key: strings.Repeat("k", 32)}}} {
+		folder := filepath.Join(folders, fmt.Sprint(i), "reports")
 		n := notify.New(targets, notify.Options{Client: hook.Client(), PerMinute: 100})
 		// With somewhere to open them, the messages link to the reports.
 		var links alertLinks
 		if spec.redact {
 			links.base = "https://athena.example.com:8643"
 		}
-		reports, err := newAlertReports(spec, kept, targets, n, links)
+		reports, err := newAlertReports(spec.alertReportSpec, folder, spec.enc, targets, n, links)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := reports.served(); got != kept { // with or without links to them
-			t.Errorf("%+v: serves %q", spec, got)
+		if got := reports.served(); got == nil || got.Dir() != folder { // with or without links to them
+			t.Errorf("%+v: serves %+v", spec, got)
 		}
 		e, err := engine.Open(engine.Options{Source: logs, Alerts: rules, Redactor: rd, OnAlert: func(a engine.AlertChange) {
 			reports.send(a, alertMessage(a, "the logs", time.Now()))
@@ -466,8 +442,19 @@ func TestAlertReports(t *testing.T) {
 				t.Fatalf("mail %d: %d files: %s", i, len(files), text)
 			}
 			for name, body := range files {
-				path := filepath.Join(kept, name)
-				b, err := os.ReadFile(path)
+				path := filepath.Join(folder, name)
+				_, f, err := reports.served().Open(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := io.ReadAll(f)
+				f.Close()
+				if _, serr := os.Stat(path); (serr == nil) != (spec.enc == nil) {
+					t.Errorf("%s in plain text: %v", name, serr)
+				}
+				if spec.enc != nil {
+					path = name // nobody can do anything with the file
+				}
 				if err != nil || string(b) != body || !strings.HasPrefix(body, starts) || !strings.HasSuffix(name, suffix+ext) {
 					t.Errorf("mail %d: %s: %v, %.60q", i, name, err, body)
 				}
@@ -478,7 +465,11 @@ func TestAlertReports(t *testing.T) {
 				if got, _ := hooks[i]["report_links"].([]any); spec.redact != slices.Equal(got, []any{link}) || !spec.redact && got != nil {
 					t.Errorf("post %d links to %v, not %s", i, got, link)
 				}
-				if strings.Contains(text, "\nReport: "+link) != spec.redact || strings.Contains(text, "\nReport: `"+path+"`") == spec.redact {
+				said := "\nReport: `" + path + "`"
+				if spec.enc != nil {
+					said = "\nReport (encrypted; it opens in the web UI): `" + path + "`"
+				}
+				if strings.Contains(text, "\nReport: "+link) != spec.redact || strings.Contains(text, said) == spec.redact {
 					t.Errorf("mail %d: %s", i, text)
 				}
 				// Redacted, it has none of the clients' addresses, nor the
@@ -506,7 +497,7 @@ func TestAlertReportsStopped(t *testing.T) {
 	}
 	targets := []notify.Target{tg}
 	n := notify.New(targets, notify.Options{PerMinute: 100})
-	r, err := newAlertReports(alertReportSpec{on: true}, "", targets, n, alertLinks{"https://athena.example.com"})
+	r, err := newAlertReports(alertReportSpec{on: true}, "", nil, targets, n, alertLinks{"https://athena.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,12 +519,12 @@ func TestAlertReportsStopped(t *testing.T) {
 		}
 	}
 	(*alertReports)(nil).start(nil, nil, "")
-	if got := (*alertReports)(nil).served() + r.served(); got != "" {
-		t.Errorf("no folder: serves %q", got)
+	if (*alertReports)(nil).served() != nil || r.served() != nil {
+		t.Error("no folder, yet it serves one")
 	}
 	(*alertReports)(nil).close()
 
-	if _, err := newAlertReports(alertReportSpec{on: true}, filepath.Join(sinkFile(t), "sub"), targets, n, alertLinks{}); err == nil {
+	if _, err := newAlertReports(alertReportSpec{on: true}, filepath.Join(sinkFile(t), "sub"), nil, targets, n, alertLinks{}); err == nil {
 		t.Error("a folder in a file: no error")
 	}
 }
@@ -604,26 +595,4 @@ func sampleLogs(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
-}
-
-func TestSharedReportFolder(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no modes there")
-	}
-	for mode, want := range map[fs.FileMode]fs.FileMode{0o700: 0o600, 0o775: 0o600, 0o755 | fs.ModeSetgid: 0o600, 0o770 | fs.ModeSetgid: 0o640} {
-		dir := t.TempDir()
-		if err := os.Chmod(dir, mode); err != nil {
-			t.Fatal(err)
-		}
-		if fi, _ := os.Stat(dir); fi.Mode()&fs.ModeSetgid != mode&fs.ModeSetgid {
-			continue // not one of this user's groups
-		}
-		path, err := saveReport(dir, "a.html", "x")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
-			t.Errorf("folder %v: %v, %v; want %v", mode, fi.Mode(), err, want)
-		}
-	}
 }
