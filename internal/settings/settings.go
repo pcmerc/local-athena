@@ -218,6 +218,41 @@ func (s Seal) TakeOver(path string) (done bool, err error) {
 	return false, ErrChanged
 }
 
+// Unseal puts the encrypted file at path in plain text for good, if one of keys
+// opens it: that is written, read back, and takes its place. With look nothing
+// is written.
+func Unseal(path string, keys sealed.Keys, look bool) (u sealed.Unsealed, err error) {
+	for range Tries {
+		b, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return u, nil
+		}
+		if err != nil {
+			return u, err
+		}
+		plain, err := keys.Open(b, "")
+		switch {
+		case errors.Is(err, sealed.ErrNotSealed):
+			return u, nil
+		case errors.Is(err, sealed.ErrKey):
+			u.Locked = 1
+			return u, nil
+		case err != nil:
+			return u, err
+		}
+		if !look {
+			if err := WritePlain(path, b, plain); errors.Is(err, ErrChanged) {
+				continue
+			} else if err != nil {
+				return u, err
+			}
+		}
+		u.Done = 1
+		return u, nil
+	}
+	return u, ErrChanged
+}
+
 // IsSealed reports whether the file at path is encrypted.
 func IsSealed(path string) bool {
 	f, err := os.Open(path)

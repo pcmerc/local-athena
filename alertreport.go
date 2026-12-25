@@ -24,9 +24,9 @@ import (
 )
 
 // The incident reports that go with alerts and the daily digest
-// (--alert-report): attached to mail, and kept in a folder that the other
-// messages name (--alert-report-dir) and the web UI lists, for as long as
-// --alert-report-keep says.
+// (--alert-report): attached to mail, or linked to there, and kept in a folder
+// that the other messages name (--alert-report-dir) and the web UI lists, for
+// as long as --alert-report-keep says.
 
 const (
 	// alertReportWait is the longest an alert waits for its report.
@@ -46,8 +46,20 @@ const (
 // alertReportSpec is what --alert-report asks for.
 type alertReportSpec struct {
 	on, redact, markdown bool
+	byMail               mailReport
 	keep                 time.Duration // how long one stays in the folder, 0 for good
 }
+
+// mailReport is how mail comes to the report.
+type mailReport string
+
+const (
+	// mailAuto links to the reports that are kept encrypted, as a mailbox has
+	// what is attached in plain text, and has the others attached.
+	mailAuto   mailReport = ""
+	mailLink   mailReport = "link"
+	mailAttach mailReport = "attach"
+)
 
 func parseAlertReport(v string) (alertReportSpec, error) {
 	s := alertReportSpec{}
@@ -63,11 +75,16 @@ func parseAlertReport(v string) (alertReportSpec, error) {
 			html = true
 		case "md", "markdown":
 			s.markdown = true
+		case string(mailLink), string(mailAttach):
+			if s.byMail != mailAuto && s.byMail != mailReport(w) {
+				return s, errors.New("--alert-report: give link or attach, not both")
+			}
+			s.byMail = mailReport(w)
 		default:
-			return s, fmt.Errorf("--alert-report %s: give full or redacted, and md after a comma for Markdown instead of a page", termsafe.Line(w))
+			return s, fmt.Errorf("--alert-report %s: give full or redacted, and after a comma md for Markdown instead of a page, link for mail to link to the report, or attach for mail to have it attached", termsafe.Line(w))
 		}
 	}
-	s.on = full || s.redact || html || s.markdown
+	s.on = full || s.redact || html || s.markdown || s.byMail != mailAuto
 	switch {
 	case s.on && full == s.redact:
 		// What leaves this machine is the user's to say.
@@ -115,6 +132,8 @@ func checkAlertReport(c cli, targets []notify.Target) (alertReportSpec, error) {
 		return s, errors.New("--alert-report goes with --follow and --alert, --slo or --digest; to write a report now, run local-athena report")
 	case !mail && c.alertReportDir == "":
 		return s, errors.New("--alert-report: only mail can carry a report (--notify email:…); for the other destinations, give --alert-report-dir a folder to keep them in, which their messages name")
+	case s.byMail == mailLink && c.alertReportDir == "":
+		return s, errors.New("--alert-report link: mail links to the reports kept in a folder: give it one with --alert-report-dir")
 	}
 	return s, nil
 }
@@ -125,9 +144,10 @@ type alertReports struct {
 	alertReportSpec
 	kept *kept.Store // where they are kept, nil for nowhere
 	// links are to the page that opens the ones kept, if there is one.
-	links alertLinks
-	mail  bool // some go by mail
-	n     *notify.Notifier
+	links  alertLinks
+	mail   bool // some go by mail
+	attach bool // which has the report attached
+	n      *notify.Notifier
 
 	page  report.Page
 	stats func() engine.LoadStats
@@ -181,8 +201,13 @@ func newAlertReports(s alertReportSpec, folder string, enc *encryption, targets 
 			return nil, err
 		}
 	}
+	linked := store != nil && links.base != ""
+	if s.byMail == mailLink && !linked {
+		return nil, errors.New("--alert-report link: there is no address to link to: say where the web UI is reached with --alert-link https://…, or share it with --team")
+	}
+	mail := slices.ContainsFunc(targets, func(t notify.Target) bool { return t.Kind == notify.Email })
 	r := &alertReports{alertReportSpec: s, kept: store, links: links, n: n, ready: make(chan struct{}), queue: make(chan alertJob, 64), done: make(chan struct{}),
-		mail: slices.ContainsFunc(targets, func(t notify.Target) bool { return t.Kind == notify.Email })}
+		mail: mail, attach: mail && (s.byMail == mailAttach || s.byMail == mailAuto && !(linked && store.Sealed()))}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	go r.run()
 	return r, nil
@@ -389,13 +414,14 @@ func (r *alertReports) make(ctx context.Context, req report.Request) (*report.Re
 	return rep, nil
 }
 
-// put attaches f, on table, to m, and keeps it in the folder.
+// put attaches f, on table, to m, unless mail links to it, and keeps it in the
+// folder.
 func (r *alertReports) put(m *notify.Message, table string, f notify.File) {
 	f.Type = "text/html"
 	if r.markdown {
 		f.Type = "text/markdown"
 	}
-	if r.mail {
+	if r.attach {
 		size := len(f.Text)
 		for _, o := range m.Files {
 			size += len(o.Text)
@@ -509,7 +535,7 @@ func (r *alertReports) text() string {
 		what = "redacted"
 	}
 	var to []string
-	if r.mail {
+	if r.attach {
 		to = append(to, "attached to the mail")
 	}
 	if r.kept != nil {
@@ -525,7 +551,27 @@ func (r *alertReports) text() string {
 		}
 		to = append(to, kept)
 	}
-	return fmt.Sprintf("Each comes with an incident report, %s, %s.", what, strings.Join(to, " and "))
+	out := fmt.Sprintf("Each comes with an incident report, %s, %s.", what, strings.Join(to, " and "))
+	if r.mail && !r.attach {
+		out += " Mail has the link, and not the report."
+	}
+	return out
+}
+
+// plainMail is what to say when reports go out attached, though what is on
+// this machine is encrypted: "" for nothing.
+func (r *alertReports) plainMail(encrypted bool) string {
+	if !encrypted || !r.attach || r.byMail == mailAttach {
+		return ""
+	}
+	out := "note: the report attached to the mail isn't encrypted there. For mail to link to it instead, "
+	switch {
+	case r.kept == nil && r.links.base == "":
+		return out + "keep the reports with --alert-report-dir, and say where the web UI is reached with --alert-link or --team"
+	case r.kept == nil:
+		return out + "keep the reports with --alert-report-dir"
+	}
+	return out + "say where the web UI is reached with --alert-link or --team"
 }
 
 // originOf is a page's address without what follows the host.

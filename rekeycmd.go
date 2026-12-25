@@ -182,7 +182,7 @@ func writeRekeyMark(cacheDir string, plan *cachekey.Change) error {
 func holdKey(cacheDir string) (release func(), err error) {
 	l, err := filelock.Use(cacheDir, 2*time.Second)
 	if errors.Is(err, filelock.ErrBusy) {
-		return nil, fmt.Errorf("--encrypt-cache: another local-athena is changing the key of what is in %s: start again once it is done", cacheDir)
+		return nil, fmt.Errorf("--encrypt-cache: another local-athena is changing the key of what is in %s, or decrypting it: start again once it is done", cacheDir)
 	}
 	if err != nil {
 		return nil, err
@@ -214,30 +214,36 @@ type rekeyPart struct {
 var errRekeyInUse = errors.New("a local-athena that has --encrypt-cache is running with this cache: stop it first, then run this again. Nothing was changed")
 
 func rekeyCache(ctx context.Context, o rekeyOptions) error {
-	if _, err := os.Stat(o.cacheDir); errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("there is no cache folder at %s: say which one local-athena runs with, with --cache-dir", o.cacheDir)
+	return aloneWithKey(o.cacheDir, func() error { return rekeyAlone(ctx, o) })
+}
+
+// aloneWithKey runs do while no other local-athena has the key of what is
+// encrypted in the cache folder: errRekeyInUse if one does.
+func aloneWithKey(cacheDir string, do func() error) error {
+	if _, err := os.Stat(cacheDir); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("there is no cache folder at %s: say which one local-athena runs with, with --cache-dir", cacheDir)
 	}
-	if err := useCacheDir(o.cacheDir, false); err != nil {
+	if err := useCacheDir(cacheDir, false); err != nil {
 		return err
 	}
-	l, err := filelock.Use(o.cacheDir, 0)
+	l, err := filelock.Use(cacheDir, 0)
 	if errors.Is(err, filelock.ErrBusy) {
-		return errors.New("another local-athena is changing the key here already")
+		return errors.New("another local-athena is changing the key here, or decrypting, already")
 	}
 	if err != nil {
 		return err
 	}
 	defer l.Close()
-	run := func() error { return rekeyAlone(ctx, o) }
+	run := do
 	// Earlier versions say that they use the events only.
-	if top := filepath.Join(o.cacheDir, "cloudwatch-enc"); isDir(top) {
+	if top := filepath.Join(cacheDir, "cloudwatch-enc"); isDir(top) {
 		cw, err := filelock.Use(top, 0)
 		if err != nil {
 			return err
 		}
 		defer cw.Close()
 		run = func() error {
-			ok, err := cw.Alone(func() error { return rekeyAlone(ctx, o) })
+			ok, err := cw.Alone(do)
 			if err == nil && !ok {
 				err = errRekeyInUse
 			}
@@ -441,60 +447,39 @@ func rekeyParts(ctx context.Context, o rekeyOptions, plan *cachekey.Change) ([]r
 	if c, err = change(eventsPurpose); err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(o.cacheDir, "events")
-	ents, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	notes, err := sealedNotes(o.cacheDir)
+	if err != nil {
 		return nil, err
 	}
-	for _, e := range ents {
-		file := e.Name()
-		if !e.Type().IsRegular() || strings.HasPrefix(file, ".") || !strings.HasSuffix(file, ".sealed") {
-			continue
-		}
-		kind := "file of events and notes"
-		if strings.HasSuffix(file, ".silences.sealed") {
-			kind = "file of silences"
-		}
-		p := rekeyPart{kind: kind, name: filepath.Join(dir, file), do: func(look bool) (map[sealed.State]int, error) {
-			root, err := os.OpenRoot(dir)
+	for _, f := range notes {
+		out = append(out, rekeyPart{kind: f.kind, name: f.path, bytes: f.size, do: func(look bool) (map[sealed.State]int, error) {
+			root, err := os.OpenRoot(filepath.Dir(f.path))
 			if err != nil {
 				return nil, err
 			}
 			defer root.Close()
-			return one(engine.RekeyNotes(root, file, c, look))
-		}}
-		if fi, err := e.Info(); err == nil {
-			p.bytes = fi.Size()
-		}
-		out = append(out, p)
+			return one(engine.RekeyNotes(root, filepath.Base(f.path), c, look))
+		}})
 	}
 
 	// The settings files that are encrypted. The team list comes before the
 	// queries, whose new names go into it.
-	_, hide, _, err := hidePath(o.hide, o.cacheDir, os.Getenv("LOCAL_ATHENA_CONTAINER") != "")
+	files, err := sealedSettings(o.hide, o.allow, o.cacheDir)
 	if err != nil {
 		return nil, err
 	}
-	_, allow, err := allowlistPath(o.allow)
-	if err != nil {
-		return nil, err
-	}
-	for _, s := range []struct{ kind, path, purpose string }{{"list of what to hide", hide, hidePurpose}, {"allowlist", allow, allowPurpose}} {
-		if s.path == "" || !settings.IsSealed(s.path) {
-			continue
-		}
+	for _, s := range files {
 		c, err := change(s.purpose)
 		if err != nil {
 			return nil, err
 		}
-		path := resolveLinks(s.path)
-		out = append(out, rekeyPart{kind: s.kind, name: path, do: func(look bool) (map[sealed.State]int, error) {
-			root, err := os.OpenRoot(filepath.Dir(path))
+		out = append(out, rekeyPart{kind: s.kind, name: s.path, do: func(look bool) (map[sealed.State]int, error) {
+			root, err := os.OpenRoot(filepath.Dir(s.path))
 			if err != nil {
 				return nil, err
 			}
 			defer root.Close()
-			return one(c.File(root, filepath.Base(path), "", look))
+			return one(c.File(root, filepath.Base(s.path), "", look))
 		}})
 	}
 	if o.teamDir != "" && team.HasSealedList(o.teamDir) {
@@ -518,7 +503,11 @@ func rekeyParts(ctx context.Context, o rekeyOptions, plan *cachekey.Change) ([]r
 		}
 		out = append(out, rekeyPart{kind: "saved query", name: "saved queries in " + abs, do: func(look bool) (map[sealed.State]int, error) {
 			return queries.Rekey(abs, c, look, func(moved []queries.Moved) error {
-				return moveRefs(o.teamDir, plan.New, abs, moved)
+				k, err := sealed.NewKey(plan.New, teamPurpose)
+				if err != nil {
+					return err
+				}
+				return moveRefs(o.teamDir, sealed.Keys{k}, abs, moved)
 			})
 		}})
 	}
@@ -549,19 +538,69 @@ func rekeyParts(ctx context.Context, o rekeyOptions, plan *cachekey.Change) ([]r
 	return out, nil
 }
 
-// moveRefs has the team list say who saved the queries by what they are
-// called with the new key, which it has by now if it is encrypted.
-func moveRefs(teamDir, newKey, dir string, moved []queries.Moved) error {
+// sealedFile is a file that is encrypted, whole, for one purpose.
+type sealedFile struct {
+	kind, path, purpose string
+	size                int64
+}
+
+// sealedNotes lists the encrypted events and notes, and silences.
+func sealedNotes(cacheDir string) (out []sealedFile, err error) {
+	dir := filepath.Join(cacheDir, "events")
+	ents, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, e := range ents {
+		file := e.Name()
+		if !e.Type().IsRegular() || strings.HasPrefix(file, ".") || !strings.HasSuffix(file, ".sealed") {
+			continue
+		}
+		f := sealedFile{kind: "file of events and notes", path: filepath.Join(dir, file), purpose: eventsPurpose}
+		if strings.HasSuffix(file, ".silences.sealed") {
+			f.kind = "file of silences"
+		}
+		if fi, err := e.Info(); err == nil {
+			f.size = fi.Size()
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// sealedSettings lists those of the files that --hide-paths and --allowlist
+// name that are encrypted.
+func sealedSettings(hide, allow, cacheDir string) (out []sealedFile, err error) {
+	if _, hide, _, err = hidePath(hide, cacheDir, os.Getenv("LOCAL_ATHENA_CONTAINER") != ""); err != nil {
+		return nil, err
+	}
+	if _, allow, err = allowlistPath(allow); err != nil {
+		return nil, err
+	}
+	for _, f := range []sealedFile{{kind: "list of what to hide", path: hide, purpose: hidePurpose}, {kind: "allowlist", path: allow, purpose: allowPurpose}} {
+		if f.path != "" && settings.IsSealed(f.path) {
+			f.path = resolveLinks(f.path)
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// moveRefs has the team list say who saved the queries by what they are called
+// now. The list has one of keys: nil for none, if it is in plain text.
+func moveRefs(teamDir string, keys sealed.Keys, dir string, moved []queries.Moved) error {
 	if teamDir == "" || !team.Exists(teamDir) {
 		return nil
 	}
-	key, err := sealed.NewKey(newKey, teamPurpose)
-	if err != nil {
-		return err
+	var list *team.Store
+	err := sealed.ErrKey
+	for _, key := range keys {
+		if list, err = team.OpenSealed(teamDir, key); !errors.Is(err, sealed.ErrKey) && !errors.Is(err, settings.ErrLocked) {
+			break
+		}
 	}
-	list, err := team.OpenSealed(teamDir, key)
-	if errors.Is(err, sealed.ErrKey) {
-		return nil // neither key opens it, which is said of it at the end
+	if errors.Is(err, sealed.ErrKey) || errors.Is(err, settings.ErrLocked) {
+		return nil // which is said of it at the end
 	}
 	if err != nil {
 		return err
@@ -691,8 +730,9 @@ func rekeyDone(o rekeyOptions, some bool) []string {
 	if !some {
 		did = "Nothing here was encrypted yet."
 	}
+	browsers := "What browsers kept of the page, its SQL tabs and the queries that were run, has the old key: a page that is open takes it over once local-athena runs again, and otherwise it starts afresh."
 	if o.to == nil {
-		return []string{did + " It is in this machine's keychain, so go on using --encrypt-cache as before.",
+		return []string{did + " It is in this machine's keychain, so go on using --encrypt-cache as before.", browsers,
 			"The key before it stays in the keychain until the next change, for another cache folder that still has it: local-athena cache rekey --cache-dir FOLDER --to keychain"}
 	}
 	flag := "--encrypt-cache"
@@ -700,6 +740,9 @@ func rekeyDone(o rekeyOptions, some bool) []string {
 		flag += "=" + o.to.From
 	}
 	out := []string{did + " Start local-athena with " + flag + " from now on, or put the new key where the old one was."}
+	if some {
+		out = append(out, browsers)
+	}
 	if o.to.Own() {
 		out = append(out, "Keep a copy of the new key: nothing here can be read without it. The old one is only needed for backups made before.")
 	}

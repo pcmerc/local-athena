@@ -281,11 +281,16 @@ func readSilences(path string, key *sealed.Key, now time.Time) (out []Silence, b
 	if err == nil && key != nil {
 		b, err = key.OpenFor(b, silencesName)
 	}
-	var st silenceStore
-	if err == nil {
-		err = json.Unmarshal(b, &st)
-	}
 	if err != nil {
+		return nil, 0, err
+	}
+	return parseSilences(b, now)
+}
+
+// parseSilences reads what saveSilences wrote, before any key.
+func parseSilences(b []byte, now time.Time) (out []Silence, bad int, err error) {
+	var st silenceStore
+	if err := json.Unmarshal(b, &st); err != nil {
 		return nil, 0, err
 	}
 	for _, s := range st.Silences {
@@ -424,14 +429,14 @@ func (e *Engine) editSilences(now time.Time, fn func([]Silence) ([]Silence, erro
 	if err != nil {
 		return err
 	}
-	if err := saveSilences(e.opts.SilencesPath, list, e); err != nil {
+	if err := saveSilences(e.opts.SilencesPath, list, e.opts.EventsKey); err != nil {
 		return err
 	}
 	e.silences = list
 	return nil
 }
 
-func saveSilences(path string, list []Silence, e *Engine) error {
+func saveSilences(path string, list []Silence, key *sealed.Key) error {
 	if list == nil {
 		list = []Silence{}
 	}
@@ -440,8 +445,8 @@ func saveSilences(path string, list []Silence, e *Engine) error {
 		return err
 	}
 	b = append(b, '\n')
-	if k := e.opts.EventsKey; k != nil {
-		if b, err = k.SealFor(b, silencesName); err != nil {
+	if key != nil {
+		if b, err = key.SealFor(b, silencesName); err != nil {
 			return err
 		}
 	}

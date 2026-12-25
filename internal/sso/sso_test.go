@@ -26,7 +26,7 @@ func provider(t *testing.T, idp *ssotest.IdP, claim string) *sso.Provider {
 // login runs a sign-in as email through to its end.
 func login(t *testing.T, p *sso.Provider, idp *ssotest.IdP, sub, email string) (sso.Identity, error) {
 	t.Helper()
-	state, auth, err := p.Begin(context.Background())
+	state, auth, err := p.Begin(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestLoginState(t *testing.T) {
 	idp := ssotest.New(t, "local-athena", "s3cret")
 	p := provider(t, idp, "")
 	ctx := context.Background()
-	state, auth, err := p.Begin(ctx)
+	state, auth, err := p.Begin(ctx, "#trace&id=x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,19 +106,23 @@ func TestLoginState(t *testing.T) {
 	if _, err := p.Finish(ctx, state, "", code); !errors.As(err, &se) {
 		t.Errorf("no cookie: %v", err)
 	}
-	other, _, _ := p.Begin(ctx)
+	other, _, _ := p.Begin(ctx, "")
 	if _, err := p.Finish(ctx, state, other, code); !errors.As(err, &se) {
 		t.Errorf("another login's cookie: %v", err)
 	}
-	if _, err := p.Finish(ctx, state, state, code); err != nil {
+	id, err := p.Finish(ctx, state, state, code)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if id.Back != "#trace&id=x" || strings.Contains(auth, "trace") {
+		t.Errorf("back at %q; the provider is told: %s", id.Back, auth)
 	}
 	// Once only.
 	if _, err := p.Finish(ctx, state, state, code); !errors.As(err, &se) || !strings.Contains(err.Error(), "finished already") {
 		t.Errorf("finished twice: %v", err)
 	}
 	// A code with the wrong PKCE verifier (another login's) isn't taken.
-	s2, auth2, _ := p.Begin(ctx)
+	s2, auth2, _ := p.Begin(ctx, "")
 	back2, _ := url.Parse(idp.Authorize(t, auth2, "00u1", "alice@example.com"))
 	if _, err := p.Finish(ctx, other, other, back2.Query().Get("code")); err == nil || !strings.Contains(err.Error(), "didn't take") {
 		t.Errorf("code from another login: %v", err)
@@ -127,7 +131,7 @@ func TestLoginState(t *testing.T) {
 	// Too long.
 	clock := time.Now()
 	pt, _ := sso.New(sso.Config{Issuer: idp.URL, ClientID: idp.ClientID, ClientSecret: idp.ClientSecret, RedirectURL: redirect, Now: func() time.Time { return clock }})
-	st, auth3, err := pt.Begin(ctx)
+	st, auth3, err := pt.Begin(ctx, "#trace")
 	if err != nil {
 		t.Fatal(err)
 	}

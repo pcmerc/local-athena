@@ -110,3 +110,40 @@ func TestChangeFile(t *testing.T) {
 		t.Errorf("left behind: %v", left)
 	}
 }
+
+func TestKeys(t *testing.T) {
+	ks, err := NewKeys([]string{"one", "two"}, "notes")
+	if err != nil || len(ks) != 2 {
+		t.Fatal(ks, err)
+	}
+	for i, want := range []error{nil, nil, ErrKey} {
+		k, err := NewKey([]string{"one", "two", "three"}[i], "notes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err1 := k.Seal([]byte("Jane"))
+		b, err2 := k.SealFor([]byte("Jane"), "x")
+		if err1 != nil || err2 != nil {
+			t.Fatal(err1, err2)
+		}
+		text := "Jane"
+		if want != nil {
+			text = ""
+		}
+		if got, err := ks.Open(a, ""); string(got) != text || !errors.Is(err, want) {
+			t.Errorf("%d: %q %v", i, got, err)
+		}
+		if got, err := ks.Open(b, "x"); string(got) != text || !errors.Is(err, want) {
+			t.Errorf("%d for x: %q %v", i, got, err)
+		}
+		if got, err := ks.Open(b, "y"); got != nil || !errors.Is(err, ErrKey) {
+			t.Errorf("%d for another name: %q %v", i, got, err)
+		}
+	}
+	if _, err := ks.Open([]byte("plain"), ""); !errors.Is(err, ErrNotSealed) {
+		t.Errorf("not sealed: %v", err)
+	}
+	if _, err := (Keys)(nil).Open(nil, ""); !errors.Is(err, ErrKey) {
+		t.Errorf("no keys: %v", err)
+	}
+}

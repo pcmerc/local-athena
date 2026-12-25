@@ -63,6 +63,8 @@ type Identity struct {
 	// address changes.
 	Subject string
 	Name    string // the name the provider gives, if any
+	// Back is what Begin was given: where the browser was.
+	Back string
 }
 
 const (
@@ -98,6 +100,7 @@ type Provider struct {
 type pending struct {
 	verifier string // PKCE
 	nonce    string
+	back     string
 	started  time.Time
 }
 
@@ -198,8 +201,9 @@ func key(state string) string {
 }
 
 // Begin starts a login: the state to keep in the browser's cookie, and
-// where to send the browser.
-func (p *Provider) Begin(ctx context.Context) (state, authURL string, err error) {
+// where to send the browser. back is kept, in memory, for Finish to give
+// back: the provider isn't told.
+func (p *Provider) Begin(ctx context.Context, back string) (state, authURL string, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.setup(ctx); err != nil {
@@ -222,7 +226,7 @@ func (p *Provider) Begin(ctx context.Context) (state, authURL string, err error)
 		delete(p.pending, oldest)
 	}
 	state = random()
-	l := pending{verifier: oauth2.GenerateVerifier(), nonce: random(), started: now}
+	l := pending{verifier: oauth2.GenerateVerifier(), nonce: random(), back: back, started: now}
 	p.pending[key(state)] = l
 	return state, p.oauth.AuthCodeURL(state, oidc.Nonce(l.nonce), oauth2.S256ChallengeOption(l.verifier)), nil
 }
@@ -294,7 +298,7 @@ func (p *Provider) Finish(ctx context.Context, state, cookieState, code string) 
 	if !verified(claims[p.claim]) {
 		return Identity{}, refuse("the identity provider doesn't say that %s is verified (%s), so it can't be used to sign in", email, p.claim)
 	}
-	return Identity{Email: email, Subject: id.Issuer + " " + id.Subject, Name: str("name")}, nil
+	return Identity{Email: email, Subject: id.Issuer + " " + id.Subject, Name: str("name"), Back: l.back}, nil
 }
 
 // verified reads a claim that says whether the email is verified: true,

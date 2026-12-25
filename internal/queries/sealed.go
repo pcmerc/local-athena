@@ -155,19 +155,21 @@ func (s *Store) takeFile(root *os.Root, name string) (Taken, error) {
 	return Taken{Was: name, Now: to, There: there}, root.Remove(name + ext)
 }
 
-// freeName is name, or name 2 and so on if there is an encrypted query of
-// that name with other SQL in it; there says one has the same SQL.
+// freeName is name, or name 2 and so on if there is a query of that name with
+// other SQL in it, encrypted or plain as the store's are; there says one has the
+// same SQL.
 func (s *Store) freeName(root *os.Root, name, sql string) (free string, there bool, err error) {
 	try := name
 	for i := 2; i <= MaxList; i++ {
-		q, err := s.readSealed(root, s.file(try))
+		q, err := s.read(root, try)
 		if errors.Is(err, ErrNotFound) {
 			return try, false, nil
 		}
-		if err != nil {
+		if err != nil && s.key != nil {
 			return "", false, err
 		}
-		if q.SQL == sql {
+		// A plain one that can't be read is a file somebody has there.
+		if err == nil && q.SQL == sql {
 			return try, true, nil
 		}
 		end := fmt.Sprintf(" %d", i)

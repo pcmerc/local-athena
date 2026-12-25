@@ -639,6 +639,11 @@ func Prune(cacheDir string, o PruneOptions) ([]Entry, error) {
 	return out, first
 }
 
+// Unfinished starts the name of the folder that a log group's encrypted events
+// are being put in plain text in, next to where they go. One is there on its
+// own if that was cut short.
+const Unfinished = ".decrypt-"
+
 // cwGroup is a log group's folder.
 type cwGroup struct {
 	Entry
@@ -651,7 +656,7 @@ var stateFiles = []string{Marker, ".state.json", ".state.sealed"}
 // listCloudWatch finds the log groups' folders,
 // <cloudwatch|cloudwatch-enc>/<account>/<region>/<group>, each last used
 // when its marker or state file was last written (the folder's own time
-// when it has neither). Links are skipped.
+// when it has neither), and what is Unfinished. Links are skipped.
 func listCloudWatch(cacheDir string) ([]cwGroup, error) {
 	var out []cwGroup
 	for _, top := range cloudwatchDirs {
@@ -663,29 +668,33 @@ func listCloudWatch(cacheDir string) ([]cwGroup, error) {
 			return nil, err
 		}
 		rfs := root.FS()
-		dirs := func(rel string) []string {
+		dirs := func(rel, also string) []string {
 			ents, err := fs.ReadDir(rfs, rel)
 			if err != nil {
 				return nil
 			}
 			var names []string
 			for _, e := range ents {
-				if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				if e.IsDir() && (!strings.HasPrefix(e.Name(), ".") || also != "" && strings.HasPrefix(e.Name(), also)) {
 					names = append(names, path.Join(rel, e.Name()))
 				}
 			}
 			return names
 		}
-		for _, acct := range dirs(".") {
-			for _, region := range dirs(acct) {
-				for _, rel := range dirs(region) {
+		for _, acct := range dirs(".", "") {
+			for _, region := range dirs(acct, "") {
+				for _, rel := range dirs(region, Unfinished) {
 					g := cwGroup{top: top, rel: rel}
 					g.Kind = "cloudwatch"
 					g.Path = filepath.Join(cacheDir, top, filepath.FromSlash(rel))
 					parts := strings.Split(rel, "/")
-					g.Name = "cloudwatch:" + groupName(parts[2]) + " (" + parts[0] + ", " + parts[1]
+					folder, unfinished := strings.CutPrefix(parts[2], Unfinished)
+					g.Name = "cloudwatch:" + groupName(folder) + " (" + parts[0] + ", " + parts[1]
 					if top == "cloudwatch-enc" {
 						g.Name += ", encrypted"
+					}
+					if unfinished {
+						g.Name += ", left by a cache decrypt that was cut short"
 					}
 					g.Name += ")"
 					for _, f := range stateFiles {

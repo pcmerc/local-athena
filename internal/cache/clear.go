@@ -50,7 +50,7 @@ type GroupMatch struct {
 func (o *ClearOptions) group(rel string) bool {
 	parts := strings.Split(rel, "/") // account/region/group
 	return o.All || slices.ContainsFunc(o.Groups, func(g GroupMatch) bool {
-		return (g.Region == "" || g.Region == parts[1]) && g.Folder(parts[2])
+		return (g.Region == "" || g.Region == parts[1]) && g.Folder(strings.TrimPrefix(parts[2], Unfinished))
 	})
 }
 

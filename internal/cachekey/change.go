@@ -111,6 +111,29 @@ func PlanChange(from, to *Flag, target string, look bool) (*Change, error) {
 	return c, nil
 }
 
+// Keys are the keys that what is encrypted already may have: f's, or, for the
+// keychain, any that it has had. None is made.
+func (f *Flag) Keys() ([]string, error) {
+	if f.Own() {
+		key, _, err := f.Key()
+		return []string{key}, err
+	}
+	var out []string
+	for _, account := range []string{Account, NextAccount, PreviousAccount} {
+		key, err := entry(account)
+		if err != nil {
+			return nil, err
+		}
+		if key != "" {
+			out = append(out, key)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("there is no key in this machine's keychain: say which key it is with --encrypt-cache=env:NAME or --encrypt-cache=file:PATH")
+	}
+	return out, nil
+}
+
 // entry is a key in the keychain, "" for none.
 func entry(account string) (string, error) {
 	key, err := Keyring.Get(Service, account)

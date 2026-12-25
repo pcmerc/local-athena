@@ -71,6 +71,16 @@ func NewKey(cacheKey, purpose string) (*Key, error) {
 	return &Key{aead: aead, names: names, purpose: purpose}, nil
 }
 
+// Derive makes 32 bytes of the cache key, for a purpose whose encryption is
+// done elsewhere (in the web page, say): no key here is made the same way,
+// and the cache key can't be told from them.
+func Derive(cacheKey, purpose string) ([]byte, error) {
+	if cacheKey == "" {
+		return nil, errors.New("no key")
+	}
+	return hkdf.Key(sha256.New, []byte(cacheKey), []byte("local-athena"), "key for elsewhere: "+purpose, 32)
+}
+
 // Name is a file name for what is called name: always the same with this
 // key, and telling nothing of name without it.
 func (k *Key) Name(name string) string {

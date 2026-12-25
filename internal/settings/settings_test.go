@@ -183,3 +183,35 @@ func TestTakeOver(t *testing.T) {
 		t.Errorf("%q", b)
 	}
 }
+
+func TestUnseal(t *testing.T) {
+	dir := t.TempDir()
+	path, keys := filepath.Join(dir, "list.txt"), sealed.Keys{key(t, "b"), key(t, "a")}
+	if u, err := Unseal(path, keys, false); err != nil || u.Done+u.Locked != 0 {
+		t.Errorf("no file: %+v %v", u, err)
+	}
+	if err := (Seal{Key: key(t, "a")}).Write(path, nil, []byte("Jane Doe\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := Unseal(path, keys[:1], false); err != nil || u.Done != 0 || u.Locked != 1 || !IsSealed(path) {
+		t.Errorf("another key: %+v %v", u, err)
+	}
+	if u, err := Unseal(path, keys, true); err != nil || u.Done != 1 || !IsSealed(path) {
+		t.Errorf("a look: %+v %v", u, err)
+	}
+	if u, err := Unseal(path, keys, false); err != nil || u.Done != 1 || u.Locked+len(u.Left) != 0 {
+		t.Errorf("%+v %v", u, err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "Jane Doe\r\n" {
+		t.Errorf("%q %v", b, err)
+	}
+	if fi, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Errorf("%v %v", fi.Mode(), err)
+	}
+	if u, err := Unseal(path, keys, false); err != nil || u.Done+u.Locked != 0 {
+		t.Errorf("again: %+v %v", u, err)
+	}
+	if es, _ := os.ReadDir(dir); len(es) != 1 {
+		t.Errorf("left behind: %v", es)
+	}
+}

@@ -88,22 +88,11 @@ func (e *Engine) takeEvents(path string) (int, error) {
 	if e.uiEventsErr != "" {
 		return 0, errors.New("the encrypted events can't be read")
 	}
-	// One there already was taken over before, by a run that then ended. One
-	// that a run without the key has changed since is kept as well.
-	all := slices.Clone(e.uiEvents)
-	for _, ev := range was {
-		if slices.ContainsFunc(e.uiEvents, func(x Event) bool { x.ID = ev.ID; return sameEvent(x, ev) }) {
-			continue
-		}
-		if slices.ContainsFunc(e.uiEvents, func(x Event) bool { return x.ID == ev.ID }) {
-			ev.ID = newEventID()
-		}
-		all = append(all, ev)
+	all, err := addEvents(e.uiEvents, was)
+	if err != nil {
+		return 0, err
 	}
 	n := len(all) - len(e.uiEvents)
-	if len(all) > MaxEvents {
-		return 0, fmt.Errorf("with it there would be more than %d events; delete some, and start again", MaxEvents)
-	}
 	if n > 0 && !e.opts.LeavePlain {
 		if err := saveEvents(e.opts.EventsPath, all, e.opts.EventsKey); err != nil {
 			return 0, err
@@ -118,6 +107,45 @@ func (e *Engine) takeEvents(path string) (int, error) {
 	}
 	e.uiEvents = all
 	return n, nil
+}
+
+// addEvents is the events there are and those in was. One there already was
+// taken over before, by a run that then ended. One that was changed since, on
+// one side, is kept as well.
+func addEvents(there, was []Event) ([]Event, error) {
+	all := slices.Clone(there)
+	for _, ev := range was {
+		if slices.ContainsFunc(there, func(x Event) bool { x.ID = ev.ID; return sameEvent(x, ev) }) {
+			continue
+		}
+		if slices.ContainsFunc(there, func(x Event) bool { return x.ID == ev.ID }) {
+			ev.ID = newEventID()
+		}
+		all = append(all, ev)
+	}
+	if len(all) > MaxEvents {
+		return nil, fmt.Errorf("with it there would be more than %d events; delete some, and start again", MaxEvents)
+	}
+	return all, nil
+}
+
+// addSilences is addEvents for silences, whose IDs tell them apart.
+func addSilences(there, was []Silence) ([]Silence, error) {
+	all := slices.Clone(there)
+	for _, s := range was {
+		if !slices.ContainsFunc(there, func(x Silence) bool { return x.ID == s.ID }) {
+			all = append(all, s)
+		}
+	}
+	if len(all) > maxSilences {
+		return nil, fmt.Errorf("with it there would be more than %d silences; end some, and start again", maxSilences)
+	}
+	return all, nil
+}
+
+func sameSilence(a, b Silence) bool {
+	a.start, a.until, b.start, b.until = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+	return a == b
 }
 
 // sameEvent compares what is saved of two events: the text of their time, to
@@ -141,28 +169,20 @@ func (e *Engine) takeSilences(path string, now time.Time) (int, error) {
 	if e.silencesErr != "" {
 		return 0, errors.New("the encrypted silences can't be read")
 	}
-	all := slices.Clone(e.silences)
-	for _, s := range was {
-		if !slices.ContainsFunc(e.silences, func(x Silence) bool { return x.ID == s.ID }) {
-			all = append(all, s)
-		}
+	all, err := addSilences(e.silences, was)
+	if err != nil {
+		return 0, err
 	}
 	n := len(all) - len(e.silences)
-	if len(all) > maxSilences {
-		return 0, fmt.Errorf("with it there would be more than %d silences; end some, and start again", maxSilences)
-	}
 	if n > 0 && !e.opts.LeavePlain {
-		if err := saveSilences(e.opts.SilencesPath, all, e); err != nil {
+		if err := saveSilences(e.opts.SilencesPath, all, e.opts.EventsKey); err != nil {
 			return 0, err
 		}
 		got, _, err := readSilences(e.opts.SilencesPath, e.opts.EventsKey, now)
 		if err != nil {
 			return 0, err
 		}
-		if !slices.EqualFunc(got, all, func(a, b Silence) bool {
-			a.start, a.until, b.start, b.until = time.Time{}, time.Time{}, time.Time{}, time.Time{}
-			return a == b
-		}) {
+		if !slices.EqualFunc(got, all, sameSilence) {
 			return 0, errors.New("the encrypted copy doesn't read the same")
 		}
 	}

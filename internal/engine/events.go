@@ -232,11 +232,16 @@ func readEvents(path string, key *sealed.Key) (out []Event, bad int, err error) 
 	if err == nil && key != nil {
 		b, err = key.Open(b)
 	}
-	var st eventStore
-	if err == nil {
-		err = json.Unmarshal(b, &st)
-	}
 	if err != nil {
+		return nil, 0, err
+	}
+	return parseEvents(b)
+}
+
+// parseEvents reads what saveEvents wrote, before any key.
+func parseEvents(b []byte) (out []Event, bad int, err error) {
+	var st eventStore
+	if err := json.Unmarshal(b, &st); err != nil {
 		return nil, 0, err
 	}
 	for _, ev := range st.Events {

@@ -80,7 +80,7 @@
         <form class="events-form" id="events-form">
           <label><span>Time <span class="muted">(UTC)</span></span><input type="datetime-local" id="ev-time" step="60" required></label>
           <label>What happened<input type="text" id="ev-label" maxlength="200" required autocomplete="off" placeholder="Deploy v1.4.2"></label>
-          <label><span>Note <span class="muted">(optional: what you saw, what you tried)</span></span><textarea id="ev-note" rows="3" maxlength="4000"
+          <label><span>Note <span class="muted">(optional: what you saw, what you tried)</span></span><textarea id="ev-note" rows="3" autocomplete="off" maxlength="4000"
             placeholder="5xx on /checkout from 14:02; rolled back at 14:09"></textarea></label>
           <div class="ev-btns"><button class="btn small" type="submit" id="ev-submit">Add event</button>
             <button class="btn ghost small hidden" type="button" id="ev-cancel">Cancel</button></div>
@@ -260,19 +260,20 @@
       <button role="tab" class="side-tab" data-pane="history">History</button>
     </div>
     <div class="side-pane" id="pane-tables">
-      <input class="filter" id="schema-filter" placeholder="Filter columns…" spellcheck="false">
+      <input class="filter" id="schema-filter" placeholder="Filter columns…" spellcheck="false" autocomplete="off">
       <div id="schema"></div>
       <div class="side-note" id="functions"></div>
     </div>
     <div class="side-pane hidden" id="pane-samples"><div id="samples"></div></div>
     <div class="side-pane hidden" id="pane-saved">
-      <input class="filter" id="saved-filter" placeholder="Filter saved queries…" spellcheck="false" aria-label="Filter saved queries">
+      <input class="filter" id="saved-filter" placeholder="Filter saved queries…" spellcheck="false" autocomplete="off" aria-label="Filter saved queries">
       <div id="saved"></div>
       <div class="side-note" id="saved-note"></div>
     </div>
     <div class="side-pane hidden" id="pane-history">
       <div id="history"></div>
       <button class="btn ghost small" id="clear-history">Clear history</button>
+      <div class="side-note" id="history-note"></div>
     </div>
   </aside>
 
@@ -386,10 +387,10 @@
   <div id="team-body"></div>
 </dialog>
 
-<form id="report-form" method="post" class="hidden">
+<form id="report-form" method="post" class="hidden" autocomplete="off">
   <input type="hidden" name="token"><input type="hidden" name="download">
 </form>
-<form id="export-form" method="post" action="/api/export" class="hidden">
+<form id="export-form" method="post" action="/api/export" class="hidden" autocomplete="off">
   <input type="hidden" name="token"><input type="hidden" name="sql"><input type="hidden" name="filename"><input type="hidden" name="redact">
 </form>
 <div class="menu sel-menu hidden" id="sel-menu" role="menu" aria-label="The stretch of time you dragged across">

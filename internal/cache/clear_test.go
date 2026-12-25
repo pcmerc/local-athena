@@ -160,6 +160,39 @@ func TestClearLeavesNoFolders(t *testing.T) {
 	}
 }
 
+// A log group's plain events that a cache decrypt was cut short writing are
+// listed, and go with the group and with age.
+func TestUnfinished(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	for name, remove := range map[string]func(dir string) error{
+		"cleared": func(dir string) error {
+			_, err := Clear(dir, ClearOptions{Plain: true, Groups: []GroupMatch{{Folder: func(s string) bool { return s == "~2Fapp" }}}})
+			return err
+		},
+		"old": func(dir string) error {
+			_, err := Prune(dir, PruneOptions{OlderThan: 30 * 24 * time.Hour, Now: now})
+			return err
+		},
+	} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, sinceFile), 1, now.Add(-100*24*time.Hour))
+		at := filepath.Join(dir, "cloudwatch", "1", "us-east-1", Unfinished+"~2Fapp")
+		write(t, filepath.Join(at, "2026", "a.gz"), 10, now)
+		other := filepath.Join(dir, "cloudwatch", "1", "us-east-1", ".other")
+		write(t, filepath.Join(other, "a.gz"), 10, now)
+		if err := os.Chtimes(at, now.Add(-40*24*time.Hour), now.Add(-40*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		list, err := List(dir)
+		if want := "cloudwatch:/app (1, us-east-1, left by a cache decrypt that was cut short)"; err != nil || len(list) != 1 || list[0].Name != want || list[0].Bytes != 10 {
+			t.Errorf("%+v, %v", list, err)
+		}
+		if err := remove(dir); err != nil || exists(at) || !exists(other) {
+			t.Errorf("%s: %v, it is there: %v, the other: %v", name, err, exists(at), exists(other))
+		}
+	}
+}
+
 // What another local-athena reads stays.
 func TestClearInUse(t *testing.T) {
 	dir, j := clearable(t)
