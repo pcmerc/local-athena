@@ -1,5 +1,5 @@
 "use strict";
-(() => {
+(async () => {
   // The API token comes in the link local-athena prints and opens
   // (…/#token=…); the page itself never carries it, so nothing that can
   // reach the port can read it from there. It is kept for this origin
@@ -26,6 +26,8 @@
     const t = tokenFromLink();
     if (!t || t === TOKEN) return;
     e.stopImmediatePropagation(); // the old token asks nothing more
+    // The link that this page couldn't open, nor keep, without a key.
+    if (store.state === "locked" && !location.hash) history.replaceState(null, "", new URL(e.oldURL).hash || location.pathname);
     location.reload();
   });
   // The new link opened in another tab: this one takes it too, if its own
@@ -52,10 +54,178 @@
     return n;
   };
   const fmtInt = (n) => (typeof n === "number" ? n.toLocaleString() : String(n));
-  const store = {
-    get(k, d) { try { return JSON.parse(localStorage.getItem("local-athena." + k)) ?? d; } catch { return d; } },
-    set(k, v) { try { localStorage.setItem("local-athena." + k, JSON.stringify(v)); } catch {} },
+  // ------------------------------------------------- what the page keeps
+  // Tabs, the queries run, filters and the like, between visits. With
+  // --encrypt-cache the page says data-keep="sealed" (see pagekey.go), and
+  // what can have something of the logs in it is encrypted first.
+  const SEALED = document.documentElement.dataset.keep === "sealed";
+  const KEEP = "local-athena.", KEEP_SEALED = KEEP + "sealed.";
+  const store = SEALED ? sealedStore() : {
+    state: "plain",
+    get(k, d) { try { return JSON.parse(localStorage.getItem(KEEP + k)) ?? d; } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(KEEP + k, JSON.stringify(v)); } catch {} },
+    async written() {},
   };
+  if (SEALED) await store.open(); // nothing waits without
+
+  // sealedStore keeps things encrypted, with AES-GCM and a key that the page
+  // has in memory only, from local-athena. They are read once, when the page
+  // opens, and written as they change. Its state is
+  //   "open";
+  //   "locked": no key, as the link or the sign-in isn't taken or
+  //     local-athena isn't answering. What is there is left alone, and the
+  //     page loads again once that is over;
+  //   "memory": the browser has no encryption here (a plain-HTTP address
+  //     other than this computer's own), so things last as long as the page.
+  function sealedStore() {
+    // Settings that say nothing of the logs stay as they are.
+    const PLAIN = ["textSize", "view", "redact", "auto-refresh", "deploys", "changes", "health", "replayTool"];
+    // Where each tab of the browser is, which is that tab's own.
+    const areaOf = (k) => (k === "links" ? sessionStorage : localStorage);
+    const kept = new Map(), unwritten = new Set(); // JSON, by name
+    const enc = new TextEncoder(), dec = new TextDecoder();
+    let key = null, writing = null;
+
+    const toText = (b) => {
+      let s = "";
+      for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+      return btoa(s);
+    };
+    const toBytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+    // Each is bound to its name, so that one can't stand in for another.
+    const how = (k, iv) => ({ name: "AES-GCM", iv, additionalData: enc.encode(KEEP_SEALED + k) });
+    async function seal(k, json) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const body = new Uint8Array(await crypto.subtle.encrypt(how(k, iv), key, enc.encode(json)));
+      const all = new Uint8Array(iv.length + body.length);
+      all.set(iv);
+      all.set(body, iv.length);
+      return toText(all);
+    }
+    // unseal is undefined for what another key made, or was changed.
+    async function unseal(k, text) {
+      try {
+        const all = toBytes(text);
+        const json = dec.decode(await crypto.subtle.decrypt(how(k, all.subarray(0, 12)), key, all.subarray(12)));
+        JSON.parse(json);
+        return json;
+      } catch { return undefined; }
+    }
+    const names = (area, prefix) => {
+      try { return Array.from({ length: area.length }, (_, i) => area.key(i)).filter((n) => n && n.startsWith(prefix)); } catch { return []; }
+    };
+    async function write() {
+      while (unwritten.size) {
+        const k = unwritten.values().next().value;
+        unwritten.delete(k);
+        try { areaOf(k).setItem(KEEP_SEALED + k, await seal(k, kept.get(k))); } catch {} // full: the page has it
+      }
+      writing = null;
+    }
+    // askKey is undefined when local-athena gives none, and null when the
+    // browser can't use one here.
+    async function askKey() {
+      let raw;
+      try {
+        const res = await fetch("/api/page-key", { headers: { "X-Local-Athena-Token": TOKEN }, cache: "no-store", signal: AbortSignal.timeout(10000) });
+        if (!res.ok) return undefined; // the page's own requests say why
+        raw = toBytes((await res.json()).key);
+      } catch { return undefined; }
+      try { return await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]); } catch { return null; } finally { raw.fill(0); }
+    }
+    // Another tab of the browser changed one.
+    window.addEventListener("storage", async (e) => {
+      if (!key || !e.key || !e.newValue || !e.key.startsWith(KEEP_SEALED) || e.storageArea !== localStorage) return;
+      const k = e.key.slice(KEEP_SEALED.length), json = await unseal(k, e.newValue);
+      let now = null;
+      try { now = localStorage.getItem(e.key); } catch {}
+      if (json !== undefined && now === e.newValue && !unwritten.has(k)) kept.set(k, json);
+    });
+
+    // takePlain takes over what a run without --encrypt-cache kept, and
+    // deletes it there.
+    async function takePlain() {
+      const parse = (json) => { try { const v = JSON.parse(json); return Array.isArray(v) ? v : []; } catch { return []; } };
+      for (const n of names(localStorage, KEEP)) {
+        const k = n.slice(KEEP.length);
+        if (n === TOKEN_KEY || n.startsWith(KEEP_SEALED) || PLAIN.includes(k)) continue;
+        let was = localStorage.getItem(n);
+        try { JSON.parse(was); } catch { was = null; }
+        if (was !== null) {
+          const mine = kept.get(k);
+          // Tabs and queries of both are kept, and otherwise the encrypted.
+          if (mine === undefined) kept.set(k, was);
+          else if (k === "tabs") {
+            const have = parse(mine), sql = new Set(have.map((t) => t.sql));
+            kept.set(k, JSON.stringify(have.concat(parse(was).filter((t) => t && t.sql && !t.fromSample && !sql.has(t.sql)))));
+          } else if (k === "history") kept.set(k, JSON.stringify(parse(mine).concat(parse(was)).sort((a, b) => b.at - a.at).slice(0, 200)));
+          if (key) {
+            // There may be no room for both.
+            const text = await seal(k, kept.get(k));
+            try { localStorage.setItem(KEEP_SEALED + k, text); } catch {
+              localStorage.removeItem(n);
+              try { localStorage.setItem(KEEP_SEALED + k, text); } catch {}
+            }
+          }
+        }
+        localStorage.removeItem(n);
+      }
+    }
+
+    const s = {
+      state: "locked",
+      get(k, d) {
+        const json = PLAIN.includes(k) ? (() => { try { return localStorage.getItem(KEEP + k); } catch { return null; } })() : kept.get(k);
+        try { return JSON.parse(json) ?? d; } catch { return d; }
+      },
+      set(k, v) {
+        const json = JSON.stringify(v);
+        if (PLAIN.includes(k)) { try { localStorage.setItem(KEEP + k, json); } catch {} return; }
+        kept.set(k, json);
+        if (s.state !== "open") return;
+        unwritten.add(k);
+        writing = writing || write();
+      },
+      // written waits for what is being written, before the page goes.
+      async written() { await writing; },
+      async open() {
+        const got = await askKey();
+        if (got === undefined) return;
+        key = got;
+        try {
+          if (key) {
+            for (const area of [localStorage, sessionStorage]) {
+              for (const n of names(area, KEEP_SEALED)) {
+                const k = n.slice(KEEP_SEALED.length);
+                if (areaOf(k) !== area) continue;
+                const json = await unseal(k, area.getItem(n));
+                if (json !== undefined) kept.set(k, json);
+              }
+            }
+          }
+          await takePlain();
+        } catch {} // no storage at all
+        s.state = key ? "open" : "memory";
+      },
+      // renew is for once local-athena answers again: its key may have
+      // changed meanwhile (cache rekey), and then all is written anew.
+      async renew() {
+        if (s.state !== "open") return;
+        const got = await askKey();
+        if (!got) return;
+        await writing;
+        key = got;
+        for (const k of kept.keys()) unwritten.add(k);
+        writing = writing || write();
+      },
+    };
+    return s;
+  }
+  // loadAgain loads the page again, once what it keeps is written.
+  async function loadAgain() {
+    await store.written();
+    location.reload();
+  }
 
   async function api(path, body, signal, method) {
     const opts = { headers: { "X-Local-Athena-Token": TOKEN }, signal };
@@ -67,7 +237,7 @@
     if (method) opts.method = method;
     let res;
     try { res = await fetch(path, opts); } catch (e) { throw offline(e, signal); }
-    answered();
+    answered(res);
     let data;
     try { data = await res.json(); } catch { data = { error: res.statusText } }
     if (!res.ok) {
@@ -83,8 +253,22 @@
   function tokenBanner(msg, kind) {
     const b = $("token-banner");
     if (msg) b.textContent = msg.charAt(0).toUpperCase() + msg.slice(1) + ".";
-    if (kind === "sso") b.append(" ", el("a", { class: "btn small", href: "/sso/login", text: "Sign in" }));
+    if (kind === "sso") {
+      const a = el("a", { class: "btn small", href: "/sso/login", text: "Sign in" });
+      // Without a key the link that was opened can't be kept here for
+      // afterwards: local-athena keeps it with the sign-in.
+      if (store.state === "locked" && location.hash.length > 1) a.addEventListener("click", signInBack);
+      b.append(" ", a);
+    }
     b.classList.remove("hidden");
+  }
+
+  async function signInBack(e) {
+    e.preventDefault();
+    try {
+      const { url } = await api("/sso/login", { back: location.hash });
+      location.assign(url);
+    } catch (err) { tokenBanner(err.message.replace(/\.$/, ""), "sso"); }
   }
 
   // ---------------------------------------------------------- connection
@@ -106,8 +290,11 @@
     return err;
   }
   // answered: a request got an answer while the bar was up, so the bar
-  // checks now rather than at its next try.
-  function answered() {
+  // checks now rather than at its next try. And if local-athena was started
+  // again with --encrypt-cache, a page from before that loads again, to
+  // encrypt what it keeps.
+  function answered(res) {
+    if (!SEALED && res.headers.get("X-Local-Athena-Keep") === "sealed") loadAgain();
     conn.lastAnswer = Date.now();
     if (conn.down && !conn.probing) nextProbe(true);
   }
@@ -185,11 +372,13 @@
   // catchUp brings the page up to date after a time it couldn't reach
   // local-athena, which may have restarted in between, on other logs.
   async function catchUp() {
+    if (store.state === "locked") return location.reload(); // with what was kept
     try {
       await Promise.all([loadInfo(), loadSchema()]);
     } catch {
       return; // gone again: the bar is back
     }
+    if (SEALED) store.renew();
     dataGen = info.stats.generation;
     $("token-banner").classList.add("hidden");
     if ($("error").dataset.startup) {
@@ -219,7 +408,7 @@
       res = await fetch(path, { method: "POST", signal, body: JSON.stringify(body),
         headers: { "X-Local-Athena-Token": TOKEN, "Content-Type": "application/json" } });
     } catch (e) { throw offline(e, signal); }
-    answered();
+    answered(res);
     if (!res.ok) {
       let data;
       try { data = await res.json(); } catch { data = { error: res.statusText } }
@@ -1194,6 +1383,8 @@
     }
   }
   $("clear-history").addEventListener("click", () => { store.set("history", []); renderHistory(); });
+  $("history-note").textContent = store.state === "open" ? "The browser keeps these, your SQL tabs and your filters encrypted: they open only while local-athena runs, with your link or sign-in." :
+    store.state === "memory" ? "These, your SQL tabs and your filters last until you close or reload this page: the browser can encrypt what it keeps only at an https:// address or on this computer (localhost)." : "";
 
   // --------------------------------------------------------------- saved
   // Saved queries are .sql files in a folder on this machine (--queries),
@@ -1721,6 +1912,7 @@
   // The address bar carries the view, so a reload, a bookmark or a link
   // pasted to someone else opens the same dashboard:
   //   #dashboard&table=alb_logs&from=2026-12-02T14:00Z&to=2026-12-02T15:00Z&status=5xx
+  // (with SEALED only the start of it: see links.)
   // Links come from other people, so only known keys are read, and each
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
@@ -1817,7 +2009,44 @@
     if (t) for (const k of ["table", "id", "time", "client"]) if (t[k]) parts.push(k + "=" + linkEnc(k === "time" ? t[k].replace(" ", "T") : t[k]));
     return "#" + parts.join("&");
   }
-  const startLink = readLink(location.hash);
+  // With SEALED the bar has only the view, #dashboard say, as browsers write
+  // down each address in their history. The whole link is among links, by a
+  // name that the browser's own entry (history.state) has, so that Back and
+  // a reload find it; and those are kept as the rest is, encrypted, for this
+  // tab of the browser.
+  const links = new Map(SEALED ? Object.entries(store.get("links", {})) : []);
+  const here = () => (SEALED && history.state && typeof history.state.at === "string" ? history.state.at : "");
+  const LINKS_KEPT = 100;
+  // showLink puts h in the address bar: as a new entry of the browser's
+  // history, which gets state, or else in place of the one there.
+  function showLink(h, state) {
+    if (!SEALED) {
+      if (state) history.pushState(state, "", h);
+      else if (location.hash !== h) history.replaceState(history.state, "", h);
+      return;
+    }
+    if (store.state === "locked") return; // it is all there is of the link
+    const m = /^#([a-z]+)/.exec(h), bare = "#" + (m[1] === "report" ? "reports" : m[1]);
+    let at = state ? "" : here();
+    if (at && links.get(at) === h && location.hash === bare) return;
+    at = at || "v" + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+    links.delete(at);
+    links.set(at, h);
+    while (links.size > LINKS_KEPT) links.delete(links.keys().next().value);
+    store.set("links", Object.fromEntries(links));
+    if (state) history.pushState({ ...state, at }, "", bare);
+    else history.replaceState({ ...history.state, at }, "", bare);
+  }
+  // go opens a link of the page's own, as clicking it does.
+  function go(h) {
+    if (!SEALED) { location.hash = h; return; }
+    showLink(h, {});
+    openLink(readLink(h));
+  }
+
+  const startHash = here() ? links.get(here()) || "" : location.hash;
+  const startLink = readLink(startHash);
+  if (SEALED && startLink) showLink(startHash);
   let traceReq = startLink && startLink.view === "trace" ? startLink.trace : cleanTrace(store.get("trace", null));
   let clientReq = startLink && startLink.view === "client" ? startLink.client : cleanClient(store.get("client", ""));
   // The report on show, "" for the list of them. It is kept for as long as
@@ -1857,12 +2086,23 @@
   function writeLink() {
     const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : view === "client" ? clientLink(clientReq) :
       view === "report" ? (reportReq || reportLinked ? "#report=" + reportReq : "#reports") : dashLink(dash, linkMarks);
-    if (location.hash !== h) history.replaceState(history.state, "", h);
+    showLink(h);
   }
   // A link pasted into the address bar of an open page.
   window.addEventListener("hashchange", () => {
+    if (here()) return; // one of the page's own: below
     const link = readLink(location.hash);
     if (!link) return writeLink();
+    openLink(link);
+  });
+  // Back and Forward, where the bar doesn't say all.
+  window.addEventListener("popstate", () => {
+    if (!here()) return;
+    const link = readLink(links.get(here()));
+    if (link) openLink(link);
+    else setView((readLink(location.hash) || { view }).view);
+  });
+  function openLink(link) {
     if (link.marks && JSON.stringify(link.marks) !== JSON.stringify(linkMarks)) {
       linkMarks = link.marks;
       if (dashData && view === "dashboard") { renderCharts(); renderEvents(); }
@@ -1885,7 +2125,7 @@
       keepReport();
     }
     setView(link.view);
-  });
+  }
   // Copy link: the exact time range on show, so the link shows the same
   // minutes later on and to someone with more recent logs.
   $("dash-link").addEventListener("click", async () => {
@@ -5125,7 +5365,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   $("hide-close").addEventListener("click", () => hideDlg.close());
   hideDlg.addEventListener("click", (e) => { if (e.target === hideDlg) hideDlg.close(); }); // the backdrop
   // The page still has the path in it: in results, in the other views.
-  hideDlg.addEventListener("close", () => { if (hidMore) location.reload(); });
+  hideDlg.addEventListener("close", () => { if (hidMore) loadAgain(); });
   const canHide = () => !!(info && info.hide_paths && info.hide_paths.can_add);
   const canHideThis = (v) => canHide() && v != null && v !== "" && v !== "-" && v !== "/" && !String(v).includes("{hidden}");
   // With the addresses hidden (a line saying addresses), a client is a
@@ -5212,7 +5452,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         done.disabled = false;
         done.focus();
         if (hidMore && !hideDlg.open) { // closed meanwhile
-          location.reload();
+          loadAgain();
           return;
         }
         // The list with the new one; without it, the message says enough.
@@ -5264,7 +5504,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hidMore = true;
         forgetHidden();
         if (!hideDlg.open) { // closed meanwhile
-          location.reload();
+          loadAgain();
           return;
         }
         for (const gone of [...body.querySelectorAll(".hide-picks, .hide-find, .hide-kinds, .hide-preview, .hide-after")]) gone.remove();
@@ -5458,6 +5698,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     dashHistory = [];
     clientReq = "";
     store.set("client", "");
+    if (SEALED) {
+      for (const at of [...links.keys()]) if (at !== here()) links.delete(at); // what Back goes to
+      store.set("links", Object.fromEntries(links));
+    }
     if (!Object.keys(dash.filter).length) return;
     dash = { ...dash, filter: {} };
     saveDash();
@@ -6314,7 +6558,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     traceReq = t;
     store.set("trace", t);
     traceStale = true;
-    if (push) history.pushState({ la: 1 }, "", traceLink(t));
+    if (push) showLink(traceLink(t), { la: 1 });
     setView("trace");
   }
 
@@ -6754,7 +6998,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     clientReq = ip;
     store.set("client", ip);
     clientStale = true;
-    if (push) history.pushState({ la: 1 }, "", clientLink(ip));
+    if (push) showLink(clientLink(ip), { la: 1 });
     setView("client");
   }
   function renderClientControls() {
@@ -6996,7 +7240,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }));
       const body = el("tbody", {}, ...rows.map((r) => {
         // A link, so that Back, a new tab and the keyboard work as for any.
-        const a = el("a", { href: "#report=" + r.name, text: isoMin(new Date(r.at)), title: r.name });
+        const a = el("a", { href: "#report=" + r.name, text: isoMin(new Date(r.at)), title: r.name, onclick: (e) => {
+          if (!SEALED || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          go("#report=" + r.name);
+        } });
         return el("tr", { onclick: (e) => { if (!e.target.closest("a, button") && !String(window.getSelection()).length) a.click(); } },
           el("td", { class: "when" }, a), el("td", { class: "wrap", text: r.table || r.name }), el("td", { class: "wrap" + (r.rule ? "" : " null"), text: r.rule || "–" }),
           el("td", { class: "when", text: reportSpan(r) }), el("td", { class: "n", text: fmtBytes(r.size) }),
@@ -7030,7 +7278,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (failed && !(list && reportsData && !reportsData.reports.some((x) => x.name === r.name))) {
       $("report-error").textContent = failed;
       $("report-error-wrap").classList.remove("hidden");
-    } else if (reportReq === r.name) location.hash = "#reports";
+    } else if (reportReq === r.name) go("#reports");
     else if (list) $("reports-filter").focus();
   }
   $("report-delete").addEventListener("click", () => {
@@ -7044,7 +7292,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     renderReports();
   });
   $("reports-filter").addEventListener("input", renderReports);
-  $("report-all").addEventListener("click", () => { location.hash = "#reports"; });
+  $("report-all").addEventListener("click", () => go("#reports"));
   function sendReportForm(target, download) {
     const f = $("report-form");
     f.action = "/api/reports/" + encodeURIComponent(reportReq);
@@ -7195,7 +7443,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   setTextSize(store.get("textSize", "default"), false);
 
   // --------------------------------------------------------------- views
-  let view = startLink ? startLink.view : store.get("view", "dashboard");
+  let view = startLink ? startLink.view : here() && readLink(location.hash) ? readLink(location.hash).view : store.get("view", "dashboard");
   if (view === "report" && reportOver) view = "dashboard";
   if (startLink) store.set("view", view); // for after signing in, which loads the page again
   function setView(v) {

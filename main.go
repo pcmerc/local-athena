@@ -88,7 +88,7 @@ Usage:
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download [LISTS]...           fetch crawler and cloud IP ranges, and known-bad and Tor exit lists
   local-athena whois <ip>...                          who holds an address: network, organization, abuse contact (asks its registry)
-  local-athena cache [prune | clear | rekey]          list what is cached, or remove what has not been used, one source's or all of it; change its key
+  local-athena cache [prune | clear | rekey | decrypt] list what is cached, or remove what has not been used, one source's or all of it; change its key, or turn its encryption off
   local-athena team add|list|link|rights|revoke|log   who the web UI is shared with in team mode (--team)
   local-athena token reset                            a new link token for --keep-token; the old link stops working
   local-athena queries export FOLDER|-                write your saved queries as .sql files, or print them; from an encrypted cache too
@@ -359,7 +359,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.dbPath, "db", "", "DuckDB file to cache parsed logs in (default: one per source under --cache-dir)")
 	fs.BoolVar(&c.noCache, "no-cache", false, "keep parsed logs in memory only; every start re-reads every file")
 	fs.BoolVar(&c.lazy, "lazy", false, "do not import: parse the files on every query (no cache, slower queries)")
-	fs.Var(&c.encrypt, "encrypt-cache", "encrypt the cache (AES-256-GCM, DuckDB's own encryption) and read s3:// logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, the reports kept with alerts (--alert-report-dir), the patterns to hide, the allowlist, the team list and its access log are encrypted too, and the plain ones from before are taken over; a file or --queries folder of your own that a flag names stays as it is. Alone, the key is made the first time and kept in this machine's keychain; --encrypt-cache=env:NAME or =file:PATH gives a key of your own (32 characters or more), which local-athena never stores. Fetches DuckDB's signed httpfs extension the first time")
+	fs.Var(&c.encrypt, "encrypt-cache", "encrypt the cache (AES-256-GCM, DuckDB's own encryption) and read s3:// logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, the reports kept with alerts (--alert-report-dir), the patterns to hide, the allowlist, the team list and its access log, and what the browser keeps of the page, are encrypted too, and the plain ones from before are taken over (local-athena cache decrypt turns it all back); a file or --queries folder of your own that a flag names stays as it is. Alone, the key is made the first time and kept in this machine's keychain; --encrypt-cache=env:NAME or =file:PATH gives a key of your own (32 characters or more), which local-athena never stores. Fetches DuckDB's signed httpfs extension the first time")
 	fs.BoolVar(&c.rebuild, "rebuild", false, "throw away the cache and import every file again")
 	fs.StringVar(&c.logFormat, "log-format", "", "read every file as this kind of log instead of detecting it: "+strings.Join(logformat.Names(), ", "))
 	fs.StringVar(&c.webFormat, "web-log-format", "", "how web server logs are laid out: your nginx `log_format` or Apache LogFormat (as in the config file, quotes and all), or "+strings.Join(logformat.WebPresets(), ", ")+" (default: combined and common, as found)")
@@ -390,7 +390,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; a kind of log first (nlb, alb-conn, alb-health, tgw, resolver, cloudtrail or cloudwatch) is an objective for those logs: 'nlb availability=99.9%' (TLS handshakes that succeed), 'cloudwatch availability=99%' (Lambda runs that don't fail), 'cloudwatch latency=p95<3s'; key=value before the objective makes it for that part of the logs alone: 'cloudwatch function=checkout availability=99%', 'group=app/web/50dc6c495c0c9188 availability=99.9%' (one load balancer); the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
 	fs.Var(&c.notify, "notify", "with --alert or --digest: also send each alert, and when it resolves, to this `destination`: a Slack, Teams or Discord webhook, or any other HTTPS URL as JSON (slack:, teams:, discord: or json: in front picks); pagerduty:KEY, opsgenie:KEY (pagerduty-eu:, opsgenie-eu:); or email:ADDRESS,... through the mail server in $LOCAL_ATHENA_SMTP_HOST. env:NAME in place of the URL or key reads it from that environment variable, out of your shell history; repeat for more")
-	fs.StringVar(&c.alertReport, "alert-report", "", "with --follow and --alert, --slo or --digest: make the incident report the page's Report menu saves for each alert, when it starts and when it resolves, and for each table of the digest, and attach it to what --notify email: sends; `full`, with everything as logged, or redacted, as the page's redacted reports are; add ,md for Markdown instead of a page. The other destinations' messages link to the report, or name its file, with --alert-report-dir")
+	fs.StringVar(&c.alertReport, "alert-report", "", "with --follow and --alert, --slo or --digest: make the incident report the page's Report menu saves for each alert, when it starts and when it resolves, and for each table of the digest, and attach it to what --notify email: sends; `full`, with everything as logged, or redacted, as the page's redacted reports are; add ,md for Markdown instead of a page, and ,link for mail to link to the report instead, which takes --alert-report-dir and --alert-link or --team. With --encrypt-cache mail links to it wherever it can, unless you add ,attach. The other destinations' messages link to the report, or name its file, with --alert-report-dir")
 	fs.StringVar(&c.alertReportDir, "alert-report-dir", "", "with --alert-report: keep the reports in this `folder` (made if it isn't there), which the web UI lists, and link to each in the messages, or name it where they have no link (see --alert-link); --encrypt-cache encrypts them, and local-athena reports exports them")
 	fs.StringVar(&c.alertReportKeep, "alert-report-keep", "off", "with --alert-report-dir: remove each report from the folder once it is this old, an `age` such as 30d or 12h; only files named as reports are go, incident-….html and .md (off keeps every one)")
 	fs.StringVar(&c.alertLink, "alert-link", "", "with --notify: the web UI's `address` as those who get the messages reach it, such as https://athena.example.com:8643/: each alert and digest then links to the dashboard there, at the moment and the table it is about, and to the report --alert-report-dir kept of it; or off (default: the team address, with --team). The links hold no token: people open them with their own link or sign-in")
@@ -1220,7 +1220,7 @@ func runMain(args []string, mode string) error {
 		// A web UI may have the encrypted ones open next to a command.
 		opts.LeavePlain = c.once()
 	} else if !c.once() && (isFile(notes+".sealed") || isFile(notes+".silences.sealed")) {
-		eprintln("note: the events, notes and silences added with --encrypt-cache are encrypted: this run, without it, doesn't have them.")
+		eprintln("note: the events, notes and silences added with --encrypt-cache are encrypted: this run, without it, doesn't have them. To have them in plain text for good: local-athena cache decrypt")
 	}
 	if c.report {
 		opts.OnAlert = nil // the events here are in the report
@@ -1446,6 +1446,7 @@ func runMain(args []string, mode string) error {
 		return k.Age, k.Bytes, err
 	}
 	srv.MetricsToken, srv.Version = metricsToken, version
+	srv.PageKey = enc.pageKeys()
 	srv.Reports = reports.served()
 	srv.ReportKeep, srv.ReportRule = reportSpec.keep, reportRules(c.alerts)
 	switch strings.ToLower(strings.TrimSpace(c.whois)) {
@@ -1590,6 +1591,9 @@ func runMain(args []string, mode string) error {
 		}
 		if reports != nil {
 			eprintln(reports.text())
+			if s := reports.plainMail(enc != nil); s != "" {
+				eprintln(s)
+			}
 		}
 		if digest != nil {
 			eprintf("Daily digest at %s, next on %s.\n", digest, digest.next(time.Now()).Format("Mon 2 Jan 15:04 MST"))
@@ -1866,6 +1870,7 @@ const cacheUsage = `Usage:
   local-athena cache clear <source>... | --all [--dry-run] [--yes]
                                             remove what is cached of a source, or all of it, however lately it was used
   local-athena cache rekey [--to KEY]       change the key of what --encrypt-cache encrypted
+  local-athena cache decrypt                turn --encrypt-cache off: put what it encrypted in plain text again
 
 Every run marks the cache of the source it reads as used, and at start
 removes what no run has used for --cache-max-age (30 days unless set).
@@ -1883,6 +1888,8 @@ func runCache(args []string) error {
 			return runCacheClear(args[1:])
 		case "rekey":
 			return runCacheRekey(args[1:])
+		case "decrypt":
+			return runCacheDecrypt(args[1:])
 		}
 	}
 	prune := len(args) > 0 && args[0] == "prune"

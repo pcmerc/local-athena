@@ -25,7 +25,8 @@
 #            local-athena doesn't start (see "An encrypted cache with Docker Compose" in the README). To
 #            make one:
 #            echo "LOG_CACHE_KEY=$(openssl rand -base64 32)" >> .env
-#            Don't just put another one here later: cache rekey changes the key (see there too)
+#            Don't just put another one here later, or take it out: cache rekey changes the key, and
+#            cache decrypt turns encryption off (see there too)
 #   ROUTES   a file on this machine of your app's routes, which the dashboard groups paths by
 #   IMAGE    image to run (default ghcr.io/pcmerc/local-athena:latest; pin one like :0.4)
 #
@@ -58,7 +59,9 @@
 #   MAINTENANCE   windows when alerts aren't sent: Sun 02:00-04:00 Europe/Berlin
 #   ALERT_LINK    where the messages' links open the dashboard and the reports kept: http://localhost:8642/
 #                 for you alone; with TEAM, TEAM_URL unless you say otherwise
-#   ALERT_REPORT  make an incident report for each: redacted, or full. Mail has it attached
+#   ALERT_REPORT  make an incident report for each: redacted, or full. Mail has it attached, or with
+#                 redacted,link a link to it, given REPORTS and TEAM_URL or ALERT_LINK. With LOG_CACHE_KEY
+#                 mail links to it wherever it can; redacted,attach has it attached all the same
 #   REPORTS       a folder on this machine to keep those reports in, such as ./reports. On Linux, make it
 #                 first, for your group to share with the container, and say which group that is:
 #                   mkdir -p reports && chmod 2770 reports && echo "REPORTS_GROUP=$(id -g)" >> .env

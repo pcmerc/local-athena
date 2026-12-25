@@ -594,6 +594,76 @@ func Rekey(ctx context.Context, dir string, c *sealed.Change, look bool) (n map[
 	return n, nil
 }
 
+// Unseal puts the encrypted reports in dir in plain text for good, those that
+// one of keys opens: each is written under its name, with its time, that is
+// read back, and the encrypted one is deleted. Where there is a plain one of
+// the name already, the newer of the two is kept, as when one is written
+// again. With look nothing is written.
+func Unseal(ctx context.Context, dir string, keys sealed.Keys, look bool) (u sealed.Unsealed, err error) {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return u, nil
+	}
+	if err != nil {
+		return u, err
+	}
+	defer root.Close()
+	var all []string
+	if err := files(ctx, root, func(file string) {
+		if sealedName.MatchString(file) {
+			all = append(all, file)
+		}
+	}); err != nil {
+		return u, err
+	}
+	for _, file := range all {
+		if err := ctx.Err(); err != nil {
+			return u, err
+		}
+		switch err := unsealFile(root, dir, file, keys, look); {
+		case errors.Is(err, fs.ErrNotExist): // deleted meanwhile, or no file
+		case errors.Is(err, sealed.ErrKey):
+			u.Locked++
+		case err != nil:
+			u.Left = append(u.Left, fmt.Sprintf("the report in %s: %v", file, err))
+		default:
+			u.Done++
+		}
+	}
+	return u, nil
+}
+
+func unsealFile(root *os.Root, dir, file string, keys sealed.Keys, look bool) error {
+	var r Report
+	var text string
+	err := sealed.ErrKey
+	for _, k := range keys {
+		if r, text, err = readSealed(root, k, file); !errors.Is(err, sealed.ErrKey) {
+			break
+		}
+	}
+	if err != nil || look {
+		return err
+	}
+	if fi, err := root.Lstat(r.Name); err != nil || fi.ModTime().Before(r.At) {
+		if _, err := WriteFile(dir, r.Name, []byte(text)); err != nil {
+			return err
+		}
+		got, err := root.ReadFile(r.Name)
+		if err != nil {
+			return err
+		}
+		if string(got) != text {
+			root.Remove(r.Name) // as the newer of the two it would be kept
+			return errors.New("the plain copy doesn't read the same")
+		}
+		if err := root.Chtimes(r.Name, r.At, r.At); err != nil {
+			return err
+		}
+	}
+	return root.Remove(file)
+}
+
 func rekeyFile(root *os.Root, dir, file string, c *sealed.Change, look bool) (sealed.State, error) {
 	if _, _, err := readSealed(root, c.To(), file); err == nil {
 		return sealed.New, nil

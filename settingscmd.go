@@ -105,7 +105,7 @@ func settingsProblem(flagName, off, path string, err error) error {
 	name := strings.TrimPrefix(flagName, "--")
 	switch {
 	case errors.Is(err, settings.ErrLocked):
-		return fmt.Errorf("%s: %w. Or, to %s, %s off. To have it in plain text again, print it to a file and put that in its place: local-athena settings print %s --encrypt-cache", flagName, err, off, flagName, name)
+		return fmt.Errorf("%s: %w. Or, to %s, %s off. To turn encryption off for good: local-athena cache decrypt", flagName, err, off, flagName)
 	case errors.Is(err, sealed.ErrKey):
 		return fmt.Errorf("%s: %w: give the --encrypt-cache that it was encrypted with. Or, to %s, %s off", flagName, err, off, flagName)
 	case settings.IsSealed(path):

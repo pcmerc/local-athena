@@ -239,6 +239,13 @@ jobs:
           docker compose stop
           docker compose run --rm -T local-athena cache clear --all --yes
           grep -q "Nothing cached yet" <<< "$(cached)"
+          # Turned off again, it starts without the key, with all that was there.
+          docker compose run --rm -T local-athena cache decrypt --dry-run
+          if LOG_CACHE_KEY='' saved; then exit 1; fi
+          docker compose run --rm -T local-athena cache decrypt --yes
+          LOG_CACHE_KEY=''
+          grep -q "saved query: before the key" <<< "$(saved)"
+          docker compose run --rm -T local-athena -e 'SELECT count(*) FROM alb_logs'
           docker compose down -v
       - name: Team mode in docker-compose.yml
         env:

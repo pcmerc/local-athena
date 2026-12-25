@@ -91,6 +91,10 @@ type Server struct {
 	// SSO, if set, signs teammates in with an identity provider on the
 	// team address (--sso-issuer; see sso.go).
 	SSO *sso.Provider
+	// PageKey, if set, has the page encrypt what it keeps in the browser
+	// (--encrypt-cache; see pagekey.go): it gives the 32 bytes of the key,
+	// the owner's for "" and else the teammate's of that name.
+	PageKey func(who string) ([]byte, error)
 
 	token    atomic.Pointer[string] // set by SetToken, in place of Token
 	bindHost string
@@ -238,6 +242,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("GET /style.css", s.asset("static/style.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /favicon.svg", s.asset("static/favicon.svg", "image/svg+xml"))
 	mux.HandleFunc("GET /api/info", s.api(anyone, s.info))
+	mux.HandleFunc("GET /api/page-key", s.api(anyone, s.pageKey))
 	mux.HandleFunc("GET /api/schema", s.api(anyone, s.schema))
 	mux.HandleFunc("GET /api/progress", s.api(canSQL, s.progress))
 	mux.HandleFunc("GET /api/status", s.api(anyone, s.status))
@@ -290,6 +295,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("DELETE /api/queries/{name}", s.api(canQueries, s.deleteQuery))
 	if !owner && s.SSO != nil {
 		mux.HandleFunc("GET /sso/login", s.ssoLogin)
+		mux.HandleFunc("POST /sso/login", s.ssoLoginBack)
 		mux.HandleFunc("GET /sso/callback", s.ssoCallback)
 		mux.HandleFunc("POST /api/signout", s.api(anyone, s.signOut))
 	}
@@ -361,6 +367,9 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		// they opened nor embed its responses.
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		if s.PageKey != nil {
+			w.Header().Set(keepHeader, "sealed")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -375,6 +384,9 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
+	}
+	if s.PageKey != nil {
+		b = marked(b)
 	}
 	// The page holds no token: anyone who can reach the port can load it.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

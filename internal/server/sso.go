@@ -22,7 +22,10 @@ import (
 //
 //   - GET /sso/login starts a sign-in: a state in a cookie of its own
 //     (HttpOnly, Secure, SameSite=Lax, for /sso/ only, ten minutes), and
-//     the browser sent to the provider with PKCE and a nonce;
+//     the browser sent to the provider with PKCE and a nonce. POST does the
+//     same for a page that can't keep the link it was opened with meanwhile
+//     (see pagekey.go): it says where to send the browser, and the link is
+//     what the page opens with afterwards;
 //   - GET /sso/callback finishes it, once, in the browser that started it:
 //     the ID token is checked (see package sso), its address looked up on
 //     the team list, and the first account that signs in as an address is
@@ -70,23 +73,56 @@ func (s *Server) sessionCaller(token string) (c caller, ok, ended bool) {
 
 // ssoLogin starts a sign-in.
 func (s *Server) ssoLogin(w http.ResponseWriter, r *http.Request) {
-	ip, now := clientIP(r), time.Now()
-	if s.badLinks.held(ip, now) || s.ssoStarts.held(ip, now) {
-		ssoPage(w, http.StatusTooManyRequests, "Too many sign-ins", "Too many sign-ins, or bad links, from your address: wait a minute and try again.")
+	authURL, bad := s.beginSSO(w, r, "")
+	if bad != nil {
+		ssoPage(w, bad.status, bad.title, bad.msg)
 		return
 	}
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+// ssoLoginBack starts a sign-in after which the page opens the link that
+// came with it, and answers with where to send the browser.
+func (s *Server) ssoLoginBack(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Back string `json:"back"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	authURL, bad := s.beginSSO(w, r, cleanBack(req.Back))
+	if bad != nil {
+		writeError(w, bad.status, bad.msg, "error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"url": authURL})
+}
+
+// ssoProblem is why a sign-in can't start.
+type ssoProblem struct {
+	status     int
+	title, msg string
+}
+
+// beginSSO starts a sign-in that ends at back: its cookie is set, and
+// authURL is where the browser goes.
+func (s *Server) beginSSO(w http.ResponseWriter, r *http.Request, back string) (authURL string, bad *ssoProblem) {
+	ip, now := clientIP(r), time.Now()
+	if s.badLinks.held(ip, now) || s.ssoStarts.held(ip, now) {
+		return "", &ssoProblem{http.StatusTooManyRequests, "Too many sign-ins", "Too many sign-ins, or bad links, from your address: wait a minute and try again."}
+	}
 	s.ssoStarts.add(ip, now)
-	state, authURL, err := s.SSO.Begin(r.Context())
+	state, authURL, err := s.SSO.Begin(r.Context(), back)
 	if err != nil {
 		if s.Verbose {
 			log.Printf("single sign-on: %v", err)
 		}
-		ssoPage(w, http.StatusBadGateway, "Single sign-on isn't working", "Single sign-on isn't working right now: "+err.Error()+". Tell the person running local-athena.")
-		return
+		return "", &ssoProblem{http.StatusBadGateway, "Single sign-on isn't working", "Single sign-on isn't working right now: " + err.Error() + ". Tell the person running local-athena."}
 	}
 	http.SetCookie(w, &http.Cookie{Name: ssoCookie, Value: state, Path: "/sso/", MaxAge: int(sso.LoginTimeout / time.Second),
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
-	http.Redirect(w, r, authURL, http.StatusFound)
+	return authURL, nil
 }
 
 // ssoCallback finishes a sign-in.
@@ -155,8 +191,13 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 	tok := s.sessions().Start(sso.Session{Name: p.Name, Email: p.Email, Subject: id.Subject})
 	ent.Who, ent.Note = p.Name, "signed in as "+p.Email
 	// The token goes after #, which browsers don't send on: the page takes
-	// it from there, as it does a link's.
-	http.Redirect(w, r, "/#token="+tok, http.StatusSeeOther)
+	// it from there, as it does a link's. What follows it is where the page
+	// opens.
+	to := "/#token=" + tok
+	if back := cleanBack(id.Back); back != "" {
+		to += "&" + back[1:]
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // signOut ends the caller's session.

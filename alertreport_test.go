@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,19 +33,22 @@ import (
 
 func TestParseAlertReport(t *testing.T) {
 	for v, want := range map[string]alertReportSpec{
-		"":              {},
-		"full":          {on: true},
-		"Redacted":      {on: true, redact: true},
-		"redacted, md":  {on: true, redact: true, markdown: true},
-		"html,full":     {on: true},
-		"markdown,full": {on: true, markdown: true},
+		"":               {},
+		"full":           {on: true},
+		"Redacted":       {on: true, redact: true},
+		"redacted, md":   {on: true, redact: true, markdown: true},
+		"html,full":      {on: true},
+		"markdown,full":  {on: true, markdown: true},
+		"full,link":      {on: true, byMail: mailLink},
+		"LINK,redacted":  {on: true, redact: true, byMail: mailLink},
+		"full,md,attach": {on: true, markdown: true, byMail: mailAttach},
 	} {
 		if got, err := parseAlertReport(v); err != nil || got != want {
 			t.Errorf("%q: %+v %v", v, got, err)
 		}
 	}
 	// What leaves the machine is never a default.
-	for _, v := range []string{"on", "md", "html", "full,redacted", "full,md,html", "pdf,full"} {
+	for _, v := range []string{"on", "md", "html", "full,redacted", "full,md,html", "pdf,full", "link", "attach", "full,link,attach"} {
 		if got, err := parseAlertReport(v); err == nil {
 			t.Errorf("%q: %+v", v, got)
 		}
@@ -75,18 +79,22 @@ func TestCheckAlertReport(t *testing.T) {
 		to []notify.Target
 		ok bool
 	}{
-		"none":             {watch, hook, true},
-		"mail":             {with(watch, "full", ""), mail, true},
-		"mail and a hook":  {with(watch, "redacted", ""), append(hook, mail...), true},
-		"a hook, a folder": {with(watch, "full", "reports"), hook, true},
-		"a folder only":    {with(watch, "full", "reports"), nil, true},
-		"digest":           {with(cli{follow: true, digest: "09:00"}, "full", ""), mail, true},
-		"objective":        {with(cli{follow: true, slos: sloFlags{engine.SLO{}}}, "full", ""), mail, true},
-		"a hook alone":     {with(watch, "full", ""), hook, false},
-		"no destination":   {with(watch, "full", ""), nil, false},
-		"a folder, unsaid": {with(watch, "", "reports"), mail, false},
-		"nothing watched":  {with(cli{follow: true}, "full", ""), mail, false},
-		"no follow":        {with(cli{check: true, alerts: watch.alerts}, "full", ""), mail, false},
+		"none":              {watch, hook, true},
+		"mail":              {with(watch, "full", ""), mail, true},
+		"mail and a hook":   {with(watch, "redacted", ""), append(hook, mail...), true},
+		"a hook, a folder":  {with(watch, "full", "reports"), hook, true},
+		"a folder only":     {with(watch, "full", "reports"), nil, true},
+		"digest":            {with(cli{follow: true, digest: "09:00"}, "full", ""), mail, true},
+		"a link":            {with(watch, "full,link", "reports"), mail, true},
+		"a link, a hook":    {with(watch, "full,link", "reports"), hook, true},
+		"a link, no folder": {with(watch, "full,link", ""), mail, false},
+		"attached":          {with(watch, "full,attach", ""), mail, true},
+		"objective":         {with(cli{follow: true, slos: sloFlags{engine.SLO{}}}, "full", ""), mail, true},
+		"a hook alone":      {with(watch, "full", ""), hook, false},
+		"no destination":    {with(watch, "full", ""), nil, false},
+		"a folder, unsaid":  {with(watch, "", "reports"), mail, false},
+		"nothing watched":   {with(cli{follow: true}, "full", ""), mail, false},
+		"no follow":         {with(cli{check: true, alerts: watch.alerts}, "full", ""), mail, false},
 	} {
 		if _, err := checkAlertReport(c.c, c.to); (err == nil) != c.ok {
 			t.Errorf("%s: %v", name, err)
@@ -308,7 +316,7 @@ func attachments(t *testing.T, raw string) (string, map[string]string) {
 	}
 	_, p, _ := mime.ParseMediaType(m.Header.Get("Content-Type"))
 	if p["boundary"] == "" {
-		b, _ := io.ReadAll(m.Body)
+		b, _ := io.ReadAll(quotedprintable.NewReader(m.Body))
 		return string(b), nil
 	}
 	text, files := "", map[string]string{}
@@ -482,6 +490,92 @@ func TestAlertReports(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Mail links to a report that is kept encrypted, as a mailbox isn't, and has
+// the others attached, unless it is told otherwise.
+func TestMailLinks(t *testing.T) {
+	sink := newMailSink(t)
+	tg, err := notify.Parse("email:ops@example.com", func(k string) string {
+		return map[string]string{notify.EnvSMTPHost: sink.addr, notify.EnvSMTPFrom: "a@example.com"}[k]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, web := &encryption{key: strings.Repeat("k", 32)}, alertLinks{"https://athena.example.com"}
+	f := notify.File{Name: "incident-alb_logs-x.html", Text: "<!DOCTYPE html>Jane Doe"}
+	for name, c := range map[string]struct {
+		byMail         mailReport
+		folder         bool
+		enc            *encryption
+		links          alertLinks
+		attached, note bool
+	}{
+		"plain":                    {folder: true, links: web, attached: true},
+		"encrypted":                {folder: true, enc: enc, links: web},
+		"encrypted, no address":    {folder: true, enc: enc, attached: true, note: true},
+		"encrypted, no folder":     {enc: enc, links: web, attached: true, note: true},
+		"plain, a link":            {byMail: mailLink, folder: true, links: web},
+		"encrypted, a link":        {byMail: mailLink, folder: true, enc: enc, links: web},
+		"encrypted, attached":      {byMail: mailAttach, folder: true, enc: enc, links: web, attached: true},
+		"plain, attached, no link": {byMail: mailAttach, attached: true},
+	} {
+		folder := ""
+		if c.folder {
+			folder = filepath.Join(t.TempDir(), "reports")
+		}
+		n := notify.New([]notify.Target{tg}, notify.Options{PerMinute: 100})
+		r, err := newAlertReports(alertReportSpec{on: true, byMail: c.byMail}, folder, c.enc, []notify.Target{tg}, n, c.links)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := r.plainMail(c.enc != nil); (got != "") != c.note {
+			t.Errorf("%s: %q", name, got)
+		}
+		if got := r.text(); strings.Contains(got, "attached to the mail") != c.attached || strings.Contains(got, "Mail has the link") == c.attached {
+			t.Errorf("%s: %s", name, got)
+		}
+		if !r.carries(notify.Email) {
+			t.Errorf("%s: mail doesn't wait for it", name)
+		}
+		m := notify.Message{State: "firing", Rule: "5xx>2%", Table: "alb_logs"}
+		r.put(&m, "alb_logs", f)
+		n.Send(m)
+		// One that can't be kept isn't sent in full instead.
+		if c.folder {
+			if err := os.RemoveAll(folder); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lost := notify.Message{State: "firing", Rule: "5xx>2%", Table: "alb_logs"}
+		r.put(&lost, "alb_logs", f)
+		n.Send(lost)
+		r.close()
+		n.Close(context.Background())
+
+		sink.mu.Lock()
+		mails := sink.got
+		sink.got = nil
+		sink.mu.Unlock()
+		if len(mails) != 2 {
+			t.Fatalf("%s: %d mails", name, len(mails))
+		}
+		text, files := attachments(t, mails[0])
+		if want := map[bool]int{true: 1}[c.attached]; len(files) != want || c.attached && files[f.Name] != f.Text {
+			t.Errorf("%s: %d files: %s", name, len(files), text)
+		}
+		if linked := strings.Contains(text, "https://athena.example.com/#report="+f.Name); linked != (c.folder && c.links.base != "") {
+			t.Errorf("%s: linked: %v: %s", name, linked, text)
+		}
+		text, files = attachments(t, mails[1])
+		if !c.attached && (len(files) > 0 || !strings.Contains(text, "No report: it could not be written") || strings.Contains(text, "#report=")) {
+			t.Errorf("%s, not kept: %d files: %s", name, len(files), text)
+		}
+	}
+	// Asked for a link, with nowhere for one to go.
+	if _, err := newAlertReports(alertReportSpec{on: true, byMail: mailLink}, t.TempDir(), enc, []notify.Target{tg}, nil, alertLinks{}); err == nil || !strings.Contains(err.Error(), "--alert-link") {
+		t.Errorf("no address: %v", err)
 	}
 }
 

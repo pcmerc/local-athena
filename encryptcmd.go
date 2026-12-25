@@ -40,6 +40,21 @@ const (
 	teamPurpose    = "team list"
 )
 
+// pageKeys gives the web page the keys that it encrypts what it keeps in the
+// browser with, one for the owner ("") and one for each teammate, by name:
+// nil without encryption.
+func (enc *encryption) pageKeys() func(who string) ([]byte, error) {
+	if enc == nil {
+		return nil
+	}
+	return func(who string) ([]byte, error) {
+		if who == "" {
+			return sealed.Derive(enc.key, "the owner's browser")
+		}
+		return sealed.Derive(enc.key, "a teammate's browser: "+who)
+	}
+}
+
 // checkEncrypt refuses what --encrypt-cache can't go with.
 func checkEncrypt(c *cli, pos []string) error {
 	if !c.encrypt.On {
@@ -226,7 +241,7 @@ func lockedNote(st *queries.Store) string {
 	case st.Sealed():
 		return "note: " + savedCount(n) + " here can't be read: encrypted with another key, or damaged."
 	}
-	return "note: " + savedCount(n) + " here can't be read, being encrypted: start with --encrypt-cache to have them."
+	return "note: " + savedCount(n) + " here can't be read, being encrypted: start with --encrypt-cache to have them, or put them in plain text for good with local-athena cache decrypt."
 }
 
 // apply sets the engine up to encrypt. The cleanup removes the folder an

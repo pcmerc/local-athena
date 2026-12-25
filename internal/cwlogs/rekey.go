@@ -46,16 +46,11 @@ func Rekey(ctx context.Context, dir string, c *sealed.Change, look bool) (n map[
 			return n, err
 		}
 	} else {
-		lock, err := root.OpenFile(lockName, os.O_RDWR|os.O_CREATE, 0o600)
+		lock, err := lockGroup(root, dir)
 		if err != nil {
 			return n, err
 		}
 		defer lock.Close()
-		if ok, err := tryLock(lock); err != nil {
-			return n, err
-		} else if !ok {
-			return n, fmt.Errorf("another local-athena is pulling the events in %s", dir)
-		}
 		if err := finishCommit(root, dir, c); err != nil {
 			return n, err
 		}
@@ -93,31 +88,61 @@ func Rekey(ctx context.Context, dir string, c *sealed.Change, look bool) (n map[
 	return n, err
 }
 
+// lockGroup keeps others from pulling into dir until the file it returns is
+// closed.
+func lockGroup(root *os.Root, dir string) (*os.File, error) {
+	lock, err := root.OpenFile(lockName, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := tryLock(lock)
+	if err == nil && !ok {
+		err = fmt.Errorf("another local-athena is pulling the events in %s", dir)
+	}
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
 // finishCommit does what a commit that was cut short left undone, with the
 // key the state has.
 func finishCommit(root *os.Root, dir string, c *sealed.Change) error {
-	sub := filepath.Base(dir)
-	data, err := root.ReadFile(sealedState)
-	if errors.Is(err, fs.ErrNotExist) {
+	g, err := sealedGroup(root, dir, append(sealed.Keys{c.To()}, c.Old()...))
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, sealed.ErrKey), errors.Is(err, sealed.ErrNotSealed):
 		return nil
-	}
-	if err != nil {
+	case err != nil:
 		return err
 	}
-	plain, key, _, err := c.Open(data, sub+"/"+sealedState)
-	if errors.Is(err, sealed.ErrNotSealed) {
-		return nil
-	}
-	if err != nil || key == nil {
-		return err
-	}
-	var st state
-	if err := json.Unmarshal(plain, &st); err != nil {
-		return fmt.Errorf("%s: %s can't be read: %w", dir, sealedState, err)
-	}
-	g := &Group{Name: st.Group, dir: dir, sub: sub, c: &Client{key: key}}
 	_, err = g.loadState(root)
 	return err
+}
+
+// sealedGroup is the log group whose sealed events are in dir, as its state
+// says, with the one of keys that opens that.
+func sealedGroup(root *os.Root, dir string, keys sealed.Keys) (*Group, error) {
+	data, err := root.ReadFile(sealedState)
+	if err != nil {
+		return nil, err
+	}
+	sub := filepath.Base(dir)
+	for _, k := range keys {
+		plain, err := k.OpenFor(data, sub+"/"+sealedState)
+		if errors.Is(err, sealed.ErrKey) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var st state
+		if err := json.Unmarshal(plain, &st); err != nil {
+			return nil, fmt.Errorf("%s: %s can't be read: %w", dir, sealedState, err)
+		}
+		return &Group{Name: st.Group, dir: dir, sub: sub, c: &Client{key: k}}, nil
+	}
+	return nil, sealed.ErrKey
 }
 
 // SealedGroups lists the folders of the log groups with sealed events in the

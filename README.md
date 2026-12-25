@@ -912,9 +912,9 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%' --n
 
 `--alert-report` makes the [incident report](#reports-from-the-command-line)
 for each alert, when it starts and when it resolves, and attaches it to the
-email. Say whether it shows everything as logged (`full`) or is
-[redacted](#redacted-copies) (`redacted`); there is no default, as it leaves
-this machine:
+email, or [links to it there](#a-link-instead-of-the-report). Say whether it
+shows everything as logged (`full`) or is [redacted](#redacted-copies)
+(`redacted`); there is no default, as it leaves this machine:
 
 ```bash
 local-athena ./logs --follow --alert '5xx>2%' --notify email:ops@example.com --alert-report redacted
@@ -985,6 +985,27 @@ local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-re
   `--alert-link http://localhost:8642/` they link to the report instead, which
   opens in your own page.
 
+##### A link instead of the report
+
+A report attached to an email stays in every inbox it reaches, whatever becomes of
+the logs. With `link`, email has only a link to it, as chat messages do:
+
+```bash
+local-athena ./logs --follow --alert '5xx>2%' --notify email:ops@example.com --alert-report full,link --alert-report-dir /srv/reports --team :8643
+```
+
+- The link opens the report on the dashboard, for those on your team, or for you at the
+  address `--alert-link` gives. So it needs a folder to keep the reports in, and one of
+  those two.
+- **With [`--encrypt-cache`](#encrypting-the-cache) that is what email does by itself**,
+  once it has both. If either is missing the report is attached, unencrypted as email is,
+  and local-athena says at start what to add. `attach` has it attached all the same:
+  `--alert-report full,attach`.
+- The email still says what the alert does: the rule, the figures, and the paths, callers
+  and addresses the rule names.
+- If the report can't be written to the folder, the email says so, and nothing is attached
+  in its place.
+
 ##### Encrypted reports
 
 With [`--encrypt-cache`](#encrypting-the-cache) every report in `--alert-report-dir`
@@ -1010,6 +1031,8 @@ Names after the folder export only those, and `reports export - NAME` prints one
   are that it can't open. `--alert-report-keep` removes those as they get old too.
 - A message with no link to the web UI names the report instead of its file, as no
   other program can open that.
+- Email [links to the report](#a-link-instead-of-the-report) where it can, and doesn't
+  carry it.
 - **What a message carries isn't encrypted**: the report attached to an email is as
   readable as before. Pick `redacted` if that matters.
 
@@ -1515,6 +1538,20 @@ docker compose run --rm local-athena cache clear --all --plain
   ```
 
   [Changing the encryption key](#changing-the-encryption-key) says what that covers.
+- To [turn encryption off](#turning-encryption-off), stop local-athena, have it put
+  everything in plain text, and take `LOG_CACHE_KEY` out of `.env`:
+
+  ```bash
+  docker compose stop
+  ```
+
+  ```bash
+  docker compose run --rm local-athena cache decrypt
+  ```
+
+  ```bash
+  docker compose up -d
+  ```
 - Keep a copy of the key where you keep passwords. Without it the cache can't be read,
   and the logs are read from S3 again. What isn't in the logs is lost with it: the
   events and notes you added on the dashboard, the saved queries, the patterns to hide,
@@ -1591,7 +1628,7 @@ docker compose up -d
 | `NOTIFY` | where to send them, as [`--notify`](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook) takes it, with a space between several |
 | `DIGEST` | the time of the [daily digest](#daily-digest); UTC unless it names a zone |
 | `ALERT_LINK` | the address the [messages' links](#a-link-to-the-dashboard) open: `http://localhost:8642/` (or your `PORT`) if they are for you alone. With [team mode](#team-mode-with-docker-compose) it is `TEAM_URL` unless you say otherwise |
-| `ALERT_REPORT` | `redacted` or `full`: an [incident report](#a-report-with-each-alert) with each, attached to email |
+| `ALERT_REPORT` | `redacted` or `full`: an [incident report](#a-report-with-each-alert) with each, attached to email. `redacted,link` has email [link to it](#a-link-instead-of-the-report) instead, as it does with `LOG_CACHE_KEY`, given `REPORTS` and an address (`TEAM_URL` or `ALERT_LINK`) |
 | `REPORTS` | a folder on your machine to keep those reports in, which the web UI lists and the messages link to |
 | `REPORTS_KEEP` | how long to keep each, such as `30d`; for good unless it is set |
 | `REPORTS_GROUP` | the group that folder is shared with, on Linux (below) |
@@ -1851,7 +1888,10 @@ It opens on the **Dashboard**, built for "what just happened?":
   the same logs sees the same minutes. The link holds no token or data, only
   the view, and it opens on whatever port local-athena is running on there
   (8642 unless changed), in a browser that has opened that run's printed
-  link.
+  link. With [`--encrypt-cache`](#encrypting-the-cache) the address bar has only
+  the view (`#dashboard`), as [the browser writes it down](#what-the-browser-keeps):
+  a reload still comes back to the same view, a bookmark doesn't, and **Copy
+  link** works as always.
 - **Events** mark moments on the charts (a deploy, a config change, when
   someone was paged) as dashed lines with their labels, and list them in a
   chart's tooltip. **Shift+click** a chart to mark that minute, or open
@@ -4882,7 +4922,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
-| `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, the reports kept with alerts, the patterns to hide, the allowlist, the team list and its access log are encrypted too; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
+| `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, the reports kept with alerts, the patterns to hide, the allowlist, the team list and its access log, and what the browser keeps of the page, are encrypted too; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
 | `--rebuild` | | throw the cache away and import everything again |
 | `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
 | `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `lattice`, `lattice-resource`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `tgw`, `waf`, `netfw`, `resolver` or `cloudtrail` |
@@ -4899,7 +4939,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--alert-quiet` | `5m` | how long an alert must stay clear to be resolved (`0`: at once; up to `24h`) |
 | `--alert-causes` | on | with `--alert`, `--slo` or `--digest`: say [what is behind](#causes-in-alerts) 5xx, 4xx and slow requests, from the application's and the health check logs loaded with them; `--alert-causes=false` leaves it out |
 | `--alert-link` | the team address, with `--team` | with `--notify`: the web UI's address as those who get the messages reach it, for the [links to the dashboard](#a-link-to-the-dashboard) and the report in each; `off` for none |
-| `--alert-report` | | with `--follow` and `--alert`, `--slo` or `--digest`: an [incident report with each alert](#a-report-with-each-alert) and the digest, `full` or `redacted`, attached to email; `,md` after it for Markdown |
+| `--alert-report` | | with `--follow` and `--alert`, `--slo` or `--digest`: an [incident report with each alert](#a-report-with-each-alert) and the digest, `full` or `redacted`, attached to email; `,md` after it for Markdown; `,link` for email to [link to it](#a-link-instead-of-the-report) instead, as it does by itself with `--encrypt-cache` once it can, and `,attach` to have it attached all the same |
 | `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, which the web UI [lists](#a-report-with-each-alert) and the messages link to, or name; with `--encrypt-cache` they are [encrypted](#encrypted-reports) |
 | `--alert-report-keep` | `off` | with `--alert-report-dir`: remove each report from the folder once it is this old (`30d`, `12h`; an hour or more); only files named as reports are go |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
@@ -5028,6 +5068,7 @@ local-athena cache prune --dry-run          # just list what would go
 local-athena cache clear ./logs             # remove what is cached of one source, now
 local-athena cache clear --all              # or of all of them
 local-athena cache rekey                    # change the key of an encrypted cache
+local-athena cache decrypt                  # turn encryption off: put what is encrypted in plain text
 local-athena ./logs --cache-max-age 90d     # keep things longer (off: never remove anything)
 ```
 
@@ -5239,6 +5280,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   thrown away: a warning says which file stays, and a saved query whose name is
   taken gets a number after it. Deleting a file doesn't wipe it: the disk, a
   snapshot or a backup may still have it.
+- **What the browser keeps** of the page is encrypted there, [as below](#what-the-browser-keeps).
 - The REPL keeps no history, and whois answers aren't kept.
 - **Your own folders** are read where they are, as always; local-athena
   never copies them.
@@ -5285,11 +5327,37 @@ local-athena settings replace hide-paths patterns.txt --encrypt-cache
   neither does a file with no patterns in it, when there were some. If it has fewer than
   there were, it says so: one may have been added on the dashboard in between.
 - `patterns.txt` is plain text, so delete it when you are done.
-- To go back to plain text for good, print it, then put the printed file in the encrypted
-  one's place, and run without `--encrypt-cache`.
-- The team list can't be printed like this. For `--team` without the key, delete
-  `people.json` from the [team folder](#team-mode) and add everyone again, which gives
-  them new links.
+- The team list can't be printed like this; the [`team` commands](#team-mode) show and
+  change it.
+- To go back to plain text for good, [turn encryption off](#turning-encryption-off).
+
+#### What the browser keeps
+
+The page keeps its SQL tabs, the queries you ran, and the filters and view of each tab in
+the browser, so they are there after a reload. A query can have a patient's name in it.
+With `--encrypt-cache` the page encrypts them (AES-256-GCM) before it hands them to the
+browser:
+
+- **The key** is made from the cache's, one for you and one for each person on the team.
+  The page asks the running local-athena for it, with your link's token, and has it in
+  memory alone. So what a browser has kept can't be read without a running local-athena
+  and a link that works.
+- **The address bar** has only which view is open, as a browser keeps every address in its
+  history. A reload, and Back and Forward, still have your filters. An address copied by
+  hand, and a bookmark, don't: use **Copy link**, which has all of it.
+- **A link you open** from outside the page, such as one in an alert's email, is in the
+  browser's history with what it says: the browser writes it down before the page loads.
+  Links hold the range and the filters, such as a path, and no token.
+- **What a browser kept before**, in plain text, the page takes over and deletes the first
+  time it is opened with the flag. The browser's files can still have it for a while, and
+  its history has the old addresses: to be sure, clear both for this site in the browser's
+  settings.
+- Browsers only encrypt on `https://` and on this computer's own address (`localhost`,
+  `127.0.0.1`). At any other `http://` address the page writes none of it down, and it is
+  gone when the page is closed.
+- The page's own settings, such as the text size, stay as they are, and so does the
+  link's token, which the page needs to ask for the key. What you download or copy is
+  yours to look after.
 
 #### Changing the encryption key
 
@@ -5322,12 +5390,58 @@ local-athena cache rekey --encrypt-cache=env:OLD_KEY --to env:NEW_KEY  # from a 
 - The patterns, the allowlist, the saved queries and the team are shared by every cache
   folder that uses the default ones, and have the new key from then on. Change the key of
   the other folders as well, as below.
+- What browsers kept of the page has the old key. A page that is open takes it over once
+  local-athena runs again with the new one; otherwise the SQL tabs and the queries you ran
+  start afresh.
 - The keychain has one key for all cache folders. After a change it still has the one
   before, for another folder: `local-athena cache rekey --cache-dir FOLDER --to keychain`
   gives that folder the new one too.
 - **The old key still opens what was copied before**: backups, and snapshots of the
   disk. Deleting a file doesn't wipe it either. If the old key got out, delete those
   copies as well.
+
+#### Turning encryption off
+
+`local-athena cache decrypt` writes what is encrypted to disk in plain text, where
+local-athena looks for it without `--encrypt-cache`: the patterns to hide, the allowlist,
+the team list and its access log, saved queries, dashboard events, notes and silences, the
+events pulled from CloudWatch, and the kept reports. Everybody's team link goes on
+working.
+
+```bash
+local-athena cache decrypt                                 # with the key in the keychain
+```
+
+```bash
+local-athena cache decrypt --encrypt-cache=env:LOG_CACHE_KEY  # with a key of your own
+```
+
+Then start local-athena without `--encrypt-cache`, and without
+`LOCAL_ATHENA_ENCRYPT_CACHE`: with either, it encrypts all of it again.
+
+- Stop local-athena first: it refuses while one has the cache open. It says what there is
+  and asks before it writes anything; `--dry-run` only says, and `--yes` doesn't ask.
+- Name what you run with: `--cache-dir`, `--queries`, `--team-dir`, `--alert-report-dir`,
+  `--hide-paths` and `--allowlist`, or the variables for them. The folder of reports has no
+  default, so without it the reports stay encrypted.
+- Each file is written, readable by you alone (and by the group, in a folder of reports
+  that is shared with one), and read back before the encrypted one is deleted. If it is
+  cut short, run it again, and it goes on from there.
+- **What is there in plain text already** isn't lost: events, notes and silences are put
+  together, a saved query whose name is taken gets a number after it, and of two reports of
+  one name the newer is kept. Where a run without the key has pulled some of a log group
+  too, the encrypted events stay, and it says what to do.
+- **The cache databases stay encrypted.** The next run without the key reads the logs again,
+  into one of its own: it downloads them from S3 this time. It says how to remove the
+  encrypted ones, with [`cache clear`](#clearing-the-cache). A database of your own that
+  `--db` names is one of them: name another, or delete it.
+- With something [hidden](#hidden-paths), the events from CloudWatch still have it in them,
+  as they come from AWS. They are in plain text on disk until the next run has read them,
+  and [are deleted then](#downloads-with-something-hidden).
+- What browsers kept of the page can't be read any more, so its SQL tabs and the queries
+  you ran start afresh.
+- What the key doesn't open is left as it is, with a warning. Keep the key for as long as
+  you have backups from before, or encrypted databases.
 
 **DuckDB's httpfs extension.** DuckDB writes encrypted databases only with
 its httpfs extension loaded, so the first run downloads it from
@@ -5352,13 +5466,13 @@ roles).
 - what you write out yourself: `export` files, `replay` scripts, what
   `report` and `trace` save, `reports export`, `settings print`, the REPL's `.output`,
   and the downloads and reports you save from the browser;
-- reports attached to an email, once it is sent;
+- the text of alerts and the digest, once sent, and a report that is
+  [attached to an email](#a-link-instead-of-the-report);
 - files of your own that a flag names: `--hide-paths`, `--allowlist`, `--routes`,
   `--sources`, and a `--queries` folder;
 - in the team folder, the address the team uses and the self-signed certificate with its
   key, readable by you alone;
-- what your browser keeps: the page's SQL tabs and the queries you ran, and the
-  browser's own history;
+- links you open from outside the page, in [the browser's own history](#what-the-browser-keeps);
 - the [redaction key](#redacted-copies) and the `--keep-token` token,
   each readable by you alone;
 - public data: GeoIP databases, IP range lists and the httpfs extension.

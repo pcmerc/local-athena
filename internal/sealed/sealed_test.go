@@ -2,6 +2,8 @@ package sealed
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"errors"
 	"testing"
 )
@@ -109,5 +111,35 @@ func TestName(t *testing.T) {
 		if a == b {
 			t.Errorf("the same name for another: %q", b)
 		}
+	}
+}
+
+// A derived key is the purpose's own, and none of those that seal files.
+func TestDerive(t *testing.T) {
+	key := "a cache key of thirty-two characters"
+	a, err := Derive(key, "events")
+	if err != nil || len(a) != 32 {
+		t.Fatal(a, err)
+	}
+	if b, _ := Derive(key, "events"); !bytes.Equal(a, b) {
+		t.Error("another one the second time")
+	}
+	if b, _ := Derive(key, "queries"); bytes.Equal(a, b) {
+		t.Error("two purposes have one key")
+	}
+	if b, _ := Derive("another cache key, thirty-two chars", "events"); bytes.Equal(a, b) {
+		t.Error("two cache keys make one key")
+	}
+	if _, err := Derive("", "events"); err == nil {
+		t.Error("a key made of none")
+	}
+	// It opens nothing that the purpose's own key sealed.
+	k, _ := NewKey(key, "events")
+	s, _ := k.Seal([]byte("x"))
+	block, _ := aes.NewCipher(a)
+	aead, _ := cipher.NewGCM(block)
+	s = s[len(header):]
+	if _, err := aead.Open(nil, s[:12], s[12:], []byte("events")); err == nil {
+		t.Error("the key for elsewhere opens a sealed file")
 	}
 }

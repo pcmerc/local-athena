@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -81,25 +82,38 @@ func newRekeyRig(t *testing.T) *rekeyRig {
 // rigReport is what the report that it keeps is called.
 const rigReport = "incident-alb_logs-quimby.html"
 
-// run is a run with the key: it adds a note, a query, a line to the access
+// run is a run with the key, or in plain text if that is "": it adds a note, a query, a line to the access
 // log, someone to the team, a pattern to hide, a known-good client and a report
 // when add is set, and otherwise finds them.
 func (r *rekeyRig) run(key string, add bool) {
 	t := r.t
 	t.Helper()
-	release, err := holdKey(r.o.cacheDir)
-	if err != nil {
-		t.Fatal(err)
+	var enc *encryption
+	db, ext := strings.TrimSuffix(r.db, ".enc.duckdb")+".duckdb", ".json"
+	if key != "" {
+		release, err := holdKey(r.o.cacheDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		enc, db, ext = &encryption{key: key}, r.db, ".sealed"
 	}
-	defer release()
-	enc := &encryption{key: key}
+	events := filepath.Join(r.o.cacheDir, "events")
+	eventsWere, silencesWere := "", ""
+	if enc != nil {
+		eventsWere, silencesWere = filepath.Join(events, "x.json"), filepath.Join(events, "x.silences.json")
+	}
 	ek, err := enc.sealer(eventsPurpose)
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := filepath.Join(r.o.cacheDir, "events")
-	e, err := engine.Open(engine.Options{Source: r.logs, DBPath: r.db, EncryptionKey: key, ExtensionDir: r.o.extDir, FetchExtension: r.o.fetch,
-		EventsPath: filepath.Join(events, "x.sealed"), SilencesPath: filepath.Join(events, "x.silences.sealed"), EventsKey: ek})
+	rule, err := engine.ParseAlertRule("5xx>2%")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Open(engine.Options{Source: r.logs, Alerts: []engine.AlertRule{rule}, DBPath: db, EncryptionKey: key, ExtensionDir: r.o.extDir, FetchExtension: r.o.fetch,
+		EventsPath: filepath.Join(events, "x"+ext), SilencesPath: filepath.Join(events, "x.silences"+ext), EventsKey: ek,
+		EventsWere: eventsWere, SilencesWere: silencesWere})
 	if errors.Is(err, engine.ErrNoHTTPFS) {
 		t.Skipf("DuckDB's httpfs extension can't be had here: %v", err)
 	}
@@ -108,7 +122,7 @@ func (r *rekeyRig) run(key string, add bool) {
 	}
 	defer e.Close()
 	st, err := e.Load(context.Background())
-	if err != nil || st.Rows != 1 || (st.FilesLoadedNow == 1) != add {
+	if err != nil || st.Rows != 1 || (st.FilesLoadedNow == 1) != add && key != "" {
 		t.Fatalf("%+v %v", st, err)
 	}
 	srv := server.New(nil)
@@ -160,6 +174,9 @@ func (r *rekeyRig) run(key string, add bool) {
 		if _, err := e.AddEvent(engine.EventInput{Time: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), Label: "quimby moved"}); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := e.AddSilence(engine.SilenceInput{For: time.Hour, Note: "quimby"}); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := srv.Queries.Save("quimby", "SELECT 'quimby'", false); err != nil {
 			t.Fatal(err)
 		}
@@ -171,6 +188,9 @@ func (r *rekeyRig) run(key string, add bool) {
 	}
 	if evs := e.Events(time.Time{}, time.Time{}, 10); len(evs) != 1 || evs[0].Label != "quimby moved" {
 		t.Errorf("events: %+v", evs)
+	}
+	if s := e.Silences(); len(s) != 1 || s[0].Note != "quimby" {
+		t.Errorf("silences: %+v", s)
 	}
 	if q, err := srv.Queries.Get("quimby"); err != nil || q.SQL != "SELECT 'quimby'\n" {
 		t.Errorf("the query: %+v %v", q, err)
@@ -192,14 +212,17 @@ func (r *rekeyRig) run(key string, add bool) {
 func (r *rekeyRig) rekey() error { return rekeyCache(context.Background(), r.o) }
 
 // noPlain fails if anything it keeps has the text in plain.
-func (r *rekeyRig) noPlain() {
+func (r *rekeyRig) noPlain() { r.t.Helper(); r.noPlainBut() }
+
+// noPlainBut is noPlain with files, by name, that may.
+func (r *rekeyRig) noPlainBut(but ...string) {
 	r.t.Helper()
 	for _, dir := range []string{r.o.cacheDir, r.o.teamDir, filepath.Dir(r.o.hide), r.o.reportDir} {
 		filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			if d.Type().IsRegular() {
+			if d.Type().IsRegular() && !slices.Contains(but, d.Name()) {
 				b, err := os.ReadFile(p)
 				if err != nil {
 					return err

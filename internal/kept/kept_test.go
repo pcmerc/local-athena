@@ -451,3 +451,73 @@ func TestRekey(t *testing.T) {
 		t.Errorf("again: %v, %v", n, err)
 	}
 }
+
+func TestUnseal(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	keys := sealed.Keys{key(t, "b"), key(t, "a")}
+	if u, err := Unseal(context.Background(), filepath.Join(dir, "none"), keys, false); err != nil || u.Done != 0 {
+		t.Errorf("no folder: %+v %v", u, err)
+	}
+	was := New(dir, key(t, "a"))
+	for name, text := range map[string]string{one: "1", two: "2", "incident-older.html": "encrypted later", "incident-newer.html": "encrypted earlier"} {
+		path, err := was.Save(name, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := New(dir, key(t, "c")).Save("incident-lost.html", "4"); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "incident-older.html", "plain", at.Add(-time.Hour))
+	put(t, dir, "incident-newer.html", "plain", at.Add(time.Hour))
+	put(t, dir, "notes.txt", "mine", at)
+	before, _ := os.ReadDir(dir)
+	for _, look := range []bool{true, false} {
+		if u, err := Unseal(context.Background(), dir, keys, look); err != nil || u.Done != 4 || u.Locked != 1 || len(u.Left) != 0 {
+			t.Errorf("look %v: %+v, %v", look, u, err)
+		}
+		if es, _ := os.ReadDir(dir); look && !slices.EqualFunc(es, before, func(a, b fs.DirEntry) bool { return a.Name() == b.Name() }) {
+			t.Errorf("looking changed it: %v", es)
+		}
+	}
+	s := New(dir, nil)
+	if l, locked := names(t, s); len(l) != 4 || locked != 1 {
+		t.Errorf("%q, %d locked", l, locked)
+	}
+	for name, text := range map[string]string{one: "1", two: "2", "incident-older.html": "encrypted later", "incident-newer.html": "plain"} {
+		if got, err := read(t, s, name); got != text {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+	if r, err := s.Get(one); err != nil || !r.At.Equal(at) {
+		t.Errorf("made at %v, %v", r.At, err)
+	}
+	if es, _ := os.ReadDir(dir); len(es) != 6 {
+		t.Errorf("there: %v", es)
+	}
+
+	// Where a report can't be written, it stays encrypted, and is named by
+	// its file: what it is called may say too much.
+	if _, err := was.Save(one, "changed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, one)); err == nil {
+		t.Error("the plain one is there still, next to a newer one")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, one, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, one), at, at); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := Unseal(context.Background(), dir, keys, false); err != nil || u.Done != 0 || len(u.Left) != 1 || !HasSealed(dir) {
+		t.Errorf("a folder in the way: %+v %v", u, err)
+	}
+	if text, err := read(t, was, one); text != "changed" {
+		t.Errorf("a folder in the way: %q %v", text, err)
+	}
+}
