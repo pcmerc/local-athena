@@ -59,7 +59,9 @@ func TestPageKey(t *testing.T) {
 	f := newTeamFixtureWith(t, func(f *teamFixture) { f.s.PageKey = testPageKey })
 	for _, base := range []string{f.owner, f.teamURL} {
 		for _, page := range []string{"/", "/index.html"} {
-			if got := f.text(t, base+page); !strings.HasPrefix(got, "<!DOCTYPE html>\n<html lang=\"en\" data-keep=\"sealed\">\n") {
+			// The page has \r\n where git checks it out so, on Windows.
+			got := strings.ReplaceAll(f.text(t, base+page), "\r\n", "\n")
+			if !strings.HasPrefix(got, "<!DOCTYPE html>\n<html lang=\"en\" data-keep=\"sealed\">\n") {
 				t.Errorf("%s%s isn't told to encrypt: %.80q", base, page, got)
 			}
 		}
