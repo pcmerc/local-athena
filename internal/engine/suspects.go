@@ -255,7 +255,7 @@ func (o suspectOpts) takingSQL() takingParts {
 	return takingParts{
 		cte: `,
 walked AS (
-  SELECT client_ip, sum(records) AS walked, sum(opened) AS walk_opened, arg_max(path, records) AS walk_path
+  SELECT client_ip, sum(records) AS walked, sum(opened) AS walk_opened, arg_max(path, (records, path)) AS walk_path
   FROM (` + o.walks + `)
   GROUP BY client_ip
 ),

@@ -691,7 +691,7 @@ const (
 	sampleGotIn = "login after many failed | 1 | 192.0.2.44 | /api/login | 120 failed first\n" +
 		"login after many failed | 1 | 203.0.113.117 | /api/login | 119 others failed\n" +
 		"secret file or admin page | 1 | 203.0.113.13 | /.git/HEAD | 23 bytes\n" +
-		"attack | 3 | 198.51.100.66 | /products | SQL injection, cross-site scripting, template injection"
+		"attack | 3 | 198.51.100.66 | /api/search | SQL injection, cross-site scripting, template injection"
 	sampleWalks = "198.51.100.77 | /api/orders/{n} | 90 | 84 | 100"
 	sampleBulk  = "198.51.100.88 | data | 48 | /exports/customers-2026-12.csv"
 )

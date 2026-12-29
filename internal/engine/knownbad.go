@@ -83,7 +83,7 @@ bad AS MATERIALIZED (
   WHERE ip_known_bad(address) IS NOT NULL
 )
 SELECT domain, address AS dest, any_value(list) AS list, sum(n) AS queries, count(DISTINCT srcaddr) AS clients,
-       arg_max(srcaddr, n) AS client_ip, min(first) AS first_seen, max(last) AS last_seen
+       arg_max(srcaddr, (n, srcaddr)) AS client_ip, min(first) AS first_seen, max(last) AS last_seen
 FROM ans JOIN bad USING (address)
 GROUP BY 1, 2
 ORDER BY queries DESC, domain, dest

@@ -15,6 +15,11 @@ import (
 // Many sites answer every path they don't know with their home page and a
 // 200, which is nothing got: an answer as long as the home page's, or as
 // long as those to several other probes, is told apart.
+//
+// Where a row names the most frequent one, mode sorts them first: of several
+// as frequent it takes the first it meets, which differs from one run to the
+// next with several threads. (arg_max is given the name as well for the same
+// reason, elsewhere.)
 
 const (
 	// samePage is how many bytes from the home page's an answer may be and
@@ -77,8 +82,8 @@ shared AS (
 ),
 got AS (
   SELECT path, count(*) FILTER (WHERE ok) AS answered, count(*) AS tried,
-         count(DISTINCT client) FILTER (WHERE ok) AS clients, mode(client) FILTER (WHERE ok) AS client_ip,
-         mode(size) FILTER (WHERE ok) AS size, max(time) FILTER (WHERE ok) AS last_seen
+         count(DISTINCT client) FILTER (WHERE ok) AS clients, mode(client ORDER BY client) FILTER (WHERE ok) AS client_ip,
+         mode(size ORDER BY size) FILTER (WHERE ok) AS size, max(time) FILTER (WHERE ok) AS last_seen
   FROM asked
   GROUP BY path
   HAVING answered > 0
@@ -115,7 +120,7 @@ sent AS (
 SELECT client AS client_ip,
        array_to_string(list_sort(list_distinct(flatten(list(string_split(what, ', ')) FILTER (WHERE got)))), ', ') AS what,
        count(*) FILTER (WHERE got) AS answered, count(*) AS tried,
-       mode(path) FILTER (WHERE got) AS path, max(time) FILTER (WHERE got) AS last_seen
+       mode(path ORDER BY path) FILTER (WHERE got) AS path, max(time) FILTER (WHERE got) AS last_seen
 FROM sent
 GROUP BY client
 HAVING answered > 0`
@@ -143,7 +148,7 @@ run AS (
   WINDOW w AS (PARTITION BY client ORDER BY time, status DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
 ),
 one AS (
-  SELECT 'client_ip' AS filter_key, client AS value, 1 AS clients, client AS client_ip, mode(path) AS path,
+  SELECT 'client_ip' AS filter_key, client AS value, 1 AS clients, client AS client_ip, mode(path ORDER BY path) AS path,
          max(failed) AS failed, count(*) AS worked, max(time) AS last_seen
   FROM run
   WHERE (status BETWEEN 200 AND 299 OR status IN (302, 303) AND moved = 0) AND failed >= ` + strconv.Itoa(minLoginFails) + ` AND failed >= ` + sqlNum(minLoginFailShare) + ` * tried AND client IS NOT NULL
@@ -151,7 +156,7 @@ one AS (
 ),
 many AS (
   SELECT 'user_agent' AS filter_key, ua AS value, count(DISTINCT client) AS clients,
-         mode(client) FILTER (WHERE status BETWEEN 200 AND 299) AS client_ip, mode(path) AS path,
+         mode(client ORDER BY client) FILTER (WHERE status BETWEEN 200 AND 299) AS client_ip, mode(path ORDER BY path) AS path,
          count(*) FILTER (WHERE status ` + loginFailed + `) AS failed, count(*) FILTER (WHERE status BETWEEN 200 AND 299) AS worked,
          max(time) FILTER (WHERE status BETWEEN 200 AND 299) AS last_seen
   FROM att

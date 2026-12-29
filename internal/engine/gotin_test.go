@@ -162,3 +162,24 @@ func TestGotIn(t *testing.T) {
 		t.Errorf("hidden:\n%s", got)
 	}
 }
+
+// Of several paths as frequent, the same one is named each time, however the
+// threads take turns.
+func TestGotInTies(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	for i, p := range []string{"/products?id=1%27%20OR%20%271%27%3D%271", "/find?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E", "/hello?name=%27%20OR%20%271%27%3D%271"} {
+		var lines []string
+		for k := 0; k < 3000; k++ {
+			lines = append(lines, sizedLine(at.Add(time.Duration(k)*time.Second), "198.51.100.9", browser, "10.0.0.1:80", "/items", 200, 5000))
+		}
+		lines = append(lines, sizedLine(at.Add(time.Duration(i)*time.Minute), "203.0.113.9", browser, "10.0.0.1:80", p, 200, 900))
+		writeGz(t, filepath.Join(dir, "2026/12/10", string(rune('a'+i))+".log.gz"), lines...)
+	}
+	e := load(t, Options{Source: dir})
+	for i := 0; i < 15; i++ {
+		if got := rowsText(t, panel(t, e, takingHour, "got_in"), "what", "client_ip", "path"); got != "attack | 203.0.113.9 | /find" {
+			t.Fatalf("look %d: %s", i, got)
+		}
+	}
+}

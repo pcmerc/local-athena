@@ -210,7 +210,7 @@ flagged AS (
   FROM per CROSS JOIN busy
 ),
 mostly AS (
-  SELECT client, arg_max(path, b) AS path
+  SELECT client, arg_max(path, (b, path)) AS path
   FROM (SELECT client, ` + groupPath("p", o.routed) + ` AS path, coalesce(sum(b), 0) AS b
         FROM got SEMI JOIN (SELECT client FROM flagged WHERE data OR many) USING (client) GROUP BY 1, 2)
   GROUP BY client
