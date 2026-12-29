@@ -134,8 +134,8 @@ func (f answers) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: code, Status: http.StatusText(code), Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 }
 
-// With a key, AbuseIPDB's list is fetched when there is none or it is a
-// day old; a failure is said, without the key, and leaves the copy there.
+// With a key, AbuseIPDB's list is fetched when there is none or it is
+// nearly a day old; a failure is said, without the key, and leaves the copy there.
 func TestRefreshAbuseIPDB(t *testing.T) {
 	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cache := t.TempDir()
@@ -175,6 +175,17 @@ func TestRefreshAbuseIPDB(t *testing.T) {
 		t.Errorf("an old copy: %s", out)
 	}
 	code, body = 200, `{"data":[{"ipAddress":"5.188.10.180","abuseConfidenceScore":100}]}`
+	yesterday := func(at time.Duration) {
+		when := time.Now().Add(-at)
+		if err := os.Chtimes(p, when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if yesterday(19 * time.Hour); refresh() != "" || asked != 0 {
+		t.Errorf("19 hours old: asked %d times", asked)
+	}
+	// A restart at the same time each day, to the minute.
+	yesterday(24*time.Hour - time.Minute)
 	if out := refresh(); asked != 1 || out != "" {
 		t.Errorf("a day old: asked %d times: %s", asked, out)
 	}

@@ -380,7 +380,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.keepDownloads, "keep-downloads", false, "keep the logs downloaded from S3 and CloudWatch even with something hidden (--hide-paths), which they still have. Without this they are deleted once the cache has their rows")
 	fs.StringVar(&c.hidePaths, "hide-paths", hidepaths.DefaultPath(), "`file` of what to hide, such as paths with patient data in them, a pattern a line: /patients/* (and all beneath it), /search?name (only that parameter), strict (every path --routes doesn't name), text MRN-\\d+ (what a regular expression matches, in any text), field patient_name (the value under that name), files (the names of documents, scans and the like, which often say who they are about), strict messages (all of what programs log but its fixed wording), or addresses (public IP addresses, as labels). They read as {hidden} before anything is stored, so no view, SQL, export, report or alert has them; the requests still count. Your log files aren't changed; downloads from S3 and CloudWatch are deleted once read (--keep-downloads). A change reads the logs again. local-athena hide drafts the file, and Hide… on the dashboard adds to it; --encrypt-cache encrypts the default one (local-athena settings prints and replaces it); off hides nothing")
 	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins alert rule add them to /login, /signin, /session, /oauth/token and the like")
-	fs.StringVar(&c.abuseKey, "abuseipdb-key", "", "where your AbuseIPDB API `key` comes from: env:NAME or a file holding it (never the key itself, which ps would show). With it, clients on AbuseIPDB's list of the most reported addresses are suspicious clients (the list is downloaded, once a day at most, and compared with on this machine), and the AbuseIPDB buttons ask it about a client's address when you click one, sending that address (and nothing else) to it over HTTPS, at most 20 a minute, kept for a day under --cache-dir. A free key does: "+abuseipdb.Site)
+	fs.StringVar(&c.abuseKey, "abuseipdb-key", "", "where your AbuseIPDB API `key` comes from: env:NAME or a file holding it (never the key itself, which ps would show). With it, clients on AbuseIPDB's list of the most reported addresses are suspicious clients (the list is downloaded when the copy here is over 20 hours old, and compared with on this machine), and the AbuseIPDB buttons ask it about a client's address when you click one, sending that address (and nothing else) to it over HTTPS, at most 20 a minute, kept for a day under --cache-dir. A free key does: "+abuseipdb.Site)
 	fs.StringVar(&c.whois, "whois", "on", "on: the web UI's Whois buttons look up who holds a client's address when you click one, sending that address (and nothing else) to its internet registry over HTTPS, at most 20 a minute, kept for a day under --cache-dir; off turns them off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); --encrypt-cache encrypts those in the default folder, not in one of your own; off to turn saving off")
 	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging known-bad clients (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
@@ -3340,11 +3340,12 @@ func readAbuseIPDBKey(spec string, getenv func(string) string) (string, error) {
 }
 
 // abuseIPDBEvery is how old AbuseIPDB's list gets before a start with a
-// key fetches it again.
-const abuseIPDBEvery = 24 * time.Hour
+// key fetches it again: under a day, so a restart at the same time each
+// morning always does.
+const abuseIPDBEvery = 20 * time.Hour
 
 // refreshAbuseIPDB downloads AbuseIPDB's list if there is none under the
-// cache folder, or it is a day old. A failure is said, and stops nothing:
+// cache folder, or it is abuseIPDBEvery old. A failure is said, and stops nothing:
 // the copy there is used, if there is one.
 func refreshAbuseIPDB(ctx context.Context, client *http.Client, cacheDir, key string) {
 	sources, err := ipranges.SourcesFor([]string{ipranges.AbuseIPDB}, true)

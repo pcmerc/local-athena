@@ -1348,19 +1348,32 @@ docker run --rm -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache ghcr.io/pcm
   -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv > status.csv
 ```
 
-GeoIP databases and crawler and cloud IP ranges live in the cache volume
-too, so download them once and every later run uses them:
+[GeoIP databases](#where-clients-are-geoip) and the lists of
+[crawler and cloud](#fake-crawlers-and-cloud-addresses) and
+[known-bad and Tor](#known-bad-addresses-and-tor-exits) addresses live in the
+cache volume too. Download them into the volume the web UI runs with:
 
 ```bash
 docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena geoip download
 ```
 
 ```bash
-docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena ipranges download
+docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena ipranges download all
 ```
 
+`all` is every list; `ipranges download` on its own is the crawler and cloud
+ones, and `ipranges download known-bad tor` the other two. The web UI can be
+running meanwhile, but reads them when it starts: stop its container and start
+it again to have them. The known-bad and Tor lists change by the hour, so
+repeat that daily if you go by them. For [AbuseIPDB](#abuseipdb), hand the web
+UI's container your key and it fetches that list itself, at a start when the
+copy is over 20 hours old:
+
 ```bash
-docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena ipranges download known-bad tor
+docker run --rm -p 127.0.0.1:8642:8642 \
+  -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+  -e ABUSEIPDB_API_KEY \
+  ghcr.io/pcmerc/local-athena --abuseipdb-key env:ABUSEIPDB_API_KEY
 ```
 
 For S3 and CloudWatch Logs, hand the container your credentials as
@@ -1495,12 +1508,54 @@ docker compose stop
 docker compose run --rm local-athena cache clear --all
 ```
 
-`docker compose run --rm local-athena geoip download` puts the GeoIP
-databases in the cache volume, `ipranges download` the crawler and
-cloud lists, and `ipranges download known-bad tor` the known-bad and Tor
-exit lists.
-
 To build the image yourself: `docker build -t local-athena .`
+
+#### Address lists with Docker Compose
+
+Countries and networks, fake crawlers, clouds, known-bad addresses and Tor
+exits need lists, which go into the cache volume. Get them from the folder
+that has `docker-compose.yml`, whether local-athena is up or not:
+
+```bash
+docker compose run --rm local-athena geoip download
+```
+
+```bash
+docker compose run --rm local-athena ipranges download all
+```
+
+It reads them when it starts, so if it was up, restart it, and open the new link
+the second command shows:
+
+```bash
+docker compose restart local-athena
+```
+
+```bash
+docker compose logs --tail 20 local-athena
+```
+
+For the same link after every restart, add `LOCAL_ATHENA_KEEP_TOKEN: "true"`
+under `environment:` in `docker-compose.yml` (see
+[Keeping the link across restarts](#keeping-the-link-across-restarts)).
+
+- **Known-bad and Tor lists** change by the hour. To have new ones each
+  morning, put this in your crontab, on one line and with your own path
+  (`-T` is for cron, which has no terminal):
+
+  ```
+  15 6 * * * cd /srv/local-athena && docker compose run --rm -T local-athena ipranges download known-bad tor && docker compose restart local-athena
+  ```
+
+- **Crawler and cloud lists** change every few days, and the **GeoIP
+  databases** monthly: run their downloads again now and then.
+- **AbuseIPDB** takes an [API key](#abuseipdb): put `ABUSEIPDB_API_KEY=…` in
+  `.env`. Its list is fetched when local-athena starts and the copy is over 20
+  hours old, so a restart each morning has a new one too.
+
+`docker compose down -v` deletes the lists with the rest of the cache volume.
+Plain `docker run` has a volume of its own, so lists downloaded that way
+aren't in this one.
 
 #### An encrypted cache with Docker Compose
 
@@ -3713,7 +3768,7 @@ It does two things, and only the second sends an address:
 - **The list.** AbuseIPDB publishes the addresses reported most, each with a
   score from 0 to 100: how sure it is that the address is abusive. For a free
   key that is the 10,000 at the top. The web UI and `check` download it when
-  they start, if the copy here is over a day old, and compare every client with
+  they start, if the copy here is over 20 hours old, and compare every client with
   it on your machine. It is one of the
   [known-bad lists](#known-bad-addresses-and-tor-exits), so a client on it is a
   suspicious client, with *on a known-bad list: AbuseIPDB score 100* as the
