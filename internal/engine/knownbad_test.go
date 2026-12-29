@@ -227,3 +227,38 @@ func TestKnownBadWithoutLists(t *testing.T) {
 		t.Errorf("none filter without lists: %v", err)
 	}
 }
+
+// AbuseIPDB's list is one of the known-bad lists: a client on it is a
+// suspicious client, which the row, the alert and the panel name it for.
+func TestKnownBadAbuseIPDB(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "abuseipdb.json"), []byte(`{"meta":{"generatedAt":"2026-12-10T09:00:00+00:00"},"data":[
+{"ipAddress":"1.10.16.5","abuseConfidenceScore":100},{"ipAddress":"45.14.33.9","abuseConfidenceScore":87},{"ipAddress":"9.9.9.9","abuseConfidenceScore":100}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set, err := ipranges.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := knownBadFixture(t, set, "")
+	hour := DashboardRequest{Table: "alb_logs", From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"}
+	d, err := e.Dashboard(ctx, hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rowsText(t, d.Panels["suspects"].Result, "client_ip", "why", "listed"), "1.10.16.5 | on a known-bad list: AbuseIPDB score 100 | AbuseIPDB score 100\n"+
+		"45.14.33.9 | on a known-bad list: AbuseIPDB score 87 | AbuseIPDB score 87"; got != want {
+		t.Errorf("suspects:\n%s\nwant\n%s", got, want)
+	}
+	if got, want := rowsText(t, d.Panels["listed"].Result, "listed", "lists", "requests", "clients"), "known-bad | AbuseIPDB | 5 | 2"; got != want {
+		t.Errorf("listed: %s, want %s", got, want)
+	}
+	list, err := e.suspectsIn(ctx, e.tablesNow()[0], time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].String() != "1.10.16.5 (on AbuseIPDB score 100)" {
+		t.Errorf("alert: %v", list)
+	}
+}

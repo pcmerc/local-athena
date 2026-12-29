@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/abuseipdb"
 )
 
 // maxDownload: well above the largest list (AWS's, a few MB).
@@ -32,8 +34,9 @@ func NewClient() *http.Client {
 // Download fetches every list in sources into dir, checks that each one
 // reads, and replaces the old copy only then. A list that fails is
 // reported and left as it was; the others are still saved. It returns the
-// files written and an error naming the lists that failed.
-func Download(ctx context.Context, client *http.Client, sources []Source, dir string, logf func(string, ...any)) ([]string, error) {
+// files written and an error naming the lists that failed. key is the API
+// key for AbuseIPDB's list, which goes to it alone.
+func Download(ctx context.Context, client *http.Client, sources []Source, dir, key string, logf func(string, ...any)) ([]string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -45,12 +48,16 @@ func Download(ctx context.Context, client *http.Client, sources []Source, dir st
 		}
 		if p := filepath.Join(dir, src.File()); src.minAge > 0 {
 			if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) < src.minAge {
-				logf("Kept %s: fetched under %s ago, and its publisher asks for no more\n", p, fmtAge(src.minAge))
+				why := "its publisher asks for no more"
+				if src.NeedsKey() {
+					why = "a free AbuseIPDB key may fetch it only 5 times a day"
+				}
+				logf("Kept %s: fetched under %s ago, and %s\n", p, fmtAge(src.minAge), why)
 				out = append(out, p)
 				continue
 			}
 		}
-		p, n, err := fetch(ctx, client, src, dir)
+		p, n, err := fetch(ctx, client, src, dir, key)
 		if err != nil {
 			logf("%s: %v\n", src.Name, err)
 			failed = append(failed, src.Name)
@@ -69,17 +76,31 @@ func Download(ctx context.Context, client *http.Client, sources []Source, dir st
 	return out, nil
 }
 
-func fetch(ctx context.Context, client *http.Client, src Source, dir string) (string, int, error) {
+func fetch(ctx context.Context, client *http.Client, src Source, dir, key string) (string, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
 	if err != nil {
 		return "", 0, err
 	}
 	req.Header.Set("User-Agent", "local-athena")
+	if src.NeedsKey() {
+		if err := abuseipdb.CheckKey(key); err != nil {
+			return "", 0, err
+		}
+		abuseipdb.SetHeaders(req, key)
+		own := *client
+		own.CheckRedirect = abuseipdb.NoRedirect
+		client = &own
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return "", 0, err
 	}
 	defer res.Body.Close()
+	if src.NeedsKey() {
+		if err := abuseipdb.StatusError(res); err != nil {
+			return "", 0, err
+		}
+	}
 	if res.StatusCode != http.StatusOK {
 		return "", 0, fmt.Errorf("%s: %s", src.URL, res.Status)
 	}

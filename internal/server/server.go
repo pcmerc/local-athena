@@ -22,11 +22,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/abuseipdb"
 	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/ask"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/hidepaths"
+	"github.com/pcmerc/local-athena/internal/iplookup"
 	"github.com/pcmerc/local-athena/internal/kept"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
@@ -74,6 +76,9 @@ type Server struct {
 	// Whois looks up who holds a client's address, on request; nil turns
 	// it off (--whois off).
 	Whois *whois.Client
+	// AbuseIPDB asks AbuseIPDB about a client's address, on request; nil
+	// without an API key for it (--abuseipdb-key).
+	AbuseIPDB *abuseipdb.Client
 	// ParseKeep reads a --keep as the command line does (an age, a size,
 	// or both), for the owner's Preview a --keep; nil turns it off.
 	ParseKeep func(string) (age time.Duration, bytes int64, err error)
@@ -275,6 +280,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/trace", s.api(anyone, s.trace))
 	mux.HandleFunc("POST /api/client", s.api(anyone, s.client))
 	mux.HandleFunc("POST /api/whois", s.api(canWhois, s.whoisLookup))
+	mux.HandleFunc("POST /api/abuseipdb", s.api(canWhois, s.abuseLookup))
 	mux.HandleFunc("POST /api/curl", s.api(anyone, s.curl))
 	mux.HandleFunc("POST /api/redact", s.api(anyone, s.redact))
 	// A replay script holds a range's paths and user agents in bulk: as SQL
@@ -537,11 +543,13 @@ func (s *Server) info(r *http.Request) (any, error) {
 		HidePaths *hideInfo `json:"hide_paths,omitempty"`
 		// Whois: lookups are on (--whois), whether or not this caller may.
 		Whois bool `json:"whois"`
+		// AbuseIPDB: as whois, for checks there (--abuseipdb-key).
+		AbuseIPDB bool `json:"abuseipdb"`
 		// KeepPreview: this caller may preview a --keep.
 		KeepPreview bool `json:"keep_preview"`
 		// Reports: reports sent with alerts are kept, and can be listed.
 		Reports bool `json:"reports"`
-	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil, Whois: s.Whois != nil, Reports: s.Reports != nil}
+	}{Info: s.Engine.Info(), Redact: s.Engine.Redactor() != nil, Whois: s.Whois != nil, AbuseIPDB: s.AbuseIPDB != nil, Reports: s.Reports != nil}
 	c := callerOf(r)
 	v.KeepPreview = c.Owner && s.ParseKeep != nil && !v.Lazy
 	if s.allowFile() != nil {
@@ -1194,6 +1202,35 @@ func (s *Server) whoisLookup(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusTooManyRequests, err.Error(), "busy"}
 	case err != nil:
 		return nil, &apiError{http.StatusBadGateway, "whois: " + err.Error(), "whois"}
+	}
+	return res, nil
+}
+
+// abuseLookup asks AbuseIPDB about a client's address (see the abuseipdb
+// package): only on request, one address at a time.
+func (s *Server) abuseLookup(r *http.Request) (any, error) {
+	if s.AbuseIPDB == nil {
+		return nil, &apiError{http.StatusConflict, "AbuseIPDB checks need an API key: start local-athena with --abuseipdb-key", "abuseipdb_off"}
+	}
+	var req struct {
+		IP string `json:"ip"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	addr, err := iplookup.ParseIP(req.IP)
+	if err != nil {
+		return nil, badRequest("give an IP address to look up")
+	}
+	res, err := s.AbuseIPDB.Check(r.Context(), addr)
+	var limit *abuseipdb.LimitError
+	switch {
+	case errors.Is(err, abuseipdb.ErrNotPublic):
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "not_public"}
+	case errors.Is(err, abuseipdb.ErrBusy), errors.As(err, &limit):
+		return nil, &apiError{http.StatusTooManyRequests, err.Error(), "busy"}
+	case err != nil:
+		return nil, &apiError{http.StatusBadGateway, err.Error(), "abuseipdb"}
 	}
 	return res, nil
 }

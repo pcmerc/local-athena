@@ -1840,14 +1840,16 @@ It opens on the **Dashboard**, built for "what just happened?":
   saying it is Googlebot (or bingbot, Applebot, GPTBot, …) from an address
   that crawler's company doesn't publish (see
   [Fake crawlers and cloud addresses](#fake-crawlers-and-cloud-addresses)), or,
-  with the known-bad lists, an address on Spamhaus DROP or Feodo Tracker
+  with the known-bad lists, an address on Spamhaus DROP, Feodo Tracker or
+  [AbuseIPDB's list](#abuseipdb)
   (see [Known-bad addresses and Tor exits](#known-bad-addresses-and-tor-exits)). Each row says why it was
   flagged. These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client. **Block…** turns
   them into files for an AWS WAF IP set; see
   [Blocking suspicious clients](#blocking-suspicious-clients).
   **Whois** on a row says who holds the address; see
-  [Who holds an address (whois)](#who-holds-an-address-whois).
+  [Who holds an address (whois)](#who-holds-an-address-whois), and
+  **AbuseIPDB**, with an API key, what people have reported of it.
   **Client** on a row shows everything every log says about the address;
   see [Everything about one client](#everything-about-one-client).
 - **Attack attempts**, **Login abuse** and **Secrets and personal data in
@@ -3151,6 +3153,9 @@ local-athena ipranges download known-bad tor
 | [abuse.ch Feodo Tracker](https://feodotracker.abuse.ch/blocklist/) (recommended list) | `known-bad` | command-and-control servers of the Dridex, Emotet, TrickBot, QakBot and BazarLoader botnets, active in the past hours |
 | [Tor exit list](https://check.torproject.org/torbulkexitlist) | `tor` | the addresses Tor exit relays send from |
 
+[AbuseIPDB's list](#abuseipdb) of the addresses people report most is a
+known-bad list too, and takes an API key.
+
 They are saved next to the crawler and cloud lists, under
 `--cache-dir/ipranges`, and as with those only the lists are downloaded:
 addresses are looked up on your machine. `ipranges download` on its own
@@ -3682,6 +3687,71 @@ all, with what is hidden still in them; `--no-cache` and `--lazy` do too, as the
 the files each time. [`--encrypt-cache`](#encrypting-the-cache) never stores a
 download in plain text to begin with. Files in your own folders are never touched.
 
+### AbuseIPDB
+
+[AbuseIPDB](https://www.abuseipdb.com) collects reports of addresses that
+attacked somebody: brute force, port scans, web attacks, spam. Give
+local-athena an API key of yours for it, and **Suspicious clients** flags
+the clients it lists, with a red **AbuseIPDB 100** on the row. A
+[free account](https://www.abuseipdb.com/register) does; the key is under
+API on it.
+
+```bash
+export ABUSEIPDB_API_KEY=…        # or keep the key in a file
+local-athena ./logs --abuseipdb-key env:ABUSEIPDB_API_KEY
+```
+
+`--abuseipdb-key` takes `env:NAME` or the path of a file that holds the key,
+never the key itself, which `ps` and your shell history would show. The key
+goes to `api.abuseipdb.com` over HTTPS and nowhere else: it isn't logged,
+kept or shown on the page, and a redirect to anywhere isn't followed.
+With [Docker Compose](#docker-compose), put `ABUSEIPDB_API_KEY=…` in `.env`
+and leave out the flag.
+
+It does two things, and only the second sends an address:
+
+- **The list.** AbuseIPDB publishes the addresses reported most, each with a
+  score from 0 to 100: how sure it is that the address is abusive. For a free
+  key that is the 10,000 at the top. The web UI and `check` download it when
+  they start, if the copy here is over a day old, and compare every client with
+  it on your machine. It is one of the
+  [known-bad lists](#known-bad-addresses-and-tor-exits), so a client on it is a
+  suspicious client, with *on a known-bad list: AbuseIPDB score 100* as the
+  reason; the `suspects` [alert](#alerts), the blocklist, the *Known-bad
+  addresses* panel, the `listed=known-bad` filter and `ip_known_bad(ip)` in SQL
+  have it too, and your [allowlist](#known-good-clients-allowlist) still has the
+  last word. If the download fails, local-athena says why and goes on with the
+  copy it has.
+- **The AbuseIPDB button**, next to **Whois** on a row, on a trace and on a
+  client's page, asks AbuseIPDB about that one address: its score, how many
+  people reported it in the last 90 days and when last, its provider and what it
+  is used for. A suspicious client you asked about shows its score on the row
+  from then on. That matters for the ones that are not on the list, which is
+  only the top of what AbuseIPDB knows.
+
+As with whois, an address is sent only when you click, on its own, at most 20
+a minute; private, shared, documentation and other reserved addresses are never
+sent, nor are [hidden ones](#hidden-text-and-addresses); and answers are kept for
+a day under `--cache-dir/abuseipdb`, so asking again sends nothing (with
+`--encrypt-cache` they are kept in memory only). In [team mode](#team-mode) it
+goes by the `whois` right, and everyone's checks count against your key.
+
+A free key has 1,000 checks and 5 downloads of the list a day; local-athena says
+when they are used up and for how long. To fetch the list yourself, from cron,
+say, for a machine whose web UI runs for weeks (it reads the list when it
+starts):
+
+```bash
+local-athena ipranges download abuseipdb --abuseipdb-key env:ABUSEIPDB_API_KEY
+```
+
+A copy under 5 hours old is kept. `-e`, `report` and the other commands use the
+copy there is and need no key. With `--ipranges` naming a folder of your own, the
+list isn't fetched for you.
+
+A score is a lead, not proof: an address changes hands, or is a whole office's or
+mobile network's.
+
 ### Who holds an address (whois)
 
 **Whois**, on the rows of Suspicious clients, Top clients, Login abuse and
@@ -3695,7 +3765,7 @@ report what the address did. From the terminal:
 local-athena whois 3.88.14.201 66.249.66.1     # the sample's fake and real Googlebot
 ```
 
-This is the one lookup that leaves your machine, and only when you ask for
+This and the [AbuseIPDB](#abuseipdb) button are the lookups that leave your machine, and only when you ask for
 it:
 
 - The address, and nothing else, goes over HTTPS to the registry that
@@ -4276,8 +4346,9 @@ these (`all`, the default, is the four; `view` is none):
   delete yours or anyone else's. Their queries pass the read-only check when
   saved.
 - **whois**: [look up](#who-holds-an-address-whois) who holds a client's
-  address, which sends the address to its internet registry. Lookups by
-  everyone share the limit of 20 a minute.
+  address, which sends the address to its internet registry; and with an
+  [AbuseIPDB](#abuseipdb) key what is reported of it, which sends it there.
+  Lookups by everyone share the limit of 20 a minute for each.
 
 Someone added before a right existed keeps the rights they had, so people
 added before `whois` don't have it: `team rights NAME --can all` gives it.
@@ -4998,6 +5069,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits); `off` to disable |
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
+| `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to turn it off |
 | `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, [`files`](#the-names-of-files), `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |
 | `--keep-downloads` | off | keep the logs downloaded from S3 and CloudWatch Logs though something is hidden, which they still have; otherwise they are [deleted once read](#downloads-with-something-hidden) |
@@ -5327,7 +5399,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   taken gets a number after it. Deleting a file doesn't wipe it: the disk, a
   snapshot or a backup may still have it.
 - **What the browser keeps** of the page is encrypted there, [as below](#what-the-browser-keeps).
-- The REPL keeps no history, and whois answers aren't kept.
+- The REPL keeps no history, and answers from whois and AbuseIPDB aren't kept.
 - **Your own folders** are read where they are, as always; local-athena
   never copies them.
 

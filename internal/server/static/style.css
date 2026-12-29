@@ -634,6 +634,9 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .panel-note .allow-show input { margin: 0 2px 0 6px; vertical-align: -2px; }
 .known-tag { display: inline-block; padding: 0 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent);
   font-size: calc(11px * var(--ts)); font-weight: 600; white-space: nowrap; }
+.abuse-tag { display: inline-block; padding: 0 6px; border-radius: 999px; background: var(--danger-soft); color: var(--danger);
+  font-size: calc(11px * var(--ts)); font-weight: 600; white-space: nowrap; }
+.abuse-tag.low { background: none; border: 1px solid var(--border); color: var(--muted); }
 .mini tbody tr.known td { color: var(--muted); }
 .mini tbody tr.known td .known-tag { color: var(--accent); }
 .panel-empty { color: var(--muted); padding: 18px 12px; }
@@ -940,6 +943,8 @@ body.sso-page { display: block; overflow: auto; }
 .mini tr:not(:hover) td.act .btn { opacity: .5; }
 .mini.reports tr td.act .btn { opacity: 1; font-family: var(--sans); }
 /* Whois: a registry's answer, a field a row. */
+#whois-body { padding: 8px 16px 16px; font-size: calc(13px * var(--ts)); line-height: 1.5; }
+#whois-body p { margin: 6px 0; }
 .kv-list.whois { margin: 0 0 10px; font: calc(13px * var(--ts))/1.45 var(--sans); }
 .kv-list.whois .kv { display: grid; grid-template-columns: calc(130px * var(--ts)) minmax(0, 1fr); border-bottom: 1px solid var(--border); }
 .kv-list.whois dt, .kv-list.whois dd { margin: 0; padding: 4px 8px; }

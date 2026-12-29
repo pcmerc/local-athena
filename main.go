@@ -14,6 +14,7 @@ import (
 	"html"
 	"io"
 	"math"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -35,6 +36,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/pcmerc/local-athena/internal/abuseipdb"
 	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/ask"
 	"github.com/pcmerc/local-athena/internal/cache"
@@ -247,6 +249,7 @@ type cli struct {
 	hideGiven     bool // on the command line, not in the environment
 	loginPaths    string
 	whois         string
+	abuseKey      string // --abuseipdb-key: env:NAME or a file
 
 	follow    bool
 	check     bool // the check command: the --alert rules once, then exit
@@ -377,6 +380,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.keepDownloads, "keep-downloads", false, "keep the logs downloaded from S3 and CloudWatch even with something hidden (--hide-paths), which they still have. Without this they are deleted once the cache has their rows")
 	fs.StringVar(&c.hidePaths, "hide-paths", hidepaths.DefaultPath(), "`file` of what to hide, such as paths with patient data in them, a pattern a line: /patients/* (and all beneath it), /search?name (only that parameter), strict (every path --routes doesn't name), text MRN-\\d+ (what a regular expression matches, in any text), field patient_name (the value under that name), files (the names of documents, scans and the like, which often say who they are about), strict messages (all of what programs log but its fixed wording), or addresses (public IP addresses, as labels). They read as {hidden} before anything is stored, so no view, SQL, export, report or alert has them; the requests still count. Your log files aren't changed; downloads from S3 and CloudWatch are deleted once read (--keep-downloads). A change reads the logs again. local-athena hide drafts the file, and Hide… on the dashboard adds to it; --encrypt-cache encrypts the default one (local-athena settings prints and replaces it); off hides nothing")
 	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins alert rule add them to /login, /signin, /session, /oauth/token and the like")
+	fs.StringVar(&c.abuseKey, "abuseipdb-key", "", "where your AbuseIPDB API `key` comes from: env:NAME or a file holding it (never the key itself, which ps would show). With it, clients on AbuseIPDB's list of the most reported addresses are suspicious clients (the list is downloaded, once a day at most, and compared with on this machine), and the AbuseIPDB buttons ask it about a client's address when you click one, sending that address (and nothing else) to it over HTTPS, at most 20 a minute, kept for a day under --cache-dir. A free key does: "+abuseipdb.Site)
 	fs.StringVar(&c.whois, "whois", "on", "on: the web UI's Whois buttons look up who holds a client's address when you click one, sending that address (and nothing else) to its internet registry over HTTPS, at most 20 a minute, kept for a day under --cache-dir; off turns them off")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); --encrypt-cache encrypts those in the default folder, not in one of your own; off to turn saving off")
 	fs.StringVar(&c.ipranges, "ipranges", "", "`folder` of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging known-bad clients (default: what local-athena ipranges download saved under --cache-dir, if anything; off to disable)")
@@ -478,7 +482,7 @@ func useCacheDir(dir string, create bool) error {
 	if err := cache.Check(dir); err != nil {
 		return fail(err)
 	}
-	for _, sub := range []string{"geoip", "ipranges", "events", "whois"} {
+	for _, sub := range []string{"geoip", "ipranges", "events", "whois", "abuseipdb"} {
 		if err := private.CheckDir(filepath.Join(dir, sub)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fail(fmt.Errorf("the cache folder is not safe to use: %w", err))
 		}
@@ -1261,6 +1265,17 @@ func runMain(args []string, mode string) error {
 		defer geo.Close()
 		opts.GeoIP = geo
 	}
+	// The web UI and check take in what AbuseIPDB lists now; the other
+	// commands use the copy there is. Hidden addresses can't be looked up.
+	abuseKey := ""
+	if !c.once() || c.check {
+		if abuseKey, err = c.abuseIPDBKey(os.Getenv); err != nil {
+			return err
+		}
+		if abuseKey != "" && strings.TrimSpace(c.ipranges) == "" && !(opts.Hide != nil && opts.Hide.Rules().Addresses()) {
+			refreshAbuseIPDB(ctx, ipranges.NewClient(), c.cacheDir, abuseKey)
+		}
+	}
 	if opts.IPRanges, err = openIPRanges(c.ipranges, c.cacheDir); err != nil {
 		return err
 	}
@@ -1460,6 +1475,13 @@ func runMain(args []string, mode string) error {
 	case "off":
 	default:
 		return fmt.Errorf("--whois %q: give on or off", c.whois)
+	}
+	if abuseKey != "" {
+		dir := abuseipdb.DefaultDir(c.cacheDir)
+		if enc != nil {
+			dir = "" // as whois's
+		}
+		srv.AbuseIPDB = abuseipdb.New(abuseipdb.Options{Key: abuseKey, Dir: dir, UserAgent: "local-athena/" + version})
 	}
 	if c.ask {
 		a, err := ask.New(ask.Options{})
@@ -2360,7 +2382,7 @@ func (c *cli) openHide(rs *routes.Set, enc *encryption) (*hidepaths.File, error)
 		eprintf("Hiding nothing: %s is empty or not there yet\n", abs)
 	}
 	if r.Addresses() {
-		eprintln("IP addresses read as labels (ip-…), so whois, countries and networks, crawler, cloud and known-bad lists, the blocklist, and the allowlist's addresses can't be used on them.")
+		eprintln("IP addresses read as labels (ip-…), so whois, AbuseIPDB, countries and networks, crawler, cloud and known-bad lists, the blocklist, and the allowlist's addresses can't be used on them.")
 	}
 	return f, nil
 }
@@ -3297,6 +3319,55 @@ func runGeoIP(args []string) error {
 	return nil
 }
 
+// abuseIPDBKey is the API key --abuseipdb-key names, or "". Errors never
+// repeat it: it may have been given where a file's name was expected.
+func (c cli) abuseIPDBKey(getenv func(string) string) (string, error) {
+	if strings.TrimSpace(c.abuseKey) == "" {
+		return "", nil
+	}
+	return readAbuseIPDBKey(c.abuseKey, getenv)
+}
+
+func readAbuseIPDBKey(spec string, getenv func(string) string) (string, error) {
+	k, err := secretFrom("--abuseipdb-key", spec, "API key", getenv)
+	if err != nil {
+		return "", err
+	}
+	if err := abuseipdb.CheckKey(k); err != nil {
+		return "", fmt.Errorf("--abuseipdb-key: %w", err)
+	}
+	return k, nil
+}
+
+// abuseIPDBEvery is how old AbuseIPDB's list gets before a start with a
+// key fetches it again.
+const abuseIPDBEvery = 24 * time.Hour
+
+// refreshAbuseIPDB downloads AbuseIPDB's list if there is none under the
+// cache folder, or it is a day old. A failure is said, and stops nothing:
+// the copy there is used, if there is one.
+func refreshAbuseIPDB(ctx context.Context, client *http.Client, cacheDir, key string) {
+	sources, err := ipranges.SourcesFor([]string{ipranges.AbuseIPDB}, true)
+	if err != nil {
+		return
+	}
+	dir := filepath.Join(cacheDir, "ipranges")
+	fi, err := os.Stat(filepath.Join(dir, sources[0].File()))
+	if err == nil && time.Since(fi.ModTime()) < abuseIPDBEvery {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	why := ""
+	said := func(f string, a ...any) { why += fmt.Sprintf(f, a...) }
+	if _, derr := ipranges.Download(ctx, client, sources, dir, key, said); derr != nil {
+		eprintf("AbuseIPDB's list wasn't downloaded: %s\n", termsafe.Line(strings.TrimPrefix(strings.TrimSpace(why), ipranges.AbuseIPDB+": ")))
+		if err == nil {
+			eprintf("       the copy from %s is used\n", fi.ModTime().Format(time.DateOnly))
+		}
+	}
+}
+
 // openIPRanges loads the IP range lists from --ipranges, or the downloaded
 // ones under the cache folder when there are any. It returns nil, nil when
 // there are none to use.
@@ -3330,8 +3401,11 @@ func openIPRanges(flagValue, cacheDir string) (*ipranges.Set, error) {
 			// These change by the hour: a week-old copy misses much of
 			// what is on them now, and still names addresses taken off.
 			g, name := "known-bad", "known-bad"
-			if l.Kind == ipranges.KindTor {
+			switch {
+			case l.Kind == ipranges.KindTor:
 				g, name = "tor", "Tor exit"
+			case l.Name == ipranges.AbuseIPDB:
+				g, name = ipranges.AbuseIPDB, "AbuseIPDB"
 			}
 			if time.Since(l.Fetched) > staleLists && !slices.Contains(stale, g) {
 				stale = append(stale, g)
@@ -3469,18 +3543,25 @@ local-athena finds them by itself. LISTS are any of:
              abuse.ch Feodo Tracker (botnet control servers online now):
              a client on one is a suspicious client, and the dashboard
              can show only them. SQL: ip_known_bad(ip).
+  abuseipdb  the addresses AbuseIPDB's members reported most for attacks,
+             each with its score (0 to 100). It takes an API key of yours,
+             which --abuseipdb-key names; a free one gets the 10,000 with
+             the highest score. A client on it is a suspicious client.
+             SQL: ip_known_bad(ip).
   tor        the Tor Project's list of Tor exit addresses: clients are
              labelled, and the dashboard can show only them, but being a
              Tor exit alone doesn't make a client suspicious. SQL:
              is_tor(ip).
-  all        every list above.
+  all        every list above (AbuseIPDB's if there is a key).
 
-With none named it fetches crawlers and clouds. Only the lists are
+With none named it fetches crawlers and clouds, and AbuseIPDB's when
+--abuseipdb-key is given. Only the lists are
 downloaded: your logs and their IP addresses never leave this machine,
 and looking addresses up in the lists happens here. The known-bad and Tor
 lists change by the hour: fetch them again daily, from cron, say (a list
 fetched less than an hour ago, or 5 minutes for Feodo Tracker, is kept,
-as its publisher asks).
+as its publisher asks; AbuseIPDB's for 5 hours, as a free key may fetch it
+5 times a day).
 
 Flags:
 `
@@ -3488,6 +3569,7 @@ Flags:
 func runIPRanges(args []string) error {
 	fs := flag.NewFlagSet("local-athena ipranges", flag.ContinueOnError)
 	cacheDir := fs.String("cache-dir", defaultCacheDir(), "the cache folder local-athena runs with")
+	abuseKey := fs.String("abuseipdb-key", "", "where your AbuseIPDB API `key` comes from: env:NAME or a file holding it (never the key itself, which ps would show)")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), iprangesUsage)
 		printFlags(fs)
@@ -3503,13 +3585,25 @@ func runIPRanges(args []string) error {
 		fs.Usage()
 		return errors.New("the ipranges command takes one action: download")
 	}
+	key := ""
+	if strings.TrimSpace(*abuseKey) != "" {
+		if key, err = readAbuseIPDBKey(*abuseKey, os.Getenv); err != nil {
+			return err
+		}
+	}
 	groups := pos[1:]
 	if len(groups) == 0 {
 		groups = ipranges.DefaultGroups
+		if key != "" {
+			groups = append(slices.Clone(groups), ipranges.AbuseIPDB)
+		}
 	}
-	sources, err := ipranges.SourcesFor(groups)
+	sources, err := ipranges.SourcesFor(groups, key != "")
 	if err != nil {
 		return err
+	}
+	if key == "" && slices.ContainsFunc(sources, ipranges.Source.NeedsKey) {
+		return fmt.Errorf("AbuseIPDB's list takes an API key: give --abuseipdb-key env:NAME, or a file that holds it (a free one does: %s)", abuseipdb.Site)
 	}
 	if err := useCacheDir(*cacheDir, true); err != nil {
 		return err
@@ -3519,7 +3613,7 @@ func runIPRanges(args []string) error {
 	dir := filepath.Join(*cacheDir, "ipranges")
 	eprintf("Downloading %s lists into %s\n", strings.Join(groups, ", "), dir)
 	logf := func(f string, a ...any) { eprintf(f, a...) }
-	files, err := ipranges.Download(ctx, ipranges.NewClient(), sources, dir, logf)
+	files, err := ipranges.Download(ctx, ipranges.NewClient(), sources, dir, key, logf)
 	if err != nil {
 		if len(files) == 0 {
 			return err
