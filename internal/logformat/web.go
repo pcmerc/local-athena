@@ -220,9 +220,9 @@ func combinedExprs() map[string]string {
 		"time":            fmt.Sprintf(webTime, "m.when"),
 		"client_ip":       mStr("client"),
 		"remote_user":     mStr("user"),
-		"method":          "NULLIF(split_part(" + request + ", ' ', 1), '')",
-		"url":             "NULLIF(NULLIF(split_part(" + request + ", ' ', 2), ''), '-')",
-		"protocol":        "NULLIF(split_part(" + request + ", ' ', 3), '')",
+		"method":          reqPart(request, 1),
+		"url":             reqPart(request, 2),
+		"protocol":        reqPart(request, 3),
 		"status":          mNum("status", "INTEGER"),
 		"bytes_sent":      mNum("bytes", "BIGINT"),
 		"referrer":        mUnquote("referer"),
@@ -817,17 +817,14 @@ func compileLayout(layout string) (*compiledLayout, error) {
 		}
 	}
 	if r, ok := got["request"]; ok {
-		parts := func(i int) string {
-			return fmt.Sprintf("NULLIF(NULLIF(split_part(%s, ' ', %d), ''), '-')", r, i)
-		}
 		if e["method"] == "" {
-			e["method"] = parts(1)
+			e["method"] = reqPart(r, 1)
 		}
 		if e["url"] == "" {
-			e["url"] = parts(2)
+			e["url"] = reqPart(r, 2)
 		}
 		if e["protocol"] == "" {
-			e["protocol"] = parts(3)
+			e["protocol"] = reqPart(r, 3)
 		}
 	}
 	if e["url"] == "" && e["path"] != "" {

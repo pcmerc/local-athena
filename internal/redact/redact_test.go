@@ -89,6 +89,23 @@ func TestPaths(t *testing.T) {
 		"http://192.0.2.1/admin?x=1":                            "http://" + ip + "/admin",
 		"GET https://shop.example.com/p/9?q=1 HTTP/1.1":         "GET https://shop.example.com/p/{n} HTTP/1.1",
 		"/ping/192.0.2.1":                                       "/ping/{ip}",
+		// The names of files.
+		"/api/clinics/77/Documents/Jane_Roe_Monitoring%20Log%2012_17-24.pdf?v=2": "/api/clinics/{n}/Documents/{file}.pdf",
+		"/Documents/Jane%2520Roe.PDF":                                            "/Documents/{file}.pdf",
+		"/Documents/x%2FJane%20Roe.pdf":                                          "/Documents/{file}.pdf",
+		"/Documents/Jane Roe EEG.pdf":                                            "/Documents/{file}.pdf",
+		"/Documents/Jane Roe EEG":                                                "/Documents/{file}",
+		"/scans/Jane%20Roe/3":                                                    "/scans/{file}/{n}",
+		"/uploads/JaneRoe":                                                       "/uploads/{file}",
+		"/exports/4471829.csv":                                                   "/exports/{file}.csv",
+		"/exports/3f2c8b1a-1111-4222-8333-444455556666.pdf":                      "/exports/{file}.pdf",
+		"https://h.example/v/Jane+Roe.docx":                                      "https://h.example/v/{file}.docx",
+		"scans/Jane Roe/1.dcm":                                                   "scans/{file}/{file}.dcm",
+		"/static/img/logo@2x.png":                                                "/static/img/logo@2x.png",
+		"GET /Documents/Jane Roe EEG?x=1 HTTP/1.1":                               "GET /Documents/{file} HTTP/1.1",
+		"PUT https://h.example/v/Jane%20Roe.docx":                                "PUT https://h.example/v/{file}.docx",
+		"/documents/search":                                                      "/documents/search",
+		"/documents/{hidden}.pdf":                                                "/documents/{hidden}.pdf",
 	} {
 		if got := r.Value(Path, in); got != want {
 			t.Errorf("Path %q = %q, want %q", in, got, want)
@@ -116,7 +133,11 @@ func TestText(t *testing.T) {
 		"new finding: access key (`CreateAccessKey` for `bob` by `ops/alice` from 198.51.100.7), logging off (`StopLogging` on `main-trail` by `ali…": "new finding: access key (`CreateAccessKey` for `" + r.label("user", "user", "bob") + "` by `ops/" +
 			r.label("session", "session", "alice") + "` from " + r.Value(Addr, "198.51.100.7") + "), logging off (`StopLogging` on `main-trail` by `" + r.label("user", "user", "ali…"),
 		"root user, most by `root`; 9 blocked requests, most by rule `RateLimit`": "root user, most by `root`; 9 blocked requests, most by rule `RateLimit`",
-		"plain words stay": "plain words stay",
+		"plain words stay":                                              "plain words stay",
+		"Failed to open Jane Roe EEG.pdf: denied":                       "Failed to open {file}.pdf: denied",
+		"3 answers of 500 on `/documents/Jane%20Roe.pdf`, most by a.js": "3 answers of 500 on `/documents/{file}.pdf`, most by a.js",
+		"see https://h.example/documents/Jane Roe.pdf?x=1":              "see https://h.example/documents/{file}.pdf",
+		"arn:aws:s3:::acme/scans/Jane Roe.dcm":                          "arn:aws:s3:::acme/scans/{file}.dcm",
 		// AWS joins a log file's name with _, which doesn't hide its parts.
 		"123456789012_elasticloadbalancing_us-east-1_app.web_20261215T0000Z_10.0.0.10_f3af53d2.log.gz": acct + "_elasticloadbalancing_us-east-1_app.web_20261215T0000Z_" + r.Value(Addr, "10.0.0.10") + "_f3af53d2.log.gz",
 		// Longer runs of digits, and ones inside words, are no account.

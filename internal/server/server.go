@@ -894,7 +894,7 @@ func (s *Server) hiddenPaths(r *http.Request) (any, error) {
 		Shown   string `json:"shown"`
 	}
 	suggest := []pick{}
-	for _, p := range append(hidepaths.Suggest(req.Path), hidepaths.SuggestQuery(req.Path)) {
+	for _, p := range append(hidepaths.Suggest(req.Path), hidepaths.SuggestFiles(req.Path), hidepaths.SuggestQuery(req.Path)) {
 		if p != "" {
 			suggest = append(suggest, pick{p, hidepaths.Shown(p)})
 		}

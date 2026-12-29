@@ -2116,6 +2116,11 @@ are; the buttons that share say *redacted* while it is on.
   `/reset/{token}` (long hex, JWT-like or mixed-case-and-digits segments),
   `{email}` and `{ip}`. A path one of your [routes](#route-rules) matches
   is the route, such as `/users/{id}/orders`.
+- **The names of uploaded files are left out**, in paths and in messages, as
+  they often say who a report is about:
+  `/documents/Jane_Roe_EEG%2012-17.pdf` is `/documents/{file}.pdf`. So is any
+  other part of a path with a space in it. [Which files](#the-names-of-files)
+  that is about.
 - Reports leave out each panel's SQL (it holds the filters' values), and
   folders on this computer show only their last name.
 - A report [kept with an alert](#a-report-with-each-alert) is as it was made,
@@ -2132,7 +2137,8 @@ refuses one others can read). Without the key nobody can tell which address
 a label stands for, even by trying every IPv4 address. Delete the file to
 start over with new labels. Redaction replaces the values it knows the
 shape or column of; a name typed into free text, or in a path segment that
-looks like a word, stays, so give a report a last look before it goes out.
+looks like a word (`/patients/jane-doe`), stays, so give a report a last look
+before it goes out.
 
 From the terminal, `--redact` does the same to what `-e`, `--repl` and
 [`export`](#converting-to-parquet) write, by each column's name, with the
@@ -3415,6 +3421,7 @@ text MRN-\d+                    # what a regular expression matches: "chart {hid
 text patient (\w+ \w+)          # with ( ) in it, only what is in them
 text {email}                    # ready-made: {email}, {ssn}, {phone}, {date}, {name}
 field patient_name dob mrn      # the value under a name, wherever it has one
+files                           # the names of the files people upload
 addresses                       # public IP addresses, as labels
 ```
 
@@ -3427,6 +3434,8 @@ addresses                       # public IP addresses, as labels
   JSON, at any depth; `dob=1971-03-11` in a query string or a message; a header;
   and the column of that name, if a log has one (`field user_agent`). `-`, `_` and
   case don't matter: `field patient_name` hides `patientName` and `patient-name`.
+- **`files`** hides [the names of files](#the-names-of-files) and keeps their
+  endings: `/documents/{hidden}.pdf`.
 - **`addresses`** gives each public address one label, `ip-7f3a9c21b04d`, in
   every log, column and message. The same address always has the same label, so
   Top clients, Suspicious clients, traces, filters and a client's page still
@@ -3452,6 +3461,42 @@ groups and buckets, ARNs, and the IDs of requests and traces, which the logs are
 matched up by. A text pattern sees a message as it was written: a name spelled
 another way, or split over two events, isn't it. So look through **Latest** and a
 few searches after adding one, or hide everything in messages but their wording:
+
+### The names of files
+
+What people call the files they upload often says who they are about:
+`/clinics/77/documents/Jane_Roe_Monitoring%20Log%2012_17-24.pdf`. The line `files`
+hides those names in every log and keeps the ending:
+`/clinics/77/documents/{hidden}.pdf`.
+
+```bash
+# ~/.config/local-athena/hide-paths.txt
+files
+```
+
+It hides, in paths, query strings, referrers, S3 keys, headers, JSON and messages:
+
+- the names of **documents, spreadsheets, scans, recordings, exports and archives**,
+  whatever they are called: `.pdf`, `.docx`, `.xlsx`, `.csv`, `.tif`, `.dcm`, `.edf`,
+  `.hl7`, `.zip` and many more;
+- those of **pictures, films, sound, `.txt` and `.xml`**, unless every word in the name is
+  an everyday one, as in `logo-dark@2x.png` or `robots.txt`;
+- in a path, **any part with a space in it** (`/scans/Jane%20Roe/3`), and in a folder
+  called `documents`, `uploads`, `attachments`, `files` or the like, any part that isn't
+  a number, an ID or everyday words: `/documents/JaneRoe`, but not `/documents/search`.
+
+What an app is made of (`.js`, `.css`, `.html`, fonts, icons) stays. In a message, a name
+with spaces has no clear start: after a quote, `/`, `=` or words such as *Failed to open*
+all of it is hidden, and otherwise what is in front of it is too, rather than a part of
+the name shown.
+
+It doesn't hide a file's name without an ending in a message (*opened Jane Roe EEG*), nor
+one with an ending it doesn't know: for those write a pattern, such as `/**/{name}.xyz`,
+or [`text`](#hidden-text-and-addresses). A folder that is itself called by a patient's
+name, without a space, needs a [path pattern](#hidden-paths): `/patients/*`.
+[`local-athena hide`](#finding-what-to-hide) and **Hide…** suggest `files` where the logs
+have such names. [Redacted copies](#redacted-copies) leave the names out whether or not
+the line is there.
 
 ### Only the wording of messages
 
@@ -3554,7 +3599,8 @@ hide; **Hide the chosen** adds them together, so that the logs are read again on
 - It knows e-mail addresses, phone and Social Security numbers, dates of birth,
   record, member and claim numbers after a word that says so, patients and the
   like in paths, names under such fields as `patient_name` or `last_name`, names
-  after *patient* or *Dr*, and words that look like a person's name.
+  after *patient* or *Dr*, [files](#the-names-of-files) called by what may be
+  somebody's name or number, and words that look like a person's name.
 - What is likely personal data is on. What may be something else (a product's
   name, a build's number, a search) is commented out, or unticked: look at it
   first.
@@ -4953,7 +4999,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to turn it off |
-| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |
+| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, [`files`](#the-names-of-files), `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |
 | `--keep-downloads` | off | keep the logs downloaded from S3 and CloudWatch Logs though something is hidden, which they still have; otherwise they are [deleted once read](#downloads-with-something-hidden) |
 | `--sources` | | a file of sources, one a line, read after the command line's (`#` lines skipped); see [Several AWS accounts in one run](#several-aws-accounts-in-one-run) |
 | `--profile`, `--region` | `AWS_PROFILE` or default; the profile's region, or the bucket's | AWS access for `s3://` and `cloudwatch:` sources without `?profile=` or `?region=` of their own; `--region` is where the log groups are (a bucket's region is found by itself) |

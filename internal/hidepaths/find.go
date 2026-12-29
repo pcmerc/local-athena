@@ -8,6 +8,8 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/pcmerc/local-athena/internal/filenames"
 )
 
 // Finding what a file of patterns should have in it: Find looks through a
@@ -51,7 +53,7 @@ type catalog struct {
 	labels map[string]labelPick // words that say what is after them
 	search map[string]int       // parameters with what someone searched for
 
-	email, ssn, phone, birth, person, title, name, prefix, strict int
+	email, ssn, phone, birth, person, title, name, files, prefix, strict int
 
 	emailRe, ssnRe, phoneRe                  *textRule // what the lines hide
 	aSSN, aPhone, birthRe, personRe, titleRe *regexp.Regexp
@@ -102,6 +104,8 @@ var finds = sync.OnceValue(func() *catalog {
 	c.aSSN = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	c.aPhone = regexp.MustCompile(`\+\d{10,15}\b|(?:\+?\b1[ .-])?(?:\([2-9]\d{2}\) ?|\b[2-9]\d{2}[.-])[2-9]\d{2}[.-]\d{4}\b`)
 	c.birthRe, c.personRe, c.titleRe = text("^"+births), text("^"+names), text("^"+titles)
+
+	c.files = add("files", "personal data in the names of files", true)
 
 	field := func(what string, sure bool, is func(string) bool, names string) {
 		for _, n := range strings.Fields(names) {
@@ -268,11 +272,23 @@ func (s *search) any(v string, deep int) {
 // text looks through text as it is: what has a look of its own first, then
 // what is under a name, then what a word before it tells.
 func (s *search) text(v string, inURL bool) {
+	if !inURL {
+		v = filenames.Text(v, s.file)
+	}
 	v = s.looks(v)
 	if !inURL {
 		v = s.pairs(v)
 	}
 	s.words(v, inURL)
+}
+
+// file looks at the name of a file, and is what it reads as.
+func (s *search) file(f filenames.File) string {
+	if s.agent || !someonesFile(f) {
+		return f.Text
+	}
+	s.add(s.c.files)
+	return hideFile(f)
 }
 
 // looks finds what is known by its look, and is v with that hidden.
@@ -473,7 +489,7 @@ func (s *search) url(v string) {
 	}
 	u := split(v)
 	p, _ := decode(u.path)
-	s.text(p, true)
+	s.text(filenames.Path(p, s.file), true)
 	if u.hasQuery {
 		s.query(u.query)
 	}
@@ -495,6 +511,7 @@ func (s *search) query(q string) {
 		if s.pair(k, v) {
 			continue
 		}
+		v = filenames.Value(v, s.file)
 		s.any(v, 1)
 		if i, ok := s.c.search[name(k)]; ok && !blank(v) && len(v) <= 100 && unusual(v) {
 			s.add(i)
@@ -792,6 +809,30 @@ func someones(seg string) bool {
 		return false
 	}
 	return hasDigits(2)(seg) || strings.IndexByte(seg, '@') >= 0 || unusual(seg)
+}
+
+var (
+	longNumber = regexp.MustCompile(`\d{5,}`)
+	capitals   = regexp.MustCompile(`(?:^|[^\pL])\p{Lu}\p{Ll}+[^\pL\pN]{0,2}\p{Lu}\p{Ll}+`)
+)
+
+// someonesFile is whether a file's name may say who it is about: with a word
+// in it that isn't one of logs, a first name, or a number that isn't a date
+// of these years. The pictures and texts of a page often have words of its
+// own, so of those only the ones that look like someone's do.
+func someonesFile(f filenames.File) bool {
+	named := unusual(f.Name)
+	for _, w := range strings.FieldsFunc(f.Name, func(r rune) bool { return !unicode.IsLetter(r) }) {
+		c, _ := utf8.DecodeRuneInString(w)
+		named = named || unicode.IsUpper(c) && plainRules.know(w)&isFirst != 0
+	}
+	if f.Asset {
+		return named && (f.Folder != "" && strings.Contains(f.Name, " ") || capitals.MatchString(f.Name) || filenames.Uploads(f.Folder))
+	}
+	for _, n := range longNumber.FindAllString(f.Name, -1) {
+		named = named || !(len(n) == 8 && n[:2] == "20")
+	}
+	return named
 }
 
 // isEmail is whether what {email} matches is one, and not lodash@4.17.21,

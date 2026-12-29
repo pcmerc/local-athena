@@ -447,12 +447,12 @@
   // computer (reports, CSV downloads, copied links and curl commands) has
   // labels such as client-7f3a9c21 in place of addresses, the same label
   // for the same address, no query strings or user agents, and paths as
-  // patterns ({n}, {uuid}). The server redacts, with a key that stays in its
+  // patterns ({n}, {uuid}, {file}.pdf). The server redacts, with a key that stays in its
   // cache folder; the screen shows the logs as they are. A copy that can't
   // be redacted is not made.
   let redactOn = false;
   const REDACTED_NOTE = "IP addresses are labels (client-…, target-…, ip-…: the same address, the same label), and so are user names, " +
-    "e-mail addresses and AWS account IDs; what looks like a password, key or token in a logged message is hidden, and the rest of the message kept; query strings and user agents are left out, paths are patterns ({n}, {uuid}, {token}), and so is the SQL.";
+    "e-mail addresses and AWS account IDs; what looks like a password, key or token in a logged message is hidden, and the rest of the message kept; query strings, user agents and the SQL are left out; paths are patterns ({n}, {uuid}, {token}), and the names of uploaded files are {file}.";
   const redactChoices = () => document.querySelectorAll('.report-wrap [data-act="redact"]');
   function showRedact() {
     const ok = !!(info && info.redact);
@@ -5592,7 +5592,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function hideFinder(hide, preview) {
     const box = el("section", { class: "hide-find", "aria-label": "Look for personal data" });
     const start = el("button", { class: "btn ghost", type: "button", text: "Look for personal data" });
-    const said = el("p", { class: "muted", role: "status", text: "Finds what looks like names, record numbers, birth dates, e-mail addresses and phone numbers that aren't hidden yet, and suggests a pattern for each." });
+    const said = el("p", { class: "muted", role: "status", text: "Finds what looks like names, record numbers, birth dates, e-mail addresses and phone numbers, and files called by them, that aren't hidden yet, and suggests a pattern for each." });
     const list = el("div");
     box.append(el("div", { class: "row" }, start), said, list);
     let looking = null;
@@ -5658,6 +5658,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ["/search?name&dob", "only these parameters of a path; ?* is its whole query string, /*?* every one there is"],
     ["text MRN-\\d+", "text a regular expression matches, wherever it is: messages, hosts, user agents, paths. With (…) in it, only that part"],
     ["text {email}", "e-mail addresses. Also {ssn}, {phone}, {date}, {name} (two or more capitalised words)"],
+    ["files", "the names of documents, scans, recordings and the like, which often say who they are about, in paths and messages: /documents/{hidden}.pdf"],
     ["strict messages", "of each message, only its fixed wording stays: names, numbers, quoted text and values are hidden"],
     ["field patient_name", "the value under this name: in JSON, name=value, query strings, headers and columns"],
     ["addresses", "public IP addresses, as one label each. Whois, countries, blocklists and the like need the real ones, and stop working"],

@@ -4,9 +4,10 @@
 // every time, made with a key kept in the cache folder: without the key a
 // label says nothing about the address (an unkeyed hash of an IPv4 address
 // could be reversed by trying all four billion). Query strings and user
-// agents are left out, paths become patterns ({n}, {uuid}, {token}), and
-// e-mail addresses, AWS account IDs, IAM user and session names and access
-// key IDs in any text become labels too.
+// agents are left out, paths become patterns ({n}, {uuid}, {token}), the
+// names of the files people upload are left out of them and of any text
+// ({file}.pdf), and e-mail addresses, AWS account IDs, IAM user and session
+// names and access key IDs in any text become labels too.
 //
 // Redaction is for what people see, not a promise: a value written into
 // free text that matches none of the above (a name in a path segment, say)
@@ -23,14 +24,15 @@ import (
 	"io/fs"
 	"net"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 
+	"github.com/pcmerc/local-athena/internal/filenames"
 	"github.com/pcmerc/local-athena/internal/private"
+	"github.com/pcmerc/local-athena/internal/unescape"
 	"github.com/pcmerc/local-athena/internal/urlsecrets"
 )
 
@@ -381,8 +383,12 @@ func isToken(seg string) bool {
 	return false
 }
 
-// segment is one path segment as a pattern, if it is an id.
-func segment(seg string) string {
+// file is what stands for a file's name.
+func file(f filenames.File) string { return f.As("{file}") }
+
+// segment is one path segment as a pattern, if it is an id or a file's
+// name; folder is the one before it.
+func segment(folder, seg string) string {
 	switch {
 	case seg == "":
 		return seg
@@ -391,17 +397,20 @@ func segment(seg string) string {
 	case uuidRe.MatchString(seg):
 		return "{uuid}"
 	}
-	plain := seg
-	if u, err := url.PathUnescape(seg); err == nil {
-		plain = u
-	}
+	plain, whole := unescape.All(seg)
+	folder, _ = unescape.All(folder)
+	f, isFile := filenames.Part(folder, plain)
 	switch {
-	case emailRe.MatchString(plain):
-		return "{email}"
 	case isAddr(plain):
 		return "{ip}"
+	case isFile && f.Ext != "":
+		return file(f)
+	case emailRe.MatchString(plain) && !filenames.Ending(plain): // logo@2x.png
+		return "{email}"
 	case isToken(seg):
 		return "{token}"
+	case isFile, !whole:
+		return file(filenames.File{})
 	}
 	return seg
 }
@@ -411,12 +420,13 @@ func isAddr(s string) bool {
 	return ok
 }
 
+var requestLineRe = regexp.MustCompile(`^((?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE|PROPFIND|PROPPATCH|MKCOL|COPY|MOVE|LOCK|UNLOCK|REPORT|SEARCH|PURGE)\s+)(\S.*?)(\s+HTTP/[0-9.]+)?$`)
+
 // path makes a path or URL a pattern without its query or fragment.
 func (r *Redactor) path(v string, s seen) string {
 	v = strings.TrimSpace(v)
-	if strings.ContainsAny(v, " \t") {
-		// A request line ("GET https://… HTTP/1.1"), or text.
-		return r.text(v, s, "")
+	if m := requestLineRe.FindStringSubmatch(v); m != nil { // GET https://… HTTP/1.1
+		return m[1] + r.path(m[2], s) + m[3]
 	}
 	if i := strings.Index(v, "://"); i > 0 {
 		return r.url(v, s)
@@ -434,9 +444,12 @@ func (r *Redactor) foldPath(p string) string {
 			return rt
 		}
 	}
-	segs := strings.Split(p, "/")
+	segs, folder := strings.Split(p, "/"), ""
 	for i, seg := range segs {
-		segs[i] = segment(seg)
+		segs[i] = segment(folder, seg)
+		if seg != "" {
+			folder = seg
+		}
 	}
 	return strings.Join(segs, "/")
 }
@@ -491,9 +504,9 @@ func (r *Redactor) source(v string, s seen) string {
 	}
 	t := strings.TrimRight(v, `/\`)
 	if i := strings.LastIndexAny(t, `/\`); i >= 0 {
-		return "…/" + r.text(t[i+1:], s, "")
+		return "…/" + r.words(t[i+1:], s, "ip")
 	}
-	return r.text(v, s, "")
+	return r.words(v, s, "ip")
 }
 
 func (s seen) prefix(a netip.Addr, def string) string {
@@ -539,6 +552,11 @@ func (r *Redactor) text(v string, s seen, ipPrefix string) string {
 	if strings.HasPrefix(v, "Mozilla/") {
 		return Removed // a user agent, whatever the column's name
 	}
+	return r.words(filenames.Text(v, file), s, ipPrefix)
+}
+
+// words is text for all but the names of files.
+func (r *Redactor) words(v string, s seen, ipPrefix string) string {
 	if strings.Contains(v, "`") {
 		v = byRe.ReplaceAllStringFunc(v, func(m string) string {
 			p := byRe.FindStringSubmatch(m)
