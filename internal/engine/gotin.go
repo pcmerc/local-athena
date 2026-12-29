@@ -50,10 +50,14 @@ var homeSQL = `home AS MATERIALIZED (
   LIMIT ` + strconv.Itoa(homeSizes) + `
 )`
 
-// isHome is SQL for whether size is one of those.
+// isHome is SQL for whether size is one of those. A list of them rather than
+// a subquery about each row, which takes DuckDB minutes on a big table.
 func isHome(size string) string {
-	return "coalesce(EXISTS (SELECT 1 FROM home WHERE abs(home.size - " + size + ") <= " + strconv.Itoa(samePage) + "), false)"
+	return "coalesce(list_bool_or(list_transform((SELECT list(home.size) FROM home), lambda s: abs(s - " + size + ") <= " + strconv.Itoa(samePage) + ")), false)"
 }
+
+// probeSQL is SQL, true for a request for a path only scanners ask for.
+var probeSQL = "regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), " + alb.SQLString(probePaths) + ")"
 
 // probesSQL lists the probed paths that were answered, the dashboard's
 // placeholders in it: how often, to how many clients and to whom most, how
@@ -66,7 +70,7 @@ asked AS (
   SELECT {path} AS path, CAST({client} AS VARCHAR) AS client, ` + gotSQL(spec) + ` AS ok, {bytes} AS size, time
   FROM {t}` + join + `
   WHERE {where} AND {shown}
-    AND regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), ` + alb.SQLString(probePaths) + `)` + not + `
+    AND ` + probeSQL + not + `
 ),
 shared AS (
   SELECT size FROM asked WHERE ok AND size > 0 GROUP BY size HAVING count(DISTINCT path) >= ` + strconv.Itoa(sharedBy) + `
@@ -98,7 +102,9 @@ cand AS MATERIALIZED (
     AND ` + attackPrefilter + not + `
 ),
 kinds AS (
-  SELECT url, ua, attack_kinds(url, ua) AS what
+  -- Unnested so that the test below stays below: DuckDB would do it before
+  -- the DISTINCT, looking for attacks in each of the requests.
+  SELECT url, ua, unnest([attack_kinds(url, ua)]) AS what
   FROM (SELECT DISTINCT url, ua FROM cand)
 ),
 sent AS (
@@ -163,11 +169,11 @@ func gotInSQL(spec *logformat.Dash, login string, o takingOpts) string {
 	return `SELECT filter_key, value, what, answered, tried, clients, client_ip, path, note, last_seen
 FROM (
   SELECT filter_key, value, 'login after many failed' AS what, worked AS answered, worked + failed AS tried, clients, client_ip, path,
-         format('{} failed first', failed) AS note, last_seen, 0 AS rank
+         format(CASE filter_key WHEN 'client_ip' THEN '{} failed first' ELSE '{} others failed' END, failed) AS note, last_seen, 0 AS rank
   FROM (` + guessedSQL(login, o) + `)
   UNION ALL
   SELECT 'path', path, 'secret file or admin page', answered, tried, clients, client_ip, path,
-         CASE WHEN same_page THEN 'looks like the page for any path' ELSE '' END, last_seen, CASE WHEN same_page THEN 3 ELSE 1 END
+         CASE WHEN same_page THEN 'looks like the page for any path' WHEN size > 0 THEN format('{} bytes', size) ELSE 'size not logged' END, last_seen, CASE WHEN same_page THEN 3 ELSE 1 END
   FROM (` + probesSQL(spec, o) + `)
   UNION ALL
   SELECT 'client_ip', client_ip, 'attack', answered, tried, 1, client_ip, path, what, last_seen, 2

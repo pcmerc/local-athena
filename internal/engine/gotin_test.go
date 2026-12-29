@@ -105,8 +105,8 @@ func TestGotIn(t *testing.T) {
 	want := []string{
 		"client_ip | 203.0.113.70 | login after many failed | 1 | 13 | 1 | 203.0.113.70 | /api/login | 12 failed first",
 		"client_ip | 203.0.113.71 | login after many failed | 1 | 13 | 1 | 203.0.113.71 | /login | 12 failed first",
-		"user_agent | stuffer/1.0 <!channel> | login after many failed | 1 | 45 | 15 | 203.0.113.104 | /users/sign_in | 44 failed first",
-		"path | /.env | secret file or admin page | 3 | 4 | 2 | 203.0.113.50 | /.env | ",
+		"user_agent | stuffer/1.0 <!channel> | login after many failed | 1 | 45 | 15 | 203.0.113.104 | /users/sign_in | 44 others failed",
+		"path | /.env | secret file or admin page | 3 | 4 | 2 | 203.0.113.50 | /.env | 312 bytes",
 		"client_ip | 203.0.113.60 | attack | 1 | 2 | 1 | 203.0.113.60 | /search | SQL injection",
 		"path | /adminer | secret file or admin page | 1 | 1 | 1 | 203.0.113.50 | /adminer | looks like the page for any path",
 		"path | /phpinfo | secret file or admin page | 1 | 1 | 1 | 203.0.113.50 | /phpinfo | looks like the page for any path",

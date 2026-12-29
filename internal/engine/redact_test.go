@@ -14,6 +14,22 @@ import (
 	"github.com/pcmerc/local-athena/internal/sample"
 )
 
+// A row that names its own filter, as the dashboard's lists of logins and of
+// what got through do, has its value redacted as what the filter says it is.
+func TestRedactedByFilter(t *testing.T) {
+	rd := redact.New(bytes.Repeat([]byte{3}, 32))
+	e := open(t, Options{Source: t.TempDir(), Redactor: rd})
+	var b bytes.Buffer
+	if err := e.ExportRedactedCSV(context.Background(), `SELECT * FROM (VALUES
+		('user_agent', 'Mozilla/5.0 (Kiosk 7)', 1), ('client_ip', '192.0.2.7', 2), ('path', '/patients/778/chart?name=ann', 3), (NULL, 'plain words', 4)) v(filter_key, value, n)`, "", &b); err != nil {
+		t.Fatal(err)
+	}
+	want := "filter_key,value,n\nuser_agent," + redact.Removed + ",1\nclient_ip," + rd.Value(redact.Client, "192.0.2.7") + ",2\npath,/patients/{n}/chart,3\n,plain words,4\n"
+	if b.String() != want {
+		t.Errorf("got\n%swant\n%s", b.String(), want)
+	}
+}
+
 func TestRedacted(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := sample.Write(dir, sample.Options{Format: "all", Days: 1, Rows: 800, Seed: 5, Scanners: true}); err != nil {

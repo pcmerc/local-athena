@@ -272,7 +272,7 @@ guessed AS (
 		why: `,
          CASE WHEN guesses IS NOT NULL THEN format('logged in after {} failed logins', guesses) END,
          CASE WHEN walked IS NOT NULL THEN format('asked for {} different records, such as in {}, and opened {}', walked, walk_path, walk_opened) END,
-         CASE WHEN contains(more, 'data') THEN format('took {:.0f} MB, a busy client {:.0f}', mb, busy_mb) END,
+         CASE WHEN contains(more, 'data') THEN format('took {:.0f} MB, a busy client {}', mb, CASE WHEN busy_mb < 1 THEN 'under 1' ELSE format('{:.0f}', busy_mb) END) END,
          CASE WHEN contains(more, 'files') THEN format('opened {} different files or pages, a busy client {}', files, busy_files) END`,
 		rank: " + 3 * (guesses IS NOT NULL)::INT + 3 * (walked IS NOT NULL)::INT + 3 * (more IS NOT NULL)::INT",
 	}

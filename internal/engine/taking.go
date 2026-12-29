@@ -16,12 +16,15 @@ import (
 // What is far more is told by the busy clients: the one that nine in ten
 // others stay under, never counting the few at the very top, so that who
 // takes everything isn't measured by themselves. With one client in the logs
-// there is nobody to compare it with.
+// there is nobody to compare it with. When it is only the one kind of record
+// that nobody else opened, in a quiet hour, and its numbers don't tell of an
+// order (hidden, or UUIDs), it takes minAlone of them.
 
 const (
 	minWalked     = 30  // different records of one kind, and...
 	minInOrder    = 0.5 // ...this share of them one after the other,
-	walkedFactor  = 10  // ...or this many times a busy client's
+	walkedFactor  = 10  // ...or this many times a busy client's,
+	minAlone      = 60  // ...or this many, of a kind nobody else opened
 	orderedStep   = 5   // how far apart two numbers in a row may be: some are missing
 	minBulkBytes  = 100_000_000
 	minBulkFiles  = 100
@@ -100,6 +103,16 @@ func different(filter string) string {
            + CAST(round(-` + m + ` * ln(1 - least(count(DISTINCT code) ` + and("code IS NOT NULL") + ", " + m + " - 1) / " + m + ")) AS BIGINT)"
 }
 
+// mayBeRecord is SQL, true for each request that could be for a record.
+func (o takingOpts) mayBeRecord() string {
+	hasID := "regexp_matches(coalesce(CAST({raw_path} AS VARCHAR), ''), '[0-9]')"
+	if o.routed {
+		hasID = "true" // a route's {name} can be a word
+	}
+	return "(" + o.code + " IS NOT NULL OR " + hasID + " OR regexp_matches(coalesce(CAST({url} AS VARCHAR), ''), '(?i)(id|mrn)=[0-9a-f]'))" +
+		"\n    AND NOT regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), " + alb.SQLString(staticFiles) + ")"
+}
+
 // walksSQL finds the clients that walk through records, with the
 // dashboard's placeholders: the kind of record (path), how many different
 // ones each asked for and how many it got, what share came in order, and how
@@ -110,10 +123,6 @@ func walksSQL(o takingOpts) string {
 	shape := groupPath("p", o.routed)
 	param := "list_filter(regexp_extract_all(replace(CAST({url} AS VARCHAR), '&', '&&'), " + alb.SQLString(hidepaths.RecordParam) +
 		"), lambda x: NOT regexp_matches(regexp_extract(x, '[^?&=]+'), " + alb.SQLString(hidepaths.NotRecord) + "))[1]"
-	hasID := "regexp_matches(coalesce(CAST({raw_path} AS VARCHAR), ''), '[0-9]')"
-	if o.routed {
-		hasID = "true" // a route's {name} can be a word
-	}
 	return with + `asked AS (
   -- each record a client asked for, once
   SELECT CAST({client} AS VARCHAR) AS client, ` + bareSQL + ` AS p,
@@ -122,8 +131,7 @@ func walksSQL(o takingOpts) string {
          min(time) AS first, max(time) AS last, count(*) AS n, count(*) FILTER (WHERE {status} BETWEEN 200 AND 299) AS ok
   FROM {t}` + join + `
   WHERE {where}` + not + `
-    AND (` + o.code + ` IS NOT NULL OR ` + hasID + ` OR regexp_matches(coalesce(CAST({url} AS VARCHAR), ''), '(?i)(id|mrn)=[0-9a-f]'))
-    AND NOT regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), ` + alb.SQLString(staticFiles) + `)
+    AND ` + o.mayBeRecord() + `
   GROUP BY ALL
 ),
 kept AS (
@@ -145,6 +153,7 @@ per AS (
   GROUP BY client, shape
 ),
 busy AS (SELECT shape, list_reverse_sort(list(records))[` + busyRank + `] AS usual FROM per GROUP BY shape),
+others AS (SELECT coalesce(min(CAST({client} AS VARCHAR)) <> max(CAST({client} AS VARCHAR)), false) AS any_others FROM {t} WHERE {where}),
 steps AS (
   SELECT client, shape, count(step) AS moves, count(*) FILTER (WHERE abs(step) BETWEEN 1 AND ` + strconv.Itoa(orderedStep) + `) AS near
   FROM (
@@ -157,9 +166,10 @@ steps AS (
 SELECT client AS client_ip, shape AS path, records, opened, requests,
        CASE WHEN moves > 0 THEN CAST(round(100.0 * near / moves) AS INTEGER) END AS "in order %",
        usual AS "busy client", first AS first_seen, last AS last_seen
-FROM per JOIN busy USING (shape) LEFT JOIN steps USING (client, shape)
+FROM per JOIN busy USING (shape) CROSS JOIN others LEFT JOIN steps USING (client, shape)
 WHERE records >= ` + strconv.Itoa(minWalked) + `
-  AND (coalesce(near >= ` + sqlNum(minInOrder) + ` * records, false) OR coalesce(records >= ` + strconv.Itoa(walkedFactor) + ` * usual, false))
+  AND (coalesce(near >= ` + sqlNum(minInOrder) + ` * records, false) OR coalesce(records >= ` + strconv.Itoa(walkedFactor) + ` * usual, false)
+       OR usual IS NULL AND coalesce(moves, 0) = 0 AND any_others AND records >= ` + strconv.Itoa(minAlone) + `)
   AND ` + o.notCrawler("client")
 }
 

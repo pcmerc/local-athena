@@ -393,6 +393,11 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
 | `logins>50/5m` | over 50 [logins failed](#attacks-logins-and-secrets-in-urls) (401, 403 or 429) in the newest 5 minutes, from anyone: password guessing or credential stuffing |
 | `suspects` | a new scanner, prober, attacker, fake crawler or client on a [known-bad list](#known-bad-addresses-and-tor-exits) turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
+| `exposed` | [a file or page only scanners ask for](#what-got-through-and-who-takes-too-much) (`/.env`, `/.git/config`, `/wp-admin`…) is answered 2xx in the newest 15 minutes of logs |
+| `attacks` | an [attack](#attacks-logins-and-secrets-in-urls) in a URL or user agent is answered 2xx in the newest 15 minutes: it may have worked |
+| `guessed` | a login works after 10 or more that failed, in the newest hour: a password may have been guessed |
+| `walking` | a client opens [one record after another](#what-got-through-and-who-takes-too-much) (`/patients/1`, `/patients/2`…) in the newest hour |
+| `bulk` | a client takes [far more data or files](#what-got-through-and-who-takes-too-much) than the busy ones, in the newest hour |
 | `newpaths` | a path that no earlier log line went to is answered (2xx or 3xx from a target) in the newest 15 minutes of logs (`newpaths/1h` for an hour) |
 | `unhidden` | [what looks like personal data](#an-alert-on-personal-data), a patient's say, and isn't [hidden](#hidden-paths) turns up in the newest 15 minutes of any of the logs (`unhidden/1h` for an hour) |
 | `cost>2/h` | a load balancer, distribution, transit gateway or other line of the [cost estimate](#what-the-traffic-cost-on-aws) is over $2 an hour over the newest hour of logs (`cost>2/h/30m` for 30 minutes) |
@@ -449,6 +454,24 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   finds more while it fires. A client counts as new again after a day
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
+- `exposed`, `attacks`, `guessed`, `walking` and `bulk` work the same way: each
+  tells once of a client (for `exposed`, a path), names the first three, and
+  counts it as new again after a day without it. Give another window after a
+  slash (`walking/6h`, `exposed/1h`). A scanner is news every day; these say
+  that something was given out:
+
+  ```text
+  Alert exposed: 1 new secret file or admin page answered: `/.git/HEAD` (1 time to 203.0.113.13), in the newest 15 min of logs in alb_logs
+  Alert attacks: 1 new client whose attack was answered: 198.51.100.66 (SQL injection; cross-site scripting; template injection; 3 of 7 answered 2xx), in the newest 15 min of logs in alb_logs
+  Alert guessed: 1 new login that worked after many failed: 192.0.2.44 (120 failed logins, then 1 worked), in the newest 1 h of logs in alb_logs
+  Alert walking: 1 new client walking through records: 198.51.100.77 (90 different records in `/api/orders/{n}`, 84 opened, 100% in order), in the newest 1 h of logs in alb_logs
+  Alert bulk: 1 new client taking far more than the others: 198.51.100.88 (241 MB, a busy client under 1 MB), in the newest 1 h of logs in alb_logs
+  ```
+
+  What each goes by is under
+  [What got through, and who takes too much](#what-got-through-and-who-takes-too-much).
+  Your [allowlist](#known-good-clients-allowlist) has the last word on all of
+  them.
 - `anomaly` needs no threshold: it compares the newest logs with the
   [normal range](#the-browser-ui) the charts shade, the same time of day on
   each of the previous 7 days. It looks at the newest whole 5-minute
@@ -494,8 +517,8 @@ The route is a path as the dashboard's Paths list shows it: one of your
 (`/orders/{n}`). One the dashboard never shows is refused at start, with
 what it shows instead (`/orders/7` is `/orders/{n}`). The window still ends
 at the table's newest log entry, and a rate or percentile still needs 20 of
-the route's requests in it. `stale` and `suspects` are about a whole table,
-so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
+the route's requests in it. `stale`, `suspects` and the five after it in the
+table are about all the requests, so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
 (84 timed requests to /checkout in the newest 5 min of logs) in alb_logs`)
 To watch one load balancer or one source, see
 [Rules for a part of the logs](#rules-for-a-part-of-the-logs).
@@ -514,10 +537,10 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | `cloudtrail` | `findings`, `denied`, `failed`, `changes`, `root` (calls by the root user), `signins` (failed console sign-ins), `calls` |
 | `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events` |
 | `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `requests` |
-| `vpc` | `rejected`, `flows` |
-| `tgw` | `lost` (flows that lost packets), `noroute` and `blackhole` (those lost for a route that is missing or leads nowhere), `flows` |
-| `netfw` | `alerts`, `blocked`, `events` |
-| `resolver` | `nxdomain`, `servfail`, `blocked` (by DNS Firewall), `queries` |
+| `vpc` | `rejected`, `knownbad` (connections your side opened to a [known-bad address](#your-servers-and-known-bad-addresses)), `flows` |
+| `tgw` | `lost` (flows that lost packets), `noroute` and `blackhole` (those lost for a route that is missing or leads nowhere), `knownbad`, `flows` |
+| `netfw` | `alerts`, `blocked`, `knownbad`, `events` |
+| `resolver` | `nxdomain`, `servfail`, `blocked` (by DNS Firewall), `knownbad` (names that resolved to a known-bad address), `queries` |
 | `nlb` | `failed` (TLS handshakes), `alerts` (TLS alerts), `connections` |
 | `alb-conn` | `failed` (TLS handshakes), `oldtls` (TLS 1.0 and 1.1), `p50`, `p95`, `p99` (the TLS handshake's time), `connections` |
 | `alb-health` | `failed` (health checks), `timeouts` (those with no answer in time), `p50`, `p95`, `p99` (how long the checks that passed took), `checks` |
@@ -531,6 +554,11 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 - The window is **15 minutes** unless you give one, not 5: AWS delivers
   these logs later and in larger batches.
 - `stale` works for each too (`cloudtrail stale>2h`).
+- `vpc knownbad>0` fires when a server of yours connects to an address on a
+  [known-bad list](#your-servers-and-known-bad-addresses), which it may be
+  controlled from. It needs the lists
+  (`local-athena ipranges download known-bad`), and says so when they aren't
+  there rather than find nothing.
 - <a id="anomaly-rules-for-other-logs"></a>`anomaly` needs no threshold here
   either: `cloudtrail anomaly` fires when there are more denied calls,
   failed calls, root calls or failed sign-ins than usual, and `cloudwatch
@@ -565,6 +593,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 
 ```text
 Alert cloudtrail findings: 1 new finding: logging or detection turned off (`StopLogging` on `main-trail` by `alice` from 203.0.113.50), in the newest 1 h of logs in cloudtrail_logs
+Alert netfw knownbad>0/24h: 10 events to known-bad addresses (of 3,000 events in the newest 24 h of logs, most from `10.0.3.41`) in network_firewall_logs
 ```
 
 ##### Rules for a part of the logs
@@ -607,8 +636,9 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
   of messages that are new to the part, and
   [`cost`](#an-alert-on-cost) takes a `group` or a `source`
   (`group=app/web/50dc6c495c0c9188 cost>2/h`).
-- `suspects` and `newpaths` watch every client and path of a table, and
-  `unhidden` all the logs, so they take no part.
+- `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk` and `newpaths`
+  watch every client and path of a table, and `unhidden` all the logs, so they
+  take no part.
 - With several kinds of HTTP log, a rule for a load balancer or a source is
   only checked on the tables it is in. A name that isn't in the logs isn't an
   error, as a function may not have run yet, but local-athena warns of it at
@@ -1048,7 +1078,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 2d --follow --digest '09:00 Euro
 Daily digest, Thu 18 Dec 09:00 to Fri 19 Dec 09:00 CET
 alb_logs: 2,760 requests (+38% on the day before) · 5xx 3.6% (was 4.5%) · p95 392 ms (was 469 ms)
   Most 5xx: `/api/items` 18, `/static/app.js` 15, `/api/items/{n}` 13
-  4 suspicious clients, such as 203.0.113.13 (nuclei user agent, 48 probes, 100% answered 4xx, 1 blocked by the WAF); 3.88.14.201 (fake Googlebot from AWS EC2 us-east-1); 198.51.100.150 (200 requests in a minute)
+  4 suspicious clients, such as 203.0.113.13 (nuclei user agent, 49 probes with 1 answered 2xx, 98% answered 4xx, 1 blocked by the WAF); 3.88.14.201 (fake Googlebot from AWS EC2 us-east-1); 198.51.100.150 (200 requests in a minute)
   1 target change (deploys, scaling or failing health checks)
 1 alert: 5xx>2% on alb_logs (12 min)
 Objective availability 99.9% on alb_logs: 72% of the error budget left
@@ -1159,11 +1189,14 @@ Here a 2% threshold would have paged all week (the sample runs at about 3%
   tested as its fast and slow burn alerts.
   So can the rules for other logs (`cloudtrail denied>20`, `cloudwatch
   newerrors`, `waf anomaly`); `findings` and `newerrors` are checked as
-  `suspects` is.
+  `suspects` is, and so are `exposed`, `attacks`, `guessed`, `walking` and
+  `bulk`.
 - Percentiles are worked out from a fine histogram, within 1% of the exact
   figure. `anomaly` rules are checked as each 5 minutes of logs closes,
   against the same normal ranges a live check reads. `suspects` is checked
-  once a window, the windows end to end. `stale` goes by the gaps between
+  once a window, the windows end to end, so what begins just before one ends
+  and carries on in the next can be missed; a live check's window moves along,
+  and has both. `stale` goes by the gaps between
   log entries, up to the newest.
 - A minute with no logs at all leaves the rule as it was, as a live check
   would; a check with too few requests doesn't count either way, and the
@@ -1310,8 +1343,10 @@ logged about the orders placed and the requests that failed, for a
 someone guesses a user's password, signs in without MFA, stops the trail,
 makes an administrator and opens SSH to everyone.
 When there are ALB logs, their last day also has a few suspicious clients
-to find: a scanning tool probing for secrets, a client guessing
-passwords, a burst, and at 11:05 UTC someone at 198.51.100.66 trying SQL
+to find: a scanning tool probing for secrets, whose `/.git/HEAD` is
+answered; a client guessing passwords, one of which works at 10:00; a burst; at
+16:20 one that opens 90 orders in a row; at 17:45 one that downloads 48 exports,
+240 MB; and at 11:05 UTC someone at 198.51.100.66 trying SQL
 injection, cross-site scripting, SSRF, template injection, path traversal
 and Log4Shell by hand, one SQL injection answered 200 and one 500. At 13:00
 40 addresses sharing one browser's user agent try three passwords each on
@@ -1918,6 +1953,11 @@ It opens on the **Dashboard**, built for "what just happened?":
   **AbuseIPDB**, with an API key, what people have reported of it.
   **Client** on a row shows everything every log says about the address;
   see [Everything about one client](#everything-about-one-client).
+- **What got through**, **Record walking** and **Bulk downloads**: of all that
+  scanners and attackers try, what was given something; the clients that open
+  one patient, document or order after another; and those that take far more
+  than the rest. A client in them is a suspicious client too. See
+  [What got through, and who takes too much](#what-got-through-and-who-takes-too-much).
 - **Attack attempts**, **Login abuse** and **Secrets and personal data in
   URLs**: requests carrying SQL injection, cross-site scripting, Log4Shell
   and the like (any that got a 2xx or a 5xx first), clients guessing
@@ -2285,6 +2325,8 @@ The **VPC Flow Logs** board:
 - Figures: flows, the share rejected, the sources turned away and how many
   ports they tried, and the traffic.
 - Flows over time, accepted and rejected, and the bytes accepted.
+- **Known-bad addresses**: servers of yours that connected to one, and those
+  let in; see [Your servers and known-bad addresses](#your-servers-and-known-bad-addresses).
 - **Sources turned away most**, with the ports and hosts they tried: many
   ports is marked as a port scan, many hosts as an address sweep.
 - **Destination ports**, **network interfaces** and **top talkers** (accepted
@@ -2308,6 +2350,7 @@ which a transit gateway's flow logs count for each flow, with the reason:
   *MTU exceeded*: the packets were larger than the way out takes. *TTL
   expired*: often a routing loop. A reason AWS adds later shows under its
   own name.
+- **Known-bad addresses**, as on the VPC board.
 - **Destinations that lost packets**, **traffic between VPCs** (`-` is a VPN,
   a Direct Connect gateway or a peered gateway, or a destination with no
   route), **attachments**, **top talkers** and **destination ports**.
@@ -2326,6 +2369,7 @@ count as events):
 - Events over time (flows, alerts let through, blocked), and the bytes.
 - **Alerts by signature**: each rule that raised alerts, what it did, how
   many sources tripped it and where they went most.
+- **Known-bad addresses**, as on the VPC board, with what the firewall blocked.
 - **Top sources** (alerts first, then traffic), **destinations** with the
   name asked for, **server names** (TLS SNI or HTTP Host), **destination
   ports** and, with GeoIP, where the sources are.
@@ -2339,6 +2383,8 @@ The **Resolver** board, for Route 53 Resolver query logs:
 - Lookups over time by the answer they got (answered, NXDOMAIN, SERVFAIL,
   other failures, blocked by DNS Firewall), and the failure rates: an error
   spike shows as a jump in either line.
+- **Names at known-bad addresses**: what your servers looked up that led to an
+  address on a [known-bad list](#your-servers-and-known-bad-addresses).
 - **Possible data in DNS (tunneling)**: zones with many long,
   random-looking names under them, each asked for once, which is how data
   is sent out in DNS lookups and how some malware finds its servers. `bits`
@@ -3272,6 +3318,30 @@ provides DROP free of charge under its
 [terms of use](https://www.spamhaus.org/drop/terms/), and abuse.ch has
 [its own](https://abuse.ch/terms-of-use/) for Feodo Tracker.
 
+#### Your servers and known-bad addresses
+
+A scanner on one of these lists that knocks at your door is an ordinary day. A
+server of yours that connects **out** to one is not: it may be controlled from
+there. The boards for VPC Flow Logs, Transit Gateway flow logs and Network
+Firewall logs have a **Known-bad addresses** panel, once the known-bad lists are
+downloaded:
+
+- first the servers that connected out to one, with the list, the ports, how
+  many flows and how much data, and how many of them were stopped. A server
+  that tried and was stopped is still one to look at;
+- then the known-bad addresses that connected in and weren't stopped.
+
+The answers to a connection look like connections themselves, so what counts is
+which side began. The TCP flags tell where the log has them (`tcp-flags` in a
+[custom VPC format](#tags-and-next-hops-in-vpc-flow-logs)), otherwise the ports
+do: a client's port is a high one, a service's is not. The **Resolver** board
+lists the **names at known-bad addresses**: what your servers looked up that
+led to one, often a step before connecting.
+
+`vpc knownbad>0`, `tgw knownbad>0`, `netfw knownbad>0` and `resolver
+knownbad>0` are the [alert rules](#alerts) for it, for connections out only. The
+allowlist doesn't apply here: it is about clients of your applications.
+
 ### Attacks, logins and secrets in URLs
 
 Three dashboard panels look at what requests carry rather than how many
@@ -3316,7 +3386,8 @@ ending in `*` for every path under it:
 local-athena ./logs --login-paths /api/v2/authenticate,/account/login/*
 ```
 
-The [`logins` alert rule](#alerts) counts the same failures: `logins>50/5m`
+The [`guessed` alert rule](#alerts) tells of a login that worked after many
+that failed. The [`logins` alert rule](#alerts) counts the same failures: `logins>50/5m`
 fires on over 50 failed logins in the newest 5 minutes of logs, whoever
 sent them (the allowlist's clients too, as with the other threshold rules),
 and `backtest` and **Test an alert** replay it.
@@ -3351,6 +3422,57 @@ FROM alb_logs
 WHERE kinds IS NOT NULL
 GROUP BY 1, 2 ORDER BY 3 DESC;
 ```
+
+### What got through, and who takes too much
+
+Scanners ask every site for `/.env`, all day long, and nearly always get a 404.
+Three dashboard panels are about the rest: what was given out, and to whom.
+Each has [alert rules](#alerts) of its own, and a client in one of them is a
+[suspicious client](#the-browser-ui) too, so the blocklist takes it in.
+
+**What got through** lists, the surest first:
+
+- **a login after many failed**: one that worked (2xx, or a redirect that the
+  failed ones didn't get) once 10 or more of the same client's had failed, most
+  of what it had tried; or one of many clients with the same user agent that
+  guess together. Someone may have the password now: change it, and look at
+  what the client did next;
+- **a secret file or admin page** (`/.env`, `/.git/config`, `/wp-admin`,
+  `/phpmyadmin`, a backup…) that a target answered 2xx, with how long the
+  answer was. Fetch it yourself: if it is what its name says, take it down and
+  change every password and key in it;
+- **an attack** in a URL or user agent that was answered 2xx: it may have
+  worked, or the page may have ignored it.
+
+Many sites answer any path at all with their home page and a 200. An answer as
+long as the home page's, or as long as the answers to other such paths, is
+marked *looks like the page for any path*; those rows come last and no alert
+tells of them, and an attack answered with the home page isn't listed. The
+alerts are `guessed`, `exposed` and `attacks`.
+
+**Record walking** lists the clients that opened 30 or more different records of
+one kind: patients, documents, orders, whatever has a number or a UUID in its
+path (`/patients/1017`, `/documents/{uuid}/pdf`) or in a parameter
+(`?patientId=1017`). One is listed when at least half of its numbers came one
+after the other (up to 5 apart), or when it asked for 10 times as many as a
+busy client does. When nobody else opened that kind at all, in a quiet hour, and
+the order can't tell, it takes 60. Asking again for the same record doesn't
+count, nor do a page's files or the pages of a list (`/items/page/7`). The rows
+have how many it asked for and got, and what share came in order. The alert is
+`walking`.
+
+**Bulk downloads** lists the clients that took 10 times what a busy client did,
+or more: 100 MB or more of data, or 100 or more different files and pages. The
+alert is `bulk`.
+
+A **busy client** is the one that nine in ten others stay under, so who takes
+everything isn't measured by themselves. An export job, a backup or a partner's
+nightly sync looks just like someone helping themselves: put those you know on
+your [allowlist](#known-good-clients-allowlist). With a single client in the
+logs, a proxy's address say, there is nobody to compare with. Verified crawlers
+aren't listed, when their [lists](#fake-crawlers-and-cloud-addresses) are here.
+
+These work when paths are [hidden](#counting-hidden-records) too.
 
 ### Hidden paths
 
@@ -3442,6 +3564,28 @@ local-athena routes ./logs > routes.txt
 local-athena ./logs --routes routes.txt          # with strict in hide-paths.txt
 ```
 
+<a id="counting-hidden-records"></a>**Counting hidden records.** A client that opens a hundred patients in a row is
+what you most want to hear of, and with the paths hidden it reads as a hundred
+requests for `/patients/{hidden}`. So that
+[record walking and bulk downloads](#what-got-through-and-who-takes-too-much)
+still show, each request with a hidden path keeps a short scrambled code in
+place of it: a number from 0 to 1,023, in the column `hidden_record`, made from
+the client, the day and the path with the key on this machine (the one
+[redacted copies](#redacted-copies) use, in `--cache-dir`).
+
+- One client's different patients of a day nearly always have different codes,
+  so they can be counted: nearly right, by the day, and without their order.
+- A code can't be turned back into a patient. Many paths share each of the
+  1,024, and the same patient has another code for every client and every day,
+  so it doesn't show that two people opened the same record. Someone who has
+  both your cache and the key could check a guess of who a client looked at on
+  a day, though one wrong guess in 1,024 would fit as well: keep them as you
+  keep the logs, or [encrypt the cache](#encrypting-the-cache).
+- Logs that already had hidden paths are read again once, at the first start
+  with this version. The rows of downloads that were
+  [deleted once read](#downloads-with-something-hidden) have no path left to
+  make a code from, and don't count.
+
 **When the patterns change**, or the routes do under `strict`, the tables are
 dropped and the logs imported again, which takes as long as the first time;
 hiding paths makes an import about a tenth slower. While local-athena runs with
@@ -3478,7 +3622,9 @@ and so does a path in a message that isn't written as one: those are for
 [hidden text](#hidden-text-and-addresses).
 [Secrets and personal data in URLs](#attacks-logins-and-secrets-in-urls)
 is a good place to look for paths to hide: a hidden path is no longer checked
-for secrets or attacks, as nothing of it is left to check.
+for secrets, attacks, logins or what only scanners ask for, as nothing of it is
+left to check. Which records a client opens is still
+[counted](#counting-hidden-records).
 
 ### Hidden text and addresses
 
@@ -3896,8 +4042,10 @@ on your [allowlist](#known-good-clients-allowlist) are left out too.
 
 Your own office, NAT gateways, uptime monitors, load tests and real crawlers
 can look like scanners. An allowlist names them, so they stay out of the
-**security views** only: the Suspicious clients, Attack attempts and Login
-abuse panels, the blocklist, the `suspects` alert and the daily digest.
+**security views** only: the Suspicious clients, What got through, Record
+walking, Bulk downloads, Attack attempts and Login abuse panels, the blocklist,
+the `suspects`, `exposed`, `attacks`, `guessed`, `walking` and `bulk` alerts and
+the daily digest.
 Everywhere else (traffic, latency, errors, the other alerts, the URL
 secrets panel, objectives) their requests count as before.
 
@@ -5126,17 +5274,17 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, which the web UI [lists](#a-report-with-each-alert) and the messages link to, or name; with `--encrypt-cache` they are [encrypted](#encrypted-reports) |
 | `--alert-report-keep` | `off` | with `--alert-report-dir`: remove each report from the folder once it is this old (`30d`, `12h`; an hour or more); only files named as reports are go |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
-| `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `unhidden`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `exposed`, `walking`, `unhidden`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%`, `latency=p95<500ms/7d` for another kind of log, `nlb availability=99.9%`, or for [a part of one](#objectives-for-a-part-of-the-logs), `cloudwatch function=checkout availability=99%`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack, Teams or Discord webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)); an `s3://` source's `?queue=` has them fetched as they land |
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
-| `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits); `off` to disable |
-| `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
+| `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits) and [servers of yours that connect to such addresses](#your-servers-and-known-bad-addresses); `off` to disable |
+| `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` and `guessed` alert rules |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS |
-| `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to turn it off |
+| `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, what got through, record walking, bulk downloads, attack attempts, login abuse, the blocklist, their alerts, the digest) leave out; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to turn it off |
 | `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, [`files`](#the-names-of-files), `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |
 | `--keep-downloads` | off | keep the logs downloaded from S3 and CloudWatch Logs though something is hidden, which they still have; otherwise they are [deleted once read](#downloads-with-something-hidden) |
 | `--sources` | | a file of sources, one a line, read after the command line's (`#` lines skipped); see [Several AWS accounts in one run](#several-aws-accounts-in-one-run) |

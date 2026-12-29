@@ -17,6 +17,7 @@ import (
 
 	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/logformat"
+	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/routes"
 	"github.com/pcmerc/local-athena/internal/sample"
 )
@@ -46,6 +47,15 @@ func load(t *testing.T, o Options) *Engine {
 		t.Fatal(err)
 	}
 	return e
+}
+
+func query(t *testing.T, e *Engine, q string) *Result {
+	t.Helper()
+	r, err := e.Query(context.Background(), q, 1000, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // Every column with text in it says how paths in it are hidden.
@@ -436,6 +446,19 @@ func TestHideCacheChanges(t *testing.T) {
 		t.Error("the paths are still in the file")
 	}
 	run(Options{Hide: hide}, loaded(0))
+	// With codes for them, which need the paths: once for each key.
+	run(Options{Hide: hide, HideKey: hideKeyFor("k")}, loaded(1))
+	run(Options{Hide: hide, HideKey: hideKeyFor("k")}, func(e *Engine) {
+		loaded(0)(e)
+		if n := rowsText(t, query(t, e, "SELECT count(hidden_record) > 0 AS n FROM alb_logs"), "n"); n != "true" {
+			t.Error("no codes in the cache")
+		}
+	})
+	run(Options{Hide: hide, HideKey: hideKeyFor("l")}, loaded(1))
+	if fileHas(t, db, hideMark) {
+		t.Error("the paths are in the file with the codes")
+	}
+	run(Options{Hide: hide}, loaded(1))
 	// Other rules, the same rules written otherwise, and none.
 	run(Options{Hide: hideFile(t, nil, "/patients/*", "/x/*")}, loaded(1))
 	run(Options{Hide: hideFile(t, nil, "# all", "/X/*", "/Patients/*")}, loaded(0))
@@ -461,6 +484,74 @@ func TestHideCacheChanges(t *testing.T) {
 		t.Error("--hide-paths off shows nothing")
 	}
 	run(Options{}, loaded(0))
+}
+
+// The codes hidden records are counted by: the same for one path, client and
+// day, others for any other, and none for a path that is shown.
+func TestHiddenRecordCodes(t *testing.T) {
+	dir := t.TempDir()
+	day := time.Date(2026, 12, 10, 23, 30, 0, 0, time.UTC)
+	var lines []string
+	add := func(client string, at time.Time, paths ...string) {
+		for _, p := range paths {
+			lines = append(lines, sizedLine(at, client, browser, "10.0.0.1:80", p, 200, 500))
+		}
+	}
+	add("192.0.2.1", day, "/patients/7", "/patients/7/", "/patients/7?tab=2", "/patients/8", "/patients/view?patientId=7", "/health", "/search?q=doe", "/search?id=7", "/search?id=8")
+	add("192.0.2.2", day, "/patients/7")
+	add("192.0.2.1", day.Add(time.Hour), "/patients/7") // past midnight, UTC
+	writeGz(t, filepath.Join(dir, "a.log.gz"), lines...)
+	for _, lazy := range []bool{false, true} {
+		e := load(t, Options{Source: dir, Lazy: lazy, Hide: hideFile(t, nil, "/patients/*", "/search?*"), HideKey: hideKeyFor("k")})
+		r := query(t, e, "SELECT client_ip, CAST(CAST(time AS DATE) AS VARCHAR) AS day, regexp_extract(request_url, '443([^?]*)', 1) AS path, request_url, hidden_record AS code FROM alb_logs ORDER BY source_file, client_ip, day")
+		if len(r.Rows) != len(lines) {
+			t.Fatalf("lazy %v: %d rows", lazy, len(r.Rows))
+		}
+		codes := map[string][]string{}
+		for i := range r.Rows {
+			k := col(t, r, i, "client_ip") + " " + col(t, r, i, "day") + " " + col(t, r, i, "path")
+			codes[k] = append(codes[k], col(t, r, i, "code"))
+			if s := fmt.Sprint(r.Rows[i]); strings.Contains(s, "doe") || strings.Contains(s, "id=") || strings.Contains(s, "patients/7") {
+				t.Errorf("lazy %v: shown: %s", lazy, s)
+			}
+		}
+		key := redact.New([]byte("k"))
+		want := func(client, day, record string) string {
+			return fmt.Sprint(key.RecordCode(client, day, record, hidepaths.Codes))
+		}
+		c1, d1 := "192.0.2.1", "2026-12-10"
+		for k, w := range map[string][]string{
+			c1 + " " + d1 + " /patients/{hidden}": {want(c1, d1, "/patients/7"), want(c1, d1, "/patients/7"), want(c1, d1, "/patients/7"), want(c1, d1, "/patients/8"), want(c1, d1, "/patients/view?patientId=7")},
+			c1 + " " + d1 + " /health":            {"<nil>"},
+			// Words searched for are no record: all of them are one.
+			c1 + " " + d1 + " /search":                {"<nil>", want(c1, d1, "/search?id=7"), want(c1, d1, "/search?id=8")},
+			"192.0.2.2 " + d1 + " /patients/{hidden}": {want("192.0.2.2", d1, "/patients/7")},
+			c1 + " 2026-12-11 /patients/{hidden}":     {want(c1, "2026-12-11", "/patients/7")},
+		} {
+			got := codes[k]
+			slices.Sort(got)
+			slices.Sort(w)
+			if !slices.Equal(got, w) {
+				t.Errorf("lazy %v: %s: codes %v, want %v", lazy, k, got, w)
+			}
+		}
+		// The schema says what the column is, once.
+		infos, err := e.Schema(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, ti := range infos {
+			for _, c := range ti.Columns {
+				if c.Name == recordCol && c.Doc == recordDoc && c.Type == "SMALLINT" {
+					n++
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("lazy %v: %d documented columns with codes", lazy, n)
+		}
+	}
 }
 
 // What --keep cut isn't fetched again for a change of the rules.

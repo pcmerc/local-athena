@@ -51,7 +51,8 @@
 #
 #   ALERT         rules to watch, separated by commas: 5xx>2%, /checkout p95>500ms, waf blocked>10%,
 #                 cloudwatch function=checkout errors>5% (one function, load balancer, …), unhidden (what
-#                 looks like a patient's name or number and isn't hidden)
+#                 looks like a patient's name or number and isn't hidden), walking (a client that opens
+#                 one patient or document after another), exposed (a /.env or the like that was answered)
 #   SLO           objectives, the same way: availability=99.9%, /checkout latency=p95<500ms, nlb availability=99.9%,
 #                 cloudwatch function=checkout availability=99% (one function, load balancer, …)
 #   NOTIFY        where to send them, one or several with a space between: a Slack, Teams or Discord

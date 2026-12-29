@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/sample"
 )
 
 // sizedLine is an ALB log line for a GET answered with so many bytes; no
@@ -149,7 +151,8 @@ func TestWalksHidden(t *testing.T) {
 			t.Errorf("%s: %v records, %v opened, want about %v and %v", ip, n, ok, w.records, w.ok)
 		}
 	}
-	// 203.0.113.72 has nobody to be compared with, and no order to tell by.
+	// 203.0.113.72 has nobody to be compared with, no order to tell by, and
+	// too few to be told of without either.
 	if len(got) != 2 {
 		t.Errorf("walks: %v", got)
 	}
@@ -160,6 +163,34 @@ func TestWalksHidden(t *testing.T) {
 	}
 	if _, err := e.Query(context.Background(), "SELECT hidden_record FROM alb_logs", 1, ""); err == nil {
 		t.Error("a column for codes without a key")
+	}
+}
+
+// A kind of record that nobody else opened in the window, in no order: many
+// of them tell, unless the client is the only one in the logs (a proxy).
+func TestWalksAlone(t *testing.T) {
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	for name, others := range map[string]bool{"with others": true, "the only client": false} {
+		dir := t.TempDir()
+		var lines []string
+		for i := 0; i < 70; i++ {
+			when := at.Add(time.Duration(i) * time.Second)
+			lines = append(lines, sizedLine(when, "203.0.113.80", browser, "10.0.0.1:80", "/charts/"+uuidOf(9000+i*7), 200, 1_000))
+			if others && i < 50 {
+				lines = append(lines, sizedLine(when, "203.0.113.81", browser, "10.0.0.1:80", "/notes/"+uuidOf(100+i*7), 200, 1_000))
+			}
+		}
+		writeGz(t, filepath.Join(dir, "a.log.gz"), lines...)
+		for hidden, o := range map[string]Options{"": {Source: dir},
+			", hidden": {Source: dir, Hide: hideFile(t, nil, "/charts/*", "/notes/*"), HideKey: hideKeyFor("k")}} {
+			want := ""
+			if others {
+				want = "203.0.113.80"
+			}
+			if got := rowsText(t, panel(t, load(t, o), takingHour, "walks"), "client_ip"); got != want {
+				t.Errorf("%s%s: %q, want %q", name, hidden, got, want)
+			}
+		}
 	}
 }
 
@@ -245,6 +276,56 @@ func TestParseCaughtRule(t *testing.T) {
 	for _, s := range []string{"walking/25h", "walking>3", "/patients/{n} walking", "group=app/x exposed", "guessed/0m", "walked"} {
 		if r, err := ParseAlertRule(s); err == nil {
 			t.Errorf("%q: %+v", s, r)
+		}
+	}
+}
+
+// A replay reads only the windows a rule may find something in: none of
+// those it does find something in is left out.
+func TestCaughtWindows(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 3000, Seed: 3, Format: "alb", Scanners: true}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for name, o := range map[string]Options{
+		"plain":  {Source: dir},
+		"hidden": {Source: dir, Hide: hideFile(t, nil, "/api/orders/*"), HideKey: hideKeyFor("k")},
+	} {
+		e := load(t, o)
+		tb := e.tablesNow()[0]
+		var lo, hi time.Time
+		if err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+tb.name).Scan(&lo, &hi); err != nil {
+			t.Fatal(err)
+		}
+		b := &btRun{e: e, t: tb, first: lo, from: lo, to: hi.Add(time.Microsecond)}
+		for rule, c := range caughtRules {
+			const w = time.Hour
+			start := lo.UTC().Truncate(w)
+			maybe, err := b.caughtWindows(ctx, c, start, w)
+			if err != nil {
+				t.Fatal(name, rule, err)
+			}
+			found, windows := 0, 0
+			for k, at := int64(0), start; at.Before(b.to); k, at = k+1, at.Add(w) {
+				windows++
+				list, err := c.list(e, ctx, tb, at, at.Add(w))
+				if err != nil {
+					t.Fatal(name, rule, err)
+				}
+				if len(list) > 0 {
+					found++
+					if !maybe[k] {
+						t.Errorf("%s, %s: the window at %s is left out, and holds %q", name, rule, at.Format("15:04"), list[0].text)
+					}
+				}
+			}
+			if found == 0 {
+				t.Errorf("%s, %s: found nothing", name, rule)
+			}
+			if len(maybe) > windows/2 {
+				t.Errorf("%s, %s: %d of %d windows are read in full", name, rule, len(maybe), windows)
+			}
 		}
 	}
 }

@@ -33,20 +33,45 @@ type caughtRule struct {
 	// who is what it is about, for a rule given a part of the logs.
 	who  string
 	list func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error)
+	// might is what a window needs before the rule can find anything in it:
+	// SQL for the requests that count, and for whether there are enough, of
+	// n, how many each client sent, and b, their bytes. A replay reads only
+	// those windows in full, a query each.
+	might func(e *Engine, t *tableSet) (request, enough string)
 }
 
 var caughtRules = map[string]*caughtRule{
 	"walking": {window: time.Hour, one: "client walking through records", many: "clients walking through records", who: "client",
-		found: "opening many different records", none: "no client walked through records", list: (*Engine).walkersIn},
+		found: "opening many different records", none: "no client walked through records", list: (*Engine).walkersIn,
+		might: func(e *Engine, t *tableSet) (string, string) {
+			return e.takingOpts(t, nil).mayBeRecord(), "max(n) >= " + strconv.Itoa(byCodes(minWalked))
+		}},
 	"bulk": {window: time.Hour, one: "client taking far more than the others", many: "clients taking far more than the others", who: "client",
-		found: "taking far more than the others", none: "no client took far more than the others", list: (*Engine).bulkIn},
+		found: "taking far more than the others", none: "no client took far more than the others", list: (*Engine).bulkIn,
+		might: func(*Engine, *tableSet) (string, string) {
+			return "true", "max(n) >= " + strconv.Itoa(byCodes(minBulkFiles)) + " OR max(b) >= " + strconv.Itoa(minBulkBytes)
+		}},
 	"exposed": {window: defaultSuspectsWindow, one: "secret file or admin page answered", many: "secret files or admin pages answered", who: "path",
-		found: "only scanners ask for answered", none: "no secret file or admin page was answered", list: (*Engine).exposedIn},
+		found: "only scanners ask for answered", none: "no secret file or admin page was answered", list: (*Engine).exposedIn,
+		might: func(_ *Engine, t *tableSet) (string, string) {
+			return gotSQL(t.format.Dash) + " AND " + probeSQL, "true"
+		}},
 	"attacks": {window: defaultSuspectsWindow, one: "client whose attack was answered", many: "clients whose attack was answered", who: "client",
-		found: "whose attack was answered 2xx", none: "no attack was answered 2xx", list: (*Engine).attackedIn},
+		found: "whose attack was answered 2xx", none: "no attack was answered 2xx", list: (*Engine).attackedIn,
+		might: func(_ *Engine, t *tableSet) (string, string) {
+			return gotSQL(t.format.Dash) + " AND " + attackPrefilter, "true"
+		}},
 	"guessed": {window: time.Hour, one: "login that worked after many failed", many: "logins that worked after many failed", who: "client",
-		found: "that logged in after many tries failed", none: "no login worked after many failed", list: (*Engine).guessedIn},
+		found: "that logged in after many tries failed", none: "no login worked after many failed", list: (*Engine).guessedIn,
+		might: func(e *Engine, t *tableSet) (string, string) {
+			return "{status} " + loginFailed + " AND " + e.loginSQL(t), "sum(n) >= " + strconv.Itoa(min(minLoginFails, minStuffFails))
+		}},
 }
+
+// byCodes is how many requests of a client can come out as n different
+// records: hidden ones are counted by their codes, which allows for those
+// that share one, so a little under n can.
+func byCodes(n int) int { return n * 9 / 10 }
 
 const (
 	caughtListed = 3    // how many an alert names; the rest are counted
@@ -120,9 +145,32 @@ func (b *btRun) replayCaught(ctx context.Context, r AlertRule, res *Backtest) er
 		addNote(res, fmt.Sprintf("over the newest %d windows", maxSuspectChecks))
 		res.From = rfc(start)
 	}
-	return b.replayFresh(r, res, start, func(_ int64, lo, at time.Time) ([]newItem, error) {
+	maybe, err := b.caughtWindows(ctx, c, start, w)
+	if err != nil {
+		return err
+	}
+	return b.replayFresh(r, res, start, func(k int64, lo, at time.Time) ([]newItem, error) {
+		if !maybe[k] {
+			return nil, nil
+		}
 		return c.list(b.e, ctx, b.t, lo, at)
 	}, c.text)
+}
+
+// caughtWindows says which windows of w from start one of these rules may
+// find something in.
+func (b *btRun) caughtWindows(ctx context.Context, c *caughtRule, start time.Time, w time.Duration) (map[int64]bool, error) {
+	request, enough := c.might(b.e, b.t)
+	return b.windowsOf(ctx, b.e.securityFields(b.t).Replace(`SELECT k
+FROM (
+  SELECT (epoch_us(time) - {origin}) // {w} AS k, CAST({client} AS VARCHAR) AS client,
+         count(*) AS n, sum({bytes}) FILTER (WHERE {bytes} > 0) AS b
+  FROM {t}
+  WHERE time >= {from} AND time < {to} AND `+request+`
+  GROUP BY 1, 2
+)
+GROUP BY 1
+HAVING `+enough), start, w)
 }
 
 // caughtRows runs one of the queries over [from, to) of a table's logs, the
@@ -239,6 +287,9 @@ func (e *Engine) guessedIn(ctx context.Context, t *tableSet, from, to time.Time)
 
 // fmtMB is a number of megabytes, for people.
 func fmtMB(mb int64) string {
+	if mb == 0 {
+		return "under 1 MB"
+	}
 	if mb >= 10_000 {
 		return commas(mb/1000) + " GB"
 	}

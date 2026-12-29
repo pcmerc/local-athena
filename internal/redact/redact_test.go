@@ -2,6 +2,7 @@ package redact
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -286,5 +287,50 @@ func TestDashedAddresses(t *testing.T) {
 		if got := r.Value(ColumnRole("eks_node_name"), in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}
+	}
+}
+
+// A record's code is the same for the same client and day, another for any
+// other, and all of them are about as common: so it says nothing of which
+// record it was, and counting the different ones counts the records.
+func TestRecordCode(t *testing.T) {
+	const n = 1024
+	r := New([]byte("k"))
+	code := func(client, day string, i int) int {
+		return r.RecordCode(client, day, fmt.Sprintf("/patients/%d", i), n)
+	}
+	if code("192.0.2.1", "2026-12-10", 7) != code("192.0.2.1", "2026-12-10", 7) {
+		t.Error("another code for the same record")
+	}
+	count := make([]int, n)
+	same := map[string]int{}
+	for i := range 40 * n {
+		c := code("192.0.2.1", "2026-12-10", i)
+		if c < 0 || c >= n {
+			t.Fatalf("code %d", c)
+		}
+		count[c]++
+		for name, o := range map[string]int{
+			"another client": code("192.0.2.2", "2026-12-10", i), "another day": code("192.0.2.1", "2026-12-11", i),
+			"another key": New([]byte("l")).RecordCode("192.0.2.1", "2026-12-10", fmt.Sprintf("/patients/%d", i), n),
+		} {
+			if o == c {
+				same[name]++
+			}
+		}
+	}
+	for c, k := range count { // 40 each, give or take
+		if k < 10 || k > 80 {
+			t.Errorf("code %d is %d records'", c, k)
+		}
+	}
+	for name, k := range same { // one in 1,024 by chance: 40
+		if k > 80 {
+			t.Errorf("%s has the same code for %d of %d records", name, k, 40*n)
+		}
+	}
+	// What the client ends in and the day begins with isn't mixed up.
+	if r.RecordCode("a", "b", "c", 1<<30) == r.RecordCode("ab", "", "c", 1<<30) {
+		t.Error("the same code for other parts")
 	}
 }

@@ -1,6 +1,7 @@
 package attacks
 
 import (
+	"math/rand/v2"
 	"regexp"
 	"strings"
 	"testing"
@@ -71,6 +72,50 @@ func TestPrefilter(t *testing.T) {
 	}
 	if ar.MatchString("Mozilla/5.0 (Windows NT 10.0; Win64; x64)") {
 		t.Error("the user agent prefilter takes an ordinary browser")
+	}
+	// Else every request is read in full, which takes a big log minutes.
+	for _, u := range []string{"https://shop.example.com:443/products/42?color=red&size=m", "http://a.example/", "wss://a.example:443/live"} {
+		if ur.MatchString(u) {
+			t.Errorf("%q: the URL prefilter takes an ordinary request", u)
+		}
+	}
+}
+
+// The same for URLs put together from the pieces attacks are made of, in
+// any order.
+func TestPrefilterPieces(t *testing.T) {
+	ur := regexp.MustCompile("(?i)" + URLPrefilter)
+	ar := regexp.MustCompile("(?i)" + UAPrefilter)
+	pieces := []string{
+		" ", "+", "+", "=", "=", "/", ":", "://", "//", ".", ",", "-", "#", "&", "&&", "?", "0", "1", "7", "a", "x-a", "%20", "%0a", "%2b", "%",
+		"'", "\"", "`", ";", "|", "$", "(", ")", "{", "}", "[", "]", "<", ">", "*", "\\", "..", "../", "--",
+		"union", "all", "select", "distinct", "or", "OR", "and", "like", "sleep", "benchmark", "waitfor", "delay", "drop", "exec",
+		"information_schema", "xp_cmdshell", "sysobjects", "pg_catalog.", "load_file", "into", "outfile", "dumpfile", "extractvalue", "updatexml",
+		"jndi:", "lower:", "ne", "where", "id", "cat", "whoami", "config", "self",
+		"http", "https", "gopher", "dict", "file:/", "file", "php", "expect", "phar", "zip", "data:text/html", "base64",
+		"127.0.0.1", "localhost", "0.0.0.0", "::1", "169.254.169.254", "metadata.google.internal", "100.100.100.200", "fd00:ec2::254",
+		"etc/passwd", "/etc/shadow", "c:", "windows", "win.ini", "boot.ini", "/proc/self/",
+		"script", "iframe", "svg", "javascript", "onerror", "onload", "document.cookie", "alert", "set-cookie",
+	}
+	rnd := rand.New(rand.NewPCG(1, 2))
+	found := 0
+	for range 30_000 {
+		s := ""
+		for range 2 + rnd.IntN(6) {
+			s += pieces[rnd.IntN(len(pieces))]
+		}
+		for _, c := range [][2]string{{s, ""}, {"https://a.example:443/x?" + s, ""}, {"/", s}} {
+			if len(Find(c[0], c[1])) == 0 {
+				continue
+			}
+			found++
+			if !ur.MatchString(c[0]) && !ar.MatchString(c[1]) {
+				t.Fatalf("%q %q is %v: the prefilters skip it", c[0], c[1], Find(c[0], c[1]))
+			}
+		}
+	}
+	if found < 1000 {
+		t.Errorf("only %d attacks tried", found)
 	}
 }
 

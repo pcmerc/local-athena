@@ -61,6 +61,40 @@ func ColumnRole(name, typ string) redact.Role {
 	return redact.ColumnRole(name)
 }
 
+// RowRoles are what is redacted in each column of a result. Where a row
+// names its own filter (filter_key: a client, a path, a user agent), as in
+// the dashboard's What changed, Login abuse and What got through, that says
+// what its value is.
+type RowRoles struct {
+	roles      []redact.Role
+	types      []string
+	key, value int // -1: none
+}
+
+// NewRowRoles is the roles of columns with these names and types.
+func NewRowRoles(cols, types []string) *RowRoles {
+	r := &RowRoles{roles: make([]redact.Role, len(cols)), types: slices.Clone(types), key: slices.Index(cols, "filter_key"), value: slices.Index(cols, "value")}
+	for i, c := range cols {
+		r.roles[i] = ColumnRole(c, types[i])
+	}
+	return r
+}
+
+// Redact redacts a row in place.
+func (r *RowRoles) Redact(rd *redact.Redactor, vals []any) {
+	var key string
+	if r.key >= 0 && r.value >= 0 {
+		key, _ = vals[r.key].(string)
+	}
+	for i, v := range vals {
+		role := r.roles[i]
+		if i == r.value && key != "" {
+			role = ColumnRole(key, r.types[i])
+		}
+		vals[i] = RedactCell(rd, role, v, r.types[i])
+	}
+}
+
 // plainValue reports whether v, a value from a query, says nothing a
 // person could be told by: a number, a time, a truth value, an interval.
 func plainValue(v any) bool {

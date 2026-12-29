@@ -1211,21 +1211,20 @@ func (e *Engine) exportCSV(ctx context.Context, query, id string, w io.Writer, r
 	n := 0
 	var types []string
 	var out []string
-	var roles []redact.Role
+	var roles *RowRoles
 	err := e.stream(ctx, query, id, selectOnly, RowFunc{
 		Header: func(cols, t []string) error {
-			types, out, roles = t, make([]string, len(cols)), make([]redact.Role, len(cols))
+			types, out, roles = t, make([]string, len(cols)), NewRowRoles(cols, t)
 			for i, c := range cols {
 				out[i] = FormulaSafe(c)
-				roles[i] = ColumnRole(c, t[i])
 			}
 			return cw.Write(out)
 		},
 		Row: func(vals []any) error {
+			if rd != nil {
+				roles.Redact(rd, vals)
+			}
 			for i, v := range vals {
-				if rd != nil {
-					v = RedactCell(rd, roles[i], v, types[i])
-				}
 				out[i] = FormulaSafe(TextValue(v, types[i]))
 			}
 			if err := cw.Write(out); err != nil {
