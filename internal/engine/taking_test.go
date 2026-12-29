@@ -1,0 +1,250 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"math/rand"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// sizedLine is an ALB log line for a GET answered with so many bytes; no
+// target when the load balancer answered.
+func sizedLine(at time.Time, client, agent, target, path string, status int, sent int64) string {
+	ts := strconv.Itoa(status)
+	if target == "-" {
+		ts = "-"
+	}
+	return fmt.Sprintf(`https %s app/lb-a/1 %s:1000 %s 0.001 0.020 0.000 %d %s 10 %d "GET https://ex.com:443%s HTTP/1.1" "%s" - - arn:tg`,
+		at.Format("2006-01-02T15:04:05.000000Z"), client, target, status, ts, sent, path, agent)
+}
+
+// uuidOf is a UUID for each n below 1<<19.
+func uuidOf(n int) string { return fmt.Sprintf("%08x-0000-4000-8000-%012x", n*7919, n) }
+
+// takingLogs: an hour of 30 clients that open a patient or three, and the
+// ones that take more.
+func takingLogs(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	rnd := rand.New(rand.NewSource(1))
+	var lines []string
+	add := func(when time.Time, client, path string, status int, sent int64) {
+		lines = append(lines, sizedLine(when, client, browser, "10.0.0.1:80", path, status, sent))
+	}
+	for c := 1; c <= 30; c++ {
+		ip := fmt.Sprintf("198.51.100.%d", c)
+		for i := 0; i < 1+c%3; i++ {
+			when := at.Add(time.Duration(c+i*9) * time.Minute)
+			add(when, ip, fmt.Sprintf("/patients/%d", 40000+rnd.Intn(50000)), 200, 20_000)
+			add(when, ip, "/documents/"+uuidOf(rnd.Intn(1<<19)), 200, 400_000)
+			for _, f := range []string{"/", "/app.js", "/logo.png", "/api/items"} {
+				add(when, ip, f, 200, 5_000)
+			}
+		}
+	}
+	// One patient after another, some of them not there; and again, which
+	// makes them no more.
+	for i := 0; i < 50; i++ {
+		st := 200
+		if i%5 == 4 {
+			st = 404
+		}
+		add(at.Add(10*time.Minute+time.Duration(i)*time.Second), "203.0.113.70", fmt.Sprintf("/patients/%d", 1000+i), st, 9_000)
+		add(at.Add(20*time.Minute+time.Duration(i)*time.Second), "203.0.113.70", fmt.Sprintf("/patients/%d/", 1000+i), st, 9_000)
+	}
+	// Many documents in no order, and large.
+	for i := 0; i < 120; i++ {
+		add(at.Add(15*time.Minute+time.Duration(i)*time.Second), "203.0.113.71", "/documents/"+uuidOf(5000+i*3), 200, 2_000_000)
+	}
+	// The patient in a parameter, with a session and a page number in others.
+	for i := 0; i < 40; i++ {
+		add(at.Add(25*time.Minute+time.Duration(i)*time.Second), "203.0.113.72", fmt.Sprintf("/report?sessionId=%d&patientId=%d&page=%d", 77, 300-i, i), 200, 1_000)
+	}
+	// Not records: a page's files, a list's pages, one record many times, and
+	// too few.
+	for i := 0; i < 90; i++ {
+		when := at.Add(30*time.Minute + time.Duration(i)*time.Second)
+		add(when, "203.0.113.73", fmt.Sprintf("/img/%d.png", i), 200, 1_000)
+		add(when, "203.0.113.73", fmt.Sprintf("/items/page/%d", i), 200, 1_000)
+		add(when, "203.0.113.73", fmt.Sprintf("/find?sessionId=%d", i), 200, 1_000)
+		add(when, "203.0.113.74", fmt.Sprintf("/patients/5?tab=%d", i), 200, 1_000)
+		if i < 29 {
+			add(when, "203.0.113.75", fmt.Sprintf("/patients/%d", 70+i), 200, 1_000)
+		}
+	}
+	writeGz(t, filepath.Join(dir, "2026/12/10/a.log.gz"), lines...)
+	return dir
+}
+
+var takingHour = DashboardRequest{Table: "alb_logs", From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"}
+
+func panel(t *testing.T, e *Engine, req DashboardRequest, id string) *Result {
+	t.Helper()
+	d, err := e.Dashboard(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := d.Panels[id]
+	if p == nil || p.Result == nil {
+		t.Fatalf("no panel %s", id)
+	}
+	return p.Result
+}
+
+func TestWalks(t *testing.T) {
+	e := load(t, Options{Source: takingLogs(t)})
+	cols := []string{"client_ip", "path", "records", "opened", "requests", "in order %", "busy client", "first_seen"}
+	want := "203.0.113.71 | /documents/{uuid} | 120 | 120 | 120 | <nil> | 3 | 2026-12-10 10:15:00\n" +
+		"203.0.113.70 | /patients/{n} | 50 | 40 | 100 | 100 | 3 | 2026-12-10 10:10:00\n" +
+		"203.0.113.72 | /report?patientId={n} | 40 | 40 | 40 | 100 | <nil> | 2026-12-10 10:25:00"
+	if got := rowsText(t, panel(t, e, takingHour, "walks"), cols...); got != want {
+		t.Errorf("walks:\n%s\nwant\n%s", got, want)
+	}
+	// They are suspicious clients, and on the blocklist.
+	got := rowsText(t, panel(t, e, takingHour, "suspects"), "client_ip", "why")
+	for _, w := range []string{
+		"203.0.113.70 | asked for 50 different records, such as in /patients/{n}, and opened 40",
+		"203.0.113.71 | asked for 120 different records, such as in /documents/{uuid}, and opened 120 · took 240 MB, a busy client 1",
+		"203.0.113.72 | asked for 40 different records, such as in /report?patientId={n}, and opened 40",
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("suspects lack %q:\n%s", w, got)
+		}
+	}
+	b, err := e.Blocklist(context.Background(), takingHour)
+	if err != nil || !strings.Contains(strings.Join(b.IPv4, ","), "203.0.113.70/32") {
+		t.Errorf("blocklist: %+v %v", b, err)
+	}
+}
+
+// Hidden, they are counted by their codes: near enough, and without what
+// was asked for.
+func TestWalksHidden(t *testing.T) {
+	dir := takingLogs(t)
+	rules := []string{"/patients/*", "/documents/*", "/report?*"}
+	e := load(t, Options{Source: dir, Hide: hideFile(t, nil, rules...), HideKey: hideKeyFor("k")})
+	r := panel(t, e, takingHour, "walks")
+	got := map[string][]string{}
+	for i := range r.Rows {
+		got[col(t, r, i, "client_ip")] = []string{col(t, r, i, "path"), col(t, r, i, "records"), col(t, r, i, "opened"), col(t, r, i, "in order %")}
+	}
+	for ip, w := range map[string]struct {
+		path        string
+		records, ok float64
+	}{"203.0.113.70": {"/patients/{hidden}", 50, 40}, "203.0.113.71": {"/documents/{hidden}", 120, 120}} {
+		g := got[ip]
+		if g == nil || g[0] != w.path || g[3] != "<nil>" {
+			t.Errorf("%s: %v, want %+v", ip, g, w)
+			continue
+		}
+		n, _ := strconv.ParseFloat(g[1], 64)
+		ok, _ := strconv.ParseFloat(g[2], 64)
+		if math.Abs(n-w.records) > 0.15*w.records || math.Abs(ok-w.ok) > 0.15*w.ok {
+			t.Errorf("%s: %v records, %v opened, want about %v and %v", ip, n, ok, w.records, w.ok)
+		}
+	}
+	// 203.0.113.72 has nobody to be compared with, and no order to tell by.
+	if len(got) != 2 {
+		t.Errorf("walks: %v", got)
+	}
+	// Without a key there are no codes, and nothing to count.
+	e = load(t, Options{Source: dir, Hide: hideFile(t, nil, rules...)})
+	if r := panel(t, e, takingHour, "walks"); len(r.Rows) != 0 {
+		t.Errorf("without a key: %v", r.Rows)
+	}
+	if _, err := e.Query(context.Background(), "SELECT hidden_record FROM alb_logs", 1, ""); err == nil {
+		t.Error("a column for codes without a key")
+	}
+}
+
+func TestBulk(t *testing.T) {
+	dir := takingLogs(t)
+	cols := []string{"client_ip", "more", "mb", "busy client mb", "files", "busy client files", "requests", "path"}
+	want := "203.0.113.71 | data and files | 240 | 1.3 | 120 | 8 | 120 | /documents/{uuid}"
+	e := load(t, Options{Source: dir})
+	if got := rowsText(t, panel(t, e, takingHour, "bulk"), cols...); got != want {
+		t.Errorf("bulk:\n%s\nwant\n%s", got, want)
+	}
+	// The files of a page are left out, and so is a client alone.
+	one := takingHour
+	one.Filter.ClientIP = "203.0.113.71"
+	if r := panel(t, e, one, "bulk"); len(r.Rows) != 0 {
+		t.Errorf("a client alone: %v", r.Rows)
+	}
+	e = load(t, Options{Source: dir, Hide: hideFile(t, nil, "/patients/*", "/documents/*"), HideKey: hideKeyFor("k")})
+	r := panel(t, e, takingHour, "bulk")
+	if len(r.Rows) != 1 || col(t, r, 0, "client_ip") != "203.0.113.71" || col(t, r, 0, "more") != "data and files" || col(t, r, 0, "path") != "/documents/{hidden}" {
+		t.Fatalf("hidden: %v", r.Rows)
+	}
+	if n, _ := strconv.Atoi(col(t, r, 0, "files")); n < 102 || n > 138 {
+		t.Errorf("hidden: %d files", n)
+	}
+}
+
+// The alerts, checked and replayed, with paths shown and hidden.
+func TestTakingAlerts(t *testing.T) {
+	dir := takingLogs(t)
+	ctx := context.Background()
+	for _, hide := range []bool{false, true} {
+		o := Options{Source: dir}
+		if hide {
+			o.Hide, o.HideKey = hideFile(t, nil, "/patients/*", "/documents/*"), hideKeyFor("k")
+		}
+		e := load(t, o)
+		for _, s := range []string{"walking", "bulk"} {
+			r, err := ParseAlertRule(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.opts.Alerts = append(e.opts.Alerts, r)
+		}
+		cs := e.checkAlerts(ctx, time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC))
+		if len(cs) != 2 {
+			t.Fatalf("hidden %v: %+v", hide, cs)
+		}
+		want := []string{
+			"Alert walking: 3 new clients walking through records: 203.0.113.71 (120 different records in `/documents/{uuid}`, 120 opened), " +
+				"203.0.113.70 (50 different records in `/patients/{n}`, 40 opened, 100% in order), " +
+				"203.0.113.72 (40 different records in `/report?patientId={n}`, 40 opened, 100% in order), in the newest 1 h of logs in alb_logs",
+			"Alert bulk: 1 new client taking far more than the others: 203.0.113.71 (240 MB, a busy client 1 MB; 120 different files or pages, a busy client 8), in the newest 1 h of logs in alb_logs",
+		}
+		for i, c := range cs {
+			if !hide && c.Message != want[i] {
+				t.Errorf("message:\n%s\nwant\n%s", c.Message, want[i])
+			}
+			if hide && (!strings.Contains(c.Message, "203.0.113.71 (") || strings.Contains(c.Message, "{uuid}")) {
+				t.Errorf("hidden: %s", c.Message)
+			}
+		}
+		if hide && !strings.Contains(cs[0].Message, "different records in `/documents/{hidden}`") {
+			t.Errorf("hidden: %s", cs[0].Message)
+		}
+		b := backtest(t, e, BacktestOptions{}, "walking", "bulk", "walking/5m")
+		for s, n := range map[string]int{"walking": 1, "bulk": 1} {
+			if x := b[s]; x.Error != "" || x.Fired != n {
+				t.Errorf("hidden %v, %s: %+v", hide, s, x)
+			}
+		}
+	}
+}
+
+func TestParseCaughtRule(t *testing.T) {
+	for s, want := range map[string]string{"walking": "walking 1h0m0s", " Bulk / 6H ": "bulk/6h 6h0m0s", "exposed": "exposed 15m0s", "attacks/15m": "attacks 15m0s",
+		"guessed/30m": "guessed/30m 30m0s", "walking/60m": "walking 1h0m0s"} {
+		r, err := ParseAlertRule(s)
+		if err != nil || r.Text+" "+r.Window.String() != want || !r.tellsNew() || r.threshold() != "none new" {
+			t.Errorf("%q: %q %v %v, want %q", s, r.Text, r.Window, err, want)
+		}
+	}
+	for _, s := range []string{"walking/25h", "walking>3", "/patients/{n} walking", "group=app/x exposed", "guessed/0m", "walked"} {
+		if r, err := ParseAlertRule(s); err == nil {
+			t.Errorf("%q: %+v", s, r)
+		}
+	}
+}

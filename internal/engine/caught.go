@@ -1,0 +1,246 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The alert rules that tell of each new client, or path, that one of the
+// checks for data being taken and for what got through finds in the newest
+// logs: walking and bulk (taking.go), exposed, attacks and guessed
+// (gotin.go). "New" is as for suspects: not told of in the last day.
+//
+//	walking      a client that opens one record after another
+//	bulk         a client that takes far more data or files than the others
+//	exposed      a secret file or admin page that was answered
+//	attacks      a client whose attack was answered 2xx
+//	guessed      a login that worked after many that failed
+//
+// Each takes a window: walking/6h.
+
+// A caughtRule is one of them.
+type caughtRule struct {
+	window time.Duration // unless given
+	// one and many are what it finds: "1 new …", "2 new …".
+	one, many string
+	// found and none are what a check says of its window: "2 clients
+	// flagged for …", "no client …".
+	found, none string
+	// who is what it is about, for a rule given a part of the logs.
+	who  string
+	list func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error)
+}
+
+var caughtRules = map[string]*caughtRule{
+	"walking": {window: time.Hour, one: "client walking through records", many: "clients walking through records", who: "client",
+		found: "opening many different records", none: "no client walked through records", list: (*Engine).walkersIn},
+	"bulk": {window: time.Hour, one: "client taking far more than the others", many: "clients taking far more than the others", who: "client",
+		found: "taking far more than the others", none: "no client took far more than the others", list: (*Engine).bulkIn},
+	"exposed": {window: defaultSuspectsWindow, one: "secret file or admin page answered", many: "secret files or admin pages answered", who: "path",
+		found: "only scanners ask for answered", none: "no secret file or admin page was answered", list: (*Engine).exposedIn},
+	"attacks": {window: defaultSuspectsWindow, one: "client whose attack was answered", many: "clients whose attack was answered", who: "client",
+		found: "whose attack was answered 2xx", none: "no attack was answered 2xx", list: (*Engine).attackedIn},
+	"guessed": {window: time.Hour, one: "login that worked after many failed", many: "logins that worked after many failed", who: "client",
+		found: "that logged in after many tries failed", none: "no login worked after many failed", list: (*Engine).guessedIn},
+}
+
+const (
+	caughtListed = 3    // how many an alert names; the rest are counted
+	caughtLimit  = 1000 // how many one check reads
+)
+
+var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+
+func parseCaughtRule(s string) (AlertRule, bool, error) {
+	m := caughtRe.FindStringSubmatch(s)
+	if m == nil {
+		return AlertRule{}, false, nil
+	}
+	name := strings.ToLower(m[1])
+	c := caughtRules[name]
+	r := AlertRule{Text: name, Metric: name, Above: true, Window: c.window}
+	if m[2] != "" {
+		var ok bool
+		if r.Window, ok = ruleWindow(m[2], m[3]); !ok {
+			return AlertRule{}, true, fmt.Errorf("alert %q: the window is from 1m to 24h", s)
+		}
+		if r.Window != c.window {
+			r.Text += "/" + m[2] + strings.ToLower(m[3])
+		}
+	}
+	return r, true, nil
+}
+
+// text says what a check found: the first few by name, and how many more.
+func (c *caughtRule) text(fresh []newItem) string {
+	switch len(fresh) {
+	case 0:
+		return "no new " + c.many
+	case 1:
+		return "1 new " + c.one + ": " + freshNames(fresh, caughtListed)
+	}
+	return strconv.Itoa(len(fresh)) + " new " + c.many + ": " + freshNames(fresh, caughtListed)
+}
+
+// checkCaught measures one of these rules on a table and updates its state,
+// adding to changes what started, came again or stopped.
+func (e *Engine) checkCaught(ctx context.Context, r AlertRule, t *tableSet, now time.Time, changes *[]AlertChange) {
+	c := caughtRules[r.Metric]
+	var (
+		hi     *time.Time
+		newest time.Time
+		list   []newItem
+	)
+	err := e.db.QueryRowContext(ctx, "SELECT max(time) FROM "+t.name).Scan(&hi)
+	if err == nil && hi != nil {
+		newest = hi.UTC()
+		// The newest window, up to and with the newest log line.
+		list, err = c.list(e, ctx, t, newest.Add(-r.Window), newest.Add(time.Microsecond))
+	}
+	win := fmtWindow(r.Window)
+	detail := plural(int64(len(list)), c.who) + " " + c.found + " in the newest " + win + " of logs"
+	if len(list) == 0 {
+		detail = c.none + " in the newest " + win + " of logs"
+	}
+	e.checkFresh(r, t, now, changes, list, newest, err, c.text, detail)
+}
+
+// replayCaught replays one of them, a check per window, end to end.
+func (b *btRun) replayCaught(ctx context.Context, r AlertRule, res *Backtest) error {
+	c, w := caughtRules[r.Metric], r.Window
+	res.EverySeconds = int(w / time.Second)
+	addNote(res, "windows end to end, not overlapping")
+	start := b.from.Truncate(w)
+	if n := int64((b.to.Sub(start) + w - 1) / w); n > maxSuspectChecks {
+		start = start.Add(time.Duration(n-maxSuspectChecks) * w)
+		addNote(res, fmt.Sprintf("over the newest %d windows", maxSuspectChecks))
+		res.From = rfc(start)
+	}
+	return b.replayFresh(r, res, start, func(_ int64, lo, at time.Time) ([]newItem, error) {
+		return c.list(b.e, ctx, b.t, lo, at)
+	}, c.text)
+}
+
+// caughtRows runs one of the queries over [from, to) of a table's logs, the
+// first caughtLimit in order.
+func (e *Engine) caughtRows(ctx context.Context, t *tableSet, from, to time.Time, q, order string, row func(text func(col string) string, num func(col string) int64)) error {
+	fill := strings.NewReplacer("{t}", t.name, "{from}", tsLiteral(from), "{to}", tsLiteral(to),
+		"{where}", fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to)))
+	res, err := e.Query(ctx, fill.Replace(e.securityFields(t).Replace(q+top(order, caughtLimit))), caughtLimit, "")
+	if err != nil {
+		return err
+	}
+	at := map[string]int{}
+	for i, c := range res.Columns {
+		at[c] = i
+	}
+	for _, r := range res.Rows {
+		text := func(col string) string {
+			i, ok := at[col]
+			if !ok || r[i] == nil {
+				return ""
+			}
+			return TextValue(r[i], res.Types[i])
+		}
+		row(text, func(col string) int64 {
+			v, _ := strconv.ParseFloat(text(col), 64)
+			return int64(v)
+		})
+	}
+	return nil
+}
+
+// caughtOpts are what the queries leave out: an allowlist with a problem
+// leaves out nobody.
+func (e *Engine) caughtOpts(t *tableSet) takingOpts {
+	allow, _ := e.allowList()
+	return e.takingOpts(t, allow)
+}
+
+// What each found, in words. The kinds of record are the app's own paths,
+// and still a scanner can ask for any: they go in a code span, as a new
+// path does. A path that is hidden is a pattern in them.
+
+func (e *Engine) walkersIn(ctx context.Context, t *tableSet, from, to time.Time) (out []newItem, err error) {
+	// A client can walk through several kinds of record: the first two are
+	// named.
+	at, kinds := map[string]int{}, map[string]int{}
+	err = e.caughtRows(ctx, t, from, to, walksSQL(e.caughtOpts(t)), walksOrder, func(text func(string) string, num func(string) int64) {
+		c := clientText(text("client_ip"))
+		s := fmt.Sprintf("%s different records in `%s`, %s opened", commas(num("records")), plainPath(text("path")), commas(num("opened")))
+		if in := num("in order %"); in >= 100*minInOrder {
+			s += fmt.Sprintf(", %d%% in order", in)
+		}
+		i, ok := at[c]
+		if !ok {
+			at[c], kinds[c] = len(out), 1
+			out = append(out, newItem{key: c, text: c + " (" + s + ")"})
+			return
+		}
+		if kinds[c]++; kinds[c] == 2 {
+			out[i].text = strings.TrimSuffix(out[i].text, ")") + "; " + s + ")"
+		}
+	})
+	return out, err
+}
+
+func (e *Engine) bulkIn(ctx context.Context, t *tableSet, from, to time.Time) (out []newItem, err error) {
+	err = e.caughtRows(ctx, t, from, to, bulkSQL(e.caughtOpts(t)), bulkOrder, func(text func(string) string, num func(string) int64) {
+		c := clientText(text("client_ip"))
+		var what []string
+		if more := text("more"); strings.Contains(more, "data") {
+			what = append(what, fmtMB(num("mb"))+", a busy client "+fmtMB(num("busy client mb")))
+		}
+		if strings.Contains(text("more"), "files") {
+			what = append(what, commas(num("files"))+" different files or pages, a busy client "+commas(num("busy client files")))
+		}
+		out = append(out, newItem{key: c, text: c + " (" + strings.Join(what, "; ") + ")"})
+	})
+	return out, err
+}
+
+func (e *Engine) exposedIn(ctx context.Context, t *tableSet, from, to time.Time) (out []newItem, err error) {
+	q := "SELECT * FROM (" + probesSQL(t.format.Dash, e.caughtOpts(t)) + ")\nWHERE NOT same_page"
+	err = e.caughtRows(ctx, t, from, to, q, "answered DESC, path", func(text func(string) string, num func(string) int64) {
+		s := fmt.Sprintf("`%s` (%s to %s", plainPath(text("path")), plural(num("answered"), "time"), clientText(text("client_ip")))
+		if n := num("clients"); n > 1 {
+			s = fmt.Sprintf("`%s` (%s to %s", plainPath(text("path")), plural(num("answered"), "time"), plural(n, "client"))
+		}
+		out = append(out, newItem{key: text("path"), text: s + ")"})
+	})
+	return out, err
+}
+
+func (e *Engine) attackedIn(ctx context.Context, t *tableSet, from, to time.Time) (out []newItem, err error) {
+	err = e.caughtRows(ctx, t, from, to, attackedSQL(t.format.Dash, e.caughtOpts(t)), "answered DESC, client_ip", func(text func(string) string, num func(string) int64) {
+		c := clientText(text("client_ip"))
+		out = append(out, newItem{key: c, text: fmt.Sprintf("%s (%s; %d of %s answered 2xx)", c, strings.ReplaceAll(text("what"), ", ", "; "), num("answered"), commas(num("tried")))})
+	})
+	return out, err
+}
+
+func (e *Engine) guessedIn(ctx context.Context, t *tableSet, from, to time.Time) (out []newItem, err error) {
+	q := "SELECT * FROM (" + guessedSQL(e.loginSQL(t), e.caughtOpts(t)) + ")"
+	err = e.caughtRows(ctx, t, from, to, q, "failed DESC, value", func(text func(string) string, num func(string) int64) {
+		c := clientText(text("client_ip"))
+		s := fmt.Sprintf("%s (%s, then %s worked)", c, plural(num("failed"), "failed login"), commas(num("worked")))
+		if text("filter_key") == "user_agent" {
+			// The user agent is what the client says, so it isn't shown.
+			s = fmt.Sprintf("%s that share a user agent (%s, %s worked, most from %s)", plural(num("clients"), "client"), plural(num("failed"), "failed login"), commas(num("worked")), c)
+		}
+		out = append(out, newItem{key: text("filter_key") + " " + text("value"), text: s})
+	})
+	return out, err
+}
+
+// fmtMB is a number of megabytes, for people.
+func fmtMB(mb int64) string {
+	if mb >= 10_000 {
+		return commas(mb/1000) + " GB"
+	}
+	return commas(mb) + " MB"
+}

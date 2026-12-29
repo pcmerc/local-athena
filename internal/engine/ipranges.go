@@ -90,6 +90,9 @@ func (e *Engine) registerRanges(ctx context.Context) error {
 	if err := duckdb.RegisterScalarUDF(c, "ip_known_bad", badFunc{set}); err != nil {
 		return fmt.Errorf("ip_known_bad: %w", err)
 	}
+	if err := duckdb.RegisterScalarUDF(c, "_known_bad", anyBadFunc{set}); err != nil {
+		return fmt.Errorf("_known_bad: %w", err)
+	}
 	if err := duckdb.RegisterScalarUDF(c, "is_tor", torFunc{set}); err != nil {
 		return fmt.Errorf("is_tor: %w", err)
 	}

@@ -31,8 +31,8 @@ import (
 //     logs closes (that's when its figures change);
 //   - stale fires once a gap between log entries passes its threshold, up
 //     to the newest entry;
-//   - suspects, newpaths, unhidden and cost are checked once per window, end to
-//     end, rather than once a minute over overlapping windows; the last
+//   - cost and the rules that tell of new things (suspects, newpaths,
+//     walking, unhidden, …) are checked once per window, end to end, rather than once a minute over overlapping windows; the last
 //     cost window ends with the logs.
 
 var (
@@ -319,12 +319,16 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 		res.Note = strings.Join(notes, "; ")
 		var err error
 		switch {
+		case e.ruleLists(r) != nil:
+			err = e.ruleLists(r)
 		case r.Metric == "suspects":
 			err = b.replaySuspects(ctx, r, res)
 		case r.Metric == "newpaths":
 			err = b.replayNewPaths(ctx, r, res)
 		case r.Metric == "unhidden":
 			err = b.replayUnhidden(ctx, r, res)
+		case caughtRules[r.Metric] != nil:
+			err = b.replayCaught(ctx, r, res)
 		case r.Metric == "findings" || r.Metric == "newerrors":
 			err = b.replayBoardFresh(ctx, r, res)
 		case r.Metric == "cost":
@@ -394,7 +398,7 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 // a figure.
 func (r AlertRule) tellsNew() bool {
 	switch r.Metric {
-	case "suspects", "newpaths", "unhidden", "findings", "newerrors":
+	case "suspects", "newpaths", "unhidden", "findings", "newerrors", "walking", "bulk", "exposed", "attacks", "guessed":
 		return true
 	}
 	return false

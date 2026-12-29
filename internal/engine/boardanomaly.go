@@ -43,7 +43,7 @@ const (
 // anomalyFigures are the figures an anomaly rule on b's logs can name.
 func (b *boardAlerts) anomalyFigures() []string {
 	var out []string
-	for _, m := range b.metrics {
+	for _, m := range b.plain() {
 		out = append(out, m.key)
 	}
 	if b.lat != "" {
@@ -107,7 +107,7 @@ func (e *Engine) readBoardBuckets(ctx context.Context, t *tableSet, kind string,
 	bb := &boardBuckets{base: ranges[0][0], first: first}
 	size := ranges[len(ranges)-1][1] - bb.base
 	cols := []string{AlertRule{Kind: kind, Metric: b.unit}.countSQL()}
-	for _, m := range b.metrics {
+	for _, m := range b.plain() {
 		of, hits := AlertRule{Kind: kind, Metric: m.key}.boardCols()
 		cols = append(cols, of, hits)
 	}
@@ -166,7 +166,7 @@ func (e *Engine) readBoardBuckets(ctx context.Context, t *tableSet, kind string,
 		return nil, err
 	}
 	bb.rows, bb.ok = runningTotals(raw[0]), runningTotals(raw[len(raw)-1])
-	for i := range b.metrics {
+	for i := range b.plain() {
 		bb.of, bb.hits = append(bb.of, runningTotals(raw[1+2*i])), append(bb.hits, runningTotals(raw[2+2*i]))
 	}
 	return bb, nil
@@ -233,7 +233,7 @@ func (r AlertRule) measureBoardAnomaly(bb *boardBuckets, e int64) (v float64, te
 	n := bb.sum(bb.rows, e-nw, e)
 	var parts []string
 	within := commas(n) + " " + unitOf(n, b.unit)
-	for i, m := range b.metrics {
+	for i, m := range b.plain() {
 		if r.anomaly != m.key && (r.anomaly != "" || m.quiet) {
 			continue
 		}

@@ -12,8 +12,10 @@ import (
 // The "suspicious clients" panel lists clients by what they did in the time
 // range, not by how much: probing for admin pages and secrets, a scanning
 // tool's user agent, attacks, mostly 4xx answers, a burst far above the
-// usual client's, or requests the WAF blocked; and by where they are from:
-// an address on a known-bad list.
+// usual client's, or requests the WAF blocked; by what they took or got
+// into (taking.go, gotin.go): record after record, far more than the others,
+// a login after many that failed; and by where they are from: an address on
+// a known-bad list.
 
 // probePaths matches paths that scanners try and sites seldom serve:
 // secrets and version control left in the web root, admin consoles of
@@ -58,6 +60,21 @@ type suspectOpts struct {
 	limit                 int
 	allow                 *allowlist.List
 	show                  bool
+	// walks, bulk and guessed are the queries for the clients that walk
+	// through records, take far more than the others, and logged in after
+	// many failed logins; "" to leave those out.
+	walks, bulk, guessed string
+}
+
+// taking adds what a client of t took or got into to what the suspicious
+// clients are flagged for.
+func (o *suspectOpts) taking(e *Engine, t *tableSet) {
+	allow := o.allow
+	if o.show {
+		allow = nil
+	}
+	to := e.takingOpts(t, allow)
+	o.walks, o.bulk, o.guessed = walksSQL(to), bulkSQL(to), guessedSQL(e.loginSQL(t), to)
 }
 
 // suspectOpts are the options for the data and lists in use. An allowlist
@@ -127,7 +144,14 @@ blocked AS (
 		flaggedIf = "tool IS NOT NULL OR probing OR attacking OR bad IS NOT NULL OR fake IS NOT NULL"
 	}
 	if o.parts || o.scan {
-		geoCols += ",\n       tool, probes, fake AS fake_of, failing, burst, attacks, array_to_string(attack_kinds, ', ') AS attack_kinds, bad AS known_bad"
+		geoCols += ",\n       tool, probes, probes_ok, fake AS fake_of, failing, burst, attacks, attacks_ok, array_to_string(attack_kinds, ', ') AS attack_kinds, bad AS known_bad"
+	}
+	take := o.takingSQL()
+	if take.cte != "" {
+		flaggedIf += " OR walked IS NOT NULL OR more IS NOT NULL OR guesses IS NOT NULL"
+		if o.parts {
+			geoCols += ",\n       walked, walk_opened, guesses, more, mb, files"
+		}
 	}
 	// The allowlist: its clients' verdicts first, then each row's. It
 	// leaves their requests out, or with show marks them.
@@ -151,6 +175,8 @@ blocked AS (
          count(*) AS requests,
          count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS n4,
          count(*) FILTER (WHERE probe) AS probes,
+         count(*) FILTER (WHERE probe AND {status} BETWEEN 200 AND 299) AS probes_ok,
+         count(*) FILTER (WHERE attack IS NOT NULL AND {status} BETWEEN 200 AND 299) AS attacks_ok,
          list(DISTINCT path) FILTER (WHERE probe) AS probed,
          count(*) FILTER (WHERE attack IS NOT NULL) AS attacks,
          list_sort(list_distinct(flatten(list(string_split(attack, ', ')) FILTER (WHERE attack IS NOT NULL)))) AS attack_kinds,
@@ -181,7 +207,7 @@ minutes AS (
   )
   GROUP BY 1
 ),
-usual AS (SELECT median(peak) AS usual_peak FROM minutes)%[3]s,
+usual AS (SELECT median(peak) AS usual_peak FROM minutes)%[3]s%[27]s,
 flagged AS (
   SELECT *,
          probes >= %[4]d AS probing,
@@ -191,16 +217,16 @@ flagged AS (
          %[9]s AS waf,
          %[16]s AS fake,
          %[26]s AS bad
-  FROM c JOIN minutes USING (client_ip) CROSS JOIN usual%[10]s
+  FROM c JOIN minutes USING (client_ip) CROSS JOIN usual%[10]s%[28]s
 )
 SELECT client_ip,
        concat_ws(' · ',
-         CASE WHEN bad IS NOT NULL THEN format('on a known-bad list: {}', bad) END,
+         CASE WHEN bad IS NOT NULL THEN format('on a known-bad list: {}', bad) END%[29]s,
          CASE WHEN tool IS NOT NULL THEN format('{} user agent', tool) END%[17]s,
          CASE WHEN attacking THEN format('{} attack {} ({})', attacks, CASE WHEN attacks = 1 THEN 'attempt' ELSE 'attempts' END,
-           array_to_string(attack_kinds, ', ')) END,
+           array_to_string(attack_kinds, ', ')) || CASE WHEN attacks_ok > 0 THEN format(', {} answered 2xx', attacks_ok) ELSE '' END END,
          CASE WHEN probing THEN format('{} probes, such as {}', probes,
-           array_to_string(list_slice(list_sort(probed), 1, 3), ', ')) END%[13]s,
+           array_to_string(list_slice(list_sort(probed), 1, 3), ', ')) || CASE WHEN probes_ok > 0 THEN format(', {} answered 2xx', probes_ok) ELSE '' END END%[13]s,
          CASE WHEN failing THEN format('{:.0f}%% answered 4xx', 100.0 * n4 / requests) END,
          CASE WHEN burst THEN format('{} requests in a minute', peak) END) AS why,
        requests,
@@ -208,20 +234,58 @@ SELECT client_ip,
        round(100.0 * n4 / requests, 1) AS "4xx %%"%[11]s%[12]s
 FROM flagged
 WHERE %[18]s
-ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * (fake IS NOT NULL)::INT + 3 * probing::INT + 3 * attacking::INT + 3 * (bad IS NOT NULL)::INT + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
+ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * (fake IS NOT NULL)::INT + 3 * probing::INT + 3 * attacking::INT + 3 * (bad IS NOT NULL)::INT%[30]s + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
          requests DESC, client_ip
 LIMIT %[14]d`,
 		alb.SQLString(probePaths), alb.SQLString(scannerAgents), wafCTE,
 		minProbes, minErrorReqs, minErrorShare, minBurst, burstFactor, blocks, wafJoin,
 		wafCol, geoCols, wafWhy, limit, alb.SQLString(ipranges.ClaimPattern), fake, fakeWhy, flaggedIf,
-		allowCTE, allowJoin, allowWhere, allowRow, allowAgg, attackRowSQL, minAttacks, bad)
+		allowCTE, allowJoin, allowWhere, allowRow, allowAgg, attackRowSQL, minAttacks, bad,
+		take.cte, take.join, take.why, take.rank)
 }
 
-// suspectFields fills in the suspects query's fields for t's format.
-func suspectFields(t *tableSet) *strings.Replacer {
+// takingParts are what a client took or got into, in the suspicious
+// clients' query: CTEs, their joins, the reasons and their weight.
+type takingParts struct{ cte, join, why, rank string }
+
+func (o suspectOpts) takingSQL() takingParts {
+	if o.walks == "" {
+		return takingParts{}
+	}
+	return takingParts{
+		cte: `,
+walked AS (
+  SELECT client_ip, sum(records) AS walked, sum(opened) AS walk_opened, arg_max(path, records) AS walk_path
+  FROM (` + o.walks + `)
+  GROUP BY client_ip
+),
+took AS (
+  SELECT client_ip, more, mb, "busy client mb" AS busy_mb, files, "busy client files" AS busy_files
+  FROM (` + o.bulk + `)
+),
+guessed AS (
+  SELECT value AS client_ip, failed AS guesses
+  FROM (` + o.guessed + `)
+  WHERE filter_key = 'client_ip'
+)`,
+		join: "\n  LEFT JOIN walked USING (client_ip) LEFT JOIN took USING (client_ip) LEFT JOIN guessed USING (client_ip)",
+		why: `,
+         CASE WHEN guesses IS NOT NULL THEN format('logged in after {} failed logins', guesses) END,
+         CASE WHEN walked IS NOT NULL THEN format('asked for {} different records, such as in {}, and opened {}', walked, walk_path, walk_opened) END,
+         CASE WHEN contains(more, 'data') THEN format('took {:.0f} MB, a busy client {:.0f}', mb, busy_mb) END,
+         CASE WHEN contains(more, 'files') THEN format('opened {} different files or pages, a busy client {}', files, busy_files) END`,
+		rank: " + 3 * (guesses IS NOT NULL)::INT + 3 * (walked IS NOT NULL)::INT + 3 * (more IS NOT NULL)::INT",
+	}
+}
+
+// securityFields fills in the fields, for t's format, of the queries that
+// look for what clients did wrong: the suspects', and those of taking.go and
+// gotin.go.
+func (e *Engine) securityFields(t *tableSet) *strings.Replacer {
 	spec := t.format.Dash
 	return strings.NewReplacer("{client}", spec.Client, "{status}", spec.Status,
-		"{raw_path}", spec.Path, "{ua}", spec.UserAgent, "{url}", urlSQL(t.format.Trace, spec))
+		"{raw_path}", spec.Path, "{ua}", spec.UserAgent, "{url}", urlSQL(t.format.Trace, spec),
+		"{bytes}", spec.Bytes, "{path}", e.pathSQL(spec.Path), "{shown}", e.notHidden(spec.Path))
 }
 
 // wafTable is the WAF table loaded alongside, if there is one.

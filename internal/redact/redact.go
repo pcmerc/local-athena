@@ -18,6 +18,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -681,6 +682,14 @@ func Addresses(v string, agent bool, label func(netip.Addr) (string, bool)) stri
 // one would be taken for one; and no redacted copy's label is like it.
 func (r *Redactor) StoredLabel(a netip.Addr) string {
 	return "ip-" + hex.EncodeToString(r.mac("stored ip", a.Unmap().WithZone("").String())[:6])
+}
+
+// RecordCode is a number under n for a record a client asked for on a day:
+// a request's hidden path. The same record has another for another client,
+// or on another day.
+func (r *Redactor) RecordCode(client, day, record string, n int) int {
+	sum := r.mac("hidden record", client+"\x00"+day+"\x00"+record)
+	return int(binary.BigEndian.Uint32(sum)) % n
 }
 
 // StoredRe matches StoredLabel's labels.

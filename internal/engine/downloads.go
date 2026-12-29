@@ -432,8 +432,11 @@ func (e *Engine) carry(ctx context.Context, tx *sql.Tx, f *logformat.Format, tab
 	}
 	all := "SELECT * FROM " + carryTable
 	parse, unparsed := e.hideSQL(f, all, all)
+	if r := e.hide.Load(); hasRecords(f, r) {
+		parse = hideParsed(f, all, r, true)
+	}
 	for _, t := range []struct{ name, empty, read string }{
-		{table, f.ParseSQL(emptyLines, "filename"), parse},
+		{table, e.tableSQL(f), parse},
 		{table + "_unparsed", f.UnparsedSQL(emptyLines, "filename"), unparsed},
 	} {
 		stmts := []string{"CREATE OR REPLACE TABLE " + carryTable + " AS " + t.empty}

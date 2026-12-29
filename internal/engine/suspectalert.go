@@ -65,6 +65,13 @@ type suspect struct {
 	failing, burst bool
 	share4         float64 // percent of its requests answered 4xx
 	peak, blocks   int64   // its busiest minute; requests the WAF blocked
+	// What it got: probes and attacks answered 2xx, a login after so many
+	// failed ones, records it asked for and opened, and what it took more of
+	// than a busy client ("data", "files").
+	probesOK, attacksOK, guesses int64
+	walked, opened               int64
+	more                         string
+	mb, files                    int64
 }
 
 // clientText is a client column's value as an alert can show it: the
@@ -116,10 +123,30 @@ func (s suspect) String() string {
 		why = append(why, w)
 	}
 	if s.attacks >= minAttacks {
-		why = append(why, plural(s.attacks, "attack attempt")+" ("+strings.ReplaceAll(s.attackKinds, ", ", "; ")+")")
+		w := plural(s.attacks, "attack attempt") + " (" + strings.ReplaceAll(s.attackKinds, ", ", "; ") + ")"
+		if s.attacksOK > 0 {
+			w += fmt.Sprintf(" with %d answered 2xx", s.attacksOK)
+		}
+		why = append(why, w)
 	}
 	if s.probing {
-		why = append(why, plural(s.probes, "probe"))
+		w := plural(s.probes, "probe")
+		if s.probesOK > 0 {
+			w += fmt.Sprintf(" with %d answered 2xx", s.probesOK)
+		}
+		why = append(why, w)
+	}
+	if s.guesses > 0 {
+		why = append(why, "logged in after "+plural(s.guesses, "failed login"))
+	}
+	if s.walked > 0 {
+		why = append(why, fmt.Sprintf("asked for %s different records and opened %s", commas(s.walked), commas(s.opened)))
+	}
+	if strings.Contains(s.more, "data") {
+		why = append(why, "took "+fmtMB(s.mb))
+	}
+	if strings.Contains(s.more, "files") {
+		why = append(why, "opened "+commas(s.files)+" different files or pages")
 	}
 	if s.failing {
 		why = append(why, fmt.Sprintf("%.0f%% answered 4xx", s.share4))
@@ -159,7 +186,10 @@ func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time
 	to = to.Add(time.Microsecond)
 	o := e.suspectOpts(false, suspectsLimit)
 	o.scan, o.parts, o.geo = scan, true, false
-	q := suspectFields(t).Replace(suspectsSQL(o))
+	if !scan {
+		o.taking(e, t)
+	}
+	q := e.securityFields(t).Replace(suspectsSQL(o))
 	q = strings.NewReplacer("{t}", t.name, "{from}", tsLiteral(from), "{to}", tsLiteral(to),
 		"{where}", fmt.Sprintf("time > %s AND time < %s", tsLiteral(from), tsLiteral(to))).Replace(q)
 	res, err := e.Query(ctx, q, suspectsLimit, "")
@@ -189,6 +219,12 @@ func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time
 		s.share4, _ = strconv.ParseFloat(text(r, "4xx %"), 64)
 		s.peak, _ = strconv.ParseInt(text(r, "peak/min"), 10, 64)
 		s.blocks, _ = strconv.ParseInt(text(r, "waf_blocks"), 10, 64)
+		for col, v := range map[string]*int64{"probes_ok": &s.probesOK, "attacks_ok": &s.attacksOK, "guesses": &s.guesses,
+			"walked": &s.walked, "walk_opened": &s.opened, "mb": &s.mb, "files": &s.files} {
+			n, _ := strconv.ParseFloat(text(r, col), 64)
+			*v = int64(n)
+		}
+		s.more = text(r, "more")
 		out = append(out, s)
 	}
 	return out, nil
@@ -341,10 +377,14 @@ func suspectsText(fresh []newItem) string {
 // freshText says what a check found: n of noun, the first listed of them
 // by name, and how many more; none if it found none.
 func freshText(fresh []newItem, noun, none string, listed int) string {
-	n := len(fresh)
-	if n == 0 {
+	if len(fresh) == 0 {
 		return none
 	}
+	return plural(int64(len(fresh)), noun) + ": " + freshNames(fresh, listed)
+}
+
+// freshNames are the first listed of what a check found, and how many more.
+func freshNames(fresh []newItem, listed int) string {
 	names := make([]string, 0, listed)
 	for i, s := range fresh {
 		if i == listed {
@@ -352,8 +392,8 @@ func freshText(fresh []newItem, noun, none string, listed int) string {
 		}
 		names = append(names, s.text)
 	}
-	text := fmt.Sprintf("%s: %s", plural(int64(n), noun), strings.Join(names, ", "))
-	if n > listed {
+	text := strings.Join(names, ", ")
+	if n := len(fresh); n > listed {
 		text += fmt.Sprintf(" and %d more", n-listed)
 	}
 	return text

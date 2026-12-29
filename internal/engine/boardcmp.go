@@ -221,7 +221,7 @@ func (e *Engine) compareSides(ctx context.Context, kind, t, where string, args s
 	timed := " FILTER (WHERE " + lat + " >= 0)"
 	cols := []string{"time < " + tsLiteral(at), "count(*)", "count(" + lat + ")" + timed,
 		"quantile_cont(" + lat + ", 0.50)" + timed, "quantile_cont(" + lat + ", 0.95)" + timed, "quantile_cont(" + lat + ", 0.99)" + timed}
-	for i := range b.metrics {
+	for i := range b.plain() {
 		m := &b.metrics[i]
 		of, hits := AlertRule{Kind: kind, Metric: m.key}.boardCols()
 		who := "CAST(NULL AS VARCHAR)"

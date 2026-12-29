@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -810,6 +811,9 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 		for k, s := range boardGeoQueries[b.kind] {
 			queries[k] = q(s)
 		}
+	}
+	if e.knownBad() && slices.Contains(knownBadKinds, b.kind) {
+		queries["known_bad"] = q(knownBadSQL(b.kind))
 	}
 	queries["groups"] = q(strings.ReplaceAll(`SELECT {group} AS grp, count(*) AS requests
 FROM {t}

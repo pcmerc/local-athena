@@ -98,12 +98,23 @@ func TestHideColumnsKnown(t *testing.T) {
 			}
 		}
 		for _, rules := range [][]string{{"/*"}, {"text x"}, {"addresses"}, {"/*", "text x", "addresses", "field x"}, {"strict messages"}, {"strict messages", "/*", "text x", "addresses"}, every} {
-			sql := hideParsed(f, f.ParseSQL(emptyLines, "filename"), hideFile(t, nil, rules...).Rules())
+			r := hideFile(t, nil, rules...).Rules()
+			sql := hideParsed(f, f.ParseSQL(emptyLines, "filename"), r, false)
 			hidden, err := parquetColumns(context.Background(), e.db, "("+sql+")")
 			if err != nil {
 				t.Errorf("%s with %q: %v", f.Name, rules, err)
 			} else if fmt.Sprint(hidden) != fmt.Sprint(cols) {
 				t.Errorf("%s with %q: columns with hiding\n%v\nwithout\n%v", f.Name, rules, hidden, cols)
+			}
+			// With codes for hidden records there is one more, last.
+			r = r.WithRecords(func(string, string, string) int { return 1 }, "k")
+			want := cols
+			if hasRecords(f, r) {
+				want = append(slices.Clone(cols), logformat.ParquetColumn{Name: recordCol, Type: "SMALLINT"})
+			}
+			hidden, err = parquetColumns(context.Background(), e.db, "("+hideParsed(f, f.ParseSQL(emptyLines, "filename"), r, false)+")")
+			if err != nil || fmt.Sprint(hidden) != fmt.Sprint(want) {
+				t.Errorf("%s with %q and codes: %v\n%v\nwant\n%v", f.Name, rules, err, hidden, want)
 			}
 		}
 	}

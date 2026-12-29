@@ -193,7 +193,8 @@ type Options struct {
 	// RedactedCurl, and labels in a filter turned back into the values.
 	Redactor *redact.Redactor
 	// HideKey reads the key for the labels addresses read as, when Hide
-	// says to keep none.
+	// says to keep none, and for the codes that different hidden paths are
+	// counted by.
 	HideKey func() (*redact.Redactor, error)
 	// Allowlist, if set, names known-good clients: the suspicious clients,
 	// attack attempts and login abuse panels, the blocklist, the suspects
@@ -797,6 +798,9 @@ func (e *Engine) Schema(ctx context.Context) ([]TableInfo, error) {
 	for _, t := range e.tablesNow() {
 		order = append(order, t.name, t.errors)
 		docs[t.name] = t.format.Docs()
+		if hasRecords(t.format, e.hide.Load()) {
+			docs[t.name][recordCol] = recordDoc
+		}
 		docs[t.errors] = map[string]string{"source_file": "Log file the line came from", "line": "The line as it is in the file"}
 	}
 	if docs[eventsViewName] == nil {
