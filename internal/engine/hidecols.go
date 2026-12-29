@@ -288,9 +288,13 @@ func hideRow(f *logformat.Format) string {
 
 // hideParsed wraps the SELECT that reads a format's lines (its columns
 // are f's) in one that hides what the rules do. A column none of them can
-// say anything of is left as it is.
-func hideParsed(f *logformat.Format, parse string, r *hidepaths.Rules) string {
+// say anything of is left as it is. With coded, the rows are from a table
+// that may have codes for hidden records already: those stay.
+func hideParsed(f *logformat.Format, parse string, r *hidepaths.Rules, coded bool) string {
 	cols := hiddenCols(f, r)
+	if hasRecords(f, r) {
+		return hideRecords(f, parse, cols, coded)
+	}
 	if len(cols) == 0 {
 		return parse
 	}
@@ -300,6 +304,41 @@ func hideParsed(f *logformat.Format, parse string, r *hidepaths.Rules) string {
 	}
 	return "SELECT * EXCLUDE (_hide_row) REPLACE (\n    " + strings.Join(replace, ",\n    ") + ")\n" +
 		"FROM (SELECT *, _hide_row(" + hideRow(f) + ") AS _hide_row FROM (" + parse + "))"
+}
+
+// hideRecords is hideParsed with a code for each record that is hidden
+// (hidepaths.Codes): made from the URL as it was logged, where that differs
+// from what is shown.
+func hideRecords(f *logformat.Format, parse string, cols []hiddenCol, coded bool) string {
+	spec := hideSpecs[f.Name]
+	replace := ""
+	if len(cols) > 0 {
+		r := make([]string, len(cols))
+		for i, c := range cols {
+			r[i] = c.expr + " AS " + c.name
+		}
+		replace = " REPLACE (\n    " + strings.Join(r, ",\n    ") + ")"
+	}
+	url := make([]string, len(spec.urls))
+	for i, u := range spec.urls {
+		url[i] = "nullif(nullif(" + u + ", ''), '-')"
+	}
+	urls, query := "coalesce("+strings.Join(url, ", ")+", '')", "''"
+	for _, c := range f.Columns {
+		if spec.kinds[c.Name] == hidepaths.Query {
+			query = "coalesce(" + c.Name + ", '')"
+		}
+	}
+	code := "CASE WHEN _hide_url IS DISTINCT FROM " + urls + " OR _hide_args IS DISTINCT FROM " + query + `
+         THEN _hide_record(_hide_client, strftime(time, '%Y-%m-%d'), _hide_url, _hide_args, ` + urls + ", " + query + ") END"
+	drop := "_hide_url, _hide_args, _hide_client"
+	if coded {
+		code, drop = "coalesce("+recordCol+", "+code+")", drop+", "+recordCol
+	}
+	return "SELECT * EXCLUDE (" + drop + "),\n       " + code + " AS " + recordCol + `
+FROM (SELECT * EXCLUDE (_hide_row)` + replace + `,
+        ` + urls + " AS _hide_url, " + query + " AS _hide_args, CAST(" + f.Dash.Client + ` AS VARCHAR) AS _hide_client
+      FROM (SELECT *, _hide_row(` + hideRow(f) + ") AS _hide_row FROM (" + parse + ")))"
 }
 
 func isJSON(kind hidepaths.Kind) bool {

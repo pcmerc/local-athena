@@ -106,11 +106,32 @@ func (e *Engine) hideSQL(f *logformat.Format, parse, unparsed string) (string, s
 	if !e.hide.Load().Active() {
 		return parse, unparsed
 	}
-	return hideParsed(f, parse, e.hide.Load()), hideUnparsed(unparsed)
+	return hideParsed(f, parse, e.hide.Load(), false), hideUnparsed(unparsed)
+}
+
+// recordCol is the column with the code of a request's hidden record.
+const recordCol = "hidden_record"
+
+const recordDoc = "For a request whose path is hidden (--hide-paths): a scrambled code, 0 to 1023, for which path it was, to count a client's different ones by. " +
+	"Each client and UTC day has codes of its own, and many paths share each. NULL when the path is shown"
+
+// hasRecords is whether f's table has recordCol under the rules r.
+func hasRecords(f *logformat.Format, r *hidepaths.Rules) bool {
+	return r.Records() && f.Dash != nil && len(hideSpecs[f.Name].urls) > 0
+}
+
+// tableSQL is a SELECT with a format's columns and no rows.
+func (e *Engine) tableSQL(f *logformat.Format) string {
+	s := f.ParseSQL(emptyLines, "filename")
+	if hasRecords(f, e.hide.Load()) {
+		s = "SELECT *, CAST(NULL AS SMALLINT) AS " + recordCol + " FROM (" + s + ")"
+	}
+	return s
 }
 
 // hideRules is the rules the file has now, with the key for the labels
-// addresses read as. Without one they read as {hidden}, and err says why.
+// addresses read as, and for the codes hidden paths are counted by. Without
+// one the addresses read as {hidden}, and there are no codes; err says why.
 func (e *Engine) hideRules() (r *hidepaths.Rules, err error) {
 	if e.opts.Hide == nil || e.opts.HideOff {
 		return nil, nil
@@ -118,17 +139,22 @@ func (e *Engine) hideRules() (r *hidepaths.Rules, err error) {
 	if r = e.opts.Hide.Rules(); e.opts.Ear != nil {
 		r = r.WithEar(e.opts.Ear)
 	}
-	if !r.Addresses() {
+	switch {
+	case !r.Addresses() && (!r.Paths() || e.opts.HideKey == nil):
 		return r, nil
-	}
-	if e.opts.HideKey == nil {
+	case e.opts.HideKey == nil:
 		return r, errors.New("there is no key to make the labels of addresses with")
 	}
 	k, err := e.opts.HideKey()
 	if err != nil {
-		return r, fmt.Errorf("the labels of addresses: %w", err)
+		what := "the labels of addresses"
+		if !r.Addresses() {
+			what = "the codes different hidden paths are counted by"
+		}
+		return r, fmt.Errorf("%s: %w", what, err)
 	}
-	return r.WithLabels(k.StoredLabel, k.KeyID()), nil
+	code := func(client, day, record string) int { return k.RecordCode(client, day, record, hidepaths.Codes) }
+	return r.WithLabels(k.StoredLabel, k.KeyID()).WithRecords(code, k.KeyID()), nil
 }
 
 // geoDB and ranges are what is known of addresses: nil while the logs'
@@ -222,8 +248,8 @@ func (f hideFunc) Executor() duckdb.ScalarFuncExecutor {
 
 func (e *Engine) registerHide(ctx context.Context) error {
 	r, err := e.hideRules()
-	if err != nil {
-		return err
+	if err != nil && r.Addresses() {
+		return err // without codes, all that is lost is a count
 	}
 	e.hide.Store(r)
 	c, err := e.db.Conn(ctx)
@@ -246,7 +272,34 @@ func (e *Engine) registerHide(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
+	if err := duckdb.RegisterScalarUDF(c, "_hide_record", recordFunc{e}); err != nil {
+		return fmt.Errorf("_hide_record: %w", err)
+	}
 	return nil
+}
+
+// recordFunc is _hide_record(client, day, url, query, and those two as
+// shown): the code of a request's hidden record, NULL when it is shown.
+type recordFunc struct{ e *Engine }
+
+func (recordFunc) Config() duckdb.ScalarFuncConfig {
+	t, _ := duckdb.NewTypeInfo(duckdb.TYPE_VARCHAR)
+	out, _ := duckdb.NewTypeInfo(duckdb.TYPE_SMALLINT)
+	return duckdb.ScalarFuncConfig{InputTypeInfos: []duckdb.TypeInfo{t, t, t, t, t, t}, ResultTypeInfo: out, SpecialNullHandling: true}
+}
+
+func (f recordFunc) Executor() duckdb.ScalarFuncExecutor {
+	return duckdb.ScalarFuncExecutor{RowExecutor: func(v []driver.Value) (any, error) {
+		var s [6]string
+		for i, x := range v {
+			s[i], _ = x.(string)
+		}
+		n, ok := f.e.hide.Load().RecordCode(s[0], s[1], s[2], s[3], s[4], s[5])
+		if !ok {
+			return nil, nil
+		}
+		return int16(n), nil
+	}}
 }
 
 // notHidden is SQL for whether the path in col is shown whole.

@@ -726,7 +726,7 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 // createTables makes a format's tables, empty, unless they are there.
 func (e *Engine) createTables(ctx context.Context, t *tableSet) error {
 	return e.exec(ctx,
-		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s AS %s", t.name, t.format.ParseSQL(emptyLines, "filename")),
+		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s AS %s", t.name, e.tableSQL(t.format)),
 		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s AS %s", t.errors, t.format.UnparsedSQL(emptyLines, "filename")),
 		"INSERT OR REPLACE INTO "+metaTable+" VALUES ("+logformat.SQLString(metaKey(t.format))+", "+logformat.SQLString(e.layout(t.format))+")")
 }

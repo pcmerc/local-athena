@@ -70,11 +70,14 @@ var crlf = regexp.MustCompile(`%0d%0a|%0a\s*(set-cookie|location|content-[a-z]+|
 // URLPrefilter and UAPrefilter are regular expressions (case-insensitive)
 // that every request Find finds something in matches, in its URL or its
 // user agent: a query can skip the rest unread. A user agent is only
-// looked at for Log4Shell and Shellshock, as most have brackets.
+// looked at for Log4Shell and Shellshock, as most have brackets. A URL's
+// own scheme isn't enough, as every request to a load balancer has one: only
+// an address in a parameter, or one of the wrappers. They read the URL as it
+// is logged, where a space can still be a plus.
 const (
-	URLPrefilter = `[<>'"` + "`" + `;|$(){}\[\]\\*]|%|&&|\.\.|://|jndi|union|select|sleep|benchmark|waitfor|passwd|shadow|win\.ini|boot\.ini|/proc/|` +
-		`169\.254|metadata|100\.100|fd00:ec2|javascript|on[a-z]+=|alert|document\.|information_schema|extractvalue|updatexml|` +
-		`xp_cmdshell|sysobjects|pg_catalog|outfile|dumpfile|\b(or|and)\s|\+(or|and)\+|=file:`
+	URLPrefilter = `[<>'"` + "`" + `;|$(){}\[\]\\*]|%|&&|\.\.|=[\s+]*(https?|gopher|dict)://|\b(php|expect|phar|zip)://|jndi|union|select|sleep|benchmark|waitfor|passwd|shadow|win\.ini|boot\.ini|/proc/|` +
+		`169\.254|metadata|100\.100|fd00:ec2|javascript|on[a-z]+[\s+]*=|alert|document\.|information_schema|extractvalue|updatexml|` +
+		`xp_cmdshell|sysobjects|pg_catalog|outfile|dumpfile|\b(or|and)[\s+]|=[\s+]*file:`
 	UAPrefilter = `\$\{|\(\s*\)\s*\{`
 )
 

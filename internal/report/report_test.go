@@ -132,6 +132,36 @@ func TestMakeEveryTable(t *testing.T) {
 	}
 }
 
+// The lists of who got in and who took what are in the report, and redacted
+// their clients, their paths and the user agent a row is about.
+func TestMakeSecurityLists(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 300, FilesPerDay: 2, Seed: 3, Scanners: true}); err != nil {
+		t.Fatal(err)
+	}
+	page, _ := open(t, dir)
+	for _, red := range []bool{false, true} {
+		r, err := Make(t.Context(), page, Request{Table: "alb_logs", Last: -1, Markdown: true, Redact: red})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for title, want := range map[string]string{"What got through": "/.git/HEAD", "Record walking": "/api/orders/{n}", "Bulk downloads": "/exports/", "Login abuse": "Firefox/115.0"} {
+			_, sec, ok := strings.Cut(r.Text, "\n## "+title+"\n")
+			if !ok {
+				t.Errorf("redacted %v: no %q", red, title)
+				continue
+			}
+			sec, _, _ = strings.Cut(sec, "\n## ")
+			if !red && !strings.Contains(sec, want) || red && (strings.Contains(sec, "Mozilla") || !strings.Contains(sec, "client-")) {
+				t.Errorf("redacted %v: %s:\n%s", red, title, sec)
+			}
+		}
+		if red {
+			checkRedacted(t, r)
+		}
+	}
+}
+
 // What the logs hold is text in the page, whatever it looks like.
 func TestMakeHostile(t *testing.T) {
 	dir := t.TempDir()

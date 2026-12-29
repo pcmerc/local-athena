@@ -64,7 +64,7 @@ func (p *Printer) Print(ctx context.Context, e *engine.Engine, sql string, limit
 
 	var (
 		cols, types []string
-		roles       []redact.Role
+		roles       *engine.RowRoles
 		buffered    [][]*string // table mode
 		cw          *csv.Writer
 	)
@@ -78,10 +78,7 @@ func (p *Printer) Print(ctx context.Context, e *engine.Engine, sql string, limit
 	err := e.Stream(ctx, sql, "", engine.RowFunc{
 		Header: func(c, t []string) error {
 			cols, types = append([]string(nil), c...), append([]string(nil), t...)
-			roles = make([]redact.Role, len(cols))
-			for i, c := range cols {
-				roles[i] = engine.ColumnRole(c, t[i])
-			}
+			roles = engine.NewRowRoles(cols, types)
 			switch p.Mode {
 			case "csv", "tsv":
 				cw = csv.NewWriter(bw)
@@ -102,9 +99,7 @@ func (p *Printer) Print(ctx context.Context, e *engine.Engine, sql string, limit
 			}
 			out.Rows++
 			if p.Redactor != nil {
-				for i, v := range vals {
-					vals[i] = engine.RedactCell(p.Redactor, roles[i], v, types[i])
-				}
+				roles.Redact(p.Redactor, vals)
 			}
 			switch p.Mode {
 			case "csv", "tsv":

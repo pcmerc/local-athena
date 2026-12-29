@@ -127,7 +127,7 @@ func TestBoardRulesOnSamples(t *testing.T) {
 			add := func(s string) { rules = append(rules, mustRule(t, kind+" "+s)) }
 			add(b.unit + ">1000000/24h")
 			add("stale>1h")
-			for _, m := range b.metrics {
+			for _, m := range b.plain() { // known-bad addresses need lists: TestOwnServersKnownBad
 				add(m.key + ">0/24h")
 				add(m.key + ">99%/24h")
 			}

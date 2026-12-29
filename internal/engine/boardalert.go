@@ -49,6 +49,8 @@ type boardMetric struct {
 	// change to them more of it may be what was meant, so a before-and-after
 	// comparison calls it neither worse nor better.
 	byRule bool
+	// lists: it needs the known-bad lists (knownbad.go).
+	lists bool
 }
 
 // boardAlerts is what a board's rules can watch.
@@ -465,7 +467,7 @@ func (m *boardMetric) most(who string) string {
 	switch m.who {
 	case "log_group", "elb", "function_name":
 		by = "in"
-	case "sourceipaddress", "srcaddr", "client_ip":
+	case "sourceipaddress", "srcaddr", "src_ip", "client_ip":
 		by = "from"
 	case "eventname", "tls_verify_error":
 		by = "often"

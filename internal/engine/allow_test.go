@@ -59,7 +59,7 @@ func TestAllowlist(t *testing.T) {
 	// came with the user agent of line 3) and the 401s (the path of line
 	// 4); the scanner's /.env (line 5) no longer counts, its other probes do.
 	want := "203.0.113.50 | nuclei user agent · 4 probes, such as /.git/config, /cgi-bin/luci, /phpmyadmin/index.php\n" +
-		"198.51.100.97 | 1 attack attempt (SQL injection)\n" +
+		"198.51.100.97 | 1 attack attempt (SQL injection), 1 answered 2xx\n" +
 		"203.0.113.54 | 5 blocked by the WAF"
 	if got := clients(d.Panels["suspects"].Result, ""); got != want {
 		t.Errorf("suspects:\n%s\nwant\n%s", got, want)
@@ -80,7 +80,7 @@ func TestAllowlist(t *testing.T) {
 	}
 	want = "203.0.113.50 | nuclei user agent · 5 probes, such as /.env, /.git/config, /cgi-bin/luci | 1\n" +
 		"203.0.113.51 | 4 probes, such as /.aws/credentials, /.env, /wp-admin/setup-config.php | 4\n" +
-		"198.51.100.97 | 1 attack attempt (SQL injection) | 0\n" +
+		"198.51.100.97 | 1 attack attempt (SQL injection), 1 answered 2xx | 0\n" +
 		"203.0.113.53 | 200 requests in a minute | 200\n" +
 		"203.0.113.52 | 100% answered 4xx | 30\n" +
 		"203.0.113.54 | 5 blocked by the WAF | 0"
@@ -113,7 +113,7 @@ func TestAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(list) != 2 || list[0].client != "203.0.113.50" || list[0].probes != 4 ||
-		list[1].String() != "198.51.100.97 (1 attack attempt (SQL injection))" {
+		list[1].String() != "198.51.100.97 (1 attack attempt (SQL injection) with 1 answered 2xx)" {
 		t.Errorf("scanners: %+v", list)
 	}
 

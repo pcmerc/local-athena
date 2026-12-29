@@ -548,9 +548,10 @@
       if (p.id === "cost") text(p.hint, (v) => (p.hint = v));
       text(p.empty, (v) => (p.empty = v));
       const raw = p.raw.map((row) => [...row]);
-      // What changed (and an explanation): a value is a client, a path… as
-      // its filter says.
-      const fk = p.id === "changes" || p.id === "explain" || p.id === "explain-few" ? p.columns.indexOf("filter_key") : -1;
+      // Where each row names its own filter (What changed, Login abuse, What
+      // got through, an explanation), its value is a client, a path… as that
+      // says.
+      const fk = p.columns.indexOf("filter_key");
       raw.forEach((row) => p.cols.forEach((c) => {
         const v = row[c.i];
         if (v == null || typeof v === "number" || typeof v === "boolean") return;
@@ -2372,14 +2373,14 @@
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
     waf: ["waf blocked>10%", "waf anomaly", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
-    vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "cost>2/h", "vpc stale>1h"],
-    tgw: ["tgw lost>1%", "tgw anomaly", "tgw blackhole>0", "tgw noroute>10/1h", "tgw stale>1h", "tgw availability=99.9%"],
-    netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw stale>1h"],
-    resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver stale>1h", "resolver availability=99.9%"],
+    vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "vpc knownbad>0", "cost>2/h", "vpc stale>1h"],
+    tgw: ["tgw lost>1%", "tgw anomaly", "tgw blackhole>0", "tgw noroute>10/1h", "tgw knownbad>0", "tgw stale>1h", "tgw availability=99.9%"],
+    netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw knownbad>0", "netfw stale>1h"],
+    resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver knownbad>0", "resolver stale>1h", "resolver availability=99.9%"],
     nlb: ["nlb failed>5%", "nlb anomaly", "nlb alerts>20", "nlb connections<10/1h", "cost>2/h", "nlb availability=99.9%"],
     "alb-conn": ["alb-conn failed>5%", "alb-conn anomaly", "alb-conn failed>20", "alb-conn oldtls>0/1h", "alb-conn p95>100ms", "alb-conn availability=99.9%"],
     "alb-health": ["alb-health failed>5%", "alb-health anomaly", "alb-health failed>10", "alb-health timeouts>0", "alb-health p95>1s", "alb-health stale>20m", "alb-health availability=99.9%"],
@@ -3986,12 +3987,26 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       action: { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
-      hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF" +
+      hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, logged in after many failed logins, opened record after record or took far more than the others (see the lists below)" +
         (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + ". Click one to filter by it." +
         (dashData.allowlist ? " The requests your allowlist covers (known-good clients) don't count." : ""),
       note: () => allowNote(), mark: (tr, res, r) => { markAbuse(tr, res, r); markKnown(tr, res, r); },
       rowAct: { on: () => canAllow(), button: (res, r) => allowButton(res, r) },
       empty: () => "No client did anything suspicious in this range." },
+    // Each row says which filter it is: a client, a path or a user agent.
+    { id: "got_in", title: "What got through", rowKey: "filter_key", wide: true, bar: "answered",
+      hint: () => "Of all that scanners and attackers try, what was given something: a login that worked after 10 or more that failed; a file or page only scanners ask for (/.env, /.git/config, /wp-admin, …) answered 2xx" + (L().own_5xx ? ` by a ${L().target.toLowerCase()}` : "") + "; an attack in a URL answered 2xx. Many sites answer any path with their home page: a row whose answers are as long as the home page, or as those to other such paths, says so and comes last. Look at each of the others. Click a row to filter by it." +
+        (dashData.allowlist && !showKnown ? " The requests your allowlist covers don't count." : ""),
+      empty: () => "No such file or page was given out, no attack was answered 2xx and no login worked after many failed in this range." },
+    { id: "walks", title: "Record walking", key: "client_ip", wide: true, bar: "records", blank: ["in order %", "busy client"],
+      hint: () => "Clients that opened many different records of one kind (30 or more patients, documents or orders, by the number, UUID or ID parameter in the URL): one after the other in number order, or 10 times as many as a busy client, or, of a kind nobody else opened and in no order to tell by, 60 or more. records: asked for; opened: answered 2xx; busy client: how many the client that 9 in 10 others stay under asked for. Click one to see only its requests." +
+        (info && info.hide_paths ? " Records in hidden paths are counted by a scrambled code, so nearly right, by the day, and with no order." : "") +
+        (dashData.allowlist && !showKnown ? " The requests your allowlist covers don't count." : ""),
+      empty: () => "No client opened many different records in this range." },
+    { id: "bulk", title: "Bulk downloads", key: "client_ip", wide: true, bar: "mb",
+      hint: () => "Clients that took 10 times what a busy client did, or more: 100 MB or more of data, or 100 or more different files and pages (images, scripts and styles left out). busy client: what the client that 9 in 10 others stay under took. path: where most of its data came from. Click one to see only its requests." +
+        (dashData.allowlist && !showKnown ? " The requests your allowlist covers don't count." : ""),
+      empty: () => "No client took far more than the others in this range." },
     { id: "attacks", title: "Attack attempts", key: "path", valueCol: "path", wide: true,
       hint: () => "Requests with an attack in the URL or user agent (SQL injection, cross-site scripting, path traversal, Log4Shell, SSRF, …), found by pattern on this machine. A 2xx answer may mean one worked and a 5xx that it broke something: those come first. Click a row to filter by the path most of them went to." +
         (dashData.allowlist && !showKnown ? " The requests your allowlist covers (a pen tester, say) don't count." : ""),
@@ -4170,7 +4185,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const hideCol = canHide() && (p.key === "path" || p.id === "url_secrets") ? res.columns.indexOf("path") : -1;
     if (hideCol >= 0) table.tHead.rows[0].append(el("th", { class: "act" }));
     // Client and Whois buttons on each row that is a client.
-    const whoisCol = p.key === "client_ip" || (p.rowKey && res.rows.some((r) => String(r[keyIdx]) === "client_ip"));
+    const whoisCol = p.ip || p.key === "client_ip" || (p.rowKey && res.rows.some((r) => String(r[keyIdx]) === "client_ip"));
     if (whoisCol) table.tHead.rows[0].append(el("th", { class: "act" }));
     const body = el("tbody");
     const width = table.tHead.rows[0].cells.length;
@@ -4213,7 +4228,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (hideCol >= 0) tr.append(el("td", { class: "act" }, ...(canHideThis(r[hideCol]) ? [hideButton(String(r[hideCol]))] : [])));
       if (whoisCol) {
         // CloudTrail names an AWS service where it made the call: no address.
-        const ip = key === "client_ip" && value != null && value !== "" && !/\.amazonaws\.com$|^AWS Internal$/.test(value) ? String(value) : "";
+        const ip = p.ip ? String(p.ip(res, r) || "") : key === "client_ip" && value != null && value !== "" && !/\.amazonaws\.com$|^AWS Internal$/.test(value) ? String(value) : "";
         tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...lookupButtons(ip)] : [])));
       }
       if (p.mark) p.mark(tr, res, r);
@@ -4718,6 +4733,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const latestTitle = (what, all) => () => dash.filter.action ? `Latest ${all}` : `Latest ${what}`;
   // Trace, on a CloudWatch board's row that has a request ID.
   const LOG_TRACE = { on: () => true, button: (res, r) => traceButton(res, r) };
+  // Own servers and known-bad addresses, on the boards of flows. The buttons
+  // are for the address on the list, whichever side it is on.
+  const ownBad = (one) => ({ id: "known_bad", title: "Known-bad addresses", key: "client_ip", wide: true, bar: "flows", wrap: "list",
+    ip: (res, r) => r[res.columns.indexOf(r[res.columns.indexOf("what")] === "it connected in" ? "client_ip" : "dest")],
+    hint: () => `Addresses on a known-bad list (Spamhaus DROP, abuse.ch Feodo Tracker, AbuseIPDB with a key) in these logs. First those your side connected out to: a server that does may be controlled from there, even if it was stopped. Then those that connected in and weren't stopped. Which side began is told by the TCP flags, or by the ports where the ${one} has none. client_ip: who began; dest: whom they reached. Click one to see only what its client_ip sent.` + listsAge(),
+    empty: () => "No known-bad address was connected to, or let in, in this range." });
   const BOARD_PANELS = {
     waf: [
       { id: "rules", title: "Rules that blocked or challenged", key: "rule", wide: true,
@@ -4736,6 +4757,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "Newest first, with the range and filters above (pick an action to see others). Click one to trace it through the other logs." },
     ],
     vpc: [
+      ownBad("flow"),
       { id: "rejected", title: "Sources turned away most", key: "client_ip", wide: true, bar: "flows",
         hint: "The addresses with the most rejected flows, and what they tried: many ports is a port scan, many hosts a sweep. Click one to see only its traffic.",
         empty: () => "No flow was rejected in this range." },
@@ -4757,6 +4779,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "Newest first, with the range and filters above (pick an action to see others). Click a row to see only that source." },
     ],
     tgw: [
+      ownBad("flow"),
       { id: "losses", title: "Where packets were lost", key: "error", wide: true, bar: "packets_lost",
         hint: "Why, and at which attachment they came in. no route: that attachment's route table has no route to the destination; blackhole route: it has one, to an attachment that is gone or a route set to drop; MTU exceeded: packets larger than the way out takes (1500 bytes for a VPN); TTL expired: often a routing loop. dest, port: where most were going. Click one to see only those flows.",
         empty: () => num(rowsOf(dashData.panels.totals.result)[0].counted) || !num(rowsOf(dashData.panels.totals.result)[0].flows) ? "No packets were lost in this range." : "This flow log doesn't count lost packets: add the packets-lost fields to its format." },
@@ -4773,6 +4796,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "Newest first, with the range and filters above (pick an outcome to see the rest). Click a row to see only that source." },
     ],
     netfw: [
+      ownBad("event"),
       { id: "signatures", title: "Alerts by signature", key: "rule", wide: true, bar: "alerts",
         hint: "The rules that raised alerts, what they did (blocked, or let through and alerted), and where to most often. Click one to see only its alerts.",
         empty: () => "No rule raised an alert in this range." },
@@ -4786,6 +4810,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "Newest first, with the range and filters above (pick an action to see flows as well). Click a row to see only that source." },
     ],
     resolver: [
+      { id: "known_bad", title: "Names at known-bad addresses", key: "domain", wide: true, bar: "queries", wrap: "domain",
+        hint: () => "Names your servers looked up that resolved to an address on a known-bad list (Spamhaus DROP, abuse.ch Feodo Tracker, AbuseIPDB with a key): what was asked for them may be under someone else's control. client_ip: the one that asked most. Click one to see its lookups." + listsAge(),
+        empty: () => "No name resolved to a known-bad address in this range." },
       { id: "tunneling", title: "Possible data in DNS (tunneling)", key: "domain", wide: true, bar: "names", wrap: "longest",
         hint: "Zones with many long, random-looking names under them, each asked for once: how data is sent out in DNS lookups, and how some malware finds its servers. bits: how random the names are, per character (about 3 for words, near 4 for hex, more for base32 and base64). Click one to see only its lookups.",
         empty: () => "No zone has many long, random-looking names under it in this range." },

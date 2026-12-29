@@ -54,13 +54,15 @@ type DigestItem struct {
 	Count int64  `json:"count"`
 }
 
+type digestFigure struct {
+	key, label string
+	share      bool
+}
+
 // digestFigures are the figures a digest shows for each kind, with their
 // names in it: a share of the logs with share, else a number, which is
 // left out when it was none on both days.
-var digestFigures = map[string][]struct {
-	key, label string
-	share      bool
-}{
+var digestFigures = map[string][]digestFigure{
 	"waf":        {{"blocked", "blocked", true}, {"challenged", "challenged", false}, {"counted", "matched by COUNT rules", false}},
 	"vpc":        {{"rejected", "rejected", true}},
 	"tgw":        {{"lost", "flows that lost packets", true}, {"noroute", "with no route", false}, {"blackhole", "to a blackhole route", false}},
@@ -104,6 +106,9 @@ func (e *Engine) digestBoard(ctx context.Context, t *tableSet, from, to time.Tim
 	}
 	cols := []string{"count(*)", "quantile_cont(" + lat + ", 0.95) FILTER (WHERE " + lat + " >= 0)"}
 	for _, f := range digestFigures[kind] {
+		if b.metric(f.key).lists && !e.knownBad() {
+			continue
+		}
 		cols = append(cols, "count(*) FILTER (WHERE "+b.metric(f.key).cond+")")
 		d.Figures = append(d.Figures, DigestFigure{Name: f.key, share: f.share, label: f.label})
 	}

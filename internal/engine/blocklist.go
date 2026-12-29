@@ -104,11 +104,12 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	}
 	o := e.suspectOpts(true, MaxBlocklist+1)
 	o.allow = allow
+	o.taking(e, sc.tbl)
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
 	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
 	// The format's fields first, the range and filters last, so a filter
 	// value is never read as a placeholder.
-	q := suspectFields(sc.tbl).Replace(suspectsSQL(o))
+	q := e.securityFields(sc.tbl).Replace(suspectsSQL(o))
 	q = strings.NewReplacer("{t}", sc.tbl.name, "{from}", tsLiteral(sc.from), "{to}", tsLiteral(sc.to),
 		"{where}", where).Replace(q)
 	res, err := e.Query(ctx, q, MaxBlocklist+1, "")

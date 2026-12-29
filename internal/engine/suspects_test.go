@@ -92,7 +92,7 @@ func TestSuspects(t *testing.T) {
 	want := []string{
 		"203.0.113.50 | nuclei user agent · 5 probes, such as /.env, /.git/config, /cgi-bin/luci | 0",
 		"203.0.113.51 | 4 probes, such as /.aws/credentials, /.env, /wp-admin/setup-config.php | 0",
-		"198.51.100.97 | 1 attack attempt (SQL injection) | 0",
+		"198.51.100.97 | 1 attack attempt (SQL injection), 1 answered 2xx | 0",
 		"203.0.113.53 | 200 requests in a minute | 0",
 		"203.0.113.52 | 100% answered 4xx | 0",
 		"203.0.113.54 | 5 blocked by the WAF | 5",

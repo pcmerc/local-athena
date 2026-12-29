@@ -232,7 +232,9 @@ type Options struct {
 	Format      string    // one of Formats, or "all"; default alb
 	// Scanners adds a few suspicious clients to the ALB logs' last day, in
 	// a file of their own: a scanning tool probing for secrets and admin
-	// pages, a client guessing passwords, and a burst.
+	// pages (one is answered), a client guessing passwords until one works,
+	// a burst, and clients that walk through the orders or take far more
+	// data than the others.
 	Scanners bool
 }
 
@@ -431,6 +433,11 @@ const (
 	stuffAt      = 13 * time.Hour
 	stuffClients = 40
 	appUA        = "ShopApp/3.2 (iPhone; iOS 17.5)"
+	// One that opens order after order, and one that takes every export.
+	walkerIP = "198.51.100.77"
+	walkerAt = 16*time.Hour + 20*time.Minute
+	takerIP  = "198.51.100.88"
+	takerAt  = 17*time.Hour + 45*time.Minute
 	// A token for the leaky app's URLs: a JWT's look, nothing in it.
 	sampleJWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzYW1wbGUtdXNlciJ9.c2FtcGxlLXNpZ25hdHVyZQ"
 )
@@ -458,6 +465,7 @@ func writeScanners(dir string, r *rand.Rand, day time.Time, files int) (string, 
 		at                        time.Time
 		client, verb, path, agent string
 		status                    string
+		sent                      int // bytes; 0: a few, at random
 	}
 	var reqs []req
 	for i := 0; i < 3*len(probes); i++ { // three passes over the probes, in three minutes
@@ -466,31 +474,31 @@ func writeScanners(dir string, r *rand.Rand, day time.Time, files int) (string, 
 			status = "403"
 		}
 		reqs = append(reqs, req{day.Add(scannerAt + time.Duration(i)*time.Duration(3*time.Minute)/time.Duration(3*len(probes))),
-			scannerIP, "GET", probes[i%len(probes)], scannerUA, status})
+			scannerIP, "GET", probes[i%len(probes)], scannerUA, status, 0})
 	}
 	for i := 0; i < 120; i++ { // a password every minute for two hours
 		reqs = append(reqs, req{day.Add(guesserAt + time.Duration(i)*time.Minute + time.Duration(r.Intn(30))*time.Second),
-			guesserIP, "POST", "/api/login", agents[1], "401"})
+			guesserIP, "POST", "/api/login", agents[1], "401", 0})
 	}
 	for i := 0; i < burstCount; i++ { // 400 searches in two minutes
 		reqs = append(reqs, req{day.Add(burstAt + time.Duration(i)*300*time.Millisecond),
-			burstIP, "GET", fmt.Sprintf("/api/search?q=item%d", i), "python-requests/2.32.3", "200"})
+			burstIP, "GET", fmt.Sprintf("/api/search?q=item%d", i), "python-requests/2.32.3", "200", 0})
 	}
 	for i, a := range attacks { // a minute apart
 		agent := a.agent
 		if agent == "" {
 			agent = firefoxUA
 		}
-		reqs = append(reqs, req{day.Add(attackerAt + time.Duration(i)*time.Minute), attackerIP, "GET", a.path, agent, a.status})
+		reqs = append(reqs, req{day.Add(attackerAt + time.Duration(i)*time.Minute), attackerIP, "GET", a.path, agent, a.status, 0})
 	}
 	for i := 0; i < 60; i++ { // ordinary logins through the day, now and then a typo first
 		ip := fmt.Sprintf("192.0.2.%d", 100+i)
 		at := day.Add(time.Duration(i)*20*time.Minute + time.Duration(r.Intn(600))*time.Second)
 		if i%10 == 3 {
-			reqs = append(reqs, req{at, ip, "POST", "/api/login", agents[0], "401"})
+			reqs = append(reqs, req{at, ip, "POST", "/api/login", agents[0], "401", 0})
 			at = at.Add(20 * time.Second)
 		}
-		reqs = append(reqs, req{at, ip, "POST", "/api/login", agents[0], "200"})
+		reqs = append(reqs, req{at, ip, "POST", "/api/login", agents[0], "200", 0})
 	}
 	for c := 0; c < stuffClients; c++ { // one of 120 tries gets in
 		ip := fmt.Sprintf("203.0.113.%d", 100+c)
@@ -500,27 +508,42 @@ func writeScanners(dir string, r *rand.Rand, day time.Time, files int) (string, 
 				status = "200"
 			}
 			reqs = append(reqs, req{day.Add(stuffAt + time.Duration(c)*time.Minute + time.Duration(k*7+r.Intn(5))*time.Second),
-				ip, "POST", "/api/login", firefoxUA, status})
+				ip, "POST", "/api/login", firefoxUA, status, 0})
 		}
 	}
 	// URLs that carry what they shouldn't: an app's token, email
 	// addresses, a key in a report link, a password in a form sent by GET.
 	for i := 0; i < 30; i++ {
 		reqs = append(reqs, req{day.Add(time.Duration(i)*45*time.Minute + time.Duration(r.Intn(900))*time.Second),
-			fmt.Sprintf("198.51.100.%d", 200+i%6), "GET", "/api/orders?access_token=" + sampleJWT, appUA, "200"})
+			fmt.Sprintf("198.51.100.%d", 200+i%6), "GET", "/api/orders?access_token=" + sampleJWT, appUA, "200", 0})
 	}
 	for i, who := range []string{"ann", "bo", "cy", "di"} {
 		reqs = append(reqs, req{day.Add(10*time.Hour + time.Duration(i)*37*time.Minute), fmt.Sprintf("192.0.2.%d", 170+i), "GET",
-			"/password-reset?email=" + who + "%40example.com", agents[2], "200"})
+			"/password-reset?email=" + who + "%40example.com", agents[2], "200", 0})
 	}
-	reqs = append(reqs, req{day.Add(6*time.Hour + 30*time.Minute), "10.0.5.20", "GET", "/api/report.csv?api_key=AKIAIOSFODNN7EXAMPLE&month=11", "curl/8.7.1", "200"},
-		req{day.Add(6*time.Hour + 31*time.Minute), "10.0.5.20", "GET", "/api/report.csv?api_key=AKIAIOSFODNN7EXAMPLE&month=12", "curl/8.7.1", "200"},
-		req{day.Add(15*time.Hour + 2*time.Minute), "192.0.2.180", "GET", "/legacy/login?user=ann&password=hunter2", agents[1], "302"})
+	reqs = append(reqs, req{day.Add(6*time.Hour + 30*time.Minute), "10.0.5.20", "GET", "/api/report.csv?api_key=AKIAIOSFODNN7EXAMPLE&month=11", "curl/8.7.1", "200", 0},
+		req{day.Add(6*time.Hour + 31*time.Minute), "10.0.5.20", "GET", "/api/report.csv?api_key=AKIAIOSFODNN7EXAMPLE&month=12", "curl/8.7.1", "200", 0},
+		req{day.Add(15*time.Hour + 2*time.Minute), "192.0.2.180", "GET", "/legacy/login?user=ann&password=hunter2", agents[1], "302", 0})
 	for i := 0; i < 96; i++ { // two crawlers, through the day
 		for _, ip := range []string{realBotIP, fakeBotIP} {
 			reqs = append(reqs, req{day.Add(time.Duration(i)*15*time.Minute + time.Duration(r.Intn(600))*time.Second),
-				ip, "GET", pick(r, []string{"/", "/products", "/products/42", "/about", "/blog/launch", "/sitemap.xml"}), botUA, "200"})
+				ip, "GET", pick(r, []string{"/", "/products", "/products/42", "/about", "/blog/launch", "/sitemap.xml"}), botUA, "200", 0})
 		}
+	}
+	// What got through: a file the scanner found, and the password at last.
+	reqs = append(reqs, req{day.Add(scannerAt + 4*time.Minute), scannerIP, "GET", "/.git/HEAD", scannerUA, "200", 23},
+		req{day.Add(guesserAt + 2*time.Hour + 5*time.Second), guesserIP, "POST", "/api/login", agents[1], "200", 0})
+	for i := 0; i < 90; i++ { // three orders a second, each the next number
+		status := "200"
+		if i%15 == 7 {
+			status = "404"
+		}
+		reqs = append(reqs, req{day.Add(walkerAt + time.Duration(i)*333*time.Millisecond), walkerIP, "GET",
+			fmt.Sprintf("/api/orders/%d", 81200+i), firefoxUA, status, 0})
+	}
+	for i := 0; i < 48; i++ { // about 240 MB in twelve minutes
+		reqs = append(reqs, req{day.Add(takerAt + time.Duration(i)*15*time.Second), takerIP, "GET",
+			fmt.Sprintf("/exports/customers-%d-%02d.csv", 2023+i/12, 1+i%12), firefoxUA, "200", 5_000_000 + i*1000})
 	}
 	slices.SortFunc(reqs, func(a, b req) int { return a.at.Compare(b.at) })
 	stamps := make([]time.Time, len(reqs))
@@ -535,9 +558,13 @@ func writeScanners(dir string, r *rand.Rand, day time.Time, files int) (string, 
 		k++
 		target := pick(r, targetsAt(ts)) + ":8080"
 		secs := fmt.Sprintf("%.3f", 0.002+r.Float64()*0.02)
+		sent := 200 + r.Intn(2000)
+		if q.sent > 0 {
+			sent = q.sent
+		}
 		return strings.Join([]string{
 			"https", ts.UTC().Format(tsLayout), lb, fmt.Sprintf("%s:%d", q.client, 1024+r.Intn(64512)), target,
-			"0.000", secs, "0.000", q.status, q.status, fmt.Sprint(100 + r.Intn(400)), fmt.Sprint(200 + r.Intn(2000)),
+			"0.000", secs, "0.000", q.status, q.status, fmt.Sprint(100 + r.Intn(400)), fmt.Sprint(sent),
 			fmt.Sprintf(`"%s https://shop.example.com:443%s HTTP/1.1"`, q.verb, q.path), `"` + q.agent + `"`,
 			"ECDHE-RSA-AES128-GCM-SHA256", "TLSv1.2", targetGroup,
 			fmt.Sprintf(`"Root=1-%08x-%024x"`, ts.Unix(), r.Uint64()), `"shop.example.com"`, `"` + cert + `"`, "0",

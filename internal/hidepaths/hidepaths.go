@@ -89,6 +89,10 @@ type Rules struct {
 	// label is what an address reads as; key says with which key.
 	label func(netip.Addr) string
 	key   string
+	// code is what a hidden record reads as, to count them by; codeKey says
+	// with which key (records.go).
+	code    func(client, day, record string) int
+	codeKey string
 	// lines are the file's rules, in its order.
 	lines []*entry
 	// ear is told of the words strict messages hides, and hears is it
@@ -242,6 +246,9 @@ func (r *Rules) signature() string {
 	}
 	if r.key != "" {
 		keys = append(keys, "labels "+r.key)
+	}
+	if r.codeKey != "" {
+		keys = append(keys, "records "+r.codeKey)
 	}
 	h := sha256.Sum256([]byte(version + "\n" + strings.Join(keys, "\n")))
 	return hex.EncodeToString(h[:12])

@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/sync/semaphore"
 
 	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/logformat"
@@ -826,7 +829,7 @@ type PanelUpdate struct {
 // listPanels are the dashboard's lists, in the order the page shows them.
 // A stream sends them after the figures and charts.
 var listPanels = []string{"changes", "app_errors", "errors", "paths", "targets", "slow_paths", "time_paths", "new_paths",
-	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "attacks", "logins", "url_secrets",
+	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "got_in", "walks", "bulk", "attacks", "logins", "url_secrets",
 	"tls", "tls_policy", "tls_clients", "requests"}
 
 // listWorkers: how many lists a stream runs at once. Each query uses every
@@ -834,32 +837,63 @@ var listPanels = []string{"changes", "app_errors", "errors", "paths", "targets",
 const listWorkers = 2
 
 // lazyWorkers: how many of a dashboard's queries run at once with Lazy. Each
-// one reads and parses the files itself, up to six times over with both
-// GeoIP filters, and holds a buffer for each: all of them together can run
-// into DuckDB's memory limit on a few small files.
-const lazyWorkers = 2
+// one reads and parses the files itself, once for every time it names the
+// table, and holds a buffer for each: all of them together can run into
+// DuckDB's memory limit on a few small files. One that names it more than
+// lazyReads times runs alone.
+const (
+	lazyWorkers = 2
+	lazyReads   = 6
+)
+
+// lazySlots limits how many queries run at once with Lazy. nil has no limit.
+type lazySlots struct {
+	sem    *semaphore.Weighted
+	tables *regexp.Regexp // the names of the tables
+}
+
+func (e *Engine) newLazySlots() *lazySlots {
+	if !e.opts.Lazy {
+		return nil
+	}
+	var names []string
+	for _, t := range e.tablesNow() {
+		names = append(names, regexp.QuoteMeta(t.name))
+	}
+	return &lazySlots{semaphore.NewWeighted(lazyWorkers), regexp.MustCompile(`\b(` + strings.Join(names, "|") + `)\b`)}
+}
+
+// take waits until query can run, and returns what to call when it has.
+func (s *lazySlots) take(query string) (done func()) {
+	if s == nil {
+		return func() {}
+	}
+	n := int64(1)
+	if len(s.tables.FindAllStringIndex(query, lazyReads+1)) > lazyReads {
+		n = lazyWorkers
+	}
+	// Never fails, as it has no end and n is no more than there are. What
+	// holds the slots ends with the dashboard's context, and so does query.
+	_ = s.sem.Acquire(context.Background(), n)
+	return func() { s.sem.Release(n) }
+}
 
 // queryGroup runs a dashboard's queries together: all at once, or with Lazy
-// lazyWorkers at a time.
+// as lazySlots has it.
 type queryGroup struct {
 	wg    sync.WaitGroup
-	slots chan struct{} // nil: no limit
+	slots *lazySlots
 }
 
-func (e *Engine) newQueryGroup() *queryGroup {
-	g := &queryGroup{}
-	if e.opts.Lazy {
-		g.slots = make(chan struct{}, lazyWorkers)
-	}
-	return g
-}
+func (e *Engine) newQueryGroup() *queryGroup { return &queryGroup{slots: e.newLazySlots()} }
 
-func (g *queryGroup) Go(f func()) {
+// Go runs f, which runs nothing heavy.
+func (g *queryGroup) Go(f func()) { g.GoQuery("", f) }
+
+// GoQuery runs f, which runs query.
+func (g *queryGroup) GoQuery(query string, f func()) {
 	g.wg.Go(func() {
-		if g.slots != nil {
-			g.slots <- struct{}{}
-			defer func() { <-g.slots }()
-		}
+		defer g.slots.take(query)()
 		f()
 	})
 }
@@ -1228,7 +1262,12 @@ LIMIT 10`)
 	}
 	queries["attacks"] = q(attacksSQL(known))
 	queries["logins"] = q(loginsSQL(e.loginSQL(tbl), known))
+	so.taking(e, tbl)
 	queries["suspects"] = q(suspectsSQL(so))
+	taking := e.takingOpts(tbl, known)
+	queries["got_in"] = q(gotInSQL(spec, e.loginSQL(tbl), taking))
+	queries["walks"] = q(walksSQL(taking) + top(walksOrder, takingLimit))
+	queries["bulk"] = q(bulkSQL(taking) + top(bulkOrder, takingLimit))
 	if so.allow != nil {
 		queries["allowlisted"] = q(allowedSQL(so.allow))
 	}
@@ -1466,7 +1505,7 @@ LIMIT 50`)
 		})
 	}
 	for _, q := range core {
-		wg.Go(func() {
+		wg.GoQuery(q.sql, func() {
 			res, err := e.Query(ctx, q.sql, 10000, "")
 			set(q.name, err, func() { d.Panels[q.name] = &DashboardPanel{SQL: q.sql + ";", Result: res, Approx: approx[q.name]} })
 		})
@@ -1537,10 +1576,13 @@ func (e *Engine) runPanels(ctx context.Context, qs []dashQuery, workers int, don
 		}
 	}()
 	var wg sync.WaitGroup
+	slots := e.newLazySlots()
 	for range max(1, min(workers, len(qs))) {
 		wg.Go(func() {
 			for q := range next {
+				done := slots.take(q.sql)
 				res, err := e.Query(ctx, q.sql, 10000, "")
+				done()
 				f := finished{name: q.name, err: err}
 				if err == nil {
 					f.p = &DashboardPanel{SQL: q.sql + ";", Result: res}

@@ -146,7 +146,7 @@ func TestBoardCompareOnSamples(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.Kind != kind || c.Unit != boardRules[kind].unit || len(c.Sides) != 2 || len(c.Figures) != len(boardRules[kind].metrics) || len(c.Lists) == 0 || c.Changed == nil {
+			if c.Kind != kind || c.Unit != boardRules[kind].unit || len(c.Sides) != 2 || len(c.Figures) != len(boardRules[kind].plain()) || len(c.Lists) == 0 || c.Changed == nil {
 				t.Fatalf("%+v", c)
 			}
 			after := c.Sides[1]
