@@ -123,15 +123,16 @@ func walksSQL(o takingOpts) string {
 	shape := groupPath("p", o.routed)
 	param := "list_filter(regexp_extract_all(replace(CAST({url} AS VARCHAR), '&', '&&'), " + alb.SQLString(hidepaths.RecordParam) +
 		"), lambda x: NOT regexp_matches(regexp_extract(x, '[^?&=]+'), " + alb.SQLString(hidepaths.NotRecord) + "))[1]"
-	return with + `asked AS (
-  -- each record a client asked for, once
-  SELECT CAST({client} AS VARCHAR) AS client, ` + bareSQL + ` AS p,
-         CASE WHEN contains(CAST({url} AS VARCHAR), '=') THEN trim(` + param + `, '?&') END AS q,
-         ` + o.code + ` AS code, CASE WHEN ` + o.code + ` IS NOT NULL THEN CAST(time AS DATE) END AS day,
+	return with + `asked AS MATERIALIZED (
+  -- each record a client asked for, once, and one row for all else it did
+  SELECT CAST({client} AS VARCHAR) AS client, coalesce(` + o.mayBeRecord() + not + `, false) AS is_record,
+         CASE WHEN is_record THEN ` + bareSQL + ` END AS p,
+         CASE WHEN is_record AND contains(CAST({url} AS VARCHAR), '=') THEN trim(` + param + `, '?&') END AS q,
+         CASE WHEN is_record THEN ` + o.code + ` END AS code,
+         CASE WHEN is_record AND ` + o.code + ` IS NOT NULL THEN CAST(time AS DATE) END AS day,
          min(time) AS first, max(time) AS last, count(*) AS n, count(*) FILTER (WHERE {status} BETWEEN 200 AND 299) AS ok
   FROM {t}` + join + `
-  WHERE {where}` + not + `
-    AND ` + o.mayBeRecord() + `
+  WHERE {where}
   GROUP BY ALL
 ),
 kept AS (
@@ -139,8 +140,8 @@ kept AS (
          TRY_CAST(CASE WHEN q IS NOT NULL THEN split_part(q, '=', 2)
                        ELSE regexp_extract(p, '.*/([0-9]{1,18})(?:[/.]|$)', 1) END AS BIGINT) AS num
   FROM asked
-  WHERE code IS NOT NULL OR contains(shape, '{') AND NOT contains(shape, ` + alb.SQLString(hidepaths.Hidden) + `)
-    AND NOT regexp_matches(shape, ` + alb.SQLString(pagedShape) + `)
+  WHERE is_record AND (code IS NOT NULL OR contains(shape, '{') AND NOT contains(shape, ` + alb.SQLString(hidepaths.Hidden) + `)
+    AND NOT regexp_matches(shape, ` + alb.SQLString(pagedShape) + `))
 ),
 per AS (
   SELECT client, shape, max(k) AS records, max(k_ok) AS opened, sum(n) AS requests, min(first) AS first, max(last) AS last
@@ -153,7 +154,7 @@ per AS (
   GROUP BY client, shape
 ),
 busy AS (SELECT shape, list_reverse_sort(list(records))[` + busyRank + `] AS usual FROM per GROUP BY shape),
-others AS (SELECT coalesce(min(CAST({client} AS VARCHAR)) <> max(CAST({client} AS VARCHAR)), false) AS any_others FROM {t} WHERE {where}),
+others AS (SELECT coalesce(min(client) <> max(client), false) AS any_others FROM asked),
 steps AS (
   SELECT client, shape, count(step) AS moves, count(*) FILTER (WHERE abs(step) BETWEEN 1 AND ` + strconv.Itoa(orderedStep) + `) AS near
   FROM (

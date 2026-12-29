@@ -889,7 +889,7 @@ LIMIT 50`, "{group}", b.group))
 		})
 	}
 	for name, q := range queries {
-		wg.Go(func() {
+		wg.GoQuery(q, func() {
 			res, err := e.Query(ctx, q, 10000, "")
 			mu.Lock()
 			defer mu.Unlock()

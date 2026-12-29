@@ -155,3 +155,48 @@ func TestLazyMemory(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// With Lazy, a query that names the tables many times runs alone, others two
+// at a time; otherwise nothing waits.
+func TestLazySlots(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/10/1_elasticloadbalancing_us-east-1_app.lb-a.50dc_20261210T1000Z_10.0.0.1_a.log.gz"),
+		traceALB(at, "lb-a", "198.51.100.9:4000", "/de", "-"))
+	for _, lazy := range []bool{false, true} {
+		e := open(t, Options{Source: dir, Lazy: lazy})
+		if _, err := e.Load(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		s := e.newLazySlots()
+		if (s != nil) != lazy {
+			t.Fatalf("lazy=%v: slots %v", lazy, s)
+		}
+		s.take("SELECT 1 FROM alb_logs")() // no slots: nothing to wait for
+		if !lazy {
+			continue
+		}
+		light := strings.Repeat("SELECT 1 FROM alb_logs, not_alb_logs, alb_logs_2;", lazyReads)
+		heavy := light + "SELECT 1 FROM alb_logs"
+		free := func(n int64) bool {
+			ok := s.sem.TryAcquire(n)
+			if ok {
+				s.sem.Release(n)
+			}
+			return ok
+		}
+		done := s.take(light)
+		if !free(1) || free(2) {
+			t.Error("a light query takes other than one slot")
+		}
+		done()
+		done = s.take(heavy)
+		if free(1) {
+			t.Error("another query runs next to a heavy one")
+		}
+		done()
+		if !free(lazyWorkers) {
+			t.Error("slots left taken")
+		}
+	}
+}
