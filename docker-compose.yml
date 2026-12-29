@@ -6,7 +6,8 @@
 #   LOGS=~/alb-logs docker compose up          # logs from another folder
 #   docker compose up --build                  # build from this checkout instead of pulling
 #
-# Settings come from the environment or a .env file next to this one:
+# Settings come from the environment or a .env file next to this one. .env.example
+# has them all to start from: cp .env.example .env && chmod 600 .env
 #
 #   LOGS     folder of log files to read (default ./logs)
 #   SOURCE   read an s3:// prefix instead of LOGS, e.g. s3://bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/,

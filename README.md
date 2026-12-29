@@ -1472,9 +1472,20 @@ Good to know:
 LOGS=./logs docker compose up        # then open the link it prints
 ```
 
+Settings come from your shell or a `.env` file next to `docker-compose.yml`.
+[`.env.example`](.env.example) has every one, explained and commented out. If
+you have no `.env` yet, copy it, and take the `#` off the lines you want:
+
+```bash
+cp .env.example .env && chmod 600 .env
+```
+
+`docker compose up -d` applies them, now and after each change. Git ignores
+`.env`, as it can hold secrets.
+
 `LOGS`, `SOURCE` (an `s3://` prefix or a `cloudwatch:` group instead of a
 folder; `AWS_REGION` says where the group is), `SOURCES`, `SINCE`, `PORT` and
-`IMAGE` come from your shell or a `.env` file, and AWS credentials pass
+`IMAGE` are the basic ones, and AWS credentials in your shell pass
 through when set. `SOURCES` names a [file of sources](#several-aws-accounts-in-one-run)
 on your machine, which is mounted read-only and read in place of `LOGS` and
 `SOURCE`; with a role in each account, one set of credentials reads them all:

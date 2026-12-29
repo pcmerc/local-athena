@@ -153,6 +153,13 @@ jobs:
           code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example.com' http://127.0.0.1:8642/)"
           test "$code" = 403
           docker stop web
+      - name: .env.example
+        run: |
+          # A copy changes nothing, and Compose can read every line of it.
+          docker compose --env-file /dev/null config > "$RUNNER_TEMP/default.yml"
+          docker compose --env-file .env.example config | diff "$RUNNER_TEMP/default.yml" -
+          sed -E 's/^#([A-Z_]+=)/\1/' .env.example > "$RUNNER_TEMP/all.env"
+          docker compose --env-file "$RUNNER_TEMP/all.env" config --quiet
       - name: docker-compose.yml
         env:
           IMAGE: local-athena:ci
