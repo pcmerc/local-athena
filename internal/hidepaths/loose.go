@@ -10,11 +10,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/pcmerc/local-athena/internal/filenames"
 	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 // Text that is in no path: what a regular expression matches (text), the
-// values under a name (field), and IP addresses.
+// values under a name (field), the names of files (files), and IP addresses.
 
 // An entry is a line of the file: one of these.
 type entry struct {
@@ -24,6 +25,7 @@ type entry struct {
 	re     *textRule
 	fields []string
 	addrs  addrs
+	files  bool
 	// messages is strict messages; words are ones it shows.
 	messages bool
 	words    []string
@@ -158,6 +160,11 @@ func parseLine(line string) (*entry, error) {
 			return &entry{text: "addresses all", addrs: allAddrs}, nil
 		}
 		return nil, fmt.Errorf("addresses %q: write addresses for the public ones, or addresses all", short(rest))
+	case "files":
+		if rest != "" {
+			return nil, fmt.Errorf("files %q: files stands alone, for the names of all documents, scans and the like; for one kind of file write a pattern, such as /**/{name}.xyz", short(rest))
+		}
+		return &entry{text: "files", files: true}, nil
 	case "strict":
 		switch strings.ToLower(rest) {
 		case "messages":
@@ -186,7 +193,7 @@ func parseLine(line string) (*entry, error) {
 		return nil, err
 	}
 	if !strings.HasPrefix(p, "/") && len(p) <= maxPattern {
-		return nil, fmt.Errorf("%q: a path's pattern starts with /; the other lines start with text, field, addresses, strict or words", short(p))
+		return nil, fmt.Errorf("%q: a path's pattern starts with /; the other lines start with text, field, files, addresses, strict or words", short(p))
 	}
 	ru, err := parsePattern(p)
 	if err != nil {
@@ -208,6 +215,8 @@ func (en *entry) key() string {
 		return "text " + en.re.re.String()
 	case en.addrs != noAddrs:
 		return en.text
+	case en.files:
+		return en.text + " " + filenames.Version
 	case en.messages:
 		return en.text + " " + vocabulary().sum
 	}
@@ -237,6 +246,8 @@ func (en *entry) shown() string {
 		}
 	case en.addrs != noAddrs:
 		return "ip-7f3a9c21b04d"
+	case en.files:
+		return "/documents/" + Hidden + ".pdf"
 	case en.re != nil:
 		return Hidden
 	case en.messages:
@@ -252,7 +263,7 @@ func (en *entry) shown() string {
 // Loose is whether there is text to hide that is in no path; Addresses,
 // whether addresses are.
 func (r *Rules) Loose() bool {
-	return r != nil && (len(r.texts) > 0 || len(r.fields) > 0 || r.addrs != noAddrs)
+	return r != nil && (len(r.texts) > 0 || len(r.fields) > 0 || r.files || r.addrs != noAddrs)
 }
 
 // InText is whether anything is hidden that is in no path.
@@ -402,8 +413,19 @@ func (r *Rules) crosses(pair string, at int) bool {
 	return false
 }
 
+// hideFile is what a file's name reads as.
+func hideFile(f filenames.File) string { return f.As(Hidden) }
+
 // words1 hides what the rules do in text as it is, with nothing decoded.
 func (r *Rules) words1(s string, agent bool) string {
+	if r.files {
+		s = filenames.Text(s, hideFile)
+	}
+	return r.words0(s, agent)
+}
+
+// words0 is words1 for all but the names of files.
+func (r *Rules) words0(s string, agent bool) string {
 	if len(r.fields) > 0 {
 		s = r.named1(s)
 	}
@@ -444,7 +466,11 @@ func (r *Rules) encoded(s string, agent bool) string {
 				b.WriteString(Hidden)
 				done = to
 			} else if d != w {
-				if m := r.words1(d, agent); m != d {
+				m := d
+				if i := strings.IndexByte(d, '/'); r.files && i >= 0 {
+					m = d[:i] + filenames.Path(d[i:], hideFile)
+				}
+				if m = r.words1(m, agent); m != d {
 					b.WriteString(s[done:from])
 					b.WriteString(printable(m))
 					done = to
@@ -737,7 +763,14 @@ func (r *Rules) loosePart(s string, query bool) string {
 	if !whole {
 		return Hidden
 	}
-	if m := r.words1(d, false); m != d {
+	m := d
+	switch {
+	case r.files && query:
+		m = filenames.Value(d, hideFile)
+	case r.files:
+		m = filenames.Path(d, hideFile)
+	}
+	if m = r.words0(m, false); m != d {
 		return safe(m, query)
 	}
 	return s
@@ -767,7 +800,7 @@ func (r *Rules) looseURL(v string) string {
 	u := split(v)
 	out := u.front
 	if n := schemeEnd(u.front); n > 0 {
-		out = u.front[:n] + r.words1(u.front[n:], false)
+		out = u.front[:n] + r.words0(u.front[n:], false)
 	}
 	out += r.loosePart(u.path, false)
 	if u.hasQuery {

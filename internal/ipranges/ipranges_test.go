@@ -2,6 +2,7 @@ package ipranges
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -154,7 +155,7 @@ func TestDownload(t *testing.T) {
 	files, err := Download(context.Background(), client, []Source{
 		src("googlebot", "/googlebot.json"), src("aws", "/aws.json"),
 		src("bingbot", "/broken.json"), src("applebot", "/plain"), src("openai-gptbot", "/missing.json"),
-	}, dir, func(string, ...any) {})
+	}, dir, "", func(string, ...any) {})
 	if err == nil || !strings.Contains(err.Error(), "3 of 5") || len(files) != 2 {
 		t.Fatalf("%v %v", files, err)
 	}
@@ -272,7 +273,7 @@ func TestParseLists(t *testing.T) {
 
 func TestSourcesFor(t *testing.T) {
 	names := func(groups ...string) string {
-		srcs, err := SourcesFor(groups)
+		srcs, err := SourcesFor(groups, false)
 		if err != nil {
 			return "error: " + err.Error()
 		}
@@ -291,8 +292,16 @@ func TestSourcesFor(t *testing.T) {
 	if got := names("tor", "Known-Bad"); got != "spamhaus-drop-v4,spamhaus-drop-v6,feodo-tracker,tor-exits" {
 		t.Errorf("tor, known-bad: %s", got)
 	}
-	if got := names("all"); len(strings.Split(got, ",")) != len(Sources) {
+	// AbuseIPDB's takes a key: with all only when there is one, and with
+	// known-bad never.
+	if got := names("all"); len(strings.Split(got, ",")) != len(Sources)-1 || strings.Contains(got, AbuseIPDB) {
 		t.Errorf("all: %s", got)
+	}
+	if srcs, err := SourcesFor([]string{"all"}, true); err != nil || len(srcs) != len(Sources) {
+		t.Errorf("all with a key: %d, %v", len(srcs), err)
+	}
+	if got := names("AbuseIPDB", "tor"); got != "abuseipdb,tor-exits" {
+		t.Errorf("abuseipdb, tor: %s", got)
 	}
 	if got := names("bogus"); !strings.HasPrefix(got, "error") {
 		t.Errorf("bogus: %s", got)
@@ -315,7 +324,7 @@ func TestDownloadMinAge(t *testing.T) {
 	drop.URL = ts.URL + "/drop_v4.json"
 	dir := t.TempDir()
 	for i := 0; i < 2; i++ {
-		files, err := Download(context.Background(), ts.Client(), []Source{drop}, dir, func(string, ...any) {})
+		files, err := Download(context.Background(), ts.Client(), []Source{drop}, dir, "", func(string, ...any) {})
 		if err != nil || len(files) != 1 || filepath.Base(files[0]) != "spamhaus-drop-v4.json" {
 			t.Fatalf("%v %v", files, err)
 		}
@@ -326,7 +335,106 @@ func TestDownloadMinAge(t *testing.T) {
 	// An older copy is fetched again.
 	old := time.Now().Add(-2 * time.Hour)
 	os.Chtimes(filepath.Join(dir, "spamhaus-drop-v4.json"), old, old)
-	if _, err := Download(context.Background(), ts.Client(), []Source{drop}, dir, func(string, ...any) {}); err != nil || hits != 2 {
+	if _, err := Download(context.Background(), ts.Client(), []Source{drop}, dir, "", func(string, ...any) {}); err != nil || hits != 2 {
 		t.Errorf("refetch: %v, %d", err, hits)
+	}
+}
+
+const abuseKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+const abuseList = `{"meta":{"generatedAt":"2026-12-21T10:00:02+00:00"},"data":[
+{"ipAddress":"5.188.10.179","countryCode":"RU","abuseConfidenceScore":100,"lastReportedAt":"2026-12-21T09:58:01+00:00"},
+{"ipAddress":"1.10.16.5","countryCode":"TH","abuseConfidenceScore":91,"lastReportedAt":"2026-12-21T09:57:01+00:00"},
+{"ipAddress":"2a0b:f4c2::9","countryCode":"DE","abuseConfidenceScore":100,"lastReportedAt":"2026-12-21T09:57:01+00:00"},
+{"ipAddress":"9.9.9.10","abuseConfidenceScore":4000},
+{"ipAddress":"10.0.0.9","abuseConfidenceScore":100},
+{"ipAddress":"203.0.113.9","abuseConfidenceScore":100},
+{"ipAddress":"<script>","abuseConfidenceScore":100}]}`
+
+// AbuseIPDB's list is fetched with the key, which goes to it alone: no
+// other list's publisher gets it, and no redirect is followed with it.
+func TestAbuseIPDBList(t *testing.T) {
+	var asked []*http.Request
+	mode := "list"
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r)
+		switch {
+		case r.URL.Path != "/abuse":
+			w.Write([]byte("185.220.101.1\n"))
+		case mode == "list":
+			w.Write([]byte(abuseList))
+		case mode == "away":
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+		case mode == "used up":
+			w.Header().Set("Retry-After", "7200")
+			w.WriteHeader(http.StatusTooManyRequests)
+		case mode == "bad key":
+			w.WriteHeader(http.StatusUnauthorized)
+			w.Write([]byte(`{"errors":[{"detail":"` + r.Header.Get("Key") + `"}]}`))
+		case mode == "a page":
+			w.Write([]byte("<html>"))
+		}
+	}))
+	defer ts.Close()
+	sources, err := SourcesFor([]string{"abuseipdb", "tor"}, true)
+	if err != nil || len(sources) != 2 {
+		t.Fatal(sources, err)
+	}
+	sources[0].URL, sources[1].URL = ts.URL+"/abuse", ts.URL+"/tor"
+	dir := t.TempDir()
+	said := ""
+	get := func(key string) ([]string, error) {
+		said, asked = "", nil
+		return Download(context.Background(), ts.Client(), sources, dir, key, func(f string, a ...any) { said += fmt.Sprintf(f, a...) })
+	}
+	if files, err := get(""); err == nil || len(files) != 1 || len(asked) != 1 || asked[0].URL.Path != "/tor" {
+		t.Errorf("without a key: %v %v, asked %d times", files, err, len(asked))
+	}
+	os.Remove(filepath.Join(dir, "tor-exits.txt"))
+	files, err := get(abuseKey)
+	if err != nil || len(files) != 2 || filepath.Base(files[0]) != "abuseipdb.json" || len(asked) != 2 {
+		t.Fatalf("%v %v: %s", files, err, said)
+	}
+	for _, r := range asked {
+		if want := map[string]string{"/abuse": abuseKey}[r.URL.Path]; r.Header.Get("Key") != want || strings.Contains(r.URL.String(), abuseKey) {
+			t.Errorf("%s was asked with the key %q", r.URL, r.Header.Get("Key"))
+		}
+	}
+	s, err := Load(dir)
+	if err != nil || !s.HasBad() {
+		t.Fatal(err)
+	}
+	for ip, want := range map[string]string{"5.188.10.179": "AbuseIPDB score 100", "1.10.16.5:443": "AbuseIPDB score 91", "2a0b:f4c2::9": "AbuseIPDB score 100",
+		"9.9.9.10": "AbuseIPDB", "10.0.0.9": "", "203.0.113.9": "", "8.8.8.8": ""} {
+		if got := s.Bad(ip); got != want {
+			t.Errorf("Bad(%s) = %q, want %q", ip, got, want)
+		}
+	}
+	for _, l := range s.Lists() {
+		if l.Name == AbuseIPDB && (l.Kind != KindBad || l.Prefixes != 4 || !l.Built.Equal(time.Date(2026, 12, 21, 10, 0, 2, 0, time.UTC))) {
+			t.Errorf("%+v", l)
+		}
+	}
+	// Within 5 hours it is kept; after, a download that fails leaves the
+	// copy there, and says why without the key.
+	if _, err := get(abuseKey); err != nil || len(asked) != 0 || !strings.Contains(said, "5 times a day") {
+		t.Errorf("again: %v, asked %d times: %s", err, len(asked), said)
+	}
+	p := filepath.Join(dir, "abuseipdb.json")
+	old := time.Now().Add(-6 * time.Hour)
+	os.Chtimes(p, old, old)
+	for m, want := range map[string]string{"away": "refusing a redirect", "used up": "more in 2 hours", "bad key": "didn't take the API key", "a page": "not AbuseIPDB's list"} {
+		mode = m
+		if _, err := get(abuseKey); err == nil || !strings.Contains(said, want) || strings.Contains(said+err.Error(), abuseKey) {
+			t.Errorf("%s: %v: %s", m, err, said)
+		}
+		for _, r := range asked {
+			if r.URL.Path == "/elsewhere" {
+				t.Errorf("%s: the redirect was followed", m)
+			}
+		}
+		if b, _ := os.ReadFile(p); string(b) != abuseList {
+			t.Errorf("%s: the copy there changed", m)
+		}
 	}
 }

@@ -1,11 +1,11 @@
 // Package ipranges answers, offline, whether an address is one a search or
 // AI crawler is published to crawl from, which cloud and region it belongs
 // to, whether it is on a list of known-bad addresses (Spamhaus DROP, the
-// Feodo Tracker's botnet servers) and whether it is a Tor exit. The lists
-// are the ones Google, Microsoft (Bing), Apple, OpenAI, AWS, Google Cloud,
-// Spamhaus, abuse.ch and the Tor Project publish, downloaded when asked by
-// Download into a folder and read from there: looking an address up never
-// leaves the machine.
+// Feodo Tracker's botnet servers, AbuseIPDB's most reported) and whether it
+// is a Tor exit. The lists are the ones Google, Microsoft (Bing), Apple,
+// OpenAI, AWS, Google Cloud, Spamhaus, abuse.ch, AbuseIPDB and the Tor
+// Project publish, downloaded when asked by Download into a folder and read
+// from there: looking an address up never leaves the machine.
 package ipranges
 
 import (
@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/abuseipdb"
 	"github.com/pcmerc/local-athena/internal/geoip"
 )
 
@@ -41,11 +42,18 @@ type Source struct {
 // File is the list's file name in the folder: its name and the URL's
 // extension.
 func (s Source) File() string {
-	if strings.HasSuffix(s.URL, ".json") {
+	if strings.HasSuffix(s.URL, ".json") || s.NeedsKey() {
 		return s.Name + ".json"
 	}
 	return s.Name + ".txt"
 }
+
+// AbuseIPDB is the name of the list that takes an API key to download.
+const AbuseIPDB = "abuseipdb"
+
+// NeedsKey is whether the publisher gives the list only to those with an
+// API key of its own.
+func (s Source) NeedsKey() bool { return s.Name == AbuseIPDB }
 
 // The kinds of list.
 const (
@@ -81,11 +89,14 @@ var Sources = []Source{
 	// Botnet command-and-control servers that are online now: the
 	// recommended list, which leaves out shared hosting and the like.
 	{"feodo-tracker", KindBad, Feodo, "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt", parseAddresses, 5 * time.Minute},
+	// The addresses people reported most for attacks. A new one is made
+	// every hour, but a free key may download 5 a day.
+	{AbuseIPDB, KindBad, abuseipdb.Name, abuseipdb.BlacklistURL, parseAbuseIPDB, 5 * time.Hour},
 	{"tor-exits", KindTor, "", "https://check.torproject.org/torbulkexitlist", parseAddresses, 30 * time.Minute},
 }
 
 // Groups are the names Download's callers pick lists by, and the kinds
-// each takes in.
+// each takes in; and AbuseIPDB, which known-bad leaves out as it takes a key.
 var Groups = map[string][]string{
 	"crawlers":  {KindCrawler},
 	"clouds":    {KindCloud},
@@ -98,21 +109,29 @@ var Groups = map[string][]string{
 // the known-bad and Tor lists only when asked for.
 var DefaultGroups = []string{"crawlers", "clouds"}
 
-// SourcesFor are the lists of the groups named, in Sources' order.
-func SourcesFor(groups []string) ([]Source, error) {
-	kinds := map[string]bool{}
+// SourcesFor are the lists of the groups named, in Sources' order. With
+// all, AbuseIPDB's is one of them if key, whether there is an API key for
+// it, is true.
+func SourcesFor(groups []string, key bool) ([]Source, error) {
+	kinds, abuse := map[string]bool{}, false
 	for _, g := range groups {
-		ks, ok := Groups[strings.ToLower(strings.TrimSpace(g))]
-		if !ok {
-			return nil, fmt.Errorf("%q is not a group of lists: use crawlers, clouds, known-bad, tor or all", g)
+		g = strings.ToLower(strings.TrimSpace(g))
+		if g == AbuseIPDB {
+			abuse = true
+			continue
 		}
+		ks, ok := Groups[g]
+		if !ok {
+			return nil, fmt.Errorf("%q is not a group of lists: use crawlers, clouds, known-bad, tor, abuseipdb or all", g)
+		}
+		abuse = abuse || g == "all" && key
 		for _, k := range ks {
 			kinds[k] = true
 		}
 	}
 	var out []Source
 	for _, src := range Sources {
-		if kinds[src.Kind] {
+		if src.NeedsKey() && abuse || !src.NeedsKey() && kinds[src.Kind] {
 			out = append(out, src)
 		}
 	}
@@ -720,6 +739,47 @@ func parseDROP(b []byte) ([]entry, time.Time, error) {
 		return nil, time.Time{}, errors.New("no IP ranges in it")
 	}
 	return out, built, nil
+}
+
+// parseAbuseIPDB reads AbuseIPDB's list: {"meta":{"generatedAt":…},
+// "data":[{"ipAddress":"1.2.3.4","abuseConfidenceScore":100}]}.
+func parseAbuseIPDB(b []byte) ([]entry, time.Time, error) {
+	var doc struct {
+		Meta struct {
+			Generated string `json:"generatedAt"`
+		} `json:"meta"`
+		Data []struct {
+			IP    string `json:"ipAddress"`
+			Score *int   `json:"abuseConfidenceScore"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, time.Time{}, errors.New("not AbuseIPDB's list")
+	}
+	if len(doc.Data) > maxPrefixes {
+		return nil, time.Time{}, errors.New("more addresses than any list should have")
+	}
+	var out []entry
+	for _, d := range doc.Data {
+		a, err := netip.ParseAddr(strings.TrimSpace(d.IP))
+		if err != nil || a.Zone() != "" {
+			continue
+		}
+		a = a.Unmap()
+		p, ok := listable(netip.PrefixFrom(a, a.BitLen()))
+		if !ok {
+			continue
+		}
+		e := entry{prefix: p}
+		if d.Score != nil && *d.Score >= 0 && *d.Score <= 100 {
+			e.label = fmt.Sprintf("score %d", *d.Score)
+		}
+		out = append(out, e)
+	}
+	if len(out) == 0 {
+		return nil, time.Time{}, errors.New("no addresses in it")
+	}
+	return out, created(doc.Meta.Generated), nil
 }
 
 // parseAddresses reads a list of addresses, one a line, with # before

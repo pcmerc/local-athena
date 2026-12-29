@@ -27,7 +27,8 @@ import (
 //     reports kept for alerts;
 //     running their own SQL (read-only SQL only: one SELECT, safe
 //     functions), adding timeline notes, saving queries for everyone and
-//     whois lookups (which send an address to its registry) are rights
+//     whois lookups and AbuseIPDB checks (which send an address to its
+//     registry, or to AbuseIPDB) are rights
 //     given person by person; reloading the logs, asking
 //     Claude and managing the team are the owner's alone;
 //   - a teammate's running queries are theirs: the IDs they pick are kept
@@ -45,7 +46,7 @@ const (
 	canSQL                 // their own SQL, and its downloads
 	canNotes               // timeline notes
 	canQueries             // saved queries for everyone
-	canWhois               // whois lookups, which go out to a registry
+	canWhois               // whois lookups and AbuseIPDB checks, which send an address out
 	ownerOnly              // the person running local-athena
 )
 
@@ -187,7 +188,7 @@ func allow(c caller, n need) error {
 		if c.Person.Has(team.Whois) {
 			return nil
 		}
-		return refuse("whois lookups")
+		return refuse("whois lookups and AbuseIPDB checks")
 	}
 	return &apiError{http.StatusForbidden, "only the person running local-athena can do that", "forbidden"}
 }

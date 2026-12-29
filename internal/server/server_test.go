@@ -774,7 +774,7 @@ func TestHiddenPathsAPI(t *testing.T) {
 	if code, out := do(t, ts, "POST", "/api/hidden-paths/add", s.Token, `{"pattern":"/api/items/*"}`); code != 200 || out["added"] != false || out["patterns"] != 1.0 {
 		t.Errorf("again: %d %v", code, out)
 	}
-	if code, out := do(t, ts, "POST", "/api/hidden-paths", s.Token, `{}`); code != 200 || fmt.Sprint(out["rules"]) != "[map[line:12 pattern:/api/items/* shown:/api/items/{hidden}]]" {
+	if code, out := do(t, ts, "POST", "/api/hidden-paths", s.Token, `{}`); code != 200 || fmt.Sprint(out["rules"]) != "[map[line:14 pattern:/api/items/* shown:/api/items/{hidden}]]" {
 		t.Errorf("list: %d %v", code, out)
 	}
 
@@ -812,23 +812,23 @@ func TestHiddenPathsAPI(t *testing.T) {
 
 	// Changing it, which takes saying what is on the line.
 	for body, want := range map[string]int{
-		`{"line":12,"was":"/api/items/*","pattern":""}`:       400,
-		`{"line":12,"was":"/api/items/*","pattern":"/"}`:      400,
-		`{"line":12,"was":"/api/items/*","pattern":"/a\n/b"}`: 400,
-		`{"line":12,"was":"","pattern":"/a/*"}`:               400,
+		`{"line":14,"was":"/api/items/*","pattern":""}`:       400,
+		`{"line":14,"was":"/api/items/*","pattern":"/"}`:      400,
+		`{"line":14,"was":"/api/items/*","pattern":"/a\n/b"}`: 400,
+		`{"line":14,"was":"","pattern":"/a/*"}`:               400,
 		`{"line":0,"was":"/api/items/*","pattern":"/a/*"}`:    400,
 		`{"line":11,"was":"/api/items/*","pattern":"/a/*"}`:   409,
-		`{"line":12,"was":"/api/other/*","pattern":"/a/*"}`:   409,
-		`{"line":12,"was":"/api/items/*","to":"/a/*"}`:        400,
+		`{"line":14,"was":"/api/other/*","pattern":"/a/*"}`:   409,
+		`{"line":14,"was":"/api/items/*","to":"/a/*"}`:        400,
 	} {
 		if code, out := do(t, ts, "POST", "/api/hidden-paths/change", s.Token, body); code != want {
 			t.Errorf("change %s: %d %v", body, code, out)
 		}
 	}
 	for body, want := range map[string]int{
-		`{"line":12,"was":"/api/items/*","pattern":"/a/*"}`: 400,
-		`{"line":12}`:                      400,
-		`{"line":12,"was":"/api/other/*"}`: 409,
+		`{"line":14,"was":"/api/items/*","pattern":"/a/*"}`: 400,
+		`{"line":14}`:                      400,
+		`{"line":14,"was":"/api/other/*"}`: 409,
 	} {
 		if code, out := do(t, ts, "POST", "/api/hidden-paths/remove", s.Token, body); code != want {
 			t.Errorf("remove %s: %d %v", body, code, out)
@@ -837,7 +837,7 @@ func TestHiddenPathsAPI(t *testing.T) {
 	if code, again := sql(byPath); code != 200 || fmt.Sprint(again["rows"]) != got {
 		t.Errorf("a refused change showed something: %d %v", code, again)
 	}
-	code, out = do(t, ts, "POST", "/api/hidden-paths/change", s.Token, `{"line":12,"was":"/api/items/*","pattern":"/static/*"}`)
+	code, out = do(t, ts, "POST", "/api/hidden-paths/change", s.Token, `{"line":14,"was":"/api/items/*","pattern":"/static/*"}`)
 	if code != 200 || out["patterns"] != 1.0 || out["active"] != true || out["stats"].(map[string]any)["rebuilt"] != engine.HideRebuilt {
 		t.Fatalf("change: %d %v", code, out)
 	}
@@ -848,7 +848,7 @@ func TestHiddenPathsAPI(t *testing.T) {
 		t.Errorf("the SQL fence is down with a pattern left: %d", code)
 	}
 	// The last one goes: all is as it was before.
-	code, out = do(t, ts, "POST", "/api/hidden-paths/remove", s.Token, `{"line":12,"was":"/static/*"}`)
+	code, out = do(t, ts, "POST", "/api/hidden-paths/remove", s.Token, `{"line":14,"was":"/static/*"}`)
 	if code != 200 || out["patterns"] != 0.0 || out["active"] != false || out["stats"].(map[string]any)["hide_problem"] != nil {
 		t.Fatalf("remove: %d %v", code, out)
 	}

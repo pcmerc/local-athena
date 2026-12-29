@@ -183,8 +183,22 @@ func isoTime(e string) string {
 
 // reqPart is the nth part (1: method, 2: target, 3: protocol) of an HTTP
 // request line.
+//
+// A client that doesn't encode the spaces in a path has more than three
+// words: all between the method and the protocol is the target then, so
+// that no piece of a name is taken for the protocol.
 func reqPart(e string, n int) string {
-	return fmt.Sprintf("NULLIF(NULLIF(split_part(%s, ' ', %d), ''), '-')", e, n)
+	part := func(i int) string { return fmt.Sprintf("split_part(%s, ' ', %d)", e, i) }
+	const proto = `\s+([A-Za-z]{1,9}/[0-9][0-9.]*)\s*$`
+	three := fmt.Sprintf("%s = '' AND (%s IN ('', '-') OR starts_with(%s, 'HTTP/'))", part(4), part(3), part(3))
+	v := part(n)
+	switch n {
+	case 2:
+		v = fmt.Sprintf("CASE WHEN %s THEN %s ELSE trim(regexp_replace(substr(%s, length(%s) + 2), '%s', '')) END", three, v, e, part(1), proto)
+	case 3:
+		v = fmt.Sprintf("CASE WHEN %s THEN %s ELSE regexp_extract(%s, '%s', 1) END", three, v, e, proto)
+	}
+	return "NULLIF(NULLIF(" + v + ", ''), '-')"
 }
 
 // pathOf and queryOf split a request target at its ?.

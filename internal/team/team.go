@@ -45,7 +45,8 @@ const (
 	// Queries: save queries everyone sees, and change or delete their own.
 	Queries = "queries"
 	// Whois: look up who holds a client's address, which sends the
-	// address to its internet registry.
+	// address to its internet registry, and with an AbuseIPDB key what is
+	// reported of it, which sends it there.
 	Whois = "whois"
 )
 

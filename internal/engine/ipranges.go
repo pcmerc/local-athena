@@ -25,7 +25,7 @@ var RangeFunctions = []SQLFunction{
 // Without those lists they fail, saying how to get them, rather than
 // answer NULL, which would read as "not on any".
 var ListFunctions = []SQLFunction{
-	{"ip_known_bad", "the known-bad lists the address is on: Spamhaus DROP (with its SBL ID), a Feodo Tracker botnet server, joined by ; ; NULL for none"},
+	{"ip_known_bad", "the known-bad lists the address is on: Spamhaus DROP (with its SBL ID), a Feodo Tracker botnet server, AbuseIPDB (with its score, 0 to 100), joined by ; ; NULL for none"},
 	{"is_tor", "is_tor(ip): true for a Tor exit"},
 }
 
@@ -35,7 +35,7 @@ var ErrNoRanges = errors.New("no crawler or cloud IP ranges: run `local-athena i
 // ErrNoBadLists and ErrNoTorList: what ip_known_bad and is_tor say
 // without their lists.
 var (
-	ErrNoBadLists = errors.New("no known-bad address lists: run `local-athena ipranges download known-bad`")
+	ErrNoBadLists = errors.New("no known-bad address lists: run `local-athena ipranges download known-bad` (or abuseipdb, with --abuseipdb-key)")
 	ErrNoTorList  = errors.New("no Tor exit list: run `local-athena ipranges download tor`")
 )
 
@@ -313,7 +313,7 @@ l AS (SELECT c.*, ` + badCol + ` AS bad, ` + torCol + ` AS tor FROM c),
 total AS (SELECT sum(n) AS total FROM c),
 rows AS (
   SELECT 'known-bad' AS listed, ip, n, n4, n5, last_seen,
-         string_split(regexp_replace(bad, ' SBL[0-9]+', '', 'g'), '; ') AS lists
+         string_split(regexp_replace(bad, ' (SBL|score )[0-9]+', '', 'g'), '; ') AS lists
   FROM l WHERE bad IS NOT NULL
   UNION ALL
   SELECT 'tor', ip, n, n4, n5, last_seen, ['Tor exits'] FROM l WHERE tor

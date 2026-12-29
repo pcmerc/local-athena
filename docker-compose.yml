@@ -79,6 +79,11 @@
 # In .env, put single quotes around a value with a $ or a # in it. To try it:
 # docker compose run --rm local-athena notify-test
 #
+# Suspicious clients checked against AbuseIPDB, with an API key of yours (a free
+# one does; see "AbuseIPDB" in the README). In .env:
+#
+#   ABUSEIPDB_API_KEY=…
+#
 # Shared with your team, over HTTPS, each with a link or a sign-in of their
 # own (see "Team mode" in the README):
 #
@@ -162,6 +167,8 @@ services:
       LOCAL_ATHENA_SSO_CLIENT_SECRET: ${SSO_CLIENT_SECRET:+env:SSO_CLIENT_SECRET}
       LOCAL_ATHENA_SSO_VERIFIED_CLAIM: ${SSO_VERIFIED_CLAIM:-}
       SSO_CLIENT_SECRET: ${SSO_CLIENT_SECRET:-}
+      LOCAL_ATHENA_ABUSEIPDB_KEY: ${ABUSEIPDB_API_KEY:+env:ABUSEIPDB_API_KEY}
+      ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
       # Passed through from your shell when set.
       AWS_ACCESS_KEY_ID:
       AWS_SECRET_ACCESS_KEY:

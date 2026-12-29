@@ -9,7 +9,7 @@ const reISOTime = `(\d{4}-\d\d-\d\dT[^ ]*)`
 
 // request splits an "VERB URL PROTOCOL" field.
 func requestPart(field string, i int) string {
-	return "NULLIF(NULLIF(trim(split_part(replace(m." + field + `, '\"', '"'), ' ', ` + string(rune('0'+i)) + ")), ''), '-')"
+	return reqPart("replace(m."+field+`, '\"', '"')`, i)
 }
 
 // ELB is the Classic Load Balancer access log.

@@ -162,6 +162,8 @@ const header = `# local-athena: what to hide of the logs, before anything of it 
 #   /search?name       only this parameter's value (?* the whole query string)
 #   text MRN-\d+       text a regular expression matches, wherever it is
 #   field patient_name the value under this name, wherever it is
+#   files              the names of documents, scans, recordings and the like,
+#                      which people upload with names in them
 #   addresses          public IP addresses, as labels
 #   strict             every path but the ones --routes names
 #   strict messages    all but the wording of what programs log

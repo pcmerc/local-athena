@@ -1348,19 +1348,32 @@ docker run --rm -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache ghcr.io/pcm
   -e "SELECT elb_status_code, count(*) FROM alb_logs GROUP BY 1" --format csv > status.csv
 ```
 
-GeoIP databases and crawler and cloud IP ranges live in the cache volume
-too, so download them once and every later run uses them:
+[GeoIP databases](#where-clients-are-geoip) and the lists of
+[crawler and cloud](#fake-crawlers-and-cloud-addresses) and
+[known-bad and Tor](#known-bad-addresses-and-tor-exits) addresses live in the
+cache volume too. Download them into the volume the web UI runs with:
 
 ```bash
 docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena geoip download
 ```
 
 ```bash
-docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena ipranges download
+docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena ipranges download all
 ```
 
+`all` is every list; `ipranges download` on its own is the crawler and cloud
+ones, and `ipranges download known-bad tor` the other two. The web UI can be
+running meanwhile, but reads them when it starts: stop its container and start
+it again to have them. The known-bad and Tor lists change by the hour, so
+repeat that daily if you go by them. For [AbuseIPDB](#abuseipdb), hand the web
+UI's container your key and it fetches that list itself, at a start when the
+copy is over 20 hours old:
+
 ```bash
-docker run --rm -v local-athena-cache:/cache ghcr.io/pcmerc/local-athena ipranges download known-bad tor
+docker run --rm -p 127.0.0.1:8642:8642 \
+  -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+  -e ABUSEIPDB_API_KEY \
+  ghcr.io/pcmerc/local-athena --abuseipdb-key env:ABUSEIPDB_API_KEY
 ```
 
 For S3 and CloudWatch Logs, hand the container your credentials as
@@ -1495,12 +1508,54 @@ docker compose stop
 docker compose run --rm local-athena cache clear --all
 ```
 
-`docker compose run --rm local-athena geoip download` puts the GeoIP
-databases in the cache volume, `ipranges download` the crawler and
-cloud lists, and `ipranges download known-bad tor` the known-bad and Tor
-exit lists.
-
 To build the image yourself: `docker build -t local-athena .`
+
+#### Address lists with Docker Compose
+
+Countries and networks, fake crawlers, clouds, known-bad addresses and Tor
+exits need lists, which go into the cache volume. Get them from the folder
+that has `docker-compose.yml`, whether local-athena is up or not:
+
+```bash
+docker compose run --rm local-athena geoip download
+```
+
+```bash
+docker compose run --rm local-athena ipranges download all
+```
+
+It reads them when it starts, so if it was up, restart it, and open the new link
+the second command shows:
+
+```bash
+docker compose restart local-athena
+```
+
+```bash
+docker compose logs --tail 20 local-athena
+```
+
+For the same link after every restart, add `LOCAL_ATHENA_KEEP_TOKEN: "true"`
+under `environment:` in `docker-compose.yml` (see
+[Keeping the link across restarts](#keeping-the-link-across-restarts)).
+
+- **Known-bad and Tor lists** change by the hour. To have new ones each
+  morning, put this in your crontab, on one line and with your own path
+  (`-T` is for cron, which has no terminal):
+
+  ```
+  15 6 * * * cd /srv/local-athena && docker compose run --rm -T local-athena ipranges download known-bad tor && docker compose restart local-athena
+  ```
+
+- **Crawler and cloud lists** change every few days, and the **GeoIP
+  databases** monthly: run their downloads again now and then.
+- **AbuseIPDB** takes an [API key](#abuseipdb): put `ABUSEIPDB_API_KEY=…` in
+  `.env`. Its list is fetched when local-athena starts and the copy is over 20
+  hours old, so a restart each morning has a new one too.
+
+`docker compose down -v` deletes the lists with the rest of the cache volume.
+Plain `docker run` has a volume of its own, so lists downloaded that way
+aren't in this one.
 
 #### An encrypted cache with Docker Compose
 
@@ -1840,14 +1895,16 @@ It opens on the **Dashboard**, built for "what just happened?":
   saying it is Googlebot (or bingbot, Applebot, GPTBot, …) from an address
   that crawler's company doesn't publish (see
   [Fake crawlers and cloud addresses](#fake-crawlers-and-cloud-addresses)), or,
-  with the known-bad lists, an address on Spamhaus DROP or Feodo Tracker
+  with the known-bad lists, an address on Spamhaus DROP, Feodo Tracker or
+  [AbuseIPDB's list](#abuseipdb)
   (see [Known-bad addresses and Tor exits](#known-bad-addresses-and-tor-exits)). Each row says why it was
   flagged. These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client. **Block…** turns
   them into files for an AWS WAF IP set; see
   [Blocking suspicious clients](#blocking-suspicious-clients).
   **Whois** on a row says who holds the address; see
-  [Who holds an address (whois)](#who-holds-an-address-whois).
+  [Who holds an address (whois)](#who-holds-an-address-whois), and
+  **AbuseIPDB**, with an API key, what people have reported of it.
   **Client** on a row shows everything every log says about the address;
   see [Everything about one client](#everything-about-one-client).
 - **Attack attempts**, **Login abuse** and **Secrets and personal data in
@@ -2116,6 +2173,11 @@ are; the buttons that share say *redacted* while it is on.
   `/reset/{token}` (long hex, JWT-like or mixed-case-and-digits segments),
   `{email}` and `{ip}`. A path one of your [routes](#route-rules) matches
   is the route, such as `/users/{id}/orders`.
+- **The names of uploaded files are left out**, in paths and in messages, as
+  they often say who a report is about:
+  `/documents/Jane_Roe_EEG%2012-17.pdf` is `/documents/{file}.pdf`. So is any
+  other part of a path with a space in it. [Which files](#the-names-of-files)
+  that is about.
 - Reports leave out each panel's SQL (it holds the filters' values), and
   folders on this computer show only their last name.
 - A report [kept with an alert](#a-report-with-each-alert) is as it was made,
@@ -2132,7 +2194,8 @@ refuses one others can read). Without the key nobody can tell which address
 a label stands for, even by trying every IPv4 address. Delete the file to
 start over with new labels. Redaction replaces the values it knows the
 shape or column of; a name typed into free text, or in a path segment that
-looks like a word, stays, so give a report a last look before it goes out.
+looks like a word (`/patients/jane-doe`), stays, so give a report a last look
+before it goes out.
 
 From the terminal, `--redact` does the same to what `-e`, `--repl` and
 [`export`](#converting-to-parquet) write, by each column's name, with the
@@ -3145,6 +3208,9 @@ local-athena ipranges download known-bad tor
 | [abuse.ch Feodo Tracker](https://feodotracker.abuse.ch/blocklist/) (recommended list) | `known-bad` | command-and-control servers of the Dridex, Emotet, TrickBot, QakBot and BazarLoader botnets, active in the past hours |
 | [Tor exit list](https://check.torproject.org/torbulkexitlist) | `tor` | the addresses Tor exit relays send from |
 
+[AbuseIPDB's list](#abuseipdb) of the addresses people report most is a
+known-bad list too, and takes an API key.
+
 They are saved next to the crawler and cloud lists, under
 `--cache-dir/ipranges`, and as with those only the lists are downloaded:
 addresses are looked up on your machine. `ipranges download` on its own
@@ -3415,6 +3481,7 @@ text MRN-\d+                    # what a regular expression matches: "chart {hid
 text patient (\w+ \w+)          # with ( ) in it, only what is in them
 text {email}                    # ready-made: {email}, {ssn}, {phone}, {date}, {name}
 field patient_name dob mrn      # the value under a name, wherever it has one
+files                           # the names of the files people upload
 addresses                       # public IP addresses, as labels
 ```
 
@@ -3427,6 +3494,8 @@ addresses                       # public IP addresses, as labels
   JSON, at any depth; `dob=1971-03-11` in a query string or a message; a header;
   and the column of that name, if a log has one (`field user_agent`). `-`, `_` and
   case don't matter: `field patient_name` hides `patientName` and `patient-name`.
+- **`files`** hides [the names of files](#the-names-of-files) and keeps their
+  endings: `/documents/{hidden}.pdf`.
 - **`addresses`** gives each public address one label, `ip-7f3a9c21b04d`, in
   every log, column and message. The same address always has the same label, so
   Top clients, Suspicious clients, traces, filters and a client's page still
@@ -3452,6 +3521,42 @@ groups and buckets, ARNs, and the IDs of requests and traces, which the logs are
 matched up by. A text pattern sees a message as it was written: a name spelled
 another way, or split over two events, isn't it. So look through **Latest** and a
 few searches after adding one, or hide everything in messages but their wording:
+
+### The names of files
+
+What people call the files they upload often says who they are about:
+`/clinics/77/documents/Jane_Roe_Monitoring%20Log%2012_17-24.pdf`. The line `files`
+hides those names in every log and keeps the ending:
+`/clinics/77/documents/{hidden}.pdf`.
+
+```bash
+# ~/.config/local-athena/hide-paths.txt
+files
+```
+
+It hides, in paths, query strings, referrers, S3 keys, headers, JSON and messages:
+
+- the names of **documents, spreadsheets, scans, recordings, exports and archives**,
+  whatever they are called: `.pdf`, `.docx`, `.xlsx`, `.csv`, `.tif`, `.dcm`, `.edf`,
+  `.hl7`, `.zip` and many more;
+- those of **pictures, films, sound, `.txt` and `.xml`**, unless every word in the name is
+  an everyday one, as in `logo-dark@2x.png` or `robots.txt`;
+- in a path, **any part with a space in it** (`/scans/Jane%20Roe/3`), and in a folder
+  called `documents`, `uploads`, `attachments`, `files` or the like, any part that isn't
+  a number, an ID or everyday words: `/documents/JaneRoe`, but not `/documents/search`.
+
+What an app is made of (`.js`, `.css`, `.html`, fonts, icons) stays. In a message, a name
+with spaces has no clear start: after a quote, `/`, `=` or words such as *Failed to open*
+all of it is hidden, and otherwise what is in front of it is too, rather than a part of
+the name shown.
+
+It doesn't hide a file's name without an ending in a message (*opened Jane Roe EEG*), nor
+one with an ending it doesn't know: for those write a pattern, such as `/**/{name}.xyz`,
+or [`text`](#hidden-text-and-addresses). A folder that is itself called by a patient's
+name, without a space, needs a [path pattern](#hidden-paths): `/patients/*`.
+[`local-athena hide`](#finding-what-to-hide) and **Hide…** suggest `files` where the logs
+have such names. [Redacted copies](#redacted-copies) leave the names out whether or not
+the line is there.
 
 ### Only the wording of messages
 
@@ -3554,7 +3659,8 @@ hide; **Hide the chosen** adds them together, so that the logs are read again on
 - It knows e-mail addresses, phone and Social Security numbers, dates of birth,
   record, member and claim numbers after a word that says so, patients and the
   like in paths, names under such fields as `patient_name` or `last_name`, names
-  after *patient* or *Dr*, and words that look like a person's name.
+  after *patient* or *Dr*, [files](#the-names-of-files) called by what may be
+  somebody's name or number, and words that look like a person's name.
 - What is likely personal data is on. What may be something else (a product's
   name, a build's number, a search) is commented out, or unticked: look at it
   first.
@@ -3636,6 +3742,71 @@ all, with what is hidden still in them; `--no-cache` and `--lazy` do too, as the
 the files each time. [`--encrypt-cache`](#encrypting-the-cache) never stores a
 download in plain text to begin with. Files in your own folders are never touched.
 
+### AbuseIPDB
+
+[AbuseIPDB](https://www.abuseipdb.com) collects reports of addresses that
+attacked somebody: brute force, port scans, web attacks, spam. Give
+local-athena an API key of yours for it, and **Suspicious clients** flags
+the clients it lists, with a red **AbuseIPDB 100** on the row. A
+[free account](https://www.abuseipdb.com/register) does; the key is under
+API on it.
+
+```bash
+export ABUSEIPDB_API_KEY=…        # or keep the key in a file
+local-athena ./logs --abuseipdb-key env:ABUSEIPDB_API_KEY
+```
+
+`--abuseipdb-key` takes `env:NAME` or the path of a file that holds the key,
+never the key itself, which `ps` and your shell history would show. The key
+goes to `api.abuseipdb.com` over HTTPS and nowhere else: it isn't logged,
+kept or shown on the page, and a redirect to anywhere isn't followed.
+With [Docker Compose](#docker-compose), put `ABUSEIPDB_API_KEY=…` in `.env`
+and leave out the flag.
+
+It does two things, and only the second sends an address:
+
+- **The list.** AbuseIPDB publishes the addresses reported most, each with a
+  score from 0 to 100: how sure it is that the address is abusive. For a free
+  key that is the 10,000 at the top. The web UI and `check` download it when
+  they start, if the copy here is over 20 hours old, and compare every client with
+  it on your machine. It is one of the
+  [known-bad lists](#known-bad-addresses-and-tor-exits), so a client on it is a
+  suspicious client, with *on a known-bad list: AbuseIPDB score 100* as the
+  reason; the `suspects` [alert](#alerts), the blocklist, the *Known-bad
+  addresses* panel, the `listed=known-bad` filter and `ip_known_bad(ip)` in SQL
+  have it too, and your [allowlist](#known-good-clients-allowlist) still has the
+  last word. If the download fails, local-athena says why and goes on with the
+  copy it has.
+- **The AbuseIPDB button**, next to **Whois** on a row, on a trace and on a
+  client's page, asks AbuseIPDB about that one address: its score, how many
+  people reported it in the last 90 days and when last, its provider and what it
+  is used for. A suspicious client you asked about shows its score on the row
+  from then on. That matters for the ones that are not on the list, which is
+  only the top of what AbuseIPDB knows.
+
+As with whois, an address is sent only when you click, on its own, at most 20
+a minute; private, shared, documentation and other reserved addresses are never
+sent, nor are [hidden ones](#hidden-text-and-addresses); and answers are kept for
+a day under `--cache-dir/abuseipdb`, so asking again sends nothing (with
+`--encrypt-cache` they are kept in memory only). In [team mode](#team-mode) it
+goes by the `whois` right, and everyone's checks count against your key.
+
+A free key has 1,000 checks and 5 downloads of the list a day; local-athena says
+when they are used up and for how long. To fetch the list yourself, from cron,
+say, for a machine whose web UI runs for weeks (it reads the list when it
+starts):
+
+```bash
+local-athena ipranges download abuseipdb --abuseipdb-key env:ABUSEIPDB_API_KEY
+```
+
+A copy under 5 hours old is kept. `-e`, `report` and the other commands use the
+copy there is and need no key. With `--ipranges` naming a folder of your own, the
+list isn't fetched for you.
+
+A score is a lead, not proof: an address changes hands, or is a whole office's or
+mobile network's.
+
 ### Who holds an address (whois)
 
 **Whois**, on the rows of Suspicious clients, Top clients, Login abuse and
@@ -3649,7 +3820,7 @@ report what the address did. From the terminal:
 local-athena whois 3.88.14.201 66.249.66.1     # the sample's fake and real Googlebot
 ```
 
-This is the one lookup that leaves your machine, and only when you ask for
+This and the [AbuseIPDB](#abuseipdb) button are the lookups that leave your machine, and only when you ask for
 it:
 
 - The address, and nothing else, goes over HTTPS to the registry that
@@ -4230,8 +4401,9 @@ these (`all`, the default, is the four; `view` is none):
   delete yours or anyone else's. Their queries pass the read-only check when
   saved.
 - **whois**: [look up](#who-holds-an-address-whois) who holds a client's
-  address, which sends the address to its internet registry. Lookups by
-  everyone share the limit of 20 a minute.
+  address, which sends the address to its internet registry; and with an
+  [AbuseIPDB](#abuseipdb) key what is reported of it, which sends it there.
+  Lookups by everyone share the limit of 20 a minute for each.
 
 Someone added before a right existed keeps the rights they had, so people
 added before `whois` don't have it: `team rights NAME --can all` gives it.
@@ -4952,8 +5124,9 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits); `off` to disable |
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` alert rule |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
+| `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, attack attempts, login abuse, the blocklist, the `suspects` alert, the digest) leave out; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to turn it off |
-| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |
+| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, [`files`](#the-names-of-files), `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |
 | `--keep-downloads` | off | keep the logs downloaded from S3 and CloudWatch Logs though something is hidden, which they still have; otherwise they are [deleted once read](#downloads-with-something-hidden) |
 | `--sources` | | a file of sources, one a line, read after the command line's (`#` lines skipped); see [Several AWS accounts in one run](#several-aws-accounts-in-one-run) |
 | `--profile`, `--region` | `AWS_PROFILE` or default; the profile's region, or the bucket's | AWS access for `s3://` and `cloudwatch:` sources without `?profile=` or `?region=` of their own; `--region` is where the log groups are (a bucket's region is found by itself) |
@@ -5281,7 +5454,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   taken gets a number after it. Deleting a file doesn't wipe it: the disk, a
   snapshot or a backup may still have it.
 - **What the browser keeps** of the page is encrypted there, [as below](#what-the-browser-keeps).
-- The REPL keeps no history, and whois answers aren't kept.
+- The REPL keeps no history, and answers from whois and AbuseIPDB aren't kept.
 - **Your own folders** are read where they are, as always; local-athena
   never copies them.
 

@@ -24,6 +24,7 @@
 //	text MRN-\d+                 what a regular expression matches, anywhere
 //	text patient ({name})        only what is in the brackets
 //	field patient_name mrn       the values under these names
+//	files                        the names of files people upload
 //	addresses                    public IP addresses, as labels
 //	strict messages              of log messages only the wording (wording.go)
 //	words orbitdb shards         words of the app's own that it shows
@@ -43,7 +44,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/pcmerc/local-athena/internal/filenames"
 	"github.com/pcmerc/local-athena/internal/routes"
+	"github.com/pcmerc/local-athena/internal/unescape"
 )
 
 // Hidden is what stands for a hidden part of a path.
@@ -78,6 +81,7 @@ type Rules struct {
 	texts   []*textRule
 	fields  map[string]bool
 	addrs   addrs
+	files   bool // the names of files, too
 	// Messages shows only the wording of what programs log; own are the
 	// words the file adds to the ones it knows.
 	Messages bool
@@ -179,6 +183,8 @@ func Parse(b []byte, rs *routes.Set) (*Rules, error) {
 			r.texts = append(r.texts, en.re)
 		case en.addrs != noAddrs:
 			r.addrs = max(r.addrs, en.addrs)
+		case en.files:
+			r.files = true
 		case en.messages:
 			r.Messages = true
 		}
@@ -590,64 +596,9 @@ func matchSegs(want []seg, segs []string, rest bool, l *label) bool {
 	return false
 }
 
-// decode undoes percent-encoding, however many times over, and the ways
-// logs escape characters (\x2f, \u002f, \/). It reports false when there
-// is still some left after a few rounds, which no real client sends.
-func decode(s string) (string, bool) {
-	for range 5 {
-		if strings.IndexByte(s, '%') < 0 && strings.IndexByte(s, '\\') < 0 {
-			return s, true
-		}
-		d := decodeOnce(s)
-		if d == s {
-			return s, true
-		}
-		s = d
-	}
-	return s, decodeOnce(s) == s
-}
-
-func decodeOnce(s string) string {
-	b := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]):
-			b = append(b, unhex(s[i+1])<<4|unhex(s[i+2]))
-			i += 2
-			continue
-		case (c == '%' || c == '\\') && i+5 < len(s) && (s[i+1] == 'u' || s[i+1] == 'U') && isHex(s[i+2]) && isHex(s[i+3]) && isHex(s[i+4]) && isHex(s[i+5]):
-			r := rune(unhex(s[i+2]))<<12 | rune(unhex(s[i+3]))<<8 | rune(unhex(s[i+4]))<<4 | rune(unhex(s[i+5]))
-			b = utf8.AppendRune(b, r)
-			i += 5
-			continue
-		case c == '\\' && i+3 < len(s) && (s[i+1] == 'x' || s[i+1] == 'X') && isHex(s[i+2]) && isHex(s[i+3]):
-			b = append(b, unhex(s[i+2])<<4|unhex(s[i+3]))
-			i += 3
-			continue
-		case c == '\\' && i+1 < len(s) && s[i+1] == '/':
-			b = append(b, '/')
-			i++
-			continue
-		}
-		b = append(b, c)
-	}
-	return string(b)
-}
-
-func isHex(c byte) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
-}
-
-func unhex(c byte) byte {
-	switch {
-	case c <= '9':
-		return c - '0'
-	case c >= 'a':
-		return c - 'a' + 10
-	}
-	return c - 'A' + 10
-}
+// decode undoes percent-encoding, however many times over, and logs'
+// escapes. It reports false when there is still some left.
+func decode(s string) (string, bool) { return unescape.All(s) }
 
 // A parsed path: its segments decoded, as they are and in lower case.
 type parsed struct {
@@ -814,9 +765,11 @@ func Suggest(path string) []string {
 	}
 	esc := make([]string, 0, len(pp.segs))
 	varies := -1
+	vary := make([]bool, len(pp.segs))
 	for i, s := range pp.segs {
 		e := escape(s)
-		if varies < 0 && looksVaried(s) {
+		_, file := filenames.Part(before(pp.segs, i), s)
+		if vary[i] = file || looksVaried(s); varies < 0 && vary[i] {
 			varies = i
 		}
 		esc = append(esc, e)
@@ -840,7 +793,7 @@ func Suggest(path string) []string {
 		// /patients/{id}/notes: only the notes.
 		segs := slices.Clone(esc)
 		for i := varies; i < n; i++ {
-			if looksVaried(pp.segs[i]) {
+			if vary[i] {
 				segs[i] = "{id}"
 			}
 		}
@@ -853,6 +806,26 @@ func Suggest(path string) []string {
 		add("/" + esc[0])
 	}
 	return out
+}
+
+// before is the part of a path in front of part i.
+func before(segs []string, i int) string {
+	if i == 0 {
+		return ""
+	}
+	return segs[i-1]
+}
+
+// SuggestFiles is the line that hides the names of files, for a path that
+// has one, or else "".
+func SuggestFiles(path string) string {
+	pp := parsePath(split(path).path)
+	for i, s := range pp.segs {
+		if _, ok := filenames.Part(before(pp.segs, i), s); ok {
+			return "files"
+		}
+	}
+	return ""
 }
 
 // SuggestQuery is the pattern that hides the query string of the requests
@@ -871,7 +844,7 @@ func SuggestQuery(path string) string {
 // looksVaried is whether a segment looks like an ID or a name rather than
 // a part of the app's own paths.
 func looksVaried(s string) bool {
-	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") || strings.Contains(s, Hidden) {
 		return true // {n}, {uuid} and routes' {name}
 	}
 	digits := 0

@@ -447,12 +447,12 @@
   // computer (reports, CSV downloads, copied links and curl commands) has
   // labels such as client-7f3a9c21 in place of addresses, the same label
   // for the same address, no query strings or user agents, and paths as
-  // patterns ({n}, {uuid}). The server redacts, with a key that stays in its
+  // patterns ({n}, {uuid}, {file}.pdf). The server redacts, with a key that stays in its
   // cache folder; the screen shows the logs as they are. A copy that can't
   // be redacted is not made.
   let redactOn = false;
   const REDACTED_NOTE = "IP addresses are labels (client-…, target-…, ip-…: the same address, the same label), and so are user names, " +
-    "e-mail addresses and AWS account IDs; what looks like a password, key or token in a logged message is hidden, and the rest of the message kept; query strings and user agents are left out, paths are patterns ({n}, {uuid}, {token}), and so is the SQL.";
+    "e-mail addresses and AWS account IDs; what looks like a password, key or token in a logged message is hidden, and the rest of the message kept; query strings, user agents and the SQL are left out; paths are patterns ({n}, {uuid}, {token}), and the names of uploaded files are {file}.";
   const redactChoices = () => document.querySelectorAll('.report-wrap [data-act="redact"]');
   function showRedact() {
     const ok = !!(info && info.redact);
@@ -602,7 +602,7 @@
   // mine: something with this author is the caller's to change: everything
   // is the owner's; a teammate's own things are theirs.
   const mine = (author) => !info || !info.me || author === info.me.name;
-  const RIGHTS = { sql: "run their own SQL", notes: "add timeline notes", queries: "save queries for everyone", whois: "look up who holds an address" };
+  const RIGHTS = { sql: "run their own SQL", notes: "add timeline notes", queries: "save queries for everyone", whois: "look up an address (whois, AbuseIPDB)" };
   function showMe() {
     const me = $("me");
     me.classList.toggle("hidden", !info.me);
@@ -3978,7 +3978,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "countries", title: "Countries", key: "country", hint: () => geoHint("Where the clients are, by GeoIP; - is private or unknown") },
     { id: "networks", title: "Networks", key: "asn", hint: () => geoHint("Whose networks the clients are on (autonomous systems)") },
     { id: "listed", title: "Known-bad addresses and Tor exits", key: "listed",
-      hint: () => "Clients on a known-bad list (Spamhaus DROP: networks hijacked or run by criminals; abuse.ch Feodo Tracker: botnet control servers) and clients that are Tor exits, " +
+      hint: () => "Clients on a known-bad list (Spamhaus DROP: networks hijacked or run by criminals; abuse.ch Feodo Tracker: botnet control servers; AbuseIPDB, with a key: the addresses people reported most for attacks) and clients that are Tor exits, " +
         `each counted once. A client on a known-bad list is also a suspicious client; a Tor exit isn't, by itself. Click a row to see only them.${listsAge()}` },
     { id: "ua_kinds", title: "Kinds of client", key: "ua_kind", sub: "busiest", tips: () => uaKindDocs(),
       hint: () => `What each client's user agent says it is, read on this machine with ua-parser's rules${uaRules()}, with each kind's busiest software. A client can claim to be anything. Hover a kind for what it covers; click it to see only that kind.` },
@@ -3987,9 +3987,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       action: { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
       hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, or were blocked by the WAF" +
-        (listKinds().has("bad") ? ", and clients on a known-bad list" : "") + ". Click one to filter by it." +
+        (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + ". Click one to filter by it." +
         (dashData.allowlist ? " The requests your allowlist covers (known-good clients) don't count." : ""),
-      note: () => allowNote(), mark: (tr, res, r) => markKnown(tr, res, r),
+      note: () => allowNote(), mark: (tr, res, r) => { markAbuse(tr, res, r); markKnown(tr, res, r); },
       rowAct: { on: () => canAllow(), button: (res, r) => allowButton(res, r) },
       empty: () => "No client did anything suspicious in this range." },
     { id: "attacks", title: "Attack attempts", key: "path", valueCol: "path", wide: true,
@@ -4061,15 +4061,17 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const geoHint = (h) => h + (info && info.geoip && info.geoip.attribution ? ". " + info.geoip.attribution : "");
   // The kinds of IP range list loaded: crawler, cloud, bad, tor.
   const listKinds = () => new Set(info && info.ip_ranges && Array.isArray(info.ip_ranges.lists) ? info.ip_ranges.lists.map((l) => l.kind) : []);
+  const hasList = (name) => !!(info && info.ip_ranges && Array.isArray(info.ip_ranges.lists) && info.ip_ranges.lists.some((l) => l.name === name));
   // When the known-bad and Tor lists were fetched, the oldest of them: they
   // change by the hour, so an old copy says so.
   const listsAge = () => {
     const lists = info && info.ip_ranges && Array.isArray(info.ip_ranges.lists) ? info.ip_ranges.lists : [];
-    const times = lists.filter((l) => l.kind === "bad" || l.kind === "tor").map((l) => Date.parse(l.fetched)).filter((t) => t > 0);
-    if (!times.length) return "";
-    const h = (Date.now() - Math.min(...times)) / 3600e3;
+    const at = lists.filter((l) => l.kind === "bad" || l.kind === "tor").map((l) => ({ group: l.name === "abuseipdb" ? l.name : l.kind === "tor" ? "tor" : "known-bad", t: Date.parse(l.fetched) })).filter((l) => l.t > 0);
+    if (!at.length) return "";
+    const h = (Date.now() - Math.min(...at.map((l) => l.t))) / 3600e3;
+    const old = [...new Set(at.filter((l) => Date.now() - l.t > 24 * 3600e3).map((l) => l.group))].join(" ");
     const age = h < 1 ? "under an hour" : h < 48 ? `${Math.floor(h)} hour${Math.floor(h) === 1 ? "" : "s"}` : `${Math.floor(h / 24)} days`;
-    return ` The lists were fetched ${age} ago${h > 24 ? ": local-athena ipranges download known-bad tor fetches them again" : ""}.`;
+    return ` The lists were fetched ${age} ago${old ? `: local-athena ipranges download ${old} fetches them again` : ""}.`;
   };
   // geoText is a client's GeoIP info in a few words.
   const geoText = (g) => !g ? "" : [g.country && (g.country_name ? `${g.country_name} (${g.country})` : g.country),
@@ -4212,7 +4214,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (whoisCol) {
         // CloudTrail names an AWS service where it made the call: no address.
         const ip = key === "client_ip" && value != null && value !== "" && !/\.amazonaws\.com$|^AWS Internal$/.test(value) ? String(value) : "";
-        tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...(whoisOn() && !isLabel(ip) ? [whoisButton(ip)] : [])] : [])));
+        tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...lookupButtons(ip)] : [])));
       }
       if (p.mark) p.mark(tr, res, r);
       body.append(tr);
@@ -5147,12 +5149,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   teamDlg.addEventListener("click", (e) => { if (e.target === teamDlg) teamDlg.close(); });
   teamDlg.addEventListener("close", () => { $("team-body").replaceChildren(); }); // the link, if one is on show
   $("team-btn").addEventListener("click", () => openTeam());
-  const RIGHT_LABELS = { sql: "Run SQL", notes: "Add notes", queries: "Save queries", whois: "Whois" };
+  const RIGHT_LABELS = { sql: "Run SQL", notes: "Add notes", queries: "Save queries", whois: "Look up addresses" };
   const RIGHT_TITLES = {
     sql: "Run their own SQL in the SQL view, and download it: read-only (one SELECT), under the same lockdown as yours",
     notes: "Add timeline notes to the charts, and change or delete their own",
     queries: "Save queries everyone sees, and change or delete their own",
-    whois: "Look up who holds a client's address, which sends the address to its internet registry",
+    whois: "Look up who holds a client's address, which sends the address to its internet registry, and with an AbuseIPDB key what is reported of it, which sends it there",
   };
   const fmtDay = (t) => (t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
   async function openTeam(made) {
@@ -5371,7 +5373,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // With the addresses hidden (a line saying addresses), a client is a
   // label. What needs the address itself can't be used on it.
   const isLabel = (v) => /^ip-[0-9a-f]{12}$/.test(String(v));
-  const NO_ADDRESSES = "Whois, countries and networks, the crawler, cloud and known-bad lists, the blocklist and the allowlist's addresses need the real ones, so they can't be used on them.";
+  const NO_ADDRESSES = "Whois, AbuseIPDB, countries and networks, the crawler, cloud and known-bad lists, the blocklist and the allowlist's addresses need the real ones, so they can't be used on them.";
   // The columns with a request's path, by log.
   const REQUEST_PATHS = ["request_url", "path", "url", "uri", "key", "http_url"];
   function hideButton(path, cls = "btn ghost tiny") {
@@ -5592,7 +5594,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function hideFinder(hide, preview) {
     const box = el("section", { class: "hide-find", "aria-label": "Look for personal data" });
     const start = el("button", { class: "btn ghost", type: "button", text: "Look for personal data" });
-    const said = el("p", { class: "muted", role: "status", text: "Finds what looks like names, record numbers, birth dates, e-mail addresses and phone numbers that aren't hidden yet, and suggests a pattern for each." });
+    const said = el("p", { class: "muted", role: "status", text: "Finds what looks like names, record numbers, birth dates, e-mail addresses and phone numbers, and files called by them, that aren't hidden yet, and suggests a pattern for each." });
     const list = el("div");
     box.append(el("div", { class: "row" }, start), said, list);
     let looking = null;
@@ -5658,9 +5660,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ["/search?name&dob", "only these parameters of a path; ?* is its whole query string, /*?* every one there is"],
     ["text MRN-\\d+", "text a regular expression matches, wherever it is: messages, hosts, user agents, paths. With (…) in it, only that part"],
     ["text {email}", "e-mail addresses. Also {ssn}, {phone}, {date}, {name} (two or more capitalised words)"],
+    ["files", "the names of documents, scans, recordings and the like, which often say who they are about, in paths and messages: /documents/{hidden}.pdf"],
     ["strict messages", "of each message, only its fixed wording stays: names, numbers, quoted text and values are hidden"],
     ["field patient_name", "the value under this name: in JSON, name=value, query strings, headers and columns"],
-    ["addresses", "public IP addresses, as one label each. Whois, countries, blocklists and the like need the real ones, and stop working"],
+    ["addresses", "public IP addresses, as one label each. Whois, AbuseIPDB, countries, blocklists and the like need the real ones, and stop working"],
   ];
 
   // hidePreview is what a pattern would hide, from the server's count.
@@ -5708,11 +5711,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   // ---------------------------------------------------------------- whois
-  // Whois asks the address's internet registry who holds it: the one
-  // lookup that sends anything about the logs off this machine, so only
+  // Whois asks the address's internet registry who holds it, and AbuseIPDB
+  // (with a key of whoever runs local-athena) what people reported of it:
+  // the lookups that send anything about the logs off this machine, so only
   // on a click, and only for the person running local-athena or a
   // teammate given the right.
-  const whoisOn = () => !!(info && info.whois && (!info.me || (info.me.can || []).includes("whois")));
+  const whoisOn = () => !!(info && info.whois && can("whois"));
+  const abuseOn = () => !!(info && info.abuseipdb && can("whois"));
+  const lookupButtons = (ip, cls) => isLabel(ip) ? [] : [...(whoisOn() ? [whoisButton(ip, cls)] : []), ...(abuseOn() ? [abuseButton(ip, cls)] : [])];
   const whoisDlg = $("whois-dlg");
   $("whois-close").addEventListener("click", () => whoisDlg.close());
   function whoisButton(ip, cls = "btn ghost tiny") {
@@ -5722,6 +5728,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
   async function openWhois(ip) {
     const body = $("whois-body");
+    $("whois-title").textContent = "Whois";
     body.replaceChildren(el("p", { class: "muted", role: "status", text: `Asking ${ip}'s registry…` }));
     if (!whoisDlg.open) whoisDlg.showModal();
     let r;
@@ -5747,6 +5754,63 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     body.replaceChildren(dl,
       el("p", { class: "muted", text: `From ${r.registry}, ${r.cached ? "kept from a lookup at " + when : "at " + when}. ` +
         "What a registry says is what the holder told it; the abuse contact is where to report what this address did." }));
+  }
+
+  // What AbuseIPDB said of the addresses asked about on this page: a row of
+  // Suspicious clients shows it from then on. Not kept past the page.
+  const abuseSaid = new Map();
+  function abuseButton(ip, cls = "btn ghost tiny") {
+    const b = el("button", { class: cls, type: "button", text: "AbuseIPDB", title: `What people have reported of ${ip}: asks AbuseIPDB, sending it this address` });
+    b.addEventListener("click", (e) => { e.stopPropagation(); openAbuse(ip, b.closest("tr")); });
+    return b;
+  }
+  async function openAbuse(ip, tr) {
+    const body = $("whois-body");
+    $("whois-title").textContent = "AbuseIPDB";
+    body.replaceChildren(el("p", { class: "muted", role: "status", text: `Asking AbuseIPDB about ${ip}…` }));
+    if (!whoisDlg.open) whoisDlg.showModal();
+    let r;
+    try {
+      r = await api("/api/abuseipdb", { ip });
+    } catch (e) {
+      body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    abuseSaid.set(ip, r);
+    if (tr && tr.querySelector("td.wrap")) tagAbuse(tr, r.score, abuseTitle(r));
+    const dl = el("dl", { class: "kv-list whois" });
+    const row = (k, v) => { if (v) dl.append(el("div", { class: "kv" }, el("dt", { text: k }), el("dd", { text: v }))); };
+    row("Address", r.ip);
+    row("Abuse score", `${r.score} of 100`);
+    row("Reports", r.reports ? `${fmtInt(r.reports)} by ${plural(r.users, "person", "people")} in the last ${r.days} days` : `none in the last ${r.days} days`);
+    row("Last reported", r.last && new Date(r.last).toLocaleString());
+    row("Whitelisted", r.allowed && "yes, by AbuseIPDB: such as a search engine's crawler");
+    row("Tor", r.tor && "a Tor exit");
+    row("Used for", r.usage);
+    row("Provider", r.isp);
+    row("Domain", r.domain);
+    row("Host names", (r.hosts || []).join(", "));
+    row("Country", r.country);
+    const when = new Date(r.fetched).toLocaleString();
+    body.replaceChildren(dl,
+      el("p", { class: "muted", text: `From AbuseIPDB, ${r.cached ? "kept from a check at " + when : "at " + when}` + (r.left != null ? `; your key has ${plural(r.left, "check", "checks")} left today` : "") + ". " +
+        "The score is how sure it is that the address is abusive, from what its members report: a lead, not proof. An address can change hands, or be shared by many people." }),
+      el("p", {}, el("a", { href: "https://www.abuseipdb.com/check/" + encodeURIComponent(r.ip), target: "_blank", rel: "noopener noreferrer", text: "The reports, on abuseipdb.com" })));
+  }
+  const abuseTitle = (r) => `AbuseIPDB's score for it is ${r.score} of 100: ` + (r.reports ? `${plural(r.reports, "report", "reports")} in the last ${r.days} days` : `no reports in the last ${r.days} days`);
+  // markAbuse flags a suspicious client AbuseIPDB lists, or said something
+  // of when it was asked about here.
+  function markAbuse(tr, res, r) {
+    const said = abuseSaid.get(String(r[res.columns.indexOf("client_ip")]));
+    if (said) return tagAbuse(tr, said.score, abuseTitle(said));
+    const on = /\bAbuseIPDB(?: score (\d+))?/.exec(String(r[res.columns.indexOf("listed")] || ""));
+    if (on) tagAbuse(tr, on[1] == null ? null : Number(on[1]), "On AbuseIPDB's list of the addresses people reported most" + (on[1] == null ? "" : `, with a score of ${on[1]} of 100`));
+  }
+  function tagAbuse(tr, score, title) {
+    const why = tr.querySelector("td.wrap") || tr.cells[0];
+    const old = why.querySelector(".abuse-tag");
+    const tag = el("span", { class: "abuse-tag" + (score != null && score < 25 ? " low" : ""), text: score == null ? "AbuseIPDB" : `AbuseIPDB ${score}`, title });
+    if (old) old.replaceWith(tag); else why.prepend(tag, " ");
   }
 
   // Preview a --keep: where it would cut the logs here, and how many rows
@@ -6778,7 +6842,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const who = traceWho(d);
     const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${who ? " · " + who : ""}`, d.request.sql);
     if (d.client) req.querySelector(".panel-head").append(clientButton(String(d.client), "btn ghost small"));
-    if (d.client && whoisOn() && !isLabel(d.client)) req.querySelector(".panel-head").append(whoisButton(String(d.client), "btn ghost small"));
+    if (d.client) req.querySelector(".panel-head").append(...lookupButtons(String(d.client), "btn ghost small"));
     const path = canHide() && REQUEST_PATHS.map((c) => row[res.columns.indexOf(c)]).find(Boolean);
     if (canHideThis(path)) req.querySelector(".panel-head").append(hideButton(String(path), "btn ghost small"));
     for (const text of traceWarnings(d)) req.append(el("p", { class: "trace-warn", role: "note", text }));
@@ -7054,7 +7118,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // What the address is.
     const who = [d.geo ? geoText(d.geo) : "", d.cloud, d.crawler && `a ${d.crawler} crawler address`, d.tor && "a Tor exit"].filter(Boolean).join(" · ");
     const head = tracePanel(`Client ${d.client}`, who);
-    if (whoisOn() && !isLabel(d.client)) head.querySelector(".panel-head").append(whoisButton(d.client, "btn ghost small"));
+    head.querySelector(".panel-head").append(...lookupButtons(d.client, "btn ghost small"));
     if (d.bad) head.append(el("p", { class: "trace-warn", role: "note", text: `On a known-bad list: ${d.bad}.` }));
     if (d.allowlisted) head.append(el("p", { class: "panel-hint", text: `On the allowlist (line ${d.allowlisted})${d.allow_some ? ", for some of its requests" : ""}: the security panels leave it out.` }));
     head.append(el("p", { class: "panel-hint", text: d.sources.length ?
