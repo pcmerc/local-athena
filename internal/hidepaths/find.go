@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/pcmerc/local-athena/internal/filenames"
+	"github.com/pcmerc/local-athena/internal/people"
+	"github.com/pcmerc/local-athena/internal/vocab"
 )
 
 // Finding what a file of patterns should have in it: Find looks through a
@@ -53,7 +55,7 @@ type catalog struct {
 	labels map[string]labelPick // words that say what is after them
 	search map[string]int       // parameters with what someone searched for
 
-	email, ssn, phone, birth, person, title, name, files, prefix, strict int
+	email, ssn, phone, birth, person, title, name, names, files, prefix, strict int
 
 	emailRe, ssnRe, phoneRe                  *textRule // what the lines hide
 	aSSN, aPhone, birthRe, personRe, titleRe *regexp.Regexp
@@ -106,6 +108,7 @@ var finds = sync.OnceValue(func() *catalog {
 	c.birthRe, c.personRe, c.titleRe = text("^"+births), text("^"+names), text("^"+titles)
 
 	c.files = add("files", "personal data in the names of files", true)
+	c.names = add("names", "people's names, also in paths and joined, as Jane_Roe", true)
 
 	field := func(what string, sure bool, is func(string) bool, names string) {
 		for _, n := range strings.Fields(names) {
@@ -278,6 +281,9 @@ func (s *search) text(v string, inURL bool) {
 	v = s.looks(v)
 	if !inURL {
 		v = s.pairs(v)
+		if (people.Lists{}).CertainText(v) {
+			s.add(s.c.names)
+		}
 	}
 	s.words(v, inURL)
 }
@@ -489,7 +495,11 @@ func (s *search) url(v string) {
 	}
 	u := split(v)
 	p, _ := decode(u.path)
-	s.text(filenames.Path(p, s.file), true)
+	p = filenames.Path(p, s.file)
+	if (people.Lists{}).Certain(p) {
+		s.add(s.c.names)
+	}
+	s.text(p, true)
 	if u.hasQuery {
 		s.query(u.query)
 	}
@@ -512,6 +522,9 @@ func (s *search) query(q string) {
 			continue
 		}
 		v = filenames.Value(v, s.file)
+		if (people.Lists{}).Certain(v) {
+			s.add(s.c.names)
+		}
 		s.any(v, 1)
 		if i, ok := s.c.search[name(k)]; ok && !blank(v) && len(v) <= 100 && unusual(v) {
 			s.add(i)
@@ -613,14 +626,16 @@ func (s *search) words(v string, inURL bool) {
 		if nameish {
 			f := plainRules.know(w)
 			known = f != 0
-			nameish = f&isWordy == 0 && !brands[strings.ToLower(w)] || f&isName != 0 && f&isWeak == 0
+			nameish = f&isWordy == 0 && !vocab.Brand(w) || f&isName != 0 && f&isWeak == 0
 		}
 		switch {
 		case !nameish:
 			cap2 = -1
 		case cap2 >= 0 && (v[last:from] == " " || v[last:from] == ", "):
 			if (unknown || !known) && wholeName.MatchString(v[cap2:i]) {
-				s.add(s.c.name)
+				if !(people.Lists{}).CertainText(v[cap2:i]) {
+					s.add(s.c.name)
+				}
 				cap2 = -1
 				break
 			}
@@ -716,19 +731,6 @@ var technical = func() map[string]bool {
 	return m
 }()
 
-// brands are names logs have next to each other that aren't people's.
-var brands = func() map[string]bool {
-	m := map[string]bool{}
-	for _, w := range strings.Fields(`amazon android apple chrome chromium edge firefox gecko khtml mozilla opera safari ubuntu debian fedora centos alpine intel nvidia oracle ibm cisco vmware
-		openjdk hotspot temurin corretto graalvm jetty catalina coyote hikari hibernate jackson netty spring tomcat django flask celery gunicorn uvicorn werkzeug sidekiq puma
-		stripe twilio sendgrid datadog splunk grafana prometheus okta auth cognito salesforce zendesk shopify paypal visa mastercard
-		monday tuesday wednesday thursday friday saturday sunday january february march april june july august september october november december
-		united states kingdom america europe africa asia pacific york angeles francisco virginia oregon ohio california ireland frankfurt singapore tokyo sydney mumbai inc llc ltd gmbh corp corporation`) {
-		m[w] = true
-	}
-	return m
-}()
-
 // ---- what values are ----------------------------------------------------
 
 // blank is a value that says nothing: none, or hidden already.
@@ -778,7 +780,7 @@ func looksName(v string) bool {
 // least isn't a word that logs use, or is a name too.
 func namely(v string) bool {
 	for _, w := range strings.FieldsFunc(v, func(r rune) bool { return !unicode.IsLetter(r) && r != '\'' && r != '’' }) {
-		if f := plainRules.know(w); len(w) > 1 && (f&isWordy == 0 && !brands[strings.ToLower(w)] || f&isFirst != 0) {
+		if f := plainRules.know(w); len(w) > 1 && (f&isWordy == 0 && !vocab.Brand(w) || f&isFirst != 0) {
 			return true
 		}
 	}
@@ -791,7 +793,7 @@ func someone(v string) bool { return looksName(v) || len(v) <= 60 && hasDigits(3
 // unusual is whether a word of v isn't one that logs use.
 func unusual(v string) bool {
 	for _, w := range strings.FieldsFunc(v, func(r rune) bool { return !unicode.IsLetter(r) }) {
-		if utf8.RuneCountInString(w) >= 3 && plainRules.know(w) == 0 && !brands[strings.ToLower(w)] {
+		if utf8.RuneCountInString(w) >= 3 && plainRules.know(w) == 0 && !vocab.Brand(w) {
 			return true
 		}
 	}

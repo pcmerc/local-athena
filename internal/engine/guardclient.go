@@ -27,6 +27,9 @@ const (
 	guardType    = "CASE WHEN regexp_full_match(type, '[A-Za-z0-9:/&!._ -]{1,120}') THEN type ELSE kind END"
 )
 
+// HasFindings reports whether there is a table of findings.
+func (e *Engine) HasFindings() bool { return len(e.findingTables()) > 0 }
+
 // findingTables are the tables of findings there are, GuardDuty's first.
 func (e *Engine) findingTables() []*tableSet {
 	var out []*tableSet

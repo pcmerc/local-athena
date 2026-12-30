@@ -976,6 +976,7 @@ ORDER BY bucket`
 // dashboard is Dashboard, or with stream, DashboardStream.
 func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *dashStream) (*Dashboard, error) {
 	started := time.Now()
+	e.refreshClosings(ctx, false)
 	sc, err := e.scope(ctx, req)
 	if err != nil {
 		return nil, err

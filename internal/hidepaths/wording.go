@@ -1,15 +1,14 @@
 package hidepaths
 
 import (
-	"crypto/sha256"
-	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"regexp"
 	"strings"
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/pcmerc/local-athena/internal/vocab"
 )
 
 // Strict messages: of what a program wrote in its log only the wording is
@@ -19,114 +18,28 @@ import (
 // lines), and all else is hidden, with every number, path, quoted text and
 // value.
 
-//go:embed words.txt
-var wordsTxt string
-
-//go:embed names.txt
-var namesTxt string
-
 // wordingVersion changes when the code below shows more or less of the same
 // text, as a change of the lists does by itself.
 const wordingVersion = "1"
 
 // What is known of a word.
 const (
-	isWordy = 1 << iota // logs use it
-	isName              // it is a surname or a first name too
-	isFirst             // it is a first name too
-	isWeak              // as a name it is rare: only where it reads as one
-	isNever             // it is a name, and only looks like a word
+	isWordy = vocab.Wordy
+	isName  = vocab.Name
+	isFirst = vocab.First
+	isWeak  = vocab.Weak
+	isNever = vocab.Never
 )
 
-// vocabulary is the lists; its sum tells one version of them from another.
-var vocabulary = sync.OnceValue(func() (v struct {
-	flags map[string]byte
-	sum   string
-}) {
-	v.flags = map[string]byte{}
-	marks := map[byte]byte{'!': isName | isFirst, '~': isName | isWeak, '-': isNever}
-	add := func(text string, plain byte) {
-		for line := range strings.Lines(text) {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "#") {
-				continue
-			}
-			f := plain
-			if line != "" && marks[line[0]] != 0 {
-				f, line = marks[line[0]], line[1:]
-			}
-			for _, w := range strings.Fields(line) {
-				v.flags[w] |= f
-			}
-		}
-	}
-	add(wordsTxt, isWordy)
-	add(namesTxt, isName)
-	h := sha256.Sum256([]byte(wordingVersion + "\n" + wordsTxt + "\n" + namesTxt))
-	v.sum = hex.EncodeToString(h[:6])
-	return v
-})
-
 // maxWord is the longest word looked up.
-const maxWord = 32
+const maxWord = vocab.MaxWord
+
+// vocabularySum tells one version of what is shown from another.
+var vocabularySum = sync.OnceValue(func() string { return vocab.Sum(wordingVersion) })
 
 // know is what is known of a word, whichever way it is written, and with
 // an ending: failed, retries, stopping.
-func (r *Rules) know(w string) byte {
-	if len(w) > maxWord {
-		return 0
-	}
-	w = strings.ToLower(w)
-	if r.own[w] {
-		return isWordy
-	}
-	flags := vocabulary().flags
-	f := flags[w]
-	switch {
-	case f&isNever != 0:
-		return 0
-	case f&isWordy != 0 || len(w) < 4:
-		return f
-	}
-	try := func(base string) bool {
-		if len(base) < 3 && base != "go" && base != "do" {
-			return false
-		}
-		if r.own[base] {
-			f = isWordy
-			return true
-		}
-		b := flags[base]
-		if b&isWordy != 0 {
-			if f&isName == 0 {
-				f |= b &^ isFirst // Graces isn't one
-			}
-			f |= isWordy
-		}
-		return b&isWordy != 0
-	}
-	for _, end := range [...]string{"ing", "ed", "ly", "es", "s"} {
-		base, ok := strings.CutSuffix(w, end)
-		if !ok {
-			continue
-		}
-		n := len(base)
-		switch {
-		case try(base):
-			return f
-		case end == "s" || n < 2:
-		case (end == "es" || end == "ed") && base[n-1] == 'i' && try(base[:n-1]+"y"): // retries
-			return f
-		case end == "ly" && base[n-1] == 'i' && try(base[:n-1]+"y"): // temporarily
-			return f
-		case end == "ing" || end == "ed":
-			if try(base+"e") || base[n-1] == base[n-2] && try(base[:n-1]) { // storing, stopped
-				return f
-			}
-		}
-	}
-	return f
-}
+func (r *Rules) know(w string) vocab.Flags { return vocab.Know(w, r.own) }
 
 // Names that values are shown under, without punctuation and in small
 // letters, when the value is one such a name should have.
@@ -234,7 +147,7 @@ func (r *Rules) shownValue(key, v string) bool {
 type bit struct {
 	text string
 	kind bitKind
-	know byte
+	know vocab.Flags
 	cap  bool // starts with a capital
 	head bool // at the start of a sentence, as far as can be told
 	// after is the name it is the value of, with a colon or = between.

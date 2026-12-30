@@ -962,7 +962,7 @@ LIMIT 50`, "{group}", b.group))
 		e.withClosings(p.Result)
 	}
 	if p := d.Panels["findings"]; p != nil && hasFindings(b.kind) && e.ClosedProblem() != "" {
-		p.Note = "The findings closed here before can't be read, so they count as open: the terminal says why."
+		p.Note = "The file of the findings closed here can't be read: they may count as open, and none can be closed. Start local-athena again, and the terminal says why."
 	}
 	d.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	return d, nil

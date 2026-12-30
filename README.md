@@ -1256,7 +1256,7 @@ local-athena digest s3://my-bucket/AWSLogs/... --since 3d --day 'yesterday Europ
 - It names addresses and callers, as the daily one does. **`--redact`** makes one
   to pass on: addresses, callers, account IDs and access keys are
   [labels](#redacted-copies) such as `client-7f3a9c21`, the same ones as in every
-  other redacted copy, and paths are patterns without the names of files.
+  other redacted copy, and paths are patterns without the names of files and people.
 - It works next to a [web UI that is open](#commands-while-the-web-ui-is-open).
   With Docker Compose:
   `docker compose run --rm -T local-athena digest --day yesterday`.
@@ -2451,6 +2451,10 @@ share say *redacted* while it is on.
   `/documents/Jane_Roe_EEG%2012-17.pdf` is `/documents/{file}.pdf`. So is any
   other part of a path with a space in it. [Which files](#the-names-of-files)
   that is about.
+- **People's names in a path, or joined in a message**, are `{person}`:
+  `/clinics/Jane_Roe/scans` is `/clinics/{person}/scans`. [How it tells
+  one](#peoples-names), and what it misses. A name written as *Jane Roe* in a message
+  stays: hide those with `names`.
 - Reports leave out each panel's SQL (it holds the filters' values), and
   folders on this computer show only their last name.
 - A report [kept with an alert](#a-report-with-each-alert) is as it was made,
@@ -4385,12 +4389,14 @@ text patient (\w+ \w+)          # with ( ) in it, only what is in them
 text {email}                    # ready-made: {email}, {ssn}, {phone}, {date}, {name}
 field patient_name dob mrn      # the value under a name, wherever it has one
 files                           # the names of the files people upload
+names                           # people's names, also joined: Jane_Roe
 addresses                       # public IP addresses, as labels
 ```
 
 - **`text`** takes a [regular expression](https://github.com/google/re2/wiki/Syntax),
   in any case. `{name}` is two or more words that start with a capital, so it
-  hides `Jane Doe`, and `Internal Server Error` too. `{date}` and `{phone}` are
+  hides `Jane Doe`, and `Internal Server Error` too; [`names`](#peoples-names) knows
+  the two apart. `{date}` and `{phone}` are
   guesses of the same kind: preview them. For digits alone, say where they end:
   `\b\d{8}\b`, not `\d{8}`, which would also match inside longer numbers.
 - **`field`** hides a value by the name it is under: `"patient_name": "…"` in
@@ -4399,6 +4405,8 @@ addresses                       # public IP addresses, as labels
   case don't matter: `field patient_name` hides `patientName` and `patient-name`.
 - **`files`** hides [the names of files](#the-names-of-files) and keeps their
   endings: `/documents/{hidden}.pdf`.
+- **`names`** hides [people's names](#peoples-names), told by a list of names, in
+  folders and text: `/clinics/{hidden}/scans`.
 - **`addresses`** gives each public address one label, `ip-7f3a9c21b04d`, in
   every log, column and message. The same address always has the same label, so
   Top clients, Suspicious clients, traces, filters and a client's page still
@@ -4456,10 +4464,71 @@ the name shown.
 It doesn't hide a file's name without an ending in a message (*opened Jane Roe EEG*), nor
 one with an ending it doesn't know: for those write a pattern, such as `/**/{name}.xyz`,
 or [`text`](#hidden-text-and-addresses). A folder that is itself called by a patient's
-name, without a space, needs a [path pattern](#hidden-paths): `/patients/*`.
+name, without a space, is for [`names`](#peoples-names), next.
 [`local-athena hide`](#finding-what-to-hide) and **Hide…** suggest `files` where the logs
 have such names. [Redacted copies](#redacted-copies) leave the names out whether or not
 the line is there.
+
+### People's names
+
+Apps put people's names in more places than files, and join them in many ways. The
+line `names` hides them:
+
+```bash
+# ~/.config/local-athena/hide-paths.txt
+names
+```
+
+| In the logs | Is stored as |
+|---|---|
+| `/clinics/77/Jane_Roe/scans` | `/clinics/77/{hidden}/scans` |
+| `/clinics/77/roe-jane/3`, `/clinics/77/JaneRoe/3`, `/clinics/77/ROE%5EJANE/3` | `/clinics/77/{hidden}/3` |
+| `/clinics/Roe/Jane` | `/clinics/{hidden}/{hidden}` |
+| `/find?who=Roe%2C+Jane` | `/find?who={hidden}` |
+| `opened the chart of Jane Roe` | `opened the chart of {hidden}` |
+| `{"user": "jane.roe"}` | `{"user": "{hidden}"}` |
+
+It works like the other lines: in every log, before anything is stored. It tells a
+name by two lists, of 5,700 first names and 9,000 surnames, by the capitals, and by
+words that logs are full of not being names:
+
+- **Two names next to each other** are somebody, however they are joined or written,
+  and also when only one of them is on a list and the other is a word it doesn't know.
+- In **a part of a path, or a word joined with `_` or `-`**, one name with a capital is
+  enough: `Roe_EEG_2024`. All of that part is hidden, but for a file's ending.
+- **An initial and a surname** are too: `J_Roe`, `JRoe`, and `j.roe` when the surname is
+  on a list. `jroe` isn't.
+
+**What it misses.** It is a guess, made to hide when in doubt, and not a promise. Of
+20,000 names drawn as they are spread in the United States, it missed 0.1% written as
+`Jane_Roe`, 0.3% as `Jane Roe` in a message, 0.5% in capitals, 1.5% as `jane-roe`, 2.6%
+as `JaneRoe`, 5% as two folders and a third as `j.roe`. It misses more of the names that
+are rare there. And it leaves alone, on purpose:
+
+- **one name by itself**, `/clinics/Roe/` or *opened by Roe*: write
+  [`/clinics/*`](#hidden-paths), or [`text patient (\w+)`](#hidden-text-and-addresses);
+- two names in small letters with a space between them **in a message**: *chart of jane
+  roe*. In a path or a query string it hides those;
+- names in letters other than the Latin ones.
+
+So where patients have their own folder, `/patients/*` is the surer line, and
+[`strict messages`](#only-the-wording-of-messages) is for messages. `names` is for the
+places you didn't think of.
+
+**What it hides by mistake.** In local-athena's sample logs, nothing. A product or a
+place called like a person can be hidden (`Isaac_Newton_Prize`, `New_Roman`): **Preview**
+in **Hide…** shows what it would hide in your logs. Name the words that aren't people
+after `words`, and it leaves them alone:
+
+```bash
+names
+words carmen roman
+```
+
+[`local-athena hide`](#finding-what-to-hide) and **Hide…** suggest `names` where the logs
+have a first name and a surname together, both on the lists. [Redacted
+copies](#redacted-copies) have `{person}` for a name in a path or a joined word whether
+or not the line is there.
 
 ### Only the wording of messages
 
@@ -4564,7 +4633,8 @@ hide; **Hide the chosen** adds them together, so that the logs are read again on
   record, member and claim numbers after a word that says so, patients and the
   like in paths, names under such fields as `patient_name` or `last_name`, names
   after *patient* or *Dr*, [files](#the-names-of-files) called by what may be
-  somebody's name or number, and words that look like a person's name.
+  somebody's name or number, [people's names](#peoples-names) on its lists, and
+  other words that look like one.
 - What is likely personal data is on. What may be something else (a product's
   name, a build's number, a search) is commented out, or unticked: look at it
   first.
@@ -4604,7 +4674,8 @@ Alert unhidden: what looks like personal data isn't hidden: patients in paths (p
 
 - It looks where `hide` does, in every table and column with text in it, but tells
   only of what is likely personal data: the lines that `hide` leaves on, not those it
-  comments out. A name on its own in a message isn't told of.
+  comments out. Of names in a message it tells when first and last are both names people
+  have (*Zelda Quimby*), not when one of them could be anything.
 - The message has the kind, the columns and how many lines, and **nothing of what
   was found**, as it goes to chats and mailboxes. For the same reason no
   [report](#a-report-with-each-alert) is attached.
@@ -6047,6 +6118,14 @@ closes it here, with a note of why if you like.
   when it is seen again after you closed it, unless you tick *Keep it closed when it is
   seen again*: for your own scanner, say. A failed check, a vulnerability or a file with
   sensitive data is still there tomorrow, so seeing it again doesn't open it.
+- To close **many at once**, the same dialog has *All N of this type* and *All N on this
+  resource*, with what they are and how many are high or critical; **Close…** on a row of
+  the lists of types, vulnerabilities and resources does it from there. It counts every
+  open one in the logs you have loaded, not only those in the range on show. If others
+  came in since it counted, it closes nothing and shows you the new number. **Open
+  again** on one of them offers to open all that were closed together. A type or
+  resource with something [hidden](#hidden-paths) in its name isn't offered: others can
+  read the same, so close those one by one.
 - A GuardDuty finding that Security Hub has too is closed in both.
 - **AWS isn't told**: local-athena only reads. Archive or suppress it there as well, so
   that others see it is dealt with.
@@ -6057,6 +6136,52 @@ closes it here, with a note of why if you like.
   [`--encrypt-cache`](#encrypting-the-cache) it is encrypted.
 - Closing one is for the owner's link: in [team mode](#team-mode) teammates see what is
   closed but can't close or open any.
+
+#### Closing findings from the terminal
+
+`local-athena findings` lists what is open, the most serious first, and
+`findings close` closes all that meet every flag you give it. It shows them and asks
+first:
+
+```bash
+local-athena findings ./logs
+local-athena findings ./logs --kind vulnerability --severity critical,high
+local-athena findings close ./logs --type CVE-2026-12345 --note 'patched on Monday'
+local-athena findings close ./logs --resource i-0abc123 --note 'our own pen test' --keep-closed
+```
+
+```text
+Close 14 findings (14 vulnerabilities; 14 high or critical) on 14 resources? [y/N] y
+Closed 14 findings (14 vulnerabilities; 14 high or critical) on 14 resources, as batch 3f2a91c0.
+To take it back: local-athena findings reopen <the same sources> --batch 3f2a91c0
+```
+
+| Flag | Which findings |
+| --- | --- |
+| `--type` | of this type, as it is listed: a GuardDuty type, a control such as `S3.8`, a CVE number |
+| `--resource` | on this instance, bucket or whatever else it is about; for access keys, whose they are |
+| `--kind` | `threat`, `sensitive data`, `exposure`, `vulnerability`, `posture` (failed checks) or `other` |
+| `--severity` | of these levels, comma-separated: `critical`, `high`, `medium`, `low`, `informational` |
+| `--id` | this one; give it again for more. `--format json` lists the IDs whole |
+| `--batch` | with `--closed` or `reopen`: those that were closed together |
+
+- `--note` says why, and `--keep-closed` leaves a threat closed when it is seen again.
+- `findings --closed` lists what was closed here, and `findings reopen` opens those you
+  say again, by the same flags.
+- `--yes` closes or opens them without asking, for a script. Without it and without a
+  terminal to ask in, nothing changes.
+- Give it the **same sources as the web UI**: what is closed is kept for those. The web
+  UI can be open meanwhile, and has the change within moments. With an
+  [encrypted cache](#encrypting-the-cache), add `--encrypt-cache` here too.
+- `--redact` lists them with labels in place of account numbers and people's names, and
+  `--format json` prints everything, titles too.
+- With Docker Compose: `docker compose run --rm local-athena findings close --type CVE-2026-12345`.
+  With `docker run`, use the same logs and volume as for the web UI:
+
+  ```bash
+  docker run --rm -it -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+    ghcr.io/pcmerc/local-athena findings close --type CVE-2026-12345
+  ```
 
 In SQL, `finding_closed(id, severity_level, last_seen)` says whether one is closed here,
 in either table:
@@ -6199,7 +6324,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--sso-url` | the team address | with `--sso-issuer`: the team address as browsers reach it to sign in, if it isn't `--team-url`; its `sso/callback` is the redirect URI |
 | `--sso-verified-claim` | `email_verified` | with `--sso-issuer`: the ID token claim that says the address is verified (Entra ID: `xms_edov`) |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
-| `--redact` | off | redact what `-e`, `--repl`, `export`, `report`, `digest`, `compare` and `trace` write, as the browser's [redacted copies](#redacted-copies) are |
+| `--redact` | off | redact what `-e`, `--repl`, `export`, `report`, `digest`, `findings`, `compare` and `trace` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
 | `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price`, `--waf-price`, `--logs-price`, `--lambda-price`, `--tgw-price`, `--lattice-price`, `--netfw-price`, `--resolver-price`, `--nat-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out); `REQUESTS` (a million) for WAF, then if you like `,WEBACL,RESOURCE` (a month, an hour); `GB` for CloudWatch Logs; `REQUESTS,GB-SECOND` (a million, one) for Lambda; `ATTACHMENT,GB` (an hour, one) for Transit Gateway; `SERVICE,GB,REQUESTS` (an hour, one, a million) for VPC Lattice; `ENDPOINT,GB` for Network Firewall, then if you like `,INSPECTION` (an endpoint an hour); `INTERFACE,QUERIES,FIREWALL` (an hour, a million each) for Route 53 Resolver; `HOUR,GB` for a NAT gateway, then if you like `,CROSS` (a GB each way between Availability Zones) |
@@ -6242,7 +6367,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, what got through, record walking, bulk downloads, attack attempts, login abuse, the blocklist, their alerts, the digest) leave out; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to turn it off |
-| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, [`files`](#the-names-of-files), `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |
+| `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, [`files`](#the-names-of-files), [`names`](#peoples-names), `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |
 | `--keep-downloads` | off | keep the logs downloaded from S3 and CloudWatch Logs though something is hidden, which they still have; otherwise they are [deleted once read](#downloads-with-something-hidden) |
 | `--sources` | | a file of sources, one a line, read after the command line's (`#` lines skipped); see [Several AWS accounts in one run](#several-aws-accounts-in-one-run) |
 | `--profile`, `--region` | `AWS_PROFILE` or default; the profile's region, or the bucket's | AWS access for `s3://` and `cloudwatch:` sources without `?profile=` or `?region=` of their own; `--region` is where the log groups are (a bucket's region is found by itself) |
@@ -6267,7 +6392,7 @@ web UI has it is [below](#commands-while-the-web-ui-is-open).
 ### Commands while the web UI is open
 
 The web UI keeps its cache open for as long as it runs. `report`, `digest`, `compare`,
-`trace`, `check`, `backtest`, `cost`, `export`, `routes`, `replay`, `-e` and `--repl` on
+`trace`, `findings`, `check`, `backtest`, `cost`, `export`, `routes`, `replay`, `-e` and `--repl` on
 the same logs then read a copy of it, so a scheduled report works next to a
 running `--follow`:
 
@@ -6282,7 +6407,9 @@ Another local-athena has this cache open, so this one reads a copy of it (30.5 M
 
 - The copy is taken while the other one isn't writing, and holds what it has
   imported; logs that came since are read as on any run. What the command
-  imports stays in its copy: the web UI's cache isn't touched.
+  imports stays in its copy: the web UI's cache isn't touched. Findings that
+  [`findings close`](#closing-findings-from-the-terminal) closes are closed in the
+  web UI too.
 - It sits in the cache folder for as long as the command runs, so it needs
   room for the cache a second time. One that a killed command left behind
   goes at a later start. A copy of an [encrypted
@@ -6869,6 +6996,7 @@ What it's built from keeps its own license:
 |---|---|
 | ua-parser's rules, bundled in `internal/useragent` | Apache License 2.0 (`LICENSE-uap-core`) |
 | DuckDB and the Go modules it links (see `go.mod`) | MIT, BSD, ISC or Apache License 2.0, each its own |
+| The US Census Bureau's lists of names of 1990, part of `internal/people` | in the public domain |
 | DB-IP's geolocation data, which `geoip download` fetches (not bundled) | CC BY 4.0 |
 
 All of these can be combined with GPLv3.

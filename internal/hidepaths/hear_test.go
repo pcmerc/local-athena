@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// people are made up, and on no list.
-var people = strings.Fields("quimby zelda frobish wexlar jorund thaddea ombrose kestwin vandrel pellworth ruskov ilmarie")
+// persons are made up, and on no list.
+var persons = strings.Fields("quimby zelda frobish wexlar jorund thaddea ombrose kestwin vandrel pellworth ruskov ilmarie")
 
 // listen is what an ear hears of these messages, each said times over with
 // its %s somebody else each time and its %d a number.
@@ -31,7 +31,7 @@ func listen(t *testing.T, rules string, times int, messages ...string) Heard {
 				}
 				switch m[j] {
 				case 's':
-					args = append(args, people[n%len(people)])
+					args = append(args, persons[n%len(persons)])
 					n++
 				case 'd':
 					args = append(args, 1000+i*37)
@@ -64,11 +64,11 @@ func TestEar(t *testing.T) {
 		others             int
 		messages           []string
 	}{
-		{"the same each time, and people", "orbitdb 24", "", len(people), []string{"saved to orbitdb for %s in %d ms"}},
-		{"several places", "falcond 24, orbitdb 24", "", len(people), []string{"orbitdb: saved chart %d for %s, told falcond"}},
+		{"the same each time, and persons", "orbitdb 24", "", len(persons), []string{"saved to orbitdb for %s in %d ms"}},
+		{"several places", "falcond 24, orbitdb 24", "", len(persons), []string{"orbitdb: saved chart %d for %s, told falcond"}},
 		{"in the code's names", "frob 48, zqx 48, orbit 24", "", 0, []string{
 			"ZqxFrobException in com.orbit.shop.OrderService", "request_zqx_total=%d frobHandler failed"}},
-		{"JSON", "falcond 24, orbit 24, shardz 24", "", len(people), []string{
+		{"JSON", "falcond 24, orbit 24, shardz 24", "", len(persons), []string{
 			`{"level":"info","orbitId":%d,"msg":"falcond saved %s","order":{"shardz":%d}}`}},
 		{"JSON in text", "orbit 24, zqx 24", "", 0, []string{`got {"zqxCount":%d,"msg":"orbit up"} back`}},
 		{"a capital in the middle", "", "falcon 24", 0, []string{"Connected to Falcon in %d ms"}},
@@ -84,7 +84,7 @@ func TestEar(t *testing.T) {
 		{"in the code after patient", "", "", 1, []string{"saved patient_quimby again"}},
 		{"what stays hidden", "", "", 0, []string{"name=quimby 'orbitdb' /srv/orbitdb http://orbitdb/x jane@orbitdb.example ab12cd34ef x9y8z7"}},
 		{"too short", "", "", 0, []string{"told zq of it"}},
-		{"changes", "", "", len(people), []string{"saved %s now"}},
+		{"changes", "", "", len(persons), []string{"saved %s now"}},
 	} {
 		h := listen(t, "strict messages", 24, c.messages...)
 		if got := wordsOf(h, true); got != c.fixed {
@@ -105,14 +105,14 @@ func TestEarFew(t *testing.T) {
 	r := rulesOf(t, "strict messages").WithEar(e)
 	for i := range 120 {
 		r.Value(Said, "", "calling "+[]string{"falcond", "orbitd", "zqxd"}[i%3]+" now")
-		r.Value(Said, "", "told "+people[i%len(people)]+" of it")
+		r.Value(Said, "", "told "+persons[i%len(persons)]+" of it")
 	}
 	// Fixed in one place and one of many in another: may be somebody.
 	for range 30 {
 		r.Value(Said, "", "chart quimby saved")
 	}
 	h := e.Words()
-	if got, want := wordsOf(h, false), "falcond 40, orbitd 40, quimby 40, zqxd 40"; got != want || wordsOf(h, true) != "" || h.Others != len(people)-1 {
+	if got, want := wordsOf(h, false), "falcond 40, orbitd 40, quimby 40, zqxd 40"; got != want || wordsOf(h, true) != "" || h.Others != len(persons)-1 {
 		t.Errorf("got %+v, want %s", h, want)
 	}
 }

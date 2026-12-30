@@ -87,6 +87,7 @@ Usage:
   local-athena report <source> [flags]                write the web UI's incident report to a file, without a browser
   local-athena compare <source> --at TIME [flags]     how the logs did before and after a deploy or a rule change
   local-athena digest <source> [--day DAY] [flags]    sum up a day of logs, against the day before, with what the security checks found
+  local-athena findings [close | reopen] <source>...   list what GuardDuty and Security Hub found that is open; close all of a type or on a resource
   local-athena trace <source> --id ID [flags]         follow one request through every log, printed or saved as a report
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
@@ -183,8 +184,8 @@ It reads the logs as local-athena always does, through the same cache, so
 --since, --until and --log-format work here too. A table already in DIR is
 left alone unless --overwrite is given, and then only if it is an earlier
 export. --redact writes a redacted copy, as the web UI's are: addresses as
-labels, paths as patterns, no names of uploaded files, user agents or query
-strings.
+labels, paths as patterns, no names of uploaded files or of people in them,
+user agents or query strings.
 
 Examples:
   local-athena export ./logs --to ./parquet
@@ -270,6 +271,7 @@ type cli struct {
 	trace     bool // the trace command: follow one request through the logs, then exit
 	compare   bool // the compare command: the logs before and after a moment, then exit
 	digestNow bool // the digest command: print the summary of a day, then exit
+	findings  bool // the findings command: list, close or reopen findings, then exit
 	exportTo  string
 	overwrite bool
 
@@ -281,6 +283,11 @@ type cli struct {
 	reportCompare, reportExplain, reportAs                                 string
 	traceID, traceTime, traceClient                                        string
 	compareAt, compareWindow, digestDay                                    string
+	findingsDo                                                             string // "" (list them), "close" or "reopen"
+	pick                                                                   engine.FindingPick
+	pickLevels, closeNote                                                  string
+	pickIDs                                                                listFlag
+	closed, keepClosed, yes                                                bool
 	exitCode                                                               bool
 	compression                                                            string
 	tablesOnly                                                             string
@@ -346,7 +353,7 @@ type cli struct {
 // command is whether this run is one of the commands that do one thing and
 // exit, rather than the web UI or the terminal.
 func (c cli) command() bool {
-	return c.check || c.backtest || c.export || c.suggest || c.hide || c.replay || c.cost || c.report || c.trace || c.compare || c.digestNow
+	return c.check || c.backtest || c.export || c.suggest || c.hide || c.replay || c.cost || c.report || c.trace || c.compare || c.digestNow || c.findings
 }
 
 // once is whether this run only reads the logs: it can work beside another
@@ -426,7 +433,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.metrics, "metrics", false, "serve Prometheus metrics at /metrics (web UI only), behind a bearer token of their own that reads nothing else")
 	fs.StringVar(&c.metricsToken, "metrics-token", "", "where /metrics' bearer `token` comes from: env:NAME or a file holding it (default: a new one each run, printed at start); turns on --metrics")
 	fs.BoolVar(&c.athenaCost, "athena-cost", false, "with -e or --repl: after each query, print about what it would cost on Amazon Athena over the same files in S3 (the web UI always shows it)")
-	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl, export, report, digest, trace or compare: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, the names of uploaded files {file}, and user agents, query strings and cookies are left out")
+	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl, export, report, digest, findings, trace or compare: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, the names of uploaded files {file} and people's in them {person}, and user agents, query strings and cookies are left out")
 	fs.Float64Var(&c.athenaPrice, "athena-price", engine.DefaultAthenaPrice, "Athena's `price` in dollars a TB scanned, for the cost estimates (it differs in some regions)")
 	fs.StringVar(&c.albPrice, "alb-price", "", "the ALB `prices` the cost panel and the cost command use, in dollars an hour and an LCU-hour, such as 0.0225,0.008 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
 	fs.StringVar(&c.nlbPrice, "nlb-price", "", "the NLB `prices` the cost command uses, in dollars an hour and an NLCU-hour, such as 0.0225,0.006 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
@@ -588,6 +595,8 @@ func run(args []string) error {
 			return runOrTwo(args[1:], "compare")
 		case "digest":
 			return runMain(args[1:], "digest")
+		case "findings":
+			return runMain(args[1:], "findings")
 		case "cache":
 			return runCache(args[1:])
 		case "notify-test":
@@ -628,9 +637,9 @@ func runOrTwo(args []string, mode string) error {
 }
 
 // runMain runs local-athena in mode: "" (the UI or the terminal), "check",
-// "backtest", "export", "routes", "hide", "replay", "cost", "report", "trace", "compare" or "digest".
+// "backtest", "export", "routes", "hide", "replay", "cost", "report", "trace", "compare", "digest" or "findings".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", hide: mode == "hide", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", compare: mode == "compare", digestNow: mode == "digest"}
+	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", hide: mode == "hide", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", compare: mode == "compare", digestNow: mode == "digest", findings: mode == "findings"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -715,6 +724,14 @@ func runMain(args []string, mode string) error {
 		}
 		c.digestFlags(fs)
 	}
+	if c.findings {
+		fs.Init("local-athena findings", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), findingsUsage)
+			printFlags(fs)
+		}
+		c.findingsFlags(fs)
+	}
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -737,6 +754,9 @@ func runMain(args []string, mode string) error {
 		c.words, pos = true, pos[1:]
 		// It reads the logs afresh, into a cache of its own.
 		c.lazy, c.noCache, c.rebuild = false, false, false
+	}
+	if c.findings && len(pos) > 0 && (pos[0] == "close" || pos[0] == "reopen") { // a folder of that name is ./close
+		c.findingsDo, pos = pos[0], pos[1:]
 	}
 	if src := os.Getenv(envPrefix + "SOURCE"); len(pos) == 0 && src != "" {
 		// The Docker image's /data, unless sources are given.
@@ -871,6 +891,10 @@ func runMain(args []string, mode string) error {
 		}
 	case c.digestNow:
 		if err := checkDigest(c); err != nil {
+			return err
+		}
+	case c.findings:
+		if err := checkFindings(c); err != nil {
 			return err
 		}
 	case c.follow || len(c.alerts) > 0 || c.digest != "" || len(c.notify) > 0:
@@ -1249,6 +1273,8 @@ func runMain(args []string, mode string) error {
 		opts.EventsPath, opts.SilencesPath, opts.ClosedPath = notes+".sealed", notes+".silences.sealed", notes+".closed.sealed"
 		// A web UI may have the encrypted ones open next to a command.
 		opts.LeavePlain = c.once()
+	} else if c.findings && isFile(notes+".closed.sealed") {
+		return errors.New("the findings closed in these logs are encrypted: add --encrypt-cache, as the web UI has it, or those closed there would count as open here. To have them in plain text for good: local-athena cache decrypt")
 	} else if !c.once() && (isFile(notes+".sealed") || isFile(notes+".silences.sealed") || isFile(notes+".closed.sealed")) {
 		eprintln("note: the events, notes, silences and closed findings added with --encrypt-cache are encrypted: this run, without it, doesn't have them. To have them in plain text for good: local-athena cache decrypt")
 	}
@@ -1442,6 +1468,9 @@ func runMain(args []string, mode string) error {
 	}
 	if c.digestNow {
 		return runDigest(ctx, os.Stdout, e, c)
+	}
+	if c.findings {
+		return runFindings(ctx, os.Stdout, e, c, c.askFinding())
 	}
 	if c.backtest {
 		return runBacktest(ctx, os.Stdout, e, c)
@@ -1805,8 +1834,8 @@ func (c cli) costPrices() (*engine.CostPrices, error) {
 
 // checkRedactAndCost checks --redact and --athena-price.
 func checkRedactAndCost(c cli) error {
-	if c.redact && c.execute == "" && !c.repl && !c.export && !c.report && !c.trace && !c.compare && !c.digestNow {
-		return errors.New("--redact is for -e, --repl, export, report, digest, trace and compare: in the web UI, reports, downloads and links have a Redacted choice of their own")
+	if c.redact && c.execute == "" && !c.repl && !c.export && !c.report && !c.trace && !c.compare && !c.digestNow && !c.findings {
+		return errors.New("--redact is for -e, --repl, export, report, digest, findings, trace and compare: in the web UI, reports, downloads and links have a Redacted choice of their own")
 	}
 	if !(c.athenaPrice > 0 && c.athenaPrice <= 1000) {
 		return errors.New("--athena-price: dollars a TB scanned, more than 0 and at most 1000")

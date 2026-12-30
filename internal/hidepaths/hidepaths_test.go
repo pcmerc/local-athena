@@ -361,7 +361,8 @@ func TestSuggest(t *testing.T) {
 		"/patients/123/notes":           "/patients/* /patients/{id}/notes",
 		"/api/v2/patients/{uuid}/notes": "/api/v2/patients/* /api/v2/patients/{id}/notes /api/v2/* /api/*",
 		"/patients/john-smith":          "/patients/*",
-		"/john-smith":                   "/john-smith/* /john-smith",
+		"/john-smith":                   "", // SuggestNames has names
+		"/clinics/John_Smith/scans":     "/clinics/* /clinics/{id}/scans",
 		"/12345":                        "",
 		"/12345/notes":                  "/{id}/notes",
 		"/patients/John%20Smith":        "/patients/*",

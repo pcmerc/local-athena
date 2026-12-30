@@ -73,7 +73,8 @@ func TestUnhiddenAlert(t *testing.T) {
 	log(at(1, "saved chart of zelda@example.org"), // long before the newest
 		at(50, `{"level":"info","msg":"saved","patient":{"name":"Zelda Quimby","mrn":4471829}}`),
 		at(51, `{"level":"info","msg":"saved","patient":{"name":"Zelda Quimby","mrn":4471829}}`),
-		at(52, "Zelda Quimby waved"), // may be anything
+		at(52, "Zelda Qorbin waved"), // may be anything
+		at(53, "Zelda Quimby waved"), // two names there are
 		at(55, "order 7 saved"))
 	web("a", get(50, "/api/patients/55121"), get(51, "/api/patients/55122"), get(52, "/api/orders"), "a line about a call to 617-555-0142")
 
@@ -104,7 +105,7 @@ func TestUnhiddenAlert(t *testing.T) {
 		return strings.Join(out, "\n")
 	}
 	want := `Alert unhidden: what looks like personal data isn't hidden: patients in paths (path, url; 2 lines), phone numbers (lines that couldn't be read; 1 line), in the newest 15 min of logs in web_logs | 2 kinds of it in the newest 15 min of logs
-Alert unhidden: what looks like personal data isn't hidden: what is under patient, whole (fields, message; 2 lines), in the newest 15 min of logs in cloudwatch_logs | 1 kind of it in the newest 15 min of logs`
+Alert unhidden: what looks like personal data isn't hidden: what is under patient, whole (fields, message; 2 lines), people's names, also in paths and joined, as Jane_Roe (message; 1 line), in the newest 15 min of logs in cloudwatch_logs | 2 kinds of it in the newest 15 min of logs`
 	got := messages(e.checkAlerts(ctx, now))
 	if got != want {
 		t.Fatalf("first check:\n%s\nwant\n%s", got, want)
@@ -125,7 +126,7 @@ Alert unhidden: what looks like personal data isn't hidden: what is under patien
 	// A new kind of it, in a line from before the newest that came late.
 	log(at(45, "mail to zelda@example.org"), at(59, "order 8 saved"))
 	reload()
-	want = "Alert unhidden: what looks like personal data isn't hidden: e-mail addresses (message; 1 line), in the newest 19 min of logs in cloudwatch_logs | 2 kinds of it in the newest 19 min of logs"
+	want = "Alert unhidden: what looks like personal data isn't hidden: e-mail addresses (message; 1 line), in the newest 19 min of logs in cloudwatch_logs | 3 kinds of it in the newest 19 min of logs"
 	if got := messages(e.checkAlerts(ctx, now.Add(8*time.Minute))); got != want {
 		t.Errorf("a late line:\n%s\nwant\n%s", got, want)
 	}
@@ -155,7 +156,7 @@ Alert unhidden: what looks like personal data isn't hidden: what is under patien
 	}
 
 	// With all of it hidden, nothing.
-	e = load(t, Options{Source: dir, Hide: hideFile(t, nil, "/**/patients/*", "field patient", "text {phone}", "text {email}")})
+	e = load(t, Options{Source: dir, Hide: hideFile(t, nil, "/**/patients/*", "field patient", "text {phone}", "text {email}", "names")})
 	e.opts.Alerts = []AlertRule{r}
 	if cs := e.checkAlerts(ctx, now); len(cs) != 0 {
 		t.Errorf("hidden: %s", messages(cs))

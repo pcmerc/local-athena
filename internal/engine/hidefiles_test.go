@@ -15,9 +15,9 @@ import (
 	"github.com/pcmerc/local-athena/internal/sample"
 )
 
-// plantFiles puts the name of a file someone uploaded in the paths of logs
-// of every format, and is how many files it is in.
-func plantFiles(t *testing.T, dir string) int {
+// plant puts path in place of /api/ in the logs of every format in dir, and
+// is how many files it is in.
+func plant(t *testing.T, dir, path string) int {
 	t.Helper()
 	planted := 0
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -38,7 +38,7 @@ func plantFiles(t *testing.T, dir string) int {
 				return err
 			}
 		}
-		n := bytes.ReplaceAll(b, []byte("/api/"), []byte("/clinics/Documents/Zelda_Quimby%20Log%2012_17-24.pdf/"))
+		n := bytes.ReplaceAll(b, []byte("/api/"), []byte(path))
 		if bytes.Equal(n, b) {
 			return nil
 		}
@@ -66,11 +66,31 @@ func plantFiles(t *testing.T, dir string) int {
 // any format; without, the search finds them, and a redacted copy of each
 // column that can be shared hasn't them either.
 func TestHideFilesEveryFormat(t *testing.T) {
+	everyFormat(t, "files", "/clinics/Documents/Zelda_Quimby%20Log%2012_17-24.pdf/", "/clinics/Documents/{hidden}.pdf/", "Quimby", "Zelda", "12_17-24")
+}
+
+// The same for names, and people's names as folders and in a query string.
+func TestHideNamesEveryFormat(t *testing.T) {
+	everyFormat(t, "names", "/clinics/Zelda_Quimby/quimby-zelda/ZELDA%5EQUIMBY/", "/clinics/{hidden}/{hidden}/{hidden}/", "quimby", "zelda")
+}
+
+// everyFormat plants path in logs of every format, to be found, hidden with
+// line and redacted: none of what is secret in it is left, in any case.
+func everyFormat(t *testing.T, line, path, shown string, secret ...string) {
+	has := func(s string) string {
+		s = strings.ToLower(s)
+		for _, x := range secret {
+			if strings.Contains(s, strings.ToLower(x)) {
+				return x
+			}
+		}
+		return ""
+	}
 	dir := t.TempDir()
 	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 120, Seed: 5, FilesPerDay: 1, Format: "all"}); err != nil {
 		t.Fatal(err)
 	}
-	if n := plantFiles(t, dir); n < 10 {
+	if n := plant(t, dir, path); n < 10 {
 		t.Fatalf("planted in %d files", n)
 	}
 	for name, o := range map[string]Options{
@@ -79,7 +99,7 @@ func TestHideFilesEveryFormat(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			o.Source, o.Hide = dir, hideFile(t, nil, "files")
+			o.Source, o.Hide = dir, hideFile(t, nil, line)
 			e := load(t, o)
 			// Without the columns that have what someone set up.
 			cols, _ := columnText(t, e)
@@ -90,12 +110,10 @@ func TestHideFilesEveryFormat(t *testing.T) {
 				}
 			}
 			all := b.String()
-			for _, s := range []string{"Quimby", "Zelda", "12_17-24"} {
-				if strings.Contains(all, s) {
-					t.Errorf("%s is in %.400s", s, lineWith(all+"\n", s))
-				}
+			if s := has(all); s != "" {
+				t.Errorf("%s is in %.400s", s, lineWith(strings.ToLower(all)+"\n", strings.ToLower(s)))
 			}
-			if !strings.Contains(all, "/clinics/Documents/{hidden}.pdf/") {
+			if !strings.Contains(all, shown) {
 				t.Error("no path is left to see")
 			}
 		})
@@ -107,18 +125,18 @@ func TestHideFilesEveryFormat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f := findLine(t, r, "files"); !f.Sure || f.Rows == 0 || len(f.Columns) < 10 {
+		if f := findLine(t, r, line); !f.Sure || f.Rows == 0 || len(f.Columns) < 10 {
 			t.Errorf("found %+v", f)
 		}
 		rd, seen := redact.New([]byte("k")), 0
 		for _, l := range strings.Split(allText(t, e), "\n") {
 			at, v, _ := strings.Cut(l, "\t")
-			if !strings.Contains(v, "Quimby") {
+			if has(v) == "" {
 				continue
 			}
 			seen++
 			_, col, _ := strings.Cut(at, ".")
-			if got := rd.Value(redact.ColumnRole(col), v); strings.Contains(got, "Quimby") || strings.Contains(got, "Zelda") {
+			if got := rd.Value(redact.ColumnRole(col), v); has(got) != "" {
 				t.Fatalf("%s redacted is %.400s", at, got)
 			}
 		}

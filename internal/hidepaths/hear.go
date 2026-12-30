@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/pcmerc/local-athena/internal/vocab"
 )
 
 // An Ear hears which words strict messages hides, so that whoever runs
@@ -157,7 +159,7 @@ func suits(w string) bool {
 			return false
 		}
 	}
-	return digits <= 2 && len(w)-digits >= 3 && vocabulary().flags[strings.ToLower(w)]&(isName|isNever) == 0
+	return digits <= 2 && len(w)-digits >= 3 && vocab.Listed(strings.ToLower(w))&(isName|isNever) == 0
 }
 
 func capital(w string) bool { return w != "" && w[0] >= 'A' && w[0] <= 'Z' }
