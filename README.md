@@ -1656,6 +1656,47 @@ Good to know:
   leaves the settings of the web UI (following, alerts to send, the digest,
   team mode…) to it, and takes the rest.
 
+### Hiding personal data with `docker run`
+
+[Hidden](#hidden-paths) paths, names and numbers work in the container as they do
+elsewhere, from a file that it can see. [Draft one](#finding-what-to-hide) from your
+logs, and read it through:
+
+```bash
+docker run --rm -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+  ghcr.io/pcmerc/local-athena hide > hide-paths.txt
+```
+
+Leave out `-t` and `-it` there: with a terminal, Docker puts what the command says of its
+progress into the file too. Then mount the file and name it:
+
+```bash
+docker run --rm -p 127.0.0.1:8642:8642 \
+  -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+  -v "$PWD/hide-paths.txt:/config/hide-paths.txt:ro" \
+  ghcr.io/pcmerc/local-athena --hide-paths /config/hide-paths.txt
+```
+
+The container runs as another user, so when it says `permission denied`, let everyone
+read the file: `chmod 644 hide-paths.txt`.
+
+**Hide…** on the dashboard can't add to a file that is mounted like that. To add patterns
+there, copy the file into the cache volume instead, once:
+
+```bash
+docker run --rm -i -v local-athena-cache:/cache \
+  ghcr.io/pcmerc/local-athena settings replace hide-paths - < hide-paths.txt
+```
+
+From then on it is read at every start with that volume, with no mount and no
+`--hide-paths`. `settings print hide-paths` prints it.
+
+- Use one volume for all of it. The draft reads your logs before anything is hidden, and
+  they are in the cache as they were until the next start with the patterns, which reads
+  them again and [clears the old text](#hidden-paths).
+- For S3, give both commands your credentials in place of the `/data` mount, as above, and
+  the source: `hide s3://my-bucket/AWSLogs/… --since 7d` for the draft.
+
 ### Docker Compose
 
 [`docker-compose.yml`](docker-compose.yml) sets all of that up: the port on
@@ -4540,7 +4581,8 @@ The command looks at every row; the page at up to 2 million of each log, picked 
 all over it, for at most 40 seconds, and says so when it left some out. To add to a
 file you have, use `>>`, not `>`, which empties the file before local-athena reads
 it: `local-athena hide ./logs --hide-paths hide-paths.txt >> hide-paths.txt`.
-`--format json` prints the same for a script.
+`--format json` prints the same for a script. In Docker, the commands are
+[here](#hiding-personal-data-with-docker-run).
 
 ### An alert on personal data
 
