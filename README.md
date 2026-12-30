@@ -22,6 +22,68 @@ are new. Paths and messages that may hold patient data or the like can be
 [kept out of sight](#hidden-paths) from the start, and it can
 [look for what to hide](#finding-what-to-hide).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
+  <img src="docs/images/dashboard-light.png" alt="The dashboard for a day of load balancer logs: requests, error rates, response times and clients at the top, an error budget, and charts with the deploys and changes marked on them">
+</picture>
+
+## What it looks like
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/explain.png"><img src="docs/images/explain.png" alt="Explain a spike: one of three targets was failing its health checks and had 72 of the 77 errors"></a><br>
+      <b><a href="#explain-a-spike">Explain a spike</a></b><br>
+      Drag across a bad stretch of a chart, and it says what stands out: here one failing target had 72 of the 77 errors.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/suspects.png"><img src="docs/images/suspects.png" alt="Suspicious clients: nine addresses, each with a risk score from 15 to 100 and the reasons for it"></a><br>
+      <b><a href="#risk-scores-and-repeat-offenders">Suspicious clients</a></b><br>
+      Scanners, guessed passwords, record walking and slow bots, each with a risk score and the reasons.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/client.png"><img src="docs/images/client.png" alt="The page of one client: a timeline across five logs, its TLS fingerprint and its GuardDuty findings"></a><br>
+      <b><a href="#everything-about-one-client">Everything about one client</a></b><br>
+      One address across every log you have: timeline, fingerprint, findings and requests.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/report.png"><img src="docs/images/report.png" alt="An abuse report about one address, ready to copy, save as a mail or send, with a note for the sender alone above it"></a><br>
+      <b><a href="#reporting-a-client-to-its-network">Report it to its network</a></b><br>
+      A letter to the network's abuse contact with the evidence. Nothing goes out until you say so.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/trace.png"><img src="docs/images/trace.png" alt="One failed request in the load balancer's log, the WAF's log and the application's own log, where a query timed out"></a><br>
+      <b><a href="#following-a-request-into-the-application-logs">Follow one request</a></b><br>
+      From the load balancer through the WAF to the line your application logged when it failed.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/findings.png"><img src="docs/images/findings.png" alt="The GuardDuty dashboard: 16 findings, 5 of them high or critical, on a timeline with the deploys and security group changes"></a><br>
+      <b><a href="#amazon-guardduty-findings">GuardDuty and Security Hub</a></b><br>
+      Findings on a timeline, next to deploys and security group changes from CloudTrail.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/digest.png"><img src="docs/images/digest.png" alt="The digest of one day: requests, errors and their cause, suspicious clients, logins that worked after many failed, and more"></a><br>
+      <b><a href="#a-digest-of-any-day">A digest of any day</a></b><br>
+      What a day's logs had to say, on one page, or sent to you every morning.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/sql.png"><img src="docs/images/sql.png" alt="The SQL editor with a query for errors per hour and its result as a line chart"></a><br>
+      <b><a href="#sql-dialect">SQL when you want it</a></b><br>
+      Panels open in the editor as queries, and results can be charts or CSV files.
+    </td>
+  </tr>
+</table>
+
+Click a picture to see it full size. They all show made-up logs, which you can
+[make yourself](#try-it-without-aws) with `--log-format all`; the network in the
+abuse report is made up too.
+
 ## Install
 
 With [Homebrew](https://brew.sh), on macOS or Linux:
