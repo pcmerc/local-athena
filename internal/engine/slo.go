@@ -211,6 +211,12 @@ func (s SLO) eligibleBad(spec *logformat.Dash) (eligible, bad string) {
 // log entry. The dashboard's filters don't apply: an objective is for the
 // whole table, or its own part of it.
 func (e *Engine) sloStatus(ctx context.Context, t *tableSet, s SLO) (SLOStatus, error) {
+	return e.sloStatusAt(ctx, t, s, time.Time{})
+}
+
+// sloStatusAt is sloStatus as it was at a time: of the logs before it, all
+// of them for the zero time.
+func (e *Engine) sloStatusAt(ctx context.Context, t *tableSet, s SLO, at time.Time) (SLOStatus, error) {
 	st := SLOStatus{SLO: s, Table: t.name, State: "unknown", Burn: []Burn{}}
 	st.Unit, st.GoodIs, _ = s.words()
 	if !s.watches(t) {
@@ -237,11 +243,15 @@ func (e *Engine) sloStatus(ctx context.Context, t *tableSet, s SLO) (SLOStatus, 
 		in := fmt.Sprintf("time > hi - INTERVAL '%d seconds'", int(w/time.Second))
 		cols = append(cols, "count(*) FILTER (WHERE "+in+" AND "+of+")", "count(*) FILTER (WHERE "+in+" AND "+bad+")")
 	}
+	before := ""
+	if !at.IsZero() {
+		before = " WHERE time < " + tsLiteral(at)
+	}
 	q := fmt.Sprintf(`WITH newest AS (SELECT max(time) AS hi FROM %s)
 SELECT %s
 FROM %s, newest
 WHERE time > hi - INTERVAL '%d seconds' AND time <= hi AND %s`,
-		t.name, strings.Join(cols, ",\n       "), t.name, int(s.Period/time.Second), rows)
+		t.name+before, strings.Join(cols, ",\n       "), t.name, int(s.Period/time.Second), rows)
 	var first, newest *time.Time
 	counts := make([]int64, 2*len(burnWindows))
 	dest := []any{&st.Requests, &st.Bad, &first, &newest}
@@ -348,6 +358,11 @@ func fmtRate(r float64) string {
 // SLOs returns how every objective stands on table (every table it is for,
 // if table is "").
 func (e *Engine) SLOs(ctx context.Context, table string) ([]SLOStatus, error) {
+	return e.slosAt(ctx, table, time.Time{})
+}
+
+// slosAt is SLOs as they stood at a time (sloStatusAt).
+func (e *Engine) slosAt(ctx context.Context, table string, at time.Time) ([]SLOStatus, error) {
 	if len(e.opts.SLOs) == 0 {
 		return nil, nil
 	}
@@ -360,7 +375,7 @@ func (e *Engine) SLOs(ctx context.Context, table string) ([]SLOStatus, error) {
 			if !e.sloIn(ctx, s, t) {
 				continue
 			}
-			st, err := e.sloStatus(ctx, t, s)
+			st, err := e.sloStatusAt(ctx, t, s, at)
 			if err != nil {
 				return nil, fmt.Errorf("slo %s on %s: %w", s.Text, t.name, err)
 			}

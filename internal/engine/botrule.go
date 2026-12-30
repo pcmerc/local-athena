@@ -1,0 +1,291 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A rule for an AWS WAF web ACL that matches TLS fingerprints, from the
+// ones the WAF board's panel lists. It only counts: whoever adds it sees on
+// the board what it would have turned away, and then decides. local-athena
+// writes the text and changes nothing in AWS.
+
+const (
+	// MaxBotRule is the most fingerprints in a rule. One bot has one or a
+	// few; a list of many is more likely to have people's browsers in it.
+	MaxBotRule   = 10
+	botRuleRows  = 25 // fingerprints to choose from
+	botRuleFile  = "local-athena-bot-rule.json"
+	botRuleNames = "local-athena-bots-" // and the day
+)
+
+// What a fingerprint looks like. Only what does reaches the rule, so that
+// nothing else in a log can.
+var (
+	ja4Re = regexp.MustCompile(`^[tqd][0-9a-z]{2}[di][0-9]{4}[0-9A-Za-z]{2}_[0-9a-f]{12}_[0-9a-f]{12}$`)
+	ja3Re = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
+
+// BotRuleRequest is the board's table, range and filters, and which of its
+// fingerprints the rule is for: none given, those that look like a bot.
+type BotRuleRequest struct {
+	DashboardRequest
+	Fingerprints *[]string `json:"fingerprints"`
+}
+
+// BotRule is the rule, and what it would have matched.
+type BotRule struct {
+	Table string `json:"table"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	// Fingerprints are the ones to choose from, those that look like a bot
+	// first; More: that there were more of those than one rule takes.
+	Fingerprints []BotPrint `json:"fingerprints"`
+	More         bool       `json:"more"`
+	// Requests are all in the range, filters aside, as the rule sees them.
+	Requests int64 `json:"requests"`
+	// WebACLs are where the ones in the rule came from.
+	WebACLs []BotRuleACL `json:"web_acls"`
+	// Name is the rule's, for the board's rule filter; File, the rule, nil
+	// when no fingerprint is in it.
+	Name string         `json:"name"`
+	File *BlocklistFile `json:"file"`
+}
+
+// BotPrint is a fingerprint and what a rule on it would have matched in the
+// range, whatever the board's filters are: a rule has none of them.
+type BotPrint struct {
+	Fingerprint string `json:"fingerprint"`
+	Kind        string `json:"kind"` // JA4 or JA3, "" for neither
+	In          bool   `json:"in"`   // in the rule
+	LooksLike   string `json:"looks_like"`
+	Says        string `json:"says_it_is"`
+	Requests    int64  `json:"requests"`
+	Let         int64  `json:"let_through"` // not turned away already
+	Addresses   int64  `json:"addresses"`
+	// Known are the addresses on the allowlist, or a known crawler's.
+	Known int64 `json:"known_good"`
+}
+
+// BotRuleACL is a web ACL and how many of the requests it had.
+type BotRuleACL struct {
+	Name     string `json:"name"`
+	Region   string `json:"region"` // global for CloudFront
+	Requests int64  `json:"requests"`
+}
+
+// kindOfPrint says which fingerprint fp is, "" if it doesn't look like one.
+func kindOfPrint(fp string) string {
+	switch {
+	case ja4Re.MatchString(fp):
+		return "JA4"
+	case ja3Re.MatchString(fp):
+		return "JA3"
+	}
+	return ""
+}
+
+// BotRule makes a rule that counts the requests with the fingerprints
+// picked. Those are looked up among the board's: what is asked for is only
+// compared, never written.
+func (e *Engine) BotRule(ctx context.Context, req BotRuleRequest) (*BotRule, error) {
+	if req.Fingerprints != nil && len(*req.Fingerprints) > MaxBotRule {
+		return nil, fmt.Errorf("a rule takes %d fingerprints at most here", MaxBotRule)
+	}
+	sc, err := e.scope(ctx, req.DashboardRequest)
+	if err != nil {
+		return nil, err
+	}
+	if sc.board == nil || sc.board.kind != "waf" {
+		return nil, errors.New("a rule for a bot is made from the WAF logs' TLS fingerprints: pick the WAF table")
+	}
+	// Which addresses are known good can't be told with it unreadable, and
+	// the rule would match those too.
+	if _, err := e.allowList(); err != nil {
+		return nil, fmt.Errorf("the allowlist has a problem, so what the rule would do to its addresses can't be told; fix it first: %w", err)
+	}
+	r := &BotRule{Table: sc.tbl.name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339), Fingerprints: []BotPrint{}, WebACLs: []BotRuleACL{},
+		Name: botRuleNames + sc.to.Add(-time.Second).UTC().Format(time.DateOnly)}
+	fail := func(err error) error {
+		if ctx.Err() != nil {
+			return ErrCancelled
+		}
+		return err
+	}
+	q := "SELECT * FROM (" + strings.ReplaceAll(fingerprintsSQL(e.fingerprinted(), true), "{path}", e.pathSQL(sc.board.path)) + "\n)" +
+		fingerprintsOrder + fmt.Sprintf("\nLIMIT %d", botRuleRows)
+	in := 0
+	err = e.boardRows(ctx, sc.tbl, sc.filter, sc.from, sc.to, q, func(text func(string) string, num func(string) int64) {
+		p := BotPrint{Fingerprint: text("fingerprint"), LooksLike: text("looks_like"), Says: text("says_it_is")}
+		p.Kind = kindOfPrint(p.Fingerprint)
+		picked := p.LooksLike != ""
+		if req.Fingerprints != nil {
+			picked = slices.Contains(*req.Fingerprints, p.Fingerprint)
+		}
+		if picked && p.Kind != "" {
+			if p.In = in < MaxBotRule; p.In {
+				in++
+			}
+			r.More = r.More || !p.In
+		}
+		r.Fingerprints = append(r.Fingerprints, p)
+	})
+	if err != nil {
+		return nil, fail(err)
+	}
+	if err := e.botRuleReach(ctx, sc, r); err != nil {
+		return nil, fail(err)
+	}
+	if in > 0 {
+		if r.File, err = botRuleJSON(r); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+// botRuleReach counts what a rule on each fingerprint would have matched:
+// in the whole range, with no filter, and with the addresses the panel
+// leaves out as known good.
+func (e *Engine) botRuleReach(ctx context.Context, sc *dashScope, r *BotRule) error {
+	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
+	if err := e.db.QueryRowContext(ctx, "SELECT count(*) FROM "+sc.tbl.name+" WHERE "+inRange).Scan(&r.Requests); err != nil {
+		return err
+	}
+	// each is SQL for the requests of the fingerprints that take picks: a
+	// row for each of them, by the field a rule on it looks at.
+	each := func(cols string, take func(BotPrint) bool) (string, []any) {
+		var parts []string
+		var args []any
+		for _, k := range []struct{ kind, col string }{{"JA4", "ja4fingerprint"}, {"JA3", "ja3fingerprint"}} {
+			var marks []string
+			for _, p := range r.Fingerprints {
+				if p.Kind == k.kind && take(p) {
+					marks, args = append(marks, "?"), append(args, p.Fingerprint)
+				}
+			}
+			if len(marks) > 0 {
+				parts = append(parts, fmt.Sprintf("SELECT %s AS fp, %s FROM %s WHERE %s AND %s IN (%s)", k.col, cols, sc.tbl.name, inRange, k.col, strings.Join(marks, ", ")))
+			}
+		}
+		return strings.Join(parts, "\n  UNION ALL\n  "), args
+	}
+	from, args := each("CAST(client_ip AS VARCHAR) AS client_ip, action", func(BotPrint) bool { return true })
+	if from == "" {
+		return nil
+	}
+	rows, err := e.db.QueryContext(ctx, `SELECT fp, CAST(sum(n) AS BIGINT), CAST(sum(let) AS BIGINT), count(*), count(*) FILTER (WHERE NOT (`+e.fingerprinted()+`))
+FROM (
+  SELECT fp, client_ip, count(*) AS n, count(*) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS let
+  FROM (`+from+`)
+  GROUP BY 1, 2
+)
+GROUP BY fp`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var fp string
+		var n, let, addresses, known int64
+		if err := rows.Scan(&fp, &n, &let, &addresses, &known); err != nil {
+			return err
+		}
+		for i := range r.Fingerprints {
+			if p := &r.Fingerprints[i]; p.Fingerprint == fp {
+				p.Requests, p.Let, p.Addresses, p.Known = n, let, addresses, known
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if from, args = each("webaclid", func(p BotPrint) bool { return p.In }); from == "" {
+		return nil
+	}
+	acls, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s AS acl, coalesce(%s, '') AS region, count(*) AS n
+FROM (%s)
+GROUP BY 1, 2
+HAVING acl IS NOT NULL
+ORDER BY n DESC, acl, region
+LIMIT 5`, sc.board.group, wafRegion, from), args...)
+	if err != nil {
+		return err
+	}
+	defer acls.Close()
+	for acls.Next() {
+		var a BotRuleACL
+		if err := acls.Scan(&a.Name, &a.Region, &a.Requests); err != nil {
+			return err
+		}
+		r.WebACLs = append(r.WebACLs, a)
+	}
+	return acls.Err()
+}
+
+// The rule as the console's JSON editor for rules reads it: one Rule of the
+// WAFV2 API.
+type (
+	webACLRule struct {
+		Name             string
+		Priority         int
+		Action           struct{ Count struct{} }
+		VisibilityConfig struct {
+			SampledRequestsEnabled   bool
+			CloudWatchMetricsEnabled bool
+			MetricName               string
+		}
+		Statement wafStatement
+	}
+	wafStatement struct {
+		ByteMatchStatement *wafByteMatch   `json:",omitempty"`
+		OrStatement        *wafOrStatement `json:",omitempty"`
+	}
+	wafOrStatement struct{ Statements []wafStatement }
+	wafByteMatch   struct {
+		FieldToMatch         map[string]wafFallback
+		SearchString         string
+		PositionalConstraint string
+		TextTransformations  []wafTransformation
+	}
+	wafFallback       struct{ FallbackBehavior string }
+	wafTransformation struct {
+		Priority int
+		Type     string
+	}
+)
+
+// botRuleJSON writes r's rule: in Count mode always.
+func botRuleJSON(r *BotRule) (*BlocklistFile, error) {
+	var each []wafStatement
+	for _, p := range r.Fingerprints {
+		if !p.In {
+			continue
+		}
+		// NO_MATCH: a request without a fingerprint isn't the bot's.
+		each = append(each, wafStatement{ByteMatchStatement: &wafByteMatch{
+			FieldToMatch: map[string]wafFallback{p.Kind + "Fingerprint": {"NO_MATCH"}}, SearchString: p.Fingerprint,
+			PositionalConstraint: "EXACTLY", TextTransformations: []wafTransformation{{0, "NONE"}}}})
+	}
+	rule := webACLRule{Name: r.Name}
+	rule.Priority = 1
+	rule.VisibilityConfig.SampledRequestsEnabled, rule.VisibilityConfig.CloudWatchMetricsEnabled, rule.VisibilityConfig.MetricName = true, true, r.Name
+	if rule.Statement = each[0]; len(each) > 1 { // an OrStatement takes two or more
+		rule.Statement = wafStatement{OrStatement: &wafOrStatement{each}}
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(rule); err != nil {
+		return nil, err
+	}
+	return &BlocklistFile{Name: botRuleFile, Type: "application/json", What: "the rule, for the JSON editor of a web ACL's rules in the AWS console", Text: b.String()}, nil
+}

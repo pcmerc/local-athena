@@ -4809,7 +4809,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "clients", title: "Top clients", key: "client_ip", wide: true, wrap: "user_agent",
         hint: "The clients blocked most, then the busiest. Click one to see only its requests." },
       { id: "fingerprints", title: "TLS fingerprints", key: "fingerprint", wide: true, bar: "requests",
-        hint: "How each client opens its connections (JA4, or JA3 in older logs): the same for everyone with the same software, and it stays the same when a bot changes address. First those that look like a bot doing so. changes address: blocked or probing at several addresses, and let through from others. claims several browsers: many addresses with a few requests each for one page, that say they are different browsers though one program opened them all. The others are the busiest, mostly people's browsers. says_it_is: what its user agents say, which a bot makes up. Click one to see its addresses in Top clients. An AWS WAF rule can block a fingerprint, for everyone who has it: try it in Count first.",
+        action: { text: "WAF rule…", title: "An AWS WAF rule for the fingerprints that look like a bot, which only counts at first: local-athena changes nothing in AWS", onclick: () => openBotRule() },
+        hint: "How each client opens its connections (JA4, or JA3 in older logs): the same for everyone with the same software, and it stays the same when a bot changes address. First those that look like a bot doing so. changes address: blocked or probing at several addresses, and let through from others. claims several browsers: many addresses with a few requests each for one page, that say they are different browsers though one program opened them all. The others are the busiest, mostly people's browsers. says_it_is: what its user agents say, which a bot makes up. Click one to see its addresses in Top clients. WAF rule… makes a rule for your web ACL that matches it, for everyone who has it, and only counts at first.",
         empty: () => "No request in this range has a TLS fingerprint. AWS WAF logs it for CloudFront and load balancers." },
       { id: "labels", title: "Labels", key: "label",
         hint: "Labels rules added to requests, such as a managed rule group's findings. Click one to see only those requests.",
@@ -6160,6 +6161,85 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     body.replaceChildren(...out);
   }
 
+  // ------------------------------------------------------------ bot rule
+  // An AWS WAF rule that matches TLS fingerprints of the board's panel, in
+  // Count mode. The server writes it (from the logs' own values, each
+  // checked); this shows what it would have matched, and saves it.
+  const botDlg = $("bot-dlg");
+  let botSeq = 0;
+  $("bot-close").addEventListener("click", () => botDlg.close());
+  botDlg.addEventListener("click", (e) => { if (e.target === botDlg) botDlg.close(); }); // the backdrop
+
+  async function openBotRule(prints, focus) {
+    const body = $("bot-body"), seq = ++botSeq, d = dashData;
+    if (!prints) body.replaceChildren(el("p", { class: "muted", text: "Counting what a rule would match…" }));
+    if (!botDlg.open) botDlg.showModal();
+    let r;
+    try {
+      const req = { table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter };
+      if (prints) req.fingerprints = prints;
+      r = await api("/api/botrule", req);
+    } catch (e) {
+      if (seq === botSeq) body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    if (seq !== botSeq) return; // another box was ticked meanwhile
+    renderBotRule(r);
+    const box = focus != null && body.querySelectorAll(".bot-pick")[focus];
+    if (box) box.focus();
+  }
+
+  function renderBotRule(r) {
+    const all = r.fingerprints, inIt = all.filter((p) => p.in);
+    const table = el("table", { class: "mini" });
+    table.append(el("thead", {}, el("tr", {}, ...["", "Fingerprint", "Looks like", "Says it is"].map((t) => el("th", { text: t })),
+      el("th", { class: "n", text: "Requests", title: "All with this fingerprint in the range: a rule doesn't have the filters above" }),
+      el("th", { class: "n", text: "Let through", title: "Of those, the ones nothing else turned away: what a Block would add" }),
+      el("th", { class: "n", text: "Addresses" }),
+      el("th", { class: "n", text: "Known good", title: "Addresses on the allowlist, or a known crawler's, which the rule would match too" }))));
+    const rows = el("tbody"), boxes = [];
+    all.forEach((p, i) => {
+      const box = el("input", { type: "checkbox", class: "bot-pick", "aria-label": `In the rule: ${p.fingerprint}`, title: p.kind ? "" : "Not a JA4 or JA3 fingerprint: a rule can't look for it" });
+      box.checked = p.in;
+      box.disabled = !p.kind;
+      box.addEventListener("change", () => openBotRule(all.filter((q, k) => boxes[k].checked).map((q) => q.fingerprint), i));
+      boxes.push(box);
+      const share = r.requests ? (100 * p.requests) / r.requests : 0;
+      rows.append(el("tr", {}, el("td", {}, box), el("td", {}, el("code", { text: p.fingerprint })), el("td", { text: p.looks_like || "–" }), el("td", { text: p.says_it_is || "–" }),
+        el("td", { class: "n", text: `${fmtInt(p.requests)} (${share > 0 && share < 0.1 ? "<0.1" : share.toFixed(1)}%)` }), el("td", { class: "n", text: fmtInt(p.let_through) }),
+        el("td", { class: "n", text: fmtInt(p.addresses) }), el("td", { class: "n", text: p.known_good ? fmtInt(p.known_good) : "–" })));
+    });
+    table.append(rows);
+    const out = [el("p", { text: `It matches the fingerprints ticked here, whichever address they come from, and only counts: nobody is turned away until you change it. The figures are what it would have matched in ${r.table}, ${rangeText(parseTs(r.from), parseTs(r.to))}, whatever the filters.` })];
+    if (!all.length) out[0] = el("p", { text: "No request in this range, with these filters, has a TLS fingerprint." });
+    else out.push(el("div", { class: "mini-wrap" }, table));
+    if (r.more) out.push(el("p", { text: `More look like a bot than the ${fmtInt(inIt.length)} one rule takes here: make a second one, with other boxes ticked and another name.` }));
+
+    const warn = ["Everybody with the same software has the same fingerprint, and a bot that drives a real Chrome has Chrome's: look at what the rule counted before you let it block. local-athena changes nothing in AWS: you add the rule."];
+    const people = inIt.filter((p) => !p.looks_like).length, known = inIt.reduce((n, p) => n + p.known_good, 0);
+    if (people) warn.push(`${people === 1 ? "One of those ticked doesn't" : `${fmtInt(people)} of those ticked don't`} look like a bot's: people, or programs you want, may well have ${people === 1 ? "it" : "them"}.`);
+    if (known) warn.push(`${plural(known, "address", "addresses")} on your allowlist, or of a known crawler, ${known === 1 ? "has" : "have"} one of them too, and a rule doesn't leave ${known === 1 ? "it" : "them"} out: put it after one that lets ${known === 1 ? "that" : "those"} in.`);
+    if (inIt.some((p) => p.kind === "JA3")) warn.push("One is a JA3, from logs that have no JA4. A Chrome browser's JA3 is a new one for each connection, so a rule on it catches nobody twice.");
+    if (all.length) out.push(...warn.map((text) => el("div", { class: "dlg-warn", text })));
+
+    if (r.file) {
+      const copy = el("button", { class: "btn small", text: "Copy", title: "Copy the rule" });
+      copy.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(r.file.text); flash(copy, "Copied"); } catch { flash(copy, "Copy failed"); }
+      });
+      const acls = r.web_acls.map((a) => `${a.name}${a.region ? ` (${a.region === "global" ? "CloudFront" : a.region})` : ""}`);
+      out.push(el("div", { class: "dlg-cmds" }, el("pre", { class: "bot-rule", tabindex: "0", text: r.file.text }), el("div", { class: "bot-save" }, copy,
+        el("button", { class: "btn ghost small", text: "Download", title: `Save ${r.file.name}`, onclick: () => download(r.file.name, r.file.type, r.file.text) }))),
+      el("ol", { class: "bot-steps" },
+        el("li", {}, `In the AWS console, open the web ACL ${acls.length ? `the requests came to, ${acls.join(", ")},` : ""} and add a rule of your own to it with the JSON editor: paste this. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it.`),
+        el("li", {}, "After a day or so, pick the rule ", el("code", { text: r.name }), " on this board, in What COUNT rules would block: those are the requests it would have turned away."),
+        el("li", {}, "If nobody you want is among them, change its action in the console from Count to Block; or to Challenge, a check that people's browsers pass by themselves, for pages rather than an API's calls.")));
+    } else if (all.length) {
+      out.push(el("p", { text: "Tick a fingerprint to have a rule for it." + (all.some((p) => p.looks_like) ? "" : " None here looks like a bot that changes address.") }));
+    }
+    $("bot-body").replaceChildren(...out);
+  }
+
   // ------------------------------------------------------ suggested routes
   // A draft --routes file from the paths in the dashboard's table and range
   // (and source): the server folds the parts that vary into {name}s. It
@@ -7223,6 +7303,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const tl = tracePanel("Timeline", `${fmtBucket(d.bucket_seconds)} bars, UTC`);
     tl.append(clientTimeline(d));
     box.append(tl);
+    if ((d.fingerprints || []).length) box.append(clientPrints(d));
 
     // Each log: what it says, and its newest entries.
     d.sources.forEach((s, k) => {
@@ -7241,6 +7322,37 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       panel.append(clientRows(s));
       box.append(panel);
     });
+  }
+  // clientPrints is the address's TLS fingerprints, and who else has them:
+  // named when they look like one bot at many addresses, or are few.
+  function clientPrints(d) {
+    const one = d.fingerprints.length === 1, f = d.fingerprints[0];
+    const panel = tracePanel(one ? "TLS fingerprint" : "TLS fingerprints", `${f.table} · ${rangeText(parseTs(f.from), parseTs(f.to))}`);
+    panel.append(el("p", { class: "panel-hint", text: "How its software opens a connection: the same for everyone with the same software, and it stays the same when a bot changes address." }));
+    for (const p of d.fingerprints) {
+      const others = p.addresses - 1;
+      const says = [`${plural(p.rows, "request", "requests")} of this address.`];
+      if (p.looks_like) says.push(`It looks like a bot's (${p.looks_like}), which ${plural(p.addresses, "address", "addresses")} had, with ${plural(p.requests, "request", "requests")} in all: ${fmtInt(p.turned_away)} turned away, ${fmtInt(p.let_through)} let through.`);
+      else if (!others) says.push("No other address has it.");
+      else if (p.others) says.push(`${plural(others, "other address has", "other addresses have")} it too. So few are often one program or one person moving about, but it can be a chance likeness.`);
+      else says.push(`${fmtInt(others)} other addresses have it too: most likely everyone with the same browser or library, so it says nothing of who this is.`);
+      panel.append(el("div", { class: "client-print" },
+        el("p", {}, el("code", { text: p.fingerprint }), " ", el("a", { class: "btn ghost tiny", href: dashLink({ table: p.table, from: p.from, to: p.to, filter: { fingerprint: p.fingerprint } }), text: "On the dashboard", title: "Everything done with this fingerprint, at every address" })),
+        el("p", { text: says.join(" ") })));
+      if (!(p.others || []).length) {
+        if (others && p.others) panel.append(el("p", { class: "panel-hint", text: "Those are on your allowlist or a known crawler's, so they aren't listed." }));
+        continue;
+      }
+      const table = el("table", { class: "mini" });
+      const info = p.others.some((o) => o.country || o.cloud || o.bad);
+      table.append(el("thead", {}, el("tr", {}, el("th", { text: "Other addresses" }), el("th", { class: "n", text: "Requests" }), el("th", { class: "n", text: "Turned away" }), el("th", { class: "n", text: "Let through" }),
+        el("th", { text: "Last seen (UTC)" }), ...(info ? [el("th", { text: "What it is" })] : []))));
+      table.append(el("tbody", {}, ...p.others.map((o) => el("tr", {}, el("td", {}, o.client + " ", clientButton(o.client)), el("td", { class: "n", text: fmtInt(o.requests) }), el("td", { class: "n", text: fmtInt(o.turned_away) }),
+        el("td", { class: "n", text: fmtInt(o.let_through) }), el("td", { text: o.last }), ...(info ? [el("td", { text: [o.country, o.cloud, o.bad && `on ${o.bad}`].filter(Boolean).join(" · ") || "–" })] : [])))));
+      panel.append(el("div", { class: "mini-wrap" }, table));
+      if (p.more) panel.append(el("p", { class: "panel-hint", text: `And ${fmtInt(p.more)} more, on the dashboard.` }));
+    }
+    return panel;
   }
   // clientRows is a log's newest rows; a request opens its trace.
   function clientRows(s) {

@@ -102,7 +102,7 @@ func (c *cli) takesFromEnv(name string) bool {
 	case "alert", "maintenance":
 		return c.check || c.backtest
 	case "slo":
-		return c.check || c.backtest || c.report
+		return c.check || c.backtest || c.report || c.digestNow
 	}
 	return !slices.Contains(uiSettings, name)
 }

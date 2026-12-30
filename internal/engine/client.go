@@ -78,9 +78,11 @@ type ClientView struct {
 	Buckets       []string `json:"buckets"`
 	// Sources are the logs that name it, the most rows first; Searched,
 	// every log looked in.
-	Sources   []ClientSource `json:"sources"`
-	Searched  []string       `json:"searched"`
-	ElapsedMS float64        `json:"elapsed_ms"`
+	Sources []ClientSource `json:"sources"`
+	// Prints are its TLS fingerprints and who else has them, from WAF logs.
+	Prints    []ClientPrint `json:"fingerprints,omitempty"`
+	Searched  []string      `json:"searched"`
+	ElapsedMS float64       `json:"elapsed_ms"`
 }
 
 const (
@@ -394,6 +396,11 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 		}
 		cs.Recent = &TracePart{Table: t.name, Title: t.format.Title, SQL: rq + ";", Result: res}
 		out.Sources = append(out.Sources, cs)
+		if t.format.Name == "waf" {
+			if out.Prints, err = e.printsOf(ctx, t, addr, f.first, f.last, from, to); err != nil {
+				return nil, fail(err)
+			}
+		}
 	}
 	out.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	return out, nil

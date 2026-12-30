@@ -521,6 +521,9 @@ func unitOf(n int64, many string) string {
 	if s, ok := strings.CutSuffix(many, "queries"); ok {
 		return s + "query"
 	}
+	if s, ok := strings.CutSuffix(many, "shes"); ok { // crashes
+		return s + "sh"
+	}
 	return strings.TrimSuffix(many, "s")
 }
 

@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +99,37 @@ func TestDigest(t *testing.T) {
 	l := d.Lines()
 	if got := strings.Join(l[len(l)-2:], "\n"); got != "1 alert: 5xx>1%/24h on alb_logs (still firing)\nObjective availability 99.9% on alb_logs: error budget spent" {
 		t.Errorf("alerts and objectives:\n%s", got)
+	}
+	// Made on demand, it has watched for no alerts, and doesn't say there
+	// were none; of one table, it has no other's figures or objectives.
+	d.Unwatched()
+	l = d.Lines()
+	if b, _ := json.Marshal(d); strings.Contains(string(b), `"alerts"`) || strings.Contains(strings.Join(l, "\n"), "alert") {
+		t.Errorf("made on demand: %s\n%s", b, strings.Join(l, "\n"))
+	}
+	if d, err := e.Digest(ctx, from, to, "waf_logs"); err != nil || len(d.Tables)+len(d.Boards)+len(d.SLOs) != 0 {
+		t.Errorf("another table's: %+v %v", d, err)
+	}
+	if d, err := e.Digest(ctx, from, to, "alb_logs"); err != nil || len(d.Tables) != 1 || len(d.SLOs) != 1 {
+		t.Errorf("one table's: %+v %v", d, err)
+	}
+	// The objective is as it stood then: of the logs up to that time.
+	for at, want := range map[time.Time]int64{from.Add(-24*time.Hour + time.Minute): 1, from: 2, to: 7, to.AddDate(0, 0, 1): 8} {
+		if d, err := e.Digest(ctx, at.Add(-24*time.Hour), at); err != nil || d.SLOs[0].Bad != want {
+			t.Errorf("objective at %s: %+v %v, want %d bad", at, d.SLOs, err, want)
+		}
+	}
+	if got := e.DigestTables(); !slices.Equal(got, []string{"alb_logs"}) {
+		t.Errorf("tables: %v", got)
+	}
+	if at, err := e.NewestOf(ctx, e.DigestTables()); err != nil || !at.Equal(to.Add(time.Hour)) {
+		t.Errorf("newest: %v %v", at, err)
+	}
+	if at, err := e.NewestOf(ctx, []string{"waf_logs"}); err != nil || !at.IsZero() {
+		t.Errorf("newest of none: %v %v", at, err)
+	}
+	if unitOf(1, "Lambda crashes") != "Lambda crash" || unitOf(1, "queries") != "query" || unitOf(1, "flows") != "flow" {
+		t.Error("one of a unit")
 	}
 	// An alert over before the period isn't in it.
 	if d, err := e.Digest(ctx, from.AddDate(0, 0, -3), from.AddDate(0, 0, -2)); err != nil || len(d.Alerts) != 0 {
