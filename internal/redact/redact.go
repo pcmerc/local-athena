@@ -210,13 +210,13 @@ var columnRoles = map[string]Role{}
 
 func init() {
 	for role, cols := range map[Role][]string{
-		Client: {"client_ip", "client", "clientip", "top_client", "c_ip", "request_ip", "remoteip", "remote_ip", "remote_addr", "srcaddr",
+		Client: {"client_ip", "client", "clientip", "top_client", "c_ip", "request_ip", "remoteip", "remote_ip", "remote_addr", "srcaddr", "remote_ips",
 			"pkt_srcaddr", "src_nat_addr", "src_addr", "src_ip", "source_ip", "sourceipaddress", "top_source", "ip", "xforwarded_for", "x_forwarded_for", "xff"},
 		Target: {"target", "target_ip", "target_addr", "back_end", "backend", "backend_ip", "upstream_addr"},
 		Addr: {"dest", "dstaddr", "pkt_dstaddr", "dst_nat_addr", "dst_addr", "dest_ip", "node", "ip_address",
-			"destination_ip", "gateway_ip", "resource_ip"},
+			"destination_ip", "gateway_ip", "resource_ip", "local_ip"},
 		Path: {"path", "top_path", "uri", "url", "request_url", "request_uri", "key", "redirect_url", "referrer", "referer",
-			"transformed_uri", "route", "cs_uri_stem"},
+			"transformed_uri", "route", "cs_uri_stem", "object_key"},
 		Remove: {"user_agent", "useragent", "cs_user_agent", "http_user_agent", "query", "query_string", "cs_uri_query", "args",
 			"cookie", "cs_cookie", "request_cookie", "response_cookie", "request_headers", "response_headers", "useridentity", "httprequest", "requestheadersinserted", "headers", "authorization",
 			"ja3fingerprint", "ja4fingerprint", "fields", "record", "event_json", "extra", "bucketowner",
@@ -226,7 +226,10 @@ func init() {
 			"additionaleventdata", "serviceeventdetails",
 			// A mutual-TLS client certificate's serial number names it, as an
 			// access key's last characters do.
-			"leaf_client_cert_serial_number", "access_key"},
+			"leaf_client_cert_serial_number", "access_key",
+			// What GuardDuty says of a finding, with the names of people,
+			// machines and files in it: its other columns have those.
+			"title", "description"},
 		// And its subject, the client it was issued to: a label, the same
 		// for the same certificate.
 		Person: {"actor", "remote_user", "user", "caller", "username", "user_name", "leaf_client_cert_subject",

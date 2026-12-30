@@ -28,7 +28,7 @@ import (
 // a rule is for. The others say how a request went (status, action, error),
 // or name someone (client_ip, actor), whom alerts and messages needn't name.
 var sloParts = []string{"group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag",
-	"cluster", "namespace", "pod", "label", "fingerprint"}
+	"cluster", "namespace", "pod", "label", "fingerprint", "resource"}
 
 const maxSLOPart = 512
 
@@ -54,6 +54,9 @@ func partName(kind, key string) string {
 			l[0] = unicode.ToLower(l[0])
 		}
 		return string(l)
+	}
+	if b := boards[kind]; b != nil && b.names[key] != "" {
+		return b.names[key]
 	}
 	for _, f := range boardFilters {
 		if f.key == key {
@@ -170,6 +173,8 @@ func (f *DashboardFilter) setPart(key, v string) {
 		f.Label = v
 	case "fingerprint":
 		f.Fingerprint = v
+	case "resource":
+		f.Resource = v
 	}
 }
 

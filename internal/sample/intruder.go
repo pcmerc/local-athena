@@ -20,8 +20,10 @@ const (
 )
 
 // And to the WAF's: a bot that tries logins from one address after another,
-// each until it is blocked, and one that reads the search from many more,
-// a request or two each, as three different browsers.
+// each until it is blocked, one that reads the search from many more, a
+// request or two each, as three different browsers, and one that does so
+// for ten minutes with a real Chrome, so that nothing but how much is asked
+// for tells it from people.
 const (
 	rotatorAt    = 2*time.Hour + 20*time.Minute
 	rotatorIPs   = 36
@@ -29,6 +31,9 @@ const (
 	rotatorStop  = 4 // ...then blocked
 	readerAt     = 3*time.Hour + 10*time.Minute
 	readerIPs    = 90
+	driverAt     = 15*time.Hour + 25*time.Minute
+	driverIPs    = 230
+	driverAsks   = 460
 	firefoxAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0"
 )
 
@@ -39,12 +44,16 @@ var (
 
 func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 	const each = rotatorLet + rotatorStop
-	at := make([]time.Time, rotatorIPs*each+readerIPs*3/2)
+	const reads, drives = rotatorIPs * each, rotatorIPs*each + readerIPs*3/2 // where theirs start
+	at := make([]time.Time, drives+driverAsks)
 	for i := range at {
-		if i < rotatorIPs*each {
+		switch {
+		case i < reads:
 			at[i] = day.Add(rotatorAt + time.Duration(i)*5*time.Second)
-		} else {
-			at[i] = day.Add(readerAt + time.Duration(i-rotatorIPs*each)*20*time.Second)
+		case i < drives:
+			at[i] = day.Add(readerAt + time.Duration(i-reads)*20*time.Second)
+		default:
+			at[i] = day.Add(driverAt + time.Duration(i-drives)*10*time.Minute/driverAsks)
 		}
 	}
 	return at, func(i int) string {
@@ -53,12 +62,17 @@ func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 		if i%each >= rotatorLet {
 			action, rule, ruleType = "BLOCK", "RateLimitLogin", "RATE_BASED"
 		}
-		if i >= rotatorIPs*each {
-			n := i - rotatorIPs*each
+		switch {
+		case i >= drives:
+			n := i - drives
+			who, action, rule, ruleType = 200+n%driverIPs, "ALLOW", "Default_Action", "REGULAR"
+			q = request{verb: "GET", path: fmt.Sprintf("/api/search?q=boots&page=%d", n+1), agent: agents[1]}
+		case i >= reads:
+			n := i - reads
 			who, action, rule, ruleType = 100+n%readerIPs, "ALLOW", "Default_Action", "REGULAR"
 			q = request{verb: "GET", path: fmt.Sprintf("/api/search?q=shoes&page=%d", n+1), agent: []string{agents[1], agents[0], firefoxAgent}[n%3], tls: readerTLS}
 		}
-		q.client = fmt.Sprintf("198.18.%d.%d", who, 1+who*37%250)
+		q.client = fmt.Sprintf("198.%d.%d.%d", 18+who/256, who%256, 1+who*37%250)
 		return wafJSON(r, at[i], q, countries[who%len(countries)], action, rule, ruleType, "", "", fmt.Sprintf("1-%08x-%024x", at[i].Unix(), r.Uint64()))
 	}
 }

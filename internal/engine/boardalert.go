@@ -63,6 +63,8 @@ type boardAlerts struct {
 	latName      string // what it is of, for the digest: Lambda
 	// fresh is the rule that tells of new things, "" for none.
 	fresh string
+	// noAnomaly says why there is no anomaly rule for them, "" if there is.
+	noAnomaly string
 }
 
 const boardWho = "coalesce(CAST(%s AS VARCHAR), '-')"
@@ -109,6 +111,12 @@ var boardRules = map[string]*boardAlerts{
 		{key: "root", cond: trailRoot, one: "call by the root user", many: "calls by the root user", who: "eventname"},
 		{key: "signins", cond: "coalesce(" + trailSignIn + " = 'Failure', false)", one: "failed console sign-in", many: "failed console sign-ins",
 			of: trailSignIn + " IS NOT NULL", ofMany: "console sign-ins", who: "sourceipaddress"},
+	}},
+	// A finding counts once, however often it was updated (countOf).
+	"guardduty": {name: "GuardDuty", unit: "findings", fresh: "findings", noAnomaly: "GuardDuty itself tells what is out of the ordinary: guardduty findings tells of each new one", metrics: []boardMetric{
+		{key: "high", cond: "severity >= 7", one: "high or critical finding", many: "high or critical findings", who: "type"},
+		{key: "medium", cond: "severity_level = 'medium'", one: "medium finding", many: "medium findings", who: "type"},
+		{key: "low", cond: "severity_level = 'low'", one: "low finding", many: "low findings", who: "type", quiet: true},
 	}},
 	"cloudwatch": {name: "CloudWatch", unit: "events", fresh: "newerrors", lat: "duration_ms / 1000", latName: "Lambda", latMany: "Lambda invocations", metrics: []boardMetric{
 		{key: "errors", cond: cwKind + " = 'error'", one: "error", many: "errors", who: "log_group"},
@@ -171,7 +179,10 @@ func (b *boardAlerts) takes() string {
 			out = append(out, boardCaught(k)...)
 		}
 	}
-	return strings.Join(append(out, "anomaly"), ", ")
+	if b.noAnomaly == "" {
+		out = append(out, "anomaly")
+	}
+	return strings.Join(out, ", ")
 }
 
 // parseBoardRule reads a rule that starts with a kind of log, and then a
@@ -223,7 +234,7 @@ func parseKindRule(kind, s, rest string) (r AlertRule, err error) {
 	if m := boardFreshRe.FindStringSubmatch(rest); m != nil {
 		name := strings.ToLower(m[1])
 		if name != b.fresh {
-			return bad(name + " is for " + map[string]string{"findings": "cloudtrail", "newerrors": "cloudwatch"}[name] + "; " + kind + " rules take " + b.takes())
+			return bad(name + " is for " + freshKinds(name) + "; " + kind + " rules take " + b.takes())
 		}
 		r = AlertRule{Kind: kind, Metric: name, Above: true, Window: defaultFreshWindow, Text: kind + " " + name}
 		if m[2] != "" {
@@ -396,7 +407,7 @@ func boardBase(kind string) string {
 func (r AlertRule) boardCols() (of, hits string) {
 	base := boardBase(r.Kind)
 	count := func(conds ...string) string {
-		return "count(*) FILTER (WHERE (" + strings.Join(append([]string{base}, conds...), ") AND (") + "))"
+		return countOf(r.Kind) + " FILTER (WHERE (" + strings.Join(append([]string{base}, conds...), ") AND (") + "))"
 	}
 	m := boardRules[r.Kind].metric(r.Metric)
 	if m == nil {
@@ -502,6 +513,8 @@ func (m *boardMetric) most(who string) string {
 		by = "from"
 	case "eventname", "tls_verify_error":
 		by = "often"
+	case "type":
+		by = "of type"
 	case "loss_reason":
 		by = "for"
 	case "dstaddr":
@@ -536,7 +549,10 @@ const trailTold = "finding IS NOT NULL AND finding <> 'console sign-in failed'"
 // findingsSQL lists the calls worth a look in {where}, one row for each
 // kind of finding, call and caller, the most serious first; cols go before,
 // and group with them.
-func findingsSQL(t, where, cols, group string) string {
+func findingsSQL(kind, t, where, cols, group string) string {
+	if kind == "guardduty" {
+		return guardFindingsSQL(t, where, cols, group)
+	}
 	return strings.NewReplacer("{t}", t, "{where}", where, "{cols}", cols, "{group}", group,
 		"{finding}", trailFinding, "{rank}", trailRank, "{resource}", trailResource, "{on_user}", trailOnUser).Replace(`WITH f AS (
   SELECT time, {finding} AS finding, eventname AS event, coalesce(actor, '') AS actor, sourceipaddress AS src,
@@ -545,7 +561,7 @@ func findingsSQL(t, where, cols, group string) string {
   WHERE {where}
 )
 SELECT {cols}finding, coalesce(event, ''), actor, count(*) AS calls, coalesce(mode(src), ''),
-       any_value(resource ORDER BY time), any_value(on_user ORDER BY time)
+       any_value(resource ORDER BY time), any_value(on_user ORDER BY time), '' AS id, false AS outward
 FROM f
 WHERE ` + trailTold + `
 GROUP BY {group}finding, event, actor
@@ -557,9 +573,16 @@ type finding struct {
 	kind, event, actor    string
 	calls                 int64
 	src, resource, onUser string
+	id                    string // GuardDuty's: of one finding
+	outward               bool   // src is whom the account's own server went to
 }
 
-func (f finding) key() string { return f.kind + "\x00" + f.event + "\x00" + f.actor }
+func (f finding) key() string {
+	if f.id != "" {
+		return f.kind + "\x00" + f.id
+	}
+	return f.kind + "\x00" + f.event + "\x00" + f.actor
+}
 
 // String says what it is. What comes from the logs is in code spans, on
 // one line and cut short, as a path is.
@@ -575,7 +598,11 @@ func (f finding) String() string {
 		s += " by " + code(f.actor)
 	}
 	if f.src != "" {
-		s += " from " + clientText(f.src)
+		from := " from "
+		if f.outward {
+			from = " to "
+		}
+		s += from + clientText(f.src)
 	}
 	if f.calls > 1 {
 		s += ", " + commas(f.calls) + " times"
@@ -583,11 +610,11 @@ func (f finding) String() string {
 	return s + ")"
 }
 
-// findingsIn lists the findings in [from, to) of a CloudTrail table, among
-// the rows that meet conds; args are what conds binds.
-func (e *Engine) findingsIn(ctx context.Context, t string, from, to time.Time, limit int, conds []string, args ...any) ([]finding, error) {
+// findingsIn lists the findings in [from, to) of a CloudTrail or GuardDuty
+// table, among the rows that meet conds; args are what conds binds.
+func (e *Engine) findingsIn(ctx context.Context, kind, t string, from, to time.Time, limit int, conds []string, args ...any) ([]finding, error) {
 	where := strings.Join(append([]string{"time >= " + tsLiteral(from), "time < " + tsLiteral(to)}, conds...), " AND ")
-	rows, err := e.db.QueryContext(ctx, findingsSQL(t, where, "", "")+"\nLIMIT "+strconv.Itoa(limit), args...)
+	rows, err := e.db.QueryContext(ctx, findingsSQL(kind, t, where, "", "")+"\nLIMIT "+strconv.Itoa(limit), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -595,7 +622,7 @@ func (e *Engine) findingsIn(ctx context.Context, t string, from, to time.Time, l
 	var out []finding
 	for rows.Next() {
 		var f finding
-		if err := rows.Scan(&f.kind, &f.event, &f.actor, &f.calls, &f.src, &f.resource, &f.onUser); err != nil {
+		if err := rows.Scan(&f.kind, &f.event, &f.actor, &f.calls, &f.src, &f.resource, &f.onUser, &f.id, &f.outward); err != nil {
 			return nil, err
 		}
 		f.event, f.actor, f.src = shown(ctx, "event", f.event), shown(ctx, "actor", f.actor), shown(ctx, "client_ip", f.src)
@@ -740,6 +767,9 @@ func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, 
 	if r.Metric == "newerrors" {
 		describe, none = newErrorsText, "no error in the newest %s of logs is new"
 	}
+	if r.Kind == "guardduty" {
+		none = "no new finding of medium severity or above in the newest %s"
+	}
 	var lo, hi, own *time.Time
 	var args sqlArgs
 	conds, err := e.aboutConds(t, r.about(), args.bind)
@@ -766,7 +796,7 @@ func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, 
 	to := newest.Add(time.Microsecond)
 	if r.Metric == "findings" {
 		var list []finding
-		list, err = e.findingsIn(ctx, t.name, from, to, freshLimit, conds, args...)
+		list, err = e.findingsIn(ctx, r.Kind, t.name, from, to, freshLimit, conds, args...)
 		items = findingItems(list)
 	} else {
 		var list []newError
@@ -893,7 +923,7 @@ func (b *btRun) replayBoardFresh(ctx context.Context, r AlertRule, res *Backtest
 	}
 	if r.Metric == "findings" {
 		where := "time >= " + tsLiteral(start) + " AND time < " + tsLiteral(b.to) + and
-		rows, err := b.e.db.QueryContext(ctx, findingsSQL(b.t.name, where, bucket+" AS win, ", "win, "), args...)
+		rows, err := b.e.db.QueryContext(ctx, findingsSQL(r.Kind, b.t.name, where, bucket+" AS win, ", "win, "), args...)
 		if err != nil {
 			return err
 		}
@@ -901,7 +931,7 @@ func (b *btRun) replayBoardFresh(ctx context.Context, r AlertRule, res *Backtest
 		for rows.Next() {
 			var win time.Time
 			var f finding
-			if err := rows.Scan(&win, &f.kind, &f.event, &f.actor, &f.calls, &f.src, &f.resource, &f.onUser); err != nil {
+			if err := rows.Scan(&win, &f.kind, &f.event, &f.actor, &f.calls, &f.src, &f.resource, &f.onUser, &f.id, &f.outward); err != nil {
 				return err
 			}
 			add(win, newItem{key: f.key(), text: f.String()})

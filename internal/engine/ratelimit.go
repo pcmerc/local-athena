@@ -18,8 +18,9 @@ import (
 // from how often each address asked for it in the logs, a limit the normal
 // ones stay under, and the AWS WAF rule for it. It is for the bots that a
 // rule on a fingerprint can't tell from people, as they drive a real
-// browser. The rule only counts, as a bot's does (botrule.go): local-athena
-// writes the text and changes nothing in AWS.
+// browser. With AWS WAF's own logs it can count by fingerprint too
+// (rateprint.go). The rule only counts, as a bot's does (botrule.go):
+// local-athena writes the text and changes nothing in AWS.
 
 const (
 	rateWindow    = 300 // seconds, AWS's default
@@ -46,6 +47,8 @@ type RateLimitRequest struct {
 	Page   string `json:"page"`
 	Window int    `json:"window"`
 	Limit  int64  `json:"limit"`
+	// By is what to count by, one of RateLimit's Bys: "", the address.
+	By string `json:"by"`
 }
 
 // RateLimit is the limit, what it would have done, and the rule.
@@ -65,15 +68,33 @@ type RateLimit struct {
 	// says what is normal; Limit, the one the figures are for.
 	Suggested int64 `json:"suggested"`
 	Limit     int64 `json:"limit"`
+	// By is what the limit counts by, address or fingerprint, and Bys what
+	// these logs have.
+	By  string   `json:"by"`
+	Bys []string `json:"bys"`
 	// The addresses that asked for the page: those flagged, those known to
 	// be good (the allowlist, crawlers), those that stand apart from the
 	// rest by how often they did, and the rest, which are what is normal.
+	// Counting by fingerprint, Apart are those not flagged that asked for it
+	// while their fingerprint was in a burst, a bot's and people's alike.
 	Flagged RateGroup `json:"flagged"`
 	Known   RateGroup `json:"known_good"`
 	Apart   RateGroup `json:"apart"`
 	Normal  RateGroup `json:"normal"`
 	// Top are the busiest.
 	Top []RateClient `json:"top"`
+	// Prints are the fingerprints over the limit and the busiest, where it
+	// counts by those; Print, which kind, JA4 or JA3; NormalPrints, how many
+	// of them clients that aren't flagged have; NoPrint, how many requests
+	// had none, which the rule doesn't count. Minutes are those in which any
+	// was over the limit, and People about how many requests of normal
+	// visitors a burst would have had turned away with it.
+	Prints       []RatePrint `json:"prints,omitempty"`
+	Print        string      `json:"print,omitempty"`
+	NormalPrints int64       `json:"normal_prints"`
+	NoPrint      int64       `json:"no_print"`
+	Minutes      int64       `json:"minutes"`
+	People       int64       `json:"people"`
 	// Where: the load balancers, distributions or web ACLs of the requests,
 	// most first; WhereWhat says which of those.
 	Where     []BotRuleACL `json:"where"`
@@ -140,6 +161,8 @@ func (e *Engine) RateLimit(ctx context.Context, req RateLimitRequest) (*RateLimi
 		return nil, fmt.Errorf("AWS WAF takes a limit of %d requests to %s", rateLeast, commas(rateMost))
 	case len(req.Page) > 4096:
 		return nil, errors.New("that page's path is too long")
+	case req.By != "" && req.By != rateByAddress && req.By != rateByPrint:
+		return nil, errors.New("a limit counts by address or by fingerprint")
 	}
 	sc, err := e.scope(ctx, req.DashboardRequest)
 	if err != nil {
@@ -150,14 +173,23 @@ func (e *Engine) RateLimit(ctx context.Context, req RateLimitRequest) (*RateLimi
 	if !ok {
 		return nil, errors.New("a rate limit is worked out from the logs of an ALB, of CloudFront or of AWS WAF, which name each address and have every request: pick one of those tables")
 	}
+	if req.By == rateByPrint && kind != "waf" {
+		return nil, errors.New("only AWS WAF's logs have the TLS fingerprints to count by: pick the WAF table")
+	}
 	// Whose requests are known good can't be told with it unreadable.
 	if _, err := e.allowList(); err != nil {
 		return nil, fmt.Errorf("the allowlist has a problem, so what the limit would do to its addresses can't be told; fix it first: %w", err)
 	}
 	r := &RateLimit{Table: sc.tbl.name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339), Pages: []RatePage{}, Windows: RateWindows,
-		Window: req.Window, Top: []RateClient{}, Where: []BotRuleACL{}, WhereWhat: what}
+		Window: req.Window, By: rateByAddress, Bys: []string{rateByAddress}, Top: []RateClient{}, Where: []BotRuleACL{}, WhereWhat: what}
 	if r.Window == 0 {
 		r.Window = rateWindow
+	}
+	if kind == "waf" {
+		r.Bys = append(r.Bys, rateByPrint)
+	}
+	if req.By != "" {
+		r.By = req.By
 	}
 	lo, hi := sc.from, sc.to
 	if sc.dataFrom.After(lo) {
@@ -195,8 +227,11 @@ func (e *Engine) rateLimit(ctx context.Context, x *rateRun) (err error) {
 	if err := x.pages(ctx); err != nil {
 		return err
 	}
-	if len(x.r.Pages) == 0 {
+	switch {
+	case len(x.r.Pages) == 0:
 		return nil
+	case x.r.By == rateByPrint:
+		return x.judgePrints(ctx)
 	}
 	return x.judge(ctx)
 }
@@ -379,11 +414,7 @@ const rateSecond = "CAST(floor(epoch(time)) AS BIGINT) AS sec"
 // judge picks the page if none was asked for, and the limit, and says what
 // that would have done.
 func (x *rateRun) judge(ctx context.Context) error {
-	r := x.r
-	names := make([]string, len(r.Pages))
-	for i, p := range r.Pages {
-		names[i] = p.Page
-	}
+	r, names := x.r, x.pageNames()
 	groups := map[string]map[string]RateGroup{}
 	err := x.rows(ctx, `WITH `+rateFlagged+`,
 r AS (
@@ -414,25 +445,42 @@ GROUP BY 1, 2`, func(text func(string) string, num func(string) int64) {
 		}
 		return 0
 	}
-	// The page the limit does something for, or a login, or what flagged
-	// clients ask for most.
-	if slices.Contains(names, x.req.Page) {
-		r.Page = x.req.Page
-	} else {
-		best := func(ok func(RatePage) bool) {
-			if i := slices.IndexFunc(r.Pages, ok); r.Page == "" && i >= 0 {
-				r.Page = names[i]
-			}
-		}
-		works := func(kind string) func(RatePage) bool {
-			return func(p RatePage) bool { s := suggest(p.Page); return s > 0 && groups[p.Page][kind].Busiest > s }
-		}
-		best(works("flagged"))
-		best(works("apart"))
-		best(func(p RatePage) bool { return p.Login })
-		best(func(RatePage) bool { return true })
+	works := func(kind string) func(RatePage) bool {
+		return func(p RatePage) bool { s := suggest(p.Page); return s > 0 && groups[p.Page][kind].Busiest > s }
 	}
-	r.Suggested = suggest(r.Page)
+	x.pickPage(works("flagged"), works("apart"))
+	return x.finish(ctx, suggest(r.Page), x.reach)
+}
+
+// pageNames are the pages to choose from.
+func (x *rateRun) pageNames() []string {
+	names := make([]string, len(x.r.Pages))
+	for i, p := range x.r.Pages {
+		names[i] = p.Page
+	}
+	return names
+}
+
+// pickPage picks the page asked for, or else one the limit does something
+// for, or a login, or what flagged clients ask for most.
+func (x *rateRun) pickPage(works ...func(RatePage) bool) {
+	if slices.Contains(x.pageNames(), x.req.Page) {
+		x.r.Page = x.req.Page
+		return
+	}
+	for _, ok := range append(works, func(p RatePage) bool { return p.Login }, func(RatePage) bool { return true }) {
+		if i := slices.IndexFunc(x.r.Pages, ok); i >= 0 {
+			x.r.Page = x.r.Pages[i].Page
+			return
+		}
+	}
+}
+
+// finish says what the limit asked for, or else the one suggested, would
+// have done to the page's requests, by reach, and writes the rule.
+func (x *rateRun) finish(ctx context.Context, suggested int64, reach func(ctx context.Context, match string) error) error {
+	r := x.r
+	r.Suggested = suggested
 	if r.Limit = x.req.Limit; r.Limit == 0 {
 		if r.Limit = r.Suggested; r.Limit == 0 {
 			r.Limit = 100 // nothing says what is normal: a start
@@ -445,10 +493,11 @@ GROUP BY 1, 2`, func(text func(string) string, num func(string) int64) {
 		// What it would have done to the page, as the dashboard has it.
 		m.sql = "{path} = " + sqlText(r.Page)
 	}
-	if err := x.reach(ctx, m.sql); err != nil || why != "" {
+	if err := reach(ctx, m.sql); err != nil || why != "" {
 		return err
 	}
-	r.Name = rateNames + rateSlug(pathOnly(r.Page)) + "-" + x.sc.to.Add(-time.Second).UTC().Format(time.DateOnly)
+	r.Name = rateNames + rateSlug(pathOnly(r.Page)) + map[string]string{rateByPrint: "-tls"}[r.By] + "-" + x.sc.to.Add(-time.Second).UTC().Format(time.DateOnly)
+	var err error
 	r.File, err = rateRuleJSON(r, m)
 	return err
 }
@@ -460,10 +509,6 @@ func (x *rateRun) reach(ctx context.Context, match string) error {
 	cloud := "false"
 	if x.kind == "alb" && x.e.clouds() {
 		cloud = "contains(coalesce(ip_cloud(client_ip), ''), 'CloudFront')"
-	}
-	allowed := "1"
-	if x.kind == "waf" {
-		allowed = "count(*) FILTER (WHERE action = 'ALLOW')"
 	}
 	err := x.rows(ctx, `WITH `+rateFlagged+`,
 r AS (
@@ -512,12 +557,19 @@ LIMIT `+strconv.Itoa(rateTop)+`)`, func(text func(string) string, num func(strin
 	if all := r.Flagged.Requests + r.Known.Requests + r.Apart.Requests + r.Normal.Requests; all > 0 {
 		r.CDN = int(100 * int64(r.CDN) / all)
 	}
-	region := "''"
+	return x.where(ctx, match)
+}
+
+// where says where the requests match picks went, and whether any was let
+// through.
+func (x *rateRun) where(ctx context.Context, match string) error {
+	r := x.r
+	allowed, region := "1", "''"
 	if x.kind == "waf" {
-		region = "coalesce(" + wafRegion + ", '')"
+		allowed, region = "count(*) FILTER (WHERE action = 'ALLOW')", "coalesce("+wafRegion+", '')"
 	}
 	let := int64(0)
-	err = x.rows(ctx, `SELECT coalesce(CAST({group} AS VARCHAR), '') AS name, `+region+` AS region, count(*) AS n, `+allowed+` AS let
+	err := x.rows(ctx, `SELECT coalesce(CAST({group} AS VARCHAR), '') AS name, `+region+` AS region, count(*) AS n, `+allowed+` AS let
 FROM {t}
 WHERE {where} AND `+match+`
 GROUP BY 1, 2
@@ -656,6 +708,7 @@ type (
 		Limit               int64
 		EvaluationWindowSec int
 		AggregateKeyType    string
+		CustomKeys          []map[string]wafFallback `json:",omitempty"`
 		ScopeDownStatement  wafStatement
 	}
 	wafRegex struct {
@@ -680,8 +733,13 @@ func rateRuleJSON(r *RateLimit, m rateMatched) (*BlocklistFile, error) {
 	} else {
 		page.RegexMatchStatement = &wafRegex{FieldToMatch: uri, RegexString: m.regex, TextTransformations: how}
 	}
-	rule := countRule(r.Name, wafStatement{RateBasedStatement: &wafRate{Limit: r.Limit, EvaluationWindowSec: r.Window, AggregateKeyType: "IP", ScopeDownStatement: page}})
-	return ruleFile(rateFile, rule)
+	rate := wafRate{Limit: r.Limit, EvaluationWindowSec: r.Window, AggregateKeyType: "IP", ScopeDownStatement: page}
+	if r.By == rateByPrint {
+		// NO_MATCH: a request without a fingerprint isn't counted, or all
+		// those would be one client.
+		rate.AggregateKeyType, rate.CustomKeys = "CUSTOM_KEYS", []map[string]wafFallback{{r.Print + "Fingerprint": {"NO_MATCH"}}}
+	}
+	return ruleFile(rateFile, countRule(r.Name, wafStatement{RateBasedStatement: &rate}))
 }
 
 // countRule is a rule of a web ACL that counts what st matches.

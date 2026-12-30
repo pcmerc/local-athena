@@ -1895,11 +1895,12 @@
     domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener",
     service: "Service", event: "Call", actor: "Who", region: "Region", error: "Error",
     level: "Level", function: "Function", stream: "Log stream", pattern: "Message", request: "Request ID",
-    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC", tag: "Tag", next_hop: "Next hop", cluster: "Cluster", namespace: "Namespace", pod: "Pod", fingerprint: "TLS fingerprint" };
+    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC", tag: "Tag", next_hop: "Next hop", cluster: "Cluster", namespace: "Namespace", pod: "Pod", fingerprint: "TLS fingerprint", resource: "Resource" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   // What a board calls a filter others use for something else.
-  const BOARD_FILTER_LABELS = { vpc: { label: "Pod label" }, "alb-conn": { actor: "Client certificate", port: "Listener port" }, "alb-health": { error: "Reason" }, tgw: { error: "Reason" } };
+  const BOARD_FILTER_LABELS = { vpc: { label: "Pod label" }, "alb-conn": { actor: "Client certificate", port: "Listener port" }, "alb-health": { error: "Reason" }, tgw: { error: "Reason" },
+    guardduty: { event: "Finding type", service: "Resource type", level: "Severity", action: "Activity" } };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : (dashData && BOARD_FILTER_LABELS[dashData.kind] || {})[k] || FILTER_LABELS[k] || k;
   // A filter's value for people: a response-time range reads as times.
   const filterValue = (k, v) => {
@@ -1943,7 +1944,7 @@
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
     "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype", "listener",
-    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc", "tag", "next_hop", "cluster", "namespace", "pod", "fingerprint"];
+    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc", "tag", "next_hop", "cluster", "namespace", "pod", "fingerprint", "resource"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -2414,7 +2415,7 @@
   const BT_EXAMPLES = ["security", "5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
     "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "repeat", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The logs security has rules for, besides HTTP ones.
-  const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail"];
+  const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail", "guardduty"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
     waf: ["waf blocked>10%", "waf anomaly", "waf rotating", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
@@ -2426,12 +2427,13 @@
     "alb-conn": ["alb-conn failed>5%", "alb-conn anomaly", "alb-conn failed>20", "alb-conn oldtls>0/1h", "alb-conn p95>100ms", "alb-conn availability=99.9%"],
     "alb-health": ["alb-health failed>5%", "alb-health anomaly", "alb-health failed>10", "alb-health timeouts>0", "alb-health p95>1s", "alb-health stale>20m", "alb-health availability=99.9%"],
     cloudtrail: ["cloudtrail findings", "cloudtrail newplaces", "cloudtrail newplaces:countries", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
+    guardduty: ["guardduty findings", "guardduty high>0", "guardduty medium>5/24h", "guardduty findings/24h", "guardduty low>50/24h"],
     cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
   };
   // A rule or an objective can be for what the filters keep to, if they are
   // of these (internal/engine/slopart.go); btPart is that, or "", with what
   // the rule or objective says of it after.
-  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag", "cluster", "namespace", "pod", "label", "fingerprint"];
+  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag", "cluster", "namespace", "pod", "label", "fingerprint", "resource"];
   function btPart(kind, what) {
     const f = dash.filter, keys = Object.keys(f);
     if (!what || !keys.length || keys.some((k) => !SLO_PARTS.includes(k) && !(k === "path" && !kind) || /["\p{Cc}]/u.test(f[k]))) return "";
@@ -3994,6 +3996,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // front of (openRate).
   const canRate = () => ["alb", "cloudfront", "waf"].includes(String(dashData && dashData.format).toLowerCase());
   const RATE = { text: "Rate limit…", title: "A limit that normal visitors to a page stay under, worked out from these logs, and the AWS WAF rule for it, which only counts at first: local-athena changes nothing in AWS", when: () => canRate(), onclick: () => openRate() };
+  // On the fingerprints, one that counts by those.
+  const RATE_PRINTS = { ...RATE, onclick: () => openRate(null, "", "fingerprint") };
   const PANELS = [
     // Each row says which filter it is (the hidden filter_key column).
     { id: "changes", title: "What changed", rowKey: "filter_key", wide: true,
@@ -4033,7 +4037,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       action: [RATE, { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() }],
       hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, sent requests that could smuggle another past the load balancer, logged in after many failed logins, opened record after record, took far more than the others" + (dashData.traps ? ", asked for a trap path" : "") + " or kept an even pace for hours (see the lists below)" +
-        (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + riskHint + ". Click one to filter by it." +
+        (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + (dashData.guardduty ? ", and addresses GuardDuty names in a finding of the 30 days up to the range's last" : "") + riskHint + ". Click one to filter by it." +
         (dashData.allowlist ? " The requests your allowlist covers (known-good clients) don't count." : ""),
       note: () => allowNote(), mark: (tr, res, r) => { markAbuse(tr, res, r); markKnown(tr, res, r); },
       rowAct: { on: () => canAllow(), button: (res, r) => allowButton(res, r) },
@@ -4801,6 +4805,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       lineTitle: "Denied and failed", lineFmt: (v) => fmtPct(v),
       worst: "denied", none: "nothing denied", most: "most denied",
     },
+    guardduty: {
+      stack: [{ key: "low", label: "low", cls: "c-2xx" }, { key: "medium", label: "medium", cls: "c-4xx" },
+        { key: "high", label: "high", cls: "c-p99" }, { key: "critical", label: "critical", cls: "c-5xx" }],
+      stackTitle: "Findings", stackSub: "seen or updated, by severity",
+      line: [{ key: "new_findings", label: "new findings", cls: "c-p95" }],
+      lineTitle: "New findings", lineFmt: fmtInt,
+      worst: "serious", none: "none high or critical", most: "most high or critical",
+    },
     cloudwatch: {
       stack: [{ key: "other", label: "other events", cls: "c-2xx" }, { key: "warnings", label: "warnings", cls: "c-4xx" },
         { key: "errors", label: "errors", cls: "c-5xx" }],
@@ -4835,7 +4847,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "clients", title: "Top clients", key: "client_ip", wide: true, wrap: "user_agent",
         hint: "The clients blocked most, then the busiest. Click one to see only its requests." },
       { id: "fingerprints", title: "TLS fingerprints", key: "fingerprint", wide: true, bar: "requests",
-        action: [RATE, { text: "WAF rule…", title: "An AWS WAF rule for the fingerprints that look like a bot, which only counts at first: local-athena changes nothing in AWS", onclick: () => openBotRule() }],
+        action: [RATE_PRINTS, { text: "WAF rule…", title: "An AWS WAF rule for the fingerprints that look like a bot, which only counts at first: local-athena changes nothing in AWS", onclick: () => openBotRule() }],
         hint: "How each client opens its connections (JA4, or JA3 in older logs): the same for everyone with the same software, and it stays the same when a bot changes address. First those that look like a bot doing so. changes address: blocked or probing at several addresses, and let through from others. claims several browsers: many addresses with a few requests each for one page, that say they are different browsers though one program opened them all. The others are the busiest, mostly people's browsers. says_it_is: what its user agents say, which a bot makes up. Click one to see its addresses in Top clients. WAF rule… makes a rule for your web ACL that matches it, for everyone who has it, and only counts at first.",
         empty: () => "No request in this range has a TLS fingerprint. AWS WAF logs it for CloudFront and load balancers." },
       { id: "labels", title: "Labels", key: "label",
@@ -4999,6 +5011,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "requests", title: latestTitle("changes, sign-ins and failed calls", "calls"), key: "actor", valueCol: "actor", latest: true,
         hint: "Newest first, with the range and filters above (pick an outcome or a call to see reads). Click a row to see only that caller." },
     ],
+    guardduty: [
+      { id: "findings", title: "Findings", key: "event", valueCol: "event", wide: true, bar: "times", wrap: "title", blank: ["note", "resource", "actor", "client_ip"],
+        hint: "What GuardDuty found, the most serious first, each once however often it was updated. times: how often it saw it. client_ip: the address at the other end. note: archived, or a sample made to try GuardDuty out; one you archived after AWS wrote it here isn't marked. Click one to see only findings of its type.",
+        empty: () => "GuardDuty found nothing in this range." },
+      { id: "clients", title: "Addresses in findings", key: "client_ip", wide: true, bar: "findings", blank: ["country_name", "network", "requests_here"],
+        hint: "Who was at the other end: the attacker, or whom one of your own servers went to. country_name and network are GuardDuty's own. requests_here: how many requests the address made in the web logs loaded, in the same range. The button opens everything your logs say about it; click a row to see only its findings." },
+      { id: "resources", title: "Resources", key: "resource", wide: true, bar: "findings",
+        hint: "What the findings are about: an instance, a bucket, a database, a cluster. Several kinds of finding on one is a sign of a break-in. Click one to see only its findings." },
+      { id: "actors", title: "Users, roles and database users", key: "actor", wide: true, bar: "findings",
+        hint: "Whose access keys or passwords were used. sources: how many addresses they were used from. Click one to see only its findings.",
+        empty: () => "No finding in this range names one." },
+      { id: "types", title: "Finding types", key: "event", wide: true, bar: "findings", hint: "The first part is what it looks like (UnauthorizedAccess, CryptoCurrency, Recon), the second what it is about. AWS's documentation says of each what to do. Click one to see only those." },
+      { id: "levels", title: "Severity", key: "level", bar: "findings", hint: "Critical and high: act now, it most likely is a break-in. Medium: look into it soon. Low: tried, and didn't get in. Click one to see only those." },
+      { id: "services", title: "Resource types", key: "service", bar: "findings" },
+      { id: "regions", title: "Regions", key: "region", bar: "findings", hint: "GuardDuty is turned on for each region on its own: one you use that isn't here may not have it." },
+      { id: "requests", title: latestTitle("findings of medium severity and above", "findings"), key: "event", valueCol: "event", latest: true, blank: ["resource", "actor", "client_ip"],
+        hint: "Each time a finding was written, newest first: GuardDuty writes one again when it sees it again (pick a severity to see low ones). Click a row to see only that type." },
+    ],
     cloudwatch: [
       { id: "errors", title: "Errors and warnings", key: "pattern", wide: true, bar: "events", wrap: "pattern",
         hint: "What events say, with # for numbers and IDs, so the same message is one row. before: how many there were in the period compared with, so 0 is new. Click one to see only its events.",
@@ -5034,6 +5064,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         p.rDenied = rate(p.denied, p.calls);
         p.rFailed = rate(p.failed, p.calls);
       }
+      if (dashData.kind === "guardduty") p.serious = p.high + p.critical;
       if (dashData.kind === "cloudwatch") {
         p.rErrors = rate(p.errors, p.events);
         p.rWarnings = rate(p.warnings, p.events);
@@ -5198,6 +5229,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       tile("Console sign-ins", fmtCompact(num(t.signins)), signins.length ? signins.join(" · ") : "none failed", delta(num(t.signins), num(t.prev_signins), "rel", 0), num(t.nomfa_signins) ? "alert" : "");
       return;
     }
+    if (dashData.kind === "guardduty") {
+      const f = num(t.findings), prev = num(t.prev_findings);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const serious = num(t.high) + num(t.critical), crit = num(t.critical);
+      tile("Findings", fmtInt(f), `${fmtInt(num(t.new_findings))} new · ${many(num(t.types), "type", "types")}`, delta(f, prev, "rel", 1));
+      tile("High or critical", fmtInt(serious), serious ? `${crit ? `${fmtInt(crit)} critical · ` : ""}on ${many(num(t.serious_resources), "resource", "resources")}` : "none", delta(serious, num(t.prev_serious), "rel", 1), serious ? "alert" : "");
+      tile("Medium", fmtInt(num(t.medium)), "look into them soon", delta(num(t.medium), num(t.prev_medium), "rel", 1));
+      tile("Low", fmtInt(num(t.low)), "tried, and didn't get in", delta(num(t.low), num(t.prev_low), "rel", 0));
+      tile("Resources", fmtInt(num(t.resources)), "named in findings", delta(num(t.resources), num(t.prev_resources), "rel", 1));
+      if (num(t.samples)) tile("Samples", fmtInt(num(t.samples)), "made to try GuardDuty out: not real", el("span", { class: "delta" }));
+      return;
+    }
     if (dashData.kind === "cloudwatch") {
       const ev = num(t.events), prev = num(t.prev_events);
       const { delta, tile } = kpiKit($("dash-kpis"), prev);
@@ -5237,7 +5280,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function boardTip(ev, p, end) {
     const spec = BOARD_SERIES[dashData.kind];
     const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], tgw: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"], "alb-conn": ["Connections", "connections"], "alb-health": ["Checks", "checks"],
-      cloudtrail: ["Calls", "calls"], cloudwatch: ["Events", "events"] }[dashData.kind] || ["", ""];
+      cloudtrail: ["Calls", "calls"], cloudwatch: ["Events", "events"], guardduty: ["Findings", "findings"] }[dashData.kind] || ["", ""];
     const total = [label, p[key] || 0];
     showTip(ev,
       el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
@@ -6267,17 +6310,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   // ---------------------------------------------------------- rate limit
-  // A limit on how often one address may ask for a page: what the logs say
-  // normal ones do, what a limit would have done, and the AWS WAF rule for
-  // it, in Count mode. The server works it out and writes the rule; another
-  // page, window or limit asks it again.
+  // A limit on how often one address, or everybody with one TLS fingerprint,
+  // may ask for a page: what the logs say normal ones do, what a limit would
+  // have done, and the AWS WAF rule for it, in Count mode. The server works
+  // it out and writes the rule; another page, window or limit asks it again.
   const rateDlg = $("rate-dlg");
   let rateSeq = 0;
   $("rate-close").addEventListener("click", () => rateDlg.close());
   rateDlg.addEventListener("click", (e) => { if (e.target === rateDlg) rateDlg.close(); }); // the backdrop
+  const RATE_TURNED = "The WAF turned away every request for this page in this range: these figures aren't what visitors do when they are let in. Log the requests it lets through too, or use the load balancer's or CloudFront's logs.";
+  const RATE_SHORT = "The logs here are of less than a day: a limit from a quiet time catches people at a busy one. Pick a range with your busiest hours in it.";
   const RATE_WINDOWS = { 60: "1 minute", 120: "2 minutes", 300: "5 minutes", 600: "10 minutes" };
 
-  async function openRate(ask, focus) {
+  async function openRate(ask, focus, by) {
     const body = $("rate-body"), seq = ++rateSeq, d = dashData, filter = d.filter || dash.filter;
     if (!ask) body.replaceChildren(el("p", { class: "muted", text: "Counting how often each address asks for a page…" }));
     body.classList.toggle("loading", !!ask);
@@ -6285,7 +6330,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     let r;
     try {
       // The page the dashboard is filtered to, if it is to one.
-      r = await api("/api/ratelimit", { table: d.table, from: d.from, to: d.to, filter: { group: filter.group || "", source: filter.source || "" }, ...(ask || { page: filter.path || "" }) });
+      r = await api("/api/ratelimit", { table: d.table, from: d.from, to: d.to, filter: { group: filter.group || "", source: filter.source || "" }, ...(ask || { page: filter.path || "", by: by || "" }) });
     } catch (e) {
       if (seq !== rateSeq) return;
       body.classList.remove("loading");
@@ -6304,8 +6349,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   function renderRate(r) {
-    const span = RATE_WINDOWS[r.window], limit = fmtInt(r.limit), page = r.pages.find((p) => p.page === r.page);
-    const out = [el("p", { text: `How often each address asked for one page in ${r.table}, ${rangeText(parseTs(r.from), parseTs(r.to))}, and a limit that normal ones stay under. For a bot that a rule on its fingerprint would confuse with people, as it drives a real browser. Only the filters on ${r.where_what} and source count here: a rule has none of the others.` })];
+    const span = RATE_WINDOWS[r.window], limit = fmtInt(r.limit), page = r.pages.find((p) => p.page === r.page), prints = r.by === "fingerprint";
+    const out = [el("p", { text: `How often ${prints ? "everybody with the same TLS fingerprint" : "each address"} asked for one page in ${r.table}, ${rangeText(parseTs(r.from), parseTs(r.to))}, and a limit that normal ones stay under. ` +
+      (prints ? "For a bot that changes address so often that none of them asks for much. Everybody with the same browser has the same fingerprint, so while it is over the limit, those people are turned away with the bot." : "For a bot that a rule on its fingerprint would confuse with people, as it drives a real browser.") + ` Only the filters on ${r.where_what} and source count here: a rule has none of the others.` })];
     if (!page) {
       out.push(el("p", { text: "No request in this range names both an address and a page." }));
       $("rate-body").replaceChildren(...out);
@@ -6317,12 +6363,20 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const most = el("input", { id: "rate-limit", type: "number", min: "10", max: "2000000000", step: "1", value: String(r.limit) });
     pick.value = r.page;
     win.value = String(r.window);
-    pick.addEventListener("change", () => openRate({ page: pick.value, window: r.window }, "rate-page"));
-    win.addEventListener("change", () => openRate({ page: r.page, window: +win.value }, "rate-window"));
-    most.addEventListener("change", () => openRate({ page: r.page, window: r.window, limit: Math.trunc(+most.value) || 0 }, "rate-limit"));
-    out.push(el("div", { class: "rate-form" }, el("label", {}, "Page", pick), el("label", {}, "In any", win), el("label", {}, "Requests from one address", most),
+    const by = el("select", { id: "rate-by" }, el("option", { value: "address", text: "address" }), el("option", { value: "fingerprint", text: "TLS fingerprint" }));
+    by.value = r.by;
+    pick.addEventListener("change", () => openRate({ page: pick.value, window: r.window, by: r.by }, "rate-page"));
+    by.addEventListener("change", () => openRate({ page: r.page, window: r.window, by: by.value }, "rate-by"));
+    win.addEventListener("change", () => openRate({ page: r.page, window: +win.value, by: r.by }, "rate-window"));
+    most.addEventListener("change", () => openRate({ page: r.page, window: r.window, limit: Math.trunc(+most.value) || 0, by: r.by }, "rate-limit"));
+    out.push(el("div", { class: "rate-form" }, el("label", {}, "Page", pick), ...(r.bys.length > 1 ? [el("label", {}, "Count by", by)] : []), el("label", {}, "In any", win), el("label", {}, prints ? "Requests from one fingerprint" : "Requests from one address", most),
       ...(r.suggested && r.suggested !== r.limit ? [el("button", { class: "btn ghost small", type: "button", text: `Back to ${fmtInt(r.suggested)}`, title: "The limit worked out from the logs",
-        onclick: () => openRate({ page: r.page, window: r.window }, "rate-limit") })] : [])));
+        onclick: () => openRate({ page: r.page, window: r.window, by: r.by }, "rate-limit") })] : [])));
+    if (prints) {
+      if (r.print) out.push(...ratePrints(r, span));
+      rateRule(r, out);
+      return;
+    }
 
     // What it comes to, in words.
     const { flagged, known_good: known, apart, normal } = r, bad = flagged.addresses + apart.addresses, over = flagged.over + apart.over;
@@ -6339,7 +6393,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     } else {
       const busiest = Math.max(flagged.busiest, apart.busiest);
       say.push(`${it} would have caught ${bad === 1 ? "not even the one address that isn't normal: it" : `none of the ${fmtInt(bad)} addresses that aren't normal: the busiest`} asked for the page ${plural(busiest, "time", "times")} in ${span}.` +
-        (busiest <= Math.max(20, r.suggested) ? " A limit for each address does little about a bot that goes slowly or uses many addresses: a rule on its TLS fingerprint (on the WAF logs' board), or a Challenge on the page, does more." : ""));
+        (busiest <= Math.max(20, r.suggested) ? " A limit for each address does little about a bot that goes slowly or uses many addresses: " + (r.bys.length > 1 ? "count by TLS fingerprint instead, or put a Challenge on the page." : "a limit or a rule on its TLS fingerprint (from the WAF's logs), or a Challenge on the page, does more.") : ""));
       if (normal.over) say.push(`It would have caught ${plural(normal.over, "normal address", "normal addresses")}.`);
     }
     out.push(el("p", { class: "rate-sum", id: "rate-sum", text: say.join(" ") }));
@@ -6361,17 +6415,75 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     out.push(el("div", { class: "mini-wrap" }, top));
 
     const warn = [];
-    if (r.only_turned_away) warn.push("The WAF turned away every request for this page in this range: these figures aren't what visitors do when they are let in. Log the requests it lets through too, or use the load balancer's or CloudFront's logs.");
+    if (r.only_turned_away) warn.push(RATE_TURNED);
     if (!normal.addresses) warn.push(`Nobody normal asked for this page in this range, so nothing says what is normal${r.suggested ? "" : ": 100 is only a start"}. Pick a longer range.`);
     else if (normal.addresses < 50) warn.push(`Only ${plural(normal.addresses, "normal address", "normal addresses")} asked for this page in this range: too few to say what is normal. Pick a longer range.`);
-    if (r.hours < 24) warn.push("The logs here are of less than a day: a limit from a quiet time catches people at a busy one. Pick a range with your busiest hours in it.");
+    if (r.hours < 24) warn.push(RATE_SHORT);
     if (apart.addresses) warn.push(`${plural(apart.addresses, "address is", "addresses are")} far above the others, and nothing else says ${apart.addresses === 1 ? "it is a bot" : "they are bots"}: ${apart.addresses === 1 ? "it" : "each"} can be many people behind one address, such as an office. Look at ${apart.addresses === 1 ? "it" : "them"} before you block.`);
     if (known.over) warn.push(`${plural(known.over, "address", "addresses")} on your allowlist, or of a known crawler, ${known.over === 1 ? "goes" : "go"} over it too, and a rule knows nothing of that list: put it after one that lets ${known.over === 1 ? "that" : "those"} in.`);
     if (r.cdn_percent >= 10) warn.push(`${r.cdn_percent}% of the requests came to the load balancer from CloudFront's own addresses, which many visitors share: a limit there catches everyone behind one. Use CloudFront's logs, and put the rule in the web ACL of the distribution.`);
     if (r.where.length > 1) warn.push(`The figures are of ${plural(r.where.length, r.where_what, r.where_what === "web ACL" ? "web ACLs" : r.where_what + "s")} together, and a rule counts for the web ACL it is in: filter by one ${r.where_what} to see its own.`);
     warn.push("People in one office, or on one mobile network, share an address, and AWS counts roughly and can take a minute to act: look at what the rule counted before you let it block. local-athena changes nothing in AWS: you add the rule.");
     out.push(...warn.map((text) => el("div", { class: "dlg-warn", text })));
+    rateRule(r, out);
+  }
 
+  const inWords = (a) => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
+
+  // What a limit that counts by fingerprint comes to: whose requests it would
+  // have caught, and with which browser.
+  function ratePrints(r, span) {
+    const { flagged, known_good: known, apart, normal } = r, limit = fmtInt(r.limit), out = [], say = [];
+    const times = (n) => plural(n, "time", "times"), reqs = (n) => plural(n, "request", "requests"), others = normal.over_requests + apart.over_requests;
+    const suggested = r.normal_prints && r.limit === r.suggested, it = suggested ? "It" : `A limit of ${limit} in ${span}`;
+    if (r.normal_prints) {
+      say.push(`Normal visitors came with ${plural(r.normal_prints, "fingerprint", "fingerprints")}. All of those with one of them together asked for the page ${times(normal.busiest)} in ${span} at most${apart.requests ? ", bursts aside" : ""}.` +
+        (!suggested ? "" : r.limit === 10 ? " So 10, the lowest limit AWS takes." : ` So ${limit}: at least twice that.`));
+    }
+    if (!flagged.over_requests && !others) {
+      say.push(`${it} would have caught nobody.` + (flagged.requests || apart.requests ? " A bot that asks for less than people with the same browser do stays under any limit they stay under: use a rule on its fingerprint if nobody else has it, or put a Challenge on the page." : ""));
+    } else {
+      const got = [];
+      if (flagged.over_requests) got.push(`${reqs(flagged.over_requests)} of ${flagged.over === flagged.addresses && flagged.over > 1 ? "all" : fmtInt(flagged.over) + " of the"} ${plural(flagged.addresses, "suspicious client", "suspicious clients")}`);
+      if (apart.over_requests) got.push(`${reqs(apart.over_requests)} of ${plural(apart.over, "address", "addresses")} in bursts, a bot's or people's`);
+      if (normal.over_requests) got.push(`${reqs(normal.over_requests)} of ${plural(normal.over, "normal address", "normal addresses")}`);
+      say.push(`${it} would have caught ${got.length ? inWords(got) : "none but known-good clients"}, in ${plural(r.minutes, "minute", "minutes")}.`);
+      if (r.people) say.push(`Going by what is usual, about ${fmtInt(r.people)} of those in the bursts ${r.people === 1 ? "is a visitor's" : "are visitors'"} with the same browser.`);
+    }
+    out.push(el("p", { class: "rate-sum", id: "rate-sum", text: say.join(" ") }));
+
+    const n = (text, title) => el("th", { class: "n", text, ...(title && { title }) }), over = [`Over ${limit}`, "Requests made while their fingerprint was over the limit: what a Block would have turned away"];
+    const sums = el("table", { class: "mini", id: "rate-kinds" });
+    sums.append(el("thead", {}, el("tr", {}, el("th", { text: "Requests from addresses that are" }), n("Addresses"), n("Requests"), n(...over), n("Their addresses"))),
+      el("tbody", {}, ...[["suspicious", flagged, "With a bot's TLS fingerprint, turned away most of the times, or looking for files that aren't there"],
+        ["in a burst", apart, "Not flagged, but asking while their fingerprint made 100 requests or more in that time, and 10 times what it does three quarters of the time: a bot's requests, and those of people with the same browser"],
+        ["known good", known, "On your allowlist, or a known crawler's"], ["normal: all others", normal, ""]].filter(([, g]) => g.addresses).map(([what, g, title]) =>
+        el("tr", {}, el("td", { text: what, title }), ...[g.addresses, g.requests, g.over_requests, g.over].map((v) => el("td", { class: "n", text: fmtInt(v) }))))));
+    out.push(el("div", { class: "mini-wrap" }, sums));
+    const top = el("table", { class: "mini", id: "rate-prints" });
+    top.append(el("thead", {}, el("tr", {}, el("th", { text: `${r.print} fingerprints` }), el("th", { text: "Says it is" }), n("Addresses"), n("Requests"), n(`Usual, in ${span}`, "What those not flagged ask for in a usual stretch of that length in which they do"),
+      n("Busiest", "The most that everybody with it made in any stretch of that length"), n(...over), el("th", { text: "When" }))),
+      el("tbody", {}, ...(r.prints || []).map((p) => el("tr", {},
+        el("td", {}, el("button", { type: "button", class: "digest-ip", text: p.fingerprint, title: "Filter the dashboard by it", onclick: () => { rateDlg.close(); addFilter("fingerprint", p.fingerprint); } }), ...(p.looks_like ? [el("div", { class: "muted", text: p.looks_like })] : [])),
+        el("td", { class: "wrap", text: p.says_it_is || "–" }), ...[p.addresses, p.requests, p.usual, p.busiest, p.over_requests].map((v) => el("td", { class: "n", text: fmtInt(v) })),
+        el("td", { class: "wrap", text: p.minutes ? `${plural(p.minutes, "minute", "minutes")}, ${rangeText(parseTs(p.over_from), parseTs(p.over_to))}` : "–" })))));
+    out.push(el("div", { class: "mini-wrap" }, top));
+
+    const warn = [];
+    if (r.only_turned_away) warn.push(RATE_TURNED);
+    if (!r.normal_prints) warn.push(`Nobody normal asked for this page in this range, so nothing says what is normal${r.suggested ? "" : ": 100 is only a start"}. Pick a longer range.`);
+    if (r.hours < 24) warn.push(RATE_SHORT);
+    if (known.over_requests) warn.push(`${plural(known.over, "address", "addresses")} on your allowlist, or of a known crawler, ${known.over === 1 ? "goes" : "go"} over it too, and a rule knows nothing of that list: put it after one that lets ${known.over === 1 ? "that" : "those"} in.`);
+    if (r.no_print) warn.push(`${reqs(r.no_print)} for this page had no ${r.print} fingerprint in the logs, as over plain HTTP: the rule doesn't count those.`);
+    if (r.print === "JA3") warn.push("These logs have no JA4 fingerprints, only JA3, and Chrome's JA3 is different for each connection: a limit on it does nothing about a bot that drives Chrome.");
+    if (r.where.length > 1) warn.push(`The figures are of ${fmtInt(r.where.length)} web ACLs together, and a rule counts for the web ACL it is in: filter by one web ACL to see its own.`);
+    warn.push("Many of your visitors share a fingerprint, and more visitors make more requests with it: work the limit out again as your traffic grows. AWS counts roughly and can take a minute to act. Prefer Challenge to Block, as people's browsers pass it by themselves. local-athena changes nothing in AWS: you add the rule.");
+    out.push(...warn.map((text) => el("div", { class: "dlg-warn", text })));
+    return out;
+  }
+
+  // The rule and what to do with it, after what is in out.
+  function rateRule(r, out) {
     if (r.no_file) out.push(el("p", { text: r.no_file }));
     if (r.file) {
       const copy = el("button", { class: "btn small", text: "Copy", title: "Copy the rule" });
@@ -6386,7 +6498,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("ol", { class: "bot-steps" },
         el("li", {}, `In the AWS console, open the web ACL ${waf ? (where ? `the requests came to, ${where},` : "") : `of the ${r.where_what} ${where}`} and add a rule of your own to it with the JSON editor: paste this. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it.`),
         el("li", {}, "After a few days, pick the rule ", el("code", { text: r.name }), `${waf ? " on this board" : " on the board of the WAF's logs, if you read those"}, in What COUNT rules would block: those are the requests it would have turned away. CloudWatch has a metric of that name too.`),
-        el("li", {}, "If nobody you want is among them, change its action in the console from Count to Block; or to Challenge or CAPTCHA, which people get past, for pages rather than an API's calls.")));
+        el("li", {}, (r.by === "fingerprint" ? "If few that you want are among them, change its action in the console from Count to Challenge or CAPTCHA, which people get past, for pages; to Block only for an API's calls, or a fingerprint that is all a bot's." : "If nobody you want is among them, change its action in the console from Count to Block; or to Challenge or CAPTCHA, which people get past, for pages rather than an API's calls."))));
     }
     $("rate-body").replaceChildren(...out);
   }
@@ -7443,6 +7555,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const head = tracePanel(`Client ${d.client}`, who);
     head.querySelector(".panel-head").append(...lookupButtons(d.client, "btn ghost small"));
     if (d.bad) head.append(el("p", { class: "trace-warn", role: "note", text: `On a known-bad list: ${d.bad}.` }));
+    if (d.findings) head.append(clientFindings(d.findings));
     if (d.allowlisted) head.append(el("p", { class: "panel-hint", text: `On the allowlist (line ${d.allowlisted})${d.allow_some ? ", for some of its requests" : ""}: the security panels leave it out.` }));
     head.append(el("p", { class: "panel-hint", text: d.sources.length ?
       `First seen ${d.first} UTC, last ${d.last} UTC, in ${d.sources.map((s) => s.table).join(", ")}.` :
@@ -7473,6 +7586,17 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       panel.append(clientRows(s));
       box.append(panel);
     });
+  }
+  // clientFindings is what GuardDuty found with the address in it, in a
+  // sentence or two: the rows are the first of the logs below.
+  function clientFindings(f) {
+    const all = f.count === f.samples, serious = ["critical", "high", "medium"].includes(f.level) && !all && !f.victim;
+    const says = [`GuardDuty: ${plural(f.count, "finding names", "findings name")} this address, ${f.count === 1 ? "of" : "the worst of"} ${f.level} severity: ${f.type}${f.title ? ` (${f.title.replace(/\.$/, "")})` : ""}. Last seen ${f.last} UTC.`];
+    if (all) says.push("Made to try GuardDuty out, so not real.");
+    else if (f.own) says.push("It is your own server's: look at the server.");
+    else if (f.victim) says.push("One of your own servers went to it, so the server is what to look at, not this address.");
+    return el("p", serious ? { class: "trace-warn", role: "note" } : { class: "panel-hint" }, says.join(" ") + " ",
+      el("a", { class: "btn ghost tiny", href: dashLink({ table: f.table, last: 0, from: f.from, to: f.to, filter: f.own ? {} : { client_ip: clientData.client } }), text: "On the dashboard", title: "The findings on GuardDuty's dashboard" }));
   }
   // clientPrints is the address's TLS fingerprints, and who else has them:
   // named when they look like one bot at many addresses, or are few.

@@ -58,6 +58,7 @@ type suspect struct {
 	tool, fake     string
 	cloud          string
 	bad            string // the known-bad lists it is on
+	guard, level   string // the type of GuardDuty's worst finding with it, and how serious
 	probes         int64
 	probing        bool
 	attacks        int64  // requests with an attack in them
@@ -120,6 +121,9 @@ func (s suspect) String() string {
 	var why []string
 	if s.bad != "" {
 		why = append(why, "on "+s.bad)
+	}
+	if s.guard != "" {
+		why = append(why, "in a GuardDuty finding: "+s.guard+", "+s.level)
 	}
 	if s.traps > 0 {
 		why = append(why, "asked for a trap path")
@@ -231,7 +235,8 @@ func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time
 	var out []suspect
 	for _, r := range res.Rows {
 		s := suspect{client: clientText(shown(ctx, "client_ip", text(r, "client_ip"))), tool: text(r, "tool"),
-			fake: text(r, "fake_of"), cloud: text(r, "cloud"), bad: text(r, "known_bad")}
+			fake: text(r, "fake_of"), cloud: text(r, "cloud"), bad: text(r, "known_bad"),
+			guard: text(r, "guard_type"), level: text(r, "guard_level")}
 		s.probes, _ = strconv.ParseInt(text(r, "probes"), 10, 64)
 		s.probing = s.probes >= minProbes
 		s.attacks, _ = strconv.ParseInt(text(r, "attacks"), 10, 64)

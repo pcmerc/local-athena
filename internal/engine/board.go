@@ -22,7 +22,7 @@ import (
 // their own.
 
 // boardLogs names the logs that have a board, for messages.
-const boardLogs = "AWS WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs"
+const boardLogs = "AWS WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail, GuardDuty and CloudWatch logs"
 
 // boardSpec is what a board knows of its table.
 type boardSpec struct {
@@ -46,6 +46,15 @@ type boardSpec struct {
 	// target is the target, for the target filter (ALB health checks); ""
 	// when the logs have none.
 	target string
+	// clients is a list column with every address a row names, where there
+	// can be several (GuardDuty), for the client filter; client is the first.
+	clients string
+	// each is what the rows that are of one thing share, a finding's ID:
+	// they are counted once (countOf, onePer). "" when every row counts.
+	each string
+	// names are what filters are called here, where others mean something
+	// else by them.
+	names map[string]string
 }
 
 // wafCounted: the request matched a COUNT rule, in the web ACL or a rule
@@ -145,7 +154,7 @@ var boardFilters = []struct{ key, what string }{
 	{"level", "level"}, {"function", "function"}, {"stream", "log stream"}, {"pattern", "message"}, {"request", "request ID"},
 	{"target_group", "target group"}, {"node", "load balancer node"}, {"attachment", "attachment"}, {"vpc", "VPC"},
 	{"tag", "tag"}, {"next_hop", "next hop"}, {"cluster", "cluster"}, {"namespace", "namespace"}, {"pod", "pod"},
-	{"fingerprint", "TLS fingerprint"},
+	{"fingerprint", "TLS fingerprint"}, {"resource", "resource"},
 }
 
 // boardQueries are the boards' queries, by kind.
@@ -231,6 +240,8 @@ func (f DashboardFilter) boardValue(key string) string {
 		return f.Pod
 	case "fingerprint":
 		return f.Fingerprint
+	case "resource":
+		return f.Resource
 	}
 	return ""
 }
@@ -266,8 +277,14 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 	if b.client == "" && (f.ClientIP != "" || f.Country != "" || f.ASN != "") {
 		return nil, errors.New("these logs have no client address to filter by")
 	}
-	if f.ClientIP != "" {
+	switch p, isNet := parseNetwork(f.ClientIP); {
+	case f.ClientIP == "":
+	case b.clients == "":
 		w = append(w, clientWhere(f.valuesIn(table), b.client, f.ClientIP, lit))
+	case isNet:
+		w = append(w, "coalesce(len(list_filter("+b.clients+", lambda ip: coalesce(ip_in(ip, "+lit(p.String())+"), false))) > 0, false)")
+	default:
+		w = append(w, "coalesce(list_contains("+b.clients+", "+lit(f.ClientIP)+"), false)")
 	}
 	for _, x := range []struct{ what, v, col string }{{"path", f.Path, b.path}, {"user agent", f.UserAgent, b.ua}, {"kind-of-client", f.UAKind, b.ua}} {
 		if x.v != "" && x.col == "" {
@@ -826,6 +843,9 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	if b.kind == "waf" {
 		queries["fingerprints"] = q(e.fingerprintsPanel())
+	}
+	if b.kind == "guardduty" {
+		queries["clients"] = q(e.guardSeen(src["clients"], inRange))
 	}
 	if b.kind == "cloudtrail" && e.placesNeed() == nil {
 		queries["new_places"] = q(e.newPlaces() + newPlacesOrder + "\nLIMIT 15")

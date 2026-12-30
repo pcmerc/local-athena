@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -37,6 +38,8 @@ type ClientCount struct {
 type ClientSource struct {
 	Table string `json:"table"`
 	Title string `json:"title"`
+	// Rows are how many name it; findings count once each, however often
+	// they were updated.
 	Rows  int64  `json:"rows"`
 	First string `json:"first"`
 	Last  string `json:"last"`
@@ -76,9 +79,12 @@ type ClientView struct {
 	Last          string   `json:"last,omitempty"`
 	BucketSeconds int      `json:"bucket_seconds"`
 	Buckets       []string `json:"buckets"`
-	// Sources are the logs that name it, the most rows first; Searched,
+	// Sources are the logs that name it, GuardDuty's findings first and then
+	// the most rows; Searched,
 	// every log looked in.
 	Sources []ClientSource `json:"sources"`
+	// Findings: what GuardDuty found with it.
+	Findings *ClientFindings `json:"findings,omitempty"`
 	// Prints are its TLS fingerprints and who else has them, from WAF logs.
 	Prints    []ClientPrint `json:"fingerprints,omitempty"`
 	Searched  []string      `json:"searched"`
@@ -115,6 +121,9 @@ func clientMatch(p *logformat.Peers, addr string, val func(string) string) strin
 			col = "lower(" + col + ")"
 		}
 		or = append(or, col+" = "+val(addr))
+	}
+	for _, l := range p.Lists {
+		or = append(or, "coalesce(list_contains("+l+", "+val(addr)+"), false)")
 	}
 	if p.Text != "" {
 		// The address as a word of its own: not 10.0.0.1 in 10.0.0.12.
@@ -205,7 +214,11 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 		}
 	find:
 		for _, s := range tables {
-			for _, c := range s.p.Columns {
+			cols := slices.Clone(s.p.Columns)
+			for _, l := range s.p.Lists {
+				cols = append(cols, eachIn(l))
+			}
+			for _, c := range cols {
 				v, err := e.findLabel(ctx, s.t.name, c, role, req.Client, lo, hi)
 				if err != nil {
 					return nil, err
@@ -264,10 +277,14 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 		out.Searched = append(out.Searched, s.t.name)
 		var args []any
 		param := func(v string) string { args = append(args, v); return "?" }
-		cols := []string{"count(*)", "min(time)", "max(time)"}
-		if len(s.p.Columns) > 1 {
-			for _, c := range s.p.Columns {
-				cols = append(cols, "count(*) FILTER (WHERE "+clientMatch(&logformat.Peers{Columns: []string{c}}, addr, param)+")")
+		count := "count(*)"
+		if s.p.Each != "" {
+			count = "count(DISTINCT " + s.p.Each + ")"
+		}
+		cols := []string{count, "min(time)", "max(time)"}
+		if ways := s.p.Ways(); len(ways) > 1 {
+			for _, w := range ways {
+				cols = append(cols, count+" FILTER (WHERE "+clientMatch(&w, addr, param)+")")
 			}
 		}
 		where := clientMatch(s.p, addr, param) + rangeCond(param)
@@ -287,7 +304,12 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 		f.first, f.last = first.Time.UTC(), last.Time.UTC()
 		hits = append(hits, f)
 	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].rows > hits[j].rows })
+	sort.SliceStable(hits, func(i, j int) bool {
+		if a, b := hits[i].p.Each != "", hits[j].p.Each != ""; a != b {
+			return a
+		}
+		return hits[i].rows > hits[j].rows
+	})
 
 	// One timeline for them all.
 	var lo, hi time.Time
@@ -319,7 +341,7 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 			Counts: make([]int64, nb), Traceable: t.format.Trace != nil}
 		for i, n := range f.as {
 			if n > 0 {
-				cs.As = append(cs.As, ClientCount{Value: p.Columns[i], Count: n})
+				cs.As = append(cs.As, ClientCount{Value: p.Ways()[i].Name(), Count: n})
 			}
 		}
 		// Later queries look only where its rows are: whole row groups
@@ -388,14 +410,23 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 
 		// Its newest rows, as SQL to open in the editor.
 		lit := func(v string) string { return alb.SQLString(v) }
-		rq := fmt.Sprintf("SELECT %s\nFROM %s\nWHERE %s\n  AND time >= %s AND time <= %s\nORDER BY time DESC\nLIMIT %d",
-			p.Summary, t.name, clientMatch(p, addr, lit), tsLiteral(f.first), tsLiteral(f.last), clientRecent)
+		newest := ""
+		if p.Each != "" {
+			newest = "\nQUALIFY row_number() OVER (PARTITION BY " + p.Each + " ORDER BY time DESC, events DESC) = 1"
+		}
+		rq := fmt.Sprintf("SELECT %s\nFROM %s\nWHERE %s\n  AND time >= %s AND time <= %s%s\nORDER BY time DESC\nLIMIT %d",
+			p.Summary, t.name, clientMatch(p, addr, lit), tsLiteral(f.first), tsLiteral(f.last), newest, clientRecent)
 		res, err := e.Query(ctx, rq, clientRecent, "")
 		if err != nil {
 			return nil, err
 		}
 		cs.Recent = &TracePart{Table: t.name, Title: t.format.Title, SQL: rq + ";", Result: res}
 		out.Sources = append(out.Sources, cs)
+		if t.format.Name == "guardduty" {
+			if out.Findings, err = e.clientFindings(ctx, t, p, addr, span); err != nil {
+				return nil, fail(err)
+			}
+		}
 		if t.format.Name == "waf" {
 			if out.Prints, err = e.printsOf(ctx, t, addr, f.first, f.last, from, to); err != nil {
 				return nil, fail(err)

@@ -59,6 +59,9 @@ func parseBoardAnomaly(kind, s string) (r AlertRule, ok bool, err error) {
 		return r, false, nil
 	}
 	b := boardRules[kind]
+	if b.noAnomaly != "" {
+		return r, true, fmt.Errorf("there is no anomaly rule for %s: %s", kind, b.noAnomaly)
+	}
 	figures := b.anomalyFigures()
 	m := boardAnomalyRe.FindStringSubmatch(s)
 	if m == nil {
