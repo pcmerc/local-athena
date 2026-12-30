@@ -221,8 +221,9 @@ func init() {
 			// was given and gave back: anything at all.
 			"terminatingrulematchdetails", "nonterminatingmatchingrules", "requestparameters", "responseelements",
 			"additionaleventdata", "serviceeventdetails",
-			// A mutual-TLS client certificate's serial number names it.
-			"leaf_client_cert_serial_number"},
+			// A mutual-TLS client certificate's serial number names it, as an
+			// access key's last characters do.
+			"leaf_client_cert_serial_number", "access_key"},
 		// And its subject, the client it was issued to: a label, the same
 		// for the same certificate.
 		Person: {"actor", "remote_user", "user", "caller", "username", "user_name", "leaf_client_cert_subject",

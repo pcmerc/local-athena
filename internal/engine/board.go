@@ -262,7 +262,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 		return nil, errors.New("these logs have no client address to filter by")
 	}
 	if f.ClientIP != "" {
-		w = append(w, clientWhere(table, b.client, f.ClientIP, lit))
+		w = append(w, clientWhere(f.valuesIn(table), b.client, f.ClientIP, lit))
 	}
 	for _, x := range []struct{ what, v, col string }{{"path", f.Path, b.path}, {"user agent", f.UserAgent, b.ua}, {"kind-of-client", f.UAKind, b.ua}} {
 		if x.v != "" && x.col == "" {
@@ -276,7 +276,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 		w = append(w, "coalesce("+b.ua+", '') = "+lit(f.UserAgent))
 	}
 	if f.UAKind != "" {
-		c, err := uaKindWhere(table, b.ua, f.UAKind, lit)
+		c, err := uaKindWhere(f.valuesIn(table), b.ua, f.UAKind, lit)
 		if err != nil {
 			return nil, err
 		}
@@ -292,7 +292,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 		if !geo {
 			return nil, ErrNoGeoIP
 		}
-		c, err := geoWhere(table, b.client, g.fn, g.v, lit)
+		c, err := geoWhere(f.valuesIn(table), b.client, g.fn, g.v, lit)
 		if err != nil {
 			return nil, err
 		}
@@ -606,9 +606,10 @@ FROM buckets LEFT JOIN agg USING (bucket)
 ORDER BY bucket`,
 
 	// The sources turned away most, and what they tried: many ports on a
-	// few hosts is a port scan, one port on many hosts a sweep.
+	// few hosts is a port scan, one port on many hosts a sweep. Answers to
+	// connections of yours come in on many ports too, and are neither.
 	"rejected": `WITH r AS (
-  SELECT CAST(srcaddr AS VARCHAR) AS src, dstaddr, dstport, time
+  SELECT CAST(srcaddr AS VARCHAR) AS src, dstaddr, dstport, time, {started} AS started
   FROM {t}
   WHERE {where} AND action = 'REJECT'
 ), top AS (
@@ -623,8 +624,8 @@ ORDER BY bucket`,
 SELECT r.src AS client_ip, count(*) AS flows,
        count(DISTINCT dstport) AS ports, any_value(tp.top_ports) AS top_ports,
        count(DISTINCT dstaddr) AS hosts,
-       CASE WHEN count(DISTINCT dstport) >= 20 THEN 'port scan'
-            WHEN count(DISTINCT dstaddr) >= 20 THEN 'address sweep'
+       CASE WHEN count(DISTINCT dstport) FILTER (WHERE started) >= {many} THEN 'port scan'
+            WHEN count(DISTINCT dstaddr) FILTER (WHERE started AND {swept}) >= {many} THEN 'address sweep'
             ELSE '' END AS looks_like,
        strftime(min(time), '%b %d %H:%M') AS first_seen,
        strftime(max(time), '%b %d %H:%M') AS last_seen
@@ -778,7 +779,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	// Two passes, so a filter value (filled last) is never read as a
 	// placeholder.
-	fields := strings.NewReplacer("{counted}", wafCounted, "{latest}", latest, "{path}", e.pathSQL(b.path), "{zone}", parentZone,
+	fields := strings.NewReplacer("{counted}", wafCounted, "{started}", flowLogs["vpc"].started(), "{swept}", sweptSQL("r.src", "CAST(dstaddr AS VARCHAR)", "dstport"), "{many}", strconv.Itoa(scanMany), "{latest}", latest, "{path}", e.pathSQL(b.path), "{zone}", parentZone,
 		"{outcome}", nlbOutcome, "{nlb_tls}", nlbTLS, "{alert_name}", nlbAlertName, "{bytes}", nlbBytes,
 		"{conn_outcome}", connOutcome, "{conn_error}", connError, "{conn_ms}", connMS,
 		"{trail_outcome}", trailOutcome, "{trail_root}", trailRoot, "{trail_signin}", trailSignIn, "{trail_nomfa}", trailNoMFA,
@@ -814,6 +815,12 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	if e.knownBad() && slices.Contains(knownBadKinds, b.kind) {
 		queries["known_bad"] = q(knownBadSQL(b.kind))
+	}
+	if _, ok := flowLogs[b.kind]; ok {
+		queries["scans"] = q(e.scansPanel(b.kind))
+	}
+	if b.kind == "cloudtrail" && e.placesNeed() == nil {
+		queries["new_places"] = q(e.newPlaces() + newPlacesOrder + "\nLIMIT 15")
 	}
 	queries["groups"] = q(strings.ReplaceAll(`SELECT {group} AS grp, count(*) AS requests
 FROM {t}

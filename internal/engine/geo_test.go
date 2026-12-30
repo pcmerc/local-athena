@@ -139,16 +139,47 @@ func TestNoGeoIP(t *testing.T) {
 	}
 }
 
-// Without a cache every panel reads the files itself, several times over with
-// both GeoIP filters: what those readers set aside has to fit a small memory
-// limit when the logs are small. More threads than cores open more readers at
+// Without a cache a filter looks its values up for each row, and picks the
+// rows it does with one. A line that says "-" for its client has no place.
+func TestFiltersPerRow(t *testing.T) {
+	dir, geo := t.TempDir(), testGeoDB(t)
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	var lines []string
+	for i, client := range []string{"203.0.113.1:4000", "203.0.113.2:4000", "198.51.100.9:4000", "10.0.0.5:4000", "10.0.0.6:4000", "-"} {
+		lines = append(lines, traceALB(at.Add(time.Duration(i)*time.Second), "lb-a", client, "/", "-"))
+	}
+	lines = append(lines, strings.Replace(traceALB(at, "lb-a", "203.0.113.3:4000", "/", "-"), "curl/8", "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0", 1))
+	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/10/1_elasticloadbalancing_us-east-1_app.lb-a.50dc_20261210T1000Z_10.0.0.1_a.log.gz"), lines...)
+	cached, lazy := load(t, Options{Source: dir, GeoIP: geo}), load(t, Options{Source: dir, Lazy: true, GeoIP: geo})
+	for _, c := range []struct {
+		f    DashboardFilter
+		want int64
+	}{
+		{DashboardFilter{Country: "us"}, 3}, {DashboardFilter{Country: "-"}, 3}, {DashboardFilter{ASN: "AS16509"}, 3}, {DashboardFilter{ASN: "-"}, 4},
+		{DashboardFilter{ClientIP: "203.0.113.0/31"}, 1}, {DashboardFilter{UAKind: "browser"}, 1}, {DashboardFilter{Country: "US", UAKind: "browser", ClientIP: "203.0.113.0/24"}, 1},
+	} {
+		for name, e := range map[string]*Engine{"cached": cached, "lazy": lazy} {
+			d, err := e.Dashboard(context.Background(), DashboardRequest{Last: -1, Filter: c.f})
+			if err != nil {
+				t.Fatalf("%s %+v: %v", name, c.f, err)
+			}
+			if got := col(t, d.Panels["totals"].Result, 0, "requests"); got != fmt.Sprint(c.want) {
+				t.Errorf("%s %+v: %s requests, want %d", name, c.f, got, c.want)
+			}
+		}
+	}
+}
+
+// Without a cache every panel reads the files itself, some a dozen times: what
+// those readers set aside has to fit a small memory limit when the logs are
+// small, and the filters must not read them once more each. More threads than cores open more readers at
 // once, as slower file access does.
 func TestLazyMemory(t *testing.T) {
 	dir := t.TempDir()
 	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	writeGz(t, filepath.Join(dir, "AWSLogs/1/elasticloadbalancing/us-east-1/2026/12/10/1_elasticloadbalancing_us-east-1_app.lb-a.50dc_20261210T1000Z_10.0.0.1_a.log.gz"),
 		traceALB(at, "lb-a", "198.51.100.9:4000", "/de", "-"))
-	e := open(t, Options{Source: dir, Lazy: true, GeoIP: testGeoDB(t), MemoryLimit: "1GB", Threads: 16})
+	e := open(t, Options{Source: dir, Lazy: true, GeoIP: testGeoDB(t), MemoryLimit: "700MB", Threads: 16})
 	if _, err := e.Load(context.Background()); err != nil {
 		t.Fatal(err)
 	}

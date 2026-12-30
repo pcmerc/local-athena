@@ -37,7 +37,11 @@ type Dash struct {
 	// format some of whose lines don't ("" if every line does): the TLS
 	// panels and filter leave the others out, rather than call them plain.
 	TLSKnown string
-	Labels   DashLabels
+	// Desync and DesyncReason: what the load balancer made of how the
+	// request was written, and why (Severe, Ambiguous, …: request
+	// smuggling); "" if it doesn't say.
+	Desync, DesyncReason string
+	Labels               DashLabels
 }
 
 // A Phase is one part of a request's time: its name, a short column name

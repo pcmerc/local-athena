@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -24,6 +25,8 @@ import (
 //	traps        a client that asked for a trap path (traps.go)
 //	steady       a client that keeps an even pace for hours (steady.go)
 //	groups       clients that do together what is too little alone (groups.go)
+//	smuggling    a client whose requests could smuggle another (smuggling.go)
+//	repeat       a client flagged on earlier days that is back (offenders.go)
 //	countries    a country you don't serve that was given something, and
 //	countries:logins, one that someone logged in from (traps.go)
 //
@@ -44,6 +47,21 @@ type caughtRule struct {
 	// needs is what it can't do without: a setting, a list.
 	needs func(e *Engine) error
 	list  func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error)
+	// kinds are the kinds of log it is for, when that isn't HTTP
+	// (boardcaught.go): part is list for the rows a rule is for, and windows
+	// what might is.
+	kinds   []string
+	part    func(e *Engine, ctx context.Context, t *tableSet, about DashboardFilter, from, to time.Time) ([]newItem, error)
+	windows func(b *btRun, ctx context.Context, about DashboardFilter, start time.Time, w time.Duration) (map[int64]bool, error)
+	// before is how much of the logs from before a window it takes to tell
+	// what is new in it.
+	before time.Duration
+	// since: a check looks back to the one before, however long ago that
+	// was, for what is there once.
+	since bool
+	// ready brings what list reads next to the logs up to date over [from,
+	// to), if it reads any.
+	ready func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) error
 	// might is what a window needs before the rule can find anything in it:
 	// SQL for the requests that count, and for whether there are enough, of
 	// n, how many each client sent, and b, their bytes. A replay reads only
@@ -52,6 +70,14 @@ type caughtRule struct {
 	// halves: a replay's windows overlap by half, for what goes on for
 	// long and would be cut in two.
 	halves bool
+}
+
+// find is what a rule finds in [from, to).
+func (c *caughtRule) find(e *Engine, ctx context.Context, r AlertRule, t *tableSet, from, to time.Time) ([]newItem, error) {
+	if c.part != nil {
+		return c.part(e, ctx, t, r.about(), from, to)
+	}
+	return c.list(e, ctx, t, from, to)
 }
 
 func (c *caughtRule) count(n int64) string {
@@ -102,6 +128,23 @@ var caughtRules = map[string]*caughtRule{
 	"groups": {window: groupsRule, one: "group of clients acting together", many: "groups of clients acting together", who: "group",
 		found: "of clients acting together", none: "no group of clients acted together", list: (*Engine).groupsIn,
 		might: func(*Engine, *tableSet) (string, string) { return "true", "count(*) >= " + strconv.Itoa(groupNet) }},
+	"smuggling": {window: defaultSuspectsWindow, one: "client sending requests that could smuggle another", many: "clients sending requests that could smuggle another", who: "client",
+		found: "sending requests that could smuggle another", none: "no request that could smuggle another", list: (*Engine).smugglersIn,
+		might: func(_ *Engine, t *tableSet) (string, string) { return smuggleSQL(t.format.Dash), "true" }},
+	"repeat": {window: time.Hour, one: "client flagged on earlier days that is back", many: "clients flagged on earlier days that are back", who: "client",
+		found: "flagged again, after 2 earlier days or more", none: "no client flagged on earlier days was flagged again", list: (*Engine).repeatersIn,
+		needs: func(e *Engine) error {
+			if e.opts.Lazy {
+				return errNoRecord
+			}
+			return nil
+		},
+		ready: func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) error {
+			return e.useRecord(ctx, t, recordFrom(from), to, recordWait)
+		},
+		might: func(e *Engine, t *tableSet) (string, string) {
+			return "CAST({client} AS VARCHAR) IN (SELECT client FROM " + recordTable + " WHERE src = '{t}' GROUP BY client HAVING count(*) >= " + strconv.Itoa(repeatDays) + ")", "true"
+		}},
 	"countries": {window: time.Hour, one: "country you don't serve, with requests answered", many: "countries you don't serve, with requests answered", who: "country", whos: "countries",
 		found: "you don't serve with requests answered 2xx", none: "no request from a country you don't serve was answered 2xx",
 		list: func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error) {
@@ -130,8 +173,22 @@ func ruleSettings(rules []AlertRule, opts *Options, hide *hidepaths.Rules) error
 			if len(opts.TrapPaths) == 0 {
 				err = ErrNoTraps
 			}
+		case "repeat":
+			if opts.Lazy {
+				err = errNoRecord
+			}
 		case "countries", "countries:logins":
 			err = countriesNeed(opts.Countries, hide, opts.GeoIP)
+		case "newplaces", "newplaces:countries":
+			if hide.Addresses() {
+				err = errAddressesNoCountry
+			} else if opts.GeoIP == nil {
+				err = ErrNoGeoIP
+			}
+		case "scans:inside":
+			if hide.Addresses() {
+				err = errAddressesInside
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("alert %q: %w", r.Text, err)
@@ -150,7 +207,7 @@ const (
 	caughtLimit  = 1000 // how many one check reads
 )
 
-var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|repeat|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func parseCaughtRule(s string) (AlertRule, bool, error) {
 	m := caughtRe.FindStringSubmatch(s)
@@ -158,21 +215,31 @@ func parseCaughtRule(s string) (AlertRule, bool, error) {
 		return AlertRule{}, false, nil
 	}
 	name := strings.ToLower(m[1])
-	c := caughtRules[name]
-	r := AlertRule{Text: name, Metric: name, Above: true, Window: c.window}
-	if m[2] != "" {
-		var ok bool
-		if r.Window, ok = ruleWindow(m[2], m[3]); !ok {
-			return AlertRule{}, true, fmt.Errorf("alert %q: the window is from 1m to 24h", s)
-		}
-		if r.Window < c.least {
-			return AlertRule{}, true, fmt.Errorf("alert %q: the window is from %s to 24h, as it watches what goes on for hours", s, fmtWindow(c.least))
-		}
-		if r.Window != c.window {
-			r.Text += "/" + m[2] + strings.ToLower(m[3])
-		}
+	r, err := caughtRules[name].rule(name, m[2], m[3])
+	if err != nil {
+		return AlertRule{}, true, fmt.Errorf("alert %q: %w", s, err)
 	}
 	return r, true, nil
+}
+
+// rule is the rule named so, with the window n and unit give, or its own
+// without one.
+func (c *caughtRule) rule(name, n, unit string) (AlertRule, error) {
+	r := AlertRule{Text: name, Metric: name, Above: true, Window: c.window}
+	if n == "" {
+		return r, nil
+	}
+	var ok bool
+	if r.Window, ok = ruleWindow(n, unit); !ok {
+		return AlertRule{}, errors.New("the window is from 1m to 24h")
+	}
+	if r.Window < c.least {
+		return AlertRule{}, fmt.Errorf("the window is from %s to 24h, as it watches what goes on for hours", fmtWindow(c.least))
+	}
+	if r.Window != c.window {
+		r.Text += "/" + n + strings.ToLower(unit)
+	}
+	return r, nil
 }
 
 // text says what a check found: the first few by name, and how many more.
@@ -191,28 +258,47 @@ func (c *caughtRule) text(fresh []newItem) string {
 func (e *Engine) checkCaught(ctx context.Context, r AlertRule, t *tableSet, now time.Time, changes *[]AlertChange) {
 	c := caughtRules[r.Metric]
 	var (
-		hi     *time.Time
+		lo, hi *time.Time
 		newest time.Time
 		list   []newItem
+		read   = r // with the window read
 	)
 	var err error
 	if c.needs != nil {
 		err = c.needs(e)
 	}
 	if err == nil {
-		err = e.db.QueryRowContext(ctx, "SELECT max(time) FROM "+t.name).Scan(&hi)
+		err = e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t.name).Scan(&lo, &hi)
 	}
 	if err == nil && hi != nil {
 		newest = hi.UTC()
 		// The newest window, up to and with the newest log line.
-		list, err = c.list(e, ctx, t, newest.Add(-r.Window), newest.Add(time.Microsecond))
+		from, to := newest.Add(-r.Window), newest.Add(time.Microsecond)
+		if c.since {
+			from, read = e.freshSpan(r, t, newest)
+		}
+		if c.before > 0 && newest.Sub(lo.UTC()) < c.before {
+			e.alertUnknown(r, t, "no logs from "+fmtWindow(c.before)+" before the newest to compare with")
+			return
+		}
+		if c.ready != nil {
+			err = c.ready(e, ctx, t, from, to)
+		}
+		if err == nil {
+			list, err = c.find(e, ctx, r, t, from, to)
+		}
 	}
-	win := fmtWindow(r.Window)
-	detail := c.count(int64(len(list))) + " " + c.found + " in the newest " + win + " of logs"
+	win := fmtWindow(read.Window)
+	detail := c.count(int64(len(list))) + r.of() + " " + c.found + " in the newest " + win + " of logs"
 	if len(list) == 0 {
-		detail = c.none + " in the newest " + win + " of logs"
+		detail = c.none + r.of() + " in the newest " + win + " of logs"
 	}
-	e.checkFresh(r, t, now, changes, list, newest, err, c.text, detail)
+	e.checkFresh(read, t, now, changes, list, newest, err, c.text, detail)
+	if c.since && err == nil && hi != nil {
+		e.alertMu.Lock()
+		e.alertState[alertKey(r.Text, t.name)].upTo = newest
+		e.alertMu.Unlock()
+	}
 }
 
 // replayCaught replays one of them, a check per window, end to end, or
@@ -237,22 +323,36 @@ func (b *btRun) replayCaught(ctx context.Context, r AlertRule, res *Backtest) er
 		addNote(res, fmt.Sprintf("over the newest %d windows", maxSuspectChecks))
 		res.From = rfc(start)
 	}
-	maybe, err := b.caughtWindows(ctx, c, start, w)
+	if c.ready != nil {
+		if err := c.ready(b.e, ctx, b.t, start, b.to); err != nil {
+			return err
+		}
+	}
+	maybe, err := b.caughtWindows(ctx, c, r.about(), start, w)
 	if err != nil {
 		return err
+	}
+	if c.before > 0 {
+		for at := start; at.Before(b.to) && at.Before(b.first.Add(c.before)); at = at.Add(w) {
+			res.Unknown++
+			res.UnknownWhy = "the first " + fmtWindow(c.before) + " of the logs have nothing before them to compare with"
+		}
 	}
 	r.Window = w // from one check to the next
 	return b.replayFresh(r, res, start, func(k int64, lo, at time.Time) ([]newItem, error) {
 		if !maybe[k] && !maybe[k-back] {
 			return nil, nil
 		}
-		return c.list(b.e, ctx, b.t, lo.Add(-time.Duration(back)*w), at)
+		return c.find(b.e, ctx, r, b.t, lo.Add(-time.Duration(back)*w), at)
 	}, c.text)
 }
 
 // caughtWindows says which windows of w from start one of these rules may
 // find something in.
-func (b *btRun) caughtWindows(ctx context.Context, c *caughtRule, start time.Time, w time.Duration) (map[int64]bool, error) {
+func (b *btRun) caughtWindows(ctx context.Context, c *caughtRule, about DashboardFilter, start time.Time, w time.Duration) (map[int64]bool, error) {
+	if c.windows != nil {
+		return c.windows(b, ctx, about, start, w)
+	}
 	request, enough := c.might(b.e, b.t)
 	return b.windowsOf(ctx, b.e.securityFields(b.t).Replace(`SELECT k
 FROM (

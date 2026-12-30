@@ -532,6 +532,11 @@ func (e *Engine) dropShown(ctx context.Context, stats *LoadStats) error {
 	if !e.hideDrop {
 		return nil
 	}
+	// What is being read of these tables now isn't written to the new ones.
+	e.record.write.Lock()
+	defer e.record.write.Unlock()
+	defer func() { e.record.epoch++ }()
+	e.record.forget()
 	ours, others, err := e.cacheTables(ctx)
 	if err != nil {
 		return err
@@ -573,6 +578,9 @@ func (e *Engine) dropShown(ctx context.Context, stats *LoadStats) error {
 		if err := e.createTables(ctx, t); err != nil {
 			return err
 		}
+	}
+	if err := e.createRecord(ctx); err != nil {
+		return err
 	}
 	e.hideDrop, e.hideScrub = false, e.opts.DBPath != ""
 	stats.Rebuilt = HideRebuilt

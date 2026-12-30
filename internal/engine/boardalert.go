@@ -166,6 +166,11 @@ func (b *boardAlerts) takes() string {
 	if b.fresh != "" {
 		out = append(out, b.fresh)
 	}
+	for k, x := range boardRules {
+		if x == b {
+			out = append(out, boardCaught(k)...)
+		}
+	}
 	return strings.Join(append(out, "anomaly"), ", ")
 }
 
@@ -226,6 +231,11 @@ func parseKindRule(kind, s, rest string) (r AlertRule, err error) {
 				r.Text += "/" + m[2] + strings.ToLower(m[3])
 			}
 		}
+		return r, nil
+	}
+	if r, ok, err := parseBoardCaught(kind, rest); err != nil {
+		return bad(err.Error() + "; " + kind + " rules take " + b.takes())
+	} else if ok {
 		return r, nil
 	}
 	if r, ok, err := parseBoardAnomaly(kind, rest); err != nil {
@@ -300,6 +310,8 @@ func boardRuleHint(s string) string {
 	name := ""
 	if m := boardFreshRe.FindStringSubmatch(s); m != nil {
 		name = strings.ToLower(m[1])
+	} else if m := boardCaughtRe.FindStringSubmatch(s); m != nil {
+		name = strings.ToLower(m[1])
 	} else if m := alertRe.FindStringSubmatch(s); m != nil {
 		name = strings.ToLower(m[1])
 	} else if m := boardAnomalyRe.FindStringSubmatch(s); m != nil {
@@ -310,7 +322,7 @@ func boardRuleHint(s string) string {
 	}
 	var kinds []string
 	for _, k := range kindNames() {
-		if b := boardRules[k]; b.fresh == name || b.unit == name || b.metric(name) != nil {
+		if b := boardRules[k]; b.fresh == name || b.unit == name || b.metric(name) != nil || slices.Contains(boardCaught(k), name) {
 			kinds = append(kinds, k)
 		}
 	}
@@ -322,7 +334,8 @@ func boardRuleHint(s string) string {
 
 // watches says whether a rule is checked on a table: a rule with a kind on
 // that kind's, a cost rule on those with a cost estimate, an unhidden one on
-// all that have text in them, and the rest on HTTP logs.
+// all that have text in them, a smuggling one on those that say, and the
+// rest on HTTP logs.
 func (r AlertRule) watches(t *tableSet) bool {
 	switch {
 	case r.Kind != "":
@@ -331,6 +344,8 @@ func (r AlertRule) watches(t *tableSet) bool {
 		return costable(t)
 	case r.Metric == "unhidden":
 		return len(findCalls(t.format)) > 0
+	case r.Metric == "smuggling":
+		return smuggleSQL(t.format.Dash) != ""
 	}
 	return t.format.Dash != nil
 }
@@ -944,6 +959,11 @@ func noBacktestTable(rules []AlertRule, tables []*tableSet, table string) error 
 			return backtestTableError(msg + "; " + table + " isn't one")
 		}
 		return backtestTableError(msg + ", and none are loaded")
+	}
+	for _, r := range rules {
+		if r.Metric == "smuggling" {
+			return backtestTableError("smuggling is tested on ALB access logs, the only ones that say how each request was written")
+		}
 	}
 	for _, t := range tables {
 		k := strings.ToLower(t.format.Name)

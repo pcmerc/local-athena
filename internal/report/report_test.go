@@ -58,7 +58,8 @@ var (
 // checkPage checks what holds for any report's page.
 func checkPage(t *testing.T, r *Report) {
 	t.Helper()
-	low := strings.ToLower(r.Text)
+	// One of AWS's reasons for a request it takes for smuggling, in the SQL.
+	low := strings.ToLower(strings.ReplaceAll(r.Text, "UndefinedTransferEncodingSemantics", ""))
 	if !strings.HasPrefix(low, "<!doctype html>") || !strings.HasSuffix(strings.TrimSpace(low), "</html>") {
 		t.Errorf("not a whole page: %.60q", r.Text)
 	}

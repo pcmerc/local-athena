@@ -325,6 +325,8 @@ func (e *Engine) trim(ctx context.Context, tables []*tableSet, stats *LoadStats)
 	var dropped int64
 	if !cut.IsZero() {
 		lit := tsLiteral(cut)
+		e.record.write.Lock() // a day being written would be a conflict
+		defer e.record.write.Unlock()
 		tx, err := e.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
@@ -348,6 +350,12 @@ func (e *Engine) trim(ctx context.Context, tables []*tableSet, stats *LoadStats)
 				}
 				if _, err := tx.ExecContext(ctx, "DELETE FROM "+name+" WHERE "+col+" < "+lit); err != nil {
 					return fmt.Errorf("dropping summaries of %s from before %s: %w", t.name, FormatTime(cut, "TIMESTAMP"), err)
+				}
+			}
+			// So do the days of who was flagged.
+			for _, name := range []string{recordTable, recordDaysTable} {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM "+name+" WHERE src = "+quote(t.name)+" AND day < CAST("+lit+" AS DATE)"); err != nil {
+					return fmt.Errorf("dropping the clients flagged from before %s: %w", FormatTime(cut, "TIMESTAMP"), err)
 				}
 			}
 		}

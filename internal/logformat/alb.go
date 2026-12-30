@@ -39,6 +39,7 @@ var ALB = func() *Format {
 		Dash: &Dash{
 			Status:      "elb_status_code",
 			TLSProtocol: "ssl_protocol", TLSCipher: "ssl_cipher",
+			Desync: "classification", DesyncReason: "classification_reason",
 			Upstream: "target_status_code",
 			Latency:  "target_processing_time",
 			Path:     "url_extract_path(request_url)",

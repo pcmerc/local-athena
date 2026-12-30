@@ -72,7 +72,11 @@ type suspect struct {
 	walked, opened               int64
 	more                         string
 	mb, files                    int64
-	traps                        int64 // requests for trap paths
+	traps, smuggles              int64 // requests for trap paths; that could smuggle another
+	risk                         int64 // its score, 0 to 100
+	// days: on how many of the last 30 it was flagged, this one too; 0
+	// when on no other.
+	days int64
 	// The different pages it opened at an even pace, how often in seconds,
 	// and for how many hours.
 	paced, paceEvery int64
@@ -144,6 +148,9 @@ func (s suspect) String() string {
 		}
 		why = append(why, w)
 	}
+	if s.smuggles > 0 {
+		why = append(why, plural(s.smuggles, "request")+" that could smuggle another")
+	}
 	if s.guesses > 0 {
 		why = append(why, "logged in after "+plural(s.guesses, "failed login"))
 	}
@@ -167,6 +174,9 @@ func (s suspect) String() string {
 	}
 	if s.blocks > 0 {
 		why = append(why, fmt.Sprintf("%d blocked by the WAF", s.blocks))
+	}
+	if s.days > 1 {
+		why = append(why, fmt.Sprintf("flagged on %d of the last %d days", s.days, recordDays))
 	}
 	if len(why) == 0 {
 		return s.client
@@ -231,7 +241,7 @@ func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time
 		s.peak, _ = strconv.ParseInt(text(r, "peak/min"), 10, 64)
 		s.blocks, _ = strconv.ParseInt(text(r, "waf_blocks"), 10, 64)
 		for col, v := range map[string]*int64{"probes_ok": &s.probesOK, "attacks_ok": &s.attacksOK, "guesses": &s.guesses,
-			"walked": &s.walked, "walk_opened": &s.opened, "mb": &s.mb, "files": &s.files, "traps": &s.traps, "paced": &s.paced, "pace_every": &s.paceEvery} {
+			"walked": &s.walked, "walk_opened": &s.opened, "mb": &s.mb, "files": &s.files, "traps": &s.traps, "smuggles": &s.smuggles, "risk": &s.risk, "days": &s.days, "paced": &s.paced, "pace_every": &s.paceEvery} {
 			n, _ := strconv.ParseFloat(text(r, col), 64)
 			*v = int64(n)
 		}

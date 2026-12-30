@@ -143,7 +143,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if hint := boardRuleHint(s); hint != "" {
 			return AlertRule{}, fmt.Errorf("alert %q: %s", s, hint)
 		}
-		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, suspects, newpaths, walking, bulk, exposed, attacks, guessed, traps, steady, groups, countries, unhidden or anomaly", s)
+		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, suspects, newpaths, walking, bulk, exposed, attacks, guessed, traps, steady, groups, smuggling, repeat, countries, unhidden or anomaly", s)
 	}
 	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
 	v, err := strconv.ParseFloat(m[3], 64)
@@ -191,7 +191,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if hint := boardRuleHint(s); hint != "" {
 			return bad(hint)
 		}
-		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, suspects for new scanners, newpaths for new paths answered, walking for clients that open one record after another, bulk for ones that take far more than others, exposed for secret files and admin pages answered, attacks for attacks answered, guessed for logins that worked after many failed, traps for clients in a trap path, steady for ones that keep an even pace for hours, groups for ones acting together, countries for countries you don't serve, unhidden for what looks like personal data and isn't hidden, and anomaly for figures outside the normal range)")
+		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, suspects for new scanners, newpaths for new paths answered, walking for clients that open one record after another, bulk for ones that take far more than others, exposed for secret files and admin pages answered, attacks for attacks answered, guessed for logins that worked after many failed, traps for clients in a trap path, steady for ones that keep an even pace for hours, groups for ones acting together, smuggling for requests crafted to confuse a server, repeat for clients flagged on earlier days that are back, countries for countries you don't serve, unhidden for what looks like personal data and isn't hidden, and anomaly for figures outside the normal range)")
 	}
 	r.Threshold = v
 	if m[5] != "" {
@@ -516,7 +516,7 @@ func fmtAge(d time.Duration) string {
 }
 
 func (r AlertRule) threshold() string {
-	if r.Kind != "" && r.Metric != "stale" && r.Metric != "anomaly" && r.Metric != "burn" && !(boardRules[r.Kind].lat != "" && strings.HasPrefix(r.Metric, "p")) {
+	if r.Kind != "" && !r.tellsNew() && r.Metric != "stale" && r.Metric != "anomaly" && r.Metric != "burn" && !(boardRules[r.Kind].lat != "" && strings.HasPrefix(r.Metric, "p")) {
 		s := strconv.FormatFloat(r.Threshold, 'f', -1, 64)
 		if r.Share {
 			s += "%"

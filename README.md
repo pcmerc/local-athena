@@ -401,6 +401,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `traps` | a client asks for one of your [trap paths](#trap-paths) (`--trap-paths`) in the newest 15 minutes of logs |
 | `steady` | a client opens page after page [at an even pace for hours](#slow-steady-bots), in the newest 6 hours (`steady/3h` at the least) |
 | `groups` | clients in one network, or with one user agent, [do together](#groups-acting-together) what is too little to flag of one, in the newest 6 hours |
+| `smuggling` | a client sends requests an ALB marks as [crafted to confuse a server](#request-smuggling), in the newest 15 minutes of logs |
+| `repeat` | a client is flagged for something serious in the newest hour that was on [2 or more earlier days](#risk-scores-and-repeat-offenders) too |
 | `countries` | a country you [don't serve](#unexpected-countries) (`--countries`) is answered 2xx, in the newest hour |
 | `countries:logins` | someone logs in from a country you don't serve, in the newest hour |
 | `newpaths` | a path that no earlier log line went to is answered (2xx or 3xx from a target) in the newest 15 minutes of logs (`newpaths/1h` for an hour) |
@@ -460,11 +462,11 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
 - `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`,
-  `groups` and `countries` work the same way: each tells once of a client (or a
-  path, a group, a country), names the first three, and
+  `groups`, `smuggling`, `repeat` and `countries` work the same way: each tells
+  once of a client (or a path, a group, a country), names the first three, and
   counts it as new again after a day without it. Give another window after a
   slash (`walking/6h`, `exposed/1h`). A scanner is news every day; these say
-  that something was given out:
+  that something was given out, or that it is after you:
 
   ```text
   Alert exposed: 1 new secret file or admin page answered: `/.git/HEAD` (1 time to 203.0.113.13), in the newest 15 min of logs in alb_logs
@@ -475,11 +477,14 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   Alert traps: 1 new client that asked for a trap path: 203.0.113.210 (`/old-admin/login`), in the newest 15 min of logs in alb_logs
   Alert steady: 1 new client at a steady pace for hours: 198.51.100.111 (95 different pages, one every 2 min, for 3.1 hours), in the newest 6 h of logs in alb_logs
   Alert groups: 1 new group of clients acting together: 198.51.100.0/24 (16 clients, 160 different records, such as `/api/invoices/{n}`), in the newest 6 h of logs in alb_logs
+  Alert smuggling: 1 new client sending requests that could smuggle another: 203.0.113.222 (3 requests, 1 passed on to a target; BothTeClPresent; MultipleContentLength; SuspiciousTeClPresent), in the newest 15 min of logs in alb_logs
+  Alert repeat: 1 new client flagged on earlier days that is back: 203.0.113.13 (nuclei user agent, 6 probes, flagged on 3 of the last 30 days), in the newest 1 h of logs in alb_logs
   Alert countries:logins: 1 new country you don't serve that someone logged in from: Germany (1 of 1 login worked, most from 3.120.0.10), in the newest 1 h of logs in alb_logs
   ```
 
   What each goes by is under
-  [What got through, and who takes too much](#what-got-through-and-who-takes-too-much).
+  [What got through, and who takes too much](#what-got-through-and-who-takes-too-much)
+  and the sections after it.
   Your [allowlist](#known-good-clients-allowlist) has the last word on all of
   them.
 - `anomaly` needs no threshold: it compares the newest logs with the
@@ -527,8 +532,8 @@ The route is a path as the dashboard's Paths list shows it: one of your
 (`/orders/{n}`). One the dashboard never shows is refused at start, with
 what it shows instead (`/orders/7` is `/orders/{n}`). The window still ends
 at the table's newest log entry, and a rate or percentile still needs 20 of
-the route's requests in it. `stale`, `suspects` and the ten after it in the
-table are about all the requests, so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
+the route's requests in it. `stale`, `suspects` and the rules after it in the
+table, down to `unhidden`, are about all the requests, so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
 (84 timed requests to /checkout in the newest 5 min of logs) in alb_logs`)
 To watch one load balancer or one source, see
 [Rules for a part of the logs](#rules-for-a-part-of-the-logs).
@@ -544,13 +549,13 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 
 | Logs | What a rule can watch |
 |---|---|
-| `cloudtrail` | `findings`, `denied`, `failed`, `changes`, `root` (calls by the root user), `signins` (failed console sign-ins), `calls` |
+| `cloudtrail` | `findings`, `newplaces` and `newplaces:countries` ([someone calls AWS from where they never did](#aws-accounts-used-from-a-new-place)), `denied`, `failed`, `changes`, `root` (calls by the root user), `signins` (failed console sign-ins), `calls` |
 | `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events` |
 | `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `requests` |
-| `vpc` | `rejected`, `knownbad` (connections your side opened to a [known-bad address](#your-servers-and-known-bad-addresses)), `flows` |
-| `tgw` | `lost` (flows that lost packets), `noroute` and `blackhole` (those lost for a route that is missing or leads nowhere), `knownbad`, `flows` |
-| `netfw` | `alerts`, `blocked`, `knownbad`, `events` |
-| `resolver` | `nxdomain`, `servfail`, `blocked` (by DNS Firewall), `knownbad` (names that resolved to a known-bad address), `queries` |
+| `vpc` | `rejected`, `knownbad` (connections your side opened to a [known-bad address](#your-servers-and-known-bad-addresses)), `scans` ([somebody looks for open ports](#port-scans)) and `scans:inside` (a server of yours does), `flows` |
+| `tgw` | `lost` (flows that lost packets), `noroute` and `blackhole` (those lost for a route that is missing or leads nowhere), `knownbad`, `scans` and `scans:inside`, `flows` |
+| `netfw` | `alerts`, `blocked`, `knownbad`, `scans` and `scans:inside`, `events` |
+| `resolver` | `nxdomain`, `servfail`, `blocked` (by DNS Firewall), `knownbad` (names that resolved to a known-bad address), `tunnels` ([data sent out in DNS lookups](#data-in-dns)), `queries` |
 | `nlb` | `failed` (TLS handshakes), `alerts` (TLS alerts), `connections` |
 | `alb-conn` | `failed` (TLS handshakes), `oldtls` (TLS 1.0 and 1.1), `p50`, `p95`, `p99` (the TLS handshake's time), `connections` |
 | `alb-health` | `failed` (health checks), `timeouts` (those with no answer in time), `p50`, `p95`, `p99` (how long the checks that passed took), `checks` |
@@ -595,7 +600,12 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
   is what your application logged, so mind where `--notify` sends it.
 - Both look back an hour (`cloudtrail findings/24h` for longer), and always
   to an hour before the last check, so a file that comes late, or a laptop
-  that slept, doesn't hide one.
+  that slept, doesn't hide one. So does `cloudtrail newplaces`.
+- `scans`, `tunnels` and `newplaces` need no threshold: each tells once of an
+  address, a domain, or somebody and the place they called from, over the
+  newest hour (`vpc scans/6h` for longer), and counts it as new again after a
+  day without it. Your [allowlist](#known-good-clients-allowlist) covers
+  addresses in `scans` and `newplaces`.
 - A rule for logs that aren't loaded isn't watched, and local-athena says
   so at the start.
 - One function, load balancer or tag alone: see
@@ -603,6 +613,9 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 
 ```text
 Alert cloudtrail findings: 1 new finding: logging or detection turned off (`StopLogging` on `main-trail` by `alice` from 203.0.113.50), in the newest 1 h of logs in cloudtrail_logs
+Alert cloudtrail newplaces: 1 new place an account is used from: `backup-job` of account 123456789012 (4 calls from Germany, `Example Hosting`, 203.0.113.80, with key `…MPLE`; 2 denied; before mostly US), in the newest 1 h of logs in cloudtrail_logs
+Alert vpc scans:inside: 1 new address of yours scanning: 10.0.3.99 (port scan: tried 59 ports on 3 addresses, 3 open), in the newest 1 h of logs in vpc_flow_logs
+Alert resolver tunnels: 1 new domain that may carry data out: `example.net` (80 different names, 37 characters long on average, in 80 queries, most from 10.0.3.99), in the newest 1 h of logs in resolver_query_logs
 Alert netfw knownbad>0/24h: 10 events to known-bad addresses (of 3,000 events in the newest 24 h of logs, most from `10.0.3.41`) in network_firewall_logs
 ```
 
@@ -647,7 +660,7 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
   [`cost`](#an-alert-on-cost) takes a `group` or a `source`
   (`group=app/web/50dc6c495c0c9188 cost>2/h`).
 - `suspects`, `newpaths`, and the rules from `exposed` to `countries:logins` in
-  the table above watch every client and path of a table, and `unhidden` all the
+  [the table](#alerts) watch every client and path of a table, and `unhidden` all the
   logs, so they take no part.
 - With several kinds of HTTP log, a rule for a load balancer or a source is
   only checked on the tables it is in. A name that isn't in the logs isn't an
@@ -1198,9 +1211,9 @@ Here a 2% threshold would have paged all week (the sample runs at about 3%
   `--slo 'availability=99.9%'` (or `--slo 'nlb availability=99.9%'`) is
   tested as its fast and slow burn alerts.
   So can the rules for other logs (`cloudtrail denied>20`, `cloudwatch
-  newerrors`, `waf anomaly`); `findings` and `newerrors` are checked as
-  `suspects` is, and so are `exposed`, `attacks`, `guessed`, `walking`, `bulk`,
-  `traps`, `groups` and `countries`. `steady` is checked over windows that
+  newerrors`, `waf anomaly`); every rule that tells of what is new, such as
+  `exposed`, `walking`, `cloudtrail findings` or `vpc scans`, is checked as
+  `suspects` is. `steady` is checked over windows that
   overlap by half, as what it looks for goes on for hours.
 - Percentiles are worked out from a fine histogram, within 1% of the exact
   figure. `anomaly` rules are checked as each 5 minutes of logs closes,
@@ -1340,7 +1353,8 @@ scanner trying the same listener with a self-signed one. The ALB health
 check logs show the incident's target failing its checks from 14:05, and
 each deploy's new targets answering 503 while they start.
 During the incident the WAF logs also show a botnet on the login page and
-the VPC Flow Logs a port scan from 198.51.100.66, the transit gateway's route
+the VPC Flow Logs a port scan from 198.51.100.66 (and in the night before,
+one from a server inside, 10.0.3.99), the transit gateway's route
 to the data VPC turns into a blackhole, an instance at 10.0.3.99
 sends data out over DNS (long, never-seen names under `exfil.example.net` in
 the Resolver logs, for the *Possible DNS tunneling* query) while the Network
@@ -1955,7 +1969,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   with the known-bad lists, an address on Spamhaus DROP, Feodo Tracker or
   [AbuseIPDB's list](#abuseipdb)
   (see [Known-bad addresses and Tor exits](#known-bad-addresses-and-tor-exits)). Each row says why it was
-  flagged. These are leads to look at, not verdicts: an uptime checker
+  flagged, and how much there is to it: a
+  [risk score](#risk-scores-and-repeat-offenders) from 0 to 100, highest first.
+  These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client. **Block…** turns
   them into files for an AWS WAF IP set; see
   [Blocking suspicious clients](#blocking-suspicious-clients).
@@ -1964,6 +1980,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   **AbuseIPDB**, with an API key, what people have reported of it.
   **Client** on a row shows everything every log says about the address;
   see [Everything about one client](#everything-about-one-client).
+- **Repeat offenders**: the clients that were flagged on earlier days too. See
+  [Risk scores and repeat offenders](#risk-scores-and-repeat-offenders).
 - **What got through**, **Record walking** and **Bulk downloads**: of all that
   scanners and attackers try, what was given something; the clients that open
   one patient, document or order after another; and those that take far more
@@ -1972,6 +1990,9 @@ It opens on the **Dashboard**, built for "what just happened?":
 - **Slow, steady bots** and **Groups acting together**: clients that stay under
   every limit, by going slowly or by sharing the work. See
   [Slow bots and groups](#slow-bots-and-groups-of-addresses).
+- **Request smuggling**, for ALB logs: requests crafted so that the load
+  balancer and the server behind it read them differently. See
+  [Request smuggling](#request-smuggling).
 - **Trap paths** and **Unexpected countries**, once you say which
   [paths nobody would open](#trap-paths) and which
   [countries you serve](#unexpected-countries).
@@ -2344,6 +2365,8 @@ The **VPC Flow Logs** board:
 - Flows over time, accepted and rejected, and the bytes accepted.
 - **Known-bad addresses**: servers of yours that connected to one, and those
   let in; see [Your servers and known-bad addresses](#your-servers-and-known-bad-addresses).
+- **Port scans and sweeps**: who looks for open ports, your own servers first;
+  see [Port scans](#port-scans).
 - **Sources turned away most**, with the ports and hosts they tried: many
   ports is marked as a port scan, many hosts as an address sweep.
 - **Destination ports**, **network interfaces** and **top talkers** (accepted
@@ -2360,6 +2383,8 @@ which a transit gateway's flow logs count for each flow, with the reason:
   destinations not reached and from how many sources, and the traffic into
   the gateway and out of it.
 - Flows over time, passed on and lost, and the bytes in and out.
+- **Port scans and sweeps**: who tries ports or addresses that don't answer, your
+  own servers first; see [Port scans](#port-scans).
 - **Where packets were lost**: each reason at each attachment, with the VPC
   the packets came from and where most were going. *No route*: the
   attachment's route table has no route to the destination. *Blackhole
@@ -2384,6 +2409,8 @@ count as events):
 - Figures: events, the alerts raised and by how many rules, how many were
   blocked, the sources raising alerts, and the traffic in the flow logs.
 - Events over time (flows, alerts let through, blocked), and the bytes.
+- **Port scans and sweeps**: who was blocked on many ports or addresses, your own
+  servers first; see [Port scans](#port-scans).
 - **Alerts by signature**: each rule that raised alerts, what it did, how
   many sources tripped it and where they went most.
 - **Known-bad addresses**, as on the VPC board, with what the firewall blocked.
@@ -2407,7 +2434,8 @@ The **Resolver** board, for Route 53 Resolver query logs:
   is sent out in DNS lookups and how some malware finds its servers. `bits`
   is how random the names are, per character: about 3 for words, near 4 for
   hex, more for base32 and base64. Zones with at least 20 such names,
-  averaging 20 characters and 3.5 bits, are marked *data in DNS?*.
+  averaging 20 characters and 3.5 bits, are marked *data in DNS?*; see
+  [Data in DNS](#data-in-dns) for the alert, and for what isn't.
   Reverse lookups (`in-addr.arpa`, `ip6.arpa`) are left out.
 - **Failing lookups** by zone (a flood of made-up names, each failing once,
   is one row), with the name failing most and the client asking most.
@@ -2503,6 +2531,9 @@ The **CloudTrail** board:
   changed; encryption keys disabled; and failed sign-ins. Many are routine
   once you know who made them. Only calls that worked are listed, other
   than the sign-ins; an attempt that was turned away is under Denied calls.
+- **Accounts used from a new place**: who called from a country or network they
+  never did before, as a stolen access key is; see
+  [AWS accounts used from a new place](#aws-accounts-used-from-a-new-place).
 - **What changed** (the call, who made it, and the thing it changed most),
   **denied calls**, **who made the calls**, **errors**, **services**,
   **calls**, **regions**, **where calls came from** and, with GeoIP, the
@@ -3359,6 +3390,83 @@ led to one, often a step before connecting.
 knownbad>0` are the [alert rules](#alerts) for it, for connections out only. The
 allowlist doesn't apply here: it is about clients of your applications.
 
+#### Port scans
+
+Everything open to the internet is scanned all day. A server of yours that scans
+its neighbours is another matter: whoever broke into it is looking for the next.
+**Port scans and sweeps**, on the boards for VPC Flow Logs, Transit Gateway flow
+logs and Network Firewall logs, lists the addresses that were turned away from
+
+- 20 or more different ports (a *port scan*), or
+- 20 or more different addresses (an *address sweep*: the same port on each),
+
+in the range on show, those on private addresses (`inside`) first. The rows have
+what they tried most and how many ports did take a connection from them
+(*open_ports*). Turned away is a rejected flow, one whose packets the transit
+gateway lost, or one the firewall blocked. Only connections they began count, told
+as [above](#your-servers-and-known-bad-addresses): the late answers to your own
+connections come in on many ports too. Nor is it a sweep when a server of yours
+isn't let out to the web (ports 80 and 443) and tries many addresses there, as
+software does that looks for its updates.
+
+`vpc scans` (or `tgw`, `netfw`) is the [alert](#alerts) for all of them, and
+`vpc scans:inside` the one to have wake somebody. A scan slower than 20 ports an
+hour takes a longer window, `vpc scans:inside/24h`. Put a vulnerability scanner of
+your own on the [allowlist](#known-good-clients-allowlist).
+
+#### Data in DNS
+
+A server that may not connect out can nearly always look up names, and a name can
+carry data: `4d616e7920746861.example.net`, a few characters at a time.
+**Possible data in DNS (tunneling)** on the **Resolver** board shows the domains
+with such names, and `resolver tunnels` is the [alert](#alerts) for those it marks
+*data in DNS?*: 20 or more different names under one domain in an hour, 20
+characters long on average and as random as hex or more, asked for 4 times each at
+the most.
+
+Not marked, though listed: the domains of cloud providers and content networks
+(`amazonaws.com`, `cloudfront.net`, `windows.net`…), whose own names look like
+that, and of services that mail and virus scanners look an address or a hash up in
+(`spamhaus.org`, `sophosxl.net`…). A new one of those, or an analytics service
+with a name per visitor, can still show up: look at who asked.
+
+### AWS accounts used from a new place
+
+A stolen access key works from anywhere, and is nearly always used from somewhere
+its owner never was. **Accounts used from a new place**, on the **CloudTrail**
+board, lists each user, role and root whose calls came from
+
+- a **country** none of their earlier calls in the logs came from, or
+- a **network** (an internet provider or hosting company) that is new for them, in
+  a country that isn't,
+
+with the address, how many calls, how many of them changed something or were
+denied, where they usually call from, and the last four characters of the access
+key when it is one that doesn't expire. It takes a [GeoIP](#where-clients-are-geoip)
+database, and looks addresses up on this machine:
+
+```bash
+local-athena geoip download            # once: where addresses are
+local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' --since 30d --follow --alert 'cloudtrail newplaces'
+```
+
+What to do about one: ask them. If it wasn't them, deactivate the key (or revoke
+the role's sessions), then click the row to see everything called from there.
+
+- Somebody is known once the logs have a day and 10 calls of theirs, so more
+  history helps: with `--since 1d` nobody is. Newly made users aren't listed.
+- A role is one, whatever sessions it has, except the ones people get from IAM
+  Identity Center (`AWSReservedSSO_…`), where the session is who they are.
+- All of Amazon's networks count as one, since a role is used from many. A key
+  stolen and used from another AWS account in the same country isn't seen.
+- Somebody who already used 5 networks, a travelling laptop say, is told of only
+  for a new country. `cloudtrail newplaces:countries` tells of countries alone,
+  for everybody.
+- Calls AWS services make, and those through a VPC endpoint, come from no place.
+  Put your VPN's address on the [allowlist](#known-good-clients-allowlist).
+- With [client addresses hidden](#hidden-text-and-addresses) it can't be told, and
+  the panel and the alert say so.
+
 ### Attacks, logins and secrets in URLs
 
 Three dashboard panels look at what requests carry rather than how many
@@ -3608,6 +3716,60 @@ says so and stops, rather than watch for what it can't see. Three things to know
 
 With [client addresses hidden](#hidden-text-and-addresses), their countries can't be
 told, and the panel says so.
+
+### Risk scores and repeat offenders
+
+Ten clients on a list of suspicious ones aren't equally worth your time. Each has
+a **risk** from 0 to 100, and the list is in its order:
+
+| For | Points |
+|---|---|
+| each thing hardly anyone does by accident: probing, an attack, a scanning tool, a fake crawler, a known-bad address, [request smuggling](#request-smuggling), a [trap path](#trap-paths), [record walking or a bulk download](#what-got-through-and-who-takes-too-much), a login guessed | 30 |
+| each that a busy or broken client can do too: mostly 4xx answers, a burst, blocked by the WAF, an [even pace](#slow-steady-bots) | 15 |
+| something it tried was given a 2xx, or a login of its worked | 20 |
+| each other day it was flagged on, of the 30 up to the range's last | 5, at most 30 |
+
+It orders a list; it isn't a probability, and a low one isn't a clean bill.
+
+**Repeat offenders** lists the clients seen in the range that had a risk of 30 or
+more, before anything for other days, on 2 or more of those 30 days: how many days,
+the first and the last, the highest risk, and all they were flagged for. A scanner
+that comes by once is noise; one that is back every night is looking at *you*.
+`repeat` is the [alert](#alerts): somebody flagged now who was on 2 or more earlier
+days too. **Block…** has the score and the days in its evidence file.
+
+local-athena works each day out once and keeps the result in its cache: the client,
+the day, the score, what for, and how many requests. With many logs the first
+time takes a while, so the page shows its lists at once and says which days are
+still to come. A day is worked out again when its logs, your allowlist or what is
+hidden change, and goes when [`--keep`](#keeping-only-recent-logs) drops its logs.
+With [client addresses hidden](#hidden-text-and-addresses) the record has what is
+shown in their place. `--lazy` keeps none.
+
+An address changes hands: a mobile phone's in hours, a cloud server's in days.
+Look at the last day before you block one for good.
+
+### Request smuggling
+
+An HTTP request says how long it is, and there are two ways to say it. When one
+carries both, or says it oddly, the load balancer and the server behind it can
+disagree on where it ends. The rest is then read as the start of the *next*
+request, which is another visitor's: that is
+[request smuggling](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html#desync-mitigation-mode).
+An ALB marks such requests in its log, as *Ambiguous* or *Severe*, with the reason.
+
+**Request smuggling** on the ALB dashboard lists who sent them, how many were
+*passed on* to a target, how many a target answered 2xx, and AWS's names for what
+was wrong (`BothTeClPresent`, `MultipleContentLength`…). *smuggling* is for reasons
+about a request's length, which no browser or library gets wrong; *malformed* is for
+the other severe ones, such as a bad header or URL, which broken clients send too.
+A client that smuggles is a [suspicious client](#the-browser-ui), and `smuggling`
+is the [alert](#alerts).
+
+What the load balancer does with them is its *desync mitigation mode*: `monitor`
+passes on all of them, `defensive` (the default) the ambiguous ones, `strictest`
+none. If some were passed on, `strictest` is worth trying where your own clients
+send no such requests, which the panel tells you.
 
 ### Hidden paths
 
@@ -4179,9 +4341,12 @@ Your own office, NAT gateways, uptime monitors, load tests and real crawlers
 can look like scanners. An allowlist names them, so they stay out of the
 **security views** only: the Suspicious clients, What got through, Trap paths,
 Groups acting together, Record walking, Bulk downloads, Slow, steady bots,
-Unexpected countries, Attack attempts and Login abuse panels, the blocklist, the
-`suspects` alert and those from `exposed` to `countries:logins` in the
-[table of rules](#alerts), and the daily digest.
+Request smuggling, Repeat offenders, Unexpected countries, Attack attempts and
+Login abuse panels, the blocklist, the `suspects` alert and those from `exposed` to
+`countries:logins` in the [table of rules](#alerts), and the daily digest. An
+address or range on it also stays out of [Port scans](#port-scans) and
+[Accounts used from a new place](#aws-accounts-used-from-a-new-place), and their
+alerts.
 Everywhere else (traffic, latency, errors, the other alerts, the URL
 secrets panel, objectives) their requests count as before.
 
