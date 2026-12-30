@@ -392,6 +392,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `requests<100/10m` | fewer than 100 requests came in during the newest 10 minutes (or `requests>…` for a surge) |
 | `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
 | `logins>50/5m` | over 50 [logins failed](#attacks-logins-and-secrets-in-urls) (401, 403 or 429) in the newest 5 minutes, from anyone: password guessing or credential stuffing |
+| `security` | any of the rules below that tell of an attacker, a bot or stolen data does, on whatever logs you have: [all of them in one](#all-the-security-alerts-at-once) |
 | `suspects` | a new scanner, prober, attacker, fake crawler or client on a [known-bad list](#known-bad-addresses-and-tor-exits) turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
 | `exposed` | [a file or page only scanners ask for](#what-got-through-and-who-takes-too-much) (`/.env`, `/.git/config`, `/wp-admin`…) is answered 2xx in the newest 15 minutes of logs |
 | `attacks` | an [attack](#attacks-logins-and-secrets-in-urls) in a URL or user agent is answered 2xx in the newest 15 minutes: it may have worked |
@@ -532,11 +533,53 @@ The route is a path as the dashboard's Paths list shows it: one of your
 (`/orders/{n}`). One the dashboard never shows is refused at start, with
 what it shows instead (`/orders/7` is `/orders/{n}`). The window still ends
 at the table's newest log entry, and a rate or percentile still needs 20 of
-the route's requests in it. `stale`, `suspects` and the rules after it in the
+the route's requests in it. `stale`, `security`, `suspects` and the rules after it in the
 table, down to `unhidden`, are about all the requests, so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
 (84 timed requests to /checkout in the newest 5 min of logs) in alb_logs`)
 To watch one load balancer or one source, see
 [Rules for a part of the logs](#rules-for-a-part-of-the-logs).
+
+<a id="all-the-security-alerts-at-once"></a>**All the security alerts at once.** `security` turns on every rule that
+tells of an attacker, a bot or stolen data, for the logs you have:
+
+```bash
+local-athena ./logs --follow --alert '5xx>2%,security'
+```
+
+| Logs | Rules it turns on |
+|---|---|
+| HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins` |
+| AWS WAF | `waf rotating` |
+| CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
+| VPC, Transit Gateway and Network Firewall | `vpc scans` and `vpc knownbad>0`, and the same for `tgw` and `netfw` |
+| Route 53 Resolver | `resolver tunnels`, `resolver knownbad>0` |
+
+- **Leave one out** with a minus: `security,-bulk`. A name without its kind of
+  log goes for all of them (`-scans`, `-knownbad`), and a kind of log for all
+  its rules (`-netfw`). `-countries` leaves out `countries:logins` too.
+- **Change one** by giving it as well: `security,walking/6h,vpc scans:inside`
+  uses those in place of its own `walking` and `vpc scans`.
+- Some need a setting or a list: `traps` your [`--trap-paths`](#trap-paths),
+  `countries` your [`--countries`](#unexpected-countries), `newplaces` a
+  [GeoIP database](#where-clients-are-geoip), `knownbad` the
+  [known-bad lists](#known-bad-addresses-and-tor-exits), and `repeat` a record
+  that `--lazy` doesn't keep. Without it the rule is left out, and the start
+  says so and what it needs, rather than stop as it does for a rule you name:
+
+  ```text
+  Security leaves out countries and countries:logins: no countries are set: list the ones you serve with --countries, such as US,CA
+  ```
+
+- Rules with a number only you can choose aren't in it (`logins>50/5m`,
+  `waf blocked>10%`, `cloudtrail denied>20`), nor is
+  [`unhidden`](#an-alert-on-personal-data), which is about what your own app logs.
+- On a site open to the internet, `suspects` and `vpc scans` have somebody new
+  to tell of every day. `security,-suspects,-vpc scans` keeps to the rest; the
+  [daily digest](#daily-digest) still has both.
+- Each rule is an alert of its own, with its own message, silence and
+  history. The list under the **Live** badge keeps those with nothing to say in
+  one row for each table, and [`check`](#checking-from-a-script) in one line.
+  [`backtest`](#testing-a-rule-against-the-logs) takes `security` too.
 
 **Other logs.** The rules above watch HTTP logs. For the logs with
 [boards of their own](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs),
@@ -551,7 +594,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 |---|---|
 | `cloudtrail` | `findings`, `newplaces` and `newplaces:countries` ([someone calls AWS from where they never did](#aws-accounts-used-from-a-new-place)), `denied`, `failed`, `changes`, `root` (calls by the root user), `signins` (failed console sign-ins), `calls` |
 | `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events` |
-| `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `requests` |
+| `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `rotating` ([a bot that changes its address](#bots-that-change-address)), `requests` |
 | `vpc` | `rejected`, `knownbad` (connections your side opened to a [known-bad address](#your-servers-and-known-bad-addresses)), `scans` ([somebody looks for open ports](#port-scans)) and `scans:inside` (a server of yours does), `flows` |
 | `tgw` | `lost` (flows that lost packets), `noroute` and `blackhole` (those lost for a route that is missing or leads nowhere), `knownbad`, `scans` and `scans:inside`, `flows` |
 | `netfw` | `alerts`, `blocked`, `knownbad`, `scans` and `scans:inside`, `events` |
@@ -601,11 +644,11 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 - Both look back an hour (`cloudtrail findings/24h` for longer), and always
   to an hour before the last check, so a file that comes late, or a laptop
   that slept, doesn't hide one. So does `cloudtrail newplaces`.
-- `scans`, `tunnels` and `newplaces` need no threshold: each tells once of an
-  address, a domain, or somebody and the place they called from, over the
-  newest hour (`vpc scans/6h` for longer), and counts it as new again after a
-  day without it. Your [allowlist](#known-good-clients-allowlist) covers
-  addresses in `scans` and `newplaces`.
+- `scans`, `tunnels`, `rotating` and `newplaces` need no threshold: each tells
+  once of an address, a domain, a bot, or somebody and the place they called
+  from, over the newest hour (`vpc scans/6h` for longer), and counts it as new
+  again after a day without it. Your [allowlist](#known-good-clients-allowlist)
+  covers addresses in `scans`, `rotating` and `newplaces`.
 - A rule for logs that aren't loaded isn't watched, and local-athena says
   so at the start.
 - One function, load balancer or tag alone: see
@@ -615,6 +658,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 Alert cloudtrail findings: 1 new finding: logging or detection turned off (`StopLogging` on `main-trail` by `alice` from 203.0.113.50), in the newest 1 h of logs in cloudtrail_logs
 Alert cloudtrail newplaces: 1 new place an account is used from: `backup-job` of account 123456789012 (4 calls from Germany, `Example Hosting`, 203.0.113.80, with key `…MPLE`; 2 denied; before mostly US), in the newest 1 h of logs in cloudtrail_logs
 Alert vpc scans:inside: 1 new address of yours scanning: 10.0.3.99 (port scan: tried 59 ports on 3 addresses, 3 open), in the newest 1 h of logs in vpc_flow_logs
+Alert waf rotating: 1 new bot that changes address: `t13d1713h1_5b57614c22b0_eca864cca44a` (turned away or probing at 36 of 36 addresses, 288 requests let through, most for `/api/login`), in the newest 1 h of logs in waf_logs
 Alert resolver tunnels: 1 new domain that may carry data out: `example.net` (80 different names, 37 characters long on average, in 80 queries, most from 10.0.3.99), in the newest 1 h of logs in resolver_query_logs
 Alert netfw knownbad>0/24h: 10 events to known-bad addresses (of 3,000 events in the newest 24 h of logs, most from `10.0.3.41`) in network_firewall_logs
 ```
@@ -636,7 +680,7 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
 |---|---|
 | each of them | `group`: what the picker at the top left of the dashboard lists (a load balancer, a distribution, a log group, …); `source`: a [source](#several-sources-at-once) |
 | `cloudwatch` | `function`: a Lambda function |
-| `waf` | `host` |
+| `waf` | `host`, `fingerprint` (a client's [TLS fingerprint](#bots-that-change-address)) |
 | `vpc` | `port`, `tag` (a [tag's value](#tags-and-next-hops-in-vpc-flow-logs)), `cluster`, `namespace`, `pod`, `label` (of a [Kubernetes pod](#kubernetes-pods-in-vpc-flow-logs)) |
 | `netfw` | `port`, `host` (the server name) |
 | `nlb` | `listener`, `port`, `host` (the server name) |
@@ -659,7 +703,7 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
   of messages that are new to the part, and
   [`cost`](#an-alert-on-cost) takes a `group` or a `source`
   (`group=app/web/50dc6c495c0c9188 cost>2/h`).
-- `suspects`, `newpaths`, and the rules from `exposed` to `countries:logins` in
+- `security`, `suspects`, `newpaths`, and the rules from `exposed` to `countries:logins` in
   [the table](#alerts) watch every client and path of a table, and `unhidden` all the
   logs, so they take no part.
 - With several kinds of HTTP log, a rule for a load balancer or a source is
@@ -1102,6 +1146,9 @@ Daily digest, Thu 18 Dec 09:00 to Fri 19 Dec 09:00 CET
 alb_logs: 2,760 requests (+38% on the day before) · 5xx 3.6% (was 4.5%) · p95 392 ms (was 469 ms)
   Most 5xx: `/api/items` 18, `/static/app.js` 15, `/api/items/{n}` 13
   4 suspicious clients, such as 203.0.113.13 (nuclei user agent, 49 probes with 1 answered 2xx, 98% answered 4xx, 1 blocked by the WAF); 3.88.14.201 (fake Googlebot from AWS EC2 us-east-1); 198.51.100.150 (200 requests in a minute)
+  1 login that worked after many failed: 192.0.2.44 (120 failed logins, then 1 worked)
+  1 client walking through records: 198.51.100.77 (90 different records in `/api/orders/{n}`, 84 opened, 100% in order)
+  1 client flagged on earlier days that is back: 203.0.113.13 (nuclei user agent, 49 probes, flagged on 3 of the last 30 days)
   1 target change (deploys, scaling or failing health checks)
 1 alert: 5xx>2% on alb_logs (12 min)
 Objective availability 99.9% on alb_logs: 72% of the error budget left
@@ -1118,6 +1165,19 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   when the application's logs or the load balancer's health check logs are
   here too: the errors logged for most of them, and the targets that failed
   their health checks.
+- Under the suspicious clients, what each of the other
+  [security checks](#all-the-security-alerts-at-once) found over the day, a line
+  for each that found something: the first three, and how many more. For
+  HTTP logs that is what got through, records walked, bulk downloads, trap
+  paths, steady bots, groups, smuggling, unexpected countries and who came
+  back; for the others port scans, data in DNS, bots that change address and
+  AWS accounts used from a new place. It has them whether or not you have
+  alerts on them, and also the ones you leave out of `security`. They go by
+  the whole day, as the panels do with the day picked, so they can have more
+  than an alert's newest hour did. What needs a setting or a list is left out
+  without it. They are looked for last: should a day be too much to read in
+  the five minutes a digest has, it goes out all the same and says what it
+  couldn't look for.
 - For each table with a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs):
   how many log lines, the figures its [alert rules](#alerts) know (what the
   WAF blocked, denied calls, errors…) against the day before, and what most
@@ -1142,7 +1202,8 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   Opsgenie, which take alerts only: a summary isn't an incident. The
   terminal prints it too. Slack and Teams get it as a message, email as a
   mail; JSON webhooks get `"type": "digest"`, the text in `message`, and
-  the figures in `digest`.
+  the figures in `digest`, with what the security checks found in each
+  table's `found` (`{"rule": "vpc scans", "count": 4, "top": […]}`).
 - Like alerts, it carries no log line whole: counts, names and addresses,
   with paths, callers and error messages in backticks (where Slack makes no
   links or mentions of them), cut short, and with what looks like a
@@ -1352,7 +1413,8 @@ on the last day, after which every call fails (`ClientCertExpired`), and a
 scanner trying the same listener with a self-signed one. The ALB health
 check logs show the incident's target failing its checks from 14:05, and
 each deploy's new targets answering 503 while they start.
-During the incident the WAF logs also show a botnet on the login page and
+During the incident the WAF logs also show a botnet on the login page (and in
+the last night [two bots that change address](#bots-that-change-address)), and
 the VPC Flow Logs a port scan from 198.51.100.66 (and in the night before,
 one from a server inside, 10.0.3.99), the transit gateway's route
 to the data VPC turns into a blackhole, an instance at 10.0.3.99
@@ -2257,7 +2319,8 @@ are; the buttons that share say *redacted* while it is on.
   like as labels and what looks like a password, key or token hidden.
 - **Query strings and user agents are left out**, and so are cookies,
   headers, WAF match details, CloudTrail's request parameters and the raw
-  event of a Network Firewall log.
+  event of a Network Firewall log. A [TLS fingerprint](#bots-that-change-address)
+  is a label on the WAF board (`tls-…`), and left out of the logs' own columns.
 - **Paths are patterns**: `/orders/{n}`, `/u/{uuid}/avatar`,
   `/reset/{token}` (long hex, JWT-like or mixed-case-and-digits segments),
   `{email}` and `{ip}`. A path one of your [routes](#route-rules) matches
@@ -2354,6 +2417,9 @@ The **WAF** board:
   shows exactly those requests.
 - Paths, countries (as the WAF saw them), top clients and the labels rules
   added, each with how much was blocked.
+- **TLS fingerprints**: the clients by their software rather than their
+  address, first those that look like one bot at many addresses; see
+  [Bots that change address](#bots-that-change-address).
 - **Latest blocked and challenged requests**, which open in the trace view
   (with the load balancer's entry for the same request) or copy as curl.
   Pick an action (`action=ALLOW` in a link) to list those instead.
@@ -2607,7 +2673,8 @@ the board counts either side of that moment.
 Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
 `CHALLENGE`; `ACCEPT`, `REJECT`; `allowed`, `blocked`; DNS Firewall's
 `BLOCK`, `ALERT`), **rule**, **label** and **host** (WAF, and **rule** and
-**host** on Network Firewall too, where rule is a signature or its ID);
+**host** on Network Firewall too, where rule is a signature or its ID),
+**fingerprint** (WAF, a client's [TLS fingerprint](#bots-that-change-address), JA4 or JA3);
 **dest**, **port** and **protocol** (`TCP`, `UDP`, …) on VPC and Network
 Firewall, and on VPC **interface**, **tag** (a tag's value), **next_hop**
 (an interface's ID, or a kind such as `nat_gateway`), and **cluster**,
@@ -3655,6 +3722,69 @@ FROM alb_logs
 GROUP BY 1 ORDER BY 2 DESC LIMIT 20;
 ```
 
+### Bots that change address
+
+Block an address and the bot is back from another a minute later. What stays the
+same is how its software opens a TLS connection, and AWS WAF logs a hash of that
+for each request: the **TLS fingerprint**, JA4 (`t13d1713h1_5b57614c22b0_eca864cca44a`)
+and the older JA3. The **TLS fingerprints** panel of the
+[WAF board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) lists
+them, with how many addresses each came from, at how many it was turned away
+(blocked, or given a CAPTCHA or a challenge), how much was let through all the
+same, what it says it is, and the page it asked for most. *looks like* says which
+may be one bot:
+
+| Looks like | When |
+|---|---|
+| **changes address** | it was blocked, or asked for `/.env` and the like, at 3 or more of its 5 or more addresses and at least a fifth of them, for a fifth of its requests and three times the usual fingerprint's share; and 10 or more of its requests were let through |
+| **claims several browsers** | it came from 20 or more addresses with 3 requests or fewer each, two thirds of them for one page, and says it is browsers of different makers, such as Chrome and Firefox, which don't open a connection alike |
+
+Click one and the board shows all it did, at every address. The
+[alert](#alerts) is `waf rotating`; it tells of each once, over the newest hour.
+To be told of one fingerprint whenever it is back:
+
+```bash
+local-athena ./logs --follow --alert 'waf fingerprint=t13d1713h1_5b57614c22b0_eca864cca44a requests>0'
+```
+
+**To block one**, add a rule to your web ACL (as JSON for the console's rule
+editor, below): a string match on the *JA4 fingerprint* that is exactly the one
+in the panel, with *no match* for requests that have none. Everybody with the same software has the same fingerprint, so set
+the rule to Count first, and look on the board at what it would block: a bot
+that drives a real Chrome has Chrome's. For those, a rate limit or a challenge
+for the page they are after does less harm.
+
+```json
+{
+  "Name": "bot-by-ja4", "Priority": 1, "Action": {"Count": {}},
+  "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "bot-by-ja4"},
+  "Statement": {
+    "ByteMatchStatement": {
+      "FieldToMatch": {"JA4Fingerprint": {"FallbackBehavior": "NO_MATCH"}},
+      "SearchString": "t13d1713h1_5b57614c22b0_eca864cca44a",
+      "PositionalConstraint": "EXACTLY",
+      "TextTransformations": [{"Priority": 0, "Type": "NONE"}]
+    }
+  }
+}
+```
+
+- WAF logs fingerprints for CloudFront, Application Load Balancers and Elastic
+  Load Balancing for Envoy proxies, and only for requests over TLS. WAF's logs
+  are the only ones local-athena reads them from.
+- The panel goes by JA4, and by JA3 for logs from before AWS added JA4. A
+  Chrome browser's JA3 is a new one for each connection, so a rule on it catches
+  nobody twice.
+- A company that inspects its staff's web traffic gives all their browsers one
+  fingerprint, and so does a virus scanner that does. That is why many browsers
+  under one fingerprint aren't enough for *claims several browsers*. If one is
+  flagged all the same, put its addresses on the
+  [allowlist](#known-good-clients-allowlist). With the lists of
+  [crawlers' addresses](#fake-crawlers-and-cloud-addresses), a real Googlebot and
+  the like aren't flagged either.
+- A fingerprint names software, not a person. A [redacted copy](#redacted-copies)
+  has a label in its place all the same (`tls-3f9a2c17`).
+
 ### Trap paths
 
 Name a few paths that nothing on your site links to and nobody would open, such as
@@ -4344,9 +4474,9 @@ Groups acting together, Record walking, Bulk downloads, Slow, steady bots,
 Request smuggling, Repeat offenders, Unexpected countries, Attack attempts and
 Login abuse panels, the blocklist, the `suspects` alert and those from `exposed` to
 `countries:logins` in the [table of rules](#alerts), and the daily digest. An
-address or range on it also stays out of [Port scans](#port-scans) and
-[Accounts used from a new place](#aws-accounts-used-from-a-new-place), and their
-alerts.
+address or range on it also stays out of [Port scans](#port-scans),
+[Accounts used from a new place](#aws-accounts-used-from-a-new-place) and what
+[TLS fingerprints](#bots-that-change-address) marks as a bot, and their alerts.
 Everywhere else (traffic, latency, errors, the other alerts, the URL
 secrets panel, objectives) their requests count as before.
 
@@ -5575,7 +5705,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--alert-report-dir` | | with `--alert-report`: a folder to keep the reports in, which the web UI [lists](#a-report-with-each-alert) and the messages link to, or name; with `--encrypt-cache` they are [encrypted](#encrypted-reports) |
 | `--alert-report-keep` | `off` | with `--alert-report-dir`: remove each report from the folder once it is this old (`30d`, `12h`; an hour or more); only files named as reports are go |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
-| `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `suspects`, `exposed`, `walking`, `unhidden`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
+| `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `security` ([all the security rules](#all-the-security-alerts-at-once), or `security,-bulk`), `suspects`, `unhidden`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
 | `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
 | `--slo` | | an objective, e.g. `availability=99.9%`, `latency=p95<500ms/7d` for another kind of log, `nlb availability=99.9%`, or for [a part of one](#objectives-for-a-part-of-the-logs), `cloudwatch function=checkout availability=99%`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack, Teams or Discord webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook)); repeatable |

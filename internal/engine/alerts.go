@@ -36,6 +36,10 @@ type AlertRule struct {
 	burn int
 	// For an anomaly rule: what it watches, "" for the bad ways.
 	anomaly string
+	// set: security turned it on. For security itself: without is what it
+	// leaves out ("bulk"), "" for the setting (securityrules.go).
+	set     bool
+	without string
 }
 
 const (
@@ -59,6 +63,9 @@ var alertRe = regexp.MustCompile(`^\s*([A-Za-z0-9]+)\s*([<>])\s*([0-9]*\.?[0-9]+
 // route may come first, with a space, /checkout p95>500ms, and after it a
 // part of the logs, one load balancer's, say: group=app/web/50dc 5xx>1%.
 func ParseAlertRule(s string) (AlertRule, error) {
+	if r, ok, err := parseSecurity(s); ok {
+		return r, err
+	}
 	route, rest, err := cutRoute(s, "alert")
 	if err != nil {
 		return AlertRule{}, err
@@ -73,6 +80,9 @@ func ParseAlertRule(s string) (AlertRule, error) {
 		return AlertRule{}, err
 	}
 	before := strings.TrimSpace(route + " " + part)
+	if securityRe.MatchString(rest) {
+		return AlertRule{}, fmt.Errorf("alert %q: security watches all the logs; leave %s out", strings.TrimSpace(s), before)
+	}
 	r, err := parseAlertRule(rest)
 	if err != nil {
 		if before != "" {
@@ -143,7 +153,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if hint := boardRuleHint(s); hint != "" {
 			return AlertRule{}, fmt.Errorf("alert %q: %s", s, hint)
 		}
-		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, suspects, newpaths, walking, bulk, exposed, attacks, guessed, traps, steady, groups, smuggling, repeat, countries, unhidden or anomaly", s)
+		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, security (all the rules after it but newpaths, unhidden and anomaly), suspects, newpaths, walking, bulk, exposed, attacks, guessed, traps, steady, groups, smuggling, repeat, countries, unhidden or anomaly", s)
 	}
 	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
 	v, err := strconv.ParseFloat(m[3], 64)
@@ -191,7 +201,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if hint := boardRuleHint(s); hint != "" {
 			return bad(hint)
 		}
-		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, suspects for new scanners, newpaths for new paths answered, walking for clients that open one record after another, bulk for ones that take far more than others, exposed for secret files and admin pages answered, attacks for attacks answered, guessed for logins that worked after many failed, traps for clients in a trap path, steady for ones that keep an even pace for hours, groups for ones acting together, smuggling for requests crafted to confuse a server, repeat for clients flagged on earlier days that are back, countries for countries you don't serve, unhidden for what looks like personal data and isn't hidden, and anomaly for figures outside the normal range)")
+		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, security for all that tell of attackers and stolen data, suspects for new scanners, newpaths for new paths answered, walking for clients that open one record after another, bulk for ones that take far more than others, exposed for secret files and admin pages answered, attacks for attacks answered, guessed for logins that worked after many failed, traps for clients in a trap path, steady for ones that keep an even pace for hours, groups for ones acting together, smuggling for requests crafted to confuse a server, repeat for clients flagged on earlier days that are back, countries for countries you don't serve, unhidden for what looks like personal data and isn't hidden, and anomaly for figures outside the normal range)")
 	}
 	r.Threshold = v
 	if m[5] != "" {
@@ -225,6 +235,8 @@ type Alert struct {
 	Rule   string `json:"rule"`
 	Table  string `json:"table"`
 	Firing bool   `json:"firing"`
+	// Security: the security setting turned it on.
+	Security bool `json:"security,omitempty"`
 	// Since: when it started firing (RFC 3339, wall clock); "" if not firing.
 	Since string `json:"since,omitempty"`
 	// Value is the measured value, as text ("3.4%", "1.20 s", "812"); Detail
@@ -366,7 +378,7 @@ func (e *Engine) Alerts() []Alert {
 			if st == nil {
 				continue
 			}
-			a := Alert{Rule: r.Text, Table: t, Firing: st.firing, Value: st.value, Detail: st.detail, Error: st.err,
+			a := Alert{Rule: r.Text, Table: t, Security: r.set, Firing: st.firing, Value: st.value, Detail: st.detail, Error: st.err,
 				Silenced: e.silencedLocked(r.Text, t, now)}
 			if st.firing {
 				a.Since = st.since.UTC().Format(time.RFC3339)

@@ -20,9 +20,10 @@ import (
 //	resolver tunnels
 //	                a domain whose names look like data sent out in them
 //	cloudtrail newplaces (newplaces.go)
+//	waf rotating    a bot that changes address (fingerprints.go)
 
 // boardCaughtRe is one of these rules, after its kind.
-var boardCaughtRe = regexp.MustCompile(`(?i)^\s*(scans(?::inside)?|tunnels|newplaces(?::countries)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var boardCaughtRe = regexp.MustCompile(`(?i)^\s*(scans(?::inside)?|tunnels|newplaces(?::countries)?|rotating)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func init() {
 	flows := []string{"vpc", "tgw", "netfw"}

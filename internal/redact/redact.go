@@ -188,6 +188,9 @@ const (
 	// Agent is a user agent in a filter: it becomes a label, ua-<hex>, so a
 	// link can still say which one.
 	Agent
+	// Fingerprint is a client's TLS fingerprint, which everyone with the
+	// same software shares: it becomes a label, tls-<hex>.
+	Fingerprint
 	// Person is who made a call or request: a user name becomes a label,
 	// user-<hex>; a role keeps its name and its session gets a label.
 	Person
@@ -228,7 +231,8 @@ func init() {
 		// for the same certificate.
 		Person: {"actor", "remote_user", "user", "caller", "username", "user_name", "leaf_client_cert_subject",
 			"certificate", "top_certificate", "top_actor", "on_user", "resolved_user", "caller_principal"},
-		Source: {"source_file"},
+		Fingerprint: {"fingerprint"},
+		Source:      {"source_file"},
 		// What an application logged, which may be anything.
 		Message: {"message", "pattern", "warning_before"},
 	} {
@@ -260,6 +264,8 @@ func FilterRole(key string) Role {
 		return Path
 	case "user_agent":
 		return Agent
+	case "fingerprint":
+		return Fingerprint
 	case "actor":
 		return Person
 	case "pattern":
@@ -286,6 +292,8 @@ func (r *Redactor) value(role Role, v string, s seen) string {
 		return Removed
 	case Agent:
 		return r.AgentLabel(v)
+	case Fingerprint:
+		return r.label("tls", "tls", v)
 	case Path:
 		return r.path(v, s)
 	case Person:

@@ -65,6 +65,8 @@ var boards = map[string]*boardSpec{
 			// The rule that decided, or one in COUNT that matched.
 			"rule":  "",
 			"label": "",
+			// Either of them: JA4, JA3.
+			"fingerprint": "ja4fingerprint, ja3fingerprint",
 		},
 		path:    "uri",
 		ua:      "user_agent",
@@ -143,6 +145,7 @@ var boardFilters = []struct{ key, what string }{
 	{"level", "level"}, {"function", "function"}, {"stream", "log stream"}, {"pattern", "message"}, {"request", "request ID"},
 	{"target_group", "target group"}, {"node", "load balancer node"}, {"attachment", "attachment"}, {"vpc", "VPC"},
 	{"tag", "tag"}, {"next_hop", "next hop"}, {"cluster", "cluster"}, {"namespace", "namespace"}, {"pod", "pod"},
+	{"fingerprint", "TLS fingerprint"},
 }
 
 // boardQueries are the boards' queries, by kind.
@@ -226,6 +229,8 @@ func (f DashboardFilter) boardValue(key string) string {
 		return f.Namespace
 	case "pod":
 		return f.Pod
+	case "fingerprint":
+		return f.Fingerprint
 	}
 	return ""
 }
@@ -332,7 +337,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
     OR coalesce(list_contains(json_extract_string(rulegrouplist, '$[*].terminatingRule.ruleId'), %s), false))`, lit(v), lit(v), lit(v), lit(v)))
 		case "vpc":
 			w = append(w, tgwVPCWhere(v, lit))
-		case "tag", "next_hop":
+		case "tag", "next_hop", "fingerprint":
 			w = append(w, "coalesce("+lit(v)+" IN ("+col+"), false)")
 		case "label":
 			if col != "" { // the columns that hold a pod's
@@ -818,6 +823,9 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	if _, ok := flowLogs[b.kind]; ok {
 		queries["scans"] = q(e.scansPanel(b.kind))
+	}
+	if b.kind == "waf" {
+		queries["fingerprints"] = q(e.fingerprintsPanel())
 	}
 	if b.kind == "cloudtrail" && e.placesNeed() == nil {
 		queries["new_places"] = q(e.newPlaces() + newPlacesOrder + "\nLIMIT 15")

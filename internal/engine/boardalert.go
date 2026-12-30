@@ -194,6 +194,9 @@ func parseBoardRule(s string) (r AlertRule, ok bool, err error) {
 	if err != nil {
 		return AlertRule{}, true, err
 	}
+	if securityRe.MatchString(rest) {
+		return bad("security takes no kind of log: it turns on the rules for all of them; to leave these out, security,-" + kind)
+	}
 	if unhiddenRe.MatchString(rest) {
 		return bad("unhidden takes no kind of log: it looks through all the logs, these too")
 	}
@@ -351,20 +354,33 @@ func (r AlertRule) watches(t *tableSet) bool {
 }
 
 // Unwatched are the rules that no table loaded is checked by: there are no
-// logs of their kind.
+// logs of their kind. Security is one when that goes for all it turns on.
 func (e *Engine) Unwatched() []string {
 	var out []string
-	tables := e.tablesNow()
-rules:
+	security, some := false, false
 	for _, r := range e.opts.Alerts {
-		for _, t := range tables {
-			if r.watches(t) {
-				continue rules
-			}
+		security = security || r.set
+		switch on := e.watched(r); {
+		case on:
+			some = some || r.set
+		case !r.set:
+			out = append(out, r.Text)
 		}
-		out = append(out, r.Text)
+	}
+	if security && !some {
+		out = append(out, "security")
 	}
 	return out
+}
+
+// watched says whether a rule is checked on any table loaded.
+func (e *Engine) watched(r AlertRule) bool {
+	for _, t := range e.tablesNow() {
+		if r.watches(t) {
+			return true
+		}
+	}
+	return false
 }
 
 // boardBase is the condition every row a board counts meets.

@@ -40,6 +40,7 @@ var boardDims = map[string][]changeDim{
 		{key: "path", label: "Path", expr: "{path}", rates: true},
 		{key: "host", label: "Host", expr: "host", rates: true},
 		{key: "user_agent", label: "User agent", expr: "coalesce(user_agent, '')", rates: true},
+		{key: "fingerprint", label: "TLS fingerprint", expr: wafFingerprint, rates: true},
 		{key: "group", label: "Web ACL", expr: "{group}", rates: true},
 	},
 	"vpc": {
@@ -102,7 +103,7 @@ func boardFiltered(f DashboardFilter) map[string]bool {
 		"level": f.Level != "", "function": f.Function != "", "stream": f.Stream != "", "pattern": f.Pattern != "",
 		"target": f.Target != "", "target_group": f.TargetGroup != "", "node": f.Node != "",
 		"attachment": f.Attachment != "", "vpc": f.VPC != "", "tag": f.Tag != "", "next_hop": f.NextHop != "",
-		"namespace": f.Namespace != "", "label": f.Label != "", "pod": f.Pod != "",
+		"namespace": f.Namespace != "", "label": f.Label != "", "pod": f.Pod != "", "fingerprint": f.Fingerprint != "",
 	}
 }
 
@@ -314,6 +315,7 @@ SELECT CASE filter_key ` + strings.Join(labels, " ") + ` END AS what,
        value, change, before, now, impact, filter_key
 FROM changes, whole
 WHERE whole.n > 0 AND whole.pn > 0 AND score >= 0.05
-ORDER BY score DESC, what, value
+-- A fingerprint leads only where nothing plainer says about as much.
+ORDER BY score - CASE WHEN filter_key = 'fingerprint' THEN 0.05 ELSE 0 END DESC, what, value
 LIMIT 15`
 }

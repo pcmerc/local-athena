@@ -167,31 +167,34 @@ var caughtRules = map[string]*caughtRule{
 // find anything.
 func ruleSettings(rules []AlertRule, opts *Options, hide *hidepaths.Rules) error {
 	for _, r := range rules {
-		var err error
-		switch r.Metric {
-		case "traps":
-			if len(opts.TrapPaths) == 0 {
-				err = ErrNoTraps
-			}
-		case "repeat":
-			if opts.Lazy {
-				err = errNoRecord
-			}
-		case "countries", "countries:logins":
-			err = countriesNeed(opts.Countries, hide, opts.GeoIP)
-		case "newplaces", "newplaces:countries":
-			if hide.Addresses() {
-				err = errAddressesNoCountry
-			} else if opts.GeoIP == nil {
-				err = ErrNoGeoIP
-			}
-		case "scans:inside":
-			if hide.Addresses() {
-				err = errAddressesInside
-			}
-		}
-		if err != nil {
+		if err := r.setting(opts, hide); err != nil {
 			return fmt.Errorf("alert %q: %w", r.Text, err)
+		}
+	}
+	return nil
+}
+
+func (r AlertRule) setting(opts *Options, hide *hidepaths.Rules) error {
+	switch r.Metric {
+	case "traps":
+		if len(opts.TrapPaths) == 0 {
+			return ErrNoTraps
+		}
+	case "repeat":
+		if opts.Lazy {
+			return errNoRecord
+		}
+	case "countries", "countries:logins":
+		return countriesNeed(opts.Countries, hide, opts.GeoIP)
+	case "newplaces", "newplaces:countries":
+		if hide.Addresses() {
+			return errAddressesNoCountry
+		} else if opts.GeoIP == nil {
+			return ErrNoGeoIP
+		}
+	case "scans:inside":
+		if hide.Addresses() {
+			return errAddressesInside
 		}
 	}
 	return nil

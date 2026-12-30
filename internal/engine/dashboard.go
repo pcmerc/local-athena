@@ -72,6 +72,7 @@ type DashboardFilter struct {
 	Cluster     string `json:"cluster,omitempty"`      // VPC: an Amazon EKS cluster, by its name
 	Namespace   string `json:"namespace,omitempty"`    // VPC: a Kubernetes namespace in one
 	Pod         string `json:"pod,omitempty"`          // VPC: a pod's name
+	Fingerprint string `json:"fingerprint,omitempty"`  // WAF: a client's TLS fingerprint, JA4 or JA3
 
 	// perRow, with Lazy: values are looked up for each row rather than once
 	// each, which reads all the files once more for every filter and every
@@ -558,7 +559,7 @@ func (f DashboardFilter) check() error {
 		{"service", f.Service}, {"API call", f.Event}, {"caller", f.Actor}, {"region", f.Region}, {"error", f.Error},
 		{"level", f.Level}, {"function", f.Function}, {"log stream", f.Stream}, {"message", f.Pattern}, {"request ID", f.Request},
 		{"target group", f.TargetGroup}, {"load balancer node", f.Node}, {"attachment", f.Attachment}, {"VPC", f.VPC},
-		{"tag", f.Tag}, {"next hop", f.NextHop}, {"cluster", f.Cluster}, {"namespace", f.Namespace}, {"pod", f.Pod},
+		{"tag", f.Tag}, {"next hop", f.NextHop}, {"cluster", f.Cluster}, {"namespace", f.Namespace}, {"pod", f.Pod}, {"TLS fingerprint", f.Fingerprint},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err

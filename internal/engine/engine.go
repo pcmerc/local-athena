@@ -409,6 +409,8 @@ type Engine struct {
 
 	record recordState // who was flagged on each day (offenders.go)
 
+	securityLeft []LeftOut // what --alert security can't watch for
+
 	redactOnceState // the redacting SQL function, for export --redact
 
 	// With Options.EncryptionKey: the first connection attaches the
@@ -463,6 +465,11 @@ func openEngine(opts Options) (*Engine, error) {
 	if opts.Hide != nil && !opts.HideOff {
 		hide = opts.Hide.Rules()
 	}
+	alerts, left, err := expandSecurity(opts.Alerts, &opts, hide)
+	if err != nil {
+		return nil, err
+	}
+	opts.Alerts = alerts
 	if err := checkRuleRoutes(opts.Alerts, opts.SLOs, opts.Routes, hide); err != nil {
 		return nil, err
 	}
@@ -495,6 +502,8 @@ func openEngine(opts Options) (*Engine, error) {
 		byRoot:  append([]*source(nil), sources...),
 		running: map[string]*runningQuery{},
 		started: time.Now(),
+
+		securityLeft: left,
 	}
 	e.stand = map[string]map[string]bool{}
 	e.record.init()

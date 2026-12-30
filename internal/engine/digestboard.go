@@ -36,7 +36,9 @@ type DigestBoard struct {
 	FindingCount  int      `json:"finding_count,omitempty"`
 	NewErrors     []string `json:"new_errors,omitempty"`
 	NewErrorCount int      `json:"new_error_count,omitempty"`
-	Error         string   `json:"error,omitempty"`
+	// Found: what the security checks found (digestfound.go).
+	Found []DigestFound `json:"found,omitempty"`
+	Error string        `json:"error,omitempty"`
 }
 
 // DigestFigure is one of a board's figures.
@@ -263,7 +265,7 @@ func (d DigestBoard) lines(loc *time.Location) []string {
 	if d.NewErrorCount > 0 {
 		out = append(out, "  "+plural(int64(d.NewErrorCount), "new error")+": "+more(d.NewErrors, d.NewErrorCount))
 	}
-	return out
+	return append(out, foundLines(d.Found)...)
 }
 
 // noLogsLine says a table has no logs in the period, and when its newest

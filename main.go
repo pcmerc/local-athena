@@ -394,7 +394,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), exposed (each file or page only scanners ask for, such as /.env, that was answered 2xx in the newest 15 minutes), attacks (each client whose attack was answered 2xx in the newest 15 minutes), guessed (each login that worked after 10 or more failed, in the newest hour), walking (each client that opens one record after another, such as /patients/1, /patients/2, in the newest hour), bulk (each client that takes 10 times the data or files a busy one does, in the newest hour), traps (each client that asks for one of --trap-paths, in the newest 15 minutes), steady (each client that opens page after page at an even pace for hours, in the newest 6 hours), groups (clients in one network, or with one user agent, that do together what is too little to flag of one, in the newest 6 hours), smuggling (each client whose requests an ALB marked as crafted to confuse the server behind it, in the newest 15 minutes), repeat (each client flagged for something serious in the newest hour that was on 2 or more of the 29 days before too), countries (each country not in --countries that was given something, in the newest hour; countries:logins for those someone logged in from), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), unhidden (what looks like personal data in the newest 15 minutes of any of the logs, a patient's name or record number say, and no pattern of --hide-paths hides: it says what kind, in which column and on how many lines, and never what), cost>2/h (a load balancer, distribution, API, transit gateway or other line of the cost estimate over $2 an hour, over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, tgw, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'vpc knownbad>0' (connections your side opened to an address on a known-bad list; also tgw, netfw and resolver, with local-athena ipranges download known-bad), 'vpc scans' (each address turned away from 20 or more ports or addresses in the newest hour; 'vpc scans:inside' for your own servers alone; also tgw and netfw), 'resolver tunnels' (each domain with 20 or more long, random names looked up under it in the newest hour, as data sent out in DNS has), 'cloudtrail newplaces' (each user, role or root that calls AWS from a country or network they never did before, as a stolen access key is; 'cloudtrail newplaces:countries' for countries alone; with local-athena geoip download), 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); key=value before the rule watches that part of the logs alone: 'cloudwatch function=checkout errors>5%', 'group=app/web/50dc6c495c0c9188 5xx>1%' (one load balancer), 'vpc tag=web rejected>20%'; repeat it or separate rules with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), security (every rule below that tells of an attacker, a bot or stolen data, on whatever logs there are, but those that need a setting or a list that isn't there; it says which; leave some out with a minus: security,-bulk,-vpc scans,-netfw; one given besides is used instead of its own: security,walking/6h), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), exposed (each file or page only scanners ask for, such as /.env, that was answered 2xx in the newest 15 minutes), attacks (each client whose attack was answered 2xx in the newest 15 minutes), guessed (each login that worked after 10 or more failed, in the newest hour), walking (each client that opens one record after another, such as /patients/1, /patients/2, in the newest hour), bulk (each client that takes 10 times the data or files a busy one does, in the newest hour), traps (each client that asks for one of --trap-paths, in the newest 15 minutes), steady (each client that opens page after page at an even pace for hours, in the newest 6 hours), groups (clients in one network, or with one user agent, that do together what is too little to flag of one, in the newest 6 hours), smuggling (each client whose requests an ALB marked as crafted to confuse the server behind it, in the newest 15 minutes), repeat (each client flagged for something serious in the newest hour that was on 2 or more of the 29 days before too), countries (each country not in --countries that was given something, in the newest hour; countries:logins for those someone logged in from), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), unhidden (what looks like personal data in the newest 15 minutes of any of the logs, a patient's name or record number say, and no pattern of --hide-paths hides: it says what kind, in which column and on how many lines, and never what), cost>2/h (a load balancer, distribution, API, transit gateway or other line of the cost estimate over $2 an hour, over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, cloudwatch, waf, vpc, tgw, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'vpc knownbad>0' (connections your side opened to an address on a known-bad list; also tgw, netfw and resolver, with local-athena ipranges download known-bad), 'vpc scans' (each address turned away from 20 or more ports or addresses in the newest hour; 'vpc scans:inside' for your own servers alone; also tgw and netfw), 'resolver tunnels' (each domain with 20 or more long, random names looked up under it in the newest hour, as data sent out in DNS has), 'waf rotating' (each bot that changes address, told by the TLS fingerprint AWS WAF logs of its clients, in the newest hour), 'cloudtrail newplaces' (each user, role or root that calls AWS from a country or network they never did before, as a stolen access key is; 'cloudtrail newplaces:countries' for countries alone; with local-athena geoip download), 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); key=value before the rule watches that part of the logs alone: 'cloudwatch function=checkout errors>5%', 'group=app/web/50dc6c495c0c9188 5xx>1%' (one load balancer), 'vpc tag=web rejected>20%'; repeat it or separate rules with commas")
 	fs.BoolVar(&c.alertCauses, "alert-causes", true, "with --alert, --slo or --digest: an alert on 5xx, 4xx or latency, and the digest, also say what is behind the failed or slow requests, when those logs are here too: the errors your applications logged for them in CloudWatch Logs (cut short, and what looks like a secret hidden), and the targets failing their health checks; --alert-causes=false leaves it out, here and in what --notify sends")
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; a kind of log first (nlb, alb-conn, alb-health, tgw, resolver, cloudtrail or cloudwatch) is an objective for those logs: 'nlb availability=99.9%' (TLS handshakes that succeed), 'cloudwatch availability=99%' (Lambda runs that don't fail), 'cloudwatch latency=p95<3s'; key=value before the objective makes it for that part of the logs alone: 'cloudwatch function=checkout availability=99%', 'group=app/web/50dc6c495c0c9188 availability=99.9%' (one load balancer); the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
@@ -1477,7 +1477,7 @@ func runMain(args []string, mode string) error {
 	srv.MetricsToken, srv.Version = metricsToken, version
 	srv.PageKey = enc.pageKeys()
 	srv.Reports = reports.served()
-	srv.ReportKeep, srv.ReportRule = reportSpec.keep, reportRules(c.alerts)
+	srv.ReportKeep, srv.ReportRule = reportSpec.keep, reportRules(e.Rules())
 	switch strings.ToLower(strings.TrimSpace(c.whois)) {
 	case "", "on":
 		dir := whois.DefaultDir(c.cacheDir)
@@ -1614,6 +1614,9 @@ func runMain(args []string, mode string) error {
 				quiet = fmt.Sprintf("; resolved after %s clear.", shortDuration(c.alertQuiet))
 			}
 			eprintf("Alerts: %s (a line here when one starts or ends%s)\n", strings.ReplaceAll(c.alerts.String(), ",", ", "), strings.TrimSuffix(quiet, "."))
+			if on, _ := e.Security(); len(on) > 0 {
+				eprintf("Security watches for: %s\n", strings.Join(on, ", "))
+			}
 			warnUnwatched(ctx, e, "not watched yet")
 			for _, m := range e.MaintenanceStatus(time.Now()) {
 				eprintf("Maintenance %s: %s\n", m.Window, maintenanceText(m))
@@ -3701,7 +3704,7 @@ func checkBacktest(c cli) error {
 
 // runBacktest replays the rules over the logs and reports on w.
 func runBacktest(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
-	res, err := e.Backtest(ctx, c.alerts, engine.BacktestOptions{})
+	res, err := e.Backtest(ctx, e.Rules(), engine.BacktestOptions{})
 	if err != nil {
 		return codeError{2, err}
 	}
@@ -3712,7 +3715,12 @@ func runBacktest(ctx context.Context, w io.Writer, e *engine.Engine, c cli) erro
 // warnUnwatched names the rules that no table loaded is watched by, on
 // stderr, so a rule for logs that aren't there doesn't pass for a quiet one,
 // and those for a load balancer, function or other part the logs don't have.
+// It says first which rules the security setting can't turn on, and why.
 func warnUnwatched(ctx context.Context, e *engine.Engine, what string) {
+	_, left := e.Security()
+	for _, s := range left {
+		eprintf("Security leaves out %s\n", s)
+	}
 	if rules := e.Unwatched(); len(rules) > 0 {
 		eprintf("warning: %s, as none of their logs are loaded: %s\n", what, strings.Join(rules, ", "))
 	}
@@ -3908,7 +3916,8 @@ func commas(n int) string {
 }
 
 // reportCheck prints how each rule stands, a line each (or JSON), then each
-// objective's error budget, and ends with exit code 1 if any rule fires.
+// objective's error budget, and ends with exit code 1 if any rule fires. The
+// security setting's rules with nothing to tell are one line for each table.
 func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, asJSON bool) error {
 	if len(alerts) == 0 {
 		return codeError{2, fmt.Errorf("nothing to check: %w", engine.ErrNoAlertTable)}
@@ -3949,7 +3958,20 @@ func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, as
 			return err
 		}
 	} else {
+		calm := map[string][]string{} // by table
+		var tables []string
 		for _, r := range out {
+			if r.Security && r.Status == "ok" {
+				if calm[r.Table] == nil {
+					tables = append(tables, r.Table)
+				}
+				calm[r.Table] = append(calm[r.Table], r.Rule)
+			}
+		}
+		for _, r := range out {
+			if r.Security && r.Status == "ok" && len(calm[r.Table]) > 1 {
+				continue
+			}
 			what := r.Value
 			switch {
 			case r.Error != "":
@@ -3966,6 +3988,11 @@ func reportCheck(w io.Writer, alerts []engine.Alert, slos []engine.SLOStatus, as
 			fmt.Fprintln(w, termsafe.Line(fmt.Sprintf("%-7s %s on %s: %s", strings.ToUpper(r.Status), r.Rule, r.Table, what)))
 			for _, c := range r.Causes {
 				fmt.Fprintln(w, termsafe.Line("        "+c))
+			}
+		}
+		for _, t := range tables {
+			if rules := calm[t]; len(rules) > 1 {
+				fmt.Fprintln(w, termsafe.Line(fmt.Sprintf("%-7s security on %s: nothing new (%s)", "OK", t, strings.Join(rules, ", "))))
 			}
 		}
 		for _, st := range slos {
