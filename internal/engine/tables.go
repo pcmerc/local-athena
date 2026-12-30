@@ -296,6 +296,7 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 	}
 	defer done()
 	e.checkHide(&stats)
+	e.refreshClosings(ctx, true)
 	if err := e.dropShown(ctx, &stats); err != nil {
 		return stats, err
 	}

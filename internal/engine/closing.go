@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/duckdb/duckdb-go/v2"
 
+	"github.com/pcmerc/local-athena/internal/filelock"
 	"github.com/pcmerc/local-athena/internal/logformat"
 	"github.com/pcmerc/local-athena/internal/plainfile"
 	"github.com/pcmerc/local-athena/internal/sealed"
@@ -39,7 +41,9 @@ type Closing struct {
 	// Keep: it stays closed when it is seen again.
 	Keep bool   `json:"keep,omitempty"`
 	Note string `json:"note,omitempty"`
-	at   time.Time
+	// Batch is the same for those that were closed together.
+	Batch string `json:"batch,omitempty"`
+	at    time.Time
 }
 
 const (
@@ -53,7 +57,12 @@ const (
 	// closingsName tells the sealed ones from the events, whose key is the
 	// same.
 	closingsName = "closed"
+	// closedLock is the file whose lock the one who writes them has.
+	closedLock     = ".closed.lock"
+	closedPatience = 5 * time.Second
 )
+
+var batchID = regexp.MustCompile(`^[0-9a-f]{8}$`)
 
 type closingStore struct {
 	Kind   string    `json:"kind"`
@@ -129,11 +138,115 @@ func (e *Engine) loadClosings() {
 	if e.opts.ClosedPath == "" {
 		return
 	}
+	list, _ := e.closingsNow()
+	e.setClosings(list)
+}
+
+// closingsNow is closingsThere for one who doesn't hold the lock. It waits
+// for one who writes: on Windows, a file that is open can't be replaced.
+func (e *Engine) closingsNow() (list []Closing, err error) {
+	if stampOf(e.opts.ClosedPath) == nil {
+		return e.closingsThere()
+	}
+	read := func() error {
+		list, err = e.closingsThere()
+		return nil
+	}
+	if filelock.Hold(filepath.Join(filepath.Dir(e.opts.ClosedPath), closedLock), closedPatience, read) != nil {
+		read() // it is whole at any time: it is replaced, not written over
+	}
+	return list, err
+}
+
+// closingsThere reads the file of closed findings as it is now, which
+// another local-athena may have changed. closedMu must be held, and the
+// lock.
+func (e *Engine) closingsThere() ([]Closing, error) {
+	e.closedStamp = stampOf(e.opts.ClosedPath)
 	list, _, err := readClosings(e.opts.ClosedPath, e.opts.EventsKey)
+	if err == nil && len(e.closedWas) > 0 {
+		list, err = addClosings(list, e.closedWas)
+	}
 	if err != nil {
 		e.closedErr = fmt.Sprintf("can't read the closed findings in %s: %v", e.opts.ClosedPath, err)
+		return nil, errors.New(e.closedErr)
 	}
-	e.setClosings(list)
+	e.closedErr = ""
+	return list, nil
+}
+
+// stampOf tells whether a file is still the one that was read: nil for none.
+func stampOf(path string) os.FileInfo {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	return fi
+}
+
+func sameStamp(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// refreshClosings has the findings that another local-athena closed, or
+// opened again, since the file was last read: the findings command, next to
+// this web UI. The clients they are held against are looked at again; it
+// waits for that if wait is set.
+func (e *Engine) refreshClosings(ctx context.Context, wait bool) {
+	if e.opts.ClosedPath == "" {
+		return
+	}
+	e.closedMu.Lock()
+	if sameStamp(e.closedStamp, stampOf(e.opts.ClosedPath)) {
+		e.closedMu.Unlock()
+		return
+	}
+	was := e.closings()
+	list, err := e.closingsNow()
+	if err == nil {
+		e.setClosings(list)
+	}
+	now := e.closings()
+	e.closedMu.Unlock()
+	if err != nil {
+		e.eventsChanged()
+		return
+	}
+	var keys []string
+	opened := false
+	for id, c := range now {
+		if o, ok := was[id]; !ok || !sameClosing(o, c) {
+			keys = append(keys, id)
+			opened = opened || ok // as if it were: how it is closed changed
+		}
+	}
+	for id := range was {
+		if _, ok := now[id]; !ok {
+			keys = append(keys, id)
+			opened = true
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	look := func() {
+		found, err := e.findFindings(ctx, keys)
+		if err == nil {
+			err = e.closedChanged(ctx, allOf(found), !opened)
+		}
+		if err != nil {
+			e.eventsChanged()
+		}
+	}
+	if wait {
+		look()
+	} else {
+		go look()
+	}
 }
 
 func (e *Engine) setClosings(list []Closing) {
@@ -184,6 +297,9 @@ func parseClosings(b []byte) (out []Closing, bad int, err error) {
 		}
 		have[c.ID] = true
 		c.at, c.Note = at.UTC(), note
+		if !batchID.MatchString(c.Batch) {
+			c.Batch = ""
+		}
 		c.Time = c.at.Format(time.RFC3339)
 		out = append(out, c)
 		if len(out) == maxClosings {
@@ -249,11 +365,7 @@ func (e *Engine) CloseFinding(ctx context.Context, in ClosingInput) (Closing, er
 	if err != nil {
 		return Closing{}, err
 	}
-	c := Closing{ID: findingKey(in.ID), Level: f.level, Keep: in.Keep || !f.happens, Note: note, at: time.Now().UTC().Truncate(time.Second)}
-	if c.at.Before(f.last) { // a clock that is behind
-		c.at = f.last.UTC().Truncate(time.Second).Add(time.Second)
-	}
-	c.Time = c.at.Format(time.RFC3339)
+	c := closingOf(findingKey(in.ID), f, note, in.Keep, time.Now())
 	err = e.editClosings(func(list []Closing) ([]Closing, error) {
 		list = slices.DeleteFunc(list, func(x Closing) bool { return x.ID == c.ID })
 		if len(list) >= maxClosings {
@@ -265,6 +377,16 @@ func (e *Engine) CloseFinding(ctx context.Context, in ClosingInput) (Closing, er
 		return Closing{}, err
 	}
 	return c, e.closedChanged(ctx, f, true)
+}
+
+// closingOf closes a finding at now, as serious as f has it.
+func closingOf(key string, f foundFinding, note string, keep bool, now time.Time) Closing {
+	c := Closing{ID: key, Level: f.level, Keep: keep || !f.happens, Note: note, at: now.UTC().Truncate(time.Second)}
+	if c.at.Before(f.last) { // a clock that is behind
+		c.at = f.last.UTC().Truncate(time.Second).Add(time.Second)
+	}
+	c.Time = c.at.Format(time.RFC3339)
+	return c
 }
 
 // ReopenFinding opens a finding again that was closed here.
@@ -287,29 +409,45 @@ func (e *Engine) ReopenFinding(ctx context.Context, id string) error {
 	return e.closedChanged(ctx, f, false)
 }
 
+// editClosings changes which findings are closed. Another local-athena can
+// do so too, at any time: this starts from what is in the file, and nobody
+// else writes it meanwhile.
 func (e *Engine) editClosings(fn func([]Closing) ([]Closing, error)) error {
-	e.closedMu.Lock()
-	defer e.closedMu.Unlock()
 	if e.opts.ClosedPath == "" {
 		return errors.New("there is nowhere to save which findings are closed")
 	}
-	if e.closedErr != "" {
-		return errors.New(e.closedErr)
-	}
-	list := make([]Closing, 0, len(e.closings())+1)
-	for _, c := range e.closings() {
-		list = append(list, c)
-	}
-	list, err := fn(list)
-	if err != nil {
+	e.refreshClosings(context.Background(), true)
+	e.closedMu.Lock()
+	defer e.closedMu.Unlock()
+	dir := filepath.Dir(e.opts.ClosedPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	sortClosings(list)
-	if err := saveClosings(e.opts.ClosedPath, list, e.opts.EventsKey); err != nil {
-		return err
-	}
-	e.setClosings(list)
-	return nil
+	return filelock.Hold(filepath.Join(dir, closedLock), closedPatience, func() error {
+		list, err := e.closingsThere()
+		if err != nil {
+			return err
+		}
+		if list, err = fn(list); err != nil {
+			return err
+		}
+		sortClosings(list)
+		if err := saveClosings(e.opts.ClosedPath, list, e.opts.EventsKey); err != nil {
+			return err
+		}
+		e.closedStamp = stampOf(e.opts.ClosedPath)
+		e.setClosings(list)
+		if len(e.closedWas) == 0 {
+			return nil
+		}
+		// They are all in this file now, but for the ones just opened again,
+		// which the plain file would close at the next start.
+		e.closedWas = nil
+		if err := os.Remove(e.opts.ClosedWere); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the closed findings from before stay in plain text: %w", err)
+		}
+		return nil
+	})
 }
 
 // closedChanged has all that counts findings look again: open pages, and the
@@ -330,52 +468,97 @@ type foundFinding struct {
 	ips         []string
 }
 
-// findFinding looks a finding up in the tables there are, by its key.
-func (e *Engine) findFinding(ctx context.Context, key string) (f foundFinding, err error) {
-	found := false
-	for _, t := range e.findingTables() {
-		of, args := "id = ?", []any{key}
-		happens := "true"
-		if t.format.Name == "securityhub" {
-			of, args = "(id = ? OR guardduty_id = ?)", []any{key, key}
-			happens = "bool_or(kind = " + logformat.SQLString(logformat.HubThreat) + ")"
-		}
-		var level *string
-		var first, last *time.Time
-		var threat *bool
-		var list duckdb.Composite[[]string]
-		err := e.db.QueryRowContext(ctx, "SELECT arg_max(severity_level, severity), "+happens+`, min(time), max(greatest(time, last_seen)),
-       coalesce(list_distinct(flatten(list(remote_ips))), [])
-FROM `+t.name+"\nWHERE "+of, args...).Scan(&level, &threat, &first, &last, &list)
-		if err != nil {
-			return f, err
-		}
-		if first == nil {
-			continue
-		}
-		l := "informational"
-		if level != nil && slices.Contains(findingLevels, *level) {
-			l = *level
-		}
-		if !found || slices.Index(findingLevels, l) > slices.Index(findingLevels, f.level) {
-			f.level = l
-		}
-		f.happens = f.happens || threat != nil && *threat
-		if !found || first.Before(f.first) {
-			f.first = first.UTC()
-		}
-		if last.After(f.last) {
-			f.last = last.UTC()
-		}
-		f.ips = append(f.ips, list.Get()...)
-		found = true
+// add makes f what the logs say of it and of g together.
+func (f *foundFinding) add(g foundFinding) {
+	if f.level == "" || slices.Index(findingLevels, g.level) > slices.Index(findingLevels, f.level) {
+		f.level = g.level
 	}
-	if !found {
-		return f, ErrNoFinding
+	f.happens = f.happens || g.happens
+	if f.first.IsZero() || g.first.Before(f.first) {
+		f.first = g.first
 	}
+	if g.last.After(f.last) {
+		f.last = g.last
+	}
+	f.ips = append(f.ips, g.ips...)
 	slices.Sort(f.ips)
 	f.ips = slices.Compact(f.ips)
+}
+
+// allOf is several findings as one: when any was there, and all who are in
+// them.
+func allOf(found map[string]foundFinding) (all foundFinding) {
+	for _, f := range found {
+		all.add(f)
+	}
+	return all
+}
+
+// findFinding looks a finding up in the tables there are, by its key.
+func (e *Engine) findFinding(ctx context.Context, key string) (foundFinding, error) {
+	found, err := e.findFindings(ctx, []string{key})
+	if err != nil {
+		return foundFinding{}, err
+	}
+	f, ok := found[key]
+	if !ok {
+		return f, ErrNoFinding
+	}
 	return f, nil
+}
+
+// findFindings looks findings up in the tables there are, by their keys;
+// those the logs don't have are left out.
+func (e *Engine) findFindings(ctx context.Context, keys []string) (map[string]foundFinding, error) {
+	out := make(map[string]foundFinding, len(keys))
+	for some := range slices.Chunk(keys, 500) {
+		in := "IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(some)), ", ") + ")"
+		var args []any
+		for _, k := range some {
+			args = append(args, k)
+		}
+		for _, t := range e.findingTables() {
+			key, where, happens, args := "id", "id "+in, "true", args
+			if t.format.Name == "securityhub" {
+				key, where = "CASE WHEN id "+in+" THEN id ELSE guardduty_id END", "id "+in+" OR guardduty_id "+in
+				args = slices.Concat(args, args, args)
+				happens = "coalesce(bool_or(kind = " + logformat.SQLString(logformat.HubThreat) + "), false)"
+			}
+			if err := e.addFindings(ctx, "SELECT "+key+" AS key, arg_max(severity_level, severity), "+happens+`, min(time), max(greatest(time, last_seen)),
+       coalesce(list_distinct(flatten(list(remote_ips))), [])
+FROM `+t.name+"\nWHERE "+where+"\nGROUP BY key", args, out); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
+func (e *Engine) addFindings(ctx context.Context, query string, args []any, out map[string]foundFinding) error {
+	rows, err := e.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var level *string
+		var first, last time.Time
+		var g foundFinding
+		var list duckdb.Composite[[]string]
+		if err := rows.Scan(&key, &level, &g.happens, &first, &last, &list); err != nil {
+			return err
+		}
+		g.level = "informational"
+		if level != nil && slices.Contains(findingLevels, *level) {
+			g.level = *level
+		}
+		g.first, g.last, g.ips = first.UTC(), last.UTC(), list.Get()
+		f := out[key]
+		f.add(g)
+		out[key] = f
+	}
+	return rows.Err()
 }
 
 // closedFunc is the SQL function that says whether a finding is closed here:

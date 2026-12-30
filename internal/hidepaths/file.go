@@ -164,10 +164,12 @@ const header = `# local-athena: what to hide of the logs, before anything of it 
 #   field patient_name the value under this name, wherever it is
 #   files              the names of documents, scans, recordings and the like,
 #                      which people upload with names in them
+#   names              people's names, also joined as in Jane_Roe or jane-roe
 #   addresses          public IP addresses, as labels
 #   strict             every path but the ones --routes names
 #   strict messages    all but the wording of what programs log
-#   words orbitdb      words of your own that strict messages is to show
+#   words orbitdb      words of your own that strict messages is to show, and
+#                      names isn't to hide
 `
 
 // Add puts patterns at the end of the file, all or none of them, and reads

@@ -6,11 +6,12 @@
 // could be reversed by trying all four billion). Query strings and user
 // agents are left out, paths become patterns ({n}, {uuid}, {token}), the
 // names of the files people upload are left out of them and of any text
-// ({file}.pdf), and e-mail addresses, AWS account IDs, IAM user and session
+// ({file}.pdf), as are people's names in a path or joined with signs, such
+// as Jane_Roe ({person}), and e-mail addresses, AWS account IDs, IAM user and session
 // names and access key IDs in any text become labels too.
 //
 // Redaction is for what people see, not a promise: a value written into
-// free text that matches none of the above (a name in a path segment, say)
+// free text that matches none of the above (a surname alone in a path, say)
 // is kept.
 package redact
 
@@ -33,6 +34,7 @@ import (
 	"strings"
 
 	"github.com/pcmerc/local-athena/internal/filenames"
+	"github.com/pcmerc/local-athena/internal/people"
 	"github.com/pcmerc/local-athena/internal/private"
 	"github.com/pcmerc/local-athena/internal/unescape"
 	"github.com/pcmerc/local-athena/internal/urlsecrets"
@@ -410,6 +412,10 @@ func isToken(seg string) bool {
 // file is what stands for a file's name.
 func file(f filenames.File) string { return f.As("{file}") }
 
+// person is what stands for someone's name in a path, or in a word joined
+// with signs: Jane_Roe.
+const person = "{person}"
+
 // segment is one path segment as a pattern, if it is an id or a file's
 // name; folder is the one before it.
 func segment(folder, seg string) string {
@@ -435,6 +441,12 @@ func segment(folder, seg string) string {
 		return "{token}"
 	case isFile, !whole:
 		return file(filenames.File{})
+	}
+	if ext, ok := (people.Lists{}).Part(plain); ok {
+		if ext != "" {
+			return person + "." + ext
+		}
+		return person
 	}
 	return seg
 }
@@ -475,7 +487,7 @@ func (r *Redactor) foldPath(p string) string {
 			folder = seg
 		}
 	}
-	return strings.Join(segs, "/")
+	return people.Lists{}.Path(strings.Join(segs, "/"), person) // /Roe/Jane
 }
 
 // url redacts a URL: scheme, host (an address as a label) and the path as
@@ -596,6 +608,7 @@ func (r *Redactor) words(v string, s seen, ipPrefix string) string {
 }
 
 func (r *Redactor) strays(v string, s seen, ipPrefix string) string {
+	v = people.Lists{}.Joined(v, person)
 	if strings.Contains(v, "://") {
 		v = urlRe.ReplaceAllStringFunc(v, func(u string) string { return r.url(u, s) })
 	}

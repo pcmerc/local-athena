@@ -11,11 +11,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/pcmerc/local-athena/internal/filenames"
+	"github.com/pcmerc/local-athena/internal/people"
 	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 // Text that is in no path: what a regular expression matches (text), the
-// values under a name (field), the names of files (files), and IP addresses.
+// values under a name (field), the names of files (files) and of people
+// (names), and IP addresses.
 
 // An entry is a line of the file: one of these.
 type entry struct {
@@ -26,7 +28,8 @@ type entry struct {
 	fields []string
 	addrs  addrs
 	files  bool
-	// messages is strict messages; words are ones it shows.
+	names  bool
+	// messages is strict messages; words are ones it and names show.
 	messages bool
 	words    []string
 }
@@ -165,6 +168,11 @@ func parseLine(line string) (*entry, error) {
 			return nil, fmt.Errorf("files %q: files stands alone, for the names of all documents, scans and the like; for one kind of file write a pattern, such as /**/{name}.xyz", short(rest))
 		}
 		return &entry{text: "files", files: true}, nil
+	case "names":
+		if rest != "" {
+			return nil, fmt.Errorf("names %q: names stands alone, for people's names in paths and text; for the values under a name write field, as in field patient_name", short(rest))
+		}
+		return &entry{text: "names", names: true}, nil
 	case "strict":
 		switch strings.ToLower(rest) {
 		case "messages":
@@ -176,7 +184,7 @@ func parseLine(line string) (*entry, error) {
 	case "words":
 		words := strings.FieldsFunc(rest, func(c rune) bool { return c == ' ' || c == '\t' || c == ',' })
 		if len(words) == 0 {
-			return nil, errors.New("words: write the words strict messages is to show after it, as in words orbitdb shards")
+			return nil, errors.New("words: write the words after it that strict messages is to show, and names isn't to hide, as in words orbitdb shards")
 		}
 		if len(words) > maxFields {
 			return nil, fmt.Errorf("words takes at most %d words", maxFields)
@@ -193,7 +201,7 @@ func parseLine(line string) (*entry, error) {
 		return nil, err
 	}
 	if !strings.HasPrefix(p, "/") && len(p) <= maxPattern {
-		return nil, fmt.Errorf("%q: a path's pattern starts with /; the other lines start with text, field, files, addresses, strict or words", short(p))
+		return nil, fmt.Errorf("%q: a path's pattern starts with /; the other lines start with text, field, files, names, addresses, strict or words", short(p))
 	}
 	ru, err := parsePattern(p)
 	if err != nil {
@@ -217,8 +225,10 @@ func (en *entry) key() string {
 		return en.text
 	case en.files:
 		return en.text + " " + filenames.Version
+	case en.names:
+		return en.text + " " + people.Version()
 	case en.messages:
-		return en.text + " " + vocabulary().sum
+		return en.text + " " + vocabularySum()
 	}
 	kind, list := "field ", en.fields
 	if len(en.words) > 0 {
@@ -248,6 +258,8 @@ func (en *entry) shown() string {
 		return "ip-7f3a9c21b04d"
 	case en.files:
 		return "/documents/" + Hidden + ".pdf"
+	case en.names:
+		return "/clinics/" + Hidden + "/scans"
 	case en.re != nil:
 		return Hidden
 	case en.messages:
@@ -263,7 +275,7 @@ func (en *entry) shown() string {
 // Loose is whether there is text to hide that is in no path; Addresses,
 // whether addresses are.
 func (r *Rules) Loose() bool {
-	return r != nil && (len(r.texts) > 0 || len(r.fields) > 0 || r.files || r.addrs != noAddrs)
+	return r != nil && (len(r.texts) > 0 || len(r.fields) > 0 || r.files || r.names || r.addrs != noAddrs)
 }
 
 // InText is whether anything is hidden that is in no path.
@@ -421,10 +433,16 @@ func (r *Rules) words1(s string, agent bool) string {
 	if r.files {
 		s = filenames.Text(s, hideFile)
 	}
+	if r.names {
+		s = r.people().Text(s, Hidden, agent)
+	}
 	return r.words0(s, agent)
 }
 
-// words0 is words1 for all but the names of files.
+// people finds people's names, but for the file's own words.
+func (r *Rules) people() people.Lists { return people.Lists{Own: r.own} }
+
+// words0 is words1 for all but the names of files and of people.
 func (r *Rules) words0(s string, agent bool) string {
 	if len(r.fields) > 0 {
 		s = r.named1(s)
@@ -467,8 +485,15 @@ func (r *Rules) encoded(s string, agent bool) string {
 				done = to
 			} else if d != w {
 				m := d
-				if i := strings.IndexByte(d, '/'); r.files && i >= 0 {
-					m = d[:i] + filenames.Path(d[i:], hideFile)
+				if i := strings.IndexByte(d, '/'); i >= 0 {
+					p := d[i:]
+					if r.files {
+						p = filenames.Path(p, hideFile)
+					}
+					if r.names {
+						p = r.people().Path(p, Hidden)
+					}
+					m = d[:i] + p
 				}
 				if m = r.words1(m, agent); m != d {
 					b.WriteString(s[done:from])
@@ -770,6 +795,14 @@ func (r *Rules) loosePart(s string, query bool) string {
 	case r.files:
 		m = filenames.Path(d, hideFile)
 	}
+	if r.names {
+		if query {
+			m = r.people().Value(m, Hidden)
+		} else {
+			m = r.people().Path(m, Hidden)
+		}
+		m = r.people().Text(m, Hidden, false)
+	}
 	if m = r.words0(m, false); m != d {
 		return safe(m, query)
 	}
@@ -800,7 +833,11 @@ func (r *Rules) looseURL(v string) string {
 	u := split(v)
 	out := u.front
 	if n := schemeEnd(u.front); n > 0 {
-		out = u.front[:n] + r.words0(u.front[n:], false)
+		host := u.front[n:]
+		if r.names {
+			host = r.people().Text(host, Hidden, false)
+		}
+		out = u.front[:n] + r.words0(host, false)
 	}
 	out += r.loosePart(u.path, false)
 	if u.hasQuery {

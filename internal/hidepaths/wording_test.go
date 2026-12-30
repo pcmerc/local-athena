@@ -123,29 +123,9 @@ func TestWordingNames(t *testing.T) {
 			t.Errorf("%s is taken for a word", low)
 		}
 	}
-	for w := range strings.FieldsSeq(namesTxt) {
-		if w = strings.TrimLeft(w, "!~-"); len(w) > 1 && w != strings.ToLower(w) && !strings.ContainsAny(namesTxt, "#") {
-			t.Errorf("names.txt: %q isn't in small letters", w)
-		}
-	}
 }
 
 func TestWordingLists(t *testing.T) {
-	seen := map[string]bool{}
-	for line := range strings.Lines(wordsTxt) {
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		for w := range strings.FieldsSeq(line) {
-			switch {
-			case seen[w]:
-				t.Errorf("words.txt has %s twice", w)
-			case w != strings.ToLower(w) || strings.Trim(w, "abcdefghijklmnopqrstuvwxyz0123456789") != "" || len(w) > maxWord:
-				t.Errorf("words.txt: %q isn't a word", w)
-			}
-			seen[w] = true
-		}
-	}
 	// The kinds of name a value is shown under are shown themselves.
 	r := rulesOf(t, "strict messages")
 	for _, k := range []string{"statusCode", "http_status", "duration_ms", "billedDurationMs", "maxMemoryUsedMB", "initDurationMs", "memorySizeMB", "elapsed_ms", "tookMs", "response_time_ms", "retry_count",

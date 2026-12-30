@@ -157,7 +157,7 @@ func TestTeamAllowlist(t *testing.T) {
 			t.Errorf("teammate ended a silence: %d %v", code, out)
 		}
 		// Nor closes a finding, which takes it out of everyone's alerts.
-		for _, path := range []string{"/api/findings/close", "/api/findings/reopen"} {
+		for _, path := range []string{"/api/findings/close", "/api/findings/reopen", "/api/findings/pick"} {
 			if code, out := f.do(t, f.teamURL, "POST", path, tok, `{"id":"x"}`); code != 403 || out["kind"] != "forbidden" {
 				t.Errorf("a teammate at %s: %d %v", path, code, out)
 			}

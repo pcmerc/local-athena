@@ -21,6 +21,7 @@ func TestHideDraft(t *testing.T) {
 	log := `203.0.113.7 - - [02/Dec/2024:10:10:10 +0000] "GET /patients/5512/chart?dob=1971-03-11 HTTP/1.1" 200 12 "-" "curl/8"
 203.0.113.7 - - [02/Dec/2024:10:10:11 +0000] "GET /orders/7?q=Zelda+Quimby HTTP/1.1" 200 12 "-" "curl/8"
 a line about Zelda Quimby, zelda@example.org
+another about Zelda Qorbin
 `
 	if err := os.WriteFile(filepath.Join(dir, "access.log"), []byte(log), 0o600); err != nil {
 		t.Fatal(err)
@@ -50,12 +51,12 @@ a line about Zelda Quimby, zelda@example.org
 		return out.String()
 	}
 	draft := run("", "table")
-	for _, s := range []string{"\n/**/patients/*\n", "\nfield dob\n", "\ntext {email}\n", "\n#text {name}\n", "\n#/*?q\n", "# E-mail addresses: 1 in web_logs_unparsed.line\n"} {
+	for _, s := range []string{"\n/**/patients/*\n", "\nfield dob\n", "\ntext {email}\n", "\nnames\n", "\n#text {name}\n", "\n#/*?q\n", "# E-mail addresses: 1 in web_logs_unparsed.line\n"} {
 		if !strings.Contains(draft, s) {
 			t.Errorf("no %q in\n%s", s, draft)
 		}
 	}
-	for _, s := range []string{"Zelda", "Quimby", "zelda", "5512", "1971"} {
+	for _, s := range []string{"Zelda", "Quimby", "Qorbin", "zelda", "5512", "1971"} {
 		if strings.Contains(draft, s) {
 			t.Errorf("%s is in the draft", s)
 		}
@@ -65,11 +66,11 @@ a line about Zelda Quimby, zelda@example.org
 		t.Fatal(err)
 	}
 	rules, err := hidepaths.Parse([]byte(draft), nil)
-	if err != nil || rules.Len() != 3 {
+	if err != nil || rules.Len() != 4 {
 		t.Fatalf("%d patterns: %v", rules.Len(), err)
 	}
 	var left engine.HideFinds
-	if err := json.Unmarshal([]byte(run(file, "json")), &left); err != nil || len(left.Finds) != 2 || left.Rows != 3 {
+	if err := json.Unmarshal([]byte(run(file, "json")), &left); err != nil || len(left.Finds) != 0 || left.Rows != 4 {
 		t.Errorf("left: %+v, %v", left, err)
 	}
 	all := strings.ReplaceAll(strings.ReplaceAll(draft, "\n#text", "\ntext"), "\n#/", "\n/")

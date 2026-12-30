@@ -449,12 +449,12 @@
   // computer (reports, CSV downloads, copied links and curl commands) has
   // labels such as client-7f3a9c21 in place of addresses, the same label
   // for the same address, no query strings or user agents, and paths as
-  // patterns ({n}, {uuid}, {file}.pdf). The server redacts, with a key that stays in its
+  // patterns ({n}, {uuid}, {person}, {file}.pdf). The server redacts, with a key that stays in its
   // cache folder; the screen shows the logs as they are, but for a digest,
   // which is text to pass on. A copy that can't be redacted is not made.
   let redactOn = false;
   const REDACTED_NOTE = "IP addresses are labels (client-…, target-…, ip-…: the same address, the same label), and so are user names, " +
-    "e-mail addresses and AWS account IDs; what looks like a password, key or token in a logged message is hidden, and the rest of the message kept; query strings, user agents and the SQL are left out; paths are patterns ({n}, {uuid}, {token}), and the names of uploaded files are {file}.";
+    "e-mail addresses and AWS account IDs; what looks like a password, key or token in a logged message is hidden, and the rest of the message kept; query strings, user agents and the SQL are left out; paths are patterns ({n}, {uuid}, {token}), the names of uploaded files are {file}, and people's names in a path are {person}.";
   const redactChoices = () => document.querySelectorAll('.report-wrap [data-act="redact"]');
   function showRedact() {
     const ok = !!(info && info.redact);
@@ -4837,6 +4837,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const LOG_TRACE = { on: () => true, button: (res, r) => traceButton(res, r) };
   // Close…, on a finding, and Open again, on one that was closed here.
   const FINDING_CLOSE = { on: () => isOwner(), button: (res, r) => closeButton(res, r) };
+  const TYPE_CLOSE = { on: () => isOwner(), button: (res, r) => closeAllButton("event", "type", "of this type")(res, r) };
+  const RESOURCE_CLOSE = { on: () => isOwner(), button: (res, r) => closeAllButton("resource", "resource", "on this resource")(res, r) };
   const closedFindings = { id: "closed", title: "Closed findings", key: "event", valueCol: "event", wide: true, bar: "none", wrap: "title", hide: ["id"], blank: ["resource", "client_ip", "closed", "closed_note"],
     hint: "Findings of this range that need nothing more, so nothing else here counts them, but for the chart. closed_as: closed here, or what AWS said when it last wrote it. One closed here opens again by itself when it gets more serious, and a threat when it is seen again, unless you chose otherwise.",
     rowAct: { on: () => isOwner(), button: (res, r) => reopenButton(res, r) } };
@@ -5028,16 +5030,16 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ],
     guardduty: [
       { id: "findings", title: "Findings", key: "event", valueCol: "event", wide: true, bar: "times", wrap: "title", hide: ["id"], blank: ["note", "resource", "actor", "client_ip"], rowAct: FINDING_CLOSE,
-        hint: () => "What GuardDuty found that is still open, the most serious first, each once however often it was updated. times: how often it saw it. client_ip: the address at the other end." + (isOwner() ? " Close… one you have dealt with: AWS doesn't say here what you archived there." : "") + " Click one to see only findings of its type.",
+        hint: () => "What GuardDuty found that is still open, the most serious first, each once however often it was updated. times: how often it saw it. client_ip: the address at the other end." + (isOwner() ? " Close… one you have dealt with, or all like it: AWS doesn't say here what you archived there." : "") + " Click one to see only findings of its type.",
         empty: () => num(rowsOf(dashData.panels.totals.result)[0].closed) ? "Every finding in this range is closed." : "GuardDuty found nothing in this range." },
       { id: "clients", title: "Addresses in findings", key: "client_ip", wide: true, bar: "findings", blank: ["country_name", "network", "requests_here"],
         hint: "Who was at the other end: the attacker, or whom one of your own servers went to. country_name and network are GuardDuty's own. requests_here: how many requests the address made in the web logs loaded, in the same range. The button opens everything your logs say about it; click a row to see only its findings." },
-      { id: "resources", title: "Resources", key: "resource", wide: true, bar: "findings",
+      { id: "resources", title: "Resources", key: "resource", wide: true, bar: "findings", rowAct: RESOURCE_CLOSE,
         hint: "What the findings are about: an instance, a bucket, a database, a cluster. Several kinds of finding on one is a sign of a break-in. Click one to see only its findings." },
       { id: "actors", title: "Users, roles and database users", key: "actor", wide: true, bar: "findings",
         hint: "Whose access keys or passwords were used. sources: how many addresses they were used from. Click one to see only its findings.",
         empty: () => "No finding in this range names one." },
-      { id: "types", title: "Finding types", key: "event", wide: true, bar: "findings", hint: "The first part is what it looks like (UnauthorizedAccess, CryptoCurrency, Recon), the second what it is about. AWS's documentation says of each what to do. Click one to see only those." },
+      { id: "types", title: "Finding types", key: "event", wide: true, bar: "findings", rowAct: TYPE_CLOSE, hint: "The first part is what it looks like (UnauthorizedAccess, CryptoCurrency, Recon), the second what it is about. AWS's documentation says of each what to do. Click one to see only those." },
       { id: "levels", title: "Severity", key: "level", bar: "findings", hint: "Critical and high: act now, it most likely is a break-in. Medium: look into it soon. Low: tried, and didn't get in. Click one to see only those." },
       { id: "services", title: "Resource types", key: "service", bar: "findings" },
       { id: "regions", title: "Regions", key: "region", bar: "findings", hint: "GuardDuty is turned on for each region on its own: one you use that isn't here may not have it." },
@@ -5047,17 +5049,17 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ],
     securityhub: [
       { id: "findings", title: "Findings", key: "event", valueCol: "event", wide: true, bar: "none", wrap: "title", hide: ["id"], blank: ["note", "resource", "client_ip"], rowAct: FINDING_CLOSE,
-        hint: () => "What is still open, the most serious first, each once however often it was updated. kind: a threat (something happened), sensitive data (in a file), an exposure (several weak spots that together let someone in), a vulnerability, or posture (a check of how something is set up that failed)." + (isOwner() ? " Close… one you have dealt with, or that you accept." : "") + " Click one to see only findings of its type.",
+        hint: () => "What is still open, the most serious first, each once however often it was updated. kind: a threat (something happened), sensitive data (in a file), an exposure (several weak spots that together let someone in), a vulnerability, or posture (a check of how something is set up that failed)." + (isOwner() ? " Close… one you have dealt with, or that you accept, or all like it." : "") + " Click one to see only findings of its type.",
         empty: () => num(rowsOf(dashData.panels.totals.result)[0].closed) ? "Every finding in this range is closed." : "Security Hub has no finding in this range." },
       { id: "sensitive", title: "Files with sensitive data", key: "resource", wide: true, bar: "found", hide: ["id"], wrap: "data_types", rowAct: FINDING_CLOSE,
         hint: () => "S3 files Amazon Macie found personal data, card numbers or passwords in: which bucket, which file, what kinds and how many. public: anyone on the internet can read it. Macie looks only where you told it to, so a bucket that isn't here may not have been looked at. Click one to see only its bucket's findings.",
         empty: () => "No open finding of sensitive data in this range. Macie sends these to Security Hub only once its publication settings say so: the README has how." },
-      { id: "vulns", title: "Known vulnerabilities", key: "event", wide: true, bar: "resources", blank: ["package", "exploit_known", "has_fix"],
+      { id: "vulns", title: "Known vulnerabilities", key: "event", wide: true, bar: "resources", blank: ["package", "exploit_known", "has_fix"], rowAct: TYPE_CLOSE,
         hint: "What Amazon Inspector found in servers, containers and functions: those with a known way to use them first. has_fix: updating the package is enough. Click one to see only its findings.",
         empty: () => "No open finding of a vulnerability in this range." },
-      { id: "types", title: "What was found most", key: "event", wide: true, bar: "findings", wrap: "title", blank: ["title"],
+      { id: "types", title: "What was found most", key: "event", wide: true, bar: "findings", wrap: "title", blank: ["title"], rowAct: TYPE_CLOSE,
         hint: "By type: a control (S3.8), a vulnerability (CVE-…) or what GuardDuty and Macie call it. Click one to see only those." },
-      { id: "resources", title: "Resources", key: "resource", wide: true, bar: "findings",
+      { id: "resources", title: "Resources", key: "resource", wide: true, bar: "findings", rowAct: RESOURCE_CLOSE,
         hint: "What the findings are about: a bucket, an instance, a function, the account. Click one to see only its findings." },
       { id: "clients", title: "Addresses in findings", key: "client_ip", wide: true, bar: "findings", blank: ["country_name", "network", "requests_here"],
         hint: "Who was at the other end of a threat: the attacker, or whom one of your own servers went to. requests_here: how many requests the address made in the web logs loaded, in the same range. The button opens everything your logs say about it; click a row to see only its findings.",
@@ -5880,6 +5882,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ["text MRN-\\d+", "text a regular expression matches, wherever it is: messages, hosts, user agents, paths. With (…) in it, only that part"],
     ["text {email}", "e-mail addresses. Also {ssn}, {phone}, {date}, {name} (two or more capitalised words)"],
     ["files", "the names of documents, scans, recordings and the like, which often say who they are about, in paths and messages: /documents/{hidden}.pdf"],
+    ["names", "people's names, however they are joined: Jane_Roe in a path, jane.roe, ROE^JANE, or Jane Roe in a message. A list of names tells them from other words"],
     ["strict messages", "of each message, only its fixed wording stays: names, numbers, quoted text and values are hidden"],
     ["field patient_name", "the value under this name: in JSON, name=value, query strings, headers and columns"],
     ["addresses", "public IP addresses, as one label each. Whois, AbuseIPDB, countries, blocklists and the like need the real ones, and stop working"],
@@ -6169,49 +6172,136 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   $("finding-close").addEventListener("click", () => findingDlg.close());
   findingDlg.addEventListener("click", (e) => { if (e.target === findingDlg) findingDlg.close(); }); // the backdrop
   const cellOf = (res, r, name) => { const i = res.columns.indexOf(name); return i < 0 || r[i] == null ? "" : String(r[i]); };
+  // Close… on a finding is for it alone, or for all of its type or on its
+  // resource; on a type or a resource, for all its findings.
+  // masked is whether part of a name is hidden: others can read the same.
+  const masked = (v) => v.includes("{hidden}");
+  function closing(title, o) {
+    const b = el("button", { class: "btn ghost tiny", text: "Close…", title });
+    b.addEventListener("click", (e) => { e.stopPropagation(); openClose({ table: dashData.table, ...o }); });
+    return b;
+  }
   function closeButton(res, r) {
     const id = cellOf(res, r, "id");
     if (!id) return null;
-    const sensitive = res.columns.includes("object_key");
+    const file = cellOf(res, r, "object_key"), sensitive = res.columns.includes("object_key");
     // A threat happened, and can happen again; the others are how things are.
     const kind = sensitive ? "sensitive data" : cellOf(res, r, "kind") || "threat";
-    const what = sensitive ? "sensitive data in " + cellOf(res, r, "object_key") : cellOf(res, r, "event");
-    const b = el("button", { class: "btn ghost tiny", text: "Close…", title: "This one is dealt with: take it out of the alerts, the digest and the figures here" });
-    b.addEventListener("click", (e) => { e.stopPropagation(); openClose(id, what, cellOf(res, r, "resource"), kind === "threat"); });
-    return b;
+    return closing("This one is dealt with: take it out of the alerts, the digest and the figures here", {
+      id, what: sensitive ? "sensitive data in " + file : cellOf(res, r, "event"), happens: kind === "threat",
+      type: cellOf(res, r, "event"), resource: cellOf(res, r, "resource") || cellOf(res, r, "actor") });
   }
-  function openClose(id, what, resource, happens) {
+  const closeAllButton = (column, field, what) => (res, r) => {
+    const v = cellOf(res, r, column);
+    return v && !masked(v) ? closing(`All findings ${what} are dealt with: take them out of the alerts, the digest and the figures here`, { [field]: v }) : null;
+  };
+  const FINDING_KINDS = { threat: ["threat", "threats"], "sensitive data": ["finding of sensitive data", "findings of sensitive data"], exposure: ["exposure", "exposures"],
+    vulnerability: ["vulnerability", "vulnerabilities"], posture: ["failed check", "failed checks"], other: ["other", "others"] };
+  // pickedSaid is how many findings there are and of what, for a choice.
+  function pickedSaid(p, of) {
+    const more = [];
+    if (of !== "type" && p.kinds.length) more.push(p.kinds.map((k) => plural(k.findings, ...(FINDING_KINDS[k.kind] || [k.kind, k.kind]))).join(", "));
+    if (of !== "resource" && p.resources) more.push("on " + plural(p.resources, "resource", "resources"));
+    if (p.accounts > 1) more.push(`in ${fmtInt(p.accounts)} accounts`);
+    more.push(p.serious ? `${fmtInt(p.serious)} high or critical` : "none high or critical");
+    return more.join(" · ");
+  }
+  // findingChoices are the choices of a dialog about findings: one alone, and
+  // those the server counts, which come in when it has. pick() is the one
+  // chosen, with n and threats; changed is called when that is another.
+  function findingChoices(alone, more, closed, changed) {
+    const box = el("div", { class: "choices", role: "radiogroup", "aria-label": "Which findings" });
+    const status = el("p", { class: "muted", role: "status", text: more.length ? "Counting the others…" : "" });
+    let all = [], chosen = null;
+    const row = (c, text, small) => {
+      const input = el("input", { type: "radio", name: "finding-which" });
+      input.addEventListener("change", () => { chosen = c; changed(c); });
+      c.input = input;
+      return el("label", { class: "check" }, input, el("span", {}, text, small ? el("span", { class: "muted", text: " " + small }) : ""));
+    };
+    const count = async () => {
+      const was = chosen && chosen.key;
+      const got = await Promise.all(more.map(async (m) => {
+        try {
+          return { ...m, got: await api("/api/findings/pick", { pick: m.pick, closed }) };
+        } catch (e) {
+          return e.kind === "hidden" ? null : { ...m, error: e };
+        }
+      }));
+      const bad = got.find((g) => g && g.error);
+      all = alone ? [{ key: "one", n: 1, threats: alone.happens ? 1 : 0, body: { id: alone.id } }] : [];
+      for (const g of got) {
+        if (!g || g.error || (alone ? g.got.findings < 2 : !g.got.findings)) continue;
+        all.push({ key: g.of, n: g.got.findings, threats: g.got.threats, body: { pick: g.pick, check: g.got.check }, text: g.text(g.got.findings), small: pickedSaid(g.got, g.of) });
+      }
+      box.replaceChildren(...all.map((c) => row(c, c.text || "Only this one", c.small)));
+      status.textContent = bad ? sentence(bad.error.message) : all.length > (alone ? 1 : 0) ? "Counted in all the logs here, not only in the range on show." : alone ? "" : "There is none any more.";
+      status.className = bad ? "panel-error" : "muted";
+      box.hidden = all.length < 2 && !!alone;
+      chosen = all.find((c) => c.key === was) || all[0] || null;
+      if (chosen) chosen.input.checked = true;
+      changed(chosen);
+    };
+    return { box, status, count, pick: () => chosen };
+  }
+  function openClose(o) {
     const note = el("input", { type: "text", maxlength: "200", placeholder: "Why, for whoever looks later: our own pen test, fixed, accepted…", "aria-label": "Why it is closed (optional)" });
-    const keep = el("input", { type: "checkbox" });
+    const keep = el("input", { type: "checkbox" }), kept = el("label", { class: "check" }, keep, " Keep it closed when it is seen again");
+    const again = el("p", { class: "muted" });
     const ok = el("button", { class: "btn", type: "submit", text: "Close the finding" });
     const done = el("button", { class: "btn ghost", type: "button", text: "Cancel", onclick: () => findingDlg.close() });
     const status = el("p", { class: "muted", role: "status" });
-    const form = el("form", { class: "allow-form" }, note,
-      happens ? el("label", { class: "check" }, keep, " Keep it closed when it is seen again") : "",
-      el("div", { class: "row" }, ok, done));
+    const alone = o.id ? { id: o.id, happens: o.happens } : null;
+    const more = [];
+    if (o.type && !masked(o.type)) more.push({ of: "type", pick: { table: o.table, type: o.type }, text: (n) => alone ? `All ${fmtInt(n)} of this type` : n === 1 ? "The only one" : `All ${fmtInt(n)}` });
+    if (o.resource && !masked(o.resource)) more.push({ of: "resource", pick: { table: o.table, resource: o.resource }, text: (n) => alone ? `All ${fmtInt(n)} on this resource` : n === 1 ? "The only one" : `All ${fmtInt(n)}` });
+    const show = (c) => {
+      const n = c ? c.n : 0, threats = c ? c.threats : 0;
+      ok.disabled = !c;
+      ok.textContent = n > 1 ? `Close ${fmtInt(n)} findings` : "Close the finding";
+      kept.hidden = !threats;
+      kept.lastChild.textContent = n > 1 ? " Keep threats closed when they are seen again" : " Keep it closed when it is seen again";
+      const it = n > 1 ? "Each" : "It";
+      again.textContent = !threats ? `${it} opens again by itself only when it gets more serious.` :
+        n > threats ? "A threat opens again by itself when it is seen after now, unless you keep it closed. The others only do when they get more serious, and then a threat does too." :
+          `${it} opens again by itself when it is seen after now, unless you keep it closed, and always when it gets more serious.`;
+    };
+    const which = findingChoices(alone, more, false, show);
+    const form = el("form", { class: "allow-form" }, which.box, which.status, note, kept, el("div", { class: "row" }, ok, done));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const c = which.pick();
+      if (!c) return;
       ok.disabled = true;
       status.className = "muted";
       status.textContent = "Closing…";
       try {
-        await api("/api/findings/close", { id, note: note.value, keep: keep.checked });
+        await api("/api/findings/close", { ...c.body, note: note.value, keep: keep.checked });
         findingDlg.close();
         loadDashboard(true);
       } catch (err) {
         status.className = "panel-error";
         status.textContent = sentence(err.message);
-        ok.disabled = false;
+        if (err.kind === "changed") await which.count();
+        ok.disabled = !which.pick();
       }
     });
+    $("finding-title").textContent = alone ? "Close a finding" : "Close findings";
+    const what = alone ? [el("code", { text: o.what }), ...(o.resource ? [" on ", el("code", { text: o.resource })] : [])] :
+      ["every open finding ", o.type ? "of the type " : "on ", el("code", { text: o.type || o.resource })];
     $("finding-body").replaceChildren(
-      el("p", {}, "Close ", el("code", { text: what }), ...(resource ? [" on ", el("code", { text: resource })] : []), "? It then counts in none of the figures, alerts and digests here, and no client is suspicious for it. It moves to Closed findings, where you can open it again."),
-      el("p", { class: "muted", text: happens ? "It opens again by itself when it is seen after now, unless you keep it closed, and always when it gets more serious." : "It opens again by itself only when it gets more serious." }),
-      el("p", { class: "muted", text: "AWS isn't told: local-athena only reads your logs. Archive or suppress it there too, so others see it is dealt with." }),
-      form, status);
+      el("p", {}, "Close ", ...what, "? What is closed counts in none of the figures, alerts and digests here, and no client is suspicious for it. It moves to Closed findings, where you can open it again."),
+      form, status, again,
+      el("p", { class: "muted", text: "AWS isn't told: local-athena only reads your logs. Archive or suppress it there too, so others see it is dealt with." }));
+    if (alone) show({ n: 1, threats: o.happens ? 1 : 0 });
+    else show(null);
     if (!findingDlg.open) findingDlg.showModal();
     note.focus();
+    ok.disabled = true;
+    which.count();
   }
+  // Open again, for one that was closed here, asks first when others were
+  // closed together with it.
   function reopenButton(res, r) {
     const id = cellOf(res, r, "id");
     if (!id || cellOf(res, r, "closed_as") !== "closed here") return null;
@@ -6220,6 +6310,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       e.stopPropagation();
       b.disabled = true;
       try {
+        const mates = await api("/api/findings/pick", { pick: { batch: id }, closed: true });
+        if (mates.findings > 1) {
+          openReopen(id, cellOf(res, r, "event"));
+          b.disabled = false;
+          return;
+        }
         await api("/api/findings/reopen", { id });
         loadDashboard(true);
       } catch (err) {
@@ -6229,6 +6325,34 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       }
     });
     return b;
+  }
+  function openReopen(id, what) {
+    const ok = el("button", { class: "btn", type: "submit", text: "Open again", disabled: "" });
+    const status = el("p", { class: "muted", role: "status" });
+    const which = findingChoices({ id, happens: false }, [{ of: "batch", pick: { batch: id }, text: (n) => `All ${fmtInt(n)} that were closed together` }], true, (c) => {
+      ok.disabled = !c;
+      ok.textContent = c && c.n > 1 ? `Open ${fmtInt(c.n)} findings again` : "Open it again";
+    });
+    const form = el("form", { class: "allow-form" }, which.box, which.status,
+      el("div", { class: "row" }, ok, el("button", { class: "btn ghost", type: "button", text: "Cancel", onclick: () => findingDlg.close() })));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      ok.disabled = true;
+      try {
+        await api("/api/findings/reopen", which.pick().body);
+        findingDlg.close();
+        loadDashboard(true);
+      } catch (err) {
+        status.className = "panel-error";
+        status.textContent = sentence(err.message);
+        if (err.kind === "changed") await which.count();
+        ok.disabled = !which.pick();
+      }
+    });
+    $("finding-title").textContent = "Open findings again";
+    $("finding-body").replaceChildren(el("p", {}, "Count ", el("code", { text: what }), " again, as if it had never been closed? It was closed together with others."), form, status);
+    if (!findingDlg.open) findingDlg.showModal();
+    which.count();
   }
 
   // openAllowReview lists the allowlist's entries with what each covered in

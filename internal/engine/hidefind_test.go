@@ -141,7 +141,7 @@ func TestFindHide(t *testing.T) {
 			t.Errorf("%s comes after one that isn't sure", f.Pattern)
 		}
 	}
-	for start, rows := range map[string]int64{"text {email}": 9, "field patient": 8, "/**/patients/*": 3, "field dob": 3, "text {phone}": 1, "text {name}": 10, `text \bEP[-_#]?`: 6, "strict messages": 29} {
+	for start, rows := range map[string]int64{"text {email}": 9, "field patient": 8, "/**/patients/*": 3, "field dob": 3, "text {phone}": 1, "names": 10, `text \bEP[-_#]?`: 6, "strict messages": 29} {
 		if f := findLine(t, r, start); f.Rows != rows {
 			t.Errorf("%s: %d rows, want %d", start, f.Rows, rows)
 		}
@@ -149,7 +149,7 @@ func TestFindHide(t *testing.T) {
 	if len(got) != 8 || got[len(got)-1] != "strict messages" {
 		t.Errorf("found %q", got)
 	}
-	if c := findLine(t, r, "text {name}").Columns; len(c) != 2 || c[0] != (HideFindColumn{"cloudwatch_logs", "message", 9}) || c[1] != (HideFindColumn{"web_logs_unparsed", "line", 1}) {
+	if c := findLine(t, r, "names").Columns; len(c) != 2 || c[0] != (HideFindColumn{"cloudwatch_logs", "message", 9}) || c[1] != (HideFindColumn{"web_logs_unparsed", "line", 1}) {
 		t.Errorf("columns %+v", c)
 	}
 

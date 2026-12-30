@@ -350,6 +350,6 @@ func (e *Engine) findLabel(ctx context.Context, t, col string, role redact.Role,
 // pattern without its query, no user agent.
 func redactCurl(rd *redact.Redactor, method, u string) *Curl {
 	c := curlCommand(method, rd.Value(redact.Path, u), "")
-	c.Notes = append([]string{"Redacted: the query string and user agent are left out, ids in the path are {n}, {uuid} or {token}, files' names {file}, and addresses are labels. Put the real ones back before you run it."}, c.Notes...)
+	c.Notes = append([]string{"Redacted: the query string and user agent are left out, ids in the path are {n}, {uuid} or {token}, files' names {file}, people's {person}, and addresses are labels. Put the real ones back before you run it."}, c.Notes...)
 	return c
 }

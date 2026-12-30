@@ -86,6 +86,30 @@ func (l *Lock) Alone(fn func() error) (bool, error) {
 	return ok, err
 }
 
+// ErrHeld is Hold's error when another program had the lock all the time.
+var ErrHeld = errors.New("another local-athena is changing it: try again in a moment")
+
+// Hold runs fn while no other program is in a Hold of the lock file at path,
+// which is made if it isn't there and stays. It waits its turn for at most
+// patience. Where files can't be locked (some network drives), it runs fn as
+// it is.
+func Hold(path string, patience time.Duration, fn func() error) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return fn()
+	}
+	defer f.Close() // which ends the lock
+	for stop := time.Now().Add(patience); ; time.Sleep(20 * time.Millisecond) {
+		ok, err := lock(f, true)
+		switch {
+		case ok || err != nil:
+			return fn()
+		case time.Now().After(stop):
+			return ErrHeld
+		}
+	}
+}
+
 // Close ends the use. The file stays: another may be about to lock it.
 func (l *Lock) Close() error {
 	if l == nil {

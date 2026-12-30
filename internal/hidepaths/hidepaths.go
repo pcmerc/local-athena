@@ -25,9 +25,11 @@
 //	text patient ({name})        only what is in the brackets
 //	field patient_name mrn       the values under these names
 //	files                        the names of files people upload
+//	names                        people's names, also Zelda_Quimby in a path
 //	addresses                    public IP addresses, as labels
 //	strict messages              of log messages only the wording (wording.go)
-//	words orbitdb shards         words of the app's own that it shows
+//	words orbitdb shards         words of the app's own that it shows, and
+//	                             that names doesn't hide
 package hidepaths
 
 import (
@@ -45,6 +47,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pcmerc/local-athena/internal/filenames"
+	"github.com/pcmerc/local-athena/internal/people"
 	"github.com/pcmerc/local-athena/internal/routes"
 	"github.com/pcmerc/local-athena/internal/unescape"
 )
@@ -82,6 +85,7 @@ type Rules struct {
 	fields  map[string]bool
 	addrs   addrs
 	files   bool // the names of files, too
+	names   bool // and people's
 	// Messages shows only the wording of what programs log; own are the
 	// words the file adds to the ones it knows.
 	Messages bool
@@ -189,6 +193,8 @@ func Parse(b []byte, rs *routes.Set) (*Rules, error) {
 			r.addrs = max(r.addrs, en.addrs)
 		case en.files:
 			r.files = true
+		case en.names:
+			r.names = true
 		case en.messages:
 			r.Messages = true
 		}
@@ -236,7 +242,7 @@ func (r *Rules) signature() string {
 	}
 	keys := make([]string, 0, len(r.lines)+3)
 	for _, en := range r.lines {
-		if len(en.words) == 0 || r.Messages {
+		if len(en.words) == 0 || r.Messages || r.names {
 			keys = append(keys, en.key())
 		}
 	}
@@ -776,7 +782,8 @@ func Suggest(path string) []string {
 	for i, s := range pp.segs {
 		e := escape(s)
 		_, file := filenames.Part(before(pp.segs, i), s)
-		if vary[i] = file || looksVaried(s); varies < 0 && vary[i] {
+		_, person := people.Lists{}.Part(s)
+		if vary[i] = file || person || looksVaried(s); varies < 0 && vary[i] {
 			varies = i
 		}
 		esc = append(esc, e)
@@ -830,6 +837,17 @@ func SuggestFiles(path string) string {
 	for i, s := range pp.segs {
 		if _, ok := filenames.Part(before(pp.segs, i), s); ok {
 			return "files"
+		}
+	}
+	return ""
+}
+
+// SuggestNames is the line that hides people's names, for a path that has
+// one, or else "".
+func SuggestNames(path string) string {
+	if p := parsePath(split(path).path); len(p.segs) > 0 {
+		if s := strings.Join(p.segs, "/"); (people.Lists{}).Path(s, Hidden) != s {
+			return "names"
 		}
 	}
 	return ""

@@ -99,6 +99,8 @@ func (c *cli) takesFromEnv(name string) bool {
 		return true
 	}
 	switch name {
+	case "yes": // only the one who asks for it says not to be asked
+		return false
 	case "alert", "maintenance":
 		return c.check || c.backtest
 	case "slo":

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/filelock"
 )
 
 // A run with EventsKey takes over what runs without one kept in plain text
@@ -223,6 +226,21 @@ func (e *Engine) takeClosings(path string) (int, error) {
 	if e.closedErr != "" {
 		return 0, errors.New("the encrypted closed findings can't be read")
 	}
+	if e.opts.LeavePlain {
+		return e.takeClosed(was)
+	}
+	// A findings command may be closing some right now.
+	n := 0
+	err = filelock.Hold(filepath.Join(filepath.Dir(e.opts.ClosedPath), closedLock), closedPatience, func() error {
+		n, err = e.takeClosed(was)
+		return err
+	})
+	return n, err
+}
+
+// takeClosed adds the closed findings of a plain file to the encrypted ones.
+// closedMu must be held, and the lock but with LeavePlain.
+func (e *Engine) takeClosed(was []Closing) (int, error) {
 	there, _, err := readClosings(e.opts.ClosedPath, e.opts.EventsKey)
 	if err != nil {
 		return 0, err
@@ -243,6 +261,10 @@ func (e *Engine) takeClosings(path string) (int, error) {
 			return 0, errors.New("the encrypted copy doesn't read the same")
 		}
 	}
+	if e.opts.LeavePlain {
+		e.closedWas = was
+	}
+	e.closedStamp = stampOf(e.opts.ClosedPath)
 	e.setClosings(all)
 	return len(all) - len(there), nil
 }

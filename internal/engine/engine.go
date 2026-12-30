@@ -400,7 +400,9 @@ type Engine struct {
 	// held while they are changed, and guards closedErr.
 	closedFindings atomic.Pointer[closings]
 	closedMu       sync.Mutex
-	closedErr      string // why the file of them can't be read
+	closedErr      string      // why the file of them can't be read
+	closedStamp    os.FileInfo // of that file when it was last read, nil for none
+	closedWas      []Closing   // those of a plain file left as it is (takePlain)
 
 	partMu    sync.Mutex                  // guards the two below
 	partsIn   map[partKey]map[string]bool // the tables with a part of the logs in them, see partIn
@@ -670,6 +672,7 @@ func (e *Engine) Close() error {
 		r.cancel()
 	}
 	e.runMu.Unlock()
+	e.refreshClosings(context.Background(), true)
 	e.record.close()
 	err := e.db.Close()
 	e.leaveDownloads()

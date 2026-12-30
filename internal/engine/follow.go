@@ -35,8 +35,9 @@ type Status struct {
 }
 
 // Status returns the data's generation and how following is going. It is
-// cheap: it runs no query.
+// cheap: it waits for no query.
 func (e *Engine) Status() Status {
+	e.refreshClosings(context.Background(), false)
 	e.statsMu.RLock()
 	st := Status{Generation: e.generation, Rows: e.stats.Rows, Files: e.stats.FilesTotal, MaxTime: e.stats.MaxTime}
 	if !e.changedAt.IsZero() {

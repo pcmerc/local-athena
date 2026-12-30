@@ -118,6 +118,15 @@ func TestPaths(t *testing.T) {
 		"PUT https://h.example/v/Jane%20Roe.docx":                                "PUT https://h.example/v/{file}.docx",
 		"/documents/search":                                                      "/documents/search",
 		"/documents/{hidden}.pdf":                                                "/documents/{hidden}.pdf",
+		// People's names.
+		"/clinics/77/Zelda_Quimby/3":                 "/clinics/{n}/{person}/{n}",
+		"/clinics/77/quimby-zelda/3?x=1":             "/clinics/{n}/{person}/{n}",
+		"/clinics/77/QUIMBY%5EZELDA":                 "/clinics/{n}/{person}",
+		"/clinics/Quimby/Zelda":                      "/clinics/{person}/{person}",
+		"https://h.example/v/ZeldaQuimby/x":          "https://h.example/v/{person}/x",
+		"GET /clinics/77/Zelda_Quimby HTTP/1.1":      "GET /clinics/{n}/{person} HTTP/1.1",
+		"/clinics/{person}/3":                        "/clinics/{person}/{n}",
+		"/api/order-items/line_details/OrderHistory": "/api/order-items/line_details/OrderHistory",
 	} {
 		if got := r.Value(Path, in); got != want {
 			t.Errorf("Path %q = %q, want %q", in, got, want)
@@ -145,7 +154,9 @@ func TestText(t *testing.T) {
 		"new finding: access key (`CreateAccessKey` for `bob` by `ops/alice` from 198.51.100.7), logging off (`StopLogging` on `main-trail` by `ali…": "new finding: access key (`CreateAccessKey` for `" + r.label("user", "user", "bob") + "` by `ops/" +
 			r.label("session", "session", "alice") + "` from " + r.Value(Addr, "198.51.100.7") + "), logging off (`StopLogging` on `main-trail` by `" + r.label("user", "user", "ali…"),
 		"root user, most by `root`; 9 blocked requests, most by rule `RateLimit`": "root user, most by `root`; 9 blocked requests, most by rule `RateLimit`",
-		"plain words stay":                                              "plain words stay",
+		"plain words stay": "plain words stay",
+		"opened Zelda_Quimby and quimby-zelda, not order-items":         "opened {person} and {person}, not order-items",
+		"no answer from cases/Zelda_Quimby/1":                           "no answer from cases/{person}/1",
 		"Failed to open Jane Roe EEG.pdf: denied":                       "Failed to open {file}.pdf: denied",
 		"3 answers of 500 on `/documents/Jane%20Roe.pdf`, most by a.js": "3 answers of 500 on `/documents/{file}.pdf`, most by a.js",
 		"see https://h.example/documents/Jane Roe.pdf?x=1":              "see https://h.example/documents/{file}.pdf",

@@ -275,6 +275,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/silences", s.api(ownerOnly, s.silenceAdd))
 	mux.HandleFunc("POST /api/silences/end", s.api(ownerOnly, s.silenceEnd))
 	// So does closing a finding: it is out of the alerts too.
+	mux.HandleFunc("POST /api/findings/pick", s.api(ownerOnly, s.findingPick))
 	mux.HandleFunc("POST /api/findings/close", s.api(ownerOnly, s.findingClose))
 	mux.HandleFunc("POST /api/findings/reopen", s.api(ownerOnly, s.findingReopen))
 	// What a --keep would delete: the owner's, as setting one is.
@@ -958,7 +959,7 @@ func (s *Server) hiddenPaths(r *http.Request) (any, error) {
 		Shown   string `json:"shown"`
 	}
 	suggest := []pick{}
-	for _, p := range append(hidepaths.Suggest(req.Path), hidepaths.SuggestFiles(req.Path), hidepaths.SuggestQuery(req.Path)) {
+	for _, p := range append(hidepaths.Suggest(req.Path), hidepaths.SuggestFiles(req.Path), hidepaths.SuggestNames(req.Path), hidepaths.SuggestQuery(req.Path)) {
 		if p != "" {
 			suggest = append(suggest, pick{p, hidepaths.Shown(p)})
 		}
@@ -1199,48 +1200,93 @@ func (s *Server) silenceEnd(r *http.Request) (any, error) {
 	return map[string]any{"ended": req.ID}, nil
 }
 
-// findingClose closes a finding of GuardDuty's or Security Hub's here: AWS
-// isn't told.
-func (s *Server) findingClose(r *http.Request) (any, error) {
-	var req struct {
-		ID   string `json:"id"`
-		Note string `json:"note"`
-		Keep bool   `json:"keep"`
+// findingRequest is one finding, by its ID, or several: Pick says which, and
+// Check that they are the ones the page showed the number of.
+type findingRequest struct {
+	ID    string             `json:"id"`
+	Pick  engine.FindingPick `json:"pick"`
+	Check string             `json:"check"`
+	Note  string             `json:"note"`
+	Keep  bool               `json:"keep"`
+	// Closed counts the closed ones that Pick means, not the open ones.
+	Closed bool `json:"closed"`
+}
+
+func findingError(err error) error {
+	switch {
+	case errors.Is(err, engine.ErrNoFinding):
+		return &apiError{http.StatusNotFound, err.Error(), "no_finding"}
+	case errors.Is(err, engine.ErrNotClosed):
+		return &apiError{http.StatusNotFound, err.Error(), "not_closed"}
+	case errors.Is(err, engine.ErrClosingNote), errors.Is(err, engine.ErrPick):
+		return badRequest(err.Error())
+	case errors.Is(err, engine.ErrPickHidden):
+		return &apiError{http.StatusBadRequest, err.Error(), "hidden"}
+	case errors.Is(err, engine.ErrPickChanged):
+		return &apiError{http.StatusConflict, err.Error(), "changed"}
 	}
+	return &apiError{http.StatusConflict, err.Error(), "finding"}
+}
+
+// findingPick counts the findings of a type, on a resource and so on, for
+// whoever is about to close them all. It doesn't list them.
+func (s *Server) findingPick(r *http.Request) (any, error) {
+	var req findingRequest
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	if req.ID == "" || len(req.ID) > 4096 || len(req.Note) > 4*engine.MaxSilenceNote {
+	p, err := s.Engine.PickFindings(r.Context(), req.Pick, req.Closed)
+	if err != nil {
+		return nil, findingError(err)
+	}
+	p.List = []engine.PickedFinding{}
+	return p, nil
+}
+
+// findingClose closes findings of GuardDuty's or Security Hub's here: AWS
+// isn't told.
+func (s *Server) findingClose(r *http.Request) (any, error) {
+	var req findingRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if len(req.ID) > 4096 || len(req.Note) > 4*engine.MaxSilenceNote || req.ID == "" && req.Check == "" {
 		return nil, badRequest("say which finding to close, with a note that isn't too long")
 	}
+	if req.ID == "" {
+		p, err := s.Engine.CloseFindings(r.Context(), req.Pick, req.Check, req.Note, req.Keep)
+		if err != nil {
+			return nil, findingError(err)
+		}
+		p.List = []engine.PickedFinding{}
+		return p, nil
+	}
 	c, err := s.Engine.CloseFinding(r.Context(), engine.ClosingInput{ID: req.ID, Note: req.Note, Keep: req.Keep})
-	switch {
-	case errors.Is(err, engine.ErrNoFinding):
-		return nil, &apiError{http.StatusNotFound, err.Error(), "no_finding"}
-	case errors.Is(err, engine.ErrClosingNote):
-		return nil, badRequest(err.Error())
-	case err != nil:
-		return nil, &apiError{http.StatusConflict, err.Error(), "finding"}
+	if err != nil {
+		return nil, findingError(err)
 	}
 	return c, nil
 }
 
-// findingReopen opens a finding that was closed here again.
+// findingReopen opens findings that were closed here again.
 func (s *Server) findingReopen(r *http.Request) (any, error) {
-	var req struct {
-		ID string `json:"id"`
-	}
+	var req findingRequest
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	if req.ID == "" || len(req.ID) > 4096 {
+	if len(req.ID) > 4096 || req.ID == "" && req.Check == "" {
 		return nil, badRequest("say which finding to open again")
 	}
-	switch err := s.Engine.ReopenFinding(r.Context(), req.ID); {
-	case errors.Is(err, engine.ErrNotClosed):
-		return nil, &apiError{http.StatusNotFound, err.Error(), "not_closed"}
-	case err != nil:
-		return nil, &apiError{http.StatusConflict, err.Error(), "finding"}
+	if req.ID == "" {
+		p, err := s.Engine.ReopenFindings(r.Context(), req.Pick, req.Check)
+		if err != nil {
+			return nil, findingError(err)
+		}
+		p.List = []engine.PickedFinding{}
+		return p, nil
+	}
+	if err := s.Engine.ReopenFinding(r.Context(), req.ID); err != nil {
+		return nil, findingError(err)
 	}
 	return map[string]any{"open": req.ID}, nil
 }

@@ -119,6 +119,7 @@ func (e *Engine) Digest(ctx context.Context, from, to time.Time, only ...string)
 	if !to.After(from) {
 		return nil, fmt.Errorf("the digest period ends before it starts")
 	}
+	e.refreshClosings(ctx, true)
 	d := &Digest{From: from, To: to, Tables: []DigestTable{}, Alerts: []AlertEpisode{}}
 	in := func(table string) bool { return len(only) == 0 || slices.Contains(only, table) }
 	for _, t := range e.tablesNow() {

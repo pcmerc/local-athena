@@ -21,6 +21,9 @@ const (
 	HubOther         = "other"
 )
 
+// HubKinds are all of them.
+var HubKinds = []string{HubThreat, HubSensitive, HubExposure, HubVulnerability, HubPosture, HubOther}
+
 // SecurityHub is AWS Security Hub's findings: its own checks, and what
 // GuardDuty, Macie, Inspector and others send it. There are two Security
 // Hubs, each with a format of its own, and this reads both: Security Hub
