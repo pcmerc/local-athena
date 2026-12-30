@@ -248,7 +248,8 @@ func TestHideEveryFormat(t *testing.T) {
 					t.Errorf("%s: %d rows and %d unparsed, %d and %d with nothing hidden", ts.Table, ts.Rows, ts.UnparsedRows, was.Rows, was.UnparsedRows)
 				}
 			}
-			text := allText(t, e)
+			// A field of AWS's in the Security Hub findings, not a path.
+			text := strings.ReplaceAll(allText(t, e), `/rdsLoginAttemptAction/loginAttributes.`, "")
 			bad := 0
 			for s := range secrets {
 				if strings.Contains(text, s) {

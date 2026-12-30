@@ -8,64 +8,100 @@ import (
 	"github.com/pcmerc/local-athena/internal/logformat"
 )
 
-// The board of Amazon GuardDuty's findings: what AWS itself found in the
-// account, by how serious it is. GuardDuty writes a finding again each time
-// it is seen again, so everything here counts a finding once, as its newest
-// row in what is looked at has it.
+// The boards of findings: what Amazon GuardDuty, and what AWS Security Hub
+// and the tools that send it theirs, found in the account, by how serious it
+// is. A finding is written again each time it is seen again or changes, so
+// everything here counts it once, as its newest row in what is looked at has
+// it. One that is closed, in AWS or here (closing.go), counts nowhere but in
+// the list of those and in the chart, which says what was found when.
 
 const (
 	// guardEach is what tells one finding from another.
 	guardEach = "id"
 	// guardResource is what a finding is about: for an access key, whose.
 	guardResource = "coalesce(resource_id, actor)"
-	// guardTold: a rule for new findings, the digest and a before-and-after
-	// comparison tell of these. Low ones are mostly the internet knocking,
-	// and archived ones are those someone has dealt with.
-	guardTold = "severity >= 4 AND NOT coalesce(archived, false)"
+	// findingOpen: nobody has dealt with it, as a row has it. What it was
+	// closed as here, it stays until it is seen after that or is worse.
+	findingOpen = "(NOT coalesce(archived, false) AND NOT " + closedFunc + "(id, coalesce(severity_level, ''), coalesce(last_seen, time)))"
+	// findingRank puts how serious findings are in order, in whole levels: a
+	// GuardDuty finding goes from 5 to 5.5 without being more serious.
+	findingRank = "coalesce(list_position(['informational', 'low', 'medium', 'high', 'critical'], severity_level), 0)"
+	// findingOnce picks each finding's newest row.
+	findingOnce = "QUALIFY row_number() OVER (PARTITION BY id ORDER BY time DESC, events DESC) = 1"
 )
 
-// onePer is a board's rows with each finding there once, its newest of
-// those that meet where (and once for each value of part, if given); a
-// table whose rows are of one thing each as it is.
-func onePer(kind, t, where, part string) string {
+// findingTold is what a rule for new findings, the digest and a
+// before-and-after comparison tell of, by kind. GuardDuty's low ones are
+// mostly the internet knocking. How things are set up, and which known
+// vulnerabilities they have, is a list to work through and no news, unless
+// it is serious.
+var findingTold = map[string]string{
+	"guardduty": "severity >= 4",
+	"securityhub": "severity >= CASE WHEN kind IN (" + logformat.SQLString(logformat.HubVulnerability) + ", " + logformat.SQLString(logformat.HubPosture) + ", " +
+		logformat.SQLString(logformat.HubOther) + ") THEN 7 ELSE 4 END",
+}
+
+// hasFindings says whether a kind's rows are of findings.
+func hasFindings(kind string) bool {
 	b := boards[kind]
-	if b == nil || b.each == "" {
+	return b != nil && b.each != ""
+}
+
+// onePer is a board's rows with each finding there once, its newest of
+// those that meet where (and once for each value of part, if given), without
+// the closed ones; a table whose rows are of one thing each as it is.
+func onePer(kind, t, where, part string) string {
+	if !hasFindings(kind) {
 		return t
 	}
 	if part != "" {
 		part = ", " + part
 	}
-	return "(SELECT * FROM " + t + " WHERE " + where + " QUALIFY row_number() OVER (PARTITION BY " + b.each + part + " ORDER BY time DESC, events DESC) = 1)"
+	return "(SELECT * FROM (SELECT * FROM " + t + " WHERE " + where + " QUALIFY row_number() OVER (PARTITION BY " + boards[kind].each + part + " ORDER BY time DESC, events DESC) = 1) WHERE " + findingOpen + ")"
 }
 
 // countOf is how a kind's rows are counted: as many as there are, or each
 // finding once.
 func countOf(kind string) string {
-	if b := boards[kind]; b != nil && b.each != "" {
-		return "count(DISTINCT " + b.each + ")"
+	if hasFindings(kind) {
+		return "count(DISTINCT " + boards[kind].each + ")"
 	}
 	return "count(*)"
 }
 
-// guardLatest is the start of a panel's query: f, the findings in {where},
-// each as its newest row there has it.
-const guardLatest = `WITH f AS (
-  SELECT *
+// guardAll is the start of a panel's query: n, the findings in the range,
+// each as its newest row there has it, and a, those of them that the filters
+// are for. {json} are the columns with a finding whole, which take long to
+// carry along.
+const guardAll = `WITH n AS (
+  SELECT * EXCLUDE ({json})
   FROM {t}
+  WHERE {in_range}
+  ` + findingOnce + `
+), a AS (
+  SELECT *, ` + findingOpen + ` AS open
+  FROM n
   WHERE {where}
-  QUALIFY row_number() OVER (PARTITION BY id ORDER BY time DESC, events DESC) = 1
 )`
+
+// guardLatest is guardAll with f, the open ones.
+const guardLatest = guardAll + `, f AS (SELECT * FROM a WHERE open)`
 
 // guardWorst is the most serious level of several findings.
 const guardWorst = "arg_max(severity_level, severity)"
 
-var guardQueries = map[string]string{
-	"totals": `WITH f AS (
-  SELECT *, {cur} AS cur
+// findingQueries are the panels both boards of findings have.
+var findingQueries = map[string]string{
+	"totals": `WITH n AS (
+  SELECT * EXCLUDE ({json}), {cur} AS cur
   FROM {t}
-  WHERE {prev_where}
+  WHERE {prev_range}
   QUALIFY row_number() OVER (PARTITION BY id, {cur} ORDER BY time DESC, events DESC) = 1
-)
+), a AS (
+  SELECT *, ` + findingOpen + ` AS open
+  FROM n
+  WHERE {prev_where}
+), f AS (SELECT * FROM a WHERE open)
 SELECT
   count(*) FILTER (WHERE cur) AS findings,
   count(*) FILTER (WHERE cur AND created >= {from}) AS new_findings,
@@ -77,11 +113,12 @@ SELECT
   count(DISTINCT ` + guardResource + `) FILTER (WHERE cur) AS resources,
   count(DISTINCT ` + guardResource + `) FILTER (WHERE cur AND severity >= 7) AS serious_resources,
   count(*) FILTER (WHERE cur AND sample) AS samples,
+  (SELECT count(*) FROM a WHERE cur AND NOT open) AS closed,
   count(*) FILTER (WHERE NOT cur) AS prev_findings,
   count(*) FILTER (WHERE NOT cur AND severity >= 7) AS prev_serious,
   count(*) FILTER (WHERE NOT cur AND severity_level = 'medium') AS prev_medium,
   count(*) FILTER (WHERE NOT cur AND severity_level = 'low') AS prev_low,
-  count(DISTINCT ` + guardResource + `) FILTER (WHERE NOT cur) AS prev_resources
+  count(DISTINCT ` + guardResource + `) FILTER (WHERE NOT cur) AS prev_resources{more_totals}
 FROM f`,
 
 	"series": `WITH buckets AS (
@@ -110,18 +147,8 @@ SELECT bucket, coalesce(findings, 0) AS findings, coalesce(critical, 0) AS criti
 FROM buckets LEFT JOIN agg USING (bucket) LEFT JOIN first USING (bucket)
 ORDER BY bucket`,
 
-	"findings": guardLatest + `
-SELECT severity_level AS level, type AS event, title, resource_type AS service, resource_id AS resource, actor,
-       remote_ip AS client_ip, events AS times,
-       strftime(first_seen, '%b %d %H:%M') AS first_seen,
-       strftime(last_seen, '%b %d %H:%M') AS last_seen,
-       CASE WHEN sample THEN 'a sample' WHEN archived THEN 'archived' END AS note
-FROM f
-ORDER BY coalesce(archived, false), severity DESC, f.last_seen DESC, type, id
-LIMIT 25`,
-
 	"types": guardLatest + `
-SELECT type AS event, ` + guardWorst + ` AS level, count(*) AS findings,
+SELECT type AS event, {about}` + guardWorst + ` AS level, count(*) AS findings,
        count(DISTINCT ` + guardResource + `) AS resources,
        strftime(max(last_seen), '%b %d %H:%M') AS last_seen
 FROM f
@@ -139,7 +166,7 @@ GROUP BY resource_id
 ORDER BY max(severity) DESC, findings DESC, resource
 LIMIT 15`,
 
-	"clients": guardLatest + `, a AS (
+	"clients": guardLatest + `, x AS (
   SELECT unnest(remote_ips) AS client_ip, id, remote_ip, remote_country, remote_org, severity, severity_level, type, last_seen
   FROM f
 )
@@ -147,19 +174,9 @@ SELECT client_ip, any_value(remote_country) FILTER (WHERE client_ip = remote_ip)
        any_value(remote_org) FILTER (WHERE client_ip = remote_ip) AS network,
        ` + guardWorst + ` AS level, count(DISTINCT id) AS findings, mode(type) AS top_event,
        strftime(max(last_seen), '%b %d %H:%M') AS last_seen
-FROM a
+FROM x
 GROUP BY client_ip
 ORDER BY max(severity) DESC, findings DESC, client_ip
-LIMIT 15`,
-
-	"actors": guardLatest + `
-SELECT actor, ` + guardWorst + ` AS level, count(*) AS findings, mode(type) AS top_event,
-       count(DISTINCT remote_ip) AS sources, mode(remote_ip) AS top_source,
-       strftime(max(last_seen), '%b %d %H:%M') AS last_seen
-FROM f
-WHERE actor IS NOT NULL
-GROUP BY actor
-ORDER BY max(severity) DESC, findings DESC, actor
 LIMIT 15`,
 
 	"levels": guardLatest + `
@@ -187,6 +204,41 @@ GROUP BY region
 ORDER BY findings DESC, region
 LIMIT 15`,
 
+	// The ones that are closed, here before in AWS: by whom and why is in
+	// Dashboard.Closed.
+	"closed": guardAll + `
+SELECT severity_level AS level, type AS event, title, resource_type AS service, resource_id AS resource, remote_ip AS client_ip,
+       strftime(last_seen, '%b %d %H:%M') AS last_seen,
+       {closed_as} AS closed_as, {key} AS id
+FROM a
+WHERE NOT open
+ORDER BY coalesce(archived, false), a.last_seen DESC, type, id
+LIMIT 50`,
+}
+
+// guardOwn are GuardDuty's panels that Security Hub's board has otherwise,
+// or not at all.
+var guardOwn = map[string]string{
+	"findings": guardLatest + `
+SELECT severity_level AS level, type AS event, title, resource_type AS service, resource_id AS resource, actor,
+       remote_ip AS client_ip, events AS times,
+       strftime(first_seen, '%b %d %H:%M') AS first_seen,
+       strftime(last_seen, '%b %d %H:%M') AS last_seen,
+       CASE WHEN sample THEN 'a sample' END AS note, id
+FROM f
+ORDER BY severity DESC, f.last_seen DESC, type, id
+LIMIT 25`,
+
+	"actors": guardLatest + `
+SELECT actor, ` + guardWorst + ` AS level, count(*) AS findings, mode(type) AS top_event,
+       count(DISTINCT remote_ip) AS sources, mode(remote_ip) AS top_source,
+       strftime(max(last_seen), '%b %d %H:%M') AS last_seen
+FROM f
+WHERE actor IS NOT NULL
+GROUP BY actor
+ORDER BY max(severity) DESC, findings DESC, actor
+LIMIT 15`,
+
 	// Every update, so that what happened when can be told.
 	"requests": `SELECT time, severity_level AS level, type AS event, resource_type AS service, resource_id AS resource, actor,
        remote_ip AS client_ip, action_type AS action, events AS times, region
@@ -194,6 +246,19 @@ FROM {t}
 WHERE {where}{latest}
 ORDER BY time DESC, severity DESC, id
 LIMIT 50`,
+}
+
+// findingsBoard is the queries of a board of findings: what both have, with
+// what they call by names of their own filled in, and its own.
+func findingsBoard(own map[string]string, names ...string) map[string]string {
+	fill := strings.NewReplacer(names...)
+	out := make(map[string]string, len(findingQueries)+len(own))
+	for _, qs := range []map[string]string{findingQueries, own} {
+		for k, q := range qs {
+			out[k] = fill.Replace(q)
+		}
+	}
+	return out
 }
 
 func init() {
@@ -216,7 +281,8 @@ func init() {
 		},
 		names: map[string]string{"event": "finding type", "service": "resource type", "level": "severity"},
 	}
-	boardQueries["guardduty"] = guardQueries
+	boardQueries["guardduty"] = findingsBoard(guardOwn, "{json}", "resource, service, description", "{about}", "", "{more_totals}", "",
+		"{closed_as}", "CASE WHEN archived THEN 'archived' ELSE 'closed here' END", "{key}", "id")
 	boardLatest["guardduty"] = "severity >= 4"
 	boardBad["guardduty"] = boardMeasure{"severity >= 7", "high or critical", "findings"}
 	boardDims["guardduty"] = []changeDim{
@@ -231,25 +297,38 @@ func init() {
 	}
 }
 
-// guardFindingsSQL is findingsSQL for GuardDuty: the findings that are new
-// in {where}, or were found to be more serious there, each at the time it
-// was first written at its level. The other columns are CloudTrail's
-// findings': what kind, the type, whose, how often, from where, on what.
-func guardFindingsSQL(t, where, cols, group string) string {
-	return strings.NewReplacer("{t}", t, "{where}", where, "{cols}", cols, "{group}", group).Replace(`WITH f AS (
-  SELECT *, max(events) OVER (PARTITION BY id, severity_level) AS seen
+// newFindingsSQL is findingsSQL for findings: those that are new in {where},
+// that got more serious there, or that are open again there after they were
+// closed, each at the time a row first says so, unless it is closed by now.
+// The other columns are CloudTrail's findings': what kind, the type, whose,
+// how often, from where, on what.
+func newFindingsSQL(kind, t, where, cols, group string) string {
+	what := "' severity'"
+	if kind == "securityhub" {
+		what = "' severity ' || CASE kind WHEN " + logformat.SQLString(logformat.HubPosture) + " THEN 'failed check' WHEN " + logformat.SQLString(logformat.HubOther) + " THEN 'finding' ELSE kind END"
+	}
+	return strings.NewReplacer("{t}", t, "{where}", where, "{cols}", cols, "{group}", group, "{what}", what, "{open}", findingOpen,
+		"{rank}", findingRank, "{told}", findingTold[kind]).Replace(`WITH o AS (
+  SELECT *, {open} AS open, {rank} AS rank
   FROM {t}
-  QUALIFY row_number() OVER (PARTITION BY id, severity_level ORDER BY time, events) = 1
+), f AS (
+  SELECT *, max(events) OVER (PARTITION BY id, rank) AS seen,
+         coalesce(lag(open) OVER w, false) AS was_open,
+         coalesce(bool_or(open) OVER before, false) AS ever_open,
+         coalesce(max(rank) OVER before, -1) AS was_rank,
+         first_value(open) OVER (PARTITION BY id ORDER BY time DESC, events DESC) AS still_open
+  FROM o
+  WINDOW w AS (PARTITION BY id ORDER BY time, events), before AS (PARTITION BY id ORDER BY time, events ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
 )
-SELECT {cols}severity_level || CASE WHEN sample THEN ' severity (a sample)' ELSE ' severity' END, type, coalesce(actor, ''),
-       coalesce(seen, 1), coalesce(remote_ip, ''), coalesce(resource_id, ''), '', id, coalesce(resource_role = 'ACTOR', false)
+SELECT {cols}severity_level || {what} || CASE WHEN sample THEN ' (a sample)' ELSE '' END || CASE WHEN ever_open AND NOT was_open THEN ', open again' ELSE '' END,
+       type, coalesce(actor, ''), coalesce(seen, 1), coalesce(remote_ip, ''), coalesce(resource_id, ''), '', id, coalesce(resource_role = 'ACTOR', false)
 FROM f
-WHERE {where} AND ` + guardTold + `
+WHERE {where} AND open AND still_open AND {told} AND (NOT was_open OR rank > was_rank)
 ORDER BY {group}severity DESC, time, id`)
 }
 
-// freshKinds are the kinds a rule for new things is for: cloudtrail and
-// guardduty.
+// freshKinds are the kinds a rule for new things is for: cloudtrail,
+// guardduty and securityhub.
 func freshKinds(name string) string {
 	var out []string
 	for k, b := range boardRules {
@@ -258,6 +337,9 @@ func freshKinds(name string) string {
 		}
 	}
 	slices.Sort(out)
+	if n := len(out); n > 2 {
+		out = []string{strings.Join(out[:n-1], ", "), out[n-1]}
+	}
 	return strings.Join(out, " and ")
 }
 

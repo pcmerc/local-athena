@@ -1117,10 +1117,10 @@ func (r *Rules) jsonString(key, s string, deep int) string {
 }
 
 // sayings is JSON that isn't a program's message, with what programs say
-// in it (an error under "message") read as one is.
-func (r *Rules) sayings(v string) string {
+// in it (an error under "message") read as one is: what is under keys.
+func (r *Rules) sayings(v string, keys map[string]bool) string {
 	return eachString(v, func(key, s string, isKey bool) string {
-		if isKey || !faultKey[name(key)] {
+		if isKey || !keys[name(key)] {
 			return s
 		}
 		return r.wording(s, 1)
@@ -1131,3 +1131,7 @@ func (r *Rules) sayings(v string) string {
 var faultKey = set(`message msg errormessage errormsg error err errors exception reason failurereason cause stack stacktrace description detail details
 	errorresponsemessage integrationerror integrationerrormessage authorizererror authorizererrormessage authenticateerror validationerrorstring authdeniedreason
 	contexterrormessage contexterrorresponsetype errormessagestring wafresponse`)
+
+// findingSays are the names of what a finding says in sentences: its own,
+// what to do about it, and the notes people leave on it.
+var findingSays = set(`title description desc text comment note message statusdetail reason reasoncodes statusreason explanation`)

@@ -308,6 +308,14 @@ func Write(dir string, o Options) ([]string, error) {
 			}
 			continue
 		}
+		if format == "securityhub" {
+			ps, err := writeSecurityHub(dir, rand.New(rand.NewSource(o.Seed+13)), o)
+			written = append(written, ps...)
+			if err != nil {
+				return written, err
+			}
+			continue
+		}
 		if format == "alb-health" {
 			ps, err := writeHealthLogs(dir, rand.New(rand.NewSource(o.Seed+6)), o, perFile)
 			written = append(written, ps...)

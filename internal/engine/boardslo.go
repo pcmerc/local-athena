@@ -108,7 +108,7 @@ func parseBoardSLO(s string) (o SLO, ok bool, err error) {
 	}
 	if _, has := boardSLOs[kind]; !has {
 		why, use := "what they turn away is their rules at work", b.example(kind)
-		if kind == "guardduty" {
+		if hasFindings(kind) {
 			why, use = "a finding is news, not a share of anything", kind+" findings"
 		}
 		return bad(fmt.Sprintf("%s logs take no objective: %s. The kinds that do are %s; to hear of a rise in these, use --alert '%s'",

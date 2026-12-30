@@ -57,17 +57,18 @@ var compareLists = map[string][]struct {
 	key, title string
 	times      bool // and the times each took
 }{
-	"waf":        {{"rule", "Rules", false}, {"path", "Paths", false}},
-	"vpc":        {{"port", "Ports", false}, {"client_ip", "Sources", false}},
-	"tgw":        {{"dest", "Destinations", false}, {"attachment", "Attachments", false}},
-	"netfw":      {{"rule", "Signatures", false}, {"client_ip", "Sources", false}},
-	"resolver":   {{"domain", "Domains", false}, {"client_ip", "Clients", false}},
-	"nlb":        {{"host", "Server names", true}, {"dest", "Targets", true}},
-	"alb-conn":   {{"error", "Why handshakes failed", false}, {"client_ip", "Clients", false}},
-	"alb-health": {{"target", "Targets", true}, {"error", "Why checks failed", false}},
-	"cloudtrail": {{"event", "Calls", false}, {"actor", "Who called", false}},
-	"guardduty":  {{"event", "Kinds of finding", false}, {"client_ip", "Addresses in them", false}},
-	"cloudwatch": {{"pattern", "Errors and warnings", false}, {"function", "Functions", true}},
+	"waf":         {{"rule", "Rules", false}, {"path", "Paths", false}},
+	"vpc":         {{"port", "Ports", false}, {"client_ip", "Sources", false}},
+	"tgw":         {{"dest", "Destinations", false}, {"attachment", "Attachments", false}},
+	"netfw":       {{"rule", "Signatures", false}, {"client_ip", "Sources", false}},
+	"resolver":    {{"domain", "Domains", false}, {"client_ip", "Clients", false}},
+	"nlb":         {{"host", "Server names", true}, {"dest", "Targets", true}},
+	"alb-conn":    {{"error", "Why handshakes failed", false}, {"client_ip", "Clients", false}},
+	"alb-health":  {{"target", "Targets", true}, {"error", "Why checks failed", false}},
+	"cloudtrail":  {{"event", "Calls", false}, {"actor", "Who called", false}},
+	"guardduty":   {{"event", "Kinds of finding", false}, {"client_ip", "Addresses in them", false}},
+	"securityhub": {{"event", "Kinds of finding", false}, {"resource", "Resources in them", false}},
+	"cloudwatch":  {{"pattern", "Errors and warnings", false}, {"function", "Functions", true}},
 }
 
 const (
@@ -131,7 +132,7 @@ func (e *Engine) compareBoard(ctx context.Context, sc *dashScope, out *DeployCom
 	var before, after DeploySide
 	run("sides", func() error {
 		var err error
-		before, after, out.Figures, err = e.compareSides(ctx, b.kind, t, whereBound, args, at)
+		before, after, out.Figures, err = e.compareSides(ctx, b.kind, onePer(b.kind, t, span, cur), whereBound, args, at)
 		return err
 	})
 	panel := func(sql string) (*DashboardPanel, error) {
@@ -169,7 +170,7 @@ func (e *Engine) compareBoard(ctx context.Context, sc *dashScope, out *DeployCom
 			newErrs, err = e.errorsIn(ctx, t, at, to, true, freshLimit, conds, args...)
 			return err
 		})
-	case "cloudtrail", "guardduty":
+	case "cloudtrail", "guardduty", "securityhub":
 		run("findings", func() (err error) {
 			found, err = e.findingsIn(ctx, b.kind, t, at, to, freshLimit, conds, args...)
 			return err

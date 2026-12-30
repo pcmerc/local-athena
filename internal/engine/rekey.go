@@ -35,16 +35,23 @@ type Rekeyer struct {
 	FetchExtension func(ctx context.Context, version, platform, name, dir string) (string, error)
 }
 
-// RekeyNotes gives the sealed file of events and notes, or of silences, called
-// file in root the new key, and says which it had. One that isn't sealed at
+// notesName is what a sealed file with EventsKey holds, as it is sealed for:
+// "" for events and notes.
+func notesName(file string) string {
+	for _, name := range []string{silencesName, closingsName} {
+		if strings.HasSuffix(file, "."+name+".sealed") {
+			return name
+		}
+	}
+	return ""
+}
+
+// RekeyNotes gives the sealed file of events and notes, of silences or of
+// closed findings, called file in root the new key, and says which it had. One that isn't sealed at
 // all is damaged, and stays as it is. With look nothing is written. c is for
 // EventsKey's.
 func RekeyNotes(root *os.Root, file string, c *sealed.Change, look bool) (sealed.State, error) {
-	name := ""
-	if strings.HasSuffix(file, ".silences.sealed") {
-		name = silencesName
-	}
-	st, err := c.File(root, file, name, look)
+	st, err := c.File(root, file, notesName(file), look)
 	if errors.Is(err, sealed.ErrNotSealed) {
 		return sealed.Unknown, nil
 	}

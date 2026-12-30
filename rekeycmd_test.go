@@ -73,8 +73,12 @@ func newRekeyRig(t *testing.T) *rekeyRig {
 		t.Fatal(err)
 	}
 	line := `h2 2026-12-01T10:00:00.000000Z app/web/50dc6c495c0c9188 203.0.113.9:4711 10.0.0.1:80 0.001 0.010 0.000 200 200 34 366 "GET https://shop.example.com:443/quimby HTTP/2.0" "curl/8" - - arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/web/73e2d6bc24d8a067 "Root=1-58337262-36d228ad5d99923122bbe354" "-" "-" 0 2026-12-01T10:00:00.000000Z "forward" "-" "-" "10.0.0.1:80" "200" "-" "-"`
-	if err := os.WriteFile(filepath.Join(r.logs, "a.log"), []byte(line+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	finding := `{"schemaVersion":"2.0","accountId":"123456789012","region":"us-east-1","id":"f1","arn":"arn:aws:guardduty:us-east-1:123456789012:detector/d1/finding/f1","type":"Recon:EC2/Portscan","severity":5,` +
+		`"createdAt":"2026-12-01T10:00:00Z","updatedAt":"2026-12-01T10:00:00Z","title":"quimby","description":"quimby","resource":{"resourceType":"Instance"},"service":{"count":1,"eventLastSeen":"2026-12-01T09:59:00Z"}}`
+	for name, text := range map[string]string{"a.log": line, "finding.json": finding} {
+		if err := os.WriteFile(filepath.Join(r.logs, name), []byte(text+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return r
 }
@@ -99,9 +103,9 @@ func (r *rekeyRig) run(key string, add bool) {
 		enc, db, ext = &encryption{key: key}, r.db, ".sealed"
 	}
 	events := filepath.Join(r.o.cacheDir, "events")
-	eventsWere, silencesWere := "", ""
+	eventsWere, silencesWere, closedWere := "", "", ""
 	if enc != nil {
-		eventsWere, silencesWere = filepath.Join(events, "x.json"), filepath.Join(events, "x.silences.json")
+		eventsWere, silencesWere, closedWere = filepath.Join(events, "x.json"), filepath.Join(events, "x.silences.json"), filepath.Join(events, "x.closed.json")
 	}
 	ek, err := enc.sealer(eventsPurpose)
 	if err != nil {
@@ -112,8 +116,8 @@ func (r *rekeyRig) run(key string, add bool) {
 		t.Fatal(err)
 	}
 	e, err := engine.Open(engine.Options{Source: r.logs, Alerts: []engine.AlertRule{rule}, DBPath: db, EncryptionKey: key, ExtensionDir: r.o.extDir, FetchExtension: r.o.fetch,
-		EventsPath: filepath.Join(events, "x"+ext), SilencesPath: filepath.Join(events, "x.silences"+ext), EventsKey: ek,
-		EventsWere: eventsWere, SilencesWere: silencesWere})
+		EventsPath: filepath.Join(events, "x"+ext), SilencesPath: filepath.Join(events, "x.silences"+ext), ClosedPath: filepath.Join(events, "x.closed"+ext), EventsKey: ek,
+		EventsWere: eventsWere, SilencesWere: silencesWere, ClosedWere: closedWere})
 	if errors.Is(err, engine.ErrNoHTTPFS) {
 		t.Skipf("DuckDB's httpfs extension can't be had here: %v", err)
 	}
@@ -122,7 +126,7 @@ func (r *rekeyRig) run(key string, add bool) {
 	}
 	defer e.Close()
 	st, err := e.Load(context.Background())
-	if err != nil || st.Rows != 1 || (st.FilesLoadedNow == 1) != add && key != "" {
+	if err != nil || st.Rows != 2 || (st.FilesLoadedNow == 2) != add && key != "" {
 		t.Fatalf("%+v %v", st, err)
 	}
 	srv := server.New(nil)
@@ -177,6 +181,9 @@ func (r *rekeyRig) run(key string, add bool) {
 		if _, err := e.AddSilence(engine.SilenceInput{For: time.Hour, Note: "quimby"}); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := e.CloseFinding(context.Background(), engine.ClosingInput{ID: "f1", Note: "quimby"}); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := srv.Queries.Save("quimby", "SELECT 'quimby'", false); err != nil {
 			t.Fatal(err)
 		}
@@ -191,6 +198,9 @@ func (r *rekeyRig) run(key string, add bool) {
 	}
 	if s := e.Silences(); len(s) != 1 || s[0].Note != "quimby" {
 		t.Errorf("silences: %+v", s)
+	}
+	if c := e.Closings(); len(c) != 1 || c[0].ID != "f1" || c[0].Note != "quimby" {
+		t.Errorf("closed findings: %+v", c)
 	}
 	if q, err := srv.Queries.Get("quimby"); err != nil || q.SQL != "SELECT 'quimby'\n" {
 		t.Errorf("the query: %+v %v", q, err)

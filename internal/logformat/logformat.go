@@ -121,7 +121,7 @@ func (f *Format) Docs() map[string]string {
 
 // All lists the formats, in the order their tables are listed.
 var All = []*Format{ALB, ALBConnections, ALBHealthChecks, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, VPCLattice, VPCLatticeResources, HAProxy, Envoy, Traefik, Cloudflare,
-	VPC, TransitGateway, WAF, NetworkFirewall, Resolver, CloudTrail, GuardDuty, CloudWatch}
+	VPC, TransitGateway, WAF, NetworkFirewall, Resolver, CloudTrail, GuardDuty, SecurityHub, CloudWatch}
 
 // HTTPLogs names the formats with an HTTP dashboard (a Dash), for messages.
 // CloudFront is both its standard and its real-time logs.
@@ -157,6 +157,8 @@ func ByName(name string) *Format {
 		name = "cloudtrail"
 	case "gd", "guard-duty", "findings", "guardduty-findings":
 		name = "guardduty"
+	case "security-hub", "sechub", "hub", "asff", "ocsf", "securityhub-findings":
+		name = "securityhub"
 	case "nginx", "apache", "httpd", "access":
 		name = "web"
 	case "apigateway", "api-gateway", "api":
@@ -379,11 +381,16 @@ func headLinesFrom(in io.Reader) ([]string, error) {
 		}
 	}
 	var lines []string
+	max := 5
 	for _, l := range strings.Split(string(buf[:n]), "\n") {
 		if l = strings.TrimRight(l, "\r"); strings.TrimSpace(l) != "" {
 			lines = append(lines, l)
+			// JSON on many lines has a value on each.
+			if s := strings.TrimSpace(l); len(lines) == 1 && (s == "{" || s == "[") {
+				max = 60
+			}
 		}
-		if len(lines) == 5 {
+		if len(lines) == max {
 			break
 		}
 	}

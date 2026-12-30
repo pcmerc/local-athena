@@ -59,7 +59,7 @@ func TestFindHideEveryFormat(t *testing.T) {
 				v = "GET /view/mrn/4471829 HTTP/1.1"
 			case hidepaths.Query:
 				v = "id=MRN-4471829"
-			case hidepaths.JSON, hidepaths.Message, hidepaths.Call:
+			case hidepaths.JSON, hidepaths.Message, hidepaths.Call, hidepaths.Finding:
 				v = `{"note":"opened MRN 4471829"}`
 			}
 			set = append(set, alb.SQLIdent(col)+" = "+logformat.SQLString(v))

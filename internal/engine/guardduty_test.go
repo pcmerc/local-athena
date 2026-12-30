@@ -161,7 +161,7 @@ func TestGuardDutyBoard(t *testing.T) {
 	d := board(DashboardFilter{})
 	// Each finding once, at the level its newest row has.
 	tot := d.Panels["totals"].Result
-	for col1, want := range map[string]string{"findings": "7", "new_findings": "6", "critical": "0", "high": "4", "medium": "3", "low": "0", "types": "7", "resources": "3", "samples": "1", "prev_findings": "0"} {
+	for col1, want := range map[string]string{"findings": "6", "new_findings": "6", "critical": "0", "high": "4", "medium": "2", "low": "0", "types": "6", "resources": "3", "samples": "1", "closed": "1", "prev_findings": "0"} {
 		if got := col(t, tot, 0, col1); got != want {
 			t.Errorf("%s: %s, want %s", col1, got, want)
 		}
@@ -184,13 +184,15 @@ high UnauthorizedAccess:EC2/RDPBruteForce 1 a sample
 high Backdoor:EC2/C&CActivity.B 3 NULL
 high UnauthorizedAccess:IAMUser/MaliciousIPCaller 2 NULL
 medium Recon:EC2/Portscan 1 NULL
-medium UnauthorizedAccess:EC2/SSHBruteForce 9 NULL
-medium Recon:EC2/PortProbeUnprotectedPort 90 archived`; strings.ReplaceAll(got, "<nil>", "NULL") != want {
+medium UnauthorizedAccess:EC2/SSHBruteForce 9 NULL`; strings.ReplaceAll(got, "<nil>", "NULL") != want {
 		t.Errorf("findings:\n%s\nwant\n%s", got, want)
+	}
+	if got, want := list(d, "closed", "level", "event", "closed_as", "id"), "medium Recon:EC2/PortProbeUnprotectedPort archived old"; got != want {
+		t.Errorf("closed:\n%s\nwant\n%s", got, want)
 	}
 	// How many requests each made to the load balancer in the same hour.
 	if got, want := list(d, "clients", "client_ip", "level", "findings", "requests_here"), `10.1.1.0 high 2 20
-10.1.1.2 high 2 20
+10.1.1.2 high 1 20
 2001:db8::9 high 1 0
 203.0.113.99 high 1 0
 10.1.1.1 medium 1 20`; got != want {
@@ -213,13 +215,14 @@ medium Recon:EC2/PortProbeUnprotectedPort 90 archived`; strings.ReplaceAll(got, 
 		want string
 	}{
 		{DashboardFilter{ClientIP: "2001:db8::9"}, "1"}, // not the first of its addresses
-		{DashboardFilter{ClientIP: "10.1.1.0/24"}, "5"},
+		{DashboardFilter{ClientIP: "10.1.1.0/24"}, "4"},
 		{DashboardFilter{Level: "High"}, "4"},
-		{DashboardFilter{Resource: "i-1"}, "5"},
+		{DashboardFilter{Resource: "i-1"}, "4"},
+		{DashboardFilter{Level: "low"}, "0"}, // it was, and got worse
 		{DashboardFilter{Actor: "App/alice"}, "1"},
 		{DashboardFilter{Event: "Recon:EC2/Portscan"}, "1"},
 		{DashboardFilter{Service: "S3Object"}, "1"},
-		{DashboardFilter{Group: "111111111111"}, "7"},
+		{DashboardFilter{Group: "111111111111"}, "6"},
 	} {
 		if got := col(t, board(c.f).Panels["totals"].Result, 0, "findings"); got != c.want {
 			t.Errorf("%+v: %s findings, want %s", c.f, got, c.want)
@@ -242,7 +245,7 @@ func TestGuardDutyAlerts(t *testing.T) {
 	for rule, wants := range map[string][]string{
 		"guardduty findings/24h": {"6 new findings", "high severity (`UnauthorizedAccess:IAMUser/MaliciousIPCaller` by `App/alice` from 10.1.1.2, 2 times)",
 			"high severity (`Backdoor:EC2/C&CActivity.B` on `i-1` to 203.0.113.99, 3 times)", "and 3 more"},
-		"guardduty high>3/1h":                 {"4 high or critical findings", "of 7 findings", "most of type `"},
+		"guardduty high>3/1h":                 {"4 high or critical findings", "of 6 findings", "most of type `"},
 		"guardduty resource=i-1 findings/24h": {"4 new findings", "(`UnauthorizedAccess:EC2/SSHBruteForce` on `i-1` from 10.1.1.1, 9 times)"},
 	} {
 		for _, w := range wants {
@@ -284,7 +287,7 @@ func TestGuardDutyAlerts(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(d.Lines(), "\n")
-	for _, w := range []string{"guardduty_findings: 7 findings · 4 high or critical · 3 medium", "Worth a look: high severity (`UnauthorizedAccess:IAMUser/MaliciousIPCaller`", "a sample"} {
+	for _, w := range []string{"guardduty_findings: 6 findings · 4 high or critical · 2 medium", "Worth a look: high severity (`UnauthorizedAccess:IAMUser/MaliciousIPCaller`", "a sample"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("digest: no %q in\n%s", w, got)
 		}
@@ -298,23 +301,23 @@ func TestGuardDutyClient(t *testing.T) {
 	ctx := context.Background()
 	e := guardFixture(t, Options{})
 	for ip, want := range map[string]string{
-		"10.1.1.1":     "1 medium UnauthorizedAccess:EC2/SSHBruteForce victim=false own=false samples=0",
-		"10.1.1.2":     "2 high UnauthorizedAccess:IAMUser/MaliciousIPCaller victim=false own=false samples=0",
-		"2001:DB8::9":  "1 high UnauthorizedAccess:IAMUser/MaliciousIPCaller victim=false own=false samples=0",
-		"203.0.113.99": "1 high Backdoor:EC2/C&CActivity.B victim=false own=false samples=0",
-		"10.0.0.5":     "5 high UnauthorizedAccess:EC2/RDPBruteForce victim=false own=true samples=1",
-		"10.1.1.0":     "2 high UnauthorizedAccess:EC2/RDPBruteForce victim=false own=false samples=1",
+		"10.1.1.1":     "1 medium UnauthorizedAccess:EC2/SSHBruteForce victim=false own=false samples=0 closed=0",
+		"10.1.1.2":     "2 high UnauthorizedAccess:IAMUser/MaliciousIPCaller victim=false own=false samples=0 closed=1",
+		"2001:DB8::9":  "1 high UnauthorizedAccess:IAMUser/MaliciousIPCaller victim=false own=false samples=0 closed=0",
+		"203.0.113.99": "1 high Backdoor:EC2/C&CActivity.B victim=false own=false samples=0 closed=0",
+		"10.0.0.5":     "5 high UnauthorizedAccess:EC2/RDPBruteForce victim=false own=true samples=1 closed=1",
+		"10.1.1.0":     "2 high UnauthorizedAccess:EC2/RDPBruteForce victim=false own=false samples=1 closed=0",
 	} {
 		v, err := e.ClientView(ctx, ClientRequest{Client: ip})
 		if err != nil {
 			t.Fatal(err)
 		}
-		f := v.Findings
-		if f == nil {
-			t.Errorf("%s: no findings", ip)
+		if len(v.Findings) != 1 {
+			t.Errorf("%s: %d tables have findings", ip, len(v.Findings))
 			continue
 		}
-		if got := fmt.Sprintf("%d %s %s victim=%v own=%v samples=%d", f.Count, f.Level, f.Type, f.Victim, f.Own, f.Samples); got != want {
+		f := v.Findings[0]
+		if got := fmt.Sprintf("%d %s %s victim=%v own=%v samples=%d closed=%d", f.Count, f.Level, f.Type, f.Victim, f.Own, f.Samples, f.Closed); got != want {
 			t.Errorf("%s: %s, want %s", ip, got, want)
 		}
 		if s := v.Sources[0]; s.Table != "guardduty_findings" || s.Rows != f.Count || int64(len(s.Recent.Result.Rows)) != f.Count {

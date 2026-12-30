@@ -39,7 +39,7 @@ import (
 var ErrCancelled = errors.New("query cancelled")
 
 // ErrNoLogs means the source holds no log files of a known format.
-var ErrNoLogs = errors.New("no log files (" + logformat.HTTPLogs + ", NLB, ALB connection, WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, CloudTrail, GuardDuty or CloudWatch) found")
+var ErrNoLogs = errors.New("no log files (" + logformat.HTTPLogs + ", NLB, ALB connection, WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, CloudTrail, GuardDuty, Security Hub or CloudWatch) found")
 
 const (
 	filesTable = "_local_athena_files"
@@ -83,12 +83,12 @@ type Options struct {
 	TempDir string
 	// EventsKey, if set, encrypts the EventsPath file.
 	EventsKey *sealed.Key
-	// EventsWere and SilencesWere are the plain files that runs without
-	// EventsKey kept these in: what they have is taken over into EventsPath
-	// and SilencesPath, and they are deleted. With LeavePlain it is only
+	// EventsWere, SilencesWere and ClosedWere are the plain files that runs
+	// without EventsKey kept these in: what they have is taken over into
+	// EventsPath, SilencesPath and ClosedPath, and they are deleted. With LeavePlain it is only
 	// read, for a run next to which another may have the sealed files open.
-	EventsWere, SilencesWere string
-	LeavePlain               bool
+	EventsWere, SilencesWere, ClosedWere string
+	LeavePlain                           bool
 	// Lazy maps the files as views and parses them on every query instead
 	// of importing them. Implies an in-memory database.
 	Lazy bool
@@ -188,6 +188,9 @@ type Options struct {
 	// with EventsKey if set), "" for none. See silence.go.
 	Maintenance  []Maintenance
 	SilencesPath string
+	// ClosedPath is the JSON file the findings closed on the page are saved
+	// in (sealed with EventsKey if set), "" for none. See closing.go.
+	ClosedPath string
 	// SLOs are objectives the dashboard shows the error budget of; for
 	// alerts on them, add BurnRules(SLOs) to Alerts.
 	SLOs []SLO
@@ -393,6 +396,12 @@ type Engine struct {
 	silences     []Silence
 	silencesErr  string // why the silences file can't be read
 
+	// closedFindings are the findings closed here (closing.go); closedMu is
+	// held while they are changed, and guards closedErr.
+	closedFindings atomic.Pointer[closings]
+	closedMu       sync.Mutex
+	closedErr      string // why the file of them can't be read
+
 	partMu    sync.Mutex                  // guards the two below
 	partsIn   map[partKey]map[string]bool // the tables with a part of the logs in them, see partIn
 	partsInAt uint64                      // the generation that is for
@@ -579,6 +588,10 @@ func openEngine(opts Options) (*Engine, error) {
 		e.db.Close()
 		return nil, err
 	}
+	if err := e.registerClosed(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
 	if err := e.registerUA(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
@@ -597,6 +610,7 @@ func openEngine(opts Options) (*Engine, error) {
 	}
 	e.loadUIEvents()
 	e.loadSilences(time.Now())
+	e.loadClosings()
 	e.takePlain(time.Now())
 	return e, nil
 }

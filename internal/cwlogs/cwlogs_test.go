@@ -830,6 +830,20 @@ func TestInFolder(t *testing.T) {
 }
 
 // A log group EventBridge sends GuardDuty's findings to is read as those.
+func TestSecurityHubGroup(t *testing.T) {
+	for _, msg := range []string{
+		// From Security Hub CSPM, several findings to an event.
+		`{"version":"0","id":"ev-1","detail-type":"Security Hub Findings - Imported","source":"aws.securityhub","account":"123456789012","time":"2026-12-10T10:59:30Z","region":"us-east-1","resources":[],"detail":{"findings":[{"SchemaVersion":"2018-10-08","Id":"f1","ProductArn":"arn:aws:securityhub:us-east-1::product/aws/macie","GeneratorId":"macie","AwsAccountId":"123456789012","CreatedAt":"2026-12-10T10:50:00Z","UpdatedAt":"2026-12-10T10:50:00Z","Severity":{"Label":"HIGH"},"Title":"x","Resources":[]}]}}`,
+		// And from the new Security Hub.
+		`{"version":"0","id":"ev-2","detail-type":"Findings Imported V2","source":"aws.securityhub","account":"123456789012","time":"2026-12-10T10:59:30Z","region":"us-east-1","resources":[],"detail":{"findings":[{"class_uid":2002,"severity_id":4,"time":1796900370000,"metadata":{"version":"1.6.0","product":{"name":"Inspector"}},"finding_info":{"uid":"f2","title":"x"}}]}}`,
+	} {
+		f := tell([]event{{msg: msg}, {msg: msg}})
+		if f == nil || f.Name != "securityhub" || !f.Matches(msg) || !plainLine(msg) {
+			t.Errorf("told as %v: %.80s", f, msg)
+		}
+	}
+}
+
 func TestGuardDutyGroup(t *testing.T) {
 	msg := `{"version":"0","id":"ev-1","detail-type":"GuardDuty Finding","source":"aws.guardduty","account":"123456789012","time":"2026-12-10T10:59:30Z","region":"us-east-1","resources":[],"detail":{"schemaVersion":"2.0","accountId":"123456789012","region":"us-east-1","partition":"aws","id":"f1","arn":"arn:aws:guardduty:us-east-1:123456789012:detector/d1/finding/f1","type":"Recon:EC2/Portscan","severity":5,"createdAt":"2026-12-10T10:50:00.000Z","updatedAt":"2026-12-10T10:59:00.000Z","resource":{"resourceType":"Instance"},"service":{"count":1}}}`
 	f := tell([]event{{msg: msg}, {msg: msg}})

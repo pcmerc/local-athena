@@ -21,7 +21,7 @@ import (
 var securityRules = []string{
 	"suspects", "exposed", "attacks", "guessed", "walking", "bulk", "traps", "steady", "groups", "smuggling", "repeat", "countries", "countries:logins",
 	"waf rotating",
-	"cloudtrail findings", "cloudtrail newplaces", "guardduty findings",
+	"cloudtrail findings", "cloudtrail newplaces", "guardduty findings", "securityhub findings",
 	"vpc scans", "vpc knownbad>0", "tgw scans", "tgw knownbad>0", "netfw scans", "netfw knownbad>0",
 	"resolver tunnels", "resolver knownbad>0",
 }

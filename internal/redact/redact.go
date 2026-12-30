@@ -229,7 +229,9 @@ func init() {
 			"leaf_client_cert_serial_number", "access_key",
 			// What GuardDuty says of a finding, with the names of people,
 			// machines and files in it: its other columns have those.
-			"title", "description"},
+			"title", "description", "remediation",
+			// What someone wrote on closing one.
+			"closed_note"},
 		// And its subject, the client it was issued to: a label, the same
 		// for the same certificate.
 		Person: {"actor", "remote_user", "user", "caller", "username", "user_name", "leaf_client_cert_subject",

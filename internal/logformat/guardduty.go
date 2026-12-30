@@ -3,7 +3,6 @@ package logformat
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -13,27 +12,8 @@ import (
 // with a higher count. EventBridge's events hold the same object under
 // detail, and are read too (Firehose, or a log group they are sent to).
 var GuardDuty = func() *Format {
-	// A finding is read once for all its values: v is one of them, as text.
-	var read []string
-	v := func(path string) string {
-		i := slices.Index(read, path)
-		if i < 0 {
-			i, read = len(read), append(read, path)
-		}
-		return fmt.Sprintf("x[%d]", i+1)
-	}
-	// at is a value under one of paths, the first that is there: of any
-	// kind of action, resource, ...
-	at := func(paths ...string) string {
-		out := make([]string, len(paths))
-		for i, p := range paths {
-			out[i] = "NULLIF(" + v(p) + ", '')"
-		}
-		if len(out) == 1 {
-			return out[0]
-		}
-		return "coalesce(" + strings.Join(out, ", ") + ")"
-	}
+	var read jsonPaths
+	v, at := read.value, read.first
 	time := func(paths ...string) string {
 		return "CAST(TRY_CAST(" + at(paths...) + " AS TIMESTAMPTZ) AS TIMESTAMP)"
 	}
@@ -144,13 +124,9 @@ WITH j AS MATERIALIZED (
 	}
 	ok := isOne(v)
 	alone := isOne(func(path string) string { return "(g->>" + SQLString("$."+path) + ")" })
-	paths := make([]string, len(read))
-	for i, p := range read {
-		paths[i] = SQLString("$." + p)
-	}
 	parse := func(rel, src string) string {
 		return ctes(rel) + fmt.Sprintf(`, e AS (
-    SELECT g, filename, json_extract_string(g, [%s]) AS x
+    SELECT g, filename, %s AS x
     FROM f
 ), r AS (
     SELECT g, x, filename, list_filter(l, lambda ip, i: ip <> '' AND list_position(l, ip) = i) AS ips
@@ -160,7 +136,7 @@ SELECT
     %s,
     %s AS source_file
 FROM r
-`, strings.Join(paths, ", "), strings.Join(ips, ", "), ok, selectList(cols), src)
+`, read.from("g"), strings.Join(ips, ", "), ok, selectList(cols), src)
 	}
 	version := regexp.MustCompile(`^\s*\{.*"schemaVersion"\s*:`)
 	arn := regexp.MustCompile(`"arn"\s*:\s*"arn:aws[a-z-]*:guardduty:`)

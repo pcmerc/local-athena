@@ -58,8 +58,9 @@
 #                 traps (with TRAP_PATHS), countries:logins (with COUNTRIES), repeat (a client flagged on
 #                 earlier days that is back), cloudtrail newplaces (an account used from a country or network
 #                 it never was before; with a GeoIP database, below), guardduty findings (what Amazon GuardDuty found,
-#                 of medium severity and above, given its findings in S3), vpc scans:inside (a server of yours
-#                 that looks for open ports), resolver tunnels (data sent out in DNS lookups), waf rotating
+#                 of medium severity and above, given its findings in S3), securityhub findings (the same for AWS
+#                 Security Hub: sensitive data in S3 files, vulnerabilities and failed checks too), vpc scans:inside
+#                 (a server of yours that looks for open ports), resolver tunnels (data sent out in DNS lookups), waf rotating
 #                 (a bot that changes its address), and more
 #   SLO           objectives, the same way: availability=99.9%, /checkout latency=p95<500ms, nlb availability=99.9%,
 #                 cloudwatch function=checkout availability=99% (one function, load balancer, …)

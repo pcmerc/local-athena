@@ -156,6 +156,12 @@ func TestTeamAllowlist(t *testing.T) {
 		if code, out := f.do(t, f.teamURL, "POST", "/api/silences/end", tok, `{"id":"x"}`); code != 403 || out["kind"] != "forbidden" {
 			t.Errorf("teammate ended a silence: %d %v", code, out)
 		}
+		// Nor closes a finding, which takes it out of everyone's alerts.
+		for _, path := range []string{"/api/findings/close", "/api/findings/reopen"} {
+			if code, out := f.do(t, f.teamURL, "POST", path, tok, `{"id":"x"}`); code != 403 || out["kind"] != "forbidden" {
+				t.Errorf("a teammate at %s: %d %v", path, code, out)
+			}
+		}
 		// Nor sees what a --keep would delete: setting one is the owner's.
 		if code, out := f.do(t, f.teamURL, "POST", "/api/keep/preview", tok, `{"keep":"1h"}`); code != 403 || out["kind"] != "forbidden" {
 			t.Errorf("a teammate's keep preview: %d %v", code, out)

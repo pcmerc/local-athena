@@ -55,6 +55,8 @@ var peers = map[string]Peers{
 		Summary: "time, eventsource, eventname, awsregion, errorcode, useragent"},
 	"guardduty": {Columns: []string{"local_ip"}, Lists: []string{"remote_ips"}, Each: "id",
 		Summary: "time, severity_level, type, title, resource_type, resource_id, actor, events, first_seen, last_seen, direction, local_port, api, domain, object_key, archived"},
+	"securityhub": {Columns: []string{"local_ip"}, Lists: []string{"remote_ips"}, Each: "id",
+		Summary: "time, severity_level, kind, product, type, title, resource_type, resource_id, actor, status, events, first_seen, last_seen, direction, local_port, api, domain, object_key, archived"},
 	"cloudwatch": {Text: "message",
 		Summary: "time, log_group, log_stream, message"},
 }

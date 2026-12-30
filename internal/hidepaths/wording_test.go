@@ -174,6 +174,8 @@ func TestWordingKinds(t *testing.T) {
 		{Unparsed, "bad line of Jane 12", "bad line of {hidden}"},
 		{JSON, `{"path":"/x/Jane","errorMessage":"no Jane","status":5}`, `{"path":"/x/Jane","errorMessage":"no {hidden}","status":5}`},
 		{Call, `{"bucketName":"jane","reason":"asked by Jane"}`, `{"bucketName":"jane","reason":"asked by {hidden}"}`},
+		{Finding, `{"Id":"jane","Title":"A file of Jane","Note":{"Text":"ask Jane","UpdatedBy":"jane"},"finding_info":{"desc":"made by Jane"},"comment":"for Jane"}`,
+			`{"Id":"jane","Title":"A file of {hidden}","Note":{"Text":"ask {hidden}","UpdatedBy":"jane"},"finding_info":{"desc":"made by {hidden}"},"comment":"for {hidden}"}`},
 		{Message, `{"user":"Jane","msg":"hi"}`, `{"user":"{hidden}","msg":"{hidden}"}`},
 	} {
 		if got := r.Value(c.k, "", c.in); got != c.want {

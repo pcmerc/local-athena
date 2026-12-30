@@ -115,6 +115,27 @@ func (e *Engine) dropRecord(ctx context.Context, table string) error {
 	return e.exec(ctx, "DELETE FROM "+recordTable+" WHERE src = "+src, "DELETE FROM "+recordDaysTable+" WHERE src = "+src)
 }
 
+// forgetDays has the days read again on which f, a finding that was closed
+// or is open again, counted against the clients in it: those they were
+// flagged on, once it is closed, or else all it can count for.
+func (e *Engine) forgetDays(ctx context.Context, f foundFinding, closed bool) error {
+	e.record.write.Lock()
+	defer e.record.write.Unlock()
+	e.record.epoch++
+	e.record.forget()
+	q := fmt.Sprintf("DELETE FROM %s WHERE day BETWEEN CAST(%s AS DATE) AND CAST(%s AS DATE)", recordDaysTable,
+		tsLiteral(utcDay(f.first).AddDate(0, 0, -2)), tsLiteral(utcDay(f.last).AddDate(0, 0, recordDays)))
+	var args []any
+	if closed {
+		q += " AND (src, day) IN (SELECT (src, day) FROM " + recordTable + " WHERE client IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(f.ips)), ", ") + "))"
+		for _, ip := range f.ips {
+			args = append(args, ip)
+		}
+	}
+	_, err := e.db.ExecContext(ctx, q, args...)
+	return err
+}
+
 func (r *recordState) forget() {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
@@ -127,7 +148,7 @@ func (r *recordState) forget() {
 // it. So do the allowlist's entries for a whole client, who is left out
 // where the record is read.
 func (e *Engine) recordSignature(t *tableSet, allow *allowlist.List) string {
-	parts := []string{recordVersion, e.opts.Routes.Signature(), fmt.Sprint(e.crawlers(), e.clouds(), e.knownBad(), e.wafTable() != "", e.guardTable() != ""),
+	parts := []string{recordVersion, e.opts.Routes.Signature(), fmt.Sprint(e.crawlers(), e.clouds(), e.knownBad(), e.wafTable() != "", e.guardSQL()),
 		e.trapSQL(), e.loginSQL(t)}
 	if allow != nil {
 		for _, i := range allow.Partial {
