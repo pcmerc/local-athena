@@ -3992,7 +3992,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: () => `What each client's user agent says it is, read on this machine with ua-parser's rules${uaRules()}, with each kind's busiest software. A client can claim to be anything. Hover a kind for what it covers; click it to see only that kind.` },
     { id: "user_agents", title: "Top user agents", key: "user_agent", wide: true,
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
-    { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why", blank: ["days"],
+    { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       action: { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
       hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, sent requests that could smuggle another past the load balancer, logged in after many failed logins, opened record after record, took far more than the others" + (dashData.traps ? ", asked for a trap path" : "") + " or kept an even pace for hours (see the lists below)" +
         (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + riskHint + ". Click one to filter by it." +
@@ -4058,7 +4058,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   // The risk score's parts, as internal/engine/suspects.go adds them up.
   const RISK = { serious: 30, lesser: 15, got: 20, day: 5, days: 30, back: 30 };
-  const riskHint = `. risk, 0 to 100: ${RISK.serious} for each thing hardly anyone does by accident and ${RISK.lesser} for each that a busy or broken client can do too; ${RISK.got} more when something it tried was answered or a login worked, and ${RISK.day} for each other day it was flagged on in the last ${RISK.back}, up to ${RISK.days}. days: how many days that is, with this one`;
+  const riskHint = `. risk, 0 to 100: ${RISK.serious} for each thing hardly anyone does by accident and ${RISK.lesser} for each that a busy or broken client can do too; ${RISK.got} more when something it tried was answered or a login worked, and ${RISK.day} for each other day it was flagged on in the last ${RISK.back}, up to ${RISK.days}. days: how many of those 30 it was flagged on, this one too`;
   // riskTag is a score, coloured by how much there is to it.
   const riskTag = (v) => {
     const [cls, word] = v >= 70 ? ["high", "High"] : v >= 40 ? ["mid", "Medium"] : ["low", "Low"];

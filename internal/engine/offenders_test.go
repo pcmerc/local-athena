@@ -44,7 +44,7 @@ func TestOffenders(t *testing.T) {
 	e := load(t, Options{Source: dir})
 	// Back on the 10th after two earlier days: more risk, and listed. .3
 	// was flagged on two days but isn't there now.
-	want := "203.0.113.1 | 40 | 3 | nuclei user agent\n203.0.113.2 | 30 | <nil> | nuclei user agent"
+	want := "203.0.113.1 | 40 | 3 | nuclei user agent\n203.0.113.2 | 30 | 1 | nuclei user agent"
 	if got := rowsText(t, panel(t, e, takingHour, "suspects"), "client_ip", "risk", "days", "why"); got != want {
 		t.Errorf("suspects:\n%s\nwant\n%s", got, want)
 	}
@@ -61,7 +61,7 @@ func TestOffenders(t *testing.T) {
 	// An earlier range looks at the days up to its own.
 	then := takingHour
 	then.From, then.To = "2026-12-07T10:00:00Z", "2026-12-07T11:00:00Z"
-	want = "203.0.113.3 | 35 | 2\n203.0.113.1 | 30 | <nil>"
+	want = "203.0.113.3 | 35 | 2\n203.0.113.1 | 30 | 1"
 	if got := rowsText(t, panel(t, e, then, "suspects"), "client_ip", "risk", "days"); got != want {
 		t.Errorf("on the 7th:\n%s\nwant\n%s", got, want)
 	}

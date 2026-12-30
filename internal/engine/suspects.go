@@ -234,7 +234,7 @@ past AS (` + pastSQL + `
 		others := "len(list_filter(coalesce(past_days, []), lambda d: d <> CAST(last_seen AS DATE)))"
 		score += fmt.Sprintf("\n         + least(%d, %d * %s)", riskDays, riskDay, others)
 		days = ",\n         " + others + " AS other_days"
-		risk += " AS risk,\n       CASE WHEN other_days > 0 THEN 1 + other_days END AS days"
+		risk += " AS risk,\n       1 + other_days AS days"
 	} else {
 		risk += " AS risk"
 	}
