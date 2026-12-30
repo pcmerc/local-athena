@@ -52,7 +52,8 @@
 #   ALERT         rules to watch, separated by commas: 5xx>2%, /checkout p95>500ms, waf blocked>10%,
 #                 cloudwatch function=checkout errors>5% (one function, load balancer, …), unhidden (what
 #                 looks like a patient's name or number and isn't hidden), walking (a client that opens
-#                 one patient or document after another), exposed (a /.env or the like that was answered)
+#                 one patient or document after another), exposed (a /.env or the like that was answered),
+#                 traps (with TRAP_PATHS), countries:logins (with COUNTRIES)
 #   SLO           objectives, the same way: availability=99.9%, /checkout latency=p95<500ms, nlb availability=99.9%,
 #                 cloudwatch function=checkout availability=99% (one function, load balancer, …)
 #   NOTIFY        where to send them, one or several with a space between: a Slack, Teams or Discord
@@ -85,6 +86,15 @@
 # one does; see "AbuseIPDB" in the README). In .env:
 #
 #   ABUSEIPDB_API_KEY=…
+#
+# What only you know of your site, for more of them (see "Trap paths" and
+# "Unexpected countries" in the README):
+#
+#   TRAP_PATHS    paths nothing links to and nobody would open, separated by commas, such as
+#                 /old-admin/*,/staff-only: whoever asks for one is a suspicious client at once
+#   COUNTRIES     the countries you serve, as two-letter codes: US,CA. Requests and logins from others get
+#                 a list of their own. Needs a GeoIP database in the "cache" volume:
+#                 docker compose run --rm local-athena geoip download
 #
 # Shared with your team, over HTTPS, each with a link or a sign-in of their
 # own (see "Team mode" in the README):
@@ -145,6 +155,8 @@ services:
       LOCAL_ATHENA_ENCRYPT_CACHE: ${LOG_CACHE_KEY:+env:LOG_CACHE_KEY}
       LOG_CACHE_KEY: ${LOG_CACHE_KEY:-}
       LOCAL_ATHENA_SINCE: ${SINCE:-}
+      LOCAL_ATHENA_TRAP_PATHS: ${TRAP_PATHS:-}
+      LOCAL_ATHENA_COUNTRIES: ${COUNTRIES:-}
       LOCAL_ATHENA_FOLLOW: ${FOLLOW:-}
       LOCAL_ATHENA_FOLLOW_EVERY: ${FOLLOW_EVERY:-}
       LOCAL_ATHENA_ALERT: ${ALERT:-}

@@ -13,8 +13,9 @@ import (
 // range, not by how much: probing for admin pages and secrets, a scanning
 // tool's user agent, attacks, mostly 4xx answers, a burst far above the
 // usual client's, or requests the WAF blocked; by what they took or got
-// into (taking.go, gotin.go): record after record, far more than the others,
-// a login after many that failed; and by where they are from: an address on
+// into (taking.go, gotin.go, traps.go, steady.go): record after record, far
+// more than the others, a login after many that failed, a trap path, page
+// after page at an even pace; and by where they are from: an address on
 // a known-bad list.
 
 // probePaths matches paths that scanners try and sites seldom serve:
@@ -64,6 +65,9 @@ type suspectOpts struct {
 	// through records, take far more than the others, and logged in after
 	// many failed logins; "" to leave those out.
 	walks, bulk, guessed string
+	// trap is SQL for whether a request is for a trap path, "" without
+	// any; steady, the query for the clients that keep an even pace.
+	trap, steady string
 }
 
 // taking adds what a client of t took or got into to what the suspicious
@@ -75,6 +79,8 @@ func (o *suspectOpts) taking(e *Engine, t *tableSet) {
 	}
 	to := e.takingOpts(t, allow)
 	o.walks, o.bulk, o.guessed = walksSQL(to), bulkSQL(to), guessedSQL(e.loginSQL(t), to)
+	o.steady = steadySQL(to)
+	o.trap = e.trapSQL()
 }
 
 // suspectOpts are the options for the data and lists in use. An allowlist
@@ -148,9 +154,9 @@ blocked AS (
 	}
 	take := o.takingSQL()
 	if take.cte != "" {
-		flaggedIf += " OR walked IS NOT NULL OR more IS NOT NULL OR guesses IS NOT NULL"
+		flaggedIf += " OR walked IS NOT NULL OR more IS NOT NULL OR guesses IS NOT NULL OR paced IS NOT NULL"
 		if o.parts {
-			geoCols += ",\n       walked, walk_opened, guesses, more, mb, files"
+			geoCols += ",\n       walked, walk_opened, guesses, more, mb, files, paced, pace_every, pace_hours"
 		}
 	}
 	// The allowlist: its clients' verdicts first, then each row's. It
@@ -168,6 +174,17 @@ blocked AS (
 			geoCols += ",\n       allowlisted"
 		} else {
 			allowWhere = "\n      AND NOT " + row
+		}
+	}
+	if o.trap != "" {
+		allowRow += ",\n           " + o.trap + " AS trap"
+		allowAgg += ",\n         count(*) FILTER (WHERE trap) AS traps, mode(path ORDER BY path) FILTER (WHERE trap) AS trap_path"
+		flaggedIf += " OR traps > 0"
+		take.rank += " + 3 * (traps > 0)::INT"
+		take.why = `,
+         CASE WHEN traps > 0 THEN format('asked for a trap path, {}', trap_path) || CASE WHEN traps > 1 THEN format(' ({} times)', traps) ELSE '' END END` + take.why
+		if o.parts {
+			geoCols += ",\n       traps"
 		}
 	}
 	return fmt.Sprintf(`WITH %[19]sc AS (
@@ -267,14 +284,19 @@ guessed AS (
   SELECT value AS client_ip, failed AS guesses
   FROM (` + o.guessed + `)
   WHERE filter_key = 'client_ip'
+),
+paces AS (
+  SELECT client_ip, pages AS paced, "every s" AS pace_every, hours AS pace_hours
+  FROM (` + o.steady + `)
 )`,
-		join: "\n  LEFT JOIN walked USING (client_ip) LEFT JOIN took USING (client_ip) LEFT JOIN guessed USING (client_ip)",
+		join: "\n  LEFT JOIN walked USING (client_ip) LEFT JOIN took USING (client_ip) LEFT JOIN guessed USING (client_ip) LEFT JOIN paces USING (client_ip)",
 		why: `,
          CASE WHEN guesses IS NOT NULL THEN format('logged in after {} failed logins', guesses) END,
          CASE WHEN walked IS NOT NULL THEN format('asked for {} different records, such as in {}, and opened {}', walked, walk_path, walk_opened) END,
          CASE WHEN contains(more, 'data') THEN format('took {:.0f} MB, a busy client {}', mb, CASE WHEN busy_mb < 1 THEN 'under 1' ELSE format('{:.0f}', busy_mb) END) END,
-         CASE WHEN contains(more, 'files') THEN format('opened {} different files or pages, a busy client {}', files, busy_files) END`,
-		rank: " + 3 * (guesses IS NOT NULL)::INT + 3 * (walked IS NOT NULL)::INT + 3 * (more IS NOT NULL)::INT",
+         CASE WHEN contains(more, 'files') THEN format('opened {} different files or pages, a busy client {}', files, busy_files) END,
+         CASE WHEN paced IS NOT NULL THEN format('opened a new page every {:.0f} s for {:g} hours', pace_every, pace_hours) END`,
+		rank: " + 2 * (paced IS NOT NULL)::INT + 3 * (guesses IS NOT NULL)::INT + 3 * (walked IS NOT NULL)::INT + 3 * (more IS NOT NULL)::INT",
 	}
 }
 

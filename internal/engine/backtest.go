@@ -398,10 +398,10 @@ func (e *Engine) backtestTable(ctx context.Context, t *tableSet, rules []AlertRu
 // a figure.
 func (r AlertRule) tellsNew() bool {
 	switch r.Metric {
-	case "suspects", "newpaths", "unhidden", "findings", "newerrors", "walking", "bulk", "exposed", "attacks", "guessed":
+	case "suspects", "newpaths", "unhidden", "findings", "newerrors":
 		return true
 	}
-	return false
+	return caughtRules[r.Metric] != nil
 }
 
 func addNote(res *Backtest, s string) {

@@ -694,6 +694,11 @@ const (
 		"attack | 3 | 198.51.100.66 | /api/search | SQL injection, cross-site scripting, template injection"
 	sampleWalks = "198.51.100.77 | /api/orders/{n} | 90 | 84 | 100"
 	sampleBulk  = "198.51.100.88 | data | 48 | /exports/customers-2026-12.csv"
+	// Those that go slowly, and those that share the work.
+	sampleSteady   = "198.51.100.111 | 95 | 120 | 3.1 | /products"
+	sampleTogether = "client_ip | 203.0.113.0/24 | failed logins | 40 | 119 | /api/login\n" +
+		"client_ip | 198.51.100.0/24 | different records | 16 | 160 | /api/invoices/{n}"
+	sampleTraps = "203.0.113.210 | /old-admin/login | 1 | 0"
 )
 
 func TestSampleEveryFormat(t *testing.T) {
@@ -701,7 +706,7 @@ func TestSampleEveryFormat(t *testing.T) {
 	if _, err := sample.Write(dir, sample.Options{Format: "all", Days: 2, Rows: 4000, Seed: 3, Scanners: true}); err != nil {
 		t.Fatal(err)
 	}
-	e := open(t, Options{Source: dir})
+	e := open(t, Options{Source: dir, TrapPaths: []string{"/old-admin/*"}})
 	st, err := e.Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -778,15 +783,16 @@ func TestSampleEveryFormat(t *testing.T) {
 		!strings.Contains(s, " blocked by the WAF · 98% answered 4xx\n192.0.2.44: logged in after 120 failed logins · 99% answered 4xx\n"+
 			"198.51.100.77: asked for 90 different records, such as in /api/orders/{n}, and opened 84 · 90 requests in a minute\n198.51.100.88: took 241 MB, a busy client under 1\n"+
 			"198.51.100.66: 7 attack attempts (Log4Shell (JNDI), SQL injection, SSRF, cross-site scripting, path traversal, template injection), 3 answered 2xx\n"+
-			"198.51.100.150: 200 requests in a minute") ||
-		len(got) != 6 {
+			"203.0.113.210: asked for a trap path, /old-admin/login\n198.51.100.150: 200 requests in a minute\n198.51.100.111: opened a new page every 120 s for 3.1 hours") ||
+		len(got) != 8 {
 		t.Errorf("suspects:\n%s", s)
 	}
 	// What got through, the one that walked through the orders and the one
 	// that took the exports.
-	for id, want := range map[string]string{"got_in": sampleGotIn, "walks": sampleWalks, "bulk": sampleBulk} {
+	for id, want := range map[string]string{"got_in": sampleGotIn, "walks": sampleWalks, "bulk": sampleBulk, "steady": sampleSteady, "together": sampleTogether, "traps": sampleTraps} {
 		cols := map[string][]string{"got_in": {"what", "answered", "client_ip", "path", "note"},
-			"walks": {"client_ip", "path", "records", "opened", "in order %"}, "bulk": {"client_ip", "more", "files", "path"}}[id]
+			"walks": {"client_ip", "path", "records", "opened", "in order %"}, "bulk": {"client_ip", "more", "files", "path"},
+			"steady": {"client_ip", "pages", "every s", "hours", "path"}, "together": {"filter_key", "value", "what", "clients", "times", "path"}, "traps": {"client_ip", "path", "requests", "answered"}}[id]
 		if got := rowsText(t, d.Panels[id].Result, cols...); got != want {
 			t.Errorf("sample %s:\n%s", id, got)
 		}

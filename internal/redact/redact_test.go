@@ -68,6 +68,17 @@ func TestLabels(t *testing.T) {
 			t.Errorf("LabelRe misses %q", l)
 		}
 	}
+	// A network of clients: how many bits, not which.
+	for in, want := range map[string]string{"198.51.100.0/24": r.Value(Client, "198.51.100.0") + "/24", "198.51.100.7/24": r.Value(Client, "198.51.100.0") + "/24",
+		"2001:db8:1::/48": r.Value(Client, "2001:db8:1::") + "/48"} {
+		got := r.Value(Client, in)
+		if got != want || !LabelRe.MatchString(got) || !r.Matches(Client, in, got) {
+			t.Errorf("network %s: %q, want %q", in, got, want)
+		}
+		if out := r.Batch([]Item{{Filter: "client_ip", Value: in}, {Value: "from " + in}}); out[0] != got || strings.Contains(out[1], "198.51") || strings.Contains(out[1], "2001:") {
+			t.Errorf("network %s in a batch: %q", in, out)
+		}
+	}
 	if !r.Matches(Client, "203.0.113.9", c) || r.Matches(Client, "203.0.113.10", c) || r.Matches(Client, "-", "-") {
 		t.Error("Matches")
 	}

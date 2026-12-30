@@ -438,6 +438,21 @@ const (
 	walkerAt = 16*time.Hour + 20*time.Minute
 	takerIP  = "198.51.100.88"
 	takerAt  = 17*time.Hour + 45*time.Minute
+	// One that turns the catalogue's pages at an even pace all evening, and
+	// 16 of one network that share out the invoices, each too few to notice.
+	steadyIP    = "198.51.100.111"
+	steadyAt    = 18*time.Hour + 30*time.Minute
+	steadyPages = 95
+	sharersNet  = "198.51.100."
+	sharersFrom = 160
+	sharers     = 16
+	sharersAt   = 5 * time.Hour
+	// Someone looking for an old admin page (--trap-paths "/old-admin/*"),
+	// and a login from an address of AWS's in Frankfurt (--countries US).
+	snooperIP = "203.0.113.210"
+	snooperAt = 12*time.Hour + 25*time.Minute
+	abroadIP  = "3.120.0.10"
+	abroadAt  = 22*time.Hour + 47*time.Minute
 	// A token for the leaky app's URLs: a JWT's look, nothing in it.
 	sampleJWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzYW1wbGUtdXNlciJ9.c2FtcGxlLXNpZ25hdHVyZQ"
 )
@@ -545,6 +560,19 @@ func writeScanners(dir string, r *rand.Rand, day time.Time, files int) (string, 
 		reqs = append(reqs, req{day.Add(takerAt + time.Duration(i)*15*time.Second), takerIP, "GET",
 			fmt.Sprintf("/exports/customers-%d-%02d.csv", 2023+i/12, 1+i%12), firefoxUA, "200", 5_000_000 + i*1000})
 	}
+	for i, at := 0, day.Add(steadyAt); i < steadyPages; i++ { // a page every two minutes or so
+		reqs = append(reqs, req{at, steadyIP, "GET", fmt.Sprintf("/products?page=%d", i+1), firefoxUA, "200", 0})
+		at = at.Add(time.Duration(105+i*17%31) * time.Second)
+	}
+	for c := 0; c < sharers; c++ { // ten invoices each, over an hour and a half
+		for k := 0; k < 10; k++ {
+			reqs = append(reqs, req{day.Add(sharersAt + time.Duration(c*5+k*k)*time.Minute/2 + time.Duration(k*13)*time.Second),
+				fmt.Sprintf("%s%d", sharersNet, sharersFrom+c), "GET", fmt.Sprintf("/api/invoices/%d", 5100+c+k*sharers), agents[c%3], "200", 0})
+		}
+	}
+	reqs = append(reqs, req{day.Add(snooperAt), snooperIP, "GET", "/old-admin/login", firefoxUA, "404", 0},
+		req{day.Add(abroadAt), abroadIP, "POST", "/api/login", agents[2], "200", 0},
+		req{day.Add(abroadAt + 20*time.Second), abroadIP, "GET", "/api/account", agents[2], "200", 0})
 	slices.SortFunc(reqs, func(a, b req) int { return a.at.Compare(b.at) })
 	stamps := make([]time.Time, len(reqs))
 	for i, q := range reqs {

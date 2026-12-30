@@ -160,7 +160,7 @@ func TestParseLoginPaths(t *testing.T) {
 		t.Errorf("empty: %v %v", p, err)
 	}
 	for _, bad := range []string{"login", "/a*b", "/a?x=1", "/a b", "/a\x00", "/" + strings.Repeat("a", 300),
-		strings.Repeat("/a,", MaxLoginPaths+1)} {
+		strings.Repeat("/a,", maxPathsGiven+1)} {
 		if p, err := ParseLoginPaths(bad); err == nil {
 			t.Errorf("%q: %v", bad, p)
 		}

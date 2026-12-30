@@ -206,6 +206,13 @@ type Options struct {
 	// login abuse panel and the logins alert rule add them to the ones
 	// found by their look.
 	LoginPaths []string
+	// TrapPaths (--trap-paths) are paths no person would open, in the same
+	// form (ParseTrapPaths): whoever asks for one is a suspicious client.
+	TrapPaths []string
+	// Countries (--countries) are the two-letter codes of the countries you
+	// serve (ParseCountries): with GeoIP, requests and logins from others
+	// are listed.
+	Countries []string
 	// RollupRows is how many rows an HTTP log table needs before it gets
 	// per-minute summaries, which long dashboard ranges read: 0 means
 	// DefaultRollupRows, -1 never. Lazy tables never have them.
@@ -452,6 +459,12 @@ func openEngine(opts Options) (*Engine, error) {
 	if err := checkRuleRoutes(opts.Alerts, opts.SLOs, opts.Routes, hide); err != nil {
 		return nil, err
 	}
+	if err := checkTraps(opts.TrapPaths, hide); err != nil {
+		return nil, err
+	}
+	if err := ruleSettings(opts.Alerts, &opts, hide); err != nil {
+		return nil, err
+	}
 	if opts.Redactor != nil && opts.Routes != nil {
 		// A redacted path a route matches is the route.
 		opts.Redactor = opts.Redactor.WithRoutes(opts.Routes.Match)
@@ -538,6 +551,10 @@ func openEngine(opts Options) (*Engine, error) {
 		return nil, err
 	}
 	if err := e.registerRanges(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
+	if err := e.registerNet(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
 	}
@@ -857,10 +874,12 @@ type Info struct {
 	// SecurityFunctions: the SQL functions that look for secrets and
 	// attacks in requests, run on this machine.
 	SecurityFunctions []SQLFunction `json:"security_functions"`
-	Routes            RoutesInfo    `json:"routes"`
-	Follow            *FollowStatus `json:"follow,omitempty"` // nil unless following
-	Events            EventsInfo    `json:"events"`
-	Alerts            []Alert       `json:"alerts,omitempty"`
+	// NetFunctions: the SQL functions over the network an address is in.
+	NetFunctions []SQLFunction `json:"net_functions"`
+	Routes       RoutesInfo    `json:"routes"`
+	Follow       *FollowStatus `json:"follow,omitempty"` // nil unless following
+	Events       EventsInfo    `json:"events"`
+	Alerts       []Alert       `json:"alerts,omitempty"`
 	// AlertQuietSeconds: how long an alert must stay clear to be resolved.
 	AlertQuietSeconds float64 `json:"alert_quiet_seconds,omitempty"`
 	// Rules: the --alert rules and --slo objectives, as given (tidied),
@@ -897,6 +916,7 @@ func (e *Engine) Info() Info {
 		IPRanges:          e.rangesInfo(),
 		UserAgents:        uaInfo(),
 		SecurityFunctions: SecurityFunctions(),
+		NetFunctions:      NetFunctions,
 		Routes:            e.routesInfo(),
 		Source:            e.sourcesText(),
 		Sources:           e.SourceList(),

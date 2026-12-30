@@ -72,6 +72,11 @@ type suspect struct {
 	walked, opened               int64
 	more                         string
 	mb, files                    int64
+	traps                        int64 // requests for trap paths
+	// The different pages it opened at an even pace, how often in seconds,
+	// and for how many hours.
+	paced, paceEvery int64
+	paceHours        string
 }
 
 // clientText is a client column's value as an alert can show it: the
@@ -112,6 +117,9 @@ func (s suspect) String() string {
 	if s.bad != "" {
 		why = append(why, "on "+s.bad)
 	}
+	if s.traps > 0 {
+		why = append(why, "asked for a trap path")
+	}
 	if s.tool != "" {
 		why = append(why, s.tool+" user agent")
 	}
@@ -147,6 +155,9 @@ func (s suspect) String() string {
 	}
 	if strings.Contains(s.more, "files") {
 		why = append(why, "opened "+commas(s.files)+" different files or pages")
+	}
+	if s.paced > 0 {
+		why = append(why, "opened a new page every "+fmtPause(s.paceEvery)+" for "+s.paceHours+" hours")
 	}
 	if s.failing {
 		why = append(why, fmt.Sprintf("%.0f%% answered 4xx", s.share4))
@@ -220,11 +231,11 @@ func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time
 		s.peak, _ = strconv.ParseInt(text(r, "peak/min"), 10, 64)
 		s.blocks, _ = strconv.ParseInt(text(r, "waf_blocks"), 10, 64)
 		for col, v := range map[string]*int64{"probes_ok": &s.probesOK, "attacks_ok": &s.attacksOK, "guesses": &s.guesses,
-			"walked": &s.walked, "walk_opened": &s.opened, "mb": &s.mb, "files": &s.files} {
+			"walked": &s.walked, "walk_opened": &s.opened, "mb": &s.mb, "files": &s.files, "traps": &s.traps, "paced": &s.paced, "pace_every": &s.paceEvery} {
 			n, _ := strconv.ParseFloat(text(r, col), 64)
 			*v = int64(n)
 		}
-		s.more = text(r, "more")
+		s.more, s.paceHours = text(r, "more"), text(r, "pace_hours")
 		out = append(out, s)
 	}
 	return out, nil

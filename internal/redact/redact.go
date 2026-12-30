@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/pcmerc/local-athena/internal/filenames"
@@ -306,6 +307,14 @@ func (r *Redactor) value(role Role, v string, s seen) string {
 				return r.addrLabel(prefix, a) + ":" + port
 			}
 			return r.addrLabel(prefix, a)
+		}
+		if p, err := netip.ParsePrefix(v); err == nil {
+			// A network of them: a filter can be one.
+			a := p.Masked().Addr()
+			if s != nil {
+				s[a.Unmap()] = prefix
+			}
+			return r.addrLabel(prefix, a) + "/" + strconv.Itoa(p.Bits())
 		}
 		return r.text(v, s, prefix)
 	}
@@ -765,7 +774,7 @@ func alnum(c byte) bool {
 // LabelRe matches the labels Value makes for addresses and user agents, so
 // a filter in a link can be told from a value: client-7f3a9c21, ua-…,
 // target-…:8080, ip-….
-var LabelRe = regexp.MustCompile(`^(client|target|ip|ua)-[0-9a-f]{8}(:[0-9]{1,5})?$`)
+var LabelRe = regexp.MustCompile(`^(client|target|ip|ua)-[0-9a-f]{8}(:[0-9]{1,5}|/[0-9]{1,3})?$`)
 
 // PersonRe matches what Value makes of someone who made a call: user-…, or
 // a role with its session's label, Admin/session-….

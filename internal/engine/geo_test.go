@@ -20,6 +20,7 @@ func testGeoDB(t *testing.T) *geoip.DB {
 	geoiptest.Write(t, filepath.Join(dir, "country.mmdb"), "DBIP-Country-Lite", map[string]mmdbtype.Map{
 		"203.0.113.0/24":  geoiptest.Country("US", "United States"),
 		"198.51.100.0/24": geoiptest.Country("DE", "Germany"),
+		"3.120.0.0/16":    geoiptest.Country("DE", "Germany"),
 	})
 	geoiptest.Write(t, filepath.Join(dir, "asn.mmdb"), "DBIP-ASN-Lite", map[string]mmdbtype.Map{
 		"203.0.113.0/24": geoiptest.ASN(16509, "Amazon.com, Inc."),

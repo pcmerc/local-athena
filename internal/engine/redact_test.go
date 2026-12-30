@@ -116,6 +116,7 @@ func TestRedacted(t *testing.T) {
 	tg := col(t, d.Panels["targets"].Result, 0, "target")
 	for _, c := range []struct{ plain, labelled DashboardFilter }{
 		{DashboardFilter{ClientIP: ip}, DashboardFilter{ClientIP: rd.Value(redact.Client, ip)}},
+		{DashboardFilter{ClientIP: clientNetwork(ip)}, DashboardFilter{ClientIP: rd.Value(redact.Client, clientNetwork(ip))}},
 		{DashboardFilter{UserAgent: ua}, DashboardFilter{UserAgent: rd.AgentLabel(ua)}},
 		{DashboardFilter{Target: tg}, DashboardFilter{Target: rd.Value(redact.Target, tg)}},
 	} {
@@ -124,9 +125,14 @@ func TestRedacted(t *testing.T) {
 		}
 	}
 	r := req
-	r.Filter.ClientIP = "client-00000000"
-	if _, err := e.Dashboard(ctx, r); !errors.Is(err, ErrUnknownLabel) || !strings.Contains(err.Error(), "client-00000000") {
-		t.Errorf("unknown label: %v", err)
+	for _, l := range []string{"client-00000000", "client-00000000/24", rd.Value(redact.Client, ip) + "/24"} {
+		r.Filter.ClientIP = l
+		if _, err := e.Dashboard(ctx, r); !errors.Is(err, ErrUnknownLabel) || !strings.Contains(err.Error(), l) {
+			t.Errorf("unknown label %s: %v", l, err)
+		}
+	}
+	if one, all := totals(DashboardFilter{ClientIP: ip}), totals(DashboardFilter{ClientIP: clientNetwork(ip)}); one == all {
+		t.Errorf("a network has the requests of one of its clients alone: %s", all)
 	}
 	// The WAF board's client, too.
 	wd, err := e.Dashboard(ctx, DashboardRequest{Table: "waf_logs", Last: -1})
