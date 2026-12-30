@@ -241,6 +241,39 @@ func TestReportCheck(t *testing.T) {
 	}
 }
 
+// What security has nothing to tell of is one line a table; the rest, and
+// all of it as JSON, is as for any rule.
+func TestReportCheckSecurity(t *testing.T) {
+	sec := func(rule, table, value string, firing bool) engine.Alert {
+		return engine.Alert{Rule: rule, Table: table, Security: true, Value: value, Firing: firing}
+	}
+	alerts := []engine.Alert{
+		{Rule: "walking/6h", Table: "alb_logs", Value: "no new clients walking through records"},
+		sec("suspects", "alb_logs", "no new suspicious clients", false),
+		sec("exposed", "alb_logs", "1 new secret file or admin page answered: `/.env`", true),
+		sec("exposed", "web_logs", "no new secret files", false),
+		sec("bulk", "alb_logs", "no new clients", false),
+		sec("cloudtrail newplaces", "cloudtrail_logs", "", false),
+	}
+	var b strings.Builder
+	var ce codeError
+	if err := reportCheck(&b, alerts, nil, false); !errors.As(err, &ce) || ce.code != 1 {
+		t.Errorf("firing: %v", err)
+	}
+	want := "OK      walking/6h on alb_logs: no new clients walking through records\n" +
+		"FIRING  exposed on alb_logs: 1 new secret file or admin page answered: `/.env`\n" +
+		"OK      exposed on web_logs: no new secret files\n" +
+		"UNKNOWN cloudtrail newplaces on cloudtrail_logs: too few to judge\n" +
+		"OK      security on alb_logs: nothing new (suspects, bulk)\n"
+	if b.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
+	}
+	b.Reset()
+	if err := reportCheck(&b, alerts, nil, true); !errors.As(err, &ce) || strings.Count(b.String(), `"rule":`) != len(alerts) {
+		t.Errorf("json %v %s", err, b.String())
+	}
+}
+
 // A silenced alert is reported, but doesn't fail the check.
 func TestReportCheckSilenced(t *testing.T) {
 	alerts := []engine.Alert{{Rule: "5xx>2%", Table: "alb_logs", Firing: true, Value: "5xx 6.1%",

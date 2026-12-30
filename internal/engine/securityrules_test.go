@@ -1,0 +1,206 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/pcmerc/local-athena/internal/sample"
+)
+
+func texts(rules []AlertRule) string {
+	var out []string
+	for _, r := range rules {
+		out = append(out, r.Text)
+	}
+	return strings.Join(out, ", ")
+}
+
+// Every rule that tells of new ones is one security turns on, or has a
+// reason not to be.
+func TestSecurityHasThemAll(t *testing.T) {
+	not := map[string]string{"scans:inside": "vpc scans tells of these too", "newplaces:countries": "cloudtrail newplaces tells of these too"}
+	set := map[string]bool{}
+	for _, s := range securityRules {
+		r := mustRule(t, s)
+		if r.Text != s || r.Metric == "security" {
+			t.Errorf("%s: %+v", s, r)
+		}
+		set[r.name()] = true
+	}
+	for name, c := range caughtRules {
+		kinds := c.kinds
+		if len(kinds) == 0 {
+			kinds = []string{""}
+		}
+		for _, k := range kinds {
+			if n := strings.TrimSpace(k + " " + name); set[n] == (not[name] != "") {
+				t.Errorf("%s: in security: %v; %s", n, set[n], not[name])
+			}
+		}
+	}
+	for _, k := range knownBadKinds {
+		if !set[k+" knownbad"] {
+			t.Errorf("%s knownbad isn't in security", k)
+		}
+	}
+}
+
+func TestParseSecurity(t *testing.T) {
+	for _, c := range []struct{ s, text, without string }{
+		{"security", "security", ""}, {" Security ", "security", ""},
+		{"-bulk", "-bulk", "bulk"}, {"- VPC  Scans", "-vpc scans", "vpc scans"}, {"-vpc", "-vpc", "vpc"}, {"-knownbad>0", "-knownbad", "knownbad"},
+		{"-tgw knownbad", "-tgw knownbad", "tgw knownbad"}, {"-countries:logins", "-countries:logins", "countries:logins"},
+	} {
+		r, err := ParseAlertRule(c.s)
+		if err != nil || r.Text != c.text || r.without != c.without || r.Metric != "security" {
+			t.Errorf("%q: %+v, %v", c.s, r, err)
+		}
+	}
+	for s, want := range map[string]string{
+		"security/1h":        "write security on its own",
+		"security -bulk":     "write security on its own",
+		"/checkout security": "security watches all the logs; leave /checkout out",
+		"group=a security":   "security watches all the logs; leave group=a out",
+		"vpc security":       "to leave these out, security,-vpc",
+		"-bulks":             "it leaves a rule out of security, so name one of them",
+		"-bulk/6h":           "it leaves a rule out of security, so name one of them",
+		"-5xx>2%":            "it leaves a rule out of security, so name one of them",
+		"-":                  "it leaves a rule out of security, so name one of them",
+		"-waf blocked":       "it leaves a rule out of security, so name one of them",
+	} {
+		if r, err := ParseAlertRule(s); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %+v, %v; want %s", s, r, err, want)
+		}
+	}
+}
+
+func TestExpandSecurity(t *testing.T) {
+	const http = "suspects, exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, repeat, countries, countries:logins"
+	const boards = "waf rotating, cloudtrail findings, cloudtrail newplaces, vpc scans, vpc knownbad>0, tgw scans, tgw knownbad>0, netfw scans, netfw knownbad>0, resolver tunnels, resolver knownbad>0"
+	all := Options{TrapPaths: []string{"/old-admin/*"}, Countries: []string{"US"}, GeoIP: testGeoDB(t), IPRanges: badListsFixture(t, false)}
+	for _, c := range []struct {
+		rules []string
+		o     Options
+		want  string
+		left  string // the rules that need something
+	}{
+		{[]string{"5xx>2%", "stale>20m"}, all, "5xx>2%, stale>20m", ""},
+		{[]string{"security"}, all, http + ", " + boards, ""},
+		{[]string{"5xx>2%", "security", "stale>20m", "security"}, all, "5xx>2%, " + http + ", " + boards + ", stale>20m", ""},
+		{[]string{"-countries", "security", "-vpc", "-knownbad", "-netfw scans", "-suspects"}, all,
+			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, repeat, waf rotating, cloudtrail findings, cloudtrail newplaces, tgw scans, resolver tunnels", ""},
+		// A rule given besides is used in place of its own.
+		{[]string{"security", "walking/6h", "vpc scans:inside", "cloudtrail newplaces:countries", "vpc knownbad>10", "countries:logins/6h", "-tgw", "-netfw", "-resolver"}, all,
+			"suspects, exposed, attacks, guessed, bulk, traps, steady, groups, smuggling, repeat, countries, waf rotating, cloudtrail findings, walking/6h, vpc scans:inside, cloudtrail newplaces:countries, vpc knownbad>10, countries:logins/6h", ""},
+		// One for a part of the logs isn't.
+		{[]string{"security", "vpc tag=web scans", "-tgw", "-netfw", "-resolver", "-cloudtrail"}, all, http + ", waf rotating, vpc scans, vpc knownbad>0, vpc tag=web scans", ""},
+		// Without the settings and lists some need.
+		{[]string{"security"}, Options{Lazy: true}, "suspects, exposed, attacks, guessed, walking, bulk, steady, groups, smuggling, waf rotating, cloudtrail findings, vpc scans, tgw scans, netfw scans, resolver tunnels",
+			"traps, repeat, countries, countries:logins, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0"},
+	} {
+		o := c.o
+		out, left, err := expandSecurity(signRules(t, c.rules...), &o, nil)
+		if err != nil {
+			t.Errorf("%q: %v", c.rules, err)
+		}
+		if got := texts(out); got != c.want {
+			t.Errorf("%q:\n%s\nwant\n%s", c.rules, got, c.want)
+		}
+		var lt []string
+		for _, l := range left {
+			lt = append(lt, l.Rule.Text)
+			if l.Why == nil {
+				t.Errorf("%s is left out, and nothing says why", l.Rule.Text)
+			}
+		}
+		if got := strings.Join(lt, ", "); got != c.left {
+			t.Errorf("%q leaves out %s, want %s", c.rules, got, c.left)
+		}
+	}
+	if _, _, err := expandSecurity(signRules(t, "5xx>2%", "-bulk"), &all, nil); err == nil || !strings.Contains(err.Error(), "give that too, security,-bulk") {
+		t.Error(err)
+	}
+	// Hidden addresses keep some from working, and the lists don't help.
+	o := all
+	_, left, err := expandSecurity(signRules(t, "security"), &o, hideFile(t, nil, "addresses").Rules())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lt []string
+	for _, l := range left {
+		lt = append(lt, l.Rule.Text)
+	}
+	if got := strings.Join(lt, ", "); got != "countries, countries:logins, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0" {
+		t.Errorf("with hidden addresses it leaves out %s", got)
+	}
+}
+
+func TestSecurityChecks(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, f := range []string{"alb", "vpc"} {
+		if _, err := sample.Write(dir+"/"+f, sample.Options{Days: 1, Rows: 3000, Seed: 3, Format: f, Scanners: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := load(t, Options{Source: dir, Alerts: signRules(t, "5xx>2%", "security", "-bulk", "waf blocked>10%")})
+	on, left := e.Security()
+	if got := strings.Join(on, ", "); got != "suspects, exposed, attacks, guessed, walking, steady, groups, smuggling, repeat, vpc scans" {
+		t.Errorf("it watches for %s", got)
+	}
+	// Only what the logs here could be watched for is worth a word.
+	want := []string{"traps: " + ErrNoTraps.Error(), "countries and countries:logins: " + ErrNoCountries.Error(), "vpc knownbad>0: " + ErrNoBadLists.Error()}
+	if !slices.Equal(left, want) {
+		t.Errorf("it leaves out %q\nwant %q", left, want)
+	}
+	if got := e.Unwatched(); !slices.Equal(got, []string{"waf blocked>10%"}) {
+		t.Errorf("unwatched: %q", got)
+	}
+	checked := map[string]int{}
+	for _, a := range e.Alerts() {
+		checked[a.Table]++
+		if a.Error != "" {
+			t.Errorf("%s on %s: %s", a.Rule, a.Table, a.Error)
+		}
+	}
+	if checked["alb_logs"] != 10 || checked["vpc_flow_logs"] != 1 {
+		t.Errorf("checked %v", checked)
+	}
+
+	// Test an alert: each rule by itself, those that need something too.
+	rules, err := e.ParseBacktestRule("security,-walking,-groups")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.Backtest(ctx, rules, BacktestOptions{Table: "alb_logs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fired := map[string]int{}
+	failed := map[string]string{}
+	for _, r := range res {
+		fired[r.Rule] = r.Fired
+		if r.Error != "" {
+			failed[r.Rule] = r.Error
+		}
+	}
+	if _, ok := fired["walking"]; ok || len(res) != 11 || fired["exposed"] == 0 || fired["guessed"] == 0 {
+		t.Errorf("fired %v", fired)
+	}
+	if len(failed) != 3 || failed["traps"] != ErrNoTraps.Error() || failed["countries"] == "" {
+		t.Errorf("failed %v", failed)
+	}
+	if _, err := e.ParseBacktestRule("security,5xx>2%"); err == nil {
+		t.Error("another rule after security is taken")
+	}
+	if e = load(t, Options{Source: dir + "/vpc", Alerts: signRules(t, "security", "-vpc")}); !slices.Equal(e.Unwatched(), []string{"security"}) {
+		t.Errorf("nothing for these logs: %q", e.Unwatched())
+	}
+	o := Options{Source: dir, Alerts: signRules(t, "-bulk")}
+	if _, err := Open(o); err == nil || errors.Is(err, ErrNoTraps) {
+		t.Errorf("a minus alone: %v", err)
+	}
+}

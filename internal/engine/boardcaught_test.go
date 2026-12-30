@@ -260,7 +260,7 @@ func TestTunnels(t *testing.T) {
 // leaves out does. On the sample logs, which have what each looks for.
 func TestBoardCaughtWindows(t *testing.T) {
 	ctx := context.Background()
-	for _, kind := range []string{"vpc", "resolver", "cloudtrail"} {
+	for _, kind := range []string{"vpc", "resolver", "cloudtrail", "waf"} {
 		dir := t.TempDir()
 		if _, err := sample.Write(dir, sample.Options{Days: 3, Rows: 3000, Seed: 3, Format: kind, Scanners: true}); err != nil {
 			t.Fatal(err)

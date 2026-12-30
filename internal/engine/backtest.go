@@ -123,7 +123,12 @@ func (e *Engine) ParseBacktestRule(s string) ([]AlertRule, error) {
 		return nil, err
 	}
 	var rules []AlertRule
-	if objectiveRe.MatchString(s) {
+	if securityRe.MatchString(s) {
+		var err error
+		if rules, err = e.parseSecurityTest(s); err != nil {
+			return nil, err
+		}
+	} else if objectiveRe.MatchString(s) {
 		o, err := ParseSLO(s)
 		if err != nil {
 			return nil, err

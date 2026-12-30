@@ -13,9 +13,10 @@ import (
 
 // Digest is a day of logs in brief, for the daily digest: for each HTTP
 // table the requests, 5xx rate and p95 against the period before, the
-// paths with the most 5xx, the suspicious clients and the deploys; for each
-// table with a board, its own figures (digestboard.go); then the
-// period's alerts and how the objectives stand.
+// paths with the most 5xx, the suspicious clients, what the other security
+// checks found and the deploys; for each table with a board, its own
+// figures (digestboard.go) and what those checks found; then the period's
+// alerts and how the objectives stand.
 type Digest struct {
 	From   time.Time      `json:"from"`
 	To     time.Time      `json:"to"`
@@ -45,8 +46,10 @@ type DigestTable struct {
 	Suspects     int      `json:"suspects"`
 	MoreSuspects bool     `json:"more_suspects,omitempty"`
 	TopSuspects  []string `json:"top_suspects"`
-	Deploys      int      `json:"deploys"`
-	Error        string   `json:"error,omitempty"`
+	// Found: what the other security checks found (digestfound.go).
+	Found   []DigestFound `json:"found,omitempty"`
+	Deploys int           `json:"deploys"`
+	Error   string        `json:"error,omitempty"`
 }
 
 // digestDay is how a digest writes a time.
@@ -118,7 +121,7 @@ func (e *Engine) Digest(ctx context.Context, from, to time.Time) (*Digest, error
 		slos = nil
 	}
 	d.SLOs = slos
-	return d, nil
+	return d, e.addFound(ctx, d)
 }
 
 func (e *Engine) digestTable(ctx context.Context, t *tableSet, from, to time.Time) (DigestTable, error) {
@@ -285,6 +288,7 @@ func (d *Digest) Lines() []string {
 			}
 			out = append(out, line)
 		}
+		out = append(out, foundLines(t.Found)...)
 		if t.Deploys > 0 {
 			out = append(out, "  "+plural(int64(t.Deploys), "target change")+" (deploys, scaling or failing health checks)")
 		}

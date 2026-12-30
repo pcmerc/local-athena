@@ -122,6 +122,9 @@ body {
 .live.has-alerts:hover { border-color: var(--accent); }
 .live-wrap { position: relative; flex: none; }
 .pop.right { left: auto; right: 0; width: calc(400px * var(--ts)); }
+.events-list details.what summary { cursor: pointer; }
+.events-list details.what summary .sub { padding-left: 1.1em; }
+.events-list.calm { max-height: none; margin: 4px 0 0; padding-left: 12px; }
 .events-list li.firing .what { color: var(--danger); font-weight: 600; }
 .events-list li.silenced .what { color: var(--muted); }
 .events-list li.firing.silenced .what { color: var(--text); }

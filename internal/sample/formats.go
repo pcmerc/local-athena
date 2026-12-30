@@ -32,6 +32,7 @@ type request struct {
 	agent    string
 	bytes    int
 	incident bool
+	tls      tlsPrint // its own, where it isn't its user agent's
 }
 
 // newRequest draws a request the way line does for ALB: on the last day's
@@ -421,9 +422,36 @@ var countries = []string{"US", "DE", "JP", "GB", "BR"}
 // is what ruleGroupList holds.
 func wafJSON(r *rand.Rand, ts time.Time, q request, country, action, rule, ruleType, labels, groups, requestID string) string {
 	uri, args, _ := strings.Cut(q.path, "?")
-	return fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d","terminatingRuleId":"%s","terminatingRuleType":"%s","action":"%s","terminatingRuleMatchDetails":[],"httpSourceName":"ALB","httpSourceId":"%s-%s","ruleGroupList":[%s],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[],"requestHeadersInserted":null,"responseCodeSent":null,"httpRequest":{"clientIp":"%s","country":"%s","headers":[{"name":"Host","value":"shop.example.com"},{"name":"User-Agent","value":"%s"}],"uri":"%s","args":"%s","httpVersion":"HTTP/1.1","httpMethod":"%s","requestId":"%s"}%s,"ja3Fingerprint":"%032x"}`,
+	random := fmt.Sprintf("%032x", r.Uint64())
+	tls, ok := agentTLS[q.agent]
+	if q.tls != (tlsPrint{}) {
+		tls, ok = q.tls, true
+	}
+	switch {
+	case !ok: // a health check, over plain HTTP
+		tls = tlsPrint{}
+	case tls.ja3 == "": // Chrome offers what it can do in another order each time
+		tls.ja3 = random
+	}
+	prints := ""
+	if tls.ja4 != "" {
+		prints = fmt.Sprintf(`,"ja3Fingerprint":"%s","ja4Fingerprint":"%s"`, tls.ja3, tls.ja4)
+	}
+	return fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d","terminatingRuleId":"%s","terminatingRuleType":"%s","action":"%s","terminatingRuleMatchDetails":[],"httpSourceName":"ALB","httpSourceId":"%s-%s","ruleGroupList":[%s],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[],"requestHeadersInserted":null,"responseCodeSent":null,"httpRequest":{"clientIp":"%s","country":"%s","headers":[{"name":"Host","value":"shop.example.com"},{"name":"User-Agent","value":"%s"}],"uri":"%s","args":"%s","httpVersion":"HTTP/1.1","httpMethod":"%s","requestId":"%s"}%s%s}`,
 		ts.UnixMilli(), region, account, webACL, rule, ruleType, action, account, lb, groups, q.client, country, q.agent, uri, args, q.verb,
-		requestID, labels, r.Uint64())
+		requestID, labels, prints)
+}
+
+// tlsPrint is the TLS fingerprint of a client, as AWS WAF logs it.
+type tlsPrint struct{ ja4, ja3 string }
+
+// agentTLS are the sample's clients', by user agent.
+var agentTLS = map[string]tlsPrint{
+	agents[0]: {"t13d2014h2_a09f3c656075_14788d8d241b", "773906b0efdefa24a7f2b8eb6985bf37"},
+	agents[1]: {"t13d1516h2_8daaf6152771_02713d6af862", ""},
+	agents[2]: {"t13d2014h2_a09f3c656075_e42f34c56612", "773906b0efdefa24a7f2b8eb6985bf37"},
+	agents[3]: {"t13d3112h2_e8f1e7e78f70_6bebaf5329ac", "0149f47eabf9a20d0893e2a44e5a6323"},
+	agents[5]: {"t13d1812h1_85036bcba153_375ca2c5e164", "8d9f7747675e24454cd9b7ed35c58707"},
 }
 
 // mix64 scrambles x (splitmix64's finalizer): a number for choices that

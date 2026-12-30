@@ -198,7 +198,7 @@ func TestColumnsAndBatch(t *testing.T) {
 		// a firewall event whole.
 		"request_cookie": Remove, "response_cookie": Remove, "request_headers": Remove, "response_headers": Remove, "event_json": Remove,
 		"httprequest": Remove, "status": Text, "requests": Text, "source_file": Source, "actor": Person,
-		"certificate": Person, "top_certificate": Person, "top_client": Client, "message": Message, "pattern": Message, "warning_before": Message,
+		"fingerprint": Fingerprint, "certificate": Person, "top_certificate": Person, "top_client": Client, "message": Message, "pattern": Message, "warning_before": Message,
 	} {
 		if got := ColumnRole(col); got != want {
 			t.Errorf("ColumnRole(%q) = %v, want %v", col, got, want)
@@ -214,7 +214,12 @@ func TestColumnsAndBatch(t *testing.T) {
 		{Filter: "user_agent", Value: "curl/8.7.1"},
 		{Filter: "path", Value: "/orders/7?x=1"},
 		{Column: "status", Value: "502"},
+		{Column: "fingerprint", Value: "t13d1713h1_5b57614c22b0_eca864cca44a"},
+		{Filter: "fingerprint", Value: "t13d1713h1_5b57614c22b0_eca864cca44a"},
 	})
+	if fp := out[8]; !strings.HasPrefix(fp, "tls-") || out[9] != fp {
+		t.Errorf("A fingerprint is %q, in a filter %q", fp, out[9])
+	}
 	tl := r.Value(Target, "10.0.1.52:8080")
 	cl := r.Value(Client, "198.51.100.7")
 	want := []string{"deploy: +" + tl, tl, cl, cl + " scanned", Removed, r.AgentLabel("curl/8.7.1"), "/orders/{n}", "502"}

@@ -1639,7 +1639,7 @@
     const when = (s) => s ? fmtWhen(parseTs(s)) : "";
     const lasted = (s) => s < 60 ? `${Math.round(s)} s` : fmtSpan(Math.round(s / 60) * 60);
     const now = $("alerts-now");
-    now.replaceChildren(...[...alerts].sort((a, b) => b.firing - a.firing).map((a) => {
+    const row = (a) => {
       const how = a.error ? `can't check: ${a.error}` : a.firing ? (a.clearing ? `clearing, ${a.value || "too few to judge"}` : `since ${when(a.since)}: ${a.value || "too few to judge now"}`) +
         (a.peak && a.peak !== a.value ? ` · worst ${a.peak}` : "") : a.value ? `ok: ${a.value}` : "not enough requests to judge";
       const li = el("li", { class: (a.firing ? "firing" : "") + (a.silenced ? " silenced" : "") }, el("span", { class: "what" }, `${a.rule} on ${a.table}`,
@@ -1650,7 +1650,18 @@
         title: "Look for it in the logs, and choose what to hide", onclick: () => openHide("") }));
       if (isOwner()) li.append(silenceMenu(`Silence ${a.rule} on ${a.table}`, { rule: a.rule, table: a.table }));
       return li;
-    }));
+    };
+    // What security turned on and has nothing to say is one row a table.
+    const calm = (a) => a.security && !a.firing && !a.error && !a.silenced;
+    const open = new Set([...now.querySelectorAll("details[open]")].map((d) => d.dataset.table));
+    const rows = [...alerts].sort((a, b) => b.firing - a.firing).filter((a) => !calm(a)).map(row);
+    for (const table of new Set(alerts.filter(calm).map((a) => a.table))) {
+      const of = alerts.filter((a) => calm(a) && a.table === table);
+      if (of.length === 1) { rows.push(row(of[0])); continue; }
+      rows.push(el("li", {}, el("details", { class: "what", "data-table": table, ...(open.has(table) ? { open: "" } : {}) }, el("summary", { text: `security on ${table}` },
+        el("span", { class: "sub", text: `ok: ${of.length} rules, none firing` })), el("ul", { class: "events-list calm" }, ...of.map(row)))));
+    }
+    now.replaceChildren(...rows);
     if (!alerts.length) now.append(el("li", { class: "none", text: "No rules: start with --alert." }));
     const list = $("alerts-history");
     list.replaceChildren(...hist.map((h) => el("li", { class: (h.end ? "" : "firing") + (h.silenced ? " silenced" : "") },
@@ -1877,7 +1888,7 @@
     domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener",
     service: "Service", event: "Call", actor: "Who", region: "Region", error: "Error",
     level: "Level", function: "Function", stream: "Log stream", pattern: "Message", request: "Request ID",
-    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC", tag: "Tag", next_hop: "Next hop", cluster: "Cluster", namespace: "Namespace", pod: "Pod" };
+    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC", tag: "Tag", next_hop: "Next hop", cluster: "Cluster", namespace: "Namespace", pod: "Pod", fingerprint: "TLS fingerprint" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   // What a board calls a filter others use for something else.
@@ -1925,7 +1936,7 @@
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
     "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype", "listener",
-    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc", "tag", "next_hop", "cluster", "namespace", "pod"];
+    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc", "tag", "next_hop", "cluster", "namespace", "pod", "fingerprint"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -2379,11 +2390,13 @@
   const btBtn = $("dash-backtest"), btPop = $("bt-pop");
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
-  const BT_EXAMPLES = ["5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
+  const BT_EXAMPLES = ["security", "5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
     "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "repeat", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+  // The logs security has rules for, besides HTTP ones.
+  const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
-    waf: ["waf blocked>10%", "waf anomaly", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
+    waf: ["waf blocked>10%", "waf anomaly", "waf rotating", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
     vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "vpc scans", "vpc scans:inside", "vpc knownbad>0", "cost>2/h", "vpc stale>1h"],
     tgw: ["tgw lost>1%", "tgw anomaly", "tgw blackhole>0", "tgw noroute>10/1h", "tgw scans", "tgw scans:inside", "tgw knownbad>0", "tgw stale>1h", "tgw availability=99.9%"],
     netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw scans", "netfw scans:inside", "netfw knownbad>0", "netfw stale>1h"],
@@ -2397,7 +2410,7 @@
   // A rule or an objective can be for what the filters keep to, if they are
   // of these (internal/engine/slopart.go); btPart is that, or "", with what
   // the rule or objective says of it after.
-  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag", "cluster", "namespace", "pod", "label"];
+  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag", "cluster", "namespace", "pod", "label", "fingerprint"];
   function btPart(kind, what) {
     const f = dash.filter, keys = Object.keys(f);
     if (!what || !keys.length || keys.some((k) => !SLO_PARTS.includes(k) && !(k === "path" && !kind) || /["\p{Cc}]/u.test(f[k]))) return "";
@@ -2427,12 +2440,12 @@
     dl.replaceChildren();
     const kind = btBoard();
     $("bt-rule").placeholder = kind ? BT_BOARD_EXAMPLES[kind][0] : "5xx>2%";
-    $("bt-takes").textContent = kind ? `(as --alert or --slo takes it, starting with ${kind}, or unhidden)` : "(as --alert or --slo takes it)";
+    $("bt-takes").textContent = kind ? `(as --alert or --slo takes it, starting with ${kind}, or ${SECURITY_KINDS.includes(kind) ? "security or " : ""}unhidden)` : "(as --alert or --slo takes it)";
     const parts = btParts(kind);
-    for (const r of [...parts, ...((info && info.rules) || []), ...(kind ? [...BT_BOARD_EXAMPLES[kind], "unhidden"] : BT_EXAMPLES)]) {
+    for (const r of [...parts, ...((info && info.rules) || []), ...(kind ? [...(SECURITY_KINDS.includes(kind) ? ["security"] : []), ...BT_BOARD_EXAMPLES[kind], "unhidden"] : BT_EXAMPLES)]) {
       // Only rules that watch these logs: on a board, those of its kind.
       const of = Object.keys(BT_BOARD_EXAMPLES).find((k) => r.startsWith(k + " ")) || "";
-      if (seen.has(r) || of !== kind && !(COST_FORMATS.includes(kind) && r.startsWith("cost")) && !r.startsWith("unhidden")) continue;
+      if (seen.has(r) || of !== kind && !(COST_FORMATS.includes(kind) && r.startsWith("cost")) && !r.startsWith("unhidden") && r !== "security") continue;
       seen.add(r);
       dl.append(el("option", { value: r }));
     }
@@ -4249,7 +4262,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       r.forEach((v, i) => {
         if (!shown[i]) return;
         const t = (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !isID(res.columns[i]) ? fmtInt(v) : String(v)) : String(v));
-        const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
+        const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t !== "" ? t : res.columns[i] === "looks_like" ? "–" : "(empty)" });
         if (res.columns[i] === "risk" && v != null) td.replaceChildren(riskTag(Number(v)));
         if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
         if (t.length > 60) td.title = visible(t);
@@ -4795,6 +4808,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "countries", title: "Countries", key: "country", hint: "Where the requests came from, as the WAF saw it" },
       { id: "clients", title: "Top clients", key: "client_ip", wide: true, wrap: "user_agent",
         hint: "The clients blocked most, then the busiest. Click one to see only its requests." },
+      { id: "fingerprints", title: "TLS fingerprints", key: "fingerprint", wide: true, bar: "requests",
+        hint: "How each client opens its connections (JA4, or JA3 in older logs): the same for everyone with the same software, and it stays the same when a bot changes address. First those that look like a bot doing so. changes address: blocked or probing at several addresses, and let through from others. claims several browsers: many addresses with a few requests each for one page, that say they are different browsers though one program opened them all. The others are the busiest, mostly people's browsers. says_it_is: what its user agents say, which a bot makes up. Click one to see its addresses in Top clients. An AWS WAF rule can block a fingerprint, for everyone who has it: try it in Count first.",
+        empty: () => "No request in this range has a TLS fingerprint. AWS WAF logs it for CloudFront and load balancers." },
       { id: "labels", title: "Labels", key: "label",
         hint: "Labels rules added to requests, such as a managed rule group's findings. Click one to see only those requests.",
         empty: () => "No rule added a label in this range." },

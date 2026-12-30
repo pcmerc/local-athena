@@ -19,9 +19,54 @@ const (
 	intruderInst = "i-0badc0ffee0000001"
 )
 
+// And to the WAF's: a bot that tries logins from one address after another,
+// each until it is blocked, and one that reads the search from many more,
+// a request or two each, as three different browsers.
+const (
+	rotatorAt    = 2*time.Hour + 20*time.Minute
+	rotatorIPs   = 36
+	rotatorLet   = 8 // requests of each let through, and
+	rotatorStop  = 4 // ...then blocked
+	readerAt     = 3*time.Hour + 10*time.Minute
+	readerIPs    = 90
+	firefoxAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0"
+)
+
+var (
+	rotatorTLS = tlsPrint{"t13d1713h1_5b57614c22b0_eca864cca44a", "b32309a26951912be7dba376398abc3b"}
+	readerTLS  = tlsPrint{"t13d1311h1_f57a46bbacb6_ab7e3b40a677", "3fed133de60c35724739b913924b6c24"}
+)
+
+func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
+	const each = rotatorLet + rotatorStop
+	at := make([]time.Time, rotatorIPs*each+readerIPs*3/2)
+	for i := range at {
+		if i < rotatorIPs*each {
+			at[i] = day.Add(rotatorAt + time.Duration(i)*5*time.Second)
+		} else {
+			at[i] = day.Add(readerAt + time.Duration(i-rotatorIPs*each)*20*time.Second)
+		}
+	}
+	return at, func(i int) string {
+		who, action, rule, ruleType := i/each, "ALLOW", "Default_Action", "REGULAR"
+		q := request{verb: "POST", path: "/api/login", agent: agents[1], tls: rotatorTLS}
+		if i%each >= rotatorLet {
+			action, rule, ruleType = "BLOCK", "RateLimitLogin", "RATE_BASED"
+		}
+		if i >= rotatorIPs*each {
+			n := i - rotatorIPs*each
+			who, action, rule, ruleType = 100+n%readerIPs, "ALLOW", "Default_Action", "REGULAR"
+			q = request{verb: "GET", path: fmt.Sprintf("/api/search?q=shoes&page=%d", n+1), agent: []string{agents[1], agents[0], firefoxAgent}[n%3], tls: readerTLS}
+		}
+		q.client = fmt.Sprintf("198.18.%d.%d", who, 1+who*37%250)
+		return wafJSON(r, at[i], q, countries[who%len(countries)], action, rule, ruleType, "", "", fmt.Sprintf("1-%08x-%024x", at[i].Unix(), r.Uint64()))
+	}
+}
+
 // intruders are the formats that have it, and the lines: when each is of,
 // and what it says.
 var intruders = map[string]func(r *rand.Rand, day time.Time) (stamps []time.Time, line func(i int) string){
+	"waf": wafIntruders,
 	"vpc": func(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 		at := make([]time.Time, 3*scanPorts) // three servers' first ports and some more, in nine minutes
 		for i := range at {
