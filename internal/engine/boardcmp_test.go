@@ -185,7 +185,7 @@ func TestBoardCompareOnSamples(t *testing.T) {
 					t.Fatalf("%s: %s: %v", l.Title, raw, err)
 				}
 				var n int64
-				if err := e.db.QueryRowContext(ctx, "SELECT count(*) FROM "+name+" WHERE "+strings.Join(append([]string{"time >= " + tsLiteral(at), "time < " + tsLiteral(at.Add(2*time.Hour))}, sc.conds...), " AND ")).Scan(&n); err != nil {
+				if err := e.db.QueryRowContext(ctx, "SELECT "+countOf(kind)+" FROM "+name+" WHERE "+strings.Join(append([]string{"time >= " + tsLiteral(at), "time < " + tsLiteral(at.Add(2*time.Hour))}, sc.conds...), " AND ")).Scan(&n); err != nil {
 					t.Fatal(err)
 				}
 				if got := col(t, res, 0, c.Unit+" after"); got != fmt.Sprint(n) {

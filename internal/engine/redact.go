@@ -58,6 +58,11 @@ func ColumnRole(name, typ string) redact.Role {
 	if strings.EqualFold(name, "event") && nestedType.MatchString(strings.TrimSpace(typ)) {
 		return redact.Remove
 	}
+	// A GuardDuty finding's resource and what happened to it, whole. Other
+	// columns called so are names.
+	if strings.EqualFold(typ, "JSON") && (strings.EqualFold(name, "resource") || strings.EqualFold(name, "service")) {
+		return redact.Remove
+	}
 	return redact.ColumnRole(name)
 }
 
@@ -264,8 +269,12 @@ func (e *Engine) unlabel(ctx context.Context, t string, spec *logformat.Dash, bo
 			{&f.UserAgent, redact.Agent, spec.UserAgent, "user agent"},
 		}
 	} else {
+		client := board.client
+		if board.clients != "" {
+			client = eachIn(board.clients)
+		}
 		fields = []field{
-			{&f.ClientIP, redact.Client, board.client, "client"},
+			{&f.ClientIP, redact.Client, client, "client"},
 			{&f.UserAgent, redact.Agent, board.ua, "user agent"},
 			{&f.Dest, redact.Addr, board.filters["dest"], "destination"},
 			{&f.Actor, redact.Person, board.filters["actor"], "caller"},
@@ -292,6 +301,9 @@ func (e *Engine) unlabel(ctx context.Context, t string, spec *logformat.Dash, bo
 	return f, nil
 }
 
+// eachIn is a list column's values, a row each.
+func eachIn(list string) string { return "unnest(" + list + ")" }
+
 func labelPrefix(r redact.Role) string {
 	switch r {
 	case redact.Client:
@@ -305,10 +317,10 @@ func labelPrefix(r redact.Role) string {
 }
 
 // findLabel finds the value of col in t, in [from, to), that role labels
-// l; "" if none does.
+// l; "" if none does. For a column with a list of them col is eachIn(it).
 func (e *Engine) findLabel(ctx context.Context, t, col string, role redact.Role, l string, from, to time.Time) (string, error) {
-	q := fmt.Sprintf("SELECT DISTINCT CAST(%s AS VARCHAR) FROM %s WHERE time >= %s AND time < %s AND %s IS NOT NULL",
-		col, t, tsLiteral(from), tsLiteral(to), col)
+	q := fmt.Sprintf("SELECT DISTINCT CAST(v AS VARCHAR) FROM (SELECT %s AS v FROM %s WHERE time >= %s AND time < %s) WHERE v IS NOT NULL",
+		col, t, tsLiteral(from), tsLiteral(to))
 	rows, err := e.db.QueryContext(ctx, q)
 	if err != nil {
 		if ctx.Err() != nil {

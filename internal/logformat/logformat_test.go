@@ -56,7 +56,7 @@ func TestPeers(t *testing.T) {
 		for _, c := range f.Columns {
 			has[c.Name] = true
 		}
-		for _, c := range append(append([]string(nil), p.Columns...), p.Text) {
+		for _, c := range append(append(append([]string(nil), p.Columns...), p.Lists...), p.Text, p.Each) {
 			if c != "" && !has[c] {
 				t.Errorf("%s: no column %s", f.Name, c)
 			}

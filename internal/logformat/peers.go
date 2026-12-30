@@ -5,12 +5,32 @@ package logformat
 type Peers struct {
 	// Columns hold an address each: the client's, or either end of a flow.
 	Columns []string
+	// Lists hold any number of them each.
+	Lists []string
 	// Text, if set, is a column of free text to find the address in, for
 	// logs that don't keep it in a column of its own (CloudWatch messages).
 	Text string
 	// Summary is the select list for a short row: time first.
 	Summary string
+	// Each, if set, is the column that says which rows are of one thing,
+	// the newest of them how it is now: a finding and its updates.
+	Each string
 }
+
+// Ways are p's columns one at a time.
+func (p *Peers) Ways() []Peers {
+	var out []Peers
+	for _, c := range p.Columns {
+		out = append(out, Peers{Columns: []string{c}})
+	}
+	for _, l := range p.Lists {
+		out = append(out, Peers{Lists: []string{l}})
+	}
+	return out
+}
+
+// Name is the column of one of the Ways.
+func (p Peers) Name() string { return append(append([]string(nil), p.Columns...), p.Lists...)[0] }
 
 // peers are the formats whose rows aren't requests to trace, or that name
 // more addresses than the client.
@@ -33,6 +53,8 @@ var peers = map[string]Peers{
 		Summary: "time, vpc_id, query_name, query_type, rcode, answers, srcaddr, firewall_rule_action"},
 	"cloudtrail": {Columns: []string{"sourceipaddress"},
 		Summary: "time, eventsource, eventname, awsregion, errorcode, useragent"},
+	"guardduty": {Columns: []string{"local_ip"}, Lists: []string{"remote_ips"}, Each: "id",
+		Summary: "time, severity_level, type, title, resource_type, resource_id, actor, events, first_seen, last_seen, direction, local_port, api, domain, object_key, archived"},
 	"cloudwatch": {Text: "message",
 		Summary: "time, log_group, log_stream, message"},
 }

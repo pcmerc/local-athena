@@ -16,7 +16,8 @@ import (
 // into (taking.go, gotin.go, traps.go, steady.go, smuggling.go): record
 // after record, far more than the others, a login after many that failed, a
 // trap path, page after page at an even pace, requests that could smuggle
-// another; and by where they are from: an address on a known-bad list.
+// another; and by where they are from: an address on a known-bad list, or in
+// one of GuardDuty's findings (guardclient.go).
 //
 // Each gets a risk score, 0 to 100, which the list is in the order of: what
 // it did, whether any of it worked, and on how many other days it was
@@ -88,6 +89,8 @@ type suspectOpts struct {
 	// past: the record of the days clients were flagged on is there to
 	// look in. record makes the query what that record keeps of a day.
 	past, record bool
+	// guard is the table of GuardDuty's findings, "" without one.
+	guard string
 }
 
 // taking adds what a client of t took or got into to what the suspicious
@@ -109,7 +112,8 @@ func (o *suspectOpts) taking(e *Engine, t *tableSet) {
 func (e *Engine) suspectOpts(export bool, limit int) suspectOpts {
 	allow, _ := e.allowList()
 	o := suspectOpts{geo: e.geoDB() != nil, crawlers: e.crawlers(), clouds: e.clouds(), waf: e.wafTable(),
-		export: export, limit: limit, allow: allow, listed: e.listedSQL("client_ip"), past: !e.opts.Lazy}
+		export: export, limit: limit, allow: allow, listed: e.listedSQL("client_ip"), past: !e.opts.Lazy,
+		guard: e.guardTable()}
 	if e.knownBad() {
 		o.bad = "ip_known_bad(client_ip)"
 	}
@@ -219,6 +223,19 @@ blocked AS (
          CASE WHEN smuggles > 0 THEN format('{} {} that could smuggle another', smuggles, CASE WHEN smuggles = 1 THEN 'request' ELSE 'requests' END) END` + take.why
 		if o.parts {
 			geoCols += ",\n       smuggles"
+		}
+	}
+	if o.guard != "" {
+		cte, join, why, kinds, serious, lesser := o.guardParts()
+		take.cte, take.join, take.why, take.kinds = cte+take.cte, join+take.join, why+take.why, kinds+take.kinds
+		take.serious, take.lesser = take.serious+serious, take.lesser+lesser
+		if o.scan {
+			flaggedIf += fmt.Sprintf(" OR guard_severity >= %d", guardSerious)
+		} else {
+			flaggedIf += " OR guard_severity IS NOT NULL"
+		}
+		if o.parts {
+			geoCols += ",\n       guard_type, guard_level"
 		}
 	}
 	// The score, and what the record adds to it.

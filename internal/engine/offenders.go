@@ -127,7 +127,7 @@ func (r *recordState) forget() {
 // it. So do the allowlist's entries for a whole client, who is left out
 // where the record is read.
 func (e *Engine) recordSignature(t *tableSet, allow *allowlist.List) string {
-	parts := []string{recordVersion, e.opts.Routes.Signature(), fmt.Sprint(e.crawlers(), e.clouds(), e.knownBad(), e.wafTable() != ""),
+	parts := []string{recordVersion, e.opts.Routes.Signature(), fmt.Sprint(e.crawlers(), e.clouds(), e.knownBad(), e.wafTable() != "", e.guardTable() != ""),
 		e.trapSQL(), e.loginSQL(t)}
 	if allow != nil {
 		for _, i := range allow.Partial {

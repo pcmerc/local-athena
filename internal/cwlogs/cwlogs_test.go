@@ -828,3 +828,12 @@ func TestInFolder(t *testing.T) {
 		}
 	}
 }
+
+// A log group EventBridge sends GuardDuty's findings to is read as those.
+func TestGuardDutyGroup(t *testing.T) {
+	msg := `{"version":"0","id":"ev-1","detail-type":"GuardDuty Finding","source":"aws.guardduty","account":"123456789012","time":"2026-12-10T10:59:30Z","region":"us-east-1","resources":[],"detail":{"schemaVersion":"2.0","accountId":"123456789012","region":"us-east-1","partition":"aws","id":"f1","arn":"arn:aws:guardduty:us-east-1:123456789012:detector/d1/finding/f1","type":"Recon:EC2/Portscan","severity":5,"createdAt":"2026-12-10T10:50:00.000Z","updatedAt":"2026-12-10T10:59:00.000Z","resource":{"resourceType":"Instance"},"service":{"count":1}}}`
+	f := tell([]event{{msg: msg}, {msg: msg}})
+	if f == nil || f.Name != "guardduty" || !f.Matches(msg) || !plainLine(msg) {
+		t.Errorf("told as %v", f)
+	}
+}

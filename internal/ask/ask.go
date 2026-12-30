@@ -341,11 +341,12 @@ var answerSchema = map[string]any{
 	"additionalProperties": false,
 }
 
-const instructions = `You write SQL for local-athena, a tool that queries web server and AWS logs (load balancers, CloudFront, S3, WAF, VPC Flow Logs, CloudTrail and others) on the person's own machine with DuckDB. You get a question in plain English and the schema of what is loaded: tables, columns with their types and what they hold, and the extra SQL functions. You don't see any rows.
+const instructions = `You write SQL for local-athena, a tool that queries web server and AWS logs (load balancers, CloudFront, S3, WAF, VPC Flow Logs, CloudTrail, GuardDuty findings and others) on the person's own machine with DuckDB. You get a question in plain English and the schema of what is loaded: tables, columns with their types and what they hold, and the extra SQL functions. You don't see any rows.
 
 Write one read-only query (SELECT or WITH) in DuckDB's dialect that answers the question, using only the tables, columns and functions listed. Some guidance:
 - Times are UTC, in TIMESTAMP columns (time, in most tables). Logs are often hours or days old, so take "now", "today", "the last hour" and the like from the newest entry, for example time > (SELECT max(time) FROM alb_logs) - INTERVAL 1 HOUR, rather than from now() or current_date.
 - Prefer the table the person is looking at, unless the question is about another kind of log.
+- guardduty_findings has a finding again each time GuardDuty updated it: count(DISTINCT id), or keep each id's newest row, to count findings.
 - Tables whose names end in _errors hold lines that couldn't be parsed; events holds marks on the charts (deploys and other events).
 - When the query lists rows, end it with LIMIT 100 unless the question asks for a number. Give columns short, readable names.
 - Integer division with / gives a decimal in DuckDB; use // for whole numbers. round(x, 1) for percentages.

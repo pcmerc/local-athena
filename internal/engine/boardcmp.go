@@ -66,6 +66,7 @@ var compareLists = map[string][]struct {
 	"alb-conn":   {{"error", "Why handshakes failed", false}, {"client_ip", "Clients", false}},
 	"alb-health": {{"target", "Targets", true}, {"error", "Why checks failed", false}},
 	"cloudtrail": {{"event", "Calls", false}, {"actor", "Who called", false}},
+	"guardduty":  {{"event", "Kinds of finding", false}, {"client_ip", "Addresses in them", false}},
 	"cloudwatch": {{"pattern", "Errors and warnings", false}, {"function", "Functions", true}},
 }
 
@@ -103,8 +104,8 @@ func (e *Engine) compareBoard(ctx context.Context, sc *dashScope, out *DeployCom
 
 	fields := strings.NewReplacer("{path}", e.pathSQL(b.path), "{group}", b.group, "{bad}", bad.sql, "{zone}", parentZone)
 	// Filled last, so a filter's value is never read as a placeholder.
-	fill := strings.NewReplacer("{t}", t, "{where}", where, "{prev_where}", where, "{at}", tsLiteral(at),
-		"{cur}", fmt.Sprintf("(time >= %s)", tsLiteral(at)))
+	cur := fmt.Sprintf("(time >= %s)", tsLiteral(at))
+	fill := strings.NewReplacer("{t}", onePer(b.kind, t, span, cur), "{where}", where, "{prev_where}", where, "{at}", tsLiteral(at), "{cur}", cur)
 	q := func(s string) string { return fill.Replace(fields.Replace(s)) }
 
 	asked := ctx
@@ -168,13 +169,13 @@ func (e *Engine) compareBoard(ctx context.Context, sc *dashScope, out *DeployCom
 			newErrs, err = e.errorsIn(ctx, t, at, to, true, freshLimit, conds, args...)
 			return err
 		})
-	case "cloudtrail":
+	case "cloudtrail", "guardduty":
 		run("findings", func() (err error) {
-			found, err = e.findingsIn(ctx, t, at, to, freshLimit, conds, args...)
+			found, err = e.findingsIn(ctx, b.kind, t, at, to, freshLimit, conds, args...)
 			return err
 		})
 		run("findings before", func() (err error) {
-			foundBefore, err = e.findingsIn(ctx, t, from, at, freshLimit, conds, args...)
+			foundBefore, err = e.findingsIn(ctx, b.kind, t, from, at, freshLimit, conds, args...)
 			return err
 		})
 	}
@@ -219,7 +220,7 @@ func (e *Engine) compareSides(ctx context.Context, kind, t, where string, args s
 		lat = "(" + tm.sql + ")"
 	}
 	timed := " FILTER (WHERE " + lat + " >= 0)"
-	cols := []string{"time < " + tsLiteral(at), "count(*)", "count(" + lat + ")" + timed,
+	cols := []string{"time < " + tsLiteral(at), countOf(kind), "count(" + lat + ")" + timed,
 		"quantile_cont(" + lat + ", 0.50)" + timed, "quantile_cont(" + lat + ", 0.95)" + timed, "quantile_cont(" + lat + ", 0.99)" + timed}
 	for i := range b.plain() {
 		m := &b.metrics[i]

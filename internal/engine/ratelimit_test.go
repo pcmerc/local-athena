@@ -434,3 +434,190 @@ func TestRateLimitRoutes(t *testing.T) {
 		}
 	}
 }
+
+const rateChrome, rateFirefox, rateStuffer = "t13d1516h2_aaaaaaaaaaaa_000000000001", "t13d1715h2_bbbbbbbbbbbb_000000000002", "t13d1713h1_cccccccccccc_000000000003"
+
+// A bot that drives a real browser from an address a request: none of them
+// asks for much, and its fingerprint does.
+func TestRateLimitPrints(t *testing.T) {
+	var reqs []wafReq
+	for m := range 180 { // people sign in at any time
+		reqs = append(reqs, wafReq{min: m, ip: fmt.Sprintf("192.0.2.%d", 1+m%60), fp: rateChrome, ua: uaChrome, path: "/login"},
+			wafReq{min: m, ip: fmt.Sprintf("192.0.2.%d", 1+m%60), fp: rateChrome, ua: uaChrome, path: "/home"})
+		if m%3 == 0 {
+			reqs = append(reqs, wafReq{min: m, ip: fmt.Sprintf("192.0.3.%d", 1+m%20), fp: rateFirefox, ua: uaFirefox, path: "/login"})
+		}
+	}
+	for i := range 600 { // 60 a minute from 100 to 109
+		reqs = append(reqs, wafReq{min: 100 + i/60, ip: fmt.Sprintf("198.51.%d.%d", 100+i/250, 1+i%250), fp: rateChrome, ua: uaChrome, path: "/login"})
+	}
+	reqs = append(reqs, wafReq{min: 5, ip: "192.0.2.250", ua: "curl/8", path: "/login"}) // over plain HTTP
+	e := load(t, Options{Source: wafLogsOf(t, reqs)})
+	ctx := context.Background()
+	ask := func(req RateLimitRequest) *RateLimit {
+		t.Helper()
+		req.Last = -1
+		r, err := e.RateLimit(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := ask(RateLimitRequest{Page: "/login"}); r.By != "address" || fmt.Sprint(r.Bys) != "[address fingerprint]" || r.Flagged.Over+r.Apart.Over != 0 || r.Prints != nil {
+		t.Errorf("by address it finds something: %+v", r)
+	}
+	r := ask(RateLimitRequest{By: "fingerprint"})
+	// Five a stretch of 5 minutes is what people make with one browser, so
+	// the limit is twice that, the lowest AWS takes.
+	if r.Page != "/login" || r.Print != "JA4" || r.Suggested != 10 || r.Limit != 10 || r.Normal.Busiest != 5 || r.NormalPrints != 2 || r.NoPrint != 1 || len(r.Prints) != 2 {
+		t.Fatalf("%+v", r)
+	}
+	p := r.Prints[0]
+	if p.Fingerprint != rateChrome || p.Requests != 780 || p.Usual != 5 || p.Normal != 5 || p.Bursts != 2 || p.Busiest < 300 || p.OverRequests < 590 || p.OverOthers != p.OverRequests || p.Says != "Chrome" ||
+		p.Minutes < 10 || p.Minutes > 15 || !strings.HasPrefix(p.OverFrom, "2026-12-15T11:40:") || p.OverTo < p.OverFrom {
+		t.Errorf("%+v", p)
+	}
+	if q := r.Prints[1]; q.Fingerprint != rateFirefox || q.OverRequests != 0 || q.OverFrom != "" || q.Bursts != 0 || q.Normal != 2 {
+		t.Errorf("%+v", q)
+	}
+	// Those of the burst are the bot's and people's, and about how many of
+	// people's is known.
+	if r.Apart.OverRequests != p.OverRequests || r.Normal.Over != 0 || r.Minutes != p.Minutes || r.People < 10 || r.People > 15 {
+		t.Errorf("%+v", r)
+	}
+	st := ruleOf(t, r).Statement.RateBasedStatement
+	if !strings.Contains(r.File.Text, `"AggregateKeyType": "CUSTOM_KEYS",
+      "CustomKeys": [
+        {
+          "JA4Fingerprint": {
+            "FallbackBehavior": "NO_MATCH"
+          }
+        }
+      ],`) || st.Limit != 10 || st.ScopeDownStatement["ByteMatchStatement"]["SearchString"] != "/login" || r.Name != "local-athena-rate-login-tls-2026-12-15" {
+		t.Errorf("%s %s", r.Name, r.File.Text)
+	}
+	if r = ask(RateLimitRequest{By: "fingerprint", Page: "/login", Limit: 5000}); r.Prints[0].OverRequests != 0 || r.Minutes != 0 || r.People != 0 || r.Apart.Over != 0 || ruleOf(t, r).Statement.RateBasedStatement.Limit != 5000 {
+		t.Errorf("nothing goes over 5000: %+v", r)
+	}
+	if r = ask(RateLimitRequest{By: "fingerprint", Page: "/home"}); r.Page != "/home" || r.Prints[0].Bursts != 0 || r.Apart.Addresses != 0 {
+		t.Errorf("another page: %+v", r)
+	}
+}
+
+// A bot that has its own fingerprint, whose addresses are flagged, says
+// nothing of what is normal, and neither does the allowlist's.
+func TestRateLimitPrintsFlagged(t *testing.T) {
+	reqs := people(rateChrome, uaChrome, 2, 60, 12, 0)
+	for i := range 900 {
+		do := ""
+		if i%4 == 0 {
+			do = "BLOCK"
+		}
+		reqs = append(reqs, wafReq{min: i % 50, ip: fmt.Sprintf("198.51.100.%d", 1+i%90), fp: rateStuffer, ua: uaChrome, path: "/p1", do: do})
+	}
+	for i := range 700 {
+		reqs = append(reqs, wafReq{min: i % 50, ip: "203.0.113.9", fp: rateFirefox, ua: "monitor/1", path: "/p1"})
+	}
+	allow := filepath.Join(t.TempDir(), "allow.txt")
+	if err := os.WriteFile(allow, []byte("203.0.113.9 # ours\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := allowlist.Open(allow, allowlist.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := load(t, Options{Source: wafLogsOf(t, reqs), Allowlist: f})
+	r, err := e.RateLimit(context.Background(), RateLimitRequest{DashboardRequest: DashboardRequest{Last: -1}, By: "fingerprint"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Page != "/p1" || r.Flagged.Addresses != 90 || r.Flagged.Requests != 900 || r.Known.Addresses != 1 || r.Known.OverRequests == 0 || r.Normal.Over != 0 || r.NormalPrints != 1 || r.People != 0 {
+		t.Errorf("%+v", r)
+	}
+	byPrint := map[string]RatePrint{}
+	for _, p := range r.Prints {
+		byPrint[p.Fingerprint] = p
+	}
+	if p := byPrint[rateStuffer]; p.LooksLike != "changes address" || p.Flagged != 90 || p.Normal != 0 || p.OverOthers != 0 || p.OverRequests == 0 {
+		t.Errorf("%+v", p)
+	}
+	if p := byPrint[rateChrome]; p.OverRequests != 0 || p.Normal == 0 || p.Normal*2 > r.Limit {
+		t.Errorf("%+v", p)
+	}
+	if ruleOf(t, r).Statement.RateBasedStatement.Limit != r.Suggested {
+		t.Errorf("%s", r.File.Text)
+	}
+}
+
+// TestRateLimitPrintsCounts holds that counting against the plain way.
+func TestRateLimitPrintsCounts(t *testing.T) {
+	rnd := rand.New(rand.NewSource(11))
+	var reqs []wafReq
+	at := map[string]map[int]int{}
+	for i := range 6 {
+		fp := fmt.Sprintf("t13d1516h2_aaaaaaaaaaaa_%012x", i)
+		at[fp] = map[int]int{}
+		for range 40 + rnd.Intn(200) {
+			m := rnd.Intn(20 + 30*i)
+			at[fp][m*60+len(reqs)/1000]++ // a millisecond each
+			reqs = append(reqs, wafReq{min: m, ip: fmt.Sprintf("192.0.%d.%d", i, 1+rnd.Intn(30)), fp: fp, ua: uaChrome, path: "/items/1"})
+		}
+	}
+	e := load(t, Options{Source: wafLogsOf(t, reqs)})
+	const limit = 14
+	for _, w := range RateWindows {
+		r, err := e.RateLimit(context.Background(), RateLimitRequest{DashboardRequest: DashboardRequest{Last: -1}, By: "fingerprint", Page: "/items/{n}", Window: w, Limit: limit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Prints) != len(at) {
+			t.Fatalf("%d s: %d fingerprints", w, len(r.Prints))
+		}
+		all := map[int]bool{}
+		for _, p := range r.Prints {
+			most, over, minutes := 0, 0, map[int]bool{}
+			for s, n := range at[p.Fingerprint] {
+				c := 0
+				for q, k := range at[p.Fingerprint] {
+					if q <= s && q > s-w {
+						c += k
+					}
+				}
+				if most = max(most, c); c > limit {
+					over += n
+					minutes[s/60], all[s/60] = true, true
+				}
+			}
+			if p.Busiest != int64(most) || p.OverRequests != int64(over) || p.Minutes != int64(len(minutes)) {
+				t.Errorf("%d s: %+v, want busiest %d, over %d in %d minutes", w, p, most, over, len(minutes))
+			}
+		}
+		if r.Minutes != int64(len(all)) {
+			t.Errorf("%d s: %d minutes, want %d", w, r.Minutes, len(all))
+		}
+	}
+}
+
+func TestRateLimitPrintsNone(t *testing.T) {
+	ctx := context.Background()
+	// Older logs have a JA3 alone, and some have neither.
+	e := load(t, Options{Source: wafLogsOf(t, people("ja3:0149f47eabf9a20d0893e2a44e5a6323", uaFirefox, 2, 20, 12, 0))})
+	r, err := e.RateLimit(ctx, RateLimitRequest{DashboardRequest: DashboardRequest{Last: -1}, By: "fingerprint"})
+	if err != nil || r.Print != "JA3" || !strings.Contains(r.File.Text, `"JA3Fingerprint"`) {
+		t.Errorf("%v %+v", err, r)
+	}
+	e = load(t, Options{Source: wafLogsOf(t, people("", uaFirefox, 2, 20, 12, 0))})
+	if r, err = e.RateLimit(ctx, RateLimitRequest{DashboardRequest: DashboardRequest{Last: -1}, By: "fingerprint", Page: "/p1"}); err != nil || r.File != nil || r.Page != "/p1" || !strings.Contains(r.NoFile, "TLS fingerprint") {
+		t.Errorf("%v %+v", err, r)
+	}
+	if _, err = e.RateLimit(ctx, RateLimitRequest{DashboardRequest: DashboardRequest{Last: -1}, By: "cookie"}); err == nil {
+		t.Error("by cookie was taken")
+	}
+	e = load(t, Options{Source: rateLogsOf(t, []rateReq{{ip: "192.0.2.1", url: "/login"}})})
+	if _, err = e.RateLimit(ctx, RateLimitRequest{DashboardRequest: DashboardRequest{Last: -1}, By: "fingerprint"}); err == nil || !strings.Contains(err.Error(), "AWS WAF") {
+		t.Errorf("ALB logs have no fingerprints: %v", err)
+	}
+	if r, err := e.RateLimit(ctx, RateLimitRequest{DashboardRequest: DashboardRequest{Last: -1}}); err != nil || fmt.Sprint(r.Bys) != "[address]" {
+		t.Errorf("%v %+v", err, r)
+	}
+}

@@ -145,6 +145,16 @@ var hideSpecs = func() map[string]hideSpec {
 			shown: strings.Fields(`eventversion eventtime eventsource service eventname awsregion errorcode requestid eventid eventtype
 				apiversion recipientaccountid sharedeventid vpcendpointid eventcategory`),
 		},
+		// A malicious file's key is a path like any other: hidden, it hides
+		// what else the finding says of it.
+		"guardduty": {
+			urls: []string{"object_key"},
+			kinds: cols(`path: object_key; call: resource service; refused: title description; url: request_uri; agent: user_agent;
+				addr: remote_ip local_ip; word: actor domain`),
+			custom: map[string]string{"remote_ips": `list_transform(remote_ips, lambda x: {addr}(x))`},
+			shown: strings.Fields(`schemaversion accountid region partition id arn type createdat updatedat severity_level action_type resource_role resource_type
+				resource_id access_key remote_country remote_org direction protocol api api_service errorcode threat_lists feature detector_id`),
+		},
 		"cloudwatch": {
 			kinds: cols("said: message; message: fields; word: log_stream"),
 			shown: strings.Fields("log_group event_id level request_id function_name platform_event"),

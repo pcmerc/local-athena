@@ -137,9 +137,13 @@ func TestBoardRulesOnSamples(t *testing.T) {
 			if b.fresh != "" {
 				add(b.fresh + "/24h")
 			}
-			add("anomaly")
-			for _, f := range b.anomalyFigures() {
-				add("anomaly:" + f + "/24h")
+			if b.noAnomaly == "" {
+				add("anomaly")
+				for _, f := range b.anomalyFigures() {
+					add("anomaly:" + f + "/24h")
+				}
+			} else if _, err := ParseAlertRule(kind + " anomaly"); err == nil || !strings.Contains(err.Error(), b.noAnomaly) {
+				t.Errorf("anomaly: %v", err)
 			}
 			e.opts.Alerts = rules
 			_ = e.checkAlerts(ctx, time.Now())

@@ -642,6 +642,35 @@ func TestRateLimitAPI(t *testing.T) {
 	}
 }
 
+func TestRateLimitByFingerprintAPI(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 3000, FilesPerDay: 2, Format: "waf", Scanners: true}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Open(engine.Options{Source: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := New(e)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { ts.Close(); e.Close() })
+	code, out := do(t, ts, "POST", "/api/ratelimit", s.Token, `{"last":-1,"by":"fingerprint","window":60,"page":"/api/search"}`)
+	if code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	file, _ := out["file"].(map[string]any)
+	if text := strings.Join(strings.Fields(fmt.Sprint(file["text"])), " "); out["by"] != "fingerprint" || fmt.Sprint(out["bys"]) != "[address fingerprint]" || len(out["prints"].([]any)) == 0 ||
+		!strings.Contains(text, `"AggregateKeyType": "CUSTOM_KEYS"`) || !strings.Contains(text, `"JA4Fingerprint": { "FallbackBehavior": "NO_MATCH" }`) || !strings.Contains(text, `"Count": {}`) {
+		t.Errorf("%v", out)
+	}
+	if code, out := do(t, ts, "POST", "/api/ratelimit", s.Token, `{"last":-1,"by":"moon"}`); code != 400 {
+		t.Errorf("by the moon: %d %v", code, out)
+	}
+}
+
 func TestBotRuleAPI(t *testing.T) {
 	_, plain := setup(t)
 	if code, _ := do(t, plain, "POST", "/api/botrule", "", `{}`); code != 403 {

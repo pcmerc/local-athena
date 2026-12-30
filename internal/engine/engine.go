@@ -39,7 +39,7 @@ import (
 var ErrCancelled = errors.New("query cancelled")
 
 // ErrNoLogs means the source holds no log files of a known format.
-var ErrNoLogs = errors.New("no log files (" + logformat.HTTPLogs + ", NLB, ALB connection, WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, CloudTrail or CloudWatch) found")
+var ErrNoLogs = errors.New("no log files (" + logformat.HTTPLogs + ", NLB, ALB connection, WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, CloudTrail, GuardDuty or CloudWatch) found")
 
 const (
 	filesTable = "_local_athena_files"

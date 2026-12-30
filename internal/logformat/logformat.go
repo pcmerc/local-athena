@@ -121,7 +121,7 @@ func (f *Format) Docs() map[string]string {
 
 // All lists the formats, in the order their tables are listed.
 var All = []*Format{ALB, ALBConnections, ALBHealthChecks, NLB, ELB, CloudFront, CloudFrontRealtime, S3, Web, APIGateway, VPCLattice, VPCLatticeResources, HAProxy, Envoy, Traefik, Cloudflare,
-	VPC, TransitGateway, WAF, NetworkFirewall, Resolver, CloudTrail, CloudWatch}
+	VPC, TransitGateway, WAF, NetworkFirewall, Resolver, CloudTrail, GuardDuty, CloudWatch}
 
 // HTTPLogs names the formats with an HTTP dashboard (a Dash), for messages.
 // CloudFront is both its standard and its real-time logs.
@@ -155,6 +155,8 @@ func ByName(name string) *Format {
 		name = "lattice-resource"
 	case "trail", "ct":
 		name = "cloudtrail"
+	case "gd", "guard-duty", "findings", "guardduty-findings":
+		name = "guardduty"
 	case "nginx", "apache", "httpd", "access":
 		name = "web"
 	case "apigateway", "api-gateway", "api":
@@ -244,7 +246,7 @@ func FromName(name string) *Format {
 
 // logSuffixes are the endings of files worth looking inside when their
 // name does not give their format away.
-var logSuffixes = []string{".log.gz", ".log", ".gz", ".json", ".json.gz", ".parquet"}
+var logSuffixes = []string{".log.gz", ".log", ".gz", ".json", ".json.gz", ".jsonl", ".parquet"}
 
 // IsCandidate reports whether a file may hold logs: a name only one
 // format uses, or a log-like extension. Hidden files never are.

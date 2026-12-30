@@ -6,7 +6,8 @@ browser. It reads Application,
 Network and Classic Load Balancer access logs, CloudFront standard and
 real-time logs, S3 server access logs, API Gateway and VPC Lattice access
 logs, VPC and Transit Gateway flow logs, AWS WAF, AWS Network Firewall, Route
-53 Resolver query logs and CloudTrail logs, and Nginx, Apache, HAProxy, Envoy (and Istio), Traefik and Cloudflare
+53 Resolver query logs, CloudTrail logs and [Amazon GuardDuty findings](#amazon-guardduty-findings), and
+Nginx, Apache, HAProxy, Envoy (and Istio), Traefik and Cloudflare
 logs too, and works out which is which by itself. It works like Athena, without the Glue table, partitions or per-query
 bill.
 
@@ -111,7 +112,8 @@ events go where they belong:
 
 - VPC and Transit Gateway flow logs (in their default formats), AWS WAF,
   Route 53 Resolver query logs, Network Firewall, API Gateway and VPC Lattice
-  access logs, Nginx and Apache access logs and CloudTrail go to their own
+  access logs, Nginx and Apache access logs, CloudTrail, and the GuardDuty
+  findings an EventBridge rule sends to a log group go to their own
   tables and boards, as if they had come
   from S3;
 - anything else, such as the output of Lambda functions, ECS tasks and your
@@ -551,6 +553,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 | HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins` |
 | AWS WAF | `waf rotating` |
 | CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
+| Amazon GuardDuty | `guardduty findings` |
 | VPC, Transit Gateway and Network Firewall | `vpc scans` and `vpc knownbad>0`, and the same for `tgw` and `netfw` |
 | Route 53 Resolver | `resolver tunnels`, `resolver knownbad>0` |
 
@@ -593,6 +596,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | Logs | What a rule can watch |
 |---|---|
 | `cloudtrail` | `findings`, `newplaces` and `newplaces:countries` ([someone calls AWS from where they never did](#aws-accounts-used-from-a-new-place)), `denied`, `failed`, `changes`, `root` (calls by the root user), `signins` (failed console sign-ins), `calls` |
+| `guardduty` | `findings` (each new one, of medium severity and above), `high` (high or critical), `medium` and `low` (how many there are of that severity) |
 | `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events` |
 | `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `rotating` ([a bot that changes its address](#bots-that-change-address)), `requests` |
 | `vpc` | `rejected`, `knownbad` (connections your side opened to a [known-bad address](#your-servers-and-known-bad-addresses)), `scans` ([somebody looks for open ports](#port-scans)) and `scans:inside` (a server of yours does), `flows` |
@@ -602,7 +606,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | `nlb` | `failed` (TLS handshakes), `alerts` (TLS alerts), `connections` |
 | `alb-conn` | `failed` (TLS handshakes), `oldtls` (TLS 1.0 and 1.1), `p50`, `p95`, `p99` (the TLS handshake's time), `connections` |
 | `alb-health` | `failed` (health checks), `timeouts` (those with no answer in time), `p50`, `p95`, `p99` (how long the checks that passed took), `checks` |
-| each of them | `anomaly`, `stale` |
+| each of them | `anomaly` (but for `guardduty`, which itself tells what is out of the ordinary), `stale` |
 
 - Each is a number (`cloudtrail denied>20`) or a share (`waf blocked>10%`),
   with a window after a slash (`vpc rejected>1000/5m`). A share needs 20 log
@@ -636,12 +640,17 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
   credentials, permissions, bucket access or keys. It says what, who and
   from where, once a day for the same call by the same caller. A failed
   sign-in alone isn't one: `signins` counts those.
+- `guardduty findings` tells of each finding once: when it is new, and again if
+  GuardDuty finds it more serious later. Low ones aren't told of, nor are those
+  marked archived; `guardduty low>50/24h` watches how many there are. It names the
+  type, the resource or user, and the address, but not the finding's own words,
+  which can have a file's name in them.
 - `cloudwatch newerrors` tells of each error message that no earlier log
   line has, with numbers and IDs taken out (`#`), so it needs logs from
   before to compare with: `--since 7d` rather than `1d`. What looks like a
   password, key or token in a message is hidden (`{secret}`), but the rest
   is what your application logged, so mind where `--notify` sends it.
-- Both look back an hour (`cloudtrail findings/24h` for longer), and always
+- All three look back an hour (`cloudtrail findings/24h` for longer), and always
   to an hour before the last check, so a file that comes late, or a laptop
   that slept, doesn't hide one. So does `cloudtrail newplaces`.
 - `scans`, `tunnels`, `rotating` and `newplaces` need no threshold: each tells
@@ -656,6 +665,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 
 ```text
 Alert cloudtrail findings: 1 new finding: logging or detection turned off (`StopLogging` on `main-trail` by `alice` from 203.0.113.50), in the newest 1 h of logs in cloudtrail_logs
+Alert guardduty findings: 1 new finding: high severity (`Backdoor:EC2/C&CActivity.B` on `i-0badc0ffee0000001` to 198.51.100.240, 21 times), in the newest 1 h of logs in guardduty_findings
 Alert cloudtrail newplaces: 1 new place an account is used from: `backup-job` of account 123456789012 (4 calls from Germany, `Example Hosting`, 203.0.113.80, with key `…MPLE`; 2 denied; before mostly US), in the newest 1 h of logs in cloudtrail_logs
 Alert vpc scans:inside: 1 new address of yours scanning: 10.0.3.99 (port scan: tried 59 ports on 3 addresses, 3 open), in the newest 1 h of logs in vpc_flow_logs
 Alert waf rotating: 1 new bot that changes address: `t13d1713h1_5b57614c22b0_eca864cca44a` (turned away or probing at 36 of 36 addresses, 288 requests let through, most for `/api/login`), in the newest 1 h of logs in waf_logs
@@ -687,6 +697,7 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
 | `alb-conn` | `port` (the listener's) |
 | `alb-health` | `target_group` |
 | `cloudtrail` | `service` (`ec2`), `event` (`RunInstances`), `region` |
+| `guardduty` | `event` (the finding's type), `service` (the resource's type, `Instance`), `resource` (`i-0badc0ffee0000001`), `region` |
 | `resolver` | `qtype` (`A`, `TXT`, …) |
 | `tgw` | `attachment`, `vpc` (at either end), `port` |
 
@@ -1181,8 +1192,8 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
 - For each table with a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs):
   how many log lines, the figures its [alert rules](#alerts) know (what the
   WAF blocked, denied calls, errors…) against the day before, and what most
-  of them were. CloudTrail adds the calls worth a look, and CloudWatch the
-  errors that no earlier log line has:
+  of them were. CloudTrail adds the calls worth a look, GuardDuty its new
+  findings, and CloudWatch the errors that no earlier log line has:
 
   ```text
   cloudtrail_logs: 5,016 calls (as many as the day before) · 646 changes (was 676) · denied 13.1% (was 12.6%) · 6 failed console sign-ins (was 0)
@@ -1442,7 +1453,7 @@ local-athena ./demo-logs
 ```
 
 That writes ALB logs. `--log-format cloudfront` (or `alb-conn`, `alb-health`, `nlb`, `elb`, `s3`,
-`vpc`, `waf`, `cloudtrail`, `web`, `apigw`, `cloudfront-realtime`,
+`vpc`, `waf`, `cloudtrail`, `guardduty`, `web`, `apigw`, `cloudfront-realtime`,
 `resolver`, `netfw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `cloudwatch`,
 `tgw`, `lattice`, `lattice-resource`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
@@ -1457,7 +1468,9 @@ scanner trying the same listener with a self-signed one. The ALB health
 check logs show the incident's target failing its checks from 14:05, and
 each deploy's new targets answering 503 while they start.
 During the incident the WAF logs also show a botnet on the login page (and in
-the last night [two bots that change address](#bots-that-change-address)), and
+the last night [two bots that change address](#bots-that-change-address), and at
+15:25 one that asks for `/api/search` from 230 addresses, for
+[a rate limit by fingerprint](#counting-by-fingerprint)), and
 the VPC Flow Logs a port scan from 198.51.100.66 (and in the night before,
 one from a server inside, 10.0.3.99), the transit gateway's route
 to the data VPC turns into a blackhole, an instance at 10.0.3.99
@@ -1471,7 +1484,9 @@ calls it, and what the applications behind the load balancer and the API
 logged about the orders placed and the requests that failed, for a
 [trace](#following-a-request-into-the-application-logs) to follow. The CloudTrail logs hold a break-in on the last night: from 02:14
 someone guesses a user's password, signs in without MFA, stops the trail,
-makes an administrator and opens SSH to everyone.
+makes an administrator and opens SSH to everyone. The GuardDuty findings have
+AWS's word on that break-in, on 10.0.3.99 and on 198.51.100.66, among the port
+probes and SSH guesses of every day.
 When there are ALB logs, their last day also has a few suspicious clients
 to find: a scanning tool probing for secrets, whose `/.git/HEAD` is
 answered; a client guessing passwords, one of which works at 10:00; a burst; at
@@ -2073,7 +2088,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   [Fake crawlers and cloud addresses](#fake-crawlers-and-cloud-addresses)), or,
   with the known-bad lists, an address on Spamhaus DROP, Feodo Tracker or
   [AbuseIPDB's list](#abuseipdb)
-  (see [Known-bad addresses and Tor exits](#known-bad-addresses-and-tor-exits)). Each row says why it was
+  (see [Known-bad addresses and Tor exits](#known-bad-addresses-and-tor-exits)), or,
+  with GuardDuty's findings among the logs, an address
+  [one of them names](#amazon-guardduty-findings). Each row says why it was
   flagged, and how much there is to it: a
   [risk score](#risk-scores-and-repeat-offenders) from 0 to 100, highest first.
   These are leads to look at, not verdicts: an uptime checker
@@ -2284,8 +2301,8 @@ It opens on the **Dashboard**, built for "what just happened?":
     flows rejected (VPC), events blocked (Network Firewall), lookups that
     failed or DNS Firewall blocked (Resolver), handshakes that failed (NLB
     and ALB connections), health checks that failed (ALB health checks),
-    calls denied or failed (CloudTrail) or error events (CloudWatch) in
-    place of errors, and the
+    calls denied or failed (CloudTrail), high or critical findings
+    (GuardDuty) or error events (CloudWatch) in place of errors, and the
     board's own dimensions. For WAF: action, the rule that decided, client,
     country, path, host, user agent and web ACL; for VPC: source,
     destination, port, protocol, network interface, tag, next hop, action
@@ -2295,6 +2312,8 @@ It opens on the **Dashboard**, built for "what just happened?":
     Firewall action, zone, client, record type and VPC; for CloudTrail:
     outcome, error, call, service, caller, where from, region and account
     (with a GeoIP database, country and network too, on each of these); for
+    GuardDuty: severity, finding type, resource and its type, who, address,
+    region and account; for
     CloudWatch: level, message, function, log stream and log group; for ALB
     connections: error, client certificate, client, TLS version and
     listener port; for ALB health checks: reason, target, target group,
@@ -2364,7 +2383,8 @@ share say *redacted* while it is on.
 - **Logged messages** (CloudWatch) keep their words, with addresses and the
   like as labels and what looks like a password, key or token hidden.
 - **Query strings and user agents are left out**, and so are cookies,
-  headers, WAF match details, CloudTrail's request parameters and the raw
+  headers, WAF match details, CloudTrail's request parameters, a GuardDuty
+  finding's title, description and details, and the raw
   event of a Network Firewall log. A [TLS fingerprint](#bots-that-change-address)
   is a label on the WAF board (`tls-…`), and left out of the logs' own columns.
 - **Paths are patterns**: `/orders/{n}`, `/u/{uuid}/avatar`,
@@ -2429,7 +2449,7 @@ services and which requests an auth policy denied, Traefik shows routers, and
 Cloudflare shows its data centers and splits its own time from the
 origin's. When the logs hold more than one of these, a picker at the top left
 switches between them. AWS WAF, VPC Flow Logs, Transit Gateway, Network
-Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs get boards of
+Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs, and GuardDuty findings, get boards of
 their own in the same picker (below); CloudTrail's changes also show on
 every other dashboard's charts.
 
@@ -2437,12 +2457,12 @@ every other dashboard's charts.
 
 Pick `waf_logs`, `vpc_flow_logs`, `tgw_flow_logs`, `network_firewall_logs`,
 `resolver_query_logs`, `nlb_logs`, `alb_connection_logs`,
-`alb_health_check_logs`, `cloudtrail_logs` or `cloudwatch_logs` at the top left for a board of what the WAF decided,
+`alb_health_check_logs`, `cloudtrail_logs`, `guardduty_findings` or `cloudwatch_logs` at the top left for a board of what the WAF decided,
 what the network let through, what a transit gateway passed on or lost, what
 the firewall's rules caught, what your
 VPCs looked up in DNS, how a Network Load Balancer's TLS connections went,
 or an Application Load Balancer's, which of its targets were failing, who did what in your
-AWS account, or what your applications and Lambda functions logged. The time range, **vs**,
+AWS account, what GuardDuty found in it, or what your applications and Lambda functions logged. The time range, **vs**,
 filters, links, events, CloudTrail changes and your pinned panels work as on
 the HTTP dashboard. Click a row in any panel to filter by it.
 
@@ -2653,6 +2673,26 @@ The **CloudTrail** board:
 - **Latest changes, sign-ins and failed calls**: pick an outcome or a call to list
   reads as well.
 
+The **GuardDuty** board ([setting it up](#amazon-guardduty-findings)):
+
+- GuardDuty writes a finding again each time it sees more of the same. The
+  board counts each **once**, as its newest entry in the range has it.
+- Figures: findings, with how many are new and of how many types; high or
+  critical (marked if there are any) and on how many resources; medium; low;
+  and the resources named. Samples, which you can have GuardDuty make to try
+  it out, are counted apart.
+- Findings over time by severity, and the new ones.
+- **Findings**: each with its severity, type and title, the resource or user it
+  is about, the address at the other end, how often it was seen and from when to
+  when. Those [marked archived](#amazon-guardduty-findings) come last.
+- **Addresses in findings**: who was at the other end, with the country and
+  network GuardDuty gives, and *requests_here*: how many requests the address
+  made in your load balancer, CloudFront or other web logs over the same time.
+  **Client** opens [everything your logs say of it](#everything-about-one-client).
+- **Resources**, **users, roles and database users**, **finding types**,
+  **severity**, **resource types** and **regions**, and the **latest findings**
+  with every update.
+
 The **CloudWatch** board:
 
 - An event is an **error** or a **warning** by its level. One with no level
@@ -2708,7 +2748,8 @@ the board counts either side of that moment.
 - **On CloudWatch** it names the error messages that no earlier log line
   has, and counts them as worse when they were logged five times or more
   between them. **On CloudTrail** it names the calls worth a look (as the
-  board's list has them) that weren't made in the time before.
+  board's list has them) that weren't made in the time before, and **on
+  GuardDuty** the new findings.
 - **What changed most**, then a list or two for each board either side: the
   rules and paths, ports and sources, domains and clients, server names and
   targets, reasons checks or handshakes failed, calls and callers, or
@@ -2740,7 +2781,10 @@ on ALB health checks, **action** is `passed` or `failed`, with **error**
 and **rcode** (what the target answered); on CloudTrail, **action** is
 the outcome (`read`, `change`, `denied`, `failed`), with **service**
 (`ec2`), **event** (the call, `RunInstances`), **actor** (who made it),
-**region** and **error** (`AccessDenied`); on CloudWatch, **action** is
+**region** and **error** (`AccessDenied`); on GuardDuty, **level** (the
+severity, `high`), **event** (the finding's type), **resource**, **service**
+(the resource's type), **actor**, **action** (`NETWORK_CONNECTION`), **region**
+and **domain**, and **client_ip** is any address at the other end; on CloudWatch, **action** is
 `error`, `warning` or `other`, with **level** (`ERROR`, …, `-` for none),
 **function**, **stream**, **pattern** (a message as the board shows it) and
 **request** (a request ID). Records with no
@@ -2884,6 +2928,11 @@ while this run has the address behind it.
   more do, it is everyone's with the same browser, and nobody is named. It looks
   a day either side of the address's own requests (8 days at most), and leaves
   out the addresses on the allowlist and known crawlers'.
+- **What GuardDuty found**, with its [findings](#amazon-guardduty-findings) among
+  the logs: how many name the address, the worst of them and when it was last seen.
+  It says when the address is one of your own servers, or one that a server of
+  yours went to, so that the server is what to look at. The findings are the first
+  of the logs below, each once.
 - **Each log's part**: how many entries, from when to when, and, for HTTP
   logs, its statuses, the paths it asked for most and its user agents.
   Then its newest 50 entries; pick a request to trace it, or **Open in
@@ -2892,7 +2941,8 @@ while this run has the address behind it.
 It looks in every table: as the client of HTTP logs, either end of VPC
 Flow Logs, NLB and ALB connection logs, the target and the load balancer's
 node in ALB health check logs, Network Firewall's `src_ip` and
-`dest_ip`, Resolver's `srcaddr`, CloudTrail's `sourceipaddress`, and, in
+`dest_ip`, Resolver's `srcaddr`, CloudTrail's `sourceipaddress`, GuardDuty's
+`remote_ips` and `local_ip`, and, in
 CloudWatch Logs events with no columns of their own, the message text,
 where it must stand as a whole address (`10.1.1.1` doesn't match
 `10.1.1.10`). The range on the dashboard is not applied: it is the whole
@@ -3908,8 +3958,8 @@ less than 10.
 
 1. Read what it says first. A bot that goes slowly, or has many addresses with a few
    requests each, stays under any limit that people stay under too, and it says so:
-   for that one, use the rule on its [fingerprint](#bots-that-change-address), or
-   *Challenge*.
+   for that one, [count by fingerprint](#counting-by-fingerprint), use the rule on its
+   [fingerprint](#bots-that-change-address), or *Challenge*.
 2. In the AWS console, add a rule of your own to the web ACL with the JSON editor, and
    paste it, before your other rules. local-athena never calls AWS.
 3. It only **counts**. After a few days, pick the rule by its name in *What COUNT rules
@@ -3924,7 +3974,7 @@ less than 10.
   so; use the load balancer's logs instead.
 - Of the dashboard's filters, only the load balancer (or web ACL, or distribution) and the
   source count, as a rule has none of the others.
-- A rule counts by address. People in one office or on one mobile network share one,
+- This rule counts by address. People in one office or on one mobile network share one,
   and behind CloudFront or another proxy, a load balancer sees only the proxy's: put
   the rule on CloudFront's web ACL, and work it out from CloudFront's logs. With
   [AWS's address ranges](#fake-crawlers-and-cloud-addresses) here, it warns you.
@@ -3933,6 +3983,46 @@ less than 10.
 - A page with something that varies in its path, `/orders/{n}` or a
   [route](#route-rules) of yours, gets a pattern: `^/orders/[0-9]+$`. The rule names the
   page as the logs do, also while **Redact** is on, as it has to match it.
+
+#### Counting by fingerprint
+
+A bot with a new address for every few requests stays under a limit that counts by
+address. All of it opens connections the same way, though, so AWS can count by
+[TLS fingerprint](#bots-that-change-address) instead: for the WAF's logs, which have
+those, choose **count by** *TLS fingerprint*. The rule then has
+
+```json
+"AggregateKeyType": "CUSTOM_KEYS",
+"CustomKeys": [{"JA4Fingerprint": {"FallbackBehavior": "NO_MATCH"}}],
+```
+
+in place of `"AggregateKeyType": "IP"`.
+
+**Everyone with the same browser has the same fingerprint**, so this is a limit on
+all of them together, and while a bot that drives Chrome is over it, people with that
+Chrome are turned away with it. So it shows what that would have come to:
+
+- The limit it suggests is at least twice the most that normal visitors with any one
+  fingerprint asked for together, bursts aside. A *burst* is a stretch in which a
+  fingerprint made 100 requests or more, and 10 times what it does three quarters of
+  the time.
+- For each kind of address, how many of its requests would have been turned away; for
+  the bursts, in which a bot's and people's can't be told apart, about how many were
+  people's, going by what is usual; and in how many minutes, so when.
+- For each fingerprint, what it says it is, how many addresses had it, what is usual
+  for it and its busiest stretch.
+
+Use it for a bot that comes in floods and has a browser's fingerprint. If nobody else
+has the fingerprint, [the rule on that](#bots-that-change-address) is simpler and
+catches it at any pace. And:
+
+- Choose *Challenge* over *Block*: a person's browser passes it unseen, and most
+  bots don't.
+- Traffic grows, and this limit is on everyone's together: work it out again now and
+  then, and before a busy day.
+- AWS has these fingerprints for CloudFront and Application Load Balancers, and only
+  for requests over TLS. Others aren't counted, and it says how many there were.
+- It takes more of a web ACL's capacity: 32 units, and those of the page's match.
 
 ### Trap paths
 
@@ -4003,8 +4093,8 @@ a **risk** from 0 to 100, and the list is in its order:
 
 | For | Points |
 |---|---|
-| each thing hardly anyone does by accident: probing, an attack, a scanning tool, a fake crawler, a known-bad address, [request smuggling](#request-smuggling), a [trap path](#trap-paths), [record walking or a bulk download](#what-got-through-and-who-takes-too-much), a login guessed | 30 |
-| each that a busy or broken client can do too: mostly 4xx answers, a burst, blocked by the WAF, an [even pace](#slow-steady-bots) | 15 |
+| each thing hardly anyone does by accident: probing, an attack, a scanning tool, a fake crawler, a known-bad address, [request smuggling](#request-smuggling), a [trap path](#trap-paths), [record walking or a bulk download](#what-got-through-and-who-takes-too-much), a login guessed, a [GuardDuty finding](#amazon-guardduty-findings) of medium severity or above | 30 |
+| each that a busy or broken client can do too: mostly 4xx answers, a burst, blocked by the WAF, an [even pace](#slow-steady-bots), a GuardDuty finding of low severity | 15 |
 | something it tried was given a 2xx, or a login of its worked | 20 |
 | each other day it was flagged on, of the 30 up to the range's last | 5, at most 30 |
 
@@ -4102,7 +4192,8 @@ A pattern covers what is beneath it too, and matches in any case,
 percent-encoded or not, with doubled slashes or with dots in it. When in
 doubt it hides. One in which nothing varies (`/reports/smith`) hides its
 last part. The same patterns hide the paths in referrers and redirects of
-other requests, in WAF, Network Firewall and CloudTrail records, in S3 keys
+other requests, in WAF, Network Firewall and CloudTrail records, in GuardDuty
+findings, in S3 keys
 (`/patients/*` hides `patients/1.pdf`), and in the text of application logs,
 as far as a path can be told apart there.
 
@@ -4357,7 +4448,8 @@ Copy the ones you want into the file without the `#`, and don't keep the rest.
 What `strict messages` covers, and what it doesn't:
 
 - It covers what programs write: the messages in CloudWatch Logs, the errors AWS
-  adds to CloudTrail and API Gateway records, and unread lines. Paths, hosts, user
+  adds to CloudTrail and API Gateway records, the titles and descriptions of
+  GuardDuty findings, and unread lines. Paths, hosts, user
   agents and the like in other logs keep to the patterns for those.
 - A name that is an everyday word can stay when it is written like one, without a
   capital: `saved for grant` shows, `saved for Grant` doesn't.
@@ -5323,6 +5415,7 @@ mostly run unchanged:
 | Route 53 Resolver query logs | `resolver_query_logs` | Athena's `r53_rlogs` columns: `query_name`, `query_type`, `rcode`, `answers` (`answers[1].rdata`), `srcaddr`, `srcids` as a struct (`srcids.instance`), the DNS Firewall's `firewall_rule_action`, …, plus shortcuts `domain` (lower case, no trailing dot), `instance` and `answer_count` |
 | CloudWatch Logs events | `cloudwatch_logs` | what a [`cloudwatch:`](#straight-from-cloudwatch-logs) source pulls from groups of no other kind (Lambda, ECS, your own apps): a row per event, `time`, `ingestion_time`, `log_group`, `log_stream`, `event_id` and `message`, and from the message `fields` (when it is JSON), `level` and `request_id`; for Lambda, `function_name`, `platform_event` and the REPORT line's `duration_ms`, `billed_duration_ms`, `memory_size_mb`, `max_memory_used_mb` and `init_duration_ms` (see [below](#cloudwatch-logs-events)) |
 | AWS CloudTrail | `cloudtrail_logs` | one row per event in each file's `Records`: `eventtime`, `eventsource`, `eventname`, `useridentity` as a struct (`useridentity.arn`), `requestparameters` and `responseelements` as JSON (`requestparameters->>'groupId'`), `errorcode`, `readonly`, `resources`, plus shortcuts `service` (`ec2`, `iam`, …) and `actor` (the user, role and session, or service); digest files are skipped |
+| Amazon GuardDuty findings | `guardduty_findings` | a row each time a finding was written: `id`, `type`, `severity`, `title`, `description`, and `resource` and `service` as JSON, plus what most of them have in columns: `severity_level`, `first_seen`, `last_seen`, `events` (how often), `resource_type`, `resource_id`, `actor` (whose keys), `remote_ip`, `remote_ips` (all of them), `remote_country`, `remote_org`, `local_ip`, `local_port`, `domain`, `api`, `object_key`, `threat_lists`, `archived`, `sample` (see [below](#amazon-guardduty-findings)) |
 
 Every table also has `time` (a UTC `TIMESTAMP`) and `day` (a `DATE`, so you
 can filter on it the way you would on an Athena partition), and
@@ -5348,7 +5441,7 @@ are `alb`, `alb-conn` (ALB connection logs), `alb-health` (ALB health check logs
 `apigw`, `lattice` (VPC Lattice), `lattice-resource` (its resource
 configurations), `haproxy`, `envoy` (or `istio`), `traefik`,
 `cloudflare` (or `logpush`), `vpc`, `tgw` (Transit Gateway), `waf`, `netfw` (Network Firewall), `resolver` (Route 53
-Resolver) and `cloudtrail`.
+Resolver), `cloudtrail` and `guardduty`.
 
 ### CloudFront real-time logs
 
@@ -5698,6 +5791,74 @@ WHERE request_id = '0b4c7a3e-1111-4a7b-9c1d-2e3f4a5b6c7d' ORDER BY time;
 The dashboard has a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs)
 for these logs: the most common errors, and how your Lambda functions do.
 
+### Amazon GuardDuty findings
+
+[Amazon GuardDuty](https://docs.aws.amazon.com/guardduty/latest/ug/what-is-guardduty.html)
+watches an AWS account for break-ins: an access key used by someone else, a server
+that calls a control server, a file with malware in a bucket. Your logs say what an
+address did *here*; a finding says what AWS saw it do. With both in one place, each
+answers the other's question.
+
+**Get them.** GuardDuty has to be on already, which AWS charges for; local-athena
+turns nothing on and doesn't call GuardDuty. Either:
+
+- **From S3.** In the GuardDuty console, under *Settings*, *Findings export
+  options*, choose a bucket and a KMS key
+  ([AWS's steps](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_exportfindings.html)).
+  A new finding is there within about 5 minutes; updates of one come every 6 hours
+  unless you choose 15 minutes or an hour. It is a setting of each region, and an
+  administrator account exports its member accounts' findings too. Then give
+  local-athena the folder:
+
+  ```bash
+  local-athena s3://my-findings/AWSLogs/123456789012/GuardDuty/ s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/ --follow --alert 'guardduty findings'
+  ```
+
+  The files are encrypted with that key, so whoever runs local-athena needs
+  `kms:Decrypt` on it, besides `s3:GetObject` and `s3:ListBucket`. Without it S3
+  answers *access denied* although the bucket's own permissions are right.
+  `--since` goes by the date in a file's folders: files without one are all read.
+- **From a log group.** An EventBridge rule for the source `aws.guardduty` can send
+  each finding to a CloudWatch Logs log group; read it with
+  `cloudwatch:/aws/events/guardduty` or whatever you called it.
+
+**What it does with them.**
+
+- `guardduty_findings` has a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs),
+  [alert rules](#alerts), its part of the [daily digest](#daily-digest), and
+  incident reports like the others.
+- **The [client page](#everything-about-one-client)** of an address opens with what
+  GuardDuty found with it.
+- **Suspicious clients** has a client that a finding of the 30 days before names as
+  the one at the other end: *in a GuardDuty finding:
+  UnauthorizedAccess:EC2/SSHBruteForce (low, Dec 15) and 2 more*. That is a lead:
+  the address may have changed hands since, and many people can be behind one. An
+  address that a server of *yours* scanned isn't blamed for it, unless it is on one
+  of GuardDuty's threat lists; samples and findings marked archived don't count.
+- The `suspects` alert tells of one of medium severity or above.
+
+GuardDuty writes a finding again as it sees more of the same, with the same `id` and
+a higher `events`. So count findings, not rows:
+
+```sql
+SELECT severity_level, type, title, resource_id, actor, remote_ip, events, last_seen
+FROM guardduty_findings
+QUALIFY row_number() OVER (PARTITION BY id ORDER BY time DESC, events DESC) = 1
+ORDER BY severity DESC, last_seen DESC;
+```
+
+- `time` is when the finding was written; `first_seen` and `last_seen`, when it
+  happened.
+- **Archiving a finding** in the console doesn't change it here: AWS exports no
+  archived findings, so the files keep it as it was before. `archived` is true only
+  for one that came through EventBridge after it was archived.
+- AWS's levels are critical from 9, high from 7, medium from 4 and low from 1.
+- What only some kinds of finding have is in `resource` and `service`:
+  `service->>'$.additionalInfo.value'`.
+- A finding can name a file someone uploaded (`object_key`, and in the title).
+  [What you hide](#hidden-paths) is hidden there too, addresses included, and a
+  [redacted copy](#redacted-copies) has neither the title nor the details.
+
 ### ALB columns
 
 `alb_logs` has one row per request, with typed columns:
@@ -5840,7 +6001,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, the reports kept with alerts, the patterns to hide, the allowlist, the team list and its access log, and what the browser keeps of the page, are encrypted too; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
 | `--rebuild` | | throw the cache away and import everything again |
 | `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
-| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `lattice`, `lattice-resource`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `tgw`, `waf`, `netfw`, `resolver` or `cloudtrail` |
+| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `lattice`, `lattice-resource`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `tgw`, `waf`, `netfw`, `resolver`, `cloudtrail` or `guardduty` |
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cloudfront-realtime-fields` | all 43 | the fields your CloudFront real-time log configuration takes, as `aws cloudfront get-realtime-log-config` lists them (see [CloudFront real-time logs](#cloudfront-real-time-logs)) |

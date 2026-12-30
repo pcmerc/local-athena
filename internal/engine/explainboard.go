@@ -103,7 +103,7 @@ func boardFiltered(f DashboardFilter) map[string]bool {
 		"level": f.Level != "", "function": f.Function != "", "stream": f.Stream != "", "pattern": f.Pattern != "",
 		"target": f.Target != "", "target_group": f.TargetGroup != "", "node": f.Node != "",
 		"attachment": f.Attachment != "", "vpc": f.VPC != "", "tag": f.Tag != "", "next_hop": f.NextHop != "",
-		"namespace": f.Namespace != "", "label": f.Label != "", "pod": f.Pod != "", "fingerprint": f.Fingerprint != "",
+		"namespace": f.Namespace != "", "label": f.Label != "", "pod": f.Pod != "", "fingerprint": f.Fingerprint != "", "resource": f.Resource != "",
 	}
 }
 
@@ -126,8 +126,9 @@ func (e *Engine) explainBoard(ctx context.Context, sc *dashScope, req ExplainReq
 	whereBound := strings.Join(append([]string{inRange}, bound...), "\n  AND ")
 	fields := strings.NewReplacer("{path}", e.pathSQL(b.path), "{group}", b.group, "{bad}", bad.sql, "{zone}", parentZone)
 	// Filled last, so a filter's value is never read as a placeholder.
+	rows := onePer(b.kind, t, inRange, sel)
 	fill := func(where string) *strings.Replacer {
-		return strings.NewReplacer("{t}", t, "{prev_where}", where, "{cur}", sel)
+		return strings.NewReplacer("{t}", rows, "{prev_where}", where, "{cur}", sel)
 	}
 	q := func(s string) string { return fill(where).Replace(fields.Replace(s)) }
 
@@ -180,7 +181,7 @@ func boardFigures(n, bad int64, minutes float64) ExplainFigures {
 // boardGeoCountry says whether a board's clients get GeoIP's country: WAF
 // has one in its logs, and Resolver's are inside a VPC.
 func boardGeoCountry(kind string) bool {
-	return kind == "vpc" || kind == "netfw" || kind == "nlb" || kind == "alb-conn" || kind == "cloudtrail"
+	return kind == "vpc" || kind == "netfw" || kind == "nlb" || kind == "alb-conn" || kind == "cloudtrail" || kind == "guardduty"
 }
 
 // boardDimsOf are the board's dims, with where its clients are and the

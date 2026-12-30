@@ -74,6 +74,7 @@ var digestFigures = map[string][]digestFigure{
 	"alb-conn":   {{"failed", "failed handshakes", true}, {"oldtls", "old TLS connections", false}},
 	"alb-health": {{"failed", "failed checks", true}, {"timeouts", "timed out", false}},
 	"cloudtrail": {{"changes", "changes", false}, {"denied", "denied", true}, {"signins", "failed console sign-ins", false}},
+	"guardduty":  {{"high", "high or critical", false}, {"medium", "medium", false}, {"low", "low", false}},
 	"cloudwatch": {{"errors", "errors", true}, {"timeouts", "Lambda timeouts", false}, {"crashes", "Lambda crashes", false}},
 }
 
@@ -89,6 +90,7 @@ var digestTops = map[string]struct{ title, col, expr, cond string }{
 	"alb-conn":   {"Why handshakes failed", "reason", connError, connOutcome + " = 'failed'"},
 	"alb-health": {"Targets that failed most", "target", "target_addr", healthFailed},
 	"cloudtrail": {"Most denied", "actor", "actor", trailOutcome + " = 'denied'"},
+	"guardduty":  {"Most of type", "event", "type", "true"},
 	"cloudwatch": {"Most errors", "pattern", cwPattern, cwIsError},
 }
 
@@ -106,12 +108,12 @@ func (e *Engine) digestBoard(ctx context.Context, t *tableSet, from, to time.Tim
 	if b.lat != "" {
 		lat = "(" + b.lat + ")"
 	}
-	cols := []string{"count(*)", "quantile_cont(" + lat + ", 0.95) FILTER (WHERE " + lat + " >= 0)"}
+	cols := []string{countOf(kind), "quantile_cont(" + lat + ", 0.95) FILTER (WHERE " + lat + " >= 0)"}
 	for _, f := range digestFigures[kind] {
 		if b.metric(f.key).lists && !e.knownBad() {
 			continue
 		}
-		cols = append(cols, "count(*) FILTER (WHERE "+b.metric(f.key).cond+")")
+		cols = append(cols, countOf(kind)+" FILTER (WHERE "+b.metric(f.key).cond+")")
 		d.Figures = append(d.Figures, DigestFigure{Name: f.key, share: f.share, label: f.label})
 	}
 	rows, err := e.db.QueryContext(ctx, "SELECT time >= "+tsLiteral(from)+" AS cur, "+strings.Join(cols, ",\n  ")+"\nFROM "+t.name+
@@ -153,8 +155,8 @@ func (e *Engine) digestBoard(ctx context.Context, t *tableSet, from, to time.Tim
 		return d, err
 	}
 	switch kind {
-	case "cloudtrail":
-		list, err := e.findingsIn(ctx, t.name, from, to, freshLimit, nil)
+	case "cloudtrail", "guardduty":
+		list, err := e.findingsIn(ctx, kind, t.name, from, to, freshLimit, nil)
 		if err != nil {
 			return d, err
 		}
@@ -187,7 +189,7 @@ func (e *Engine) digestTop(ctx context.Context, t *tableSet, d *DigestBoard, fro
 	top := digestTops[d.Kind]
 	d.TopWhat = top.title
 	rows, err := e.db.QueryContext(ctx, strings.NewReplacer("{expr}", top.expr, "{cond}", top.cond, "{base}", boardBase(d.Kind), "{t}", t.name,
-		"{from}", tsLiteral(from), "{to}", tsLiteral(to), "{n}", strconv.Itoa(digestPaths)).Replace(`SELECT CAST({expr} AS VARCHAR) AS name, count(*) AS n
+		"{from}", tsLiteral(from), "{to}", tsLiteral(to), "{n}", strconv.Itoa(digestPaths), "{count}", countOf(d.Kind)).Replace(`SELECT CAST({expr} AS VARCHAR) AS name, {count} AS n
 FROM {t}
 WHERE time >= {from} AND time < {to} AND {base} AND {cond}
 GROUP BY 1
@@ -220,6 +222,9 @@ func (d DigestBoard) lines(loc *time.Location) []string {
 	case d.Error != "":
 		return []string{fmt.Sprintf("%s: can't sum it up: %s", d.Table, oneLine(d.Error))}
 	case d.Count == 0:
+		if d.Kind == "guardduty" { // no news is good news
+			return []string{strings.Replace(noLogsLine(d.Table, d.Newest, loc), "no logs", "no findings", 1)}
+		}
 		return []string{noLogsLine(d.Table, d.Newest, loc)}
 	}
 	parts := []string{commas(d.Count) + " " + unitOf(d.Count, d.Unit) + change(d.Count, d.Prev)}
