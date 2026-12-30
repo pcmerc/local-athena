@@ -85,7 +85,7 @@ func TestAbuseEvidence(t *testing.T) {
 	}
 	// What the sender should know is said beside it.
 	notes := strings.Join(ev.Notes, "\n")
-	for _, want := range []string{"1 of its probes and attacks were answered", "It also logged in", "days old"} {
+	for _, want := range []string{"1 of its probes and attacks was answered", "It also logged in", "days old"} {
 		if !strings.Contains(notes, want) {
 			t.Errorf("no %q in the notes: %s", want, notes)
 		}

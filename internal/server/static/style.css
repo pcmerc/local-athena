@@ -628,6 +628,7 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .panel-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; }
 .panel-head h3 { margin: 0; font-size: calc(13px * var(--ts)); font-weight: 650; }
 .panel-head .btn.small { margin: 0 0 0 auto; }
+.panel-head .btn.small ~ .btn.small { margin-left: 0; }
 .panel-hint { color: var(--muted); font-size: calc(11.5px * var(--ts)); padding: 2px 12px 0; }
 .panel > .panel-hint:last-child { padding-bottom: 8px; }
 .panel-note { margin: 6px 12px 0; padding: 5px 9px; border-radius: 6px; background: var(--accent-soft); font-size: calc(12px * var(--ts)); }
@@ -983,7 +984,6 @@ body.sso-page { display: block; overflow: auto; }
 .curl { margin-top: 10px; }
 .curl pre { margin: 0 0 6px; padding: 8px 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px;
   font: calc(12px * var(--ts)) var(--mono); white-space: pre-wrap; word-break: break-all; }
-.panel-head .curl-btn + .btn.small { margin-left: 6px; }
 .btn.tiny { padding: 0 6px; font-size: calc(11px * var(--ts)); line-height: 1.6; }
 .mini td.act, .mini th.act { width: 1%; text-align: right; padding-left: 4px; }
 .mini tr:not(:hover) td.act .btn { opacity: .5; }

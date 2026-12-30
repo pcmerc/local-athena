@@ -277,7 +277,11 @@ func (e *Engine) abuseNotes(a *abuseTally) {
 	ev := a.ev
 	note := func(format string, args ...any) { ev.Notes = append(ev.Notes, fmt.Sprintf(format, args...)) }
 	if a.got > 0 {
-		note("%s of its probes and attacks were answered with a 2xx, so it may have found something. The report doesn't say so: look into those yourself.", count(a.got))
+		were, those := "were", "those"
+		if a.got == 1 {
+			were, those = "was", "that one"
+		}
+		note("%s of its probes and attacks %s answered with a 2xx, so it may have found something. The report doesn't say so: look into %s yourself.", count(a.got), were, those)
 	}
 	if a.in > 0 {
 		note("It also logged in, among all the failed logins: a password may have been guessed. The report doesn't say so.")
