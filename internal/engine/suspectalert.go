@@ -230,7 +230,7 @@ func (e *Engine) suspectsIn(ctx context.Context, t *tableSet, from, to time.Time
 	}
 	var out []suspect
 	for _, r := range res.Rows {
-		s := suspect{client: clientText(text(r, "client_ip")), tool: text(r, "tool"),
+		s := suspect{client: clientText(shown(ctx, "client_ip", text(r, "client_ip"))), tool: text(r, "tool"),
 			fake: text(r, "fake_of"), cloud: text(r, "cloud"), bad: text(r, "known_bad")}
 		s.probes, _ = strconv.ParseInt(text(r, "probes"), 10, 64)
 		s.probing = s.probes >= minProbes

@@ -74,11 +74,8 @@ func TestCheckDigest(t *testing.T) {
 			t.Errorf("%s: no error", name)
 		}
 	}
-	for _, c := range []cli{{redact: true, athenaPrice: 5}} {
-		c.digestNow = true
-		if err := checkRedactAndCost(c); err == nil || !strings.Contains(err.Error(), "report --redact") {
-			t.Errorf("--redact: %v", err)
-		}
+	if err := checkRedactAndCost(cli{digestNow: true, redact: true, athenaPrice: 5}); err != nil {
+		t.Errorf("--redact: %v", err)
 	}
 	if checkTeam(cli{digestNow: true, teamAddr: ":8643"}) == nil || checkAsk(cli{digestNow: true, ask: true}) == nil {
 		t.Error("--team or --ask taken")
@@ -166,6 +163,14 @@ vpc_flow_logs: no logs in this period (the newest is from Thu 10 Dec 11:00 UTC)
 		d.Tables[0].Requests != 24 || d.Alerts != nil || !d.From.Equal(day.Add(23*time.Hour)) {
 		t.Errorf("JSON: %v\n%s", err, out)
 	}
+	// Redacted, to pass on (what that leaves out: TestRedactedDigest).
+	args := []string{"--redact", "--day", "2026-12-11", "--slo", "/pay availability=99%"}
+	if out, err = digest(args...); err != nil || !strings.HasPrefix(out, "Redacted digest, Fri 11 Dec 00:00") || !strings.Contains(out, "Objective /pay availability") || strings.Contains(out, "203.0.113") {
+		t.Errorf("--redact: %v\n%s", err, out)
+	}
+	if out, err = digest(append(args, "--format", "json")...); err != nil || !strings.Contains(out, `"redacted": true`) || strings.Contains(out, "203.0.113") {
+		t.Errorf("--redact, JSON: %v\n%s", err, out)
+	}
 	e, err := engine.Open(engine.Options{Source: dir})
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +184,7 @@ vpc_flow_logs: no logs in this period (the newest is from Thu 10 Dec 11:00 UTC)
 	if err := runDigest(stopped, &web, e, cli{format: "table", digestDay: "2026-12-10"}); err == nil {
 		t.Error("stopped: no error")
 	}
-	for _, args := range [][]string{{"--tables", "nosuch"}, {"--day", "soon"}, {"--redact"}, {"--alert", "5xx>1%"}, {"--notify", "https://hooks.example.com/x"}} {
+	for _, args := range [][]string{{"--tables", "nosuch"}, {"--day", "soon"}, {"--alert", "5xx>1%"}, {"--notify", "https://hooks.example.com/x"}} {
 		if out, err := digest(args...); err == nil || out != "" {
 			t.Errorf("%v: %v\n%s", args, err, out)
 		}

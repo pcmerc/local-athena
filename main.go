@@ -423,7 +423,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.metrics, "metrics", false, "serve Prometheus metrics at /metrics (web UI only), behind a bearer token of their own that reads nothing else")
 	fs.StringVar(&c.metricsToken, "metrics-token", "", "where /metrics' bearer `token` comes from: env:NAME or a file holding it (default: a new one each run, printed at start); turns on --metrics")
 	fs.BoolVar(&c.athenaCost, "athena-cost", false, "with -e or --repl: after each query, print about what it would cost on Amazon Athena over the same files in S3 (the web UI always shows it)")
-	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl, export, report, trace or compare: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, the names of uploaded files {file}, and user agents, query strings and cookies are left out")
+	fs.BoolVar(&c.redact, "redact", false, "with -e, --repl, export, report, digest, trace or compare: redact what they write as the web UI's redacted copies are: addresses become labels (the same for the same address, made with the key in --cache-dir), paths become patterns, the names of uploaded files {file}, and user agents, query strings and cookies are left out")
 	fs.Float64Var(&c.athenaPrice, "athena-price", engine.DefaultAthenaPrice, "Athena's `price` in dollars a TB scanned, for the cost estimates (it differs in some regions)")
 	fs.StringVar(&c.albPrice, "alb-price", "", "the ALB `prices` the cost panel and the cost command use, in dollars an hour and an LCU-hour, such as 0.0225,0.008 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
 	fs.StringVar(&c.nlbPrice, "nlb-price", "", "the NLB `prices` the cost command uses, in dollars an hour and an NLCU-hour, such as 0.0225,0.006 (default: AWS's list prices of "+engine.CostPricesAsOf+", by each load balancer's region)")
@@ -1797,11 +1797,8 @@ func (c cli) costPrices() (*engine.CostPrices, error) {
 
 // checkRedactAndCost checks --redact and --athena-price.
 func checkRedactAndCost(c cli) error {
-	if c.redact && c.execute == "" && !c.repl && !c.export && !c.report && !c.trace && !c.compare {
-		if c.digestNow {
-			return errors.New("digest names addresses and callers, and has no redacted form: for something to pass on, use local-athena report --redact")
-		}
-		return errors.New("--redact is for -e, --repl, export, report, trace and compare: in the web UI, reports, downloads and links have a Redacted choice of their own")
+	if c.redact && c.execute == "" && !c.repl && !c.export && !c.report && !c.trace && !c.compare && !c.digestNow {
+		return errors.New("--redact is for -e, --repl, export, report, digest, trace and compare: in the web UI, reports, downloads and links have a Redacted choice of their own")
 	}
 	if !(c.athenaPrice > 0 && c.athenaPrice <= 1000) {
 		return errors.New("--athena-price: dollars a TB scanned, more than 0 and at most 1000")

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -606,6 +608,40 @@ func TestBlocklistAPI(t *testing.T) {
 	}
 }
 
+func TestRateLimitAPI(t *testing.T) {
+	_, plain := setup(t)
+	if code, _ := do(t, plain, "POST", "/api/ratelimit", "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 2000, FilesPerDay: 2, Format: "alb", Scanners: true}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Open(engine.Options{Source: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := New(e)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { ts.Close(); e.Close() })
+	code, out := do(t, ts, "POST", "/api/ratelimit", s.Token, `{"last":-1,"page":"/api/login","window":60}`)
+	if code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	file, _ := out["file"].(map[string]any)
+	if text := fmt.Sprint(file["text"]); out["page"] != "/api/login" || !strings.Contains(text, `"Count": {}`) || !strings.Contains(text, `"EvaluationWindowSec": 60`) || strings.Contains(text, `"Block"`) {
+		t.Errorf("%v", out)
+	}
+	for _, body := range []string{`{"last":-1,"window":61}`, `{"last":-1,"limit":1}`, `{"last":-1,"limit":"x"}`, `{"last":-1,"table":"nope"}`, `{"last":-1,"page":"` + strings.Repeat("x", 5000) + `"}`} {
+		if code, out := do(t, ts, "POST", "/api/ratelimit", s.Token, body); code != 400 {
+			t.Errorf("%.60s: %d %v", body, code, out)
+		}
+	}
+}
+
 func TestBotRuleAPI(t *testing.T) {
 	_, plain := setup(t)
 	if code, _ := do(t, plain, "POST", "/api/botrule", "", `{}`); code != 403 {
@@ -658,6 +694,63 @@ func TestBotRuleAPI(t *testing.T) {
 	code, out = do(t, ts, "POST", "/api/client", s.Token, fmt.Sprintf(`{"client":%q}`, res.Rows[0][0]))
 	if list, _ := out["fingerprints"].([]any); code != 200 || len(list) != 1 || list[0].(map[string]any)["fingerprint"] != bot || len(list[0].(map[string]any)["others"].([]any)) < 5 {
 		t.Errorf("client: %d %v", code, out["fingerprints"])
+	}
+}
+
+// The digest page: a day of the logs, all of them or one, redacted or not.
+func TestDigestAPI(t *testing.T) {
+	_, plain := setup(t)
+	if code, _ := do(t, plain, "POST", "/api/digest", "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	dir := t.TempDir()
+	for _, f := range []string{"waf", "cloudtrail"} {
+		if _, err := sample.Write(dir, sample.Options{Days: 2, Rows: 2000, FilesPerDay: 2, Format: f, Scanners: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rd := range []*redact.Redactor{redact.New(bytes.Repeat([]byte{7}, 32)), nil} {
+		e, err := engine.Open(engine.Options{Source: dir, Redactor: rd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Load(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		s := New(e)
+		ts := httptest.NewServer(s.Handler())
+		t.Cleanup(func() { ts.Close(); e.Close() })
+		if rd == nil { // no key, no copy
+			if code, out := do(t, ts, "POST", "/api/digest", s.Token, `{"redact":true}`); code != 503 || out["kind"] != "no_redact" || out["text"] != nil {
+				t.Errorf("no key: %d %v", code, out)
+			}
+			continue
+		}
+		code, out := do(t, ts, "POST", "/api/digest", s.Token, `{}`)
+		text, _ := out["text"].(string)
+		secs, _ := out["sections"].([]any)
+		if code != 200 || !strings.HasPrefix(text, "Digest, ") || strings.Contains(text, "No alerts") || len(secs) != 2 || out["redacted"] != false || !strings.Contains(text, "alice") {
+			t.Fatalf("%d %v", code, out)
+		}
+		one := secs[0].(map[string]any)
+		if one["table"] == "" || strings.HasPrefix(one["head"].(string), one["table"].(string)) || len(one["lines"].([]any)) == 0 || strings.HasPrefix(one["lines"].([]any)[0].(string), " ") {
+			t.Errorf("a section: %v", one)
+		}
+		code, out = do(t, ts, "POST", "/api/digest", s.Token, `{"redact":true}`)
+		if all := fmt.Sprint(out); code != 200 || out["redacted"] != true || !strings.HasPrefix(all[strings.Index(all, "text:"):], "text:Redacted digest, ") || strings.Contains(all, "alice") ||
+			regexp.MustCompile(`\b\d+\.\d+\.\d+\.\d+\b`).MatchString(all) {
+			t.Errorf("redacted: %d %v", code, out)
+		}
+		day := out["from"].(string)[:10] // the logs' last day but one, all of it
+		code, out = do(t, ts, "POST", "/api/digest", s.Token, fmt.Sprintf(`{"day":%q,"table":"waf_logs"}`, day))
+		if secs, _ = out["sections"].([]any); code != 200 || len(secs) != 1 || out["from"] != day+"T00:00:00Z" || len(out["tables"].([]any)) != 2 {
+			t.Errorf("a day: %d %v", code, out)
+		}
+		for _, body := range []string{`{"day":"2199-01-01"}`, `{"day":"x"}`, `{"table":"nosuch"}`, `{"table":"waf_logs; DROP TABLE waf_logs"}`, `{"day":7}`} {
+			if code, out := do(t, ts, "POST", "/api/digest", s.Token, body); code != 400 || out["text"] != nil {
+				t.Errorf("%s: %d %v", body, code, out)
+			}
+		}
 	}
 }
 

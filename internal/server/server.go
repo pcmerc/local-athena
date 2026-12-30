@@ -260,6 +260,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/cost", s.api(anyone, s.cost))
 	mux.HandleFunc("POST /api/blocklist", s.api(anyone, s.blocklist))
 	mux.HandleFunc("POST /api/botrule", s.api(anyone, s.botRule))
+	mux.HandleFunc("POST /api/ratelimit", s.api(anyone, s.rateLimit))
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
 	mux.HandleFunc("POST /api/allowlist/review", s.api(ownerOnly, s.allowlistReview))
 	mux.HandleFunc("POST /api/allowlist/remove", s.api(ownerOnly, s.allowlistRemove))
@@ -280,6 +281,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/routes/suggest", s.api(anyone, s.suggestRoutes))
 	mux.HandleFunc("POST /api/trace", s.api(anyone, s.trace))
 	mux.HandleFunc("POST /api/client", s.api(anyone, s.client))
+	mux.HandleFunc("POST /api/digest", s.api(anyone, s.digest))
 	mux.HandleFunc("POST /api/whois", s.api(canWhois, s.whoisLookup))
 	mux.HandleFunc("POST /api/abuseipdb", s.api(canWhois, s.abuseLookup))
 	mux.HandleFunc("POST /api/curl", s.api(anyone, s.curl))
@@ -815,6 +817,31 @@ func (s *Server) botRule(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return b, err
+}
+
+// rateLimit works out a rate limit for a page, and writes the AWS WAF rule
+// for it; it changes nothing in AWS.
+func (s *Server) rateLimit(r *http.Request) (any, error) {
+	var req engine.RateLimitRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c := callerOf(r)
+	done, err := s.startQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), c)
+	defer cancel()
+	l, err := s.Engine.RateLimit(ctx, req)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+		return nil, &apiError{http.StatusRequestTimeout, "working out the limit took too long: pick a shorter range", "timeout"}
+	}
+	if errors.Is(err, engine.ErrNoDashboard) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	return l, err
 }
 
 // allowFile is the known-good clients' file (--allowlist), nil when it
@@ -1476,6 +1503,31 @@ func (s *Server) client(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusRequestTimeout, "looking it up took too long: give a shorter range", "timeout"}
 	}
 	return out, err
+}
+
+// digest sums up a day of the logs, as the daily digest does, with labels in
+// place of who it names if asked.
+func (s *Server) digest(r *http.Request) (any, error) {
+	var req engine.DigestRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c := callerOf(r)
+	done, err := s.startQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), c)
+	defer cancel()
+	d, err := s.Engine.DigestPage(ctx, req, time.Now())
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil:
+		return nil, &apiError{http.StatusRequestTimeout, "summing up that day took too long: pick one of the logs", "timeout"}
+	case errors.Is(err, engine.ErrNoDashboard):
+		return nil, &apiError{http.StatusBadRequest, "none of these logs has a digest: it sums up those with a dashboard", "no_dashboard"}
+	}
+	return d, err
 }
 
 // replay writes a k6 script or vegeta targets that send a range's requests

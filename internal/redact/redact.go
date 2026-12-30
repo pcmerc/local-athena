@@ -574,6 +574,11 @@ func (r *Redactor) text(v string, s seen, ipPrefix string) string {
 	return r.words(filenames.Text(v, file), s, ipPrefix)
 }
 
+// Strays redacts, in text made of values redacted already, what still looks
+// like an address, an e-mail address, an account or the like: Text, but for
+// the names of people, whose labels would be labelled again.
+func (r *Redactor) Strays(v string) string { return r.strays(filenames.Text(v, file), nil, "ip") }
+
 // words is text for all but the names of files.
 func (r *Redactor) words(v string, s seen, ipPrefix string) string {
 	if strings.Contains(v, "`") {
@@ -582,6 +587,10 @@ func (r *Redactor) words(v string, s seen, ipPrefix string) string {
 			return p[1] + " `" + r.person(p[2], s) + p[3]
 		})
 	}
+	return r.strays(v, s, ipPrefix)
+}
+
+func (r *Redactor) strays(v string, s seen, ipPrefix string) string {
 	if strings.Contains(v, "://") {
 		v = urlRe.ReplaceAllStringFunc(v, func(u string) string { return r.url(u, s) })
 	}

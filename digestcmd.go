@@ -37,13 +37,17 @@ compared with, so read those too (--since 3d, say).
 the day. The trap paths, expected countries, allowlist, GeoIP database and
 known-bad lists are used as the web UI uses them. It watches nothing, so it
 has no alerts in it: local-athena backtest says when a rule would have
-fired. It names addresses and callers: for something to pass on, there is
-local-athena report --redact.
+fired.
+
+It names addresses and callers. --redact puts labels in their place, as the
+web UI's redacted copies do, for a digest to pass on: client-7f3a9c21 is the
+same client wherever it stands, and paths are patterns.
 
 Examples:
   local-athena digest ./logs
   local-athena digest ./logs --day 2026-12-15
   local-athena digest ./logs --day 'yesterday Europe/Berlin' --tables alb_logs,waf_logs
+  local-athena digest ./logs --day yesterday --redact
   local-athena digest s3://my-alb-logs/AWSLogs/123456789012/elasticloadbalancing/ --since 3d --day yesterday --format json
 
 Flags:
@@ -76,38 +80,14 @@ func checkDigest(c cli) error {
 // after it if it isn't UTC's day that is meant. It returns the zero times
 // for "", the last 24 hours of the logs.
 func parseDigestDay(s string, now time.Time) (from, to time.Time, err error) {
-	f := strings.Fields(s)
-	if len(f) == 0 {
-		return from, to, nil
+	from, to, err = engine.ParseDay(s, now)
+	switch {
+	case errors.Is(err, engine.ErrDayNotOver):
+		err = fmt.Errorf("--day %w. Leave --day out for the last 24 hours", err)
+	case err != nil:
+		err = fmt.Errorf("--day %w", err)
 	}
-	if len(f) > 2 {
-		return from, to, fmt.Errorf("--day %q: give a date, and a time zone after it if you like: 2026-12-15 or '2026-12-15 Europe/Berlin'", s)
-	}
-	loc := time.UTC
-	if len(f) == 2 {
-		if loc, err = timeZone(f[1]); err != nil {
-			return from, to, fmt.Errorf("--day %q: %w", s, err)
-		}
-	}
-	today := now.In(loc)
-	y, m, d := today.Date()
-	switch strings.ToLower(f[0]) {
-	case "yesterday":
-		d--
-	case "today":
-		return from, to, errors.New("--day today: the day isn't over yet, so it can't be compared with one that is. Leave --day out for the last 24 hours")
-	default:
-		day, err := time.Parse(time.DateOnly, f[0])
-		if err != nil || day.Year() < 1970 || day.Year() > 2200 {
-			return from, to, fmt.Errorf("--day %q: give a date as YYYY-MM-DD, or yesterday", s)
-		}
-		y, m, d = day.Date()
-	}
-	from, to = time.Date(y, m, d, 0, 0, 0, 0, loc), time.Date(y, m, d+1, 0, 0, 0, 0, loc)
-	if to.After(now) {
-		return time.Time{}, time.Time{}, fmt.Errorf("--day %q: that day isn't over yet, so it can't be compared with one that is. Leave --day out for the last 24 hours", s)
-	}
-	return from, to, nil
+	return from, to, err
 }
 
 // digestTablesFor are the tables --tables asks for, of those a digest sums
@@ -140,25 +120,10 @@ func runDigest(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error 
 	if err != nil {
 		return err
 	}
-	if to.IsZero() {
-		newest, err := e.NewestOf(ctx, tables)
-		if err != nil {
-			return err
-		}
-		if newest.IsZero() {
-			return errors.New("these logs have no entries to sum up")
-		}
-		to = newest.Add(time.Microsecond) // the newest one too
-		from = to.Add(-24 * time.Hour)
-	}
-	d, err := e.Digest(ctx, from, to, tables...)
-	if err == nil {
-		err = ctx.Err() // stopped: what it had by then isn't the day's
-	}
+	d, err := e.DigestNow(ctx, from, to, c.redact, tables...)
 	if err != nil {
 		return err
 	}
-	d.Unwatched()
 	if c.format == "json" {
 		b, err := json.MarshalIndent(d, "", "  ")
 		if err != nil {
@@ -170,10 +135,7 @@ func runDigest(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error 
 		_, err = fmt.Fprintf(w, "%s\n", b)
 		return err
 	}
-	for i, l := range d.Lines() {
-		if i == 0 {
-			l = strings.Replace(l, "Daily digest", "Digest", 1)
-		}
+	for _, l := range d.Lines() {
 		if _, err := fmt.Fprintln(w, termsafe.Line(l)); err != nil {
 			return err
 		}

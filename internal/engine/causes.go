@@ -142,6 +142,10 @@ func (e *Engine) causes(ctx context.Context, t *tableSet, f DashboardFilter, cla
 	if err != nil || h == nil {
 		return out, errors.Join(failed, err)
 	}
+	for i := range h.Outages {
+		o := &h.Outages[i]
+		o.Target, o.Group, o.Reason = shown(ctx, "target", o.Target), shown(ctx, "target_group", o.Group), shown(ctx, "reason", o.Reason)
+	}
 	return append(out, h.lines(class, to, loc)...), failed
 }
 
@@ -245,6 +249,7 @@ func (e *Engine) appErrorsIn(ctx context.Context, t *tableSet, f DashboardFilter
 		if err := rows.Scan(&a.pattern, &a.requests, &a.warning, &a.by); err != nil {
 			return failed, nil, err
 		}
+		a.pattern, a.warning, a.by = shown(ctx, "pattern", a.pattern), shown(ctx, "warning_before", a.warning), shown(ctx, "logged_by", a.by)
 		errs = append(errs, a)
 	}
 	return failed, errs, rows.Err()

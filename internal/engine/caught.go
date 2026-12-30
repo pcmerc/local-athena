@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/hidepaths"
+	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 // The alert rules that tell of each new client, or path, that one of the
@@ -390,7 +391,7 @@ func (e *Engine) caughtRows(ctx context.Context, t *tableSet, from, to time.Time
 			}
 			return TextValue(r[i], res.Types[i])
 		}
-		row(text, func(col string) int64 {
+		row(shownIn(ctx, text), func(col string) int64 {
 			v, _ := strconv.ParseFloat(text(col), 64)
 			return int64(v)
 		})
@@ -562,6 +563,9 @@ func (e *Engine) abroadIn(ctx context.Context, t *tableSet, from, to time.Time, 
 func networkText(s string) string {
 	if p, ok := parseNetwork(s); ok {
 		return p.String()
+	}
+	if redact.LabelRe.MatchString(s) {
+		return s // of a network: client-7f3a9c21/24
 	}
 	return clientText(s)
 }
