@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -106,7 +107,7 @@ func TestCloseFinding(t *testing.T) {
 	if err != nil || strings.Contains(string(b), "Jane") || strings.Contains(string(b), "Malicious") {
 		t.Errorf("%v\n%s", err, b)
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm()&0o077 != 0 {
+	if fi, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0) {
 		t.Errorf("%v %v", fi.Mode(), err)
 	}
 	e2 := guardFixture(t, Options{ClosedPath: path})
