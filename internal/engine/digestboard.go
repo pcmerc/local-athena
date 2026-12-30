@@ -78,18 +78,18 @@ var digestFigures = map[string][]digestFigure{
 }
 
 // digestTops are what a digest lists the most of, for each kind: the
-// title, what is listed, and of which rows.
-var digestTops = map[string]struct{ title, expr, cond string }{
-	"waf":        {"Most blocked by", "terminatingruleid", "action = 'BLOCK'"},
-	"vpc":        {"Ports most rejected", "dstport", "action = 'REJECT'"},
-	"tgw":        {"Why packets were lost", "loss_reason", tgwLost},
-	"netfw":      {"Most alerts", "signature", "log_type = 'alert'"},
-	"resolver":   {"Most failed lookups", parentZone, "rcode <> 'NOERROR'"},
-	"nlb":        {"Most failed handshakes", "elb", nlbOutcome + " = 'failed'"},
-	"alb-conn":   {"Why handshakes failed", connError, connOutcome + " = 'failed'"},
-	"alb-health": {"Targets that failed most", "target_addr", healthFailed},
-	"cloudtrail": {"Most denied", "actor", trailOutcome + " = 'denied'"},
-	"cloudwatch": {"Most errors", cwPattern, cwIsError},
+// title, the column it is by its name, what is listed, and of which rows.
+var digestTops = map[string]struct{ title, col, expr, cond string }{
+	"waf":        {"Most blocked by", "rule", "terminatingruleid", "action = 'BLOCK'"},
+	"vpc":        {"Ports most rejected", "port", "dstport", "action = 'REJECT'"},
+	"tgw":        {"Why packets were lost", "reason", "loss_reason", tgwLost},
+	"netfw":      {"Most alerts", "signature", "signature", "log_type = 'alert'"},
+	"resolver":   {"Most failed lookups", "domain", parentZone, "rcode <> 'NOERROR'"},
+	"nlb":        {"Most failed handshakes", "elb", "elb", nlbOutcome + " = 'failed'"},
+	"alb-conn":   {"Why handshakes failed", "reason", connError, connOutcome + " = 'failed'"},
+	"alb-health": {"Targets that failed most", "target", "target_addr", healthFailed},
+	"cloudtrail": {"Most denied", "actor", "actor", trailOutcome + " = 'denied'"},
+	"cloudwatch": {"Most errors", "pattern", cwPattern, cwIsError},
 }
 
 func (e *Engine) digestBoard(ctx context.Context, t *tableSet, from, to time.Time) (DigestBoard, error) {
@@ -203,6 +203,7 @@ LIMIT {n}`))
 		if err := rows.Scan(&it.Name, &it.Count); err != nil {
 			return err
 		}
+		it.Name = shown(ctx, top.col, it.Name)
 		if d.Kind == "cloudwatch" {
 			it.Name = strings.Trim(errorText(it.Name), "`")
 		} else {

@@ -25,6 +25,8 @@ type Digest struct {
 	Boards []DigestBoard  `json:"boards,omitempty"`
 	Alerts []AlertEpisode `json:"alerts,omitzero"`
 	SLOs   []SLOStatus    `json:"slos,omitempty"`
+	// Redacted: labels stand in for who it names (digestredact.go).
+	Redacted bool `json:"redacted,omitempty"`
 	// unwatched: see Unwatched.
 	unwatched bool
 }
@@ -213,7 +215,7 @@ LIMIT `+strconv.Itoa(digestPaths)))
 				rows.Close()
 				return dt, err
 			}
-			p.Path = plainPath(p.Path)
+			p.Path = plainPath(shown(ctx, "path", p.Path))
 			dt.Errors = append(dt.Errors, p)
 		}
 		rows.Close()
@@ -279,66 +281,83 @@ func plainPath(p string) string {
 // the logs, are in backticks (and hold none); all else is local-athena's
 // own words, names and numbers.
 func (d *Digest) Lines() []string {
-	head := fmt.Sprintf("Daily digest, %s to %s", d.From.Format(digestDay), d.To.Format(digestDay+" MST"))
-	out := []string{head}
+	out := []string{d.head()}
 	if len(d.Tables) == 0 && len(d.Boards) == 0 {
 		out = append(out, "No logs to sum up. The digest covers "+logformat.HTTPLogs+", "+boardLogs+".")
 	}
 	for _, t := range d.Tables {
-		switch {
-		case t.Error != "":
-			out = append(out, fmt.Sprintf("%s: can't sum it up: %s", t.Table, oneLine(t.Error)))
-			continue
-		case t.Requests == 0:
-			out = append(out, noLogsLine(t.Table, t.Newest, d.To.Location()))
-			continue
-		}
-		parts := []string{commas(t.Requests) + " requests" + change(t.Requests, t.PrevRequests)}
-		rate := "5xx " + pct(t.S5xx, t.Requests)
-		if t.PrevRequests > 0 {
-			rate += " (was " + pct(t.PrevS5xx, t.PrevRequests) + ")"
-		}
-		parts = append(parts, rate)
-		if t.P95 != nil {
-			p := "p95 " + fmtSeconds(*t.P95)
-			if t.PrevP95 != nil {
-				p += " (was " + fmtSeconds(*t.PrevP95) + ")"
-			}
-			parts = append(parts, p)
-		}
-		out = append(out, t.Table+": "+strings.Join(parts, " · "))
-		if len(t.Errors) > 0 {
-			var ps []string
-			for _, p := range t.Errors {
-				ps = append(ps, fmt.Sprintf("`%s` %s", p.Path, commas(p.S5xx)))
-			}
-			out = append(out, "  Most 5xx: "+strings.Join(ps, ", "))
-		}
-		for _, c := range t.Causes {
-			out = append(out, "  "+c)
-		}
-		if t.Suspects > 0 {
-			n := strconv.Itoa(t.Suspects)
-			if t.MoreSuspects {
-				n += " or more"
-			}
-			line := fmt.Sprintf("  %s suspicious client", n)
-			if t.Suspects != 1 {
-				line += "s"
-			}
-			if len(t.TopSuspects) > 0 {
-				line += ", such as " + strings.Join(t.TopSuspects, "; ")
-			}
-			out = append(out, line)
-		}
-		out = append(out, foundLines(t.Found)...)
-		if t.Deploys > 0 {
-			out = append(out, "  "+plural(int64(t.Deploys), "target change")+" (deploys, scaling or failing health checks)")
-		}
+		out = append(out, t.lines(d.To.Location())...)
 	}
 	for _, b := range d.Boards {
 		out = append(out, b.lines(d.To.Location())...)
 	}
+	return append(out, d.rest()...)
+}
+
+// head is what a digest is of, and from when.
+func (d *Digest) head() string {
+	return fmt.Sprintf("%s, %s to %s", d.title(), d.From.Format(digestDay), d.To.Format(digestDay+" MST"))
+}
+
+// lines is what a digest says of one table: what it has, and a few lines on
+// it, indented; times in loc.
+func (t *DigestTable) lines(loc *time.Location) []string {
+	var out []string
+	switch {
+	case t.Error != "":
+		return []string{fmt.Sprintf("%s: can't sum it up: %s", t.Table, oneLine(t.Error))}
+	case t.Requests == 0:
+		return []string{noLogsLine(t.Table, t.Newest, loc)}
+	}
+	parts := []string{commas(t.Requests) + " requests" + change(t.Requests, t.PrevRequests)}
+	rate := "5xx " + pct(t.S5xx, t.Requests)
+	if t.PrevRequests > 0 {
+		rate += " (was " + pct(t.PrevS5xx, t.PrevRequests) + ")"
+	}
+	parts = append(parts, rate)
+	if t.P95 != nil {
+		p := "p95 " + fmtSeconds(*t.P95)
+		if t.PrevP95 != nil {
+			p += " (was " + fmtSeconds(*t.PrevP95) + ")"
+		}
+		parts = append(parts, p)
+	}
+	out = append(out, t.Table+": "+strings.Join(parts, " · "))
+	if len(t.Errors) > 0 {
+		var ps []string
+		for _, p := range t.Errors {
+			ps = append(ps, fmt.Sprintf("`%s` %s", p.Path, commas(p.S5xx)))
+		}
+		out = append(out, "  Most 5xx: "+strings.Join(ps, ", "))
+	}
+	for _, c := range t.Causes {
+		out = append(out, "  "+c)
+	}
+	if t.Suspects > 0 {
+		n := strconv.Itoa(t.Suspects)
+		if t.MoreSuspects {
+			n += " or more"
+		}
+		line := fmt.Sprintf("  %s suspicious client", n)
+		if t.Suspects != 1 {
+			line += "s"
+		}
+		if len(t.TopSuspects) > 0 {
+			line += ", such as " + strings.Join(t.TopSuspects, "; ")
+		}
+		out = append(out, line)
+	}
+	out = append(out, foundLines(t.Found)...)
+	if t.Deploys > 0 {
+		out = append(out, "  "+plural(int64(t.Deploys), "target change")+" (deploys, scaling or failing health checks)")
+	}
+	return out
+}
+
+// rest is what a digest says after the tables: the alerts and how the
+// objectives stand.
+func (d *Digest) rest() []string {
+	var out []string
 	if len(d.Alerts) == 0 {
 		if !d.unwatched {
 			out = append(out, "No alerts.")
@@ -371,6 +390,18 @@ func (d *Digest) Lines() []string {
 		out = append(out, line)
 	}
 	return out
+}
+
+// title is what the digest calls itself: Daily when it is sent each day.
+func (d *Digest) title() string {
+	s := "Daily digest"
+	if d.unwatched {
+		s = "Digest"
+	}
+	if d.Redacted {
+		s = "Redacted " + strings.ToLower(s)
+	}
+	return s
 }
 
 // change is how a count compares with the period before: " (+4% on the

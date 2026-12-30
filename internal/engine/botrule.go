@@ -1,9 +1,7 @@
 package engine
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -245,8 +243,10 @@ type (
 		Statement wafStatement
 	}
 	wafStatement struct {
-		ByteMatchStatement *wafByteMatch   `json:",omitempty"`
-		OrStatement        *wafOrStatement `json:",omitempty"`
+		ByteMatchStatement  *wafByteMatch   `json:",omitempty"`
+		RegexMatchStatement *wafRegex       `json:",omitempty"`
+		RateBasedStatement  *wafRate        `json:",omitempty"`
+		OrStatement         *wafOrStatement `json:",omitempty"`
 	}
 	wafOrStatement struct{ Statements []wafStatement }
 	wafByteMatch   struct {
@@ -255,7 +255,10 @@ type (
 		PositionalConstraint string
 		TextTransformations  []wafTransformation
 	}
-	wafFallback       struct{ FallbackBehavior string }
+	// wafFallback is what goes with a field: nothing, but for fingerprints.
+	wafFallback struct {
+		FallbackBehavior string `json:",omitempty"`
+	}
 	wafTransformation struct {
 		Priority int
 		Type     string
@@ -274,18 +277,9 @@ func botRuleJSON(r *BotRule) (*BlocklistFile, error) {
 			FieldToMatch: map[string]wafFallback{p.Kind + "Fingerprint": {"NO_MATCH"}}, SearchString: p.Fingerprint,
 			PositionalConstraint: "EXACTLY", TextTransformations: []wafTransformation{{0, "NONE"}}}})
 	}
-	rule := webACLRule{Name: r.Name}
-	rule.Priority = 1
-	rule.VisibilityConfig.SampledRequestsEnabled, rule.VisibilityConfig.CloudWatchMetricsEnabled, rule.VisibilityConfig.MetricName = true, true, r.Name
-	if rule.Statement = each[0]; len(each) > 1 { // an OrStatement takes two or more
-		rule.Statement = wafStatement{OrStatement: &wafOrStatement{each}}
+	st := each[0]
+	if len(each) > 1 { // an OrStatement takes two or more
+		st = wafStatement{OrStatement: &wafOrStatement{each}}
 	}
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(rule); err != nil {
-		return nil, err
-	}
-	return &BlocklistFile{Name: botRuleFile, Type: "application/json", What: "the rule, for the JSON editor of a web ACL's rules in the AWS console", Text: b.String()}, nil
+	return ruleFile(botRuleFile, countRule(r.Name, st))
 }

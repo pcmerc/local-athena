@@ -598,6 +598,8 @@ func (e *Engine) findingsIn(ctx context.Context, t string, from, to time.Time, l
 		if err := rows.Scan(&f.kind, &f.event, &f.actor, &f.calls, &f.src, &f.resource, &f.onUser); err != nil {
 			return nil, err
 		}
+		f.event, f.actor, f.src = shown(ctx, "event", f.event), shown(ctx, "actor", f.actor), shown(ctx, "client_ip", f.src)
+		f.resource, f.onUser = shown(ctx, "resource", f.resource), shown(ctx, "on_user", f.onUser)
 		out = append(out, f)
 	}
 	return out, rows.Err()
@@ -691,6 +693,7 @@ LIMIT ` + strconv.Itoa(limit))
 		if err := rows.Scan(&n.pattern, &n.events, &n.group); err != nil {
 			return nil, err
 		}
+		n.pattern, n.group = shown(ctx, "pattern", n.pattern), shown(ctx, "log_group", n.group)
 		out = append(out, n)
 	}
 	return out, rows.Err()

@@ -1231,11 +1231,26 @@ local-athena digest s3://my-bucket/AWSLogs/... --since 3d --day 'yesterday Europ
 - The security checks use the same [allowlist](#known-good-clients-allowlist),
   `--trap-paths`, `--countries`, GeoIP database and address lists as the web UI.
 - `--format json` prints what JSON webhooks get as `digest`.
-- It names addresses and callers, as the daily one does, and has no redacted
-  form: to pass something on, use [`report --redact`](#reports-from-the-command-line).
+- It names addresses and callers, as the daily one does. **`--redact`** makes one
+  to pass on: addresses, callers, account IDs and access keys are
+  [labels](#redacted-copies) such as `client-7f3a9c21`, the same ones as in every
+  other redacted copy, and paths are patterns without the names of files.
 - It works next to a [web UI that is open](#commands-while-the-web-ui-is-open).
   With Docker Compose:
   `docker compose run --rm -T local-athena digest --day yesterday`.
+
+```bash
+local-athena digest ./logs --day yesterday --redact
+```
+
+**In the browser**, the **Digest** tab has the same thing: pick a day (in UTC),
+step to the one before or after, or read the last 24 hours of the logs; the
+picker beside it has one kind of log at a time. A day has to be over, as half of
+one would look like a drop next to the day before. Click an address for
+[everything the logs say about it](#everything-about-one-client), or a table's
+name for its dashboard on that day. **Copy digest** copies the text, for a chat or
+a ticket, and **Copy link** a link to that day. While **Redact** is on, the page
+shows the redacted digest, and so that is what you copy.
 
 #### Checking from a script
 
@@ -2064,7 +2079,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client. **Block…** turns
   them into files for an AWS WAF IP set; see
-  [Blocking suspicious clients](#blocking-suspicious-clients).
+  [Blocking suspicious clients](#blocking-suspicious-clients). **Rate limit…**
+  works out [a limit for a page](#a-rate-limit-for-one-page) that bots hammer.
   **Whois** on a row says who holds the address; see
   [Who holds an address (whois)](#who-holds-an-address-whois), and
   **AbuseIPDB**, with an API key, what people have reported of it.
@@ -2332,8 +2348,10 @@ It opens on the **Dashboard**, built for "what just happened?":
 
 **Redact** (top right, and in the **Report** menus) makes what you share
 from the browser safe to hand to someone outside: reports on the dashboard or
-[a trace](#trace-a-request), **Download CSV**, **Copy link** and curl commands. The screen keeps showing the logs as they
-are; the buttons that share say *redacted* while it is on.
+[a trace](#trace-a-request), a day's [digest](#a-digest-of-any-day),
+**Download CSV**, **Copy link** and curl commands. The screen keeps showing the
+logs as they are, but for the digest, which is text to pass on; the buttons that
+share say *redacted* while it is on.
 
 - **IP addresses become labels**, such as `client-7f3a9c21`,
   `target-1b2c3d4e:8080` or `ip-…`: the same address gets the same label
@@ -2381,8 +2399,8 @@ From the terminal, `--redact` does the same to what `-e`, `--repl` and
 [`export`](#converting-to-parquet) write, by each column's name, with the
 same key: an address gets the label it gets in the browser. A
 [`report`](#reports-from-the-command-line) and
-[`trace`](#tracing-from-the-command-line) take it too, and a report is then the
-browser's redacted one.
+[`trace`](#tracing-from-the-command-line) take it too, and so does a
+[`digest`](#a-digest-of-any-day); a report is then the browser's redacted one.
 
 ```bash
 local-athena ./logs --redact --format csv -e "SELECT client_ip, request_url, user_agent, elb_status_code FROM alb_logs" > share.csv
@@ -3817,8 +3835,9 @@ begin with (10 at most), whichever address they come from:
    rules would block* on the board, and see who it would have turned away.
 4. If nobody you want is among them, change its action in the console to
    *Block*. Everybody with the same software has the same fingerprint, and a bot
-   that drives a real Chrome has Chrome's: for one of those, *Challenge*, or a
-   rate limit for the page it is after, does less harm.
+   that drives a real Chrome has Chrome's: for one of those, *Challenge*, or
+   [a rate limit for the page](#a-rate-limit-for-one-page) it is after, does less
+   harm.
 
 **Who else is it?** The [client page](#everything-about-one-client) of an address
 in the WAF's logs has its fingerprint, and names the other addresses of one that
@@ -3839,6 +3858,81 @@ looks like a bot.
   the like aren't flagged either.
 - A fingerprint names software, not a person. A [redacted copy](#redacted-copies)
   has a label in its place all the same (`tls-3f9a2c17`).
+
+### A rate limit for one page
+
+Some bots can't be told from people by who they say they are: they drive a real
+browser, from many or from new addresses. What gives them away is how often they
+ask for one page, such as a login or a search. **Rate limit…**, on **Suspicious
+clients**, **Login abuse**, the paths and the **TLS fingerprints**, works out from your
+logs a limit that normal visitors stay under, and writes the AWS WAF rule for it:
+
+```json
+{
+  "Name": "local-athena-rate-api-search-2026-12-15",
+  "Priority": 1,
+  "Action": {"Count": {}},
+  "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "local-athena-rate-api-search-2026-12-15"},
+  "Statement": {
+    "RateBasedStatement": {
+      "Limit": 20,
+      "EvaluationWindowSec": 300,
+      "AggregateKeyType": "IP",
+      "ScopeDownStatement": {
+        "ByteMatchStatement": {
+          "FieldToMatch": {"UriPath": {}},
+          "SearchString": "/api/search",
+          "PositionalConstraint": "EXACTLY",
+          "TextTransformations": [{"Priority": 0, "Type": "URL_DECODE"}, {"Priority": 1, "Type": "NORMALIZE_PATH"}]
+        }
+      }
+    }
+  }
+}
+```
+
+It opens on the page a limit does something for, or on the one the dashboard is
+filtered to. Pick another page, count over 1, 2, 5 or 10 minutes, or try a limit of
+your own: the figures are what it would have done to the requests in the range.
+
+| Addresses that are | Who |
+|---|---|
+| suspicious | those in **Suspicious clients**, but for the ones that were only busy for a minute, as how busy is what is judged here; for the WAF's logs, those with [a bot's fingerprint](#bots-that-change-address), those turned away 10 times or more and for half of their requests, and those that look for files that aren't there |
+| far above the others | not flagged, but with 100 requests or more in that time and 10 times what the busy ones of the others make: a bot, or many people behind one address |
+| known good | on your [allowlist](#known-good-clients-allowlist), or a [known crawler's](#fake-crawlers-and-cloud-addresses) |
+| normal | all others |
+
+The limit it suggests is twice what all but one in a thousand of the normal ones
+stayed at, more than the busiest of them made, and a round number. AWS takes no
+less than 10.
+
+1. Read what it says first. A bot that goes slowly, or has many addresses with a few
+   requests each, stays under any limit that people stay under too, and it says so:
+   for that one, use the rule on its [fingerprint](#bots-that-change-address), or
+   *Challenge*.
+2. In the AWS console, add a rule of your own to the web ACL with the JSON editor, and
+   paste it, before your other rules. local-athena never calls AWS.
+3. It only **counts**. After a few days, pick the rule by its name in *What COUNT rules
+   would block* on the WAF board, and see who it would have turned away.
+4. If nobody you want is among them, change its action to *Block*, or, for a page
+   rather than an API, to *Challenge* or *CAPTCHA*, which people get past.
+
+- It works from the logs of an ALB, of CloudFront (the standard ones) or of AWS WAF:
+  those are what a web ACL goes in front of, with each address and every request. Pick a
+  range with your busiest hours in it, a week if you can.
+- WAF logs that keep only what was turned away say nothing of normal visitors. It says
+  so; use the load balancer's logs instead.
+- Of the dashboard's filters, only the load balancer (or web ACL, or distribution) and the
+  source count, as a rule has none of the others.
+- A rule counts by address. People in one office or on one mobile network share one,
+  and behind CloudFront or another proxy, a load balancer sees only the proxy's: put
+  the rule on CloudFront's web ACL, and work it out from CloudFront's logs. With
+  [AWS's address ranges](#fake-crawlers-and-cloud-addresses) here, it warns you.
+- AWS's own count is an estimate and can take a minute or so to act, so a limit isn't
+  exact.
+- A page with something that varies in its path, `/orders/{n}` or a
+  [route](#route-rules) of yours, gets a pattern: `^/orders/[0-9]+$`. The rule names the
+  page as the logs do, also while **Redact** is on, as it has to match it.
 
 ### Trap paths
 
@@ -4520,7 +4614,9 @@ network is rarely the fix. Blocking a shared address, such as a company
 proxy, a NAT or a mobile carrier's, blocks everyone behind it. Addresses
 on your [allowlist](#known-good-clients-allowlist) are left out too. For a bot
 that changes address faster than you can list them, block its software instead:
-see [Bots that change address](#bots-that-change-address).
+see [Bots that change address](#bots-that-change-address). For one that looks like
+people in everything but how often it asks for a page, there is
+[a rate limit](#a-rate-limit-for-one-page).
 
 ### Known-good clients (allowlist)
 
@@ -5732,7 +5828,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--sso-url` | the team address | with `--sso-issuer`: the team address as browsers reach it to sign in, if it isn't `--team-url`; its `sso/callback` is the redirect URI |
 | `--sso-verified-claim` | `email_verified` | with `--sso-issuer`: the ID token claim that says the address is verified (Entra ID: `xms_edov`) |
 | `--repl`, `-e SQL`, `--format`, `--limit` | | terminal modes (see above); `-e @NAME` runs a saved query |
-| `--redact` | off | redact what `-e`, `--repl`, `export`, `report`, `compare` and `trace` write, as the browser's [redacted copies](#redacted-copies) are |
+| `--redact` | off | redact what `-e`, `--repl`, `export`, `report`, `digest`, `compare` and `trace` write, as the browser's [redacted copies](#redacted-copies) are |
 | `--athena-cost` | off | with `-e` or `--repl`, print about what each query would cost on Athena (the browser always shows it; see [What it would cost on Athena](#what-it-would-cost-on-athena)) |
 | `--athena-price` | `5` | Athena's price in dollars a TB scanned, for those estimates |
 | `--alb-price`, `--nlb-price`, `--elb-price`, `--cloudfront-price`, `--apigw-price`, `--waf-price`, `--logs-price`, `--lambda-price`, `--tgw-price`, `--lattice-price`, `--netfw-price`, `--resolver-price`, `--nat-price` | AWS's list prices by region | your own prices for the [AWS cost estimates](#what-the-traffic-cost-on-aws) and `cost` alerts: `HOUR,LCU` for an ALB, `HOUR,NLCU` for an NLB, `HOUR,GB` for a Classic Load Balancer, `GB,HTTPS,HTTP` (a GB out, and 10,000 requests) for CloudFront, `REST,HTTP,MESSAGES` (a million) for API Gateway, then if you like `,MINUTES,GB` (a million connection minutes, a GB out); `REQUESTS` (a million) for WAF, then if you like `,WEBACL,RESOURCE` (a month, an hour); `GB` for CloudWatch Logs; `REQUESTS,GB-SECOND` (a million, one) for Lambda; `ATTACHMENT,GB` (an hour, one) for Transit Gateway; `SERVICE,GB,REQUESTS` (an hour, one, a million) for VPC Lattice; `ENDPOINT,GB` for Network Firewall, then if you like `,INSPECTION` (an endpoint an hour); `INTERFACE,QUERIES,FIREWALL` (an hour, a million each) for Route 53 Resolver; `HOUR,GB` for a NAT gateway, then if you like `,CROSS` (a GB each way between Availability Zones) |

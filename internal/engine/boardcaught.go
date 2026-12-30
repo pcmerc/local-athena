@@ -106,7 +106,12 @@ func (e *Engine) boardRows(ctx context.Context, t *tableSet, about DashboardFilt
 	if err != nil {
 		return err
 	}
-	rows, err := e.db.QueryContext(ctx, boardFill(t, from, to, and).Replace(q), slices.Repeat(args, strings.Count(q, "{where}"))...)
+	return e.eachRow(ctx, boardFill(t, from, to, and).Replace(q), slices.Repeat(args, strings.Count(q, "{where}")), row)
+}
+
+// eachRow runs q and hands each row over by its columns' names.
+func (e *Engine) eachRow(ctx context.Context, q string, args []any, row func(text func(col string) string, num func(col string) int64)) error {
+	rows, err := e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
@@ -130,7 +135,7 @@ func (e *Engine) boardRows(ctx context.Context, t *tableSet, about DashboardFilt
 			}
 			return ""
 		}
-		row(text, func(col string) int64 {
+		row(shownIn(ctx, text), func(col string) int64 {
 			v, _ := strconv.ParseFloat(text(col), 64)
 			return int64(v)
 		})

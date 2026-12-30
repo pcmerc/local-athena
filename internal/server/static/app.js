@@ -387,8 +387,10 @@
     }
     dashStale = true;
     traceStale = true;
+    digestStale = true;
     if (view === "dashboard" && !dashCtrl) loadDashboard(true);
     else if (view === "trace" && traceReq && !traceCtrl) loadTrace();
+    else if (view === "digest" && !digestCtrl) loadDigest();
     schedulePoll();
   }
   $("conn-retry").addEventListener("click", () => { if (conn.down) nextProbe(true); });
@@ -448,8 +450,8 @@
   // labels such as client-7f3a9c21 in place of addresses, the same label
   // for the same address, no query strings or user agents, and paths as
   // patterns ({n}, {uuid}, {file}.pdf). The server redacts, with a key that stays in its
-  // cache folder; the screen shows the logs as they are. A copy that can't
-  // be redacted is not made.
+  // cache folder; the screen shows the logs as they are, but for a digest,
+  // which is text to pass on. A copy that can't be redacted is not made.
   let redactOn = false;
   const REDACTED_NOTE = "IP addresses are labels (client-…, target-…, ip-…: the same address, the same label), and so are user names, " +
     "e-mail addresses and AWS account IDs; what looks like a password, key or token in a logged message is hidden, and the rest of the message kept; query strings, user agents and the SQL are left out; paths are patterns ({n}, {uuid}, {token}), and the names of uploaded files are {file}.";
@@ -461,12 +463,14 @@
     setRedact(ok && store.get("redact", false) === true, false);
   }
   function setRedact(on, save = true) {
+    const was = redactOn;
     redactOn = !!on && !!(info && info.redact);
     if (save) store.set("redact", redactOn);
     document.body.classList.toggle("redacting", redactOn);
     $("redact-btn").setAttribute("aria-pressed", String(redactOn));
     redactChoices().forEach((b) => b.setAttribute("aria-checked", String(redactOn)));
     if (save && dashData && view === "dashboard") renderCharts();
+    if (was !== redactOn) digestRedacted();
   }
   $("redact-btn").addEventListener("click", () => setRedact(!redactOn));
   // redactItems has the server redact items, in order: {col, value} for a
@@ -664,7 +668,9 @@
     const tb = document.querySelector('.view-btn[data-view="trace"]');
     tb.disabled = noTrace;
     tb.title = noTrace ? "Traces follow requests (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, VPC Lattice, HAProxy, Envoy, Traefik, Cloudflare and WAF logs) and the CloudWatch Logs lines about them. These logs are for SQL." : "";
-    if ((noDashboard && view === "dashboard") || (noTrace && view === "trace")) setView(view);
+    const gb = document.querySelector('.view-btn[data-view="digest"]');
+    gb.disabled = noDashboard;
+    if ((noDashboard && (view === "dashboard" || view === "digest")) || (noTrace && view === "trace")) setView(view);
     add(tables.length > 1 ? `rows in ${tables.length} tables` : "rows", fmtInt(s.rows), "",
       tables.map((t) => `${t.table}: ${fmtInt(t.rows)} rows from ${fmtInt(t.files)} files (${t.title})`).join("\n"));
     add("files", fmtInt(s.files));
@@ -1826,6 +1832,7 @@
     if (tablesOf() !== before) await loadSchema();
     dashStale = true;
     traceStale = true;
+    digestStale = true;
     $("live").classList.add("fresh");
     clearTimeout(freshTimer);
     freshTimer = setTimeout(() => $("live").classList.remove("fresh"), 2500);
@@ -1983,6 +1990,7 @@
     const get = (k) => { const v = p.get(k); return v != null && v.length <= LINK_MAX ? v : ""; };
     if (p.has("trace")) return { view: "trace", trace: cleanTrace({ table: get("table"), id: get("id"), time: get("time"), client: get("client") }) };
     if (p.has("client")) return { view: "client", client: cleanClient(get("ip")) };
+    if (p.has("digest")) return { view: "digest", digest: cleanDigest({ day: get("day"), table: get("table") }) };
     if (p.has("report")) return { view: "report", report: cleanReport(get("report")) };
     if (p.has("reports")) return { view: "report", report: "", list: true };
     if (!p.has("dashboard")) return null;
@@ -2021,6 +2029,13 @@
   // reads it again. A redacted link's label (client-…, ip-…) passes too.
   const cleanClient = (v) => typeof v === "string" && v.trim().length <= 64 && /^[0-9A-Za-z.:[\]%-]+$/.test(v.trim()) ? v.trim() : "";
   const clientLink = (c) => "#client" + (c ? "&ip=" + linkEnc(c) : "");
+  // A digest to show: { day, table }, "" for the last 24 hours of the logs
+  // and for all of them.
+  function cleanDigest(o) {
+    const day = o && typeof o.day === "string" && /^\d{4}-\d\d-\d\d$/.test(o.day) && !isNaN(Date.parse(o.day)) ? o.day : "";
+    return { day, table: o && typeof o.table === "string" && /^\w{1,128}$/.test(o.table) ? o.table : "" };
+  }
+  const digestLink = (d) => "#digest" + (d.day ? "&day=" + d.day : "") + (d.table ? "&table=" + linkEnc(d.table) : "");
   // A kept report's name, as the messages of alerts link to it.
   const cleanReport = (v) => typeof v === "string" && /^incident-[A-Za-z0-9][A-Za-z0-9._-]{0,220}\.(html|md)$/.test(v) ? v : "";
   function traceLink(t) {
@@ -2068,6 +2083,7 @@
   if (SEALED && startLink) showLink(startHash);
   let traceReq = startLink && startLink.view === "trace" ? startLink.trace : cleanTrace(store.get("trace", null));
   let clientReq = startLink && startLink.view === "client" ? startLink.client : cleanClient(store.get("client", ""));
+  let digestReq = startLink && startLink.view === "digest" ? startLink.digest : cleanDigest(store.get("digest", null));
   // The report on show, "" for the list of them. It is kept for as long as
   // signing in may take, which loads the page again without the link; a
   // later visit starts elsewhere.
@@ -2103,7 +2119,7 @@
   // writeLink puts the current view in the address bar, without adding to
   // the browser's history (Back in the dashboard steps through that).
   function writeLink() {
-    const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : view === "client" ? clientLink(clientReq) :
+    const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : view === "client" ? clientLink(clientReq) : view === "digest" ? digestLink(digestReq) :
       view === "report" ? (reportReq || reportLinked ? "#report=" + reportReq : "#reports") : dashLink(dash, linkMarks);
     showLink(h);
   }
@@ -2136,6 +2152,11 @@
       clientReq = link.client;
       if (clientReq) store.set("client", clientReq);
       clientStale = true;
+    }
+    if (link.view === "digest" && digestLink(link.digest) !== digestLink(digestReq)) {
+      digestReq = link.digest;
+      store.set("digest", digestReq);
+      digestStale = true;
     }
     if (link.view === "report" && (link.report !== reportReq || !reportReq)) {
       reportReq = link.report;
@@ -3969,6 +3990,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return r && r.count ? `Paths are grouped by your ${r.count === 1 ? "route" : fmtInt(r.count) + " routes"} (from the ${r.kind}, --routes); in the others, numbers and UUIDs are {n} and {uuid}` :
       "Numbers and UUIDs in paths are grouped as {n} and {uuid}";
   }
+  // A limit is worked out from the logs of what an AWS WAF web ACL goes in
+  // front of (openRate).
+  const canRate = () => ["alb", "cloudfront", "waf"].includes(String(dashData && dashData.format).toLowerCase());
+  const RATE = { text: "Rate limit…", title: "A limit that normal visitors to a page stay under, worked out from these logs, and the AWS WAF rule for it, which only counts at first: local-athena changes nothing in AWS", when: () => canRate(), onclick: () => openRate() };
   const PANELS = [
     // Each row says which filter it is (the hidden filter_key column).
     { id: "changes", title: "What changed", rowKey: "filter_key", wide: true,
@@ -3985,7 +4010,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "errors", title: "Errors by status and reason", key: "status",
       hint: "Click a row to see only that status code" },
     { id: "paths", title: "Paths with the most errors", key: "path", hint: () => pathsHint(),
-      action: { text: "Suggest routes…", title: "Draft a --routes file from the paths in this range: the IDs, tokens and slugs in them become {name}s", onclick: () => openRouteDraft() } },
+      action: [RATE, { text: "Suggest routes…", title: "Draft a --routes file from the paths in this range: the IDs, tokens and slugs in them become {name}s", onclick: () => openRouteDraft() }] },
     { id: "targets", title: () => L().targets, key: "target", hint: () => L().targets_hint },
     { id: "slow_paths", title: "Slowest paths", key: "path", hint: () => `${L().latency_chart}, paths with 5+ requests` },
     { id: "time_paths", title: "Where the time goes, by path", key: "path", wide: true,
@@ -4006,7 +4031,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "user_agents", title: "Top user agents", key: "user_agent", wide: true,
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
-      action: { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
+      action: [RATE, { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() }],
       hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, sent requests that could smuggle another past the load balancer, logged in after many failed logins, opened record after record, took far more than the others" + (dashData.traps ? ", asked for a trap path" : "") + " or kept an even pace for hours (see the lists below)" +
         (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + riskHint + ". Click one to filter by it." +
         (dashData.allowlist ? " The requests your allowlist covers (known-good clients) don't count." : ""),
@@ -4052,7 +4077,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         (dashData.allowlist && !showKnown ? " The requests your allowlist covers (a pen tester, say) don't count." : ""),
       empty: () => "No request in this range carried an attack the patterns know." },
     // Each row says which filter it is: a client, or a user agent.
-    { id: "logins", title: "Login abuse", rowKey: "filter_key", wide: true,
+    { id: "logins", title: "Login abuse", rowKey: "filter_key", wide: true, action: RATE,
       hint: () => "Failed logins: POSTs to /login, /signin, /session, /oauth/token and the like (and --login-paths) answered 401, 403 or 429. A client that failed 10 times or more, most of the times it tried, is guessing; a user agent that 10 or more clients failed with, 80% of the time or more, is credential stuffing spread over many addresses. A 2xx among them may be a password that was guessed: those come first. Click a row to filter by its client or user agent." + knownOut(),
       empty: () => "Nobody failed to log in often in this range." },
     { id: "url_secrets", title: "Secrets and personal data in URLs", static: true, wide: true,
@@ -4197,7 +4222,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const res = panel.result;
     const head = el("div", { class: "panel-head" }, el("h3", { text: title }),
       el("span", { class: "panel-tools" },
-        ...(p.action && res.rows.length ? [el("button", { class: "btn ghost small", text: p.action.text, title: p.action.title, onclick: p.action.onclick })] : []),
+        ...(res.rows.length ? [p.action || []].flat() : []).filter((a) => !a.when || a.when()).map((a) =>
+          el("button", { class: "btn ghost small", text: a.text, title: a.title, onclick: a.onclick })),
         el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
           onclick: () => { setView("sql"); openSql(panel.sql, title, true); } })));
     const card = el("section", { class: cls, "data-panel": p.id }, head);
@@ -4804,12 +4830,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "count_rules", title: "What COUNT rules would block", key: "rule", wide: true,
         hint: "Rules in COUNT mode (in the web ACL or a rule group) and the requests they matched. let_through: requests nothing else stopped, which the rule would block if you set it to Block. Click one to see those requests.",
         empty: () => "No request matched a rule in COUNT mode in this range." },
-      { id: "paths", title: "Paths", key: "path", hint: () => "The paths blocked most. " + pathsHint() },
+      { id: "paths", title: "Paths", key: "path", action: RATE, hint: () => "The paths blocked most. " + pathsHint() },
       { id: "countries", title: "Countries", key: "country", hint: "Where the requests came from, as the WAF saw it" },
       { id: "clients", title: "Top clients", key: "client_ip", wide: true, wrap: "user_agent",
         hint: "The clients blocked most, then the busiest. Click one to see only its requests." },
       { id: "fingerprints", title: "TLS fingerprints", key: "fingerprint", wide: true, bar: "requests",
-        action: { text: "WAF rule…", title: "An AWS WAF rule for the fingerprints that look like a bot, which only counts at first: local-athena changes nothing in AWS", onclick: () => openBotRule() },
+        action: [RATE, { text: "WAF rule…", title: "An AWS WAF rule for the fingerprints that look like a bot, which only counts at first: local-athena changes nothing in AWS", onclick: () => openBotRule() }],
         hint: "How each client opens its connections (JA4, or JA3 in older logs): the same for everyone with the same software, and it stays the same when a bot changes address. First those that look like a bot doing so. changes address: blocked or probing at several addresses, and let through from others. claims several browsers: many addresses with a few requests each for one page, that say they are different browsers though one program opened them all. The others are the busiest, mostly people's browsers. says_it_is: what its user agents say, which a bot makes up. Click one to see its addresses in Top clients. WAF rule… makes a rule for your web ACL that matches it, for everyone who has it, and only counts at first.",
         empty: () => "No request in this range has a TLS fingerprint. AWS WAF logs it for CloudFront and load balancers." },
       { id: "labels", title: "Labels", key: "label",
@@ -6240,6 +6266,131 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("bot-body").replaceChildren(...out);
   }
 
+  // ---------------------------------------------------------- rate limit
+  // A limit on how often one address may ask for a page: what the logs say
+  // normal ones do, what a limit would have done, and the AWS WAF rule for
+  // it, in Count mode. The server works it out and writes the rule; another
+  // page, window or limit asks it again.
+  const rateDlg = $("rate-dlg");
+  let rateSeq = 0;
+  $("rate-close").addEventListener("click", () => rateDlg.close());
+  rateDlg.addEventListener("click", (e) => { if (e.target === rateDlg) rateDlg.close(); }); // the backdrop
+  const RATE_WINDOWS = { 60: "1 minute", 120: "2 minutes", 300: "5 minutes", 600: "10 minutes" };
+
+  async function openRate(ask, focus) {
+    const body = $("rate-body"), seq = ++rateSeq, d = dashData, filter = d.filter || dash.filter;
+    if (!ask) body.replaceChildren(el("p", { class: "muted", text: "Counting how often each address asks for a page…" }));
+    body.classList.toggle("loading", !!ask);
+    if (!rateDlg.open) rateDlg.showModal();
+    let r;
+    try {
+      // The page the dashboard is filtered to, if it is to one.
+      r = await api("/api/ratelimit", { table: d.table, from: d.from, to: d.to, filter: { group: filter.group || "", source: filter.source || "" }, ...(ask || { page: filter.path || "" }) });
+    } catch (e) {
+      if (seq !== rateSeq) return;
+      body.classList.remove("loading");
+      const old = body.querySelector(".panel-error");
+      if (old) old.remove();
+      const why = el("p", { class: "panel-error", role: "alert", text: sentence(e.message) });
+      if (ask && body.querySelector(".rate-form")) body.querySelector(".rate-form").after(why); // to try another
+      else body.replaceChildren(why);
+      return;
+    }
+    if (seq !== rateSeq) return;
+    body.classList.remove("loading");
+    renderRate(r);
+    const box = focus && $(focus);
+    if (box) box.focus();
+  }
+
+  function renderRate(r) {
+    const span = RATE_WINDOWS[r.window], limit = fmtInt(r.limit), page = r.pages.find((p) => p.page === r.page);
+    const out = [el("p", { text: `How often each address asked for one page in ${r.table}, ${rangeText(parseTs(r.from), parseTs(r.to))}, and a limit that normal ones stay under. For a bot that a rule on its fingerprint would confuse with people, as it drives a real browser. Only the filters on ${r.where_what} and source count here: a rule has none of the others.` })];
+    if (!page) {
+      out.push(el("p", { text: "No request in this range names both an address and a page." }));
+      $("rate-body").replaceChildren(...out);
+      return;
+    }
+    const pick = el("select", { id: "rate-page" }, ...r.pages.map((p) => el("option", { value: p.page,
+      text: `${p.page}${p.login ? " (login)" : ""} – ${plural(p.requests, "request", "requests")}${p.flagged_requests ? `, ${fmtInt(p.flagged_requests)} from suspicious clients` : ""}` })));
+    const win = el("select", { id: "rate-window" }, ...r.windows.map((w) => el("option", { value: String(w), text: RATE_WINDOWS[w] })));
+    const most = el("input", { id: "rate-limit", type: "number", min: "10", max: "2000000000", step: "1", value: String(r.limit) });
+    pick.value = r.page;
+    win.value = String(r.window);
+    pick.addEventListener("change", () => openRate({ page: pick.value, window: r.window }, "rate-page"));
+    win.addEventListener("change", () => openRate({ page: r.page, window: +win.value }, "rate-window"));
+    most.addEventListener("change", () => openRate({ page: r.page, window: r.window, limit: Math.trunc(+most.value) || 0 }, "rate-limit"));
+    out.push(el("div", { class: "rate-form" }, el("label", {}, "Page", pick), el("label", {}, "In any", win), el("label", {}, "Requests from one address", most),
+      ...(r.suggested && r.suggested !== r.limit ? [el("button", { class: "btn ghost small", type: "button", text: `Back to ${fmtInt(r.suggested)}`, title: "The limit worked out from the logs",
+        onclick: () => openRate({ page: r.page, window: r.window }, "rate-limit") })] : [])));
+
+    // What it comes to, in words.
+    const { flagged, known_good: known, apart, normal } = r, bad = flagged.addresses + apart.addresses, over = flagged.over + apart.over;
+    const say = [], it = normal.addresses && r.limit === r.suggested ? "It" : `A limit of ${limit} in ${span}`;
+    if (normal.addresses) {
+      say.push(`Of ${plural(normal.addresses, "normal address", "normal addresses")}, the busiest asked for the page ${plural(normal.busiest, "time", "times")} in ${span}` +
+        (normal.addresses >= 1000 ? `, and all but one in a thousand ${fmtInt(normal.usual)} at most.` : ".") +
+        (r.limit !== r.suggested ? "" : r.limit === 10 ? " So 10, the lowest limit AWS takes, leaves room above them." : ` So ${limit}: twice what is usual or more, and room above the busiest.`));
+    }
+    if (!bad) say.push("No suspicious client asked for this page in this range, and no address stands apart from the others.");
+    else if (over) {
+      say.push(`${it} would have caught ${over === bad ? (bad === 1 ? "the one address that isn't normal" : `all ${fmtInt(bad)} addresses that aren't normal`) : `${fmtInt(over)} of the ${fmtInt(bad)} addresses that aren't normal`} (${plural(flagged.over_requests + apart.over_requests, "request", "requests")} over the limit)` +
+        (normal.over ? `, but ${plural(normal.over, "normal one", "normal ones")} too.` : normal.addresses ? " and no normal one." : "."));
+    } else {
+      const busiest = Math.max(flagged.busiest, apart.busiest);
+      say.push(`${it} would have caught ${bad === 1 ? "not even the one address that isn't normal: it" : `none of the ${fmtInt(bad)} addresses that aren't normal: the busiest`} asked for the page ${plural(busiest, "time", "times")} in ${span}.` +
+        (busiest <= Math.max(20, r.suggested) ? " A limit for each address does little about a bot that goes slowly or uses many addresses: a rule on its TLS fingerprint (on the WAF logs' board), or a Challenge on the page, does more." : ""));
+      if (normal.over) say.push(`It would have caught ${plural(normal.over, "normal address", "normal addresses")}.`);
+    }
+    out.push(el("p", { class: "rate-sum", id: "rate-sum", text: say.join(" ") }));
+
+    const sums = el("table", { class: "mini", id: "rate-kinds" });
+    const n = (text, title) => el("th", { class: "n", text, ...(title && { title }) });
+    sums.append(el("thead", {}, el("tr", {}, el("th", { text: "Addresses that are" }), n("Addresses"), n("Requests"), n(`Busiest, in ${span}`, "The most that one of them made in any stretch of that length"),
+      n(`Over ${limit}`, "How many went over the limit at some time"), n("Requests over it", "Those made while over it: what a Block would have turned away"))),
+      el("tbody", {}, ...[["suspicious", flagged, "Flagged in Suspicious clients; on the WAF board: a bot's TLS fingerprint, turned away most of the times, or looking for files that aren't there"],
+        ["far above the others", apart, "Not flagged, but 100 requests or more in that time, and 10 times what the busy ones of the others make"],
+        ["known good", known, "On your allowlist, or a known crawler's"], ["normal: all others", normal, ""]].filter(([, g]) => g.addresses).map(([what, g, title]) =>
+        el("tr", {}, el("td", { text: what, title }), ...[g.addresses, g.requests, g.busiest, g.over, g.over_requests].map((v) => el("td", { class: "n", text: fmtInt(v) }))))));
+    out.push(el("div", { class: "mini-wrap" }, sums));
+    const kinds = { flagged: "suspicious", apart: "far above the others", "known good": "known good" };
+    const top = el("table", { class: "mini", id: "rate-top" });
+    top.append(el("thead", {}, el("tr", {}, el("th", { text: "Busiest addresses" }), n("Requests"), n(`Busiest, in ${span}`), n("Requests over it"), el("th", { text: "Why it isn't normal" }))),
+      el("tbody", {}, ...r.top.map((c) => el("tr", {}, el("td", {}, el("button", { type: "button", class: "digest-ip", text: c.client, title: "Everything the logs say about it", onclick: () => { rateDlg.close(); openClient(c.client); } })),
+        ...[c.requests, c.busiest, c.over_requests].map((v) => el("td", { class: "n", text: fmtInt(v) })), el("td", { class: "wrap", text: c.kind ? kinds[c.kind] + (c.why ? ": " + c.why : "") : "–" })))));
+    out.push(el("div", { class: "mini-wrap" }, top));
+
+    const warn = [];
+    if (r.only_turned_away) warn.push("The WAF turned away every request for this page in this range: these figures aren't what visitors do when they are let in. Log the requests it lets through too, or use the load balancer's or CloudFront's logs.");
+    if (!normal.addresses) warn.push(`Nobody normal asked for this page in this range, so nothing says what is normal${r.suggested ? "" : ": 100 is only a start"}. Pick a longer range.`);
+    else if (normal.addresses < 50) warn.push(`Only ${plural(normal.addresses, "normal address", "normal addresses")} asked for this page in this range: too few to say what is normal. Pick a longer range.`);
+    if (r.hours < 24) warn.push("The logs here are of less than a day: a limit from a quiet time catches people at a busy one. Pick a range with your busiest hours in it.");
+    if (apart.addresses) warn.push(`${plural(apart.addresses, "address is", "addresses are")} far above the others, and nothing else says ${apart.addresses === 1 ? "it is a bot" : "they are bots"}: ${apart.addresses === 1 ? "it" : "each"} can be many people behind one address, such as an office. Look at ${apart.addresses === 1 ? "it" : "them"} before you block.`);
+    if (known.over) warn.push(`${plural(known.over, "address", "addresses")} on your allowlist, or of a known crawler, ${known.over === 1 ? "goes" : "go"} over it too, and a rule knows nothing of that list: put it after one that lets ${known.over === 1 ? "that" : "those"} in.`);
+    if (r.cdn_percent >= 10) warn.push(`${r.cdn_percent}% of the requests came to the load balancer from CloudFront's own addresses, which many visitors share: a limit there catches everyone behind one. Use CloudFront's logs, and put the rule in the web ACL of the distribution.`);
+    if (r.where.length > 1) warn.push(`The figures are of ${plural(r.where.length, r.where_what, r.where_what === "web ACL" ? "web ACLs" : r.where_what + "s")} together, and a rule counts for the web ACL it is in: filter by one ${r.where_what} to see its own.`);
+    warn.push("People in one office, or on one mobile network, share an address, and AWS counts roughly and can take a minute to act: look at what the rule counted before you let it block. local-athena changes nothing in AWS: you add the rule.");
+    out.push(...warn.map((text) => el("div", { class: "dlg-warn", text })));
+
+    if (r.no_file) out.push(el("p", { text: r.no_file }));
+    if (r.file) {
+      const copy = el("button", { class: "btn small", text: "Copy", title: "Copy the rule" });
+      copy.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(r.file.text); flash(copy, "Copied"); } catch { flash(copy, "Copy failed"); }
+      });
+      const names = r.where.map((a) => `${a.name}${a.region ? ` (${a.region === "global" ? "CloudFront" : a.region})` : ""}`);
+      const where = names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${fmtInt(names.length - 3)} more` : "");
+      const waf = r.where_what === "web ACL";
+      out.push(el("div", { class: "dlg-cmds" }, el("pre", { class: "bot-rule", tabindex: "0", text: r.file.text }), el("div", { class: "bot-save" }, copy,
+        el("button", { class: "btn ghost small", text: "Download", title: `Save ${r.file.name}`, onclick: () => download(r.file.name, r.file.type, r.file.text) }))),
+      el("ol", { class: "bot-steps" },
+        el("li", {}, `In the AWS console, open the web ACL ${waf ? (where ? `the requests came to, ${where},` : "") : `of the ${r.where_what} ${where}`} and add a rule of your own to it with the JSON editor: paste this. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it.`),
+        el("li", {}, "After a few days, pick the rule ", el("code", { text: r.name }), `${waf ? " on this board" : " on the board of the WAF's logs, if you read those"}, in What COUNT rules would block: those are the requests it would have turned away. CloudWatch has a metric of that name too.`),
+        el("li", {}, "If nobody you want is among them, change its action in the console from Count to Block; or to Challenge or CAPTCHA, which people get past, for pages rather than an API's calls.")));
+    }
+    $("rate-body").replaceChildren(...out);
+  }
+
   // ------------------------------------------------------ suggested routes
   // A draft --routes file from the paths in the dashboard's table and range
   // (and source): the server folds the parts that vary into {name}s. It
@@ -7447,6 +7598,124 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (e.key === "Escape" && view === "client" && !$("client-back").disabled && e.target !== $("client-ip")) $("client-back").click();
   });
 
+  // -------------------------------------------------------------- digest
+  // A day of the logs summed up in a few lines, as the daily digest is, for
+  // any day. With Redact on it is the redacted one that is shown, and so
+  // the one that is copied.
+  let digestData = null, digestCtrl = null, digestStale = true;
+  const DAY_MS = 86400e3;
+  const dayOver = (day) => Date.parse(day) + DAY_MS <= Date.now();
+  // The day before (by -1) or after the one shown. From the last 24 hours
+  // back is the day the logs end on, or if it isn't over the one before.
+  function digestStep(by) {
+    if (digestReq.day) return isoDay(new Date(Date.parse(digestReq.day) + by * DAY_MS));
+    if (by > 0) return "";
+    const end = digestData ? isoDay(new Date(digestData.to)) : isoDay(new Date());
+    return dayOver(end) ? end : isoDay(new Date(Date.parse(end) - DAY_MS));
+  }
+  function openDigest(req, push = true) {
+    digestReq = cleanDigest(req);
+    store.set("digest", digestReq);
+    digestStale = true;
+    if (push) showLink(digestLink(digestReq), { la: 1 });
+    setView("digest");
+  }
+  function digestRedacted() {
+    digestStale = true;
+    if (view === "digest") loadDigest();
+  }
+  function renderDigestControls() {
+    $("digest-back").disabled = !(history.state && history.state.la);
+    $("digest-copy").disabled = !digestData;
+    $("digest-day").value = digestReq.day;
+    $("digest-day").max = isoDay(new Date(Date.now() - DAY_MS));
+    const next = digestStep(1);
+    $("digest-next").disabled = !next || !dayOver(next);
+    $("digest-last").setAttribute("aria-pressed", String(!digestReq.day));
+    $("digest-last").classList.toggle("on", !digestReq.day);
+    const sel = $("digest-table"), names = digestData ? digestData.tables : [...sel.options].map((o) => o.value).filter(Boolean);
+    if (digestReq.table && !names.includes(digestReq.table)) names.push(digestReq.table);
+    sel.replaceChildren(el("option", { value: "", text: "All logs" }), ...names.map((t) => el("option", { value: t, text: t })));
+    sel.value = digestReq.table;
+    sel.classList.toggle("hidden", names.length < 2);
+  }
+  async function loadDigest() {
+    digestStale = false;
+    if (digestCtrl) digestCtrl.abort();
+    $("digest-error").classList.add("hidden");
+    const ctrl = (digestCtrl = new AbortController());
+    $("digest-progress").classList.remove("hidden");
+    $("digest-progress").classList.add("indeterminate");
+    $("digest-status").textContent = "Summing it up…";
+    $("digest-body").classList.add("loading");
+    digestData = null; // nothing to copy, which it could be of the other kind
+    renderDigestControls();
+    try {
+      const d = await api("/api/digest", { ...digestReq, redact: redactOn }, ctrl.signal);
+      if (ctrl !== digestCtrl) return;
+      digestData = d;
+      renderDigest();
+    } catch (e) {
+      if (ctrl !== digestCtrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      $("digest-body").replaceChildren();
+      $("digest-error").textContent = visible(e.message);
+      $("digest-error").classList.remove("hidden");
+      $("digest-status").textContent = "";
+    } finally {
+      if (ctrl === digestCtrl) {
+        $("digest-progress").classList.add("hidden");
+        $("digest-body").classList.remove("loading");
+        digestCtrl = null;
+        renderDigestControls();
+      }
+    }
+  }
+  // digestLine is a line of a digest: what is in backticks as code, and
+  // each address (or its label) opening its page.
+  const DIGEST_CLIENT = /(?<![\w.:/-])(\d{1,3}(?:\.\d{1,3}){3}|client-[0-9a-f]{8}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})(?![\w:/]|\.\d)/g;
+  const looksV6 = (s) => s.includes("::") || s.split(":").length === 8;
+  function digestLine(text) {
+    return quoted(text).flatMap((part) => typeof part !== "string" ? [part] : part.split(DIGEST_CLIENT).map((s, i) =>
+      i % 2 && (!s.includes(":") || looksV6(s)) ? el("button", { type: "button", class: "digest-ip", text: s, title: "Everything the logs say about it", onclick: () => openClient(s) }) : s));
+  }
+  function renderDigest() {
+    const d = digestData, box = $("digest-body");
+    box.replaceChildren();
+    $("digest-status").textContent = d.redacted ? "Redacted" : "";
+    box.append(el("h2", { class: "digest-title", text: d.title }));
+    if (d.redacted) box.append(el("p", { class: "panel-hint", text: "Labels stand in for who it names, as in the other redacted copies. Turn Redact off to see the logs as they are." }));
+    for (const s of d.sections) {
+      const panel = el("section", { class: "panel digest-part" });
+      const head = el("div", { class: "panel-head" }, el("h3", { text: s.table || "Objectives" }));
+      if (s.table) {
+        head.append(el("a", { class: "btn ghost small", href: dashLink({ table: s.table, last: 0, from: new Date(d.from).toISOString(), to: new Date(d.to).toISOString(), filter: {} }),
+          text: "On the dashboard", title: `${s.table} over the same time, on the dashboard` }));
+      }
+      panel.append(head);
+      if (s.head) panel.append(el("p", { class: "digest-head" }, ...digestLine(s.head)));
+      if (s.lines.length) panel.append(el("ul", { class: "cmp-findings" }, ...s.lines.map((l) => el("li", {}, ...digestLine(l)))));
+      box.append(panel);
+    }
+  }
+  $("digest-prev").addEventListener("click", () => openDigest({ ...digestReq, day: digestStep(-1) }));
+  $("digest-next").addEventListener("click", () => openDigest({ ...digestReq, day: digestStep(1) }));
+  $("digest-last").addEventListener("click", () => openDigest({ ...digestReq, day: "" }));
+  $("digest-table").addEventListener("change", () => openDigest({ ...digestReq, table: $("digest-table").value }));
+  // While a year is being typed the box has a date all along: 0002-12-15.
+  $("digest-day").addEventListener("change", () => {
+    const day = $("digest-day").value;
+    if (day && day >= "1970-01-01" && day !== digestReq.day) openDigest({ ...digestReq, day });
+  });
+  $("digest-back").addEventListener("click", () => { if (history.state && history.state.la) history.back(); });
+  $("digest-link").addEventListener("click", () => copyText($("digest-link"), location.origin + location.pathname + digestLink(digestReq), "Copy this link:"));
+  $("digest-copy").addEventListener("click", () => {
+    if (!digestData || digestData.redacted !== redactOn) return flash($("digest-copy"), "Not copied");
+    copyText($("digest-copy"), digestData.text, "Copy the digest:");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && view === "digest" && !$("digest-back").disabled && e.target !== $("digest-day")) $("digest-back").click();
+  });
+
   // -------------------------------------------------------- kept reports
   // The reports --alert-report-dir keeps: a list of them, and the one picked
   // there or that an alert's message links to. A report is a page of its
@@ -7715,8 +7984,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   if (view === "report" && reportOver) view = "dashboard";
   if (startLink) store.set("view", view); // for after signing in, which loads the page again
   function setView(v) {
-    if (!["dashboard", "trace", "client", "sql", "report"].includes(v) || v === "report" && !reportReq && !reportLinked && !(info && info.reports)) v = "dashboard";
-    if (v === "dashboard" && noDashboard) v = noTrace ? "sql" : "trace";
+    if (!["dashboard", "trace", "client", "digest", "sql", "report"].includes(v) || v === "report" && !reportReq && !reportLinked && !(info && info.reports)) v = "dashboard";
+    if ((v === "dashboard" || v === "digest") && noDashboard) v = noTrace ? "sql" : "trace";
     if (v === "trace" && noTrace) v = "sql";
     view = v;
     store.set("view", v);
@@ -7726,9 +7995,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("view-sql").classList.toggle("hidden", v !== "sql");
     $("view-trace").classList.toggle("hidden", v !== "trace");
     $("view-client").classList.toggle("hidden", v !== "client");
+    $("view-digest").classList.toggle("hidden", v !== "digest");
     $("view-report").classList.toggle("hidden", v !== "report");
     if (v === "trace") { if (traceStale) loadTrace(); else renderTraceControls(); }
     if (v === "client") { if (clientStale) loadClient(); else renderClientControls(); }
+    if (v === "digest") { if (digestStale) loadDigest(); else renderDigestControls(); }
     if (v === "report") {
       $("report-tab").classList.remove("hidden");
       if (reportStale) loadReport();

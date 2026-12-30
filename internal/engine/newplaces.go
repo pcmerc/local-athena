@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 // Who calls AWS from a place they never did before: a user, a role or the
@@ -152,7 +154,11 @@ func (e *Engine) newPlacesIn(ctx context.Context, t *tableSet, about DashboardFi
 		code := func(s string) string { return "`" + plainPath(s) + "`" }
 		who := code(text("username"))
 		if a := text("account"); a != "" {
-			who += " of account " + clientText(a)
+			if redactorIn(ctx) == nil { // its label says what it is
+				who += " of account " + clientText(a)
+			} else {
+				who += " of " + clientText(a)
+			}
 		}
 		country, key, usual := clientText(text("country")), text("country"), clientText(text("usual"))
 		if n := countryName(text("name")); n != "" {
@@ -165,7 +171,7 @@ func (e *Engine) newPlacesIn(ctx context.Context, t *tableSet, about DashboardFi
 			where += ", " + code(net)
 		}
 		what := []string{plural(num("calls"), "call") + " from " + where + ", " + clientText(text("client_ip"))}
-		if k := text("access_key"); k != "" {
+		if k := text("access_key"); k != "" && k != redact.Removed {
 			what[0] += ", with key " + code(k)
 		}
 		if n := num("changes"); n > 0 {
