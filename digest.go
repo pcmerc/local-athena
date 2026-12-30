@@ -40,17 +40,26 @@ func parseDigest(s string) (digestAt, error) {
 	}
 	d := digestAt{hour: h, min: mi, loc: time.Local}
 	if z := m[3]; z != "" {
-		// Names only: a path would read some other file.
-		if len(z) > 64 || strings.Contains(z, "..") || strings.HasPrefix(z, "/") || strings.Contains(z, `\`) {
-			return digestAt{}, fmt.Errorf("--digest %q: give a time zone by name, such as Europe/Berlin or UTC", s)
-		}
-		loc, err := time.LoadLocation(z)
+		loc, err := timeZone(z)
 		if err != nil {
-			return digestAt{}, fmt.Errorf("--digest %q: %q is not a time zone local-athena knows; give one such as Europe/Berlin, America/New_York or UTC", s, z)
+			return digestAt{}, fmt.Errorf("--digest %q: %w", s, err)
 		}
 		d.loc, d.zone = loc, z
 	}
 	return d, nil
+}
+
+// timeZone is the time zone of a name.
+func timeZone(z string) (*time.Location, error) {
+	// Names only: a path would read some other file.
+	if len(z) > 64 || strings.Contains(z, "..") || strings.HasPrefix(z, "/") || strings.Contains(z, `\`) {
+		return nil, errors.New("give a time zone by name, such as Europe/Berlin or UTC")
+	}
+	loc, err := time.LoadLocation(z)
+	if err != nil {
+		return nil, fmt.Errorf("%q is not a time zone local-athena knows; give one such as Europe/Berlin, America/New_York or UTC", z)
+	}
+	return loc, nil
 }
 
 func (d digestAt) String() string {

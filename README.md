@@ -1209,6 +1209,34 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   links or mentions of them), cut short, and with what looks like a
   password, key or token in a message hidden. In Docker, `LOCAL_ATHENA_DIGEST='09:00 Europe/Berlin'`.
 
+#### A digest of any day
+
+`local-athena digest` prints the same summary now, for the last 24 hours of
+the logs or for a day you name, without following them or sending anything:
+
+```bash
+local-athena digest ./logs
+local-athena digest ./logs --day 2026-12-15
+local-athena digest s3://my-bucket/AWSLogs/... --since 3d --day 'yesterday Europe/Berlin' --slo availability=99.9%
+```
+
+- `--day` is a date or `yesterday`, from midnight to midnight in UTC, or in
+  the time zone after it. Read the day before too (with `--since`), as that is
+  what it is compared with. Without `--day` it is the 24 hours up to the newest
+  log line, whenever that was.
+- `--tables alb_logs,waf_logs` sums up only those. `--slo` adds how an
+  objective stood when that day was over, not how it stands now.
+- There is no line about alerts in it: the command has watched for none. To see
+  when a rule would have fired, [test it against the logs](#testing-a-rule-against-the-logs).
+- The security checks use the same [allowlist](#known-good-clients-allowlist),
+  `--trap-paths`, `--countries`, GeoIP database and address lists as the web UI.
+- `--format json` prints what JSON webhooks get as `digest`.
+- It names addresses and callers, as the daily one does, and has no redacted
+  form: to pass something on, use [`report --redact`](#reports-from-the-command-line).
+- It works next to a [web UI that is open](#commands-while-the-web-ui-is-open).
+  With Docker Compose:
+  `docker compose run --rm -T local-athena digest --day yesterday`.
+
 #### Checking from a script
 
 `local-athena check` runs the same rules once, prints how each stands, and
@@ -2418,8 +2446,8 @@ The **WAF** board:
 - Paths, countries (as the WAF saw them), top clients and the labels rules
   added, each with how much was blocked.
 - **TLS fingerprints**: the clients by their software rather than their
-  address, first those that look like one bot at many addresses; see
-  [Bots that change address](#bots-that-change-address).
+  address, first those that look like one bot at many addresses, with **WAF
+  rule…** to block them; see [Bots that change address](#bots-that-change-address).
 - **Latest blocked and challenged requests**, which open in the trace view
   (with the load balancer's entry for the same request) or copy as curl.
   Pick an action (`action=ALLOW` in a link) to list those instead.
@@ -2829,6 +2857,15 @@ while this run has the address behind it.
   covers it. **Whois** asks its registry, if you like.
 - **A timeline**: its entries in each log, stacked, a colour a log, from
   the first to the last time any log names it.
+- **Its TLS fingerprint**, when AWS WAF logs are here: how its software opens a
+  connection, which stays the same when [a bot changes
+  address](#bots-that-change-address). For one that looks like such a bot, the
+  other addresses that had it, up to 25, those with the most let through first:
+  how much each did, when it was last seen, and where and whose it is. So too
+  when 25 others or fewer have it, which can be one program moving about. When
+  more do, it is everyone's with the same browser, and nobody is named. It looks
+  a day either side of the address's own requests (8 days at most), and leaves
+  out the addresses on the allowlist and known crawlers'.
 - **Each log's part**: how many entries, from when to when, and, for HTTP
   logs, its statuses, the paths it asked for most and its user agents.
   Then its newest 50 entries; pick a request to trace it, or **Open in
@@ -3747,17 +3784,16 @@ To be told of one fingerprint whenever it is back:
 local-athena ./logs --follow --alert 'waf fingerprint=t13d1713h1_5b57614c22b0_eca864cca44a requests>0'
 ```
 
-**To block one**, add a rule to your web ACL (as JSON for the console's rule
-editor, below): a string match on the *JA4 fingerprint* that is exactly the one
-in the panel, with *no match* for requests that have none. Everybody with the same software has the same fingerprint, so set
-the rule to Count first, and look on the board at what it would block: a bot
-that drives a real Chrome has Chrome's. For those, a rate limit or a challenge
-for the page they are after does less harm.
+**To block one**, press **WAF rule…** on the panel. It writes a rule for your
+web ACL that matches the fingerprints you tick, those that look like a bot to
+begin with (10 at most), whichever address they come from:
 
 ```json
 {
-  "Name": "bot-by-ja4", "Priority": 1, "Action": {"Count": {}},
-  "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "bot-by-ja4"},
+  "Name": "local-athena-bots-2026-12-15",
+  "Priority": 1,
+  "Action": {"Count": {}},
+  "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "local-athena-bots-2026-12-15"},
   "Statement": {
     "ByteMatchStatement": {
       "FieldToMatch": {"JA4Fingerprint": {"FallbackBehavior": "NO_MATCH"}},
@@ -3768,6 +3804,25 @@ for the page they are after does less harm.
   }
 }
 ```
+
+1. Look at what it would have matched: next to each fingerprint are all the
+   requests with it in the range, whatever the filters, how many of them nothing
+   else turned away, from how many addresses, and how many of those are on your
+   allowlist or a known crawler's. A rule matches those too.
+2. In the AWS console, add a rule of your own to the web ACL with the JSON
+   editor, and paste it. local-athena never calls AWS. Put it before your other
+   rules: one that lets a request in or stops it keeps those after it from
+   counting it.
+3. It only **counts**. After a day or so, pick the rule by its name in *What COUNT
+   rules would block* on the board, and see who it would have turned away.
+4. If nobody you want is among them, change its action in the console to
+   *Block*. Everybody with the same software has the same fingerprint, and a bot
+   that drives a real Chrome has Chrome's: for one of those, *Challenge*, or a
+   rate limit for the page it is after, does less harm.
+
+**Who else is it?** The [client page](#everything-about-one-client) of an address
+in the WAF's logs has its fingerprint, and names the other addresses of one that
+looks like a bot.
 
 - WAF logs fingerprints for CloudFront, Application Load Balancers and Elastic
   Load Balancing for Envoy proxies, and only for requests over TLS. WAF's logs
@@ -4463,7 +4518,9 @@ other non-public addresses are left out (the CSV says so): a WAF in front
 of an internet-facing load balancer sees public ones, and blocking your own
 network is rarely the fix. Blocking a shared address, such as a company
 proxy, a NAT or a mobile carrier's, blocks everyone behind it. Addresses
-on your [allowlist](#known-good-clients-allowlist) are left out too.
+on your [allowlist](#known-good-clients-allowlist) are left out too. For a bot
+that changes address faster than you can list them, block its software instead:
+see [Bots that change address](#bots-that-change-address).
 
 ### Known-good clients (allowlist)
 
@@ -5706,7 +5763,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--alert-report-keep` | `off` | with `--alert-report-dir`: remove each report from the folder once it is this old (`30d`, `12h`; an hour or more); only files named as reports are go |
 | `--maintenance` | | with `--alert` or `--slo`: when alerts are silenced, still shown but not sent: `Sun 02:00-04:00`, `Mon-Fri 22:00-06:00 Europe/Berlin`, `daily 03:00-03:30`, or once, `2026-12-24 18:00-24:00`; UTC unless a zone is named; repeat it or separate with commas (see [Silences and maintenance windows](#silences-and-maintenance-windows)) |
 | `--alert` | | with `--follow`, `check` or `backtest`, a rule to watch, e.g. `5xx>2%`, `p95>800ms/10m`, `stale>20m`, `security` ([all the security rules](#all-the-security-alerts-at-once), or `security,-bulk`), `suspects`, `unhidden`, `anomaly` (see [Alerts](#alerts)); repeatable or comma-separated |
-| `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)) |
+| `--digest` | | with `--follow` and `--notify`, send a summary of the last day each day at this time: `09:00`, or `'09:00 Europe/Berlin'` (see [Daily digest](#daily-digest)); `local-athena digest` prints [one for any day](#a-digest-of-any-day) |
 | `--slo` | | an objective, e.g. `availability=99.9%`, `latency=p95<500ms/7d` for another kind of log, `nlb availability=99.9%`, or for [a part of one](#objectives-for-a-part-of-the-logs), `cloudwatch function=checkout availability=99%`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack, Teams or Discord webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)); an `s3://` source's `?queue=` has them fetched as they land |
@@ -5742,7 +5799,7 @@ web UI has it is [below](#commands-while-the-web-ui-is-open).
 
 ### Commands while the web UI is open
 
-The web UI keeps its cache open for as long as it runs. `report`, `compare`,
+The web UI keeps its cache open for as long as it runs. `report`, `digest`, `compare`,
 `trace`, `check`, `backtest`, `cost`, `export`, `routes`, `replay`, `-e` and `--repl` on
 the same logs then read a copy of it, so a scheduled report works next to a
 running `--follow`:

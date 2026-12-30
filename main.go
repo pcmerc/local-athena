@@ -85,6 +85,7 @@ Usage:
   local-athena cost <source> [flags]                  what load balancers, CloudFront, API Gateway, WAF, CloudWatch Logs and Lambda cost on AWS, at list prices
   local-athena report <source> [flags]                write the web UI's incident report to a file, without a browser
   local-athena compare <source> --at TIME [flags]     how the logs did before and after a deploy or a rule change
+  local-athena digest <source> [--day DAY] [flags]    sum up a day of logs, against the day before, with what the security checks found
   local-athena trace <source> --id ID [flags]         follow one request through every log, printed or saved as a report
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
@@ -265,6 +266,7 @@ type cli struct {
 	report    bool // the report command: write the web UI's incident report, then exit
 	trace     bool // the trace command: follow one request through the logs, then exit
 	compare   bool // the compare command: the logs before and after a moment, then exit
+	digestNow bool // the digest command: print the summary of a day, then exit
 	exportTo  string
 	overwrite bool
 
@@ -275,7 +277,7 @@ type cli struct {
 	replayFilter                                                           listFlag
 	reportCompare, reportExplain, reportAs                                 string
 	traceID, traceTime, traceClient                                        string
-	compareAt, compareWindow                                               string
+	compareAt, compareWindow, digestDay                                    string
 	exitCode                                                               bool
 	compression                                                            string
 	tablesOnly                                                             string
@@ -341,7 +343,7 @@ type cli struct {
 // command is whether this run is one of the commands that do one thing and
 // exit, rather than the web UI or the terminal.
 func (c cli) command() bool {
-	return c.check || c.backtest || c.export || c.suggest || c.hide || c.replay || c.cost || c.report || c.trace || c.compare
+	return c.check || c.backtest || c.export || c.suggest || c.hide || c.replay || c.cost || c.report || c.trace || c.compare || c.digestNow
 }
 
 // once is whether this run only reads the logs: it can work beside another
@@ -581,6 +583,8 @@ func run(args []string) error {
 			return runMain(args[1:], "trace")
 		case "compare":
 			return runOrTwo(args[1:], "compare")
+		case "digest":
+			return runMain(args[1:], "digest")
 		case "cache":
 			return runCache(args[1:])
 		case "notify-test":
@@ -621,9 +625,9 @@ func runOrTwo(args []string, mode string) error {
 }
 
 // runMain runs local-athena in mode: "" (the UI or the terminal), "check",
-// "backtest", "export", "routes", "hide", "replay", "cost", "report", "trace" or "compare".
+// "backtest", "export", "routes", "hide", "replay", "cost", "report", "trace", "compare" or "digest".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", hide: mode == "hide", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", compare: mode == "compare"}
+	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", hide: mode == "hide", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", compare: mode == "compare", digestNow: mode == "digest"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -699,6 +703,14 @@ func runMain(args []string, mode string) error {
 			printFlags(fs)
 		}
 		c.compareFlags(fs)
+	}
+	if c.digestNow {
+		fs.Init("local-athena digest", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), digestUsage)
+			printFlags(fs)
+		}
+		c.digestFlags(fs)
 	}
 	pos, err := parseArgs(fs, args)
 	if err != nil {
@@ -852,6 +864,10 @@ func runMain(args []string, mode string) error {
 		}
 	case c.compare:
 		if err := checkCompare(c); err != nil {
+			return err
+		}
+	case c.digestNow:
+		if err := checkDigest(c); err != nil {
 			return err
 		}
 	case c.follow || len(c.alerts) > 0 || c.digest != "" || len(c.notify) > 0:
@@ -1416,6 +1432,9 @@ func runMain(args []string, mode string) error {
 	if c.compare {
 		return runCompare(ctx, os.Stdout, e, st, c)
 	}
+	if c.digestNow {
+		return runDigest(ctx, os.Stdout, e, c)
+	}
 	if c.backtest {
 		return runBacktest(ctx, os.Stdout, e, c)
 	}
@@ -1779,6 +1798,9 @@ func (c cli) costPrices() (*engine.CostPrices, error) {
 // checkRedactAndCost checks --redact and --athena-price.
 func checkRedactAndCost(c cli) error {
 	if c.redact && c.execute == "" && !c.repl && !c.export && !c.report && !c.trace && !c.compare {
+		if c.digestNow {
+			return errors.New("digest names addresses and callers, and has no redacted form: for something to pass on, use local-athena report --redact")
+		}
 		return errors.New("--redact is for -e, --repl, export, report, trace and compare: in the web UI, reports, downloads and links have a Redacted choice of their own")
 	}
 	if !(c.athenaPrice > 0 && c.athenaPrice <= 1000) {
@@ -2165,7 +2187,7 @@ func checkKeepPreview(c cli, keep keepSpec) error {
 	case !keep.on():
 		return errors.New("--keep-preview shows what a --keep would delete: give one too, as --keep 14d, --keep 20GB or --keep 14d,20GB")
 	case c.command():
-		return errors.New("--keep-preview is a run of its own: leave it out with check, backtest, export, routes, replay, cost and report")
+		return errors.New("--keep-preview is a run of its own: leave it out with check, backtest, export, routes, replay, cost, report, compare and digest")
 	case c.follow || c.execute != "" || c.repl || c.digest != "" || c.teamAddr != "" || c.ask:
 		return errors.New("--keep-preview reports and stops: leave out --follow, --digest, -e, --repl, --team and --ask")
 	case c.rebuild:
@@ -2422,6 +2444,8 @@ func notifyTargets(c cli, getenv func(string) string) ([]notify.Target, error) {
 		return nil, errors.New("--notify is for --follow: check reports on stdout and in its exit code, so a script decides what to send")
 	case c.backtest:
 		return nil, errors.New("--notify is for --follow: backtest only reports what would have been sent")
+	case c.digestNow:
+		return nil, errDigestSends
 	case len(c.alerts) == 0 && len(c.slos) == 0 && c.digest == "":
 		return nil, errors.New("--notify sends alerts: give the rules with --alert or --slo (and --follow), or ask for a daily summary with --digest")
 	}
@@ -2844,7 +2868,7 @@ func checkTeam(c cli) error {
 		}
 	}
 	if c.command() || c.execute != "" || c.repl {
-		return errors.New("--team shares the web UI: leave it out with check, backtest, export, routes, replay, cost, report, trace, compare, -e and --repl")
+		return errors.New("--team shares the web UI: leave it out with check, backtest, export, routes, replay, cost, report, trace, compare, digest, -e and --repl")
 	}
 	if (c.teamCert == "") != (c.teamKey == "") {
 		return errors.New("--team-cert and --team-key go together: the certificate and its key")
@@ -2875,7 +2899,7 @@ func teamAddress(c cli) string {
 // checkAsk refuses --ask where there is no web UI to ask from.
 func checkAsk(c cli) error {
 	if c.ask && (c.command() || c.execute != "" || c.repl) {
-		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, replay, cost, report, trace, compare, -e and --repl")
+		return errors.New("--ask is for the web UI's Ask box: leave it out with check, backtest, export, routes, replay, cost, report, trace, compare, digest, -e and --repl")
 	}
 	return nil
 }

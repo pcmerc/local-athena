@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,8 +23,10 @@ type Digest struct {
 	To     time.Time      `json:"to"`
 	Tables []DigestTable  `json:"tables"`
 	Boards []DigestBoard  `json:"boards,omitempty"`
-	Alerts []AlertEpisode `json:"alerts"`
+	Alerts []AlertEpisode `json:"alerts,omitzero"`
 	SLOs   []SLOStatus    `json:"slos,omitempty"`
+	// unwatched: see Unwatched.
+	unwatched bool
 }
 
 // DigestTable is one table's part of a digest.
@@ -68,19 +71,59 @@ const (
 	maxDigestPath  = 80 // runes of a path a digest shows
 )
 
-// Digest sums up [from, to) of every table with a dashboard, comparing it with as long
-// a period before. A table that can't be read says why in its Error, and
-// the rest still come.
-func (e *Engine) Digest(ctx context.Context, from, to time.Time) (*Digest, error) {
+// Unwatched takes the alerts out: of a digest made on demand, by something
+// that watched for none. That it knows of no alert isn't that there was
+// none.
+func (d *Digest) Unwatched() { d.unwatched, d.Alerts = true, nil }
+
+// inDigest is whether a digest sums t up.
+func (t *tableSet) inDigest() bool {
+	return t.format.Dash != nil || boardRules[strings.ToLower(t.format.Name)] != nil
+}
+
+// DigestTables are the tables a digest sums up.
+func (e *Engine) DigestTables() (names []string) {
+	for _, t := range e.tablesNow() {
+		if t.inDigest() {
+			names = append(names, t.name)
+		}
+	}
+	return names
+}
+
+// NewestOf is when the newest log entry of tables is from, the zero time
+// if they have none.
+func (e *Engine) NewestOf(ctx context.Context, tables []string) (time.Time, error) {
+	var newest time.Time
+	for _, t := range e.tablesNow() {
+		if !slices.Contains(tables, t.name) {
+			continue
+		}
+		var hi *time.Time
+		if err := e.db.QueryRowContext(ctx, "SELECT max(time) FROM "+t.name).Scan(&hi); err != nil {
+			return newest, err
+		}
+		if hi != nil && hi.After(newest) {
+			newest = hi.UTC()
+		}
+	}
+	return newest, nil
+}
+
+// Digest sums up [from, to) of every table with a dashboard, or of only
+// those named, comparing it with as long a period before. A table that
+// can't be read says why in its Error, and the rest still come.
+func (e *Engine) Digest(ctx context.Context, from, to time.Time, only ...string) (*Digest, error) {
 	if !to.After(from) {
 		return nil, fmt.Errorf("the digest period ends before it starts")
 	}
 	d := &Digest{From: from, To: to, Tables: []DigestTable{}, Alerts: []AlertEpisode{}}
+	in := func(table string) bool { return len(only) == 0 || slices.Contains(only, table) }
 	for _, t := range e.tablesNow() {
+		if !t.inDigest() || !in(t.name) {
+			continue
+		}
 		if t.format.Dash == nil {
-			if boardRules[strings.ToLower(t.format.Name)] == nil {
-				continue
-			}
 			db, err := e.digestBoard(ctx, t, from, to)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -112,7 +155,7 @@ func (e *Engine) Digest(ctx context.Context, from, to time.Time) (*Digest, error
 		}
 		d.Alerts = append(d.Alerts, ep)
 	}
-	slos, err := e.SLOs(ctx, "")
+	slos, err := e.slosAt(ctx, "", to)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -120,7 +163,7 @@ func (e *Engine) Digest(ctx context.Context, from, to time.Time) (*Digest, error
 		// The objectives are left out; the rest of the digest stands.
 		slos = nil
 	}
-	d.SLOs = slos
+	d.SLOs = slices.DeleteFunc(slos, func(s SLOStatus) bool { return !in(s.Table) })
 	return d, e.addFound(ctx, d)
 }
 
@@ -297,7 +340,9 @@ func (d *Digest) Lines() []string {
 		out = append(out, b.lines(d.To.Location())...)
 	}
 	if len(d.Alerts) == 0 {
-		out = append(out, "No alerts.")
+		if !d.unwatched {
+			out = append(out, "No alerts.")
+		}
 	} else {
 		var as []string
 		for _, a := range d.Alerts {

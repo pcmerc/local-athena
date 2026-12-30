@@ -606,6 +606,61 @@ func TestBlocklistAPI(t *testing.T) {
 	}
 }
 
+func TestBotRuleAPI(t *testing.T) {
+	_, plain := setup(t)
+	if code, _ := do(t, plain, "POST", "/api/botrule", "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	dir := t.TempDir()
+	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 2000, FilesPerDay: 2, Format: "waf", Scanners: true}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Open(engine.Options{Source: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := New(e)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { ts.Close(); e.Close() })
+	code, out := do(t, ts, "POST", "/api/botrule", s.Token, `{"last":-1}`)
+	if code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	file, _ := out["file"].(map[string]any)
+	prints := out["fingerprints"].([]any)
+	if len(prints) < 3 || !strings.Contains(fmt.Sprint(file["text"]), `"Count": {}`) || !strings.HasPrefix(fmt.Sprint(out["name"]), "local-athena-bots-20") {
+		t.Errorf("%v", out)
+	}
+	// None ticked is none, not the ones that look like a bot.
+	if code, out = do(t, ts, "POST", "/api/botrule", s.Token, `{"last":-1,"fingerprints":[]}`); code != 200 || out["file"] != nil {
+		t.Errorf("none: %d %v", code, out["file"])
+	}
+	many := strings.TrimSuffix(strings.Repeat(`"x",`, engine.MaxBotRule+1), ",")
+	for _, body := range []string{`{"last":-1,"fingerprints":[` + many + `]}`, `{"last":-1,"fingerprints":"x"}`, `{"filter":{"action":"\u0000"}}`} {
+		if code, out := do(t, ts, "POST", "/api/botrule", s.Token, body); code != 400 {
+			t.Errorf("%.60s: %d %v", body, code, out)
+		}
+	}
+	// A client's page has its fingerprint, and a bot's others.
+	bot := ""
+	for _, p := range prints {
+		if m := p.(map[string]any); m["looks_like"] == "changes address" {
+			bot = m["fingerprint"].(string)
+		}
+	}
+	res, err := e.Query(context.Background(), "SELECT CAST(client_ip AS VARCHAR) FROM waf_logs WHERE ja4fingerprint = '"+bot+"' LIMIT 1", 1, "")
+	if err != nil || len(res.Rows) != 1 {
+		t.Fatalf("no client of %q: %v", bot, err)
+	}
+	code, out = do(t, ts, "POST", "/api/client", s.Token, fmt.Sprintf(`{"client":%q}`, res.Rows[0][0]))
+	if list, _ := out["fingerprints"].([]any); code != 200 || len(list) != 1 || list[0].(map[string]any)["fingerprint"] != bot || len(list[0].(map[string]any)["others"].([]any)) < 5 {
+		t.Errorf("client: %d %v", code, out["fingerprints"])
+	}
+}
+
 func TestDeployCompareAPI(t *testing.T) {
 	s, ts := setup(t)
 	if code, _ := do(t, ts, "POST", "/api/deploy-compare", "", `{}`); code != 403 {
