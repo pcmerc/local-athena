@@ -22,7 +22,7 @@ import (
 // their own.
 
 // boardLogs names the logs that have a board, for messages.
-const boardLogs = "AWS WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail, GuardDuty and CloudWatch logs"
+const boardLogs = "AWS WAF, VPC Flow Logs, Transit Gateway, Network Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail, GuardDuty, Security Hub and CloudWatch logs"
 
 // boardSpec is what a board knows of its table.
 type boardSpec struct {
@@ -47,7 +47,7 @@ type boardSpec struct {
 	// when the logs have none.
 	target string
 	// clients is a list column with every address a row names, where there
-	// can be several (GuardDuty), for the client filter; client is the first.
+	// can be several (GuardDuty, Security Hub), for the client filter; client is the first.
 	clients string
 	// each is what the rows that are of one thing share, a finding's ID:
 	// they are counted once (countOf, onePer). "" when every row counts.
@@ -154,7 +154,7 @@ var boardFilters = []struct{ key, what string }{
 	{"level", "level"}, {"function", "function"}, {"stream", "log stream"}, {"pattern", "message"}, {"request", "request ID"},
 	{"target_group", "target group"}, {"node", "load balancer node"}, {"attachment", "attachment"}, {"vpc", "VPC"},
 	{"tag", "tag"}, {"next_hop", "next hop"}, {"cluster", "cluster"}, {"namespace", "namespace"}, {"pod", "pod"},
-	{"fingerprint", "TLS fingerprint"}, {"resource", "resource"},
+	{"fingerprint", "TLS fingerprint"}, {"resource", "resource"}, {"kind", "kind"}, {"product", "product"},
 }
 
 // boardQueries are the boards' queries, by kind.
@@ -163,8 +163,8 @@ var boardQueries = map[string]map[string]string{
 }
 
 // boardOptional are the panels left out when they are empty, by kind: of
-// fields few logs have.
-var boardOptional = map[string][]string{"vpc": {"tags", "next_hops", "namespaces", "pods", "pod_labels"}}
+// fields few logs have, or the findings that are closed.
+var boardOptional = map[string][]string{"vpc": {"tags", "next_hops", "namespaces", "pods", "pod_labels"}, "guardduty": {"closed"}, "securityhub": {"closed"}}
 
 // boardLatest is what the latest panel keeps to, by kind: what was turned
 // away or went wrong.
@@ -242,6 +242,10 @@ func (f DashboardFilter) boardValue(key string) string {
 		return f.Fingerprint
 	case "resource":
 		return f.Resource
+	case "kind":
+		return f.Kind
+	case "product":
+		return f.Product
 	}
 	return ""
 }
@@ -810,7 +814,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	// fillFor fills in the rows: the range's, or side by side's.
 	fillFor := func(where, shift string) *strings.Replacer {
 		return strings.NewReplacer(
-			"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange,
+			"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange, "{prev_range}", both,
 			"{cur}", "("+inRange+")",
 			"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
 			"{from}", tsLiteral(from), "{to}", tsLiteral(to),
@@ -844,7 +848,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	if b.kind == "waf" {
 		queries["fingerprints"] = q(e.fingerprintsPanel())
 	}
-	if b.kind == "guardduty" {
+	if hasFindings(b.kind) {
 		queries["clients"] = q(e.guardSeen(src["clients"], inRange))
 	}
 	if b.kind == "cloudtrail" && e.placesNeed() == nil {
@@ -953,6 +957,12 @@ LIMIT 50`, "{group}", b.group))
 		if p := d.Panels[k]; p != nil && len(p.Result.Rows) == 0 {
 			delete(d.Panels, k)
 		}
+	}
+	if p := d.Panels["closed"]; p != nil {
+		e.withClosings(p.Result)
+	}
+	if p := d.Panels["findings"]; p != nil && hasFindings(b.kind) && e.ClosedProblem() != "" {
+		p.Note = "The findings closed here before can't be read, so they count as open: the terminal says why."
 	}
 	d.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	return d, nil

@@ -79,12 +79,12 @@ type ClientView struct {
 	Last          string   `json:"last,omitempty"`
 	BucketSeconds int      `json:"bucket_seconds"`
 	Buckets       []string `json:"buckets"`
-	// Sources are the logs that name it, GuardDuty's findings first and then
-	// the most rows; Searched,
+	// Sources are the logs that name it, the findings first and then the
+	// most rows; Searched,
 	// every log looked in.
 	Sources []ClientSource `json:"sources"`
-	// Findings: what GuardDuty found with it.
-	Findings *ClientFindings `json:"findings,omitempty"`
+	// Findings: what GuardDuty and Security Hub found with it.
+	Findings []*ClientFindings `json:"findings,omitempty"`
 	// Prints are its TLS fingerprints and who else has them, from WAF logs.
 	Prints    []ClientPrint `json:"fingerprints,omitempty"`
 	Searched  []string      `json:"searched"`
@@ -422,9 +422,13 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 		}
 		cs.Recent = &TracePart{Table: t.name, Title: t.format.Title, SQL: rq + ";", Result: res}
 		out.Sources = append(out.Sources, cs)
-		if t.format.Name == "guardduty" {
-			if out.Findings, err = e.clientFindings(ctx, t, p, addr, span); err != nil {
+		if hasFindings(t.format.Name) {
+			found, err := e.clientFindings(ctx, t, p, addr, span)
+			if err != nil {
 				return nil, fail(err)
+			}
+			if found != nil {
+				out.Findings = append(out.Findings, found)
 			}
 		}
 		if t.format.Name == "waf" {

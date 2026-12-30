@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -248,7 +249,8 @@ func TestHideEveryFormat(t *testing.T) {
 					t.Errorf("%s: %d rows and %d unparsed, %d and %d with nothing hidden", ts.Table, ts.Rows, ts.UnparsedRows, was.Rows, was.UnparsedRows)
 				}
 			}
-			text := allText(t, e)
+			// A field of AWS's in the Security Hub findings, not a path.
+			text := strings.ReplaceAll(allText(t, e), `/rdsLoginAttemptAction/loginAttributes.`, "")
 			bad := 0
 			for s := range secrets {
 				if strings.Contains(text, s) {
@@ -686,6 +688,22 @@ func TestHideMetadata(t *testing.T) {
 		}
 		writeGz(t, filepath.Join(dir, fmt.Sprintf("%d.log.gz", f)), b.String())
 	}
+	// The free room is filled with random bytes, megabytes of them, in which
+	// four letters turn up by chance: this many don't.
+	number := regexp.MustCompile(`MRN-\d{4}`)
+	left := func() string {
+		t.Helper()
+		for _, p := range databaseFiles(db) {
+			b, err := os.ReadFile(p)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if at := number.FindIndex(b); at != nil {
+				return fmt.Sprintf("%q at %d of %s", b[max(at[0]-20, 0):min(at[1]+20, len(b))], at[0], filepath.Base(p))
+			}
+		}
+		return ""
+	}
 	hide := hideFile(t, nil, "# nothing yet")
 	e := open(t, Options{Source: dir, DBPath: db, Hide: hide, RollupRows: 1})
 	if _, err := e.Load(ctx); err != nil {
@@ -700,8 +718,10 @@ func TestHideMetadata(t *testing.T) {
 		if text := allText(t, e); strings.Contains(text, "MRN-") {
 			t.Fatal(lineWith(text, "MRN-"))
 		}
-		if runtime.GOOS != "windows" && fileHas(t, db, "MRN-") {
-			t.Errorf("round %d: still in the file", i)
+		if runtime.GOOS != "windows" {
+			if s := left(); s != "" {
+				t.Errorf("round %d: still in the file: %s", i, s)
+			}
 		}
 		if i == 2 {
 			break
@@ -713,13 +733,13 @@ func TestHideMetadata(t *testing.T) {
 		if err := e.exec(ctx, "CHECKPOINT"); err != nil {
 			t.Fatal(err)
 		}
-		if runtime.GOOS != "windows" && !fileHas(t, db, "MRN-") {
+		if runtime.GOOS != "windows" && left() == "" {
 			t.Fatal("the test can't see them in the file")
 		}
 	}
 	e.Close()
-	if fileHas(t, db, "MRN-") {
-		t.Error("in the file once it is closed")
+	if s := left(); s != "" {
+		t.Errorf("in the file once it is closed: %s", s)
 	}
 
 	// An earlier version left some there: it goes at the next start, which
@@ -745,12 +765,12 @@ func TestHideMetadata(t *testing.T) {
 	}
 	again("CREATE TABLE left_over (a INTEGER)", "COMMENT ON TABLE left_over IS 'MRN-4471'", "CHECKPOINT", "DROP TABLE left_over",
 		"DELETE FROM "+metaTable+" WHERE key = '"+hideCleared+"'", "CHECKPOINT")
-	if !fileHas(t, db, "MRN-") {
+	if left() == "" {
 		t.Fatal("the test can't leave any in the file")
 	}
 	again()
-	if fileHas(t, db, "MRN-") {
-		t.Error("what an earlier version left is still there")
+	if s := left(); s != "" {
+		t.Errorf("what an earlier version left is still there: %s", s)
 	}
 }
 

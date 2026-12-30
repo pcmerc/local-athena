@@ -125,6 +125,25 @@ func gdLast() []gdFinding {
 	}
 }
 
+// gdDetector is the account's GuardDuty detector.
+const gdDetector = "12abc34d567e8fa901bc2d34e56789f0"
+
+// gdFindings are the findings made on the dth day. Security Hub's sample has
+// them too, under the same IDs.
+func gdFindings(o Options, d int) []gdFinding {
+	found := gdDaily(rand.New(rand.NewSource(o.Seed+12+int64(d)*7919)), d)
+	if d == o.Days-1 {
+		found = append(found, gdLast()...)
+	}
+	return found
+}
+
+// gdID is the ID of the dth day's ith finding.
+func gdID(o Options, d, i int) string {
+	r := rand.New(rand.NewSource(o.Seed + 12 + int64(d)*7919 + int64(i+1)*104729))
+	return fmt.Sprintf("%016x%016x", r.Uint64(), r.Uint64())
+}
+
 // writeGuardDuty writes GuardDuty's exports: a file for each hour that has
 // something new to say. There are as many findings as an account has, few,
 // whatever o.Rows is.
@@ -132,13 +151,9 @@ func writeGuardDuty(dir string, r *rand.Rand, o Options) ([]string, error) {
 	var written []string
 	for d := range o.Days {
 		day := o.End.AddDate(0, 0, d-o.Days+1)
-		found := gdDaily(r, d)
-		if d == o.Days-1 {
-			found = append(found, gdLast()...)
-		}
 		var hours [24][]map[string]any
-		for _, f := range found {
-			id := fmt.Sprintf("%016x%016x", r.Uint64(), r.Uint64())
+		for i, f := range gdFindings(o, d) {
+			id := gdID(o, d, i)
 			for h := time.Duration(0); h <= f.lasts; h += time.Hour {
 				// Made a few minutes after it was first seen, then an hour on.
 				at := f.at + h + 4*time.Minute
@@ -165,8 +180,7 @@ func writeGuardDuty(dir string, r *rand.Rand, o Options) ([]string, error) {
 
 func (f gdFinding) json(id string, day time.Time, at time.Duration, count int) map[string]any {
 	stamp := func(t time.Duration) string { return day.Add(t).Format("2006-01-02T15:04:05.000Z") }
-	detector := "12abc34d567e8fa901bc2d34e56789f0"
-	service := map[string]any{"serviceName": "guardduty", "detectorId": detector, "resourceRole": f.role, "archived": false, "count": count,
+	service := map[string]any{"serviceName": "guardduty", "detectorId": gdDetector, "resourceRole": f.role, "archived": false, "count": count,
 		"eventFirstSeen": stamp(f.at), "eventLastSeen": stamp(at - 4*time.Minute), "additionalInfo": map[string]any{}}
 	for k, v := range map[string]map[string]any{"action": f.action, "evidence": f.evidence, "detection": f.detected} {
 		if v != nil {
@@ -174,7 +188,7 @@ func (f gdFinding) json(id string, day time.Time, at time.Duration, count int) m
 		}
 	}
 	return map[string]any{"schemaVersion": "2.0", "accountId": account, "region": region, "partition": "aws", "id": id,
-		"arn": "arn:aws:guardduty:" + region + ":" + account + ":detector/" + detector + "/finding/" + id, "type": f.kind,
+		"arn": "arn:aws:guardduty:" + region + ":" + account + ":detector/" + gdDetector + "/finding/" + id, "type": f.kind,
 		"resource": f.resource, "service": service, "severity": f.severity, "createdAt": stamp(f.at + 4*time.Minute), "updatedAt": stamp(at),
 		"title": f.title, "description": f.text}
 }

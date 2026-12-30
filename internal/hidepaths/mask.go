@@ -39,6 +39,9 @@ const (
 	// Call is an AWS call's JSON or text (CloudTrail): object keys and
 	// URLs in it are paths, and other names with slashes aren't.
 	Call
+	// Finding is Call for a security finding's JSON (Security Hub), which
+	// says in sentences what was found where, and whose files.
+	Finding
 	// Said is what a program said, in free text: a log message, an error.
 	Said
 	// Refused is Said for why AWS refused a call (CloudTrail).
@@ -86,8 +89,10 @@ func (r *Rules) Value(k Kind, row, v string) string {
 		return r.jsonWords(v, "", 0)
 	case JSON, Call:
 		if t := strings.TrimSpace(v); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
-			return r.heard(func(r *Rules) string { return r.sayings(v) })
+			return r.heard(func(r *Rules) string { return r.sayings(v, faultKey) })
 		}
+	case Finding:
+		return r.heard(func(r *Rules) string { return r.sayings(v, findingSays) })
 	}
 	return v
 }
@@ -122,7 +127,7 @@ func (r *Rules) mask(k Kind, row, v string) string {
 		}
 	case Query:
 		return r.looseQuery(v)
-	case JSON, Message:
+	case JSON, Message, Finding:
 		return r.data(v, 0)
 	case Call:
 		if t := strings.TrimSpace(v); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
@@ -213,6 +218,16 @@ func (r *Rules) value(k Kind, row, query, v string) string {
 			})
 		}
 		return r.call("", v)
+	case Finding:
+		return eachStringIn(v, func(in, key, s string, isKey bool) string {
+			switch {
+			case isKey:
+				return s
+			case name(key) == "name" && fileKey[name(in)]:
+				return r.call("key", s)
+			}
+			return r.call(key, s)
+		})
 	case Unparsed:
 		if r.Strict {
 			return Hidden
@@ -845,10 +860,25 @@ const hiddenJSON = `"` + Hidden + `"`
 // under, the string, and whether it is a name itself. Everything else
 // stays as it is written. Text that isn't JSON is hidden whole.
 func eachString(v string, fn func(key, s string, isKey bool) string) string {
+	return eachStringIn(v, func(_, key, s string, isKey bool) string { return fn(key, s, isKey) })
+}
+
+// eachStringIn is eachString for a fn that also gets the name of the object
+// each is in.
+func eachStringIn(v string, fn func(in, key, s string, isKey bool) string) string {
 	var b strings.Builder
 	done, key := 0, ""
+	var in []string // the names of the objects around it, outermost first
 	for i := 0; i < len(v); i++ {
 		if v[i] != '"' {
+			switch v[i] {
+			case '{':
+				in = append(in, key)
+			case '}':
+				if n := len(in); n > 0 {
+					key, in = in[n-1], in[:n-1]
+				}
+			}
 			if strings.IndexByte("{}[]:, \t\r\n0123456789+-.eEtrufalsn", v[i]) < 0 {
 				return hiddenJSON
 			}
@@ -870,7 +900,11 @@ func eachString(v string, fn func(key, s string, isKey bool) string) string {
 		}
 		after := strings.TrimLeft(v[end+1:], " \t\r\n")
 		isKey := strings.HasPrefix(after, ":")
-		m := fn(key, s, isKey)
+		of := ""
+		if n := len(in); n > 0 {
+			of = in[n-1]
+		}
+		m := fn(of, key, s, isKey)
 		if m != s {
 			q, err := json.Marshal(m)
 			if err != nil {
@@ -895,6 +929,9 @@ func eachString(v string, fn func(key, s string, isKey bool) string) string {
 // objectKey are the names an S3 object's key, or the start of one, is
 // under in CloudTrail.
 var objectKey = map[string]bool{"key": true, "prefix": true, "objectkey": true, "xamzcopysource": true, "copysource": true, "startafter": true, "marker": true, "keymarker": true, "keyprefix": true, "s3key": true, "s3keyprefix": true}
+
+// fileKey are what a finding has files under, whose "name" is a file's.
+var fileKey = map[string]bool{"file": true, "files": true, "parentfile": true}
 
 // call hides what is hidden in one value of an AWS call.
 func (r *Rules) call(key, s string) string {

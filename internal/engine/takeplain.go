@@ -11,13 +11,13 @@ import (
 )
 
 // A run with EventsKey takes over what runs without one kept in plain text
-// (Options.EventsWere, SilencesWere): it is written to the sealed file, that
+// (Options.EventsWere, SilencesWere, ClosedWere): it is written to the sealed file, that
 // is read back, and only then does the plain one go. What can't be taken
 // over whole stays where it is, and the run says so.
 
 // TakenOver is what a run took over from the plain files of earlier ones.
 type TakenOver struct {
-	Events, Silences int
+	Events, Silences, Closed int
 	// Problem is why some of it stays in plain text, or "".
 	Problem string
 }
@@ -37,6 +37,7 @@ func (e *Engine) takePlain(now time.Time) {
 	}{
 		{e.opts.EventsWere, e.opts.EventsPath, e.takeEvents, &e.taken.Events},
 		{e.opts.SilencesWere, e.opts.SilencesPath, func(p string) (int, error) { return e.takeSilences(p, now) }, &e.taken.Silences},
+		{e.opts.ClosedWere, e.opts.ClosedPath, e.takeClosings, &e.taken.Closed},
 	} {
 		if f.was == "" || f.path == "" {
 			continue
@@ -143,6 +144,24 @@ func addSilences(there, was []Silence) ([]Silence, error) {
 	return all, nil
 }
 
+// addClosings is addEvents for closed findings. One that is closed on both
+// sides is as it was closed last.
+func addClosings(there, was []Closing) ([]Closing, error) {
+	all := slices.Clone(there)
+	for _, c := range was {
+		if i := slices.IndexFunc(all, func(x Closing) bool { return x.ID == c.ID }); i < 0 {
+			all = append(all, c)
+		} else if c.at.After(all[i].at) {
+			all[i] = c
+		}
+	}
+	if len(all) > maxClosings {
+		return nil, fmt.Errorf("with it there would be more than %d closed findings; open some again, and start again", maxClosings)
+	}
+	sortClosings(all)
+	return all, nil
+}
+
 func sameSilence(a, b Silence) bool {
 	a.start, a.until, b.start, b.until = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 	return a == b
@@ -188,4 +207,42 @@ func (e *Engine) takeSilences(path string, now time.Time) (int, error) {
 	}
 	e.silences = all
 	return n, nil
+}
+
+// takeClosings is takeEvents for the findings that were closed.
+func (e *Engine) takeClosings(path string) (int, error) {
+	was, bad, err := readClosings(path, nil)
+	switch {
+	case err != nil:
+		return 0, err
+	case bad > 0:
+		return 0, errBad(bad)
+	}
+	e.closedMu.Lock()
+	defer e.closedMu.Unlock()
+	if e.closedErr != "" {
+		return 0, errors.New("the encrypted closed findings can't be read")
+	}
+	there, _, err := readClosings(e.opts.ClosedPath, e.opts.EventsKey)
+	if err != nil {
+		return 0, err
+	}
+	all, err := addClosings(there, was)
+	if err != nil {
+		return 0, err
+	}
+	if !slices.EqualFunc(all, there, sameClosing) && !e.opts.LeavePlain {
+		if err := saveClosings(e.opts.ClosedPath, all, e.opts.EventsKey); err != nil {
+			return 0, err
+		}
+		got, _, err := readClosings(e.opts.ClosedPath, e.opts.EventsKey)
+		if err != nil {
+			return 0, err
+		}
+		if !slices.EqualFunc(got, all, sameClosing) {
+			return 0, errors.New("the encrypted copy doesn't read the same")
+		}
+	}
+	e.setClosings(all)
+	return len(all) - len(there), nil
 }

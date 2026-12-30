@@ -72,7 +72,9 @@ type DashboardFilter struct {
 	Cluster     string `json:"cluster,omitempty"`      // VPC: an Amazon EKS cluster, by its name
 	Namespace   string `json:"namespace,omitempty"`    // VPC: a Kubernetes namespace in one
 	Pod         string `json:"pod,omitempty"`          // VPC: a pod's name
-	Resource    string `json:"resource,omitempty"`     // GuardDuty: the resource a finding is about
+	Resource    string `json:"resource,omitempty"`     // GuardDuty, Security Hub: the resource a finding is about
+	Kind        string `json:"kind,omitempty"`         // Security Hub: threat, sensitive data, …
+	Product     string `json:"product,omitempty"`      // Security Hub: what found it
 	Fingerprint string `json:"fingerprint,omitempty"`  // WAF: a client's TLS fingerprint, JA4 or JA3
 
 	// perRow, with Lazy: values are looked up for each row rather than once
@@ -364,7 +366,7 @@ type Dashboard struct {
 	// Traps and Countries: how the trap paths and the countries served
 	// stand, when some are set.
 	Traps     *TrapState      `json:"traps,omitempty"`
-	GuardDuty bool            `json:"guardduty,omitempty"` // its findings count among the suspicious clients
+	GuardDuty bool            `json:"guardduty,omitempty"` // its findings, or Security Hub's, count among the suspicious clients
 	Countries *CountriesState `json:"countries_served,omitempty"`
 }
 
@@ -561,7 +563,7 @@ func (f DashboardFilter) check() error {
 		{"service", f.Service}, {"API call", f.Event}, {"caller", f.Actor}, {"region", f.Region}, {"error", f.Error},
 		{"level", f.Level}, {"function", f.Function}, {"log stream", f.Stream}, {"message", f.Pattern}, {"request ID", f.Request},
 		{"target group", f.TargetGroup}, {"load balancer node", f.Node}, {"attachment", f.Attachment}, {"VPC", f.VPC},
-		{"tag", f.Tag}, {"next hop", f.NextHop}, {"cluster", f.Cluster}, {"namespace", f.Namespace}, {"pod", f.Pod}, {"TLS fingerprint", f.Fingerprint}, {"resource", f.Resource},
+		{"tag", f.Tag}, {"next hop", f.NextHop}, {"cluster", f.Cluster}, {"namespace", f.Namespace}, {"pod", f.Pod}, {"TLS fingerprint", f.Fingerprint}, {"resource", f.Resource}, {"kind", f.Kind}, {"product", f.Product},
 	} {
 		if err := checkText(v.what+" filter", v.s); err != nil {
 			return err
@@ -1493,7 +1495,7 @@ LIMIT 50`)
 	}
 	d.Allowlist = e.allowState(req.ShowKnown)
 	d.Traps, d.Countries = e.trapState(), e.countriesState()
-	d.GuardDuty = e.guardTable() != ""
+	d.GuardDuty = len(e.findingTables()) > 0
 	// Who was flagged on the days before is read once, for both lists that
 	// count them.
 	before := map[string]func(context.Context) string{}

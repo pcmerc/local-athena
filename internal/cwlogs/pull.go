@@ -185,7 +185,7 @@ func (g *Group) pull(ctx context.Context, dates engine.DateRange, now time.Time,
 	r.env.SetEscapeHTML(false)
 	if st.Format != "" {
 		r.format = logformat.ByName(st.Format)
-		if r.format == nil || r.format.WholeFile && r.format != logformat.CloudTrail {
+		if r.format == nil {
 			r.format = logformat.CloudWatch
 		}
 	}
@@ -648,7 +648,7 @@ func kindOf(msg string) *logformat.Format {
 		return logformat.CloudTrail
 	}
 	f := logformat.FromLines([]string{msg})
-	if f == nil || f.WholeFile || f == logformat.CloudWatch {
+	if f == nil || f == logformat.CloudTrail || f == logformat.CloudWatch {
 		return nil
 	}
 	return f

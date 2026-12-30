@@ -6,7 +6,8 @@ browser. It reads Application,
 Network and Classic Load Balancer access logs, CloudFront standard and
 real-time logs, S3 server access logs, API Gateway and VPC Lattice access
 logs, VPC and Transit Gateway flow logs, AWS WAF, AWS Network Firewall, Route
-53 Resolver query logs, CloudTrail logs and [Amazon GuardDuty findings](#amazon-guardduty-findings), and
+53 Resolver query logs, CloudTrail logs, [Amazon GuardDuty findings](#amazon-guardduty-findings) and
+[AWS Security Hub findings](#aws-security-hub-findings), and
 Nginx, Apache, HAProxy, Envoy (and Istio), Traefik and Cloudflare
 logs too, and works out which is which by itself. It works like Athena, without the Glue table, partitions or per-query
 bill.
@@ -112,8 +113,8 @@ events go where they belong:
 
 - VPC and Transit Gateway flow logs (in their default formats), AWS WAF,
   Route 53 Resolver query logs, Network Firewall, API Gateway and VPC Lattice
-  access logs, Nginx and Apache access logs, CloudTrail, and the GuardDuty
-  findings an EventBridge rule sends to a log group go to their own
+  access logs, Nginx and Apache access logs, CloudTrail, and the GuardDuty and
+  Security Hub findings an EventBridge rule sends to a log group go to their own
   tables and boards, as if they had come
   from S3;
 - anything else, such as the output of Lambda functions, ECS tasks and your
@@ -554,6 +555,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 | AWS WAF | `waf rotating` |
 | CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
 | Amazon GuardDuty | `guardduty findings` |
+| AWS Security Hub | `securityhub findings` |
 | VPC, Transit Gateway and Network Firewall | `vpc scans` and `vpc knownbad>0`, and the same for `tgw` and `netfw` |
 | Route 53 Resolver | `resolver tunnels`, `resolver knownbad>0` |
 
@@ -597,6 +599,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 |---|---|
 | `cloudtrail` | `findings`, `newplaces` and `newplaces:countries` ([someone calls AWS from where they never did](#aws-accounts-used-from-a-new-place)), `denied`, `failed`, `changes`, `root` (calls by the root user), `signins` (failed console sign-ins), `calls` |
 | `guardduty` | `findings` (each new one, of medium severity and above), `high` (high or critical), `medium` and `low` (how many there are of that severity) |
+| `securityhub` | `findings` (each new one worth telling of, as below), `high` (high or critical), `medium` and `low`, and, by kind, `threats`, `sensitive` (sensitive data in S3 files), `exposures`, `vulnerabilities` and `failed` (checks) |
 | `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events` |
 | `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `rotating` ([a bot that changes its address](#bots-that-change-address)), `requests` |
 | `vpc` | `rejected`, `knownbad` (connections your side opened to a [known-bad address](#your-servers-and-known-bad-addresses)), `scans` ([somebody looks for open ports](#port-scans)) and `scans:inside` (a server of yours does), `flows` |
@@ -606,7 +609,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | `nlb` | `failed` (TLS handshakes), `alerts` (TLS alerts), `connections` |
 | `alb-conn` | `failed` (TLS handshakes), `oldtls` (TLS 1.0 and 1.1), `p50`, `p95`, `p99` (the TLS handshake's time), `connections` |
 | `alb-health` | `failed` (health checks), `timeouts` (those with no answer in time), `p50`, `p95`, `p99` (how long the checks that passed took), `checks` |
-| each of them | `anomaly` (but for `guardduty`, which itself tells what is out of the ordinary), `stale` |
+| each of them | `anomaly` (but for `guardduty` and `securityhub`, which themselves tell what is out of the ordinary), `stale` |
 
 - Each is a number (`cloudtrail denied>20`) or a share (`waf blocked>10%`),
   with a window after a slash (`vpc rejected>1000/5m`). A share needs 20 log
@@ -642,15 +645,22 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
   sign-in alone isn't one: `signins` counts those.
 - `guardduty findings` tells of each finding once: when it is new, and again if
   GuardDuty finds it more serious later. Low ones aren't told of, nor are those
-  marked archived; `guardduty low>50/24h` watches how many there are. It names the
+  marked archived or [closed](#closing-a-finding); `guardduty low>50/24h` watches how
+  many there are. It names the
   type, the resource or user, and the address, but not the finding's own words,
   which can have a file's name in them.
+- `securityhub findings` does the same for Security Hub: threats, sensitive data
+  and exposures of medium severity and above, and vulnerabilities and failed checks
+  from high, since those are a list to work through rather than news. `securityhub
+  sensitive>0/24h` or `securityhub failed>10/24h` watch one kind. For sensitive data
+  it names the bucket, never the file. A GuardDuty finding that both tables have is
+  told of once, by the `guardduty` rule.
 - `cloudwatch newerrors` tells of each error message that no earlier log
   line has, with numbers and IDs taken out (`#`), so it needs logs from
   before to compare with: `--since 7d` rather than `1d`. What looks like a
   password, key or token in a message is hidden (`{secret}`), but the rest
   is what your application logged, so mind where `--notify` sends it.
-- All three look back an hour (`cloudtrail findings/24h` for longer), and always
+- All of these look back an hour (`cloudtrail findings/24h` for longer), and always
   to an hour before the last check, so a file that comes late, or a laptop
   that slept, doesn't hide one. So does `cloudtrail newplaces`.
 - `scans`, `tunnels`, `rotating` and `newplaces` need no threshold: each tells
@@ -698,6 +708,7 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
 | `alb-health` | `target_group` |
 | `cloudtrail` | `service` (`ec2`), `event` (`RunInstances`), `region` |
 | `guardduty` | `event` (the finding's type), `service` (the resource's type, `Instance`), `resource` (`i-0badc0ffee0000001`), `region` |
+| `securityhub` | `kind` (`"sensitive data"`), `product` (`Inspector`), `event` (the type, control or CVE), `service` (`AwsS3Bucket`), `resource` (`demo-uploads`), `region` |
 | `resolver` | `qtype` (`A`, `TXT`, …) |
 | `tgw` | `attachment`, `vpc` (at either end), `port` |
 
@@ -1192,8 +1203,8 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
 - For each table with a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs):
   how many log lines, the figures its [alert rules](#alerts) know (what the
   WAF blocked, denied calls, errors…) against the day before, and what most
-  of them were. CloudTrail adds the calls worth a look, GuardDuty its new
-  findings, and CloudWatch the errors that no earlier log line has:
+  of them were. CloudTrail adds the calls worth a look, GuardDuty and Security
+  Hub their new findings, and CloudWatch the errors that no earlier log line has:
 
   ```text
   cloudtrail_logs: 5,016 calls (as many as the day before) · 646 changes (was 676) · denied 13.1% (was 12.6%) · 6 failed console sign-ins (was 0)
@@ -1453,7 +1464,7 @@ local-athena ./demo-logs
 ```
 
 That writes ALB logs. `--log-format cloudfront` (or `alb-conn`, `alb-health`, `nlb`, `elb`, `s3`,
-`vpc`, `waf`, `cloudtrail`, `guardduty`, `web`, `apigw`, `cloudfront-realtime`,
+`vpc`, `waf`, `cloudtrail`, `guardduty`, `securityhub`, `web`, `apigw`, `cloudfront-realtime`,
 `resolver`, `netfw`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `cloudwatch`,
 `tgw`, `lattice`, `lattice-resource`) writes another kind, and `--log-format all` writes every kind
 side by side, each in the folders and file names AWS uses. With `all`, the
@@ -1486,7 +1497,9 @@ logged about the orders placed and the requests that failed, for a
 someone guesses a user's password, signs in without MFA, stops the trail,
 makes an administrator and opens SSH to everyone. The GuardDuty findings have
 AWS's word on that break-in, on 10.0.3.99 and on 198.51.100.66, among the port
-probes and SSH guesses of every day.
+probes and SSH guesses of every day. The Security Hub findings have the same again,
+and besides them three files with personal data or keys in a bucket, one of which
+anyone can read, a few known vulnerabilities, and checks that fail.
 When there are ALB logs, their last day also has a few suspicious clients
 to find: a scanning tool probing for secrets, whose `/.git/HEAD` is
 answered; a client guessing passwords, one of which works at 10:00; a burst; at
@@ -1642,6 +1655,47 @@ Good to know:
   in the same container (`docker exec NAME /usr/local/bin/local-athena check`)
   leaves the settings of the web UI (following, alerts to send, the digest,
   team mode…) to it, and takes the rest.
+
+### Hiding personal data with `docker run`
+
+[Hidden](#hidden-paths) paths, names and numbers work in the container as they do
+elsewhere, from a file that it can see. [Draft one](#finding-what-to-hide) from your
+logs, and read it through:
+
+```bash
+docker run --rm -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+  ghcr.io/pcmerc/local-athena hide > hide-paths.txt
+```
+
+Leave out `-t` and `-it` there: with a terminal, Docker puts what the command says of its
+progress into the file too. Then mount the file and name it:
+
+```bash
+docker run --rm -p 127.0.0.1:8642:8642 \
+  -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+  -v "$PWD/hide-paths.txt:/config/hide-paths.txt:ro" \
+  ghcr.io/pcmerc/local-athena --hide-paths /config/hide-paths.txt
+```
+
+The container runs as another user, so when it says `permission denied`, let everyone
+read the file: `chmod 644 hide-paths.txt`.
+
+**Hide…** on the dashboard can't add to a file that is mounted like that. To add patterns
+there, copy the file into the cache volume instead, once:
+
+```bash
+docker run --rm -i -v local-athena-cache:/cache \
+  ghcr.io/pcmerc/local-athena settings replace hide-paths - < hide-paths.txt
+```
+
+From then on it is read at every start with that volume, with no mount and no
+`--hide-paths`. `settings print hide-paths` prints it.
+
+- Use one volume for all of it. The draft reads your logs before anything is hidden, and
+  they are in the cache as they were until the next start with the patterns, which reads
+  them again and [clears the old text](#hidden-paths).
+- For S3, give both commands your credentials in place of the `/data` mount, as above, and
+  the source: `hide s3://my-bucket/AWSLogs/… --since 7d` for the draft.
 
 ### Docker Compose
 
@@ -1800,13 +1854,13 @@ docker compose run --rm local-athena cache clear --all --plain
   ```
 - Keep a copy of the key where you keep passwords. Without it the cache can't be read,
   and the logs are read from S3 again. What isn't in the logs is lost with it: the
-  events and notes you added on the dashboard, the saved queries, the patterns to hide,
-  the allowlist, the team list and its access log, and the reports in `REPORTS`.
+  events and notes you added on the dashboard, which findings are closed, the saved
+  queries, the patterns to hide, the allowlist, the team list and its access log, and the reports in `REPORTS`.
 - The key is in `.env`, on the same machine as the volume. So it protects copies and
   backups of the volume alone, but not from anyone who has `.env` as well: someone who
   can read it or run Docker on this machine, or a backup of the whole disk.
 - What was there before is taken over: events, notes and silences you added on the
-  dashboard, saved queries, the patterns and the allowlist in the volume, the team list,
+  dashboard, closed findings, saved queries, the patterns and the allowlist in the volume, the team list,
   its access log, and the reports in `REPORTS`. That start encrypts them, checks that it
   can read them back, and deletes the plain copies. The log says how many.
 - Once the patterns or the allowlist are encrypted, it doesn't start without the key:
@@ -2089,7 +2143,7 @@ It opens on the **Dashboard**, built for "what just happened?":
   with the known-bad lists, an address on Spamhaus DROP, Feodo Tracker or
   [AbuseIPDB's list](#abuseipdb)
   (see [Known-bad addresses and Tor exits](#known-bad-addresses-and-tor-exits)), or,
-  with GuardDuty's findings among the logs, an address
+  with GuardDuty's or Security Hub's findings among the logs, an address
   [one of them names](#amazon-guardduty-findings). Each row says why it was
   flagged, and how much there is to it: a
   [risk score](#risk-scores-and-repeat-offenders) from 0 to 100, highest first.
@@ -2302,7 +2356,7 @@ It opens on the **Dashboard**, built for "what just happened?":
     failed or DNS Firewall blocked (Resolver), handshakes that failed (NLB
     and ALB connections), health checks that failed (ALB health checks),
     calls denied or failed (CloudTrail), high or critical findings
-    (GuardDuty) or error events (CloudWatch) in place of errors, and the
+    (GuardDuty and Security Hub) or error events (CloudWatch) in place of errors, and the
     board's own dimensions. For WAF: action, the rule that decided, client,
     country, path, host, user agent and web ACL; for VPC: source,
     destination, port, protocol, network interface, tag, next hop, action
@@ -2313,7 +2367,7 @@ It opens on the **Dashboard**, built for "what just happened?":
     outcome, error, call, service, caller, where from, region and account
     (with a GeoIP database, country and network too, on each of these); for
     GuardDuty: severity, finding type, resource and its type, who, address,
-    region and account; for
+    region and account; for Security Hub those, the kind and the product; for
     CloudWatch: level, message, function, log stream and log group; for ALB
     connections: error, client certificate, client, TLS version and
     listener port; for ALB health checks: reason, target, target group,
@@ -2383,8 +2437,9 @@ share say *redacted* while it is on.
 - **Logged messages** (CloudWatch) keep their words, with addresses and the
   like as labels and what looks like a password, key or token hidden.
 - **Query strings and user agents are left out**, and so are cookies,
-  headers, WAF match details, CloudTrail's request parameters, a GuardDuty
-  finding's title, description and details, and the raw
+  headers, WAF match details, CloudTrail's request parameters, the
+  title, description and details of a GuardDuty or Security Hub finding, the note one
+  was [closed](#closing-a-finding) with, and the raw
   event of a Network Firewall log. A [TLS fingerprint](#bots-that-change-address)
   is a label on the WAF board (`tls-…`), and left out of the logs' own columns.
 - **Paths are patterns**: `/orders/{n}`, `/u/{uuid}/avatar`,
@@ -2449,7 +2504,7 @@ services and which requests an auth policy denied, Traefik shows routers, and
 Cloudflare shows its data centers and splits its own time from the
 origin's. When the logs hold more than one of these, a picker at the top left
 switches between them. AWS WAF, VPC Flow Logs, Transit Gateway, Network
-Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs, and GuardDuty findings, get boards of
+Firewall, Route 53 Resolver, NLB, ALB connection, ALB health check, CloudTrail and CloudWatch logs, and GuardDuty and Security Hub findings, get boards of
 their own in the same picker (below); CloudTrail's changes also show on
 every other dashboard's charts.
 
@@ -2457,12 +2512,12 @@ every other dashboard's charts.
 
 Pick `waf_logs`, `vpc_flow_logs`, `tgw_flow_logs`, `network_firewall_logs`,
 `resolver_query_logs`, `nlb_logs`, `alb_connection_logs`,
-`alb_health_check_logs`, `cloudtrail_logs`, `guardduty_findings` or `cloudwatch_logs` at the top left for a board of what the WAF decided,
+`alb_health_check_logs`, `cloudtrail_logs`, `guardduty_findings`, `securityhub_findings` or `cloudwatch_logs` at the top left for a board of what the WAF decided,
 what the network let through, what a transit gateway passed on or lost, what
 the firewall's rules caught, what your
 VPCs looked up in DNS, how a Network Load Balancer's TLS connections went,
 or an Application Load Balancer's, which of its targets were failing, who did what in your
-AWS account, what GuardDuty found in it, or what your applications and Lambda functions logged. The time range, **vs**,
+AWS account, what GuardDuty and Security Hub found in it, or what your applications and Lambda functions logged. The time range, **vs**,
 filters, links, events, CloudTrail changes and your pinned panels work as on
 the HTTP dashboard. Click a row in any panel to filter by it.
 
@@ -2676,15 +2731,18 @@ The **CloudTrail** board:
 The **GuardDuty** board ([setting it up](#amazon-guardduty-findings)):
 
 - GuardDuty writes a finding again each time it sees more of the same. The
-  board counts each **once**, as its newest entry in the range has it.
+  board counts each **once**, as its newest entry in the range has it, and only
+  those still open: one [archived in AWS or closed here](#closing-a-finding) is in
+  **Closed findings** at the end instead.
 - Figures: findings, with how many are new and of how many types; high or
   critical (marked if there are any) and on how many resources; medium; low;
   and the resources named. Samples, which you can have GuardDuty make to try
   it out, are counted apart.
-- Findings over time by severity, and the new ones.
+- Findings over time by severity, and the new ones: what was found when, closed
+  since or not.
 - **Findings**: each with its severity, type and title, the resource or user it
   is about, the address at the other end, how often it was seen and from when to
-  when. Those [marked archived](#amazon-guardduty-findings) come last.
+  when. **Close…** takes one that is dealt with [out of all this](#closing-a-finding).
 - **Addresses in findings**: who was at the other end, with the country and
   network GuardDuty gives, and *requests_here*: how many requests the address
   made in your load balancer, CloudFront or other web logs over the same time.
@@ -2692,6 +2750,23 @@ The **GuardDuty** board ([setting it up](#amazon-guardduty-findings)):
 - **Resources**, **users, roles and database users**, **finding types**,
   **severity**, **resource types** and **regions**, and the **latest findings**
   with every update.
+
+The **Security Hub** board ([setting it up](#aws-security-hub-findings)) has the same,
+and what only it has:
+
+- Each finding has a **kind**: a *threat* (something happened: GuardDuty's), *sensitive
+  data* (in an S3 file: Macie's), an *exposure* (several weak spots that together let
+  someone in: Security Hub's own), a *vulnerability* (Inspector's) or *posture* (a
+  check of how something is set up, which failed). Within a severity they are listed
+  in that order. Checks that passed are among the closed ones.
+- Figures: open findings; high or critical; files with sensitive data, and how many of
+  them anyone can read; threats and exposures; vulnerabilities, and how many have a
+  known way to use them; and failed checks.
+- **Files with sensitive data**: the bucket, the file, the kinds of data found in it
+  and how many, and whether it is public.
+- **Known vulnerabilities**, those with a known way to use them first, with the package
+  and whether an update has it fixed; **what was found most**, by type, control or
+  vulnerability; **kinds of finding**; and **found by**, the tools they came from.
 
 The **CloudWatch** board:
 
@@ -2749,7 +2824,7 @@ the board counts either side of that moment.
   has, and counts them as worse when they were logged five times or more
   between them. **On CloudTrail** it names the calls worth a look (as the
   board's list has them) that weren't made in the time before, and **on
-  GuardDuty** the new findings.
+  GuardDuty and Security Hub** the new findings.
 - **What changed most**, then a list or two for each board either side: the
   rules and paths, ports and sources, domains and clients, server names and
   targets, reasons checks or handshakes failed, calls and callers, or
@@ -2784,7 +2859,9 @@ the outcome (`read`, `change`, `denied`, `failed`), with **service**
 **region** and **error** (`AccessDenied`); on GuardDuty, **level** (the
 severity, `high`), **event** (the finding's type), **resource**, **service**
 (the resource's type), **actor**, **action** (`NETWORK_CONNECTION`), **region**
-and **domain**, and **client_ip** is any address at the other end; on CloudWatch, **action** is
+and **domain**, and **client_ip** is any address at the other end; on Security Hub
+the same but for **action**, with **kind** (`sensitive data`) and **product**
+(`Macie`); on CloudWatch, **action** is
 `error`, `warning` or `other`, with **level** (`ERROR`, …, `-` for none),
 **function**, **stream**, **pattern** (a message as the board shows it) and
 **request** (a request ID). Records with no
@@ -2929,7 +3006,9 @@ while this run has the address behind it.
   a day either side of the address's own requests (8 days at most), and leaves
   out the addresses on the allowlist and known crawlers'.
 - **What GuardDuty found**, with its [findings](#amazon-guardduty-findings) among
-  the logs: how many name the address, the worst of them and when it was last seen.
+  the logs, and [Security Hub](#aws-security-hub-findings), with what GuardDuty didn't
+  say already: how many name the address, the worst of them, when it was last seen, and
+  how many are [closed](#closing-a-finding).
   It says when the address is one of your own servers, or one that a server of
   yours went to, so that the server is what to look at. The findings are the first
   of the logs below, each once.
@@ -2942,7 +3021,7 @@ It looks in every table: as the client of HTTP logs, either end of VPC
 Flow Logs, NLB and ALB connection logs, the target and the load balancer's
 node in ALB health check logs, Network Firewall's `src_ip` and
 `dest_ip`, Resolver's `srcaddr`, CloudTrail's `sourceipaddress`, GuardDuty's
-`remote_ips` and `local_ip`, and, in
+and Security Hub's `remote_ips` and `local_ip`, and, in
 CloudWatch Logs events with no columns of their own, the message text,
 where it must stand as a whole address (`10.1.1.1` doesn't match
 `10.1.1.10`). The range on the dashboard is not applied: it is the whole
@@ -4093,8 +4172,8 @@ a **risk** from 0 to 100, and the list is in its order:
 
 | For | Points |
 |---|---|
-| each thing hardly anyone does by accident: probing, an attack, a scanning tool, a fake crawler, a known-bad address, [request smuggling](#request-smuggling), a [trap path](#trap-paths), [record walking or a bulk download](#what-got-through-and-who-takes-too-much), a login guessed, a [GuardDuty finding](#amazon-guardduty-findings) of medium severity or above | 30 |
-| each that a busy or broken client can do too: mostly 4xx answers, a burst, blocked by the WAF, an [even pace](#slow-steady-bots), a GuardDuty finding of low severity | 15 |
+| each thing hardly anyone does by accident: probing, an attack, a scanning tool, a fake crawler, a known-bad address, [request smuggling](#request-smuggling), a [trap path](#trap-paths), [record walking or a bulk download](#what-got-through-and-who-takes-too-much), a login guessed, a [GuardDuty](#amazon-guardduty-findings) or [Security Hub](#aws-security-hub-findings) finding of medium severity or above | 30 |
+| each that a busy or broken client can do too: mostly 4xx answers, a burst, blocked by the WAF, an [even pace](#slow-steady-bots), a GuardDuty or Security Hub finding of low severity | 15 |
 | something it tried was given a 2xx, or a login of its worked | 20 |
 | each other day it was flagged on, of the 30 up to the range's last | 5, at most 30 |
 
@@ -4192,8 +4271,8 @@ A pattern covers what is beneath it too, and matches in any case,
 percent-encoded or not, with doubled slashes or with dots in it. When in
 doubt it hides. One in which nothing varies (`/reports/smith`) hides its
 last part. The same patterns hide the paths in referrers and redirects of
-other requests, in WAF, Network Firewall and CloudTrail records, in GuardDuty
-findings, in S3 keys
+other requests, in WAF, Network Firewall and CloudTrail records, in GuardDuty and
+Security Hub findings, in S3 keys
 (`/patients/*` hides `patients/1.pdf`), and in the text of application logs,
 as far as a path can be told apart there.
 
@@ -4448,8 +4527,8 @@ Copy the ones you want into the file without the `#`, and don't keep the rest.
 What `strict messages` covers, and what it doesn't:
 
 - It covers what programs write: the messages in CloudWatch Logs, the errors AWS
-  adds to CloudTrail and API Gateway records, the titles and descriptions of
-  GuardDuty findings, and unread lines. Paths, hosts, user
+  adds to CloudTrail and API Gateway records, the titles, descriptions and notes
+  of GuardDuty and Security Hub findings, and unread lines. Paths, hosts, user
   agents and the like in other logs keep to the patterns for those.
 - A name that is an everyday word can stay when it is written like one, without a
   capital: `saved for grant` shows, `saved for Grant` doesn't.
@@ -4502,7 +4581,8 @@ The command looks at every row; the page at up to 2 million of each log, picked 
 all over it, for at most 40 seconds, and says so when it left some out. To add to a
 file you have, use `>>`, not `>`, which empties the file before local-athena reads
 it: `local-athena hide ./logs --hide-paths hide-paths.txt >> hide-paths.txt`.
-`--format json` prints the same for a script.
+`--format json` prints the same for a script. In Docker, the commands are
+[here](#hiding-personal-data-with-docker-run).
 
 ### An alert on personal data
 
@@ -5416,6 +5496,7 @@ mostly run unchanged:
 | CloudWatch Logs events | `cloudwatch_logs` | what a [`cloudwatch:`](#straight-from-cloudwatch-logs) source pulls from groups of no other kind (Lambda, ECS, your own apps): a row per event, `time`, `ingestion_time`, `log_group`, `log_stream`, `event_id` and `message`, and from the message `fields` (when it is JSON), `level` and `request_id`; for Lambda, `function_name`, `platform_event` and the REPORT line's `duration_ms`, `billed_duration_ms`, `memory_size_mb`, `max_memory_used_mb` and `init_duration_ms` (see [below](#cloudwatch-logs-events)) |
 | AWS CloudTrail | `cloudtrail_logs` | one row per event in each file's `Records`: `eventtime`, `eventsource`, `eventname`, `useridentity` as a struct (`useridentity.arn`), `requestparameters` and `responseelements` as JSON (`requestparameters->>'groupId'`), `errorcode`, `readonly`, `resources`, plus shortcuts `service` (`ec2`, `iam`, …) and `actor` (the user, role and session, or service); digest files are skipped |
 | Amazon GuardDuty findings | `guardduty_findings` | a row each time a finding was written: `id`, `type`, `severity`, `title`, `description`, and `resource` and `service` as JSON, plus what most of them have in columns: `severity_level`, `first_seen`, `last_seen`, `events` (how often), `resource_type`, `resource_id`, `actor` (whose keys), `remote_ip`, `remote_ips` (all of them), `remote_country`, `remote_org`, `local_ip`, `local_port`, `domain`, `api`, `object_key`, `threat_lists`, `archived`, `sample` (see [below](#amazon-guardduty-findings)) |
+| AWS Security Hub findings | `securityhub_findings` | a row each time a finding was written, in either of its formats (ASFF and OCSF): `id`, `product` (what found it), `kind` (`threat`, `sensitive data`, `exposure`, `vulnerability`, `posture`), `type`, `title`, `description`, `severity`, `severity_level`, `status`, `archived` (it needs nothing more), `first_seen`, `last_seen`, `resource_type`, `resource_id`, `control`, `compliance`, `object_key`, `data_types`, `data_count`, `public_object`, `cves`, `package`, `fix_available`, `exploit_available`, `actor`, `remote_ip`, `remote_ips`, `guardduty_id`, `remediation`, and the whole of it as `finding` (see [below](#aws-security-hub-findings)) |
 
 Every table also has `time` (a UTC `TIMESTAMP`) and `day` (a `DATE`, so you
 can filter on it the way you would on an Athena partition), and
@@ -5441,7 +5522,7 @@ are `alb`, `alb-conn` (ALB connection logs), `alb-health` (ALB health check logs
 `apigw`, `lattice` (VPC Lattice), `lattice-resource` (its resource
 configurations), `haproxy`, `envoy` (or `istio`), `traefik`,
 `cloudflare` (or `logpush`), `vpc`, `tgw` (Transit Gateway), `waf`, `netfw` (Network Firewall), `resolver` (Route 53
-Resolver), `cloudtrail` and `guardduty`.
+Resolver), `cloudtrail`, `guardduty` and `securityhub`.
 
 ### CloudFront real-time logs
 
@@ -5834,7 +5915,8 @@ turns nothing on and doesn't call GuardDuty. Either:
   UnauthorizedAccess:EC2/SSHBruteForce (low, Dec 15) and 2 more*. That is a lead:
   the address may have changed hands since, and many people can be behind one. An
   address that a server of *yours* scanned isn't blamed for it, unless it is on one
-  of GuardDuty's threat lists; samples and findings marked archived don't count.
+  of GuardDuty's threat lists; samples and findings marked archived or
+  [closed](#closing-a-finding) don't count.
 - The `suspects` alert tells of one of medium severity or above.
 
 GuardDuty writes a finding again as it sees more of the same, with the same `id` and
@@ -5851,13 +5933,141 @@ ORDER BY severity DESC, last_seen DESC;
   happened.
 - **Archiving a finding** in the console doesn't change it here: AWS exports no
   archived findings, so the files keep it as it was before. `archived` is true only
-  for one that came through EventBridge after it was archived.
+  for one that came through EventBridge after it was archived. [Close it
+  here](#closing-a-finding) as well.
 - AWS's levels are critical from 9, high from 7, medium from 4 and low from 1.
 - What only some kinds of finding have is in `resource` and `service`:
   `service->>'$.additionalInfo.value'`.
 - A finding can name a file someone uploaded (`object_key`, and in the title).
   [What you hide](#hidden-paths) is hidden there too, addresses included, and a
   [redacted copy](#redacted-copies) has neither the title nor the details.
+
+### AWS Security Hub findings
+
+[AWS Security Hub](https://docs.aws.amazon.com/securityhub/latest/userguide/what-is-securityhub-v2.html)
+gathers what AWS's other security tools find, and adds checks of its own: GuardDuty's
+threats, the files Amazon Macie found personal data in, Amazon Inspector's known
+vulnerabilities, and whether buckets, users and networks are set up as they should
+be. Your logs can't say that a bucket has a list of patients in it; Macie can.
+
+There are two of them, each with its own format, and local-athena reads both:
+**Security Hub** writes OCSF, and **Security Hub CSPM**, the older one, ASFF. As with
+GuardDuty, they have to be on already, which AWS charges for; local-athena turns nothing
+on and doesn't call them.
+
+**Get them.** Any of these will do:
+
+- **By hand**, for a first look. With the AWS CLI, from Security Hub CSPM:
+
+  ```bash
+  aws securityhub get-findings --filters '{"RecordState":[{"Value":"ACTIVE","Comparison":"EQUALS"}]}' > ./logs/securityhub.json
+  ```
+
+  Or in the new Security Hub's console, export the findings to S3
+  ([AWS's steps](https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-v2-findings-export.html)),
+  and choose **JSON (OCSF)**: local-athena doesn't read the CSV. The export is encrypted
+  with a KMS key, so whoever runs local-athena needs `kms:Decrypt` on it.
+- **As they come, to a log group.** An EventBridge rule for the source
+  `aws.securityhub` sends each finding to a CloudWatch Logs log group; read it with
+  `cloudwatch:/aws/events/securityhub` or whatever you called it. This is the event
+  pattern, for whichever of the two you have:
+
+  ```json
+  {"source": ["aws.securityhub"], "detail-type": ["Findings Imported V2", "Security Hub Findings - Imported"]}
+  ```
+
+- **As they come, to S3.** The same rule with an Amazon Data Firehose stream as its
+  target, which writes to a bucket. Give local-athena the folder:
+
+  ```bash
+  local-athena s3://my-findings/securityhub/ s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/ --follow --alert 'securityhub findings'
+  ```
+
+**Macie has to be told to.** It doesn't send Security Hub what it finds in your files
+unless you say so: in the Macie console, under *Settings*, *Publication of findings*, tick
+**Publish sensitive data findings to Security Hub CSPM**
+([AWS's page](https://docs.aws.amazon.com/macie/latest/user/findings-publish-frequency.html)).
+Until then Security Hub has only what Macie says about the buckets themselves, and what
+Macie found before isn't sent afterwards. And Macie finds something only where a job of
+yours, or its automated discovery, looks.
+
+**What it does with them.**
+
+- `securityhub_findings` has a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs),
+  [alert rules](#alerts), its part of the [daily digest](#daily-digest), and incident
+  reports like the others.
+- The [client page](#everything-about-one-client) and **Suspicious clients** use the
+  addresses in its threats as they do [GuardDuty's](#amazon-guardduty-findings).
+- With GuardDuty's own findings among the logs as well, one that both have counts
+  once: alerts, the digest, the client page and suspicious clients take it from
+  GuardDuty. `guardduty_id` is its `id` in `guardduty_findings`.
+
+```sql
+-- The files with sensitive data in them, those anyone can read first.
+SELECT resource_id AS bucket, object_key, data_types, data_count, public_object, last_seen
+FROM (SELECT * FROM securityhub_findings QUALIFY row_number() OVER (PARTITION BY id ORDER BY time DESC) = 1)
+WHERE kind = 'sensitive data' AND NOT archived AND NOT finding_closed(id, severity_level, last_seen)
+ORDER BY public_object DESC NULLS LAST, data_count DESC;
+```
+
+- A finding is written again each time it changes, and a check each time it is done,
+  every 12 to 24 hours. So count findings, not rows.
+- `archived` is true for one that needs nothing more as AWS has it: archived,
+  suppressed, resolved, or a check that passed. `status` says which. Unlike with
+  GuardDuty, one you suppress or resolve in Security Hub is written again, so
+  local-athena learns of it from an EventBridge rule or the next export.
+- `severity` is on GuardDuty's scale, whatever found it: 9 critical, 7 high, 4 medium,
+  1 low.
+- What only some kinds have is in `finding`: `finding->>'$.Resources[0].Id'`, or in OCSF
+  `finding->>'$.resources[0].uid'`.
+- **What you should know about the data.** A file's name can be a patient's, and so can
+  a title or a note someone wrote. [What you hide](#hidden-paths) is hidden in all of
+  them, addresses included; a [redacted copy](#redacted-copies) has neither titles nor
+  details. Macie's findings say what kinds of data a file has, never the data itself.
+- **How well tested it is.** ASFF was tried with the example findings AWS publishes.
+  AWS publishes none for Macie's or GuardDuty's findings in OCSF, so where those have
+  the file, the kinds of data or the address is from OCSF's own description. If a
+  column stays empty that shouldn't, `finding` has it all; please open an issue.
+
+### Closing a finding
+
+A finding you have looked at, and dealt with or found to be nothing, goes on being
+counted: AWS's files keep it as it was, and archiving it in GuardDuty's console
+[isn't in them](#amazon-guardduty-findings). **Close…**, on its row on the
+[GuardDuty or Security Hub board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs),
+closes it here, with a note of why if you like.
+
+- It is then out of the alerts, the digest and comparisons, the board's figures and
+  lists but for the chart, and the suspicious clients with their
+  [risk score](#risk-scores-and-repeat-offenders), on earlier days too. An alert that
+  is firing for it ends.
+- It moves to **Closed findings**, at the end of the board, with when it was closed and
+  the note. **Open again** undoes it.
+- It **opens again by itself** when it gets more serious than it was. A threat also does
+  when it is seen again after you closed it, unless you tick *Keep it closed when it is
+  seen again*: for your own scanner, say. A failed check, a vulnerability or a file with
+  sensitive data is still there tomorrow, so seeing it again doesn't open it.
+- A GuardDuty finding that Security Hub has too is closed in both.
+- **AWS isn't told**: local-athena only reads. Archive or suppress it there as well, so
+  that others see it is dealt with.
+- What is closed is kept per source beside the cache, as
+  [silences](#silences-and-maintenance-windows) are, so it outlasts a restart and
+  `check`, `digest` and `report` honour it. The file has the finding's ID, when you
+  closed it and your note, and nothing of what the finding says; with
+  [`--encrypt-cache`](#encrypting-the-cache) it is encrypted.
+- Closing one is for the owner's link: in [team mode](#team-mode) teammates see what is
+  closed but can't close or open any.
+
+In SQL, `finding_closed(id, severity_level, last_seen)` says whether one is closed here,
+in either table:
+
+```sql
+SELECT severity_level, type, resource_id, last_seen
+FROM guardduty_findings
+QUALIFY row_number() OVER (PARTITION BY id ORDER BY time DESC, events DESC) = 1
+    AND NOT finding_closed(id, severity_level, last_seen)
+ORDER BY severity DESC, last_seen DESC;
+```
 
 ### ALB columns
 
@@ -5998,10 +6208,10 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--db PATH` | one file per source under `--cache-dir/db` | where the parsed logs are cached |
 | `--no-cache` | | keep parsed logs in memory only |
 | `--lazy` | | don't import; parse the files on every query (like Athena; slower) |
-| `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences and saved queries you add, the reports kept with alerts, the patterns to hide, the allowlist, the team list and its access log, and what the browser keeps of the page, are encrypted too; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
+| `--encrypt-cache` | off | encrypt the cache (AES-256-GCM) and read `s3://` logs in place instead of downloading them, so no log line is left on disk in plain text; the notes, silences, closed findings and saved queries you add, the reports kept with alerts, the patterns to hide, the allowlist, the team list and its access log, and what the browser keeps of the page, are encrypted too; alone, the key is made once and kept in this machine's keychain; `=env:NAME` or `=file:PATH` gives a key of your own (32 characters or more), never stored (see [Encrypting the cache](#encrypting-the-cache)) |
 | `--rebuild` | | throw the cache away and import everything again |
 | `--rollups` | `auto` | per-minute and hourly summaries of HTTP log tables, which the dashboard reads for ranges over 3 hours: `auto` from 5 million rows, `on` for every table, `off` for none (see [Big tables](#big-tables-summaries)) |
-| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `lattice`, `lattice-resource`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `tgw`, `waf`, `netfw`, `resolver`, `cloudtrail` or `guardduty` |
+| `--log-format` | detected per file | read every file as one kind: `alb`, `alb-conn`, `alb-health`, `nlb`, `elb`, `cloudfront`, `cloudfront-realtime`, `s3`, `web`, `apigw`, `lattice`, `lattice-resource`, `haproxy`, `envoy`, `traefik`, `cloudflare`, `vpc`, `tgw`, `waf`, `netfw`, `resolver`, `cloudtrail`, `guardduty` or `securityhub` |
 | `--web-log-format` | `combined` and `common`, as found | your nginx `log_format` or Apache `LogFormat` (see [Web server and API Gateway logs](#web-server-and-api-gateway-logs)), or `combined`, `common`, `combinedio`, `vhost_combined`, `main` |
 | `--table` | `alb_logs`, `cloudfront_logs`, … | table name, when there is one kind of log |
 | `--cloudfront-realtime-fields` | all 43 | the fields your CloudFront real-time log configuration takes, as `aws cloudfront get-realtime-log-config` lists them (see [CloudFront real-time logs](#cloudfront-real-time-logs)) |
@@ -6340,8 +6550,8 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   and DuckDB reads them through a relay on `127.0.0.1` that opens them for
   it, answering only requests signed with a key made for that run.
 - **What you add in the browser** is sealed too (AES-256-GCM, with keys derived
-  from the cache's): events, timeline notes and [silences](#silences-and-maintenance-windows),
-  and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
+  from the cache's): events, timeline notes, [silences](#silences-and-maintenance-windows),
+  [closed findings](#closing-a-finding) and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
   in git, stays as it is.
 - **The reports kept with alerts**, in `--alert-report-dir`, are sealed
   [with their names](#encrypted-reports).
@@ -6353,7 +6563,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   sealed, the log line by line.
 - **What was in plain text before** of these is taken over by the first run with
   the flag: written encrypted, read back to check, then deleted. It says how much.
-  Events, notes and silences are kept per source, so each source's are taken over
+  Events, notes, silences and closed findings are kept per source, so each source's are taken over
   when that source is next opened; reports, when it is started with their folder, and the
   team list, with `--team`. What can't be read, or is there twice, isn't
   thrown away: a warning says which file stays, and a saved query whose name is
@@ -6441,8 +6651,8 @@ browser:
 #### Changing the encryption key
 
 `local-athena cache rekey` gives all that is encrypted a new key: the cache
-databases, the events pulled from CloudWatch, dashboard events, notes and silences,
-saved queries, the patterns to hide, the allowlist, the team list and its access log, and
+databases, the events pulled from CloudWatch, dashboard events, notes, silences and
+closed findings, saved queries, the patterns to hide, the allowlist, the team list and its access log, and
 the kept reports. No logs are read again, and nothing is lost.
 
 ```bash
@@ -6483,7 +6693,7 @@ local-athena cache rekey --encrypt-cache=env:OLD_KEY --to env:NEW_KEY  # from a 
 
 `local-athena cache decrypt` writes what is encrypted to disk in plain text, where
 local-athena looks for it without `--encrypt-cache`: the patterns to hide, the allowlist,
-the team list and its access log, saved queries, dashboard events, notes and silences, the
+the team list and its access log, saved queries, dashboard events, notes, silences and closed findings, the
 events pulled from CloudWatch, and the kept reports. Everybody's team link goes on
 working.
 
@@ -6506,7 +6716,7 @@ Then start local-athena without `--encrypt-cache`, and without
 - Each file is written, readable by you alone (and by the group, in a folder of reports
   that is shared with one), and read back before the encrypted one is deleted. If it is
   cut short, run it again, and it goes on from there.
-- **What is there in plain text already** isn't lost: events, notes and silences are put
+- **What is there in plain text already** isn't lost: events, notes, silences and closed findings are put
   together, a saved query whose name is taken gets a number after it, and of two reports of
   one name the newer is kept. Where a run without the key has pulled some of a log group
   too, the encrypted events stay, and it says what to do.

@@ -35,6 +35,8 @@ func TestFiles(t *testing.T) {
 		{Message, `{"key":"Documents/Jane Roe.pdf","msg":"Saved \"Jane Roe.pdf\"","n":1}`, `{"key":"Documents/{hidden}.pdf","msg":"Saved \"{hidden}.pdf\"","n":1}`},
 		{Call, `{"requestParameters":{"key":"scans/Jane Roe.dcm","bucketName":"acme"}}`, `{"requestParameters":{"key":"scans/{hidden}.dcm","bucketName":"acme"}}`},
 		{Call, "arn:aws:s3:::acme/scans/Jane Roe.dcm", "arn:aws:s3:::acme/scans/{hidden}.dcm"},
+		{Finding, `{"databucket":{"name":"acme","file":{"name":"Jane Roe.dcm","path":"scans/Jane Roe.dcm"},"uid":"x"},"resources":[{"uid":"arn:aws:s3:::acme/scans/Jane Roe.dcm","name":"acme"}]}`,
+			`{"databucket":{"name":"acme","file":{"name":"{hidden}.dcm","path":"scans/{hidden}.dcm"},"uid":"x"},"resources":[{"uid":"arn:aws:s3:::acme/scans/{hidden}.dcm","name":"acme"}]}`},
 		{Data, `[{"ARN":"arn:aws:s3:::acme/scans/Jane Roe.dcm"}]`, `[{"ARN":"arn:aws:s3:::acme/scans/{hidden}.dcm"}]`},
 		{Unparsed, `1.2.3.4 - "PUT /Documents/Jane%20Roe.pdf HTTP/1.1" 200`, `1.2.3.4 - "PUT /Documents/{hidden}.pdf HTTP/1.1" 200`},
 	} {

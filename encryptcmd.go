@@ -96,7 +96,8 @@ func keyFor(f *cachekey.Flag) (*encryption, error) {
 	return &encryption{key: key}, nil
 }
 
-// takenLines says what was taken over of the events, notes and silences that
+// takenLines says what was taken over of the events, notes, silences and
+// closed findings that
 // runs without --encrypt-cache kept.
 func takenLines(t engine.TakenOver) []string {
 	var what, lines []string
@@ -106,7 +107,13 @@ func takenLines(t engine.TakenOver) []string {
 	if t.Silences > 0 {
 		what = append(what, plural(t.Silences, "silence"))
 	}
-	if len(what) > 0 {
+	if t.Closed > 0 {
+		what = append(what, plural(t.Closed, "closed finding"))
+	}
+	if n := len(what); n > 0 {
+		if n > 2 {
+			what = []string{strings.Join(what[:n-1], ", "), what[n-1]}
+		}
 		lines = append(lines, "Encrypted "+strings.Join(what, " and ")+" added before; the plain copies are deleted.")
 	}
 	if t.Problem != "" {

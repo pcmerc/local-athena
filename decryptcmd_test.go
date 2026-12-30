@@ -47,7 +47,7 @@ func TestCacheDecrypt(t *testing.T) {
 	t.Setenv("TEST_KEY", testCacheKey)
 	r.o.from = cachekey.Flag{On: true, From: "env:TEST_KEY"}
 	n := len(r.sealedFiles())
-	if n != 8 {
+	if n != 9 {
 		t.Fatalf("%d are encrypted: %v", n, r.sealedFiles())
 	}
 	never := func(string) (bool, error) { t.Error("it asked"); return true, nil }
@@ -65,7 +65,7 @@ func TestCacheDecrypt(t *testing.T) {
 	if err := r.decrypt(&out, never); err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"list of what to hide", "allowlist", "team list", "saved query", "line of the team's access log", "file of events and notes", "file of silences", "kept report"} {
+	for _, line := range []string{"list of what to hide", "allowlist", "team list", "saved query", "line of the team's access log", "file of events and notes", "file of silences", "file of closed findings", "kept report"} {
 		if !strings.Contains(out.String(), line+strings.Repeat(" ", 33-len(line))+"1\n") {
 			t.Errorf("no line for the %s in:\n%s", line, out.String())
 		}

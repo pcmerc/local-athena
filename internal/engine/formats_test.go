@@ -715,8 +715,9 @@ func TestSampleEveryFormat(t *testing.T) {
 		t.Fatalf("tables %d, unparsed %d, unknown %d", len(st.Tables), st.UnparsedRows, st.FilesUnknown)
 	}
 	for _, ts := range st.Tables {
-		// GuardDuty finds a few things a day, however busy the logs are.
-		if ts.Rows < 3900 && (ts.Table != "guardduty_findings" || ts.Rows < 50) {
+		// GuardDuty and Security Hub find a few things a day, however busy
+		// the logs are.
+		if few := ts.Table == "guardduty_findings" || ts.Table == "securityhub_findings"; ts.Rows < 3900 && (!few || ts.Rows < 50) {
 			t.Errorf("%s: %d rows", ts.Table, ts.Rows)
 		}
 		if !ts.Dashboard {
@@ -733,7 +734,8 @@ func TestSampleEveryFormat(t *testing.T) {
 		// sending data out in DNS lookups, an NLB's expired certificate, a
 		// client's on the ALB, a target that fails its health checks, calls
 		// an account may not make, what GuardDuty says of a server that was
-		// broken into, and a function that can't reach its database.
+		// broken into, Security Hub too, and a function that can't reach its
+		// database.
 		bad, all := "s5xx", "requests"
 		switch d.Kind {
 		case "waf":
@@ -752,7 +754,7 @@ func TestSampleEveryFormat(t *testing.T) {
 			bad, all = "failed", "checks"
 		case "cloudtrail":
 			bad, all = "denied", "calls"
-		case "guardduty":
+		case "guardduty", "securityhub":
 			bad, all = "high", "findings"
 		case "cloudwatch":
 			bad, all = "timeouts", "events"

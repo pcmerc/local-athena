@@ -28,7 +28,7 @@ import (
 // a rule is for. The others say how a request went (status, action, error),
 // or name someone (client_ip, actor), whom alerts and messages needn't name.
 var sloParts = []string{"group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag",
-	"cluster", "namespace", "pod", "label", "fingerprint", "resource"}
+	"cluster", "namespace", "pod", "label", "fingerprint", "resource", "kind", "product"}
 
 const maxSLOPart = 512
 
@@ -173,6 +173,10 @@ func (f *DashboardFilter) setPart(key, v string) {
 		f.Label = v
 	case "fingerprint":
 		f.Fingerprint = v
+	case "kind":
+		f.Kind = v
+	case "product":
+		f.Product = v
 	case "resource":
 		f.Resource = v
 	}

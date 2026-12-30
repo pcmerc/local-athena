@@ -274,6 +274,9 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	// A silence quiets everyone's alerts: the owner's call.
 	mux.HandleFunc("POST /api/silences", s.api(ownerOnly, s.silenceAdd))
 	mux.HandleFunc("POST /api/silences/end", s.api(ownerOnly, s.silenceEnd))
+	// So does closing a finding: it is out of the alerts too.
+	mux.HandleFunc("POST /api/findings/close", s.api(ownerOnly, s.findingClose))
+	mux.HandleFunc("POST /api/findings/reopen", s.api(ownerOnly, s.findingReopen))
 	// What a --keep would delete: the owner's, as setting one is.
 	mux.HandleFunc("POST /api/keep/preview", s.api(ownerOnly, s.keepPreview))
 	mux.HandleFunc("POST /api/deploy-compare", s.api(anyone, s.deployCompare))
@@ -1194,6 +1197,52 @@ func (s *Server) silenceEnd(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusConflict, err.Error(), "silence"}
 	}
 	return map[string]any{"ended": req.ID}, nil
+}
+
+// findingClose closes a finding of GuardDuty's or Security Hub's here: AWS
+// isn't told.
+func (s *Server) findingClose(r *http.Request) (any, error) {
+	var req struct {
+		ID   string `json:"id"`
+		Note string `json:"note"`
+		Keep bool   `json:"keep"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if req.ID == "" || len(req.ID) > 4096 || len(req.Note) > 4*engine.MaxSilenceNote {
+		return nil, badRequest("say which finding to close, with a note that isn't too long")
+	}
+	c, err := s.Engine.CloseFinding(r.Context(), engine.ClosingInput{ID: req.ID, Note: req.Note, Keep: req.Keep})
+	switch {
+	case errors.Is(err, engine.ErrNoFinding):
+		return nil, &apiError{http.StatusNotFound, err.Error(), "no_finding"}
+	case errors.Is(err, engine.ErrClosingNote):
+		return nil, badRequest(err.Error())
+	case err != nil:
+		return nil, &apiError{http.StatusConflict, err.Error(), "finding"}
+	}
+	return c, nil
+}
+
+// findingReopen opens a finding that was closed here again.
+func (s *Server) findingReopen(r *http.Request) (any, error) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if req.ID == "" || len(req.ID) > 4096 {
+		return nil, badRequest("say which finding to open again")
+	}
+	switch err := s.Engine.ReopenFinding(r.Context(), req.ID); {
+	case errors.Is(err, engine.ErrNotClosed):
+		return nil, &apiError{http.StatusNotFound, err.Error(), "not_closed"}
+	case err != nil:
+		return nil, &apiError{http.StatusConflict, err.Error(), "finding"}
+	}
+	return map[string]any{"open": req.ID}, nil
 }
 
 // keepPreview says where a --keep would cut the logs as they are, and what

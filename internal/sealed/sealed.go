@@ -1,6 +1,6 @@
 // Package sealed encrypts the small files local-athena keeps next to an
-// encrypted cache (the dashboard's timeline notes and silences, saved
-// queries, the team's access log), so that with --encrypt-cache nothing taken
+// encrypted cache (the dashboard's timeline notes, silences and closed
+// findings, saved queries, the team's access log), so that with --encrypt-cache nothing taken
 // from the logs is left on disk in plain text.
 //
 // A sealed file is a header, a random nonce and AES-256-GCM ciphertext. The

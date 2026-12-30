@@ -403,7 +403,7 @@ func FuzzHide(f *testing.F) {
 				t.Fatalf("%q isn't hidden", p)
 			}
 			for kind := Path; kind <= Unparsed; kind++ {
-				if slices.Contains([]Kind{Text, Agent, Message, Call, Said, Refused, Unparsed}, kind) {
+				if slices.Contains([]Kind{Text, Agent, Message, Call, Finding, Said, Refused, Unparsed}, kind) {
 					continue
 				}
 				if got := r.Value(kind, row, p); strings.Contains(got, secret) {
@@ -416,7 +416,7 @@ func FuzzHide(f *testing.F) {
 			return
 		}
 		for _, s := range []string{"x /patients/" + secret + after + " y", "GET https://h/patients/" + secret + " 200"} {
-			for _, kind := range []Kind{Text, Message, Call, Said, Refused, Unparsed} {
+			for _, kind := range []Kind{Text, Message, Call, Finding, Said, Refused, Unparsed} {
 				if got := r.Value(kind, "", s); strings.Contains(got, secret) {
 					t.Fatalf("text kind %d of %q: %q", kind, s, got)
 				}

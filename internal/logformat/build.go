@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -128,6 +129,40 @@ type regexSpec struct {
 // col is a column: its SQL over the parsed fields, and its description.
 type col struct {
 	name, expr, doc string
+}
+
+// jsonPaths are the values to read of a JSON document, by their paths: it
+// is gone through once for all of them.
+type jsonPaths []string
+
+// value is SQL for the value at path, as text.
+func (p *jsonPaths) value(path string) string {
+	i := slices.Index(*p, path)
+	if i < 0 {
+		i, *p = len(*p), append(*p, path)
+	}
+	return fmt.Sprintf("x[%d]", i+1)
+}
+
+// first is SQL for the value at the first of paths that has one.
+func (p *jsonPaths) first(paths ...string) string {
+	out := make([]string, len(paths))
+	for i, path := range paths {
+		out[i] = "NULLIF(" + p.value(path) + ", '')"
+	}
+	if len(out) == 1 {
+		return out[0]
+	}
+	return "coalesce(" + strings.Join(out, ", ") + ")"
+}
+
+// from is SQL for x, the list value and first read, of the document doc.
+func (p jsonPaths) from(doc string) string {
+	q := make([]string, len(p))
+	for i, path := range p {
+		q[i] = SQLString("$." + path)
+	}
+	return "json_extract_string(" + doc + ", [" + strings.Join(q, ", ") + "])"
 }
 
 func (s regexSpec) regex() (string, []string) {

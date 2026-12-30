@@ -279,4 +279,8 @@ func TestTakenLines(t *testing.T) {
 	if len(l) != 2 || !strings.Contains(l[0], "2 events and 1 silence") || l[1] != "warning: x stays" {
 		t.Errorf("%q", l)
 	}
+	l = takenLines(engine.TakenOver{Events: 2, Silences: 1, Closed: 3})
+	if len(l) != 1 || !strings.Contains(l[0], "2 events, 1 silence and 3 closed findings") {
+		t.Errorf("%q", l)
+	}
 }

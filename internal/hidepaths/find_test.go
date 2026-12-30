@@ -202,7 +202,7 @@ func TestFindLines(t *testing.T) {
 // found is hidden by its line.
 func TestFindAny(t *testing.T) {
 	parts := []string{"patient", "Zelda Quimby", "name", "=", ":", " ", ": ", "mrn", "4471829", "\"", "{", "}", "[", "]", ",", "/patients/", "%40", "%", `\`, "&", "?", "dob", "1971-03-11", "Dr. ", "O'Brien", "é", "\xff", "{hidden}", "EP-0048213", "a@b.org", "617-555-0142", "null"}
-	kinds := []Kind{Path, URL, Link, Query, RequestLine, Text, Rest, JSON, Message, Call, Said, Refused, Unparsed, Word, Data}
+	kinds := []Kind{Path, URL, Link, Query, RequestLine, Text, Rest, JSON, Message, Call, Finding, Said, Refused, Unparsed, Word, Data}
 	seed := uint64(time.Now().UnixNano())
 	rnd := rand.New(rand.NewPCG(seed, 0))
 	odd := regexp.MustCompile(`Zelda|Quimby|O'Brien|4471829|0048213|1971|b\.org|0142`)

@@ -58,9 +58,9 @@ func ColumnRole(name, typ string) redact.Role {
 	if strings.EqualFold(name, "event") && nestedType.MatchString(strings.TrimSpace(typ)) {
 		return redact.Remove
 	}
-	// A GuardDuty finding's resource and what happened to it, whole. Other
-	// columns called so are names.
-	if strings.EqualFold(typ, "JSON") && (strings.EqualFold(name, "resource") || strings.EqualFold(name, "service")) {
+	// A GuardDuty finding's resource and what happened to it, and a Security
+	// Hub finding, whole. Other columns called so are names.
+	if strings.EqualFold(typ, "JSON") && (strings.EqualFold(name, "resource") || strings.EqualFold(name, "service") || strings.EqualFold(name, "finding")) {
 		return redact.Remove
 	}
 	return redact.ColumnRole(name)

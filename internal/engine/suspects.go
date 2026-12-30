@@ -17,7 +17,7 @@ import (
 // after record, far more than the others, a login after many that failed, a
 // trap path, page after page at an even pace, requests that could smuggle
 // another; and by where they are from: an address on a known-bad list, or in
-// one of GuardDuty's findings (guardclient.go).
+// a finding of GuardDuty's or Security Hub's (guardclient.go).
 //
 // Each gets a risk score, 0 to 100, which the list is in the order of: what
 // it did, whether any of it worked, and on how many other days it was
@@ -89,7 +89,8 @@ type suspectOpts struct {
 	// past: the record of the days clients were flagged on is there to
 	// look in. record makes the query what that record keeps of a day.
 	past, record bool
-	// guard is the table of GuardDuty's findings, "" without one.
+	// guard is who GuardDuty and Security Hub blame (guardSQL), "" without
+	// their findings.
 	guard string
 }
 
@@ -113,7 +114,7 @@ func (e *Engine) suspectOpts(export bool, limit int) suspectOpts {
 	allow, _ := e.allowList()
 	o := suspectOpts{geo: e.geoDB() != nil, crawlers: e.crawlers(), clouds: e.clouds(), waf: e.wafTable(),
 		export: export, limit: limit, allow: allow, listed: e.listedSQL("client_ip"), past: !e.opts.Lazy,
-		guard: e.guardTable()}
+		guard: e.guardSQL()}
 	if e.knownBad() {
 		o.bad = "ip_known_bad(client_ip)"
 	}
@@ -235,7 +236,7 @@ blocked AS (
 			flaggedIf += " OR guard_severity IS NOT NULL"
 		}
 		if o.parts {
-			geoCols += ",\n       guard_type, guard_level"
+			geoCols += ",\n       guard_type, guard_level, guard_by"
 		}
 	}
 	// The score, and what the record adds to it.

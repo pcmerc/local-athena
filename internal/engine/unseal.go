@@ -15,15 +15,18 @@ import (
 	"github.com/pcmerc/local-athena/internal/sealed"
 )
 
-// UnsealNotes puts the sealed file of events and notes, or of silences, at
-// path in plain text for good, if one of keys (EventsKey's) opens it: it is
+// UnsealNotes puts the sealed file of events and notes, of silences or of
+// closed findings, at path in plain text for good, if one of keys (EventsKey's) opens it: it is
 // written where a run without a key looks for it, read back, and the sealed one
 // is deleted. What such a run has there already is kept, next to it. With look
 // nothing is written.
 func UnsealNotes(path string, keys sealed.Keys, look bool, now time.Time) (u sealed.Unsealed, err error) {
-	name, most := "", int64(maxEventsFile)
-	if strings.HasSuffix(path, ".silences.sealed") {
-		name, most = silencesName, maxSilencesFile
+	name, most := notesName(path), int64(maxEventsFile)
+	switch name {
+	case silencesName:
+		most = maxSilencesFile
+	case closingsName:
+		most = maxClosingsFile
 	}
 	b, err := plainfile.ReadFile(path, most)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -60,8 +63,14 @@ func writeNotes(to string, plain []byte, name string, most int64, now time.Time)
 	if _, err := os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
 		return putNotes(to, plain, most)
 	}
-	if name == silencesName {
+	switch name {
+	case silencesName:
 		return joinNotes(to, plain, now, readSilences, parseSilences, addSilences, saveSilences, sameSilence)
+	case closingsName:
+		return joinNotes(to, plain, now,
+			func(p string, k *sealed.Key, _ time.Time) ([]Closing, int, error) { return readClosings(p, k) },
+			func(b []byte, _ time.Time) ([]Closing, int, error) { return parseClosings(b) },
+			addClosings, saveClosings, sameClosing)
 	}
 	return joinNotes(to, plain, now,
 		func(p string, k *sealed.Key, _ time.Time) ([]Event, int, error) { return readEvents(p, k) },
@@ -105,7 +114,7 @@ func joinNotes[T any](to string, plain []byte, now time.Time,
 	if err != nil {
 		return err
 	}
-	if len(all) == len(there) {
+	if slices.EqualFunc(all, there, same) {
 		return nil
 	}
 	if err := save(to, all, nil); err != nil {

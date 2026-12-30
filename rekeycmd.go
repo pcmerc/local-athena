@@ -41,10 +41,10 @@ const cacheRekeyUsage = `Usage:
   local-athena cache rekey --dry-run ...            say what has which key, and change nothing
 
 Changes the key of what --encrypt-cache encrypted: the cache databases, events
-pulled from CloudWatch, dashboard events, notes and silences, saved queries, the
-patterns to hide, the allowlist, the team list and its access log, and the
-reports kept with alerts, if --alert-report-dir names their folder. Nothing is
-read from the logs again, and nothing is lost.
+pulled from CloudWatch, dashboard events, notes, silences and closed findings,
+saved queries, the patterns to hide, the allowlist, the team list and its access
+log, and the reports kept with alerts, if --alert-report-dir names their folder.
+Nothing is read from the logs again, and nothing is lost.
 
 --encrypt-cache is the key it has now, as local-athena was given it, and --to
 the new one, of 32 characters or more (openssl rand -base64 32 makes one). Put
@@ -544,7 +544,8 @@ type sealedFile struct {
 	size                int64
 }
 
-// sealedNotes lists the encrypted events and notes, and silences.
+// sealedNotes lists the encrypted events and notes, silences, and closed
+// findings.
 func sealedNotes(cacheDir string) (out []sealedFile, err error) {
 	dir := filepath.Join(cacheDir, "events")
 	ents, err := os.ReadDir(dir)
@@ -557,8 +558,11 @@ func sealedNotes(cacheDir string) (out []sealedFile, err error) {
 			continue
 		}
 		f := sealedFile{kind: "file of events and notes", path: filepath.Join(dir, file), purpose: eventsPurpose}
-		if strings.HasSuffix(file, ".silences.sealed") {
+		switch {
+		case strings.HasSuffix(file, ".silences.sealed"):
 			f.kind = "file of silences"
+		case strings.HasSuffix(file, ".closed.sealed"):
+			f.kind = "file of closed findings"
 		}
 		if fi, err := e.Info(); err == nil {
 			f.size = fi.Size()

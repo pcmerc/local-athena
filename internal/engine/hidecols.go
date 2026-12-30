@@ -34,7 +34,7 @@ func cols(spec string) map[string]hidepaths.Kind {
 	kinds := map[string]hidepaths.Kind{
 		"path": hidepaths.Path, "url": hidepaths.URL, "query": hidepaths.Query, "link": hidepaths.Link, "line": hidepaths.RequestLine,
 		"method": hidepaths.Method, "protocol": hidepaths.Protocol, "text": hidepaths.Text, "agent": hidepaths.Agent, "rest": hidepaths.Rest,
-		"json": hidepaths.JSON, "message": hidepaths.Message, "call": hidepaths.Call, "said": hidepaths.Said, "refused": hidepaths.Refused,
+		"json": hidepaths.JSON, "message": hidepaths.Message, "call": hidepaths.Call, "finding": hidepaths.Finding, "said": hidepaths.Said, "refused": hidepaths.Refused,
 		"word": hidepaths.Word, "addr": hidepaths.Addr,
 	}
 	m := map[string]hidepaths.Kind{}
@@ -155,6 +155,19 @@ var hideSpecs = func() map[string]hideSpec {
 			shown: strings.Fields(`schemaversion accountid region partition id arn type createdat updatedat severity_level action_type resource_role resource_type
 				resource_id access_key remote_country remote_org direction protocol api api_service errorcode threat_lists feature detector_id`),
 		},
+		"securityhub": {
+			urls: []string{"object_key"},
+			kinds: cols(`path: object_key; finding: finding; refused: title description remediation; url: source_url remediation_url; addr: remote_ip local_ip;
+				word: actor domain id securityhub_id resource_id resource_arn account_name package`),
+			custom: map[string]string{
+				"remote_ips":    `list_transform(remote_ips, lambda x: {addr}(x))`,
+				"resource_arns": `list_transform(resource_arns, lambda x: {word}(x))`,
+				"data_types":    `list_transform(data_types, lambda x: {word}(x))`,
+				"types":         `list_transform(types, lambda x: {word}(x))`,
+			},
+			shown: strings.Fields(`schema accountid region guardduty_id product product_arn kind type severity_level status compliance control resource_type
+				resource_role remote_country remote_org direction api api_service threat_lists data_categories cves`),
+		},
 		"cloudwatch": {
 			kinds: cols("said: message; message: fields; word: log_stream"),
 			shown: strings.Fields("log_group event_id level request_id function_name platform_event"),
@@ -210,19 +223,19 @@ const hideMap = `CASE WHEN fields IS NOT NULL THEN
         map_from_entries(list_transform(map_entries(fields), lambda x: {'key': x.key, 'value': _hide_field(_hide_row, x.key, x.value)})) END`
 
 // notText are the columns in shown that aren't VARCHARs.
-var notText = map[string]bool{"labels": true, "srcids": true}
+var notText = map[string]bool{"labels": true, "srcids": true, "data_categories": true, "cves": true}
 
 // kindFuncs are the kinds' names in SQL: _hide_url(row, value).
 var kindFuncs = map[hidepaths.Kind]string{
 	hidepaths.Path: "path", hidepaths.URL: "url", hidepaths.Query: "query", hidepaths.Link: "link", hidepaths.RequestLine: "line",
 	hidepaths.Method: "method", hidepaths.Protocol: "protocol", hidepaths.Text: "text", hidepaths.Agent: "agent", hidepaths.Rest: "rest",
-	hidepaths.JSON: "json", hidepaths.Message: "message", hidepaths.Call: "call", hidepaths.Unparsed: "unparsed",
+	hidepaths.JSON: "json", hidepaths.Message: "message", hidepaths.Call: "call", hidepaths.Finding: "finding", hidepaths.Unparsed: "unparsed",
 	hidepaths.Said: "said", hidepaths.Refused: "refused",
 	hidepaths.Word: "word", hidepaths.Addr: "addr", hidepaths.Data: "data",
 }
 
 // sayKinds are the kinds that strict messages alone hides something of.
-var sayKinds = []hidepaths.Kind{hidepaths.Said, hidepaths.Refused, hidepaths.Message, hidepaths.JSON, hidepaths.Call}
+var sayKinds = []hidepaths.Kind{hidepaths.Said, hidepaths.Refused, hidepaths.Message, hidepaths.JSON, hidepaths.Call, hidepaths.Finding}
 
 // hiddenCol is a column and the SQL for it with what the rules hide masked,
 // which reads _hide_row (see hideRow).
@@ -352,7 +365,7 @@ FROM (SELECT * EXCLUDE (_hide_row)` + replace + `,
 }
 
 func isJSON(kind hidepaths.Kind) bool {
-	return kind == hidepaths.JSON || kind == hidepaths.Message || kind == hidepaths.Call
+	return kind == hidepaths.JSON || kind == hidepaths.Message || kind == hidepaths.Call || kind == hidepaths.Finding
 }
 
 func hideUnparsed(unparsed string) string {

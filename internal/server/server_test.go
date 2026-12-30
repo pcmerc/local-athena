@@ -1262,6 +1262,58 @@ func TestSilencesAPI(t *testing.T) {
 	}
 }
 
+func TestFindingsAPI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.closed.json")
+	s, ts := setupWith(t, func(o *engine.Options) {
+		o.ClosedPath = path
+		if err := os.WriteFile(filepath.Join(o.Source, "finding.json"), []byte(`{"schemaVersion":"2.0","accountId":"111111111111","region":"us-east-1","id":"abc","arn":"arn:aws:guardduty:us-east-1:111111111111:detector/d1/finding/abc",`+
+			`"type":"Recon:EC2/Portscan","severity":5,"createdAt":"2026-12-01T10:00:00Z","updatedAt":"2026-12-01T10:00:00Z","title":"A scan","description":"A scan.","resource":{"resourceType":"Instance"},`+
+			`"service":{"serviceName":"guardduty","detectorId":"d1","archived":false,"count":1,"eventFirstSeen":"2026-12-01T09:00:00Z","eventLastSeen":"2026-12-01T09:59:00Z"}}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, c := range []struct {
+		path, body string
+		code       int
+		kind       string
+	}{
+		{"close", `{}`, 400, ""},
+		{"close", `{"id":"nope"}`, 404, "no_finding"},
+		{"close", `{"id":"abc","note":"` + strings.Repeat("x", 300) + `"}`, 400, ""},
+		{"close", `{"id":"` + strings.Repeat("x", 5000) + `"}`, 400, ""},
+		{"reopen", `{}`, 400, ""},
+		{"reopen", `{"id":"abc"}`, 404, "not_closed"},
+	} {
+		if code, out := do(t, ts, "POST", "/api/findings/"+c.path, s.Token, c.body); code != c.code || c.kind != "" && out["kind"] != c.kind {
+			t.Errorf("%s %.60s: %d %v, want %d %s", c.path, c.body, code, out, c.code, c.kind)
+		}
+	}
+	for _, p := range []string{"close", "reopen"} {
+		if code, _ := do(t, ts, "POST", "/api/findings/"+p, "", `{"id":"abc"}`); code != 403 {
+			t.Errorf("%s without the token: %d", p, code)
+		}
+	}
+	code, out := do(t, ts, "POST", "/api/findings/close", s.Token, `{"id":"abc","note":"our own scan","keep":true}`)
+	if code != 200 || out["id"] != "abc" || out["note"] != "our own scan" || out["keep"] != true || out["level"] != "medium" {
+		t.Fatalf("close: %d %v", code, out)
+	}
+	board := func() map[string]any {
+		t.Helper()
+		_, d := do(t, ts, "POST", "/api/dashboard", s.Token, `{"table":"guardduty_findings","from":"2026-12-01T09:00:00Z","to":"2026-12-01T11:00:00Z"}`)
+		panels, _ := d["panels"].(map[string]any)
+		return panels
+	}
+	if closed, _ := board()["closed"].(map[string]any); closed == nil || !strings.Contains(fmt.Sprint(closed["result"]), "our own scan") {
+		t.Errorf("closed: %v", closed)
+	}
+	if code, out := do(t, ts, "POST", "/api/findings/reopen", s.Token, `{"id":"abc"}`); code != 200 || out["open"] != "abc" {
+		t.Errorf("reopen: %d %v", code, out)
+	}
+	if closed := board()["closed"]; closed != nil {
+		t.Errorf("closed after it was opened again: %v", closed)
+	}
+}
+
 func TestClientAPI(t *testing.T) {
 	s, ts := setup(t)
 	res, err := s.Engine.Query(context.Background(), "SELECT client_ip FROM alb_logs WHERE client_ip IS NOT NULL LIMIT 1", 1, "")

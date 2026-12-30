@@ -1895,12 +1895,13 @@
     domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener",
     service: "Service", event: "Call", actor: "Who", region: "Region", error: "Error",
     level: "Level", function: "Function", stream: "Log stream", pattern: "Message", request: "Request ID",
-    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC", tag: "Tag", next_hop: "Next hop", cluster: "Cluster", namespace: "Namespace", pod: "Pod", fingerprint: "TLS fingerprint", resource: "Resource" };
+    target_group: "Target group", node: "Load balancer node", attachment: "Attachment", vpc: "VPC", tag: "Tag", next_hop: "Next hop", cluster: "Cluster", namespace: "Namespace", pod: "Pod", fingerprint: "TLS fingerprint", resource: "Resource", kind: "Kind", product: "Product" };
   // The sources' short names, as the source filter takes them.
   const sourceNames = () => (info && Array.isArray(info.sources) ? info.sources.map((x) => String(x.name)) : []);
   // What a board calls a filter others use for something else.
   const BOARD_FILTER_LABELS = { vpc: { label: "Pod label" }, "alb-conn": { actor: "Client certificate", port: "Listener port" }, "alb-health": { error: "Reason" }, tgw: { error: "Reason" },
-    guardduty: { event: "Finding type", service: "Resource type", level: "Severity", action: "Activity" } };
+    guardduty: { event: "Finding type", service: "Resource type", level: "Severity", action: "Activity" },
+    securityhub: { event: "Finding type", service: "Resource type", level: "Severity", kind: "Kind of finding" } };
   const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : (dashData && BOARD_FILTER_LABELS[dashData.kind] || {})[k] || FILTER_LABELS[k] || k;
   // A filter's value for people: a response-time range reads as times.
   const filterValue = (k, v) => {
@@ -1944,7 +1945,7 @@
   // value is checked; the server checks them again and quotes them in SQL.
   const LINK_FILTERS = ["group", "path", "target", "client_ip", "user_agent", "ua_kind", "status", "country", "asn", "listed", "tls", "source", "latency",
     "action", "rule", "label", "host", "dest", "port", "protocol", "interface", "domain", "rcode", "qtype", "listener",
-    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc", "tag", "next_hop", "cluster", "namespace", "pod", "fingerprint", "resource"];
+    "service", "event", "actor", "region", "error", "level", "function", "stream", "pattern", "request", "target_group", "node", "attachment", "vpc", "tag", "next_hop", "cluster", "namespace", "pod", "fingerprint", "resource", "kind", "product"];
   const LINK_MAX = 2000; // characters in one value
   const LINK_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,9})?)?Z$/;
   const linkEnc = (v) => encodeURIComponent(v).replace(/%(2F|3A|40|2C|7B|7D|3D|3B)/gi, (m) => decodeURIComponent(m));
@@ -2415,7 +2416,7 @@
   const BT_EXAMPLES = ["security", "5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
     "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "repeat", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The logs security has rules for, besides HTTP ones.
-  const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail", "guardduty"];
+  const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail", "guardduty", "securityhub"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
     waf: ["waf blocked>10%", "waf anomaly", "waf rotating", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
@@ -2428,12 +2429,13 @@
     "alb-health": ["alb-health failed>5%", "alb-health anomaly", "alb-health failed>10", "alb-health timeouts>0", "alb-health p95>1s", "alb-health stale>20m", "alb-health availability=99.9%"],
     cloudtrail: ["cloudtrail findings", "cloudtrail newplaces", "cloudtrail newplaces:countries", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
     guardduty: ["guardduty findings", "guardduty high>0", "guardduty medium>5/24h", "guardduty findings/24h", "guardduty low>50/24h"],
+    securityhub: ["securityhub findings", "securityhub sensitive>0/24h", "securityhub threats>0", "securityhub vulnerabilities>20/24h", "securityhub failed>10/24h", "securityhub findings/24h"],
     cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
   };
   // A rule or an objective can be for what the filters keep to, if they are
   // of these (internal/engine/slopart.go); btPart is that, or "", with what
   // the rule or objective says of it after.
-  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag", "cluster", "namespace", "pod", "label", "fingerprint", "resource"];
+  const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag", "cluster", "namespace", "pod", "label", "fingerprint", "resource", "kind", "product"];
   function btPart(kind, what) {
     const f = dash.filter, keys = Object.keys(f);
     if (!what || !keys.length || keys.some((k) => !SLO_PARTS.includes(k) && !(k === "path" && !kind) || /["\p{Cc}]/u.test(f[k]))) return "";
@@ -4037,7 +4039,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       action: [RATE, { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() }],
       hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, sent requests that could smuggle another past the load balancer, logged in after many failed logins, opened record after record, took far more than the others" + (dashData.traps ? ", asked for a trap path" : "") + " or kept an even pace for hours (see the lists below)" +
-        (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + (dashData.guardduty ? ", and addresses GuardDuty names in a finding of the 30 days up to the range's last" : "") + riskHint + ". Click one to filter by it." +
+        (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + (dashData.guardduty ? ", and addresses GuardDuty or Security Hub names in a finding of the 30 days up to the range's last" : "") + riskHint + ". Click one to filter by it." +
         (dashData.allowlist ? " The requests your allowlist covers (known-good clients) don't count." : ""),
       note: () => allowNote(), mark: (tr, res, r) => { markAbuse(tr, res, r); markKnown(tr, res, r); },
       rowAct: { on: () => canAllow(), button: (res, r) => allowButton(res, r) },
@@ -4808,7 +4810,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     guardduty: {
       stack: [{ key: "low", label: "low", cls: "c-2xx" }, { key: "medium", label: "medium", cls: "c-4xx" },
         { key: "high", label: "high", cls: "c-p99" }, { key: "critical", label: "critical", cls: "c-5xx" }],
-      stackTitle: "Findings", stackSub: "seen or updated, by severity",
+      stackTitle: "Findings", stackSub: "seen or updated, by severity, closed ones too",
+      line: [{ key: "new_findings", label: "new findings", cls: "c-p95" }],
+      lineTitle: "New findings", lineFmt: fmtInt,
+      worst: "serious", none: "none high or critical", most: "most high or critical",
+    },
+    securityhub: {
+      stack: [{ key: "low", label: "low", cls: "c-2xx" }, { key: "medium", label: "medium", cls: "c-4xx" },
+        { key: "high", label: "high", cls: "c-p99" }, { key: "critical", label: "critical", cls: "c-5xx" }],
+      stackTitle: "Findings", stackSub: "seen or updated, by severity, closed ones too",
       line: [{ key: "new_findings", label: "new findings", cls: "c-p95" }],
       lineTitle: "New findings", lineFmt: fmtInt,
       worst: "serious", none: "none high or critical", most: "most high or critical",
@@ -4825,6 +4835,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const latestTitle = (what, all) => () => dash.filter.action ? `Latest ${all}` : `Latest ${what}`;
   // Trace, on a CloudWatch board's row that has a request ID.
   const LOG_TRACE = { on: () => true, button: (res, r) => traceButton(res, r) };
+  // Close…, on a finding, and Open again, on one that was closed here.
+  const FINDING_CLOSE = { on: () => isOwner(), button: (res, r) => closeButton(res, r) };
+  const closedFindings = { id: "closed", title: "Closed findings", key: "event", valueCol: "event", wide: true, bar: "none", wrap: "title", hide: ["id"], blank: ["resource", "client_ip", "closed", "closed_note"],
+    hint: "Findings of this range that need nothing more, so nothing else here counts them, but for the chart. closed_as: closed here, or what AWS said when it last wrote it. One closed here opens again by itself when it gets more serious, and a threat when it is seen again, unless you chose otherwise.",
+    rowAct: { on: () => isOwner(), button: (res, r) => reopenButton(res, r) } };
   // Own servers and known-bad addresses, on the boards of flows. The buttons
   // are for the address on the list, whichever side it is on.
   const ownBad = (one) => ({ id: "known_bad", title: "Known-bad addresses", key: "client_ip", wide: true, bar: "flows", wrap: "list",
@@ -5012,9 +5027,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "Newest first, with the range and filters above (pick an outcome or a call to see reads). Click a row to see only that caller." },
     ],
     guardduty: [
-      { id: "findings", title: "Findings", key: "event", valueCol: "event", wide: true, bar: "times", wrap: "title", blank: ["note", "resource", "actor", "client_ip"],
-        hint: "What GuardDuty found, the most serious first, each once however often it was updated. times: how often it saw it. client_ip: the address at the other end. note: archived, or a sample made to try GuardDuty out; one you archived after AWS wrote it here isn't marked. Click one to see only findings of its type.",
-        empty: () => "GuardDuty found nothing in this range." },
+      { id: "findings", title: "Findings", key: "event", valueCol: "event", wide: true, bar: "times", wrap: "title", hide: ["id"], blank: ["note", "resource", "actor", "client_ip"], rowAct: FINDING_CLOSE,
+        hint: () => "What GuardDuty found that is still open, the most serious first, each once however often it was updated. times: how often it saw it. client_ip: the address at the other end." + (isOwner() ? " Close… one you have dealt with: AWS doesn't say here what you archived there." : "") + " Click one to see only findings of its type.",
+        empty: () => num(rowsOf(dashData.panels.totals.result)[0].closed) ? "Every finding in this range is closed." : "GuardDuty found nothing in this range." },
       { id: "clients", title: "Addresses in findings", key: "client_ip", wide: true, bar: "findings", blank: ["country_name", "network", "requests_here"],
         hint: "Who was at the other end: the attacker, or whom one of your own servers went to. country_name and network are GuardDuty's own. requests_here: how many requests the address made in the web logs loaded, in the same range. The button opens everything your logs say about it; click a row to see only its findings." },
       { id: "resources", title: "Resources", key: "resource", wide: true, bar: "findings",
@@ -5028,6 +5043,33 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "regions", title: "Regions", key: "region", bar: "findings", hint: "GuardDuty is turned on for each region on its own: one you use that isn't here may not have it." },
       { id: "requests", title: latestTitle("findings of medium severity and above", "findings"), key: "event", valueCol: "event", latest: true, blank: ["resource", "actor", "client_ip"],
         hint: "Each time a finding was written, newest first: GuardDuty writes one again when it sees it again (pick a severity to see low ones). Click a row to see only that type." },
+      closedFindings,
+    ],
+    securityhub: [
+      { id: "findings", title: "Findings", key: "event", valueCol: "event", wide: true, bar: "none", wrap: "title", hide: ["id"], blank: ["note", "resource", "client_ip"], rowAct: FINDING_CLOSE,
+        hint: () => "What is still open, the most serious first, each once however often it was updated. kind: a threat (something happened), sensitive data (in a file), an exposure (several weak spots that together let someone in), a vulnerability, or posture (a check of how something is set up that failed)." + (isOwner() ? " Close… one you have dealt with, or that you accept." : "") + " Click one to see only findings of its type.",
+        empty: () => num(rowsOf(dashData.panels.totals.result)[0].closed) ? "Every finding in this range is closed." : "Security Hub has no finding in this range." },
+      { id: "sensitive", title: "Files with sensitive data", key: "resource", wide: true, bar: "found", hide: ["id"], wrap: "data_types", rowAct: FINDING_CLOSE,
+        hint: () => "S3 files Amazon Macie found personal data, card numbers or passwords in: which bucket, which file, what kinds and how many. public: anyone on the internet can read it. Macie looks only where you told it to, so a bucket that isn't here may not have been looked at. Click one to see only its bucket's findings.",
+        empty: () => "No open finding of sensitive data in this range. Macie sends these to Security Hub only once its publication settings say so: the README has how." },
+      { id: "vulns", title: "Known vulnerabilities", key: "event", wide: true, bar: "resources", blank: ["package", "exploit_known", "has_fix"],
+        hint: "What Amazon Inspector found in servers, containers and functions: those with a known way to use them first. has_fix: updating the package is enough. Click one to see only its findings.",
+        empty: () => "No open finding of a vulnerability in this range." },
+      { id: "types", title: "What was found most", key: "event", wide: true, bar: "findings", wrap: "title", blank: ["title"],
+        hint: "By type: a control (S3.8), a vulnerability (CVE-…) or what GuardDuty and Macie call it. Click one to see only those." },
+      { id: "resources", title: "Resources", key: "resource", wide: true, bar: "findings",
+        hint: "What the findings are about: a bucket, an instance, a function, the account. Click one to see only its findings." },
+      { id: "clients", title: "Addresses in findings", key: "client_ip", wide: true, bar: "findings", blank: ["country_name", "network", "requests_here"],
+        hint: "Who was at the other end of a threat: the attacker, or whom one of your own servers went to. requests_here: how many requests the address made in the web logs loaded, in the same range. The button opens everything your logs say about it; click a row to see only its findings.",
+        empty: () => "No open finding in this range names an address." },
+      { id: "kinds", title: "Kinds of finding", key: "kind", bar: "findings", hint: "Click one to see only those." },
+      { id: "products", title: "Found by", key: "product", bar: "findings", hint: "Security Hub's own checks, and the tools that send it what they find. serious: high or critical. Click one to see only its findings." },
+      { id: "levels", title: "Severity", key: "level", bar: "findings", hint: "Click one to see only those." },
+      { id: "services", title: "Resource types", key: "service", bar: "findings" },
+      { id: "regions", title: "Regions", key: "region", bar: "findings", hint: "Security Hub is turned on for each region on its own, unless it brings them together in one: one you use that isn't here may not have it." },
+      { id: "requests", title: latestTitle("open findings of medium severity and above", "findings"), key: "event", valueCol: "event", latest: true, blank: ["resource", "client_ip"],
+        hint: "Each time a finding was written, newest first: checks are done again every 12 to 24 hours (pick a severity to see low ones). Click a row to see only that type." },
+      closedFindings,
     ],
     cloudwatch: [
       { id: "errors", title: "Errors and warnings", key: "pattern", wide: true, bar: "events", wrap: "pattern",
@@ -5064,7 +5106,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         p.rDenied = rate(p.denied, p.calls);
         p.rFailed = rate(p.failed, p.calls);
       }
-      if (dashData.kind === "guardduty") p.serious = p.high + p.critical;
+      if (dashData.kind === "guardduty" || dashData.kind === "securityhub") p.serious = p.high + p.critical;
       if (dashData.kind === "cloudwatch") {
         p.rErrors = rate(p.errors, p.events);
         p.rWarnings = rate(p.warnings, p.events);
@@ -5239,6 +5281,21 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       tile("Low", fmtInt(num(t.low)), "tried, and didn't get in", delta(num(t.low), num(t.prev_low), "rel", 0));
       tile("Resources", fmtInt(num(t.resources)), "named in findings", delta(num(t.resources), num(t.prev_resources), "rel", 1));
       if (num(t.samples)) tile("Samples", fmtInt(num(t.samples)), "made to try GuardDuty out: not real", el("span", { class: "delta" }));
+      if (num(t.closed)) tile("Closed", fmtInt(num(t.closed)), "dealt with: not in the others", el("span", { class: "delta" }));
+      return;
+    }
+    if (dashData.kind === "securityhub") {
+      const f = num(t.findings), prev = num(t.prev_findings);
+      const { delta, tile } = kpiKit($("dash-kpis"), prev);
+      const serious = num(t.high) + num(t.critical), crit = num(t.critical), files = num(t.sensitive_objects), open = num(t.public_objects), exploit = num(t.exploitable);
+      tile("Open findings", fmtInt(f), `${fmtInt(num(t.new_findings))} new · on ${many(num(t.resources), "resource", "resources")}`, delta(f, prev, "rel", 1));
+      tile("High or critical", fmtInt(serious), serious ? `${crit ? `${fmtInt(crit)} critical · ` : ""}on ${many(num(t.serious_resources), "resource", "resources")}` : "none", delta(serious, num(t.prev_serious), "rel", 1), serious ? "alert" : "");
+      tile("Files with sensitive data", fmtInt(files), open ? `${fmtInt(open)} readable by anyone` : files ? "none readable by anyone" : "none found", delta(files, num(t.prev_sensitive_objects), "rel", 1), files ? "alert" : "");
+      tile("Threats", fmtInt(num(t.threats)), num(t.exposures) ? `and ${many(num(t.exposures), "exposure", "exposures")}` : "something that happened", delta(num(t.threats), num(t.prev_threats), "rel", 1));
+      tile("Vulnerabilities", fmtInt(num(t.vulnerabilities)), exploit ? `${fmtInt(exploit)} with a known way to use ${exploit === 1 ? "it" : "them"}` : "none with a known way to use it", delta(num(t.vulnerabilities), num(t.prev_vulnerabilities), "rel", 1));
+      tile("Failed checks", fmtInt(num(t.failed_checks)), `of ${many(num(t.failed_controls), "control", "controls")}`, delta(num(t.failed_checks), num(t.prev_failed_checks), "rel", 1));
+      if (num(t.samples)) tile("Samples", fmtInt(num(t.samples)), "made to try things with: not real", el("span", { class: "delta" }));
+      if (num(t.closed)) tile("Closed", fmtInt(num(t.closed)), "dealt with, or passed: not in the others", el("span", { class: "delta" }));
       return;
     }
     if (dashData.kind === "cloudwatch") {
@@ -5280,7 +5337,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function boardTip(ev, p, end) {
     const spec = BOARD_SERIES[dashData.kind];
     const [label, key] = { waf: ["Requests", "requests"], vpc: ["Flows", "flows"], tgw: ["Flows", "flows"], netfw: ["Events", "events"], resolver: ["Lookups", "queries"], nlb: ["Connections", "connections"], "alb-conn": ["Connections", "connections"], "alb-health": ["Checks", "checks"],
-      cloudtrail: ["Calls", "calls"], cloudwatch: ["Events", "events"], guardduty: ["Findings", "findings"] }[dashData.kind] || ["", ""];
+      cloudtrail: ["Calls", "calls"], cloudwatch: ["Events", "events"], guardduty: ["Findings", "findings"], securityhub: ["Findings", "findings"] }[dashData.kind] || ["", ""];
     const total = [label, p[key] || 0];
     showTip(ev,
       el("div", { class: "th", text: `${fmtWhen(p.t)} – ${hhmm(end)} UTC` }),
@@ -6102,6 +6159,76 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     allowDlg.classList.remove("wide");
     if (!allowDlg.open) allowDlg.showModal();
     why.focus();
+  }
+
+  // ------------------------------------------------------ closed findings
+  // A finding someone has dealt with is closed here, for everyone who uses
+  // this local-athena: AWS isn't told, and doesn't tell of what is archived
+  // there.
+  const findingDlg = $("finding-dlg");
+  $("finding-close").addEventListener("click", () => findingDlg.close());
+  findingDlg.addEventListener("click", (e) => { if (e.target === findingDlg) findingDlg.close(); }); // the backdrop
+  const cellOf = (res, r, name) => { const i = res.columns.indexOf(name); return i < 0 || r[i] == null ? "" : String(r[i]); };
+  function closeButton(res, r) {
+    const id = cellOf(res, r, "id");
+    if (!id) return null;
+    const sensitive = res.columns.includes("object_key");
+    // A threat happened, and can happen again; the others are how things are.
+    const kind = sensitive ? "sensitive data" : cellOf(res, r, "kind") || "threat";
+    const what = sensitive ? "sensitive data in " + cellOf(res, r, "object_key") : cellOf(res, r, "event");
+    const b = el("button", { class: "btn ghost tiny", text: "Close…", title: "This one is dealt with: take it out of the alerts, the digest and the figures here" });
+    b.addEventListener("click", (e) => { e.stopPropagation(); openClose(id, what, cellOf(res, r, "resource"), kind === "threat"); });
+    return b;
+  }
+  function openClose(id, what, resource, happens) {
+    const note = el("input", { type: "text", maxlength: "200", placeholder: "Why, for whoever looks later: our own pen test, fixed, accepted…", "aria-label": "Why it is closed (optional)" });
+    const keep = el("input", { type: "checkbox" });
+    const ok = el("button", { class: "btn", type: "submit", text: "Close the finding" });
+    const done = el("button", { class: "btn ghost", type: "button", text: "Cancel", onclick: () => findingDlg.close() });
+    const status = el("p", { class: "muted", role: "status" });
+    const form = el("form", { class: "allow-form" }, note,
+      happens ? el("label", { class: "check" }, keep, " Keep it closed when it is seen again") : "",
+      el("div", { class: "row" }, ok, done));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      ok.disabled = true;
+      status.className = "muted";
+      status.textContent = "Closing…";
+      try {
+        await api("/api/findings/close", { id, note: note.value, keep: keep.checked });
+        findingDlg.close();
+        loadDashboard(true);
+      } catch (err) {
+        status.className = "panel-error";
+        status.textContent = sentence(err.message);
+        ok.disabled = false;
+      }
+    });
+    $("finding-body").replaceChildren(
+      el("p", {}, "Close ", el("code", { text: what }), ...(resource ? [" on ", el("code", { text: resource })] : []), "? It then counts in none of the figures, alerts and digests here, and no client is suspicious for it. It moves to Closed findings, where you can open it again."),
+      el("p", { class: "muted", text: happens ? "It opens again by itself when it is seen after now, unless you keep it closed, and always when it gets more serious." : "It opens again by itself only when it gets more serious." }),
+      el("p", { class: "muted", text: "AWS isn't told: local-athena only reads your logs. Archive or suppress it there too, so others see it is dealt with." }),
+      form, status);
+    if (!findingDlg.open) findingDlg.showModal();
+    note.focus();
+  }
+  function reopenButton(res, r) {
+    const id = cellOf(res, r, "id");
+    if (!id || cellOf(res, r, "closed_as") !== "closed here") return null;
+    const b = el("button", { class: "btn ghost tiny", text: "Open again", title: "Count it again, as if it had never been closed" });
+    b.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      b.disabled = true;
+      try {
+        await api("/api/findings/reopen", { id });
+        loadDashboard(true);
+      } catch (err) {
+        b.disabled = false;
+        b.textContent = "Couldn't: try again";
+        b.title = sentence(err.message);
+      }
+    });
+    return b;
   }
 
   // openAllowReview lists the allowlist's entries with what each covered in
@@ -7555,7 +7682,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const head = tracePanel(`Client ${d.client}`, who);
     head.querySelector(".panel-head").append(...lookupButtons(d.client, "btn ghost small"));
     if (d.bad) head.append(el("p", { class: "trace-warn", role: "note", text: `On a known-bad list: ${d.bad}.` }));
-    if (d.findings) head.append(clientFindings(d.findings));
+    for (const f of d.findings || []) head.append(clientFindings(f));
     if (d.allowlisted) head.append(el("p", { class: "panel-hint", text: `On the allowlist (line ${d.allowlisted})${d.allow_some ? ", for some of its requests" : ""}: the security panels leave it out.` }));
     head.append(el("p", { class: "panel-hint", text: d.sources.length ?
       `First seen ${d.first} UTC, last ${d.last} UTC, in ${d.sources.map((s) => s.table).join(", ")}.` :
@@ -7587,16 +7714,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       box.append(panel);
     });
   }
-  // clientFindings is what GuardDuty found with the address in it, in a
-  // sentence or two: the rows are the first of the logs below.
+  // clientFindings is what GuardDuty, or Security Hub, found with the address
+  // in it, in a sentence or two: the rows are the first of the logs below.
   function clientFindings(f) {
-    const all = f.count === f.samples, serious = ["critical", "high", "medium"].includes(f.level) && !all && !f.victim;
-    const says = [`GuardDuty: ${plural(f.count, "finding names", "findings name")} this address, ${f.count === 1 ? "of" : "the worst of"} ${f.level} severity: ${f.type}${f.title ? ` (${f.title.replace(/\.$/, "")})` : ""}. Last seen ${f.last} UTC.`];
-    if (all) says.push("Made to try GuardDuty out, so not real.");
+    const all = f.count === f.samples, closed = f.count === f.closed, serious = ["critical", "high", "medium"].includes(f.level) && !all && !closed && !f.victim;
+    const says = [`${f.by}: ${plural(f.count, "finding names", "findings name")} this address, ${f.count === 1 ? "of" : "the worst of"} ${f.level} severity: ${f.type}${f.title ? ` (${f.title.replace(/\.$/, "")})` : ""}. Last seen ${f.last} UTC.`];
+    if (closed) says.push(f.count === 1 ? "It is closed." : "All are closed.");
+    else if (f.closed) says.push(`${fmtInt(f.closed)} of them ${f.closed === 1 ? "is" : "are"} closed.`);
+    if (all) says.push("Made to try it out, so not real.");
     else if (f.own) says.push("It is your own server's: look at the server.");
     else if (f.victim) says.push("One of your own servers went to it, so the server is what to look at, not this address.");
     return el("p", serious ? { class: "trace-warn", role: "note" } : { class: "panel-hint" }, says.join(" ") + " ",
-      el("a", { class: "btn ghost tiny", href: dashLink({ table: f.table, last: 0, from: f.from, to: f.to, filter: f.own ? {} : { client_ip: clientData.client } }), text: "On the dashboard", title: "The findings on GuardDuty's dashboard" }));
+      el("a", { class: "btn ghost tiny", href: dashLink({ table: f.table, last: 0, from: f.from, to: f.to, filter: f.own ? {} : { client_ip: clientData.client } }), text: "On the dashboard", title: `The findings on ${f.by}'s dashboard` }));
   }
   // clientPrints is the address's TLS fingerprints, and who else has them:
   // named when they look like one bot at many addresses, or are few.

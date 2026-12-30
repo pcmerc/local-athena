@@ -118,6 +118,16 @@ var boardRules = map[string]*boardAlerts{
 		{key: "medium", cond: "severity_level = 'medium'", one: "medium finding", many: "medium findings", who: "type"},
 		{key: "low", cond: "severity_level = 'low'", one: "low finding", many: "low findings", who: "type", quiet: true},
 	}},
+	"securityhub": {name: "Security Hub", unit: "findings", fresh: "findings", noAnomaly: "how many findings there are is no measure of anything: securityhub findings tells of each new one", metrics: []boardMetric{
+		{key: "high", cond: "severity >= 7", one: "high or critical finding", many: "high or critical findings", who: "type"},
+		{key: "medium", cond: "severity_level = 'medium'", one: "medium finding", many: "medium findings", who: "type"},
+		{key: "low", cond: "severity_level = 'low'", one: "low finding", many: "low findings", who: "type", quiet: true},
+		{key: "threats", cond: hubOf(logformat.HubThreat), one: "threat", many: "threats", who: "type"},
+		{key: "sensitive", cond: hubOf(logformat.HubSensitive), one: "finding of sensitive data", many: "findings of sensitive data", who: "type"},
+		{key: "exposures", cond: hubOf(logformat.HubExposure), one: "exposure", many: "exposures", who: "type"},
+		{key: "vulnerabilities", cond: hubOf(logformat.HubVulnerability), one: "vulnerability", many: "vulnerabilities", who: "type"},
+		{key: "failed", cond: hubOf(logformat.HubPosture), one: "failed check", many: "failed checks", who: "type"},
+	}},
 	"cloudwatch": {name: "CloudWatch", unit: "events", fresh: "newerrors", lat: "duration_ms / 1000", latName: "Lambda", latMany: "Lambda invocations", metrics: []boardMetric{
 		{key: "errors", cond: cwKind + " = 'error'", one: "error", many: "errors", who: "log_group"},
 		{key: "warnings", cond: cwKind + " = 'warning'", one: "warning", many: "warnings", who: "log_group"},
@@ -394,8 +404,11 @@ func (e *Engine) watched(r AlertRule) bool {
 	return false
 }
 
-// boardBase is the condition every row a board counts meets.
+// boardBase is the condition every row a rule or a digest counts meets.
 func boardBase(kind string) string {
+	if hasFindings(kind) {
+		return findingOpen
+	}
 	if b := boards[kind]; b != nil && b.base != "" {
 		return "(" + b.base + ")"
 	}
@@ -444,7 +457,8 @@ func (e *Engine) boardStats(ctx context.Context, t *tableSet, r AlertRule) (wind
 	if err != nil {
 		return w, err
 	}
-	q := strings.NewReplacer("{of}", of, "{hits}", hits, "{who}", who, "{lat}", lat, "{t}", t.name, "{about}", and,
+	q := strings.NewReplacer("{of}", of, "{hits}", hits, "{who}", who, "{lat}", lat, "{about}", and,
+		"{t}", onePer(r.Kind, t.name, "time > "+tsLiteral(w.newest.Add(-r.Window))+" AND time <= "+tsLiteral(w.newest), ""),
 		"{from}", tsLiteral(w.newest.Add(-r.Window)), "{to}", tsLiteral(w.newest)).Replace(`SELECT {of}, {hits}, {who},
        count({lat}) FILTER (WHERE {lat} >= 0),
        quantile_cont({lat}, 0.50) FILTER (WHERE {lat} >= 0),
@@ -531,8 +545,11 @@ func unitOf(n int64, many string) string {
 	if n != 1 {
 		return many
 	}
-	if s, ok := strings.CutSuffix(many, "queries"); ok {
-		return s + "query"
+	if s, ok := strings.CutSuffix(many, "ies"); ok { // queries, vulnerabilities
+		return s + "y"
+	}
+	if s, ok := strings.CutPrefix(many, "findings of"); ok {
+		return "finding of" + s
 	}
 	if s, ok := strings.CutSuffix(many, "shes"); ok { // crashes
 		return s + "sh"
@@ -550,8 +567,8 @@ const trailTold = "finding IS NOT NULL AND finding <> 'console sign-in failed'"
 // kind of finding, call and caller, the most serious first; cols go before,
 // and group with them.
 func findingsSQL(kind, t, where, cols, group string) string {
-	if kind == "guardduty" {
-		return guardFindingsSQL(t, where, cols, group)
+	if hasFindings(kind) {
+		return newFindingsSQL(kind, t, where, cols, group)
 	}
 	return strings.NewReplacer("{t}", t, "{where}", where, "{cols}", cols, "{group}", group,
 		"{finding}", trailFinding, "{rank}", trailRank, "{resource}", trailResource, "{on_user}", trailOnUser).Replace(`WITH f AS (
@@ -573,7 +590,7 @@ type finding struct {
 	kind, event, actor    string
 	calls                 int64
 	src, resource, onUser string
-	id                    string // GuardDuty's: of one finding
+	id                    string // GuardDuty's or Security Hub's: of one finding
 	outward               bool   // src is whom the account's own server went to
 }
 
@@ -610,11 +627,11 @@ func (f finding) String() string {
 	return s + ")"
 }
 
-// findingsIn lists the findings in [from, to) of a CloudTrail or GuardDuty
-// table, among the rows that meet conds; args are what conds binds.
+// findingsIn lists the findings in [from, to) of a CloudTrail, GuardDuty or
+// Security Hub table, among the rows that meet conds; args are what conds binds.
 func (e *Engine) findingsIn(ctx context.Context, kind, t string, from, to time.Time, limit int, conds []string, args ...any) ([]finding, error) {
 	where := strings.Join(append([]string{"time >= " + tsLiteral(from), "time < " + tsLiteral(to)}, conds...), " AND ")
-	rows, err := e.db.QueryContext(ctx, findingsSQL(kind, t, where, "", "")+"\nLIMIT "+strconv.Itoa(limit), args...)
+	rows, err := e.db.QueryContext(ctx, findingsSQL(kind, e.findingsOnce(kind, t), where, "", "")+"\nLIMIT "+strconv.Itoa(limit), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -767,7 +784,7 @@ func (e *Engine) checkBoardFresh(ctx context.Context, r AlertRule, t *tableSet, 
 	if r.Metric == "newerrors" {
 		describe, none = newErrorsText, "no error in the newest %s of logs is new"
 	}
-	if r.Kind == "guardduty" {
+	if hasFindings(r.Kind) {
 		none = "no new finding of medium severity or above in the newest %s"
 	}
 	var lo, hi, own *time.Time
@@ -923,7 +940,7 @@ func (b *btRun) replayBoardFresh(ctx context.Context, r AlertRule, res *Backtest
 	}
 	if r.Metric == "findings" {
 		where := "time >= " + tsLiteral(start) + " AND time < " + tsLiteral(b.to) + and
-		rows, err := b.e.db.QueryContext(ctx, findingsSQL(r.Kind, b.t.name, where, bucket+" AS win, ", "win, "), args...)
+		rows, err := b.e.db.QueryContext(ctx, findingsSQL(r.Kind, b.e.findingsOnce(r.Kind, b.t.name), where, bucket+" AS win, ", "win, "), args...)
 		if err != nil {
 			return err
 		}
