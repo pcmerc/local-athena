@@ -126,6 +126,8 @@ type List struct {
 	// NextExpiry is when the next entry runs out, zero if none will.
 	NextExpiry time.Time
 
+	partialOnly bool // PartialOnly made it
+
 	whole prefixes       // entries that are an address or range alone
 	lists map[string]int // ... a list alone: its line
 	asns  map[uint64]int // ... a network alone: its line
@@ -135,6 +137,22 @@ type List struct {
 // Empty reports whether the list has no entries.
 func (l *List) Empty() bool { return l == nil || len(l.Entries) == 0 }
 
+// PartialOnly is l without its entries for all of a client's requests, nil
+// if it has no others: for what is kept about each client, to leave those
+// clients out where it is read.
+func (l *List) PartialOnly() *List {
+	if l == nil || len(l.Partial) == 0 {
+		return nil
+	}
+	c := *l
+	c.partialOnly = true
+	return &c
+}
+
+// HasWhole reports whether l counts the entries for all of a client's
+// requests.
+func (l *List) HasWhole() bool { return !l.partialOnly }
+
 // HasClientEntries reports whether any entry says which addresses it
 // covers: queries then look each client up once (Client).
 func (l *List) HasClientEntries() bool {
@@ -142,7 +160,7 @@ func (l *List) HasClientEntries() bool {
 		return false
 	}
 	for _, e := range l.Entries {
-		if e.HasAddress() {
+		if e.HasAddress() && (e.Partial() || !l.partialOnly) {
 			return true
 		}
 	}

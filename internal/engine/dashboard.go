@@ -72,6 +72,20 @@ type DashboardFilter struct {
 	Cluster     string `json:"cluster,omitempty"`      // VPC: an Amazon EKS cluster, by its name
 	Namespace   string `json:"namespace,omitempty"`    // VPC: a Kubernetes namespace in one
 	Pod         string `json:"pod,omitempty"`          // VPC: a pod's name
+
+	// perRow, with Lazy: values are looked up for each row rather than once
+	// each, which reads all the files once more for every filter and every
+	// time a query names the table. filterConds sets it.
+	perRow bool
+}
+
+// valuesIn is where the values a filter looks up are listed from: table, or
+// "" for each row's own.
+func (f DashboardFilter) valuesIn(table string) string {
+	if f.perRow {
+		return ""
+	}
+	return table
 }
 
 // LatencyEdges split response times, in seconds, into the latency
@@ -273,6 +287,8 @@ type DashboardPanel struct {
 	// Approx: its percentiles were read from hourly summaries, so are
 	// within a few percent; its counts are exact.
 	Approx bool `json:"approx,omitempty"`
+	// Note: what it lacks yet, such as earlier days still being read.
+	Note string `json:"note,omitempty"`
 }
 
 // Dashboard is everything the incident view draws.
@@ -588,7 +604,7 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo, routed bool
 		if !geo {
 			return nil, ErrNoGeoIP
 		}
-		c, err := geoWhere(table, d.Client, g.fn, g.v, lit)
+		c, err := geoWhere(f.valuesIn(table), d.Client, g.fn, g.v, lit)
 		if err != nil {
 			return nil, err
 		}
@@ -604,13 +620,13 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo, routed bool
 		w = append(w, d.Target+" = "+lit(f.Target))
 	}
 	if f.ClientIP != "" {
-		w = append(w, clientWhere(table, d.Client, f.ClientIP, lit))
+		w = append(w, clientWhere(f.valuesIn(table), d.Client, f.ClientIP, lit))
 	}
 	if f.UserAgent != "" {
 		w = append(w, "coalesce("+d.UserAgent+", '') = "+lit(f.UserAgent))
 	}
 	if f.UAKind != "" {
-		c, err := uaKindWhere(table, d.UserAgent, f.UAKind, lit)
+		c, err := uaKindWhere(f.valuesIn(table), d.UserAgent, f.UAKind, lit)
 		if err != nil {
 			return nil, err
 		}
@@ -779,6 +795,7 @@ func (e *Engine) filterConds(spec *logformat.Dash, board *boardSpec, t string, f
 	if board == nil {
 		return e.httpConds(spec, t, f, lit)
 	}
+	f.perRow = e.opts.Lazy
 	conds, err := board.where(f, t, e.geoDB() != nil, e.opts.Routes != nil, lit)
 	if err != nil {
 		return nil, e.noAddresses(err)
@@ -793,6 +810,7 @@ func (e *Engine) filterConds(spec *logformat.Dash, board *boardSpec, t string, f
 // by lit. The scope's are quoted; SQL that runs here alone can bind them
 // instead.
 func (e *Engine) httpConds(spec *logformat.Dash, t string, f DashboardFilter, lit func(string) string) ([]string, error) {
+	f.perRow = e.opts.Lazy
 	conds, err := f.where(spec, t, e.geoDB() != nil, e.opts.Routes != nil, lit)
 	if err != nil {
 		return nil, e.noAddresses(err)
@@ -827,13 +845,14 @@ type PanelUpdate struct {
 	SQL    string  `json:"sql,omitempty"`
 	Result *Result `json:"result,omitempty"`
 	Approx bool    `json:"approx,omitempty"`
+	Note   string  `json:"note,omitempty"`
 	Error  string  `json:"error,omitempty"`
 }
 
 // listPanels are the dashboard's lists, in the order the page shows them.
 // A stream sends them after the figures and charts.
 var listPanels = []string{"changes", "app_errors", "errors", "paths", "targets", "slow_paths", "time_paths", "new_paths",
-	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "got_in", "traps", "together", "walks", "bulk", "steady", "abroad", "attacks", "logins", "url_secrets",
+	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "offenders", "got_in", "smuggling", "traps", "together", "walks", "bulk", "steady", "abroad", "attacks", "logins", "url_secrets",
 	"tls", "tls_policy", "tls_clients", "requests"}
 
 // listWorkers: how many lists a stream runs at once. Each query uses every
@@ -1269,7 +1288,13 @@ LIMIT 10`)
 	so.taking(e, tbl)
 	queries["suspects"] = q(suspectsSQL(so))
 	taking := e.takingOpts(tbl, known)
+	if !e.opts.Lazy {
+		queries["offenders"] = q(offendersSQL(taking, e.geoDB() != nil) + top(offendersOrder, takingLimit))
+	}
 	queries["got_in"] = q(gotInSQL(spec, e.loginSQL(tbl), taking))
+	if smuggleSQL(spec) != "" {
+		queries["smuggling"] = q(smugglingSQL(spec, taking) + top(smugglingOrder, takingLimit))
+	}
 	queries["walks"] = q(walksSQL(taking) + top(walksOrder, takingLimit))
 	queries["bulk"] = q(bulkSQL(taking) + top(bulkOrder, takingLimit))
 	queries["steady"] = q(steadySQL(taking) + top(steadyOrder, takingLimit))
@@ -1465,16 +1490,24 @@ LIMIT 50`)
 	}
 	d.Allowlist = e.allowState(req.ShowKnown)
 	d.Traps, d.Countries = e.trapState(), e.countriesState()
+	// Who was flagged on the days before is read once, for both lists that
+	// count them.
+	before := map[string]func(context.Context) string{}
+	if !e.opts.Lazy {
+		past := sync.OnceValue(func() string { return e.recordNote(ctx, tbl, to) })
+		read := func(context.Context) string { return past() }
+		before["suspects"], before["offenders"] = read, read
+	}
 	// The lists, in the page's order; the rest are the figures and charts.
 	var core, lists []dashQuery
 	for _, name := range listPanels {
 		if q, ok := queries[name]; ok {
-			lists = append(lists, dashQuery{name, q})
+			lists = append(lists, dashQuery{name: name, sql: q, before: before[name]})
 			delete(queries, name)
 		}
 	}
 	for name, q := range queries {
-		core = append(core, dashQuery{name, q})
+		core = append(core, dashQuery{name: name, sql: q})
 	}
 	if stream == nil {
 		core, lists = append(core, lists...), nil
@@ -1519,8 +1552,11 @@ LIMIT 50`)
 	}
 	for _, q := range core {
 		wg.GoQuery(q.sql, func() {
+			note := q.ready(ctx)
 			res, err := e.Query(ctx, q.sql, 10000, "")
-			set(q.name, err, func() { d.Panels[q.name] = &DashboardPanel{SQL: q.sql + ";", Result: res, Approx: approx[q.name]} })
+			set(q.name, err, func() {
+				d.Panels[q.name] = &DashboardPanel{SQL: q.sql + ";", Result: res, Approx: approx[q.name], Note: note}
+			})
 		})
 	}
 	wg.Wait()
@@ -1554,13 +1590,24 @@ LIMIT 50`)
 		case err != nil:
 			return stream.late(PanelUpdate{Name: name, Error: err.Error()})
 		}
-		return stream.late(PanelUpdate{Name: name, SQL: p.SQL, Result: p.Result, Approx: approx[name]})
+		return stream.late(PanelUpdate{Name: name, SQL: p.SQL, Result: p.Result, Approx: approx[name], Note: p.Note})
 	})
 	return d, err
 }
 
-// dashQuery is a dashboard panel's name and SQL.
-type dashQuery struct{ name, sql string }
+// dashQuery is a dashboard panel's name and SQL. before, if set, brings
+// what the query reads next to the logs up to date, or says what it lacks.
+type dashQuery struct {
+	name, sql string
+	before    func(ctx context.Context) string
+}
+
+func (q dashQuery) ready(ctx context.Context) string {
+	if q.before == nil {
+		return ""
+	}
+	return q.before(ctx)
+}
 
 // runPanels runs qs, workers at a time in their order, and hands each one
 // to done as it finishes, one at a time. It stops at the first error done
@@ -1593,12 +1640,13 @@ func (e *Engine) runPanels(ctx context.Context, qs []dashQuery, workers int, don
 	for range max(1, min(workers, len(qs))) {
 		wg.Go(func() {
 			for q := range next {
+				note := q.ready(ctx)
 				done := slots.take(q.sql)
 				res, err := e.Query(ctx, q.sql, 10000, "")
 				done()
 				f := finished{name: q.name, err: err}
 				if err == nil {
-					f.p = &DashboardPanel{SQL: q.sql + ";", Result: res}
+					f.p = &DashboardPanel{SQL: q.sql + ";", Result: res, Note: note}
 				}
 				select {
 				case out <- f:

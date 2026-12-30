@@ -218,7 +218,7 @@ LIMIT 15`,
   HAVING count(*) >= 10 AND avg(length(sub)) >= 12
 )
 SELECT domain, names, queries, avg_length, bits, "nxdomain %", clients, client_ip,
-       CASE WHEN names >= 20 AND avg_length >= 20 AND bits >= 3.5 THEN 'data in DNS?' ELSE '' END AS looks_like,
+       CASE WHEN ` + tunnelLooks + ` THEN 'data in DNS?' ELSE '' END AS looks_like,
        longest
 FROM z
 ORDER BY looks_like DESC, names * coalesce(bits, 0) DESC, domain

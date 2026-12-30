@@ -2380,18 +2380,18 @@
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "repeat", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
     waf: ["waf blocked>10%", "waf anomaly", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
-    vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "vpc knownbad>0", "cost>2/h", "vpc stale>1h"],
-    tgw: ["tgw lost>1%", "tgw anomaly", "tgw blackhole>0", "tgw noroute>10/1h", "tgw knownbad>0", "tgw stale>1h", "tgw availability=99.9%"],
-    netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw knownbad>0", "netfw stale>1h"],
-    resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver knownbad>0", "resolver stale>1h", "resolver availability=99.9%"],
+    vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "vpc scans", "vpc scans:inside", "vpc knownbad>0", "cost>2/h", "vpc stale>1h"],
+    tgw: ["tgw lost>1%", "tgw anomaly", "tgw blackhole>0", "tgw noroute>10/1h", "tgw scans", "tgw scans:inside", "tgw knownbad>0", "tgw stale>1h", "tgw availability=99.9%"],
+    netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw scans", "netfw scans:inside", "netfw knownbad>0", "netfw stale>1h"],
+    resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver tunnels", "resolver knownbad>0", "resolver stale>1h", "resolver availability=99.9%"],
     nlb: ["nlb failed>5%", "nlb anomaly", "nlb alerts>20", "nlb connections<10/1h", "cost>2/h", "nlb availability=99.9%"],
     "alb-conn": ["alb-conn failed>5%", "alb-conn anomaly", "alb-conn failed>20", "alb-conn oldtls>0/1h", "alb-conn p95>100ms", "alb-conn availability=99.9%"],
     "alb-health": ["alb-health failed>5%", "alb-health anomaly", "alb-health failed>10", "alb-health timeouts>0", "alb-health p95>1s", "alb-health stale>20m", "alb-health availability=99.9%"],
-    cloudtrail: ["cloudtrail findings", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
+    cloudtrail: ["cloudtrail findings", "cloudtrail newplaces", "cloudtrail newplaces:countries", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
     cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
   };
   // A rule or an objective can be for what the filters keep to, if they are
@@ -2694,7 +2694,7 @@
       const cell = (v, i) => (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !isID(res.columns[i]) ? fmtInt(v) : String(v)) : String(v) || "(empty)");
       panels.push({
         id: p.id, wide: !!(p.wide || p.latest || p.trace), title: typeof p.title === "function" ? p.title() : p.title,
-        hint: withNote(staticHint(typeof p.hint === "function" ? p.hint() : p.hint), panel.approx && LIST_APPROX_NOTE),
+        hint: withNote(withNote(staticHint(typeof p.hint === "function" ? p.hint() : p.hint), panel.approx && LIST_APPROX_NOTE), panel.note),
         empty: p.empty ? staticHint(p.empty()) : "Nothing in this range.",
         cols, rows: res.rows.map((r) => cols.map((c) => cell(r[c.i], c.i))),
         bars: res.columns.indexOf(p.bar || "requests"), raw: res.rows, sql: panel.sql, columns: res.columns, cell,
@@ -3088,7 +3088,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           renderDashboard();
         } else if (m.panel && d) {
           if (m.error) d.panel_errors[m.panel] = m.error;
-          else d.panels[m.panel] = { sql: m.sql, result: m.result, approx: !!m.approx };
+          else d.panels[m.panel] = { sql: m.sql, result: m.result, approx: !!m.approx, note: m.note };
           d.pending = d.pending.filter((x) => x !== m.panel);
           renderPanel(m.panel);
           if (m.panel === "allowlisted") renderPanel("suspects");
@@ -3992,18 +3992,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: () => `What each client's user agent says it is, read on this machine with ua-parser's rules${uaRules()}, with each kind's busiest software. A client can claim to be anything. Hover a kind for what it covers; click it to see only that kind.` },
     { id: "user_agents", title: "Top user agents", key: "user_agent", wide: true,
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
-    { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
+    { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why", blank: ["days"],
       action: { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
-      hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, logged in after many failed logins, opened record after record, took far more than the others" + (dashData.traps ? ", asked for a trap path" : "") + " or kept an even pace for hours (see the lists below)" +
-        (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + ". Click one to filter by it." +
+      hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, sent requests that could smuggle another past the load balancer, logged in after many failed logins, opened record after record, took far more than the others" + (dashData.traps ? ", asked for a trap path" : "") + " or kept an even pace for hours (see the lists below)" +
+        (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + riskHint + ". Click one to filter by it." +
         (dashData.allowlist ? " The requests your allowlist covers (known-good clients) don't count." : ""),
       note: () => allowNote(), mark: (tr, res, r) => { markAbuse(tr, res, r); markKnown(tr, res, r); },
       rowAct: { on: () => canAllow(), button: (res, r) => allowButton(res, r) },
       empty: () => "No client did anything suspicious in this range." },
+    { id: "offenders", title: "Repeat offenders", key: "client_ip", wide: true, bar: "days", blank: ["country", "network"],
+      hint: () => `Clients seen in this range that were flagged for something serious (a risk of ${RISK.serious} or more) on 2 or more of the ${RISK.back} days up to its last. days: how many; highest risk: on the worst of them; what: all they were flagged for. local-athena keeps the record in its cache: who, what for and how many requests, for each day. An address can be somebody else's after a while, so look at last_day before you block one. Click one to see all it did.` + knownOut(),
+      empty: () => "Nobody seen in this range was flagged on more than one day." },
     // Each row says which filter it is: a client, a path or a user agent.
     { id: "got_in", title: "What got through", rowKey: "filter_key", wide: true, bar: "answered",
       hint: () => "Of all that scanners and attackers try, what was given something: a login that worked after 10 or more that failed; a file or page only scanners ask for (/.env, /.git/config, /wp-admin, …) answered 2xx" + (L().own_5xx ? ` by a ${L().target.toLowerCase()}` : "") + "; an attack in a URL answered 2xx. Many sites answer any path with their home page: a row whose answers are as long as the home page, or as those to other such paths, says so and comes last. Look at each of the others. Click a row to filter by it." + knownOut(),
       empty: () => "No such file or page was given out, no attack was answered 2xx and no login worked after many failed in this range." },
+    { id: "smuggling", title: "Request smuggling", key: "client_ip", wide: true, blank: ["path"], wrap: "reasons",
+      hint: () => "Requests the load balancer marked as crafted so that it and the server behind it could disagree on where they end: what is after the end one of them sees is then taken for the next visitor's request. what: smuggling, when the reason is about the request's length (Content-Length, Transfer-Encoding); malformed, for the other severe ones. passed on: sent to a target. A load balancer in monitor mode passes on all of them, in defensive mode (the default) the ambiguous ones, and in strictest mode none. reasons: AWS's names for what was wrong. Click one to see all it did." + knownOut(),
+      empty: () => "The load balancer marked no request as crafted to confuse a server in this range." },
     { id: "traps", title: "Trap paths", key: "client_ip", wide: true,
       hint: () => "Clients that asked for a path you set with --trap-paths, which nothing links to and no person would open: whoever does is looking around. Each is also a suspicious client from its first request. answered: how many of the requests were given a 2xx. Click one to see all it did." + knownOut(),
       absent: () => dashData.traps && dashData.traps.hidden ? "Not looked for: " + dashData.traps.hidden + "." : "",
@@ -4049,6 +4055,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "requests", title: "Latest requests", trace: true, curl: true,
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
+
+  // The risk score's parts, as internal/engine/suspects.go adds them up.
+  const RISK = { serious: 30, lesser: 15, got: 20, day: 5, days: 30, back: 30 };
+  const riskHint = `. risk, 0 to 100: ${RISK.serious} for each thing hardly anyone does by accident and ${RISK.lesser} for each that a busy or broken client can do too; ${RISK.got} more when something it tried was answered or a login worked, and ${RISK.day} for each other day it was flagged on in the last ${RISK.back}, up to ${RISK.days}. days: how many days that is, with this one`;
+  // riskTag is a score, coloured by how much there is to it.
+  const riskTag = (v) => {
+    const [cls, word] = v >= 70 ? ["high", "High"] : v >= 40 ? ["mid", "Medium"] : ["low", "Low"];
+    return el("span", { class: "risk-tag " + cls, text: String(v), title: `${word}: ${v} of 100` });
+  };
 
   // What the lists above say of known-good clients.
   const knownOut = () => dashData.allowlist && !showKnown ? " The requests your allowlist covers don't count." : "";
@@ -4176,6 +4191,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (hint || panel.approx) card.append(el("div", { class: "panel-hint", text: withNote(hint, panel.approx && LIST_APPROX_NOTE) }));
     const note = p.note && p.note();
     if (note) card.append(note);
+    // What the engine says the list lacks yet.
+    if (panel.note) card.append(el("div", { class: "panel-note", role: "note", text: panel.note }));
     if (!res.rows.length) {
       card.append(el("div", { class: "panel-empty", text: p.empty ? p.empty() : "Nothing in this range." }));
       return card;
@@ -4233,6 +4250,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         if (!shown[i]) return;
         const t = (approx[i] && v != null ? "≈ " : "") + (v == null ? "NULL" : typeof v === "number" ? (Number.isInteger(v) && !isID(res.columns[i]) ? fmtInt(v) : String(v)) : String(v));
         const td = el("td", { class: (numeric[i] ? "n" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t === "" ? "(empty)" : t });
+        if (res.columns[i] === "risk" && v != null) td.replaceChildren(riskTag(Number(v)));
         if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
         if (t.length > 60) td.title = visible(t);
         const sub = i === keyCol && subIdx >= 0 && r[subIdx] != null ? (p.subText ? p.subText(String(r[subIdx])) : String(r[subIdx])) : "";
@@ -4762,6 +4780,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ip: (res, r) => r[res.columns.indexOf(r[res.columns.indexOf("what")] === "it connected in" ? "client_ip" : "dest")],
     hint: () => `Addresses on a known-bad list (Spamhaus DROP, abuse.ch Feodo Tracker, AbuseIPDB with a key) in these logs. First those your side connected out to: a server that does may be controlled from there, even if it was stopped. Then those that connected in and weren't stopped. Which side began is told by the TCP flags, or by the ports where the ${one} has none. client_ip: who began; dest: whom they reached. Click one to see only what its client_ip sent.` + listsAge(),
     empty: () => "No known-bad address was connected to, or let in, in this range." });
+  // Who looks for open ports, on the same boards.
+  const scans = (stopped) => ({ id: "scans", title: "Port scans and sweeps", key: "client_ip", wide: true, bar: "turned_away", blank: ["side"],
+    hint: () => `Addresses whose connections ${stopped} on 20 or more different ports (a port scan) or addresses (a sweep): somebody looking for one that opens. side: whether it is a private address, so one of yours, or outside. Anything open to the internet is scanned all day; a server of yours that scans was often broken into, so those come first. open_ports: how many it did reach. Late answers to your own connections aren't counted. Nor are the web addresses outside that a server of yours isn't let out to. Click one to see only its traffic.` + knownOut(),
+    empty: () => "Nobody tried many ports or addresses in this range." });
   const BOARD_PANELS = {
     waf: [
       { id: "rules", title: "Rules that blocked or challenged", key: "rule", wide: true,
@@ -4780,7 +4802,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "Newest first, with the range and filters above (pick an action to see others). Click one to trace it through the other logs." },
     ],
     vpc: [
-      ownBad("flow"),
+      ownBad("flow"), scans("were rejected"),
       { id: "rejected", title: "Sources turned away most", key: "client_ip", wide: true, bar: "flows",
         hint: "The addresses with the most rejected flows, and what they tried: many ports is a port scan, many hosts a sweep. Click one to see only its traffic.",
         empty: () => "No flow was rejected in this range." },
@@ -4802,7 +4824,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "Newest first, with the range and filters above (pick an action to see others). Click a row to see only that source." },
     ],
     tgw: [
-      ownBad("flow"),
+      ownBad("flow"), scans("got lost"),
       { id: "losses", title: "Where packets were lost", key: "error", wide: true, bar: "packets_lost",
         hint: "Why, and at which attachment they came in. no route: that attachment's route table has no route to the destination; blackhole route: it has one, to an attachment that is gone or a route set to drop; MTU exceeded: packets larger than the way out takes (1500 bytes for a VPN); TTL expired: often a routing loop. dest, port: where most were going. Click one to see only those flows.",
         empty: () => num(rowsOf(dashData.panels.totals.result)[0].counted) || !num(rowsOf(dashData.panels.totals.result)[0].flows) ? "No packets were lost in this range." : "This flow log doesn't count lost packets: add the packets-lost fields to its format." },
@@ -4819,7 +4841,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "Newest first, with the range and filters above (pick an outcome to see the rest). Click a row to see only that source." },
     ],
     netfw: [
-      ownBad("event"),
+      ownBad("event"), scans("were blocked"),
       { id: "signatures", title: "Alerts by signature", key: "rule", wide: true, bar: "alerts",
         hint: "The rules that raised alerts, what they did (blocked, or let through and alerted), and where to most often. Click one to see only its alerts.",
         empty: () => "No rule raised an alert in this range." },
@@ -4837,7 +4859,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: () => "Names your servers looked up that resolved to an address on a known-bad list (Spamhaus DROP, abuse.ch Feodo Tracker, AbuseIPDB with a key): what was asked for them may be under someone else's control. client_ip: the one that asked most. Click one to see its lookups." + listsAge(),
         empty: () => "No name resolved to a known-bad address in this range." },
       { id: "tunneling", title: "Possible data in DNS (tunneling)", key: "domain", wide: true, bar: "names", wrap: "longest",
-        hint: "Zones with many long, random-looking names under them, each asked for once: how data is sent out in DNS lookups, and how some malware finds its servers. bits: how random the names are, per character (about 3 for words, near 4 for hex, more for base32 and base64). Click one to see only its lookups.",
+        hint: "Zones with many long, random-looking names under them, each asked for once: how data is sent out in DNS lookups, and how some malware finds its servers. bits: how random the names are, per character (about 3 for words, near 4 for hex, more for base32 and base64). Names of cloud providers, and of services that look up a hash or an address, are listed and not flagged. Click one to see only its lookups.",
         empty: () => "No zone has many long, random-looking names under it in this range." },
       { id: "failing", title: "Failing lookups", key: "domain", wide: true, bar: "failed",
         hint: "Zones whose lookups failed most (NXDOMAIN: no such name; SERVFAIL: the zone's servers didn't answer), with the name failing most. Click one to see only its lookups.",
@@ -4911,6 +4933,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "findings", title: "Worth a look", key: "actor", valueCol: "actor", wide: true, bar: "calls",
         hint: "Calls that worked and open the account up, hand out access or hide tracks, and sign-ins that failed: most serious kind first. Many are routine when you know who made them. Click one to see everything that caller did.",
         empty: () => "No root use, sign-in trouble, or change to logging, access or keys in this range." },
+      { id: "new_places", title: "Accounts used from a new place", key: "client_ip", valueCol: "client_ip", wide: true, bar: "calls", hide: ["username"], blank: ["access_key", "network"],
+        hint: () => geoHint("Users, roles and root whose calls came from a country, or a network, that none of their earlier calls in the logs did: how a stolen access key shows itself. A travelling colleague, a new office and a VPN look the same, so ask first. usual: where they called from most before. access_key: the end of the key, for one that doesn't expire. Someone is known after a day and 10 calls; someone who already used 5 networks is told of only for a new country, and all of Amazon's networks are one. Click one to see all that was called from its address") + "." + knownOut(),
+        absent: () => "Not looked for: " + (info && info.geoip ? "the addresses in these logs are hidden, so where they are isn't known." : "it takes GeoIP data. Run local-athena geoip download, then start again."),
+        empty: () => "Everyone called from places they had called from before in this range." },
       { id: "changes", title: "What changed", key: "event", wide: true, bar: "calls",
         hint: "Calls that changed something, by who made them, with how many things they changed and the one changed most. Click one to see only that call." },
       { id: "denied", title: "Denied calls", key: "actor", wide: true, bar: "calls",

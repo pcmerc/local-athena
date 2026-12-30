@@ -92,6 +92,11 @@ type Options struct {
 	// Lazy maps the files as views and parses them on every query instead
 	// of importing them. Implies an in-memory database.
 	Lazy bool
+	// Background: what takes long and isn't needed at once, such as
+	// reading who was flagged on earlier days (offenders.go), goes on next
+	// to what is asked for, for a run that stays. Otherwise it is waited
+	// for.
+	Background bool
 	// Rebuild drops cached rows and imports every file again.
 	Rebuild bool
 	// Dates limits which files are read, by their YYYY/MM/DD folders.
@@ -402,6 +407,8 @@ type Engine struct {
 	hideState // the paths to hide (hide.go)
 	downloads // the files deleted once they were read (downloads.go)
 
+	record recordState // who was flagged on each day (offenders.go)
+
 	redactOnceState // the redacting SQL function, for export --redact
 
 	// With Options.EncryptionKey: the first connection attaches the
@@ -490,6 +497,7 @@ func openEngine(opts Options) (*Engine, error) {
 		started: time.Now(),
 	}
 	e.stand = map[string]map[string]bool{}
+	e.record.init()
 	sort.SliceStable(e.byRoot, func(i, j int) bool { return len(e.byRoot[i].root) > len(e.byRoot[j].root) })
 	if err := e.findMissingMacros(); err != nil {
 		return nil, err
@@ -639,6 +647,7 @@ func (e *Engine) Close() error {
 		r.cancel()
 	}
 	e.runMu.Unlock()
+	e.record.close()
 	err := e.db.Close()
 	e.leaveDownloads()
 	if e.copyDir != "" {

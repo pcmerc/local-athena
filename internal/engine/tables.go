@@ -573,11 +573,22 @@ func (e *Engine) createViews(ctx context.Context, t *tableSet, files []string, s
 
 const emptyLines = "(SELECT NULL::VARCHAR AS line, NULL::VARCHAR AS filename WHERE false)"
 
+// dropDerived removes what is made from a table's rows.
+func (e *Engine) dropDerived(ctx context.Context, table string) error {
+	if err := e.dropRollups(ctx, table); err != nil {
+		return err
+	}
+	return e.dropRecord(ctx, table)
+}
+
 // loadTables brings the cached tables up to date with the files.
 func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[*logformat.Format][]string, stats *LoadStats) error {
 	if err := e.exec(ctx, append([]string{createMeta,
 		"CREATE TABLE IF NOT EXISTS " + filesTable + " (path VARCHAR PRIMARY KEY, size BIGINT, mtime BIGINT, loaded_at TIMESTAMP, format VARCHAR DEFAULT 'alb', " + goneCol + " BOOLEAN DEFAULT false)",
 	}, filesColumns...)...); err != nil {
+		return err
+	}
+	if err := e.createRecord(ctx); err != nil {
 		return err
 	}
 	skippedBefore := stats.FilesSkipped
@@ -587,7 +598,7 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 			if err := e.exec(ctx, "DROP TABLE IF EXISTS "+t.name, "DROP TABLE IF EXISTS "+t.errors); err != nil {
 				return fmt.Errorf("dropping cached tables: %w", err)
 			}
-			if err := e.dropRollups(ctx, t.name); err != nil {
+			if err := e.dropDerived(ctx, t.name); err != nil {
 				return fmt.Errorf("dropping cached tables: %w", err)
 			}
 		}
@@ -616,7 +627,7 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 					return fmt.Errorf("dropping cached tables: %w", err)
 				}
 			}
-			if err := e.dropRollups(ctx, t.name); err != nil {
+			if err := e.dropDerived(ctx, t.name); err != nil {
 				return fmt.Errorf("dropping cached tables: %w", err)
 			}
 		}

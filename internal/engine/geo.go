@@ -97,26 +97,36 @@ var (
 	asnFilter     = regexp.MustCompile(`^(?i:AS)?(\d{1,10})$`)
 )
 
+// eachOnce is the condition for rows whose col, not NULL, matches: each value
+// of it in table looked at once, as name, and not once per row. That reads
+// the table once more. Without a table each row's is looked at; see
+// DashboardFilter.perRow.
+func eachOnce(table, col, name string, match func(v string) string) string {
+	if table == "" {
+		return "(" + col + " IS NOT NULL AND " + match(col) + ")"
+	}
+	return fmt.Sprintf("%s IN (SELECT %s FROM (SELECT DISTINCT %s AS %s FROM %s) WHERE %s)", col, name, col, name, table, match(name))
+}
+
 // geoWhere is the condition for a country or ASN filter on the dashboard:
-// clients looked up once each, not once per row. "-" means unknown.
+// clients looked up once each (eachOnce). "-" means unknown.
 func geoWhere(table, client, fn, value string, lit func(string) string) (string, error) {
-	var match string
+	var is string
 	switch v := strings.TrimSpace(value); {
 	case v == "-":
-		match = fn + "(ip) IS NULL"
+		is = " IS NULL"
 	case fn == "geo_country" && countryFilter.MatchString(v):
-		match = fn + "(ip) = " + lit(strings.ToUpper(v))
+		is = " = " + lit(strings.ToUpper(v))
 	case fn == "geo_asn" && asnFilter.MatchString(v):
 		n, err := strconv.ParseUint(asnFilter.FindStringSubmatch(v)[1], 10, 32)
 		if err != nil {
 			return "", fmt.Errorf("network filter %q: use an ASN such as AS16509", value)
 		}
-		match = fmt.Sprintf("%s(ip) = %d", fn, n)
+		is = fmt.Sprintf(" = %d", n)
 	case fn == "geo_country":
 		return "", fmt.Errorf("country filter %q: use a two-letter code such as US", value)
 	default:
 		return "", fmt.Errorf("network filter %q: use an ASN such as AS16509", value)
 	}
-	return fmt.Sprintf("CAST(%s AS VARCHAR) IN (SELECT ip FROM (SELECT DISTINCT CAST(%s AS VARCHAR) AS ip FROM %s) WHERE %s)",
-		client, client, table, match), nil
+	return eachOnce(table, "CAST("+client+" AS VARCHAR)", "ip", func(ip string) string { return fn + "(" + ip + ")" + is }), nil
 }

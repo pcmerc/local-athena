@@ -72,14 +72,13 @@ func parseNetwork(s string) (netip.Prefix, bool) {
 
 // clientWhere is the condition for a client filter on column col of table:
 // one address (or what else the column has), or a network, whose addresses
-// are looked up once each rather than once a row.
+// are looked up once each (eachOnce).
 func clientWhere(table, col, value string, lit func(string) string) string {
 	p, ok := parseNetwork(value)
 	if !ok {
 		return "CAST(" + col + " AS VARCHAR) = " + lit(value)
 	}
-	return fmt.Sprintf("CAST(%s AS VARCHAR) IN (SELECT ip FROM (SELECT DISTINCT CAST(%s AS VARCHAR) AS ip FROM %s) WHERE ip_in(ip, %s))",
-		col, col, table, lit(p.String()))
+	return eachOnce(table, "CAST("+col+" AS VARCHAR)", "ip", func(ip string) string { return "ip_in(" + ip + ", " + lit(p.String()) + ")" })
 }
 
 // networkFunc is ip_network(ip).

@@ -13,10 +13,14 @@ import (
 // range, not by how much: probing for admin pages and secrets, a scanning
 // tool's user agent, attacks, mostly 4xx answers, a burst far above the
 // usual client's, or requests the WAF blocked; by what they took or got
-// into (taking.go, gotin.go, traps.go, steady.go): record after record, far
-// more than the others, a login after many that failed, a trap path, page
-// after page at an even pace; and by where they are from: an address on
-// a known-bad list.
+// into (taking.go, gotin.go, traps.go, steady.go, smuggling.go): record
+// after record, far more than the others, a login after many that failed, a
+// trap path, page after page at an even pace, requests that could smuggle
+// another; and by where they are from: an address on a known-bad list.
+//
+// Each gets a risk score, 0 to 100, which the list is in the order of: what
+// it did, whether any of it worked, and on how many other days it was
+// flagged (offenders.go).
 
 // probePaths matches paths that scanners try and sites seldom serve:
 // secrets and version control left in the web root, admin consoles of
@@ -40,6 +44,16 @@ const (
 	minBurst      = 60  // requests in a minute, and...
 	burstFactor   = 10  // ...this many times the usual client's busiest minute
 	minAttacks    = 1   // requests with an attack in them (attacks.Find)
+)
+
+// The parts of the risk score, added up and at most 100.
+const (
+	riskSerious = 30 // each thing hardly anyone does by accident
+	riskLesser  = 15 // each that a busy or broken client can do too
+	riskGot     = 20 // something it tried was answered 2xx, or its login worked
+	riskDay     = 5  // each other day it was flagged on (offenders.go), and
+	riskDays    = 30 // ...at most this for all of them
+	riskMax     = 100
 )
 
 // suspectOpts say what the suspicious clients query can use: GeoIP, the
@@ -68,6 +82,12 @@ type suspectOpts struct {
 	// trap is SQL for whether a request is for a trap path, "" without
 	// any; steady, the query for the clients that keep an even pace.
 	trap, steady string
+	// smuggle is SQL for whether a request could smuggle another, "" where
+	// the log doesn't say.
+	smuggle string
+	// past: the record of the days clients were flagged on is there to
+	// look in. record makes the query what that record keeps of a day.
+	past, record bool
 }
 
 // taking adds what a client of t took or got into to what the suspicious
@@ -81,6 +101,7 @@ func (o *suspectOpts) taking(e *Engine, t *tableSet) {
 	o.walks, o.bulk, o.guessed = walksSQL(to), bulkSQL(to), guessedSQL(e.loginSQL(t), to)
 	o.steady = steadySQL(to)
 	o.trap = e.trapSQL()
+	o.smuggle = smuggleSQL(t.format.Dash)
 }
 
 // suspectOpts are the options for the data and lists in use. An allowlist
@@ -88,7 +109,7 @@ func (o *suspectOpts) taking(e *Engine, t *tableSet) {
 func (e *Engine) suspectOpts(export bool, limit int) suspectOpts {
 	allow, _ := e.allowList()
 	o := suspectOpts{geo: e.geoDB() != nil, crawlers: e.crawlers(), clouds: e.clouds(), waf: e.wafTable(),
-		export: export, limit: limit, allow: allow, listed: e.listedSQL("client_ip")}
+		export: export, limit: limit, allow: allow, listed: e.listedSQL("client_ip"), past: !e.opts.Lazy}
 	if e.knownBad() {
 		o.bad = "ip_known_bad(client_ip)"
 	}
@@ -180,12 +201,49 @@ blocked AS (
 		allowRow += ",\n           " + o.trap + " AS trap"
 		allowAgg += ",\n         count(*) FILTER (WHERE trap) AS traps, mode(path ORDER BY path) FILTER (WHERE trap) AS trap_path"
 		flaggedIf += " OR traps > 0"
-		take.rank += " + 3 * (traps > 0)::INT"
+		take.serious += " + (traps > 0)::INT"
+		take.kinds += ",\n         CASE WHEN traps > 0 THEN 'trap path' END"
 		take.why = `,
          CASE WHEN traps > 0 THEN format('asked for a trap path, {}', trap_path) || CASE WHEN traps > 1 THEN format(' ({} times)', traps) ELSE '' END END` + take.why
 		if o.parts {
 			geoCols += ",\n       traps"
 		}
+	}
+	if o.smuggle != "" {
+		allowRow += ",\n           " + o.smuggle + " AS smuggle"
+		allowAgg += ",\n         count(*) FILTER (WHERE smuggle) AS smuggles"
+		flaggedIf += " OR smuggles > 0"
+		take.serious += " + (smuggles > 0)::INT"
+		take.kinds += ",\n         CASE WHEN smuggles > 0 THEN 'smuggling' END"
+		take.why = `,
+         CASE WHEN smuggles > 0 THEN format('{} {} that could smuggle another', smuggles, CASE WHEN smuggles = 1 THEN 'request' ELSE 'requests' END) END` + take.why
+		if o.parts {
+			geoCols += ",\n       smuggles"
+		}
+	}
+	// The score, and what the record adds to it.
+	score := fmt.Sprintf(`%d * ((tool IS NOT NULL)::INT + (fake IS NOT NULL)::INT + probing::INT + attacking::INT + (bad IS NOT NULL)::INT%s)
+         + %d * ((waf > 0)::INT + failing::INT + burst::INT%s)
+         + %d * (attacks_ok > 0 OR probing AND probes_ok > 0%s)::INT`, riskSerious, take.serious, riskLesser, take.lesser, riskGot, take.got)
+	pastCTE, pastJoin, days, risk := "", "", "", fmt.Sprintf("least(%d, score)", riskMax)
+	if o.past && !o.record {
+		pastCTE = `,
+past AS (` + pastSQL + `
+)`
+		pastJoin = "\n  LEFT JOIN past USING (client_ip)"
+		others := "len(list_filter(coalesce(past_days, []), lambda d: d <> CAST(last_seen AS DATE)))"
+		score += fmt.Sprintf("\n         + least(%d, %d * %s)", riskDays, riskDay, others)
+		days = ",\n         " + others + " AS other_days"
+		risk += " AS risk,\n       CASE WHEN other_days > 0 THEN 1 + other_days END AS days"
+	} else {
+		risk += " AS risk"
+	}
+	kinds := ""
+	if o.record {
+		kinds = `
+       concat_ws(', ', CASE WHEN bad IS NOT NULL THEN 'known-bad list' END, CASE WHEN tool IS NOT NULL THEN 'scanning tool' END,
+         CASE WHEN fake IS NOT NULL THEN 'fake crawler' END, CASE WHEN attacking THEN 'attacks' END, CASE WHEN probing THEN 'probes' END` + take.kinds + `,
+         CASE WHEN waf > 0 THEN 'blocked by the WAF' END, CASE WHEN failing THEN 'mostly 4xx' END, CASE WHEN burst THEN 'bursts' END) AS kinds,`
 	}
 	return fmt.Sprintf(`WITH %[19]sc AS (
   SELECT CAST({client} AS VARCHAR) AS client_ip,
@@ -224,7 +282,7 @@ minutes AS (
   )
   GROUP BY 1
 ),
-usual AS (SELECT median(peak) AS usual_peak FROM minutes)%[3]s%[27]s,
+usual AS (SELECT median(peak) AS usual_peak FROM minutes)%[3]s%[27]s%[30]s,
 flagged AS (
   SELECT *,
          probes >= %[4]d AS probing,
@@ -234,9 +292,16 @@ flagged AS (
          %[9]s AS waf,
          %[16]s AS fake,
          %[26]s AS bad
-  FROM c JOIN minutes USING (client_ip) CROSS JOIN usual%[10]s%[28]s
+  FROM c JOIN minutes USING (client_ip) CROSS JOIN usual%[10]s%[28]s%[31]s
+),
+scored AS (
+  SELECT *%[32]s,
+         %[33]s AS score
+  FROM flagged
+  WHERE %[18]s
 )
 SELECT client_ip,
+       %[34]s,%[35]s
        concat_ws(' · ',
          CASE WHEN bad IS NOT NULL THEN format('on a known-bad list: {}', bad) END%[29]s,
          CASE WHEN tool IS NOT NULL THEN format('{} user agent', tool) END%[17]s,
@@ -249,21 +314,21 @@ SELECT client_ip,
        requests,
        peak AS "peak/min",
        round(100.0 * n4 / requests, 1) AS "4xx %%"%[11]s%[12]s
-FROM flagged
-WHERE %[18]s
-ORDER BY 3 * (tool IS NOT NULL)::INT + 3 * (fake IS NOT NULL)::INT + 3 * probing::INT + 3 * attacking::INT + 3 * (bad IS NOT NULL)::INT%[30]s + 2 * (waf > 0)::INT + 2 * failing::INT + 2 * burst::INT DESC,
-         requests DESC, client_ip
+FROM scored
+ORDER BY score DESC, requests DESC, client_ip
 LIMIT %[14]d`,
 		alb.SQLString(probePaths), alb.SQLString(scannerAgents), wafCTE,
 		minProbes, minErrorReqs, minErrorShare, minBurst, burstFactor, blocks, wafJoin,
 		wafCol, geoCols, wafWhy, limit, alb.SQLString(ipranges.ClaimPattern), fake, fakeWhy, flaggedIf,
 		allowCTE, allowJoin, allowWhere, allowRow, allowAgg, attackRowSQL, minAttacks, bad,
-		take.cte, take.join, take.why, take.rank)
+		take.cte, take.join, take.why, pastCTE, pastJoin, days, score, risk, kinds)
 }
 
 // takingParts are what a client took or got into, in the suspicious
-// clients' query: CTEs, their joins, the reasons and their weight.
-type takingParts struct{ cte, join, why, rank string }
+// clients' query: CTEs, their joins, the reasons, in short too (kinds), and
+// what they add to the score: the serious ones, the lesser, and those that
+// got something.
+type takingParts struct{ cte, join, why, kinds, serious, lesser, got string }
 
 func (o suspectOpts) takingSQL() takingParts {
 	if o.walks == "" {
@@ -296,7 +361,12 @@ paces AS (
          CASE WHEN contains(more, 'data') THEN format('took {:.0f} MB, a busy client {}', mb, CASE WHEN busy_mb < 1 THEN 'under 1' ELSE format('{:.0f}', busy_mb) END) END,
          CASE WHEN contains(more, 'files') THEN format('opened {} different files or pages, a busy client {}', files, busy_files) END,
          CASE WHEN paced IS NOT NULL THEN format('opened a new page every {:.0f} s for {:g} hours', pace_every, pace_hours) END`,
-		rank: " + 2 * (paced IS NOT NULL)::INT + 3 * (guesses IS NOT NULL)::INT + 3 * (walked IS NOT NULL)::INT + 3 * (more IS NOT NULL)::INT",
+		kinds: `,
+         CASE WHEN guesses IS NOT NULL THEN 'guessed login' END, CASE WHEN walked IS NOT NULL THEN 'record walking' END,
+         CASE WHEN more IS NOT NULL THEN 'bulk download' END, CASE WHEN paced IS NOT NULL THEN 'steady pace' END`,
+		serious: " + (guesses IS NOT NULL)::INT + (walked IS NOT NULL)::INT + (more IS NOT NULL)::INT",
+		lesser:  " + (paced IS NOT NULL)::INT",
+		got:     " OR guesses IS NOT NULL",
 	}
 }
 

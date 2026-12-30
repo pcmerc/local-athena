@@ -83,7 +83,7 @@ func uaInfo() UAInfo {
 }
 
 // uaKindWhere is the condition for the dashboard's kind-of-client filter:
-// each user agent read once, not once per row. The kind is one of
+// each user agent read once (eachOnce). The kind is one of
 // useragent.Kinds, so nothing from the request reaches the SQL as typed.
 func uaKindWhere(table, ua, value string, lit func(string) string) (string, error) {
 	v := strings.ToLower(strings.TrimSpace(value))
@@ -94,9 +94,7 @@ func uaKindWhere(table, ua, value string, lit func(string) string) (string, erro
 	if !ok {
 		return "", fmt.Errorf("kind-of-client filter %q: use %s", value, strings.Join(useragent.Kinds, ", "))
 	}
-	h := "coalesce(" + ua + ", '')"
-	return fmt.Sprintf("%s IN (SELECT ua FROM (SELECT DISTINCT %s AS ua FROM %s) WHERE ua_kind(ua) = %s)",
-		h, h, table, lit(v)), nil
+	return eachOnce(table, "coalesce("+ua+", '')", "ua", func(ua string) string { return "ua_kind(" + ua + ") = " + lit(v) }), nil
 }
 
 // uaName is SQL for what header h calls its software: ua-parser's family,

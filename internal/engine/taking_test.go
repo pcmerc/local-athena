@@ -268,7 +268,7 @@ func TestTakingAlerts(t *testing.T) {
 func TestParseCaughtRule(t *testing.T) {
 	for s, want := range map[string]string{"walking": "walking 1h0m0s", " Bulk / 6H ": "bulk/6h 6h0m0s", "exposed": "exposed 15m0s", "attacks/15m": "attacks 15m0s",
 		"guessed/30m": "guessed/30m 30m0s", "walking/60m": "walking 1h0m0s", "traps": "traps 15m0s", "steady": "steady 6h0m0s", "steady/3h": "steady/3h 3h0m0s",
-		"groups/12h": "groups/12h 12h0m0s", "countries": "countries 1h0m0s", "Countries:Logins/15m": "countries:logins/15m 15m0s"} {
+		"groups/12h": "groups/12h 12h0m0s", "smuggling": "smuggling 15m0s", " Repeat ": "repeat 1h0m0s", "countries": "countries 1h0m0s", "Countries:Logins/15m": "countries:logins/15m 15m0s"} {
 		r, err := ParseAlertRule(s)
 		if err != nil || r.Text+" "+r.Window.String() != want || !r.tellsNew() || r.threshold() != "none new" {
 			t.Errorf("%q: %q %v %v, want %q", s, r.Text, r.Window, err, want)
@@ -302,9 +302,22 @@ func TestCaughtWindows(t *testing.T) {
 		}
 		b := &btRun{e: e, t: tb, first: lo, from: lo, to: hi.Add(time.Microsecond)}
 		for rule, c := range caughtRules {
+			if c.kinds != nil {
+				continue // boardcaught_test.go
+			}
 			w := max(time.Hour, c.least)
 			start := lo.UTC().Truncate(w)
-			maybe, err := b.caughtWindows(ctx, c, start, w)
+			if c.ready != nil {
+				if err := c.ready(e, ctx, tb, start, b.to); err != nil {
+					t.Fatal(name, rule, err)
+				}
+				// The sample has one day: the one flagged on it was on two before.
+				if err := e.exec(ctx, "INSERT INTO "+recordTable+" SELECT src, day - n, client, risk, kinds, requests FROM (SELECT * FROM "+recordTable+
+					" ORDER BY risk DESC, client LIMIT 1), (VALUES (1), (2)) v(n)"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			maybe, err := b.caughtWindows(ctx, c, DashboardFilter{}, start, w)
 			if err != nil {
 				t.Fatal(name, rule, err)
 			}

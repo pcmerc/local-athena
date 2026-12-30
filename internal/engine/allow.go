@@ -154,7 +154,9 @@ func allowSQL(l *allowlist.List) (cte, join, row string) {
   FROM (SELECT DISTINCT CAST({client} AS VARCHAR) AS known_ip FROM {t} WHERE {where})
 )`, allowFunc, l.Version)
 		join = "\n    LEFT JOIN known ON known_ip = CAST({client} AS VARCHAR)"
-		or = append(or, wholeSQL)
+		if l.HasWhole() {
+			or = append(or, wholeSQL)
+		}
 	}
 	or = append(or, partialSQL(l)...)
 	row = "coalesce(" + strings.Join(or, "\n        OR ") + ", false)"

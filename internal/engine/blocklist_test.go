@@ -59,7 +59,7 @@ func TestBlocklist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(b.IPv4, " ") != "203.0.113.50/32 203.0.113.51/32 198.51.100.97/32 203.0.113.53/32 203.0.113.52/32 203.0.113.54/32" ||
+	if strings.Join(b.IPv4, " ") != "203.0.113.50/32 198.51.100.97/32 203.0.113.51/32 203.0.113.53/32 203.0.113.52/32 203.0.113.54/32" ||
 		len(b.IPv6) != 0 || len(b.Skipped) != 0 || b.Suspects != 6 || b.More {
 		t.Errorf("blocklist: %+v", b)
 	}
@@ -92,9 +92,9 @@ func TestBlocklist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recs) != 7 || strings.Join(recs[0][:4], ",") != "address,blocklist,client_ip,why" ||
+	if len(recs) != 7 || strings.Join(recs[0][:6], ",") != "address,blocklist,client_ip,risk,days,why" ||
 		recs[0][len(recs[0])-2] != "first_seen" || recs[1][0] != "203.0.113.50/32" || recs[1][1] != "yes" ||
-		!strings.Contains(recs[1][3], "nuclei user agent") || !strings.HasPrefix(recs[1][len(recs[1])-2], "2026-12-10 10:20:00") {
+		!strings.Contains(recs[1][5], "nuclei user agent") || !strings.HasPrefix(recs[1][len(recs[1])-2], "2026-12-10 10:20:00") {
 		t.Errorf("csv: %q", recs)
 	}
 

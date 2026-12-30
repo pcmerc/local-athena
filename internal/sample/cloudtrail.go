@@ -143,8 +143,44 @@ func writeCloudTrail(dir string, r *rand.Rand, o Options, perFile int) ([]string
 			}
 			written = append(written, path)
 		}
+		if o.Scanners {
+			p, err := writeKeyUse(dir, rand.New(rand.NewSource(o.Seed+200+int64(d))), day, d == o.Days-1)
+			if err != nil {
+				return written, err
+			}
+			written = append(written, p)
+		}
 	}
 	return written, nil
+}
+
+// The access key of a backup job, used every two hours from an address of
+// AWS's in Virginia, and in the last night from one in Frankfurt too
+// (cloudtrail newplaces; with GeoIP data).
+const (
+	keyUser   = "backup-job"
+	keyIP     = "3.88.14.201"
+	keyAwayIP = "3.120.0.10"
+	keyAwayAt = 23*time.Hour + 20*time.Minute
+)
+
+// writeKeyUse writes a day's calls with that key, as a file of their own.
+// Its own random numbers keep the other calls as they were.
+func writeKeyUse(dir string, r *rand.Rand, day time.Time, last bool) (string, error) {
+	var recs []map[string]any
+	for h := 0; h < 24; h += 2 {
+		recs = append(recs, ctRecord(r, day.Add(time.Duration(h)*time.Hour+10*time.Minute), ctCall{service: "s3", name: "ListBuckets", session: keyUser, ip: keyIP, readOnly: true}))
+	}
+	if last {
+		for i, c := range []ctCall{{service: "sts", name: "GetCallerIdentity"}, {service: "s3", name: "ListBuckets"}, {service: "iam", name: "ListUsers", err: "AccessDenied"},
+			{service: "secretsmanager", name: "ListSecrets", err: "AccessDenied"}} {
+			c.session, c.ip, c.readOnly = keyUser, keyAwayIP, true
+			recs = append(recs, ctRecord(r, day.Add(keyAwayAt+time.Duration(i)*40*time.Second), c))
+		}
+	}
+	name := fmt.Sprintf("%s_CloudTrail_%s_%s_%08x.json.gz", account, region, day.Add(24*time.Hour).Format("20060102T1504Z"), r.Uint32())
+	path := filepath.Join(dir, dayDirs(filepath.Join("AWSLogs", account, "CloudTrail", region), day), name)
+	return path, writeJSONGz(path, map[string]any{"Records": recs})
 }
 
 func ctRecord(r *rand.Rand, t time.Time, c ctCall) map[string]any {
