@@ -3,7 +3,6 @@ package engine
 import (
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/allowlist"
@@ -22,11 +21,6 @@ const (
 	minStuffClients   = 10  // clients sharing a user agent that failed...
 	minStuffFails     = 30  // ...this many times in all,
 	minStuffShare     = 0.8 // ...this share of their attempts
-
-	// MaxLoginPaths is how many --login-paths may be given, and
-	// maxLoginPath how long each may be.
-	MaxLoginPaths = 50
-	maxLoginPath  = 200
 )
 
 // loginPathRe matches the paths, lower-cased, a login is usually sent to,
@@ -40,35 +34,7 @@ const loginFailed = "IN (401, 403, 429)"
 // ParseLoginPaths reads --login-paths: comma-separated paths, each one
 // exact (/api/v2/authenticate) or ending in * for every path under it
 // (/account/*). They add to the paths found by their look.
-func ParseLoginPaths(s string) ([]string, error) {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		switch {
-		case !strings.HasPrefix(p, "/"):
-			return nil, fmt.Errorf("login path %q: start it with /", p)
-		case len(p) > maxLoginPath:
-			return nil, fmt.Errorf("login path %.40q…: at most %d characters", p, maxLoginPath)
-		case strings.Contains(strings.TrimSuffix(p, "*"), "*"):
-			return nil, fmt.Errorf("login path %q: a * may only end it, for every path under it", p)
-		case strings.ContainsAny(p, "?#"):
-			return nil, fmt.Errorf("login path %q: give the path alone, without a query", p)
-		}
-		for _, r := range p {
-			if unicode.IsSpace(r) || !unicode.IsPrint(r) {
-				return nil, fmt.Errorf("login path %q: no spaces or control characters", p)
-			}
-		}
-		out = append(out, p)
-	}
-	if len(out) > MaxLoginPaths {
-		return nil, fmt.Errorf("at most %d login paths", MaxLoginPaths)
-	}
-	return out, nil
-}
+func ParseLoginPaths(s string) ([]string, error) { return parsePathList("login path", s) }
 
 // loginSQL is SQL, with the dashboard's {raw_path} placeholder, true for a
 // request that is a login attempt in t's logs.

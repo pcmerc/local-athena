@@ -549,7 +549,7 @@
       text(p.empty, (v) => (p.empty = v));
       const raw = p.raw.map((row) => [...row]);
       // Where each row names its own filter (What changed, Login abuse, What
-      // got through, an explanation), its value is a client, a path… as that
+      // got through, Groups acting together, an explanation), its value is a client, a path… as that
       // says.
       const fk = p.columns.indexOf("filter_key");
       raw.forEach((row) => p.cols.forEach((c) => {
@@ -723,6 +723,13 @@
       const g = el("div", { class: "geo-note" }, "Secrets and attacks in requests, looked for on this machine: ");
       sec.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + (f.name === "attack_kinds" ? "(url, user_agent)" : "(url)"), title: f.doc })); });
       g.append(" (they say what kind and where, never the value).");
+      fns.append(g);
+    }
+    const net = info.net_functions;
+    if (Array.isArray(net) && net.length) {
+      const g = el("div", { class: "geo-note" }, "The network an address is in: ");
+      net.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + (f.name === "ip_in" ? "(ip, network)" : "(ip)"), title: f.doc })); });
+      g.append(".");
       fns.append(g);
     }
     if (info.ip_ranges) {
@@ -2373,7 +2380,7 @@
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
     waf: ["waf blocked>10%", "waf anomaly", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
@@ -3987,7 +3994,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
       action: { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
-      hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, logged in after many failed logins, opened record after record or took far more than the others (see the lists below)" +
+      hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, logged in after many failed logins, opened record after record, took far more than the others" + (dashData.traps ? ", asked for a trap path" : "") + " or kept an even pace for hours (see the lists below)" +
         (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + ". Click one to filter by it." +
         (dashData.allowlist ? " The requests your allowlist covers (known-good clients) don't count." : ""),
       note: () => allowNote(), mark: (tr, res, r) => { markAbuse(tr, res, r); markKnown(tr, res, r); },
@@ -3995,26 +4002,39 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       empty: () => "No client did anything suspicious in this range." },
     // Each row says which filter it is: a client, a path or a user agent.
     { id: "got_in", title: "What got through", rowKey: "filter_key", wide: true, bar: "answered",
-      hint: () => "Of all that scanners and attackers try, what was given something: a login that worked after 10 or more that failed; a file or page only scanners ask for (/.env, /.git/config, /wp-admin, …) answered 2xx" + (L().own_5xx ? ` by a ${L().target.toLowerCase()}` : "") + "; an attack in a URL answered 2xx. Many sites answer any path with their home page: a row whose answers are as long as the home page, or as those to other such paths, says so and comes last. Look at each of the others. Click a row to filter by it." +
-        (dashData.allowlist && !showKnown ? " The requests your allowlist covers don't count." : ""),
+      hint: () => "Of all that scanners and attackers try, what was given something: a login that worked after 10 or more that failed; a file or page only scanners ask for (/.env, /.git/config, /wp-admin, …) answered 2xx" + (L().own_5xx ? ` by a ${L().target.toLowerCase()}` : "") + "; an attack in a URL answered 2xx. Many sites answer any path with their home page: a row whose answers are as long as the home page, or as those to other such paths, says so and comes last. Look at each of the others. Click a row to filter by it." + knownOut(),
       empty: () => "No such file or page was given out, no attack was answered 2xx and no login worked after many failed in this range." },
+    { id: "traps", title: "Trap paths", key: "client_ip", wide: true,
+      hint: () => "Clients that asked for a path you set with --trap-paths, which nothing links to and no person would open: whoever does is looking around. Each is also a suspicious client from its first request. answered: how many of the requests were given a 2xx. Click one to see all it did." + knownOut(),
+      absent: () => dashData.traps && dashData.traps.hidden ? "Not looked for: " + dashData.traps.hidden + "." : "",
+      empty: () => "Nobody asked for a trap path in this range." },
+    // Each row says which filter it is: a network, or a user agent.
+    { id: "together", title: "Groups acting together", rowKey: "filter_key", wide: true, bar: "times", ip: (res, r) => r[res.columns.indexOf("client_ip")],
+      hint: () => "Clients that do together what none of them does enough of to be flagged alone, by the network they are in (a /24, or a /48 of IPv6) or the exact user agent they share: a few failed logins each, a probe or two each, requests that mostly fail, or a share each of many different records. clients: how many of them; times: how often between them; most by one: the busiest one's part; client_ip: who that is. An office or a mobile carrier can share a network, so look before you block. Click a row to filter by its network or user agent." + knownOut(),
+      empty: () => dash.filter.client_ip || dash.filter.user_agent ? "None among only these clients: a group stands out against the rest, which the filter leaves out." : "No clients in one network, or with one user agent, did together what would be flagged of one." },
     { id: "walks", title: "Record walking", key: "client_ip", wide: true, bar: "records", blank: ["in order %", "busy client"],
       hint: () => "Clients that opened many different records of one kind (30 or more patients, documents or orders, by the number, UUID or ID parameter in the URL): one after the other in number order, or 10 times as many as a busy client, or, of a kind nobody else opened and in no order to tell by, 60 or more. records: asked for; opened: answered 2xx; busy client: how many the client that 9 in 10 others stay under asked for. Click one to see only its requests." +
         (info && info.hide_paths ? " Records in hidden paths are counted by a scrambled code, so nearly right, by the day, and with no order." : "") +
-        (dashData.allowlist && !showKnown ? " The requests your allowlist covers don't count." : ""),
+        knownOut(),
       empty: () => "No client opened many different records in this range." },
     { id: "bulk", title: "Bulk downloads", key: "client_ip", wide: true, bar: "mb",
-      hint: () => "Clients that took 10 times what a busy client did, or more: 100 MB or more of data, or 100 or more different files and pages (images, scripts and styles left out). busy client: what the client that 9 in 10 others stay under took. path: where most of its data came from. Click one to see only its requests." +
-        (dashData.allowlist && !showKnown ? " The requests your allowlist covers don't count." : ""),
+      hint: () => "Clients that took 10 times what a busy client did, or more: 100 MB or more of data, or 100 or more different files and pages (images, scripts and styles left out). busy client: what the client that 9 in 10 others stay under took. path: where most of its data came from. Click one to see only its requests." + knownOut(),
       empty: () => "No client took far more than the others in this range." },
+    { id: "steady", title: "Slow, steady bots", key: "client_ip", wide: true, bar: "pages",
+      hint: () => "Clients that opened one new page or record after another at an even pace for 2 hours or more (60 or more of them): a person's pauses differ widely, a program's hardly do. every s: the usual pause in seconds; vary %: how far half of the pauses are from it. The same address asked for again and again, as a page left open or a monitor does, isn't counted, nor are uploads. Click one to see only its requests." + knownOut(),
+      empty: () => "No client kept an even pace for hours in this range." },
+    { id: "abroad", title: "Unexpected countries", key: "country", wide: true, ip: (res, r) => r[res.columns.indexOf("client_ip")],
+      hint: () => (dashData.countries_served ? `Requests from countries other than those you serve (${dashData.countries_served.served.join(", ")}, set with --countries), by GeoIP. ` : "") +
+        "answered: given a 2xx; logged in: logins answered 2xx, or sent on (some forms send a wrong password on too); client_ip: who logged in or sent most. Clients whose country isn't known are left out, and a VPN can be anywhere. Click a row to see only that country." + knownOut(),
+      absent: () => dashData.countries_served && dashData.countries_served.missing ? "Not looked for: " + dashData.countries_served.missing + "." : "",
+      empty: () => "Every client whose country is known was in one you serve." },
     { id: "attacks", title: "Attack attempts", key: "path", valueCol: "path", wide: true,
       hint: () => "Requests with an attack in the URL or user agent (SQL injection, cross-site scripting, path traversal, Log4Shell, SSRF, …), found by pattern on this machine. A 2xx answer may mean one worked and a 5xx that it broke something: those come first. Click a row to filter by the path most of them went to." +
         (dashData.allowlist && !showKnown ? " The requests your allowlist covers (a pen tester, say) don't count." : ""),
       empty: () => "No request in this range carried an attack the patterns know." },
     // Each row says which filter it is: a client, or a user agent.
     { id: "logins", title: "Login abuse", rowKey: "filter_key", wide: true,
-      hint: () => "Failed logins: POSTs to /login, /signin, /session, /oauth/token and the like (and --login-paths) answered 401, 403 or 429. A client that failed 10 times or more, most of the times it tried, is guessing; a user agent that 10 or more clients failed with, 80% of the time or more, is credential stuffing spread over many addresses. A 2xx among them may be a password that was guessed: those come first. Click a row to filter by its client or user agent." +
-        (dashData.allowlist && !showKnown ? " The requests your allowlist covers don't count." : ""),
+      hint: () => "Failed logins: POSTs to /login, /signin, /session, /oauth/token and the like (and --login-paths) answered 401, 403 or 429. A client that failed 10 times or more, most of the times it tried, is guessing; a user agent that 10 or more clients failed with, 80% of the time or more, is credential stuffing spread over many addresses. A 2xx among them may be a password that was guessed: those come first. Click a row to filter by its client or user agent." + knownOut(),
       empty: () => "Nobody failed to log in often in this range." },
     { id: "url_secrets", title: "Secrets and personal data in URLs", static: true, wide: true,
       hint: "URLs that carry what looks like a password, token, API key, session ID, signed URL, email address or card number. A URL lands in logs, browser history and Referer headers, so these have leaked: move them to a header or the request body, and change any credential. Only what kind and in which parameter is shown, never the value (a path that holds one is shown with it as {secret}).",
@@ -4029,6 +4049,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "requests", title: "Latest requests", trace: true, curl: true,
       hint: "Newest first, with the range and filters above. Click one to trace it through the other logs." },
   ];
+
+  // What the lists above say of known-good clients.
+  const knownOut = () => dashData.allowlist && !showKnown ? " The requests your allowlist covers don't count." : "";
 
   // Application errors: what counts as failed follows the status filter.
   const failedName = () => /^4/.test(dash.filter.status || "") ? "4xx" : "5xx";

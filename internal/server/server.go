@@ -605,7 +605,7 @@ func (s *Server) ask(r *http.Request) (any, error) {
 			q.Focus = t.Name
 		}
 	}
-	fns := slices.Clone(info.SecurityFunctions)
+	fns := slices.Concat(info.SecurityFunctions, info.NetFunctions)
 	if info.GeoIP != nil {
 		fns = append(fns, info.GeoIP.Functions...)
 	}

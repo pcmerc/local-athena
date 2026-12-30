@@ -56,10 +56,12 @@ type takingOpts struct {
 	routed   bool
 	// code is SQL for the code of a request's hidden record.
 	code string
+	// method is SQL for a request's method, "" where the log has none.
+	method string
 }
 
 func (e *Engine) takingOpts(t *tableSet, allow *allowlist.List) takingOpts {
-	o := takingOpts{allow: allow, crawlers: e.crawlers(), routed: e.opts.Routes != nil, code: "CAST(NULL AS SMALLINT)"}
+	o := takingOpts{allow: allow, crawlers: e.crawlers(), routed: e.opts.Routes != nil, code: "CAST(NULL AS SMALLINT)", method: methodSQL(t)}
 	if hasRecords(t.format, e.hide.Load()) {
 		o.code = recordCol
 	}
@@ -79,6 +81,15 @@ func knownOut(allow *allowlist.List) (with, join, not string) {
 		cte += ",\n"
 	}
 	return "WITH " + cte, join, "\n    AND NOT " + row
+}
+
+// takes is SQL, true for each request that could be given something: a
+// device that sends in one recording after another takes nothing.
+func (o takingOpts) takes() string {
+	if o.method == "" {
+		return "true"
+	}
+	return "coalesce(upper(CAST(" + o.method + " AS VARCHAR)) NOT IN ('POST', 'PUT', 'PATCH'), true)"
 }
 
 func (o takingOpts) notCrawler(client string) string {
@@ -110,20 +121,29 @@ func (o takingOpts) mayBeRecord() string {
 		hasID = "true" // a route's {name} can be a word
 	}
 	return "(" + o.code + " IS NOT NULL OR " + hasID + " OR regexp_matches(coalesce(CAST({url} AS VARCHAR), ''), '(?i)(id|mrn)=[0-9a-f]'))" +
-		"\n    AND NOT regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), " + alb.SQLString(staticFiles) + ")"
+		"\n    AND NOT regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), " + alb.SQLString(staticFiles) + ")\n    AND " + o.takes()
 }
 
-// walksSQL finds the clients that walk through records, with the
-// dashboard's placeholders: the kind of record (path), how many different
-// ones each asked for and how many it got, what share came in order, and how
-// many a busy client asks for. Hidden ones are counted by their codes, which
-// differ from day to day: by the day with the most.
-func walksSQL(o takingOpts) string {
-	with, join, not := o.known()
+// methodSQL is SQL for the method of t's requests, "" where the log has none.
+func methodSQL(t *tableSet) string {
+	if tr := t.format.Trace; tr != nil {
+		return tr.Method
+	}
+	return ""
+}
+
+// recordsSQL are the CTEs, after what known starts, of the records asked
+// for: kept, each record a client asked for, once, with its kind (shape); per,
+// how many different ones of a kind a client asked for and got; and asked,
+// what they are from, with a row for all else each client did. Hidden ones are
+// counted by their codes, which differ from day to day: by the day with the
+// most.
+func recordsSQL(o takingOpts) string {
+	_, join, not := o.known()
 	shape := groupPath("p", o.routed)
 	param := "list_filter(regexp_extract_all(replace(CAST({url} AS VARCHAR), '&', '&&'), " + alb.SQLString(hidepaths.RecordParam) +
 		"), lambda x: NOT regexp_matches(regexp_extract(x, '[^?&=]+'), " + alb.SQLString(hidepaths.NotRecord) + "))[1]"
-	return with + `asked AS MATERIALIZED (
+	return `asked AS MATERIALIZED (
   -- each record a client asked for, once, and one row for all else it did
   SELECT CAST({client} AS VARCHAR) AS client, coalesce(` + o.mayBeRecord() + not + `, false) AS is_record,
          CASE WHEN is_record THEN ` + bareSQL + ` END AS p,
@@ -153,7 +173,16 @@ per AS (
   )
   GROUP BY client, shape
 ),
-busy AS (SELECT shape, list_reverse_sort(list(records))[` + busyRank + `] AS usual FROM per GROUP BY shape),
+`
+}
+
+// walksSQL finds the clients that walk through records, with the
+// dashboard's placeholders: the kind of record (path), how many different
+// ones each asked for and how many it got, what share came in order, and how
+// many a busy client asks for.
+func walksSQL(o takingOpts) string {
+	with, _, _ := o.known()
+	return with + recordsSQL(o) + `busy AS (SELECT shape, list_reverse_sort(list(records))[` + busyRank + `] AS usual FROM per GROUP BY shape),
 others AS (SELECT coalesce(min(client) <> max(client), false) AS any_others FROM asked),
 steps AS (
   SELECT client, shape, count(step) AS moves, count(*) FILTER (WHERE abs(step) BETWEEN 1 AND ` + strconv.Itoa(orderedStep) + `) AS near
@@ -183,7 +212,7 @@ func bulkSQL(o takingOpts) string {
   SELECT CAST({client} AS VARCHAR) AS client, ` + bareSQL + ` AS p,
          ` + o.code + ` AS code, CASE WHEN ` + o.code + ` IS NOT NULL THEN CAST(time AS DATE) END AS day,
          sum({bytes}) FILTER (WHERE {bytes} > 0) AS b, count(*) AS n,
-         count(*) FILTER (WHERE {status} BETWEEN 200 AND 299) AS ok, min(time) AS first, max(time) AS last
+         count(*) FILTER (WHERE {status} BETWEEN 200 AND 299 AND ` + o.takes() + `) AS ok, min(time) AS first, max(time) AS last
   FROM {t}` + join + `
   WHERE {where}` + not + `
   GROUP BY ALL

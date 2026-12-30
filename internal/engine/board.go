@@ -262,7 +262,7 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 		return nil, errors.New("these logs have no client address to filter by")
 	}
 	if f.ClientIP != "" {
-		w = append(w, "CAST("+b.client+" AS VARCHAR) = "+lit(f.ClientIP))
+		w = append(w, clientWhere(table, b.client, f.ClientIP, lit))
 	}
 	for _, x := range []struct{ what, v, col string }{{"path", f.Path, b.path}, {"user agent", f.UserAgent, b.ua}, {"kind-of-client", f.UAKind, b.ua}} {
 		if x.v != "" && x.col == "" {

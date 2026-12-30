@@ -267,13 +267,14 @@ func TestTakingAlerts(t *testing.T) {
 
 func TestParseCaughtRule(t *testing.T) {
 	for s, want := range map[string]string{"walking": "walking 1h0m0s", " Bulk / 6H ": "bulk/6h 6h0m0s", "exposed": "exposed 15m0s", "attacks/15m": "attacks 15m0s",
-		"guessed/30m": "guessed/30m 30m0s", "walking/60m": "walking 1h0m0s"} {
+		"guessed/30m": "guessed/30m 30m0s", "walking/60m": "walking 1h0m0s", "traps": "traps 15m0s", "steady": "steady 6h0m0s", "steady/3h": "steady/3h 3h0m0s",
+		"groups/12h": "groups/12h 12h0m0s", "countries": "countries 1h0m0s", "Countries:Logins/15m": "countries:logins/15m 15m0s"} {
 		r, err := ParseAlertRule(s)
 		if err != nil || r.Text+" "+r.Window.String() != want || !r.tellsNew() || r.threshold() != "none new" {
 			t.Errorf("%q: %q %v %v, want %q", s, r.Text, r.Window, err, want)
 		}
 	}
-	for _, s := range []string{"walking/25h", "walking>3", "/patients/{n} walking", "group=app/x exposed", "guessed/0m", "walked"} {
+	for _, s := range []string{"walking/25h", "walking>3", "/patients/{n} walking", "group=app/x exposed", "guessed/0m", "walked", "steady/2h", "countries:US", "traps>1", "/a traps", "vpc groups"} {
 		if r, err := ParseAlertRule(s); err == nil {
 			t.Errorf("%q: %+v", s, r)
 		}
@@ -290,8 +291,9 @@ func TestCaughtWindows(t *testing.T) {
 	ctx := context.Background()
 	for name, o := range map[string]Options{
 		"plain":  {Source: dir},
-		"hidden": {Source: dir, Hide: hideFile(t, nil, "/api/orders/*"), HideKey: hideKeyFor("k")},
+		"hidden": {Source: dir, Hide: hideFile(t, nil, "/api/orders/*", "/api/invoices/*"), HideKey: hideKeyFor("k")},
 	} {
+		o.TrapPaths, o.Countries, o.GeoIP = []string{"/old-admin/*"}, []string{"US"}, testGeoDB(t)
 		e := load(t, o)
 		tb := e.tablesNow()[0]
 		var lo, hi time.Time
@@ -300,7 +302,7 @@ func TestCaughtWindows(t *testing.T) {
 		}
 		b := &btRun{e: e, t: tb, first: lo, from: lo, to: hi.Add(time.Microsecond)}
 		for rule, c := range caughtRules {
-			const w = time.Hour
+			w := max(time.Hour, c.least)
 			start := lo.UTC().Truncate(w)
 			maybe, err := b.caughtWindows(ctx, c, start, w)
 			if err != nil {
@@ -323,7 +325,9 @@ func TestCaughtWindows(t *testing.T) {
 			if found == 0 {
 				t.Errorf("%s, %s: found nothing", name, rule)
 			}
-			if len(maybe) > windows/2 {
+			// Five clients, and someone from elsewhere, are there most hours of
+			// the sample, and a day has few windows of three hours.
+			if len(maybe) > windows/2 && rule != "groups" && rule != "countries" && c.least == 0 {
 				t.Errorf("%s, %s: %d of %d windows are read in full", name, rule, len(maybe), windows)
 			}
 		}

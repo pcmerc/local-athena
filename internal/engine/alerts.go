@@ -22,7 +22,7 @@ type AlertRule struct {
 	Text      string        `json:"rule"`
 	Route     string        `json:"route,omitempty"` // a path as the dashboard groups it; "" for every request
 	Kind      string        `json:"kind,omitempty"`  // the logs it watches, as boardRules names them; "" for HTTP logs
-	Metric    string        `json:"metric"`          // 5xx, 4xx, p50, p95, p99, requests, logins, stale, burn, suspects, newpaths, walking, bulk, exposed, attacks, guessed, unhidden, cost or anomaly
+	Metric    string        `json:"metric"`          // 5xx, 4xx, p50, p95, p99, requests, logins, stale, burn, suspects, newpaths, one of caughtRules, unhidden, cost or anomaly
 	Above     bool          `json:"above"`           // > rather than <
 	Threshold float64       `json:"threshold"`
 	Window    time.Duration `json:"-"`
@@ -51,7 +51,7 @@ var alertRe = regexp.MustCompile(`^\s*([A-Za-z0-9]+)\s*([<>])\s*([0-9]*\.?[0-9]+
 // requests<100/10m, logins>50/5m (failed logins) or stale>20m; suspects (each new scanner, prober or
 // fake crawler in the newest 15 minutes of logs) or suspects/1h; newpaths
 // (each path answered in the newest 15 minutes that no earlier log line
-// went to) or newpaths/1h; walking, bulk, exposed, attacks and guessed
+// went to) or newpaths/1h; walking, exposed and the others of caughtRules
 // (caught.go); cost>2/h (a load balancer, distribution,
 // API, transit gateway or other line of the cost estimate over $2 an hour,
 // over the newest hour of logs) or cost>2/h/30m;
@@ -81,12 +81,10 @@ func ParseAlertRule(s string) (AlertRule, error) {
 		return AlertRule{}, err
 	}
 	if part != "" {
-		switch r.Metric {
-		case "suspects", "walking", "bulk", "attacks", "guessed":
-			return AlertRule{}, fmt.Errorf("alert %q: %s watches every client of a table; leave %s out", strings.TrimSpace(s), r.Metric, part)
-		case "newpaths", "exposed":
-			return AlertRule{}, fmt.Errorf("alert %q: %s watches every path of a table; leave %s out", strings.TrimSpace(s), r.Metric, part)
-		case "unhidden":
+		if who := r.everyOne(); who != "" {
+			return AlertRule{}, fmt.Errorf("alert %q: %s watches every %s of a table; leave %s out", strings.TrimSpace(s), r.Metric, who, part)
+		}
+		if r.Metric == "unhidden" {
 			return AlertRule{}, fmt.Errorf("alert %q: unhidden looks through all the logs; leave %s out", strings.TrimSpace(s), part)
 		}
 		r.Filter, r.For, r.Text = f, name, part+" "+r.Text
@@ -94,13 +92,12 @@ func ParseAlertRule(s string) (AlertRule, error) {
 	if route == "" {
 		return r, nil
 	}
+	if who := r.everyOne(); who != "" {
+		return AlertRule{}, fmt.Errorf("alert %q: %s watches every %s of a table; leave the route out", strings.TrimSpace(s), r.Metric, who)
+	}
 	switch r.Metric {
 	case "stale":
 		return AlertRule{}, fmt.Errorf("alert %q: stale watches the newest log entry of a whole table; leave the route out", strings.TrimSpace(s))
-	case "suspects", "walking", "bulk", "attacks", "guessed":
-		return AlertRule{}, fmt.Errorf("alert %q: %s watches every client of a table; leave the route out", strings.TrimSpace(s), r.Metric)
-	case "newpaths", "exposed":
-		return AlertRule{}, fmt.Errorf("alert %q: %s watches every path of a table; leave the route out", strings.TrimSpace(s), r.Metric)
 	case "unhidden":
 		return AlertRule{}, fmt.Errorf("alert %q: unhidden looks through all the logs; leave the route out", strings.TrimSpace(s))
 	case "cost":
@@ -108,6 +105,18 @@ func ParseAlertRule(s string) (AlertRule, error) {
 	}
 	r.Route, r.Text = route, route+" "+r.Text
 	return r, nil
+}
+
+// everyOne is what a rule that tells of new ones watches all of: "client",
+// "path"; "" for the other rules.
+func (r AlertRule) everyOne() string {
+	switch c := caughtRules[r.Metric]; {
+	case c != nil && c.who == "path", r.Metric == "newpaths":
+		return "path"
+	case c != nil, r.Metric == "suspects":
+		return "client"
+	}
+	return ""
 }
 
 func parseAlertRule(s string) (AlertRule, error) {
@@ -134,7 +143,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if hint := boardRuleHint(s); hint != "" {
 			return AlertRule{}, fmt.Errorf("alert %q: %s", s, hint)
 		}
-		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, suspects, newpaths, walking, bulk, exposed, attacks, guessed, unhidden or anomaly", s)
+		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, suspects, newpaths, walking, bulk, exposed, attacks, guessed, traps, steady, groups, countries, unhidden or anomaly", s)
 	}
 	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
 	v, err := strconv.ParseFloat(m[3], 64)
@@ -182,7 +191,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if hint := boardRuleHint(s); hint != "" {
 			return bad(hint)
 		}
-		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, suspects for new scanners, newpaths for new paths answered, walking for clients that open one record after another, bulk for ones that take far more than others, exposed for secret files and admin pages answered, attacks for attacks answered, guessed for logins that worked after many failed, unhidden for what looks like personal data and isn't hidden, and anomaly for figures outside the normal range)")
+		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, suspects for new scanners, newpaths for new paths answered, walking for clients that open one record after another, bulk for ones that take far more than others, exposed for secret files and admin pages answered, attacks for attacks answered, guessed for logins that worked after many failed, traps for clients in a trap path, steady for ones that keep an even pace for hours, groups for ones acting together, countries for countries you don't serve, unhidden for what looks like personal data and isn't hidden, and anomaly for figures outside the normal range)")
 	}
 	r.Threshold = v
 	if m[5] != "" {
@@ -514,6 +523,9 @@ func (r AlertRule) threshold() string {
 		}
 		return s
 	}
+	if r.tellsNew() {
+		return "none new"
+	}
 	switch r.Metric {
 	case "5xx", "4xx":
 		return strconv.FormatFloat(r.Threshold, 'f', -1, 64) + "%"
@@ -523,8 +535,6 @@ func (r AlertRule) threshold() string {
 		return fmtAge(time.Duration(r.Threshold))
 	case "burn":
 		return strconv.FormatFloat(r.Threshold, 'f', -1, 64) + "x"
-	case "suspects", "newpaths", "unhidden", "walking", "bulk", "exposed", "attacks", "guessed":
-		return "none new"
 	case "cost":
 		return Dollars(r.Threshold) + " an hour"
 	case "anomaly":
@@ -606,6 +616,10 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 			if !r.watches(t) || !e.checkedOn(ctx, r, t) {
 				continue
 			}
+			if caughtRules[r.Metric] != nil {
+				e.checkCaught(ctx, r, t, now, &changes)
+				continue
+			}
 			switch r.Metric {
 			case "suspects":
 				e.checkSuspects(ctx, r, t, now, &changes)
@@ -615,9 +629,6 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 				continue
 			case "unhidden":
 				e.checkUnhidden(ctx, r, t, now, &changes)
-				continue
-			case "walking", "bulk", "exposed", "attacks", "guessed":
-				e.checkCaught(ctx, r, t, now, &changes)
 				continue
 			case "findings", "newerrors":
 				e.checkBoardFresh(ctx, r, t, now, &changes)

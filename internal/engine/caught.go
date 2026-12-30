@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/hidepaths"
 )
 
 // The alert rules that tell of each new client, or path, that one of the
@@ -19,25 +21,44 @@ import (
 //	exposed      a secret file or admin page that was answered
 //	attacks      a client whose attack was answered 2xx
 //	guessed      a login that worked after many that failed
+//	traps        a client that asked for a trap path (traps.go)
+//	steady       a client that keeps an even pace for hours (steady.go)
+//	groups       clients that do together what is too little alone (groups.go)
+//	countries    a country you don't serve that was given something, and
+//	countries:logins, one that someone logged in from (traps.go)
 //
 // Each takes a window: walking/6h.
 
 // A caughtRule is one of them.
 type caughtRule struct {
-	window time.Duration // unless given
+	window time.Duration // unless given,
+	least  time.Duration // and no shorter than this (0: a minute)
 	// one and many are what it finds: "1 new …", "2 new …".
 	one, many string
 	// found and none are what a check says of its window: "2 clients
 	// flagged for …", "no client …".
 	found, none string
-	// who is what it is about, for a rule given a part of the logs.
+	// who is what it is about: a client, a path.
 	who  string
-	list func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error)
+	whos string // several of them; "" for who with an s
+	// needs is what it can't do without: a setting, a list.
+	needs func(e *Engine) error
+	list  func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error)
 	// might is what a window needs before the rule can find anything in it:
 	// SQL for the requests that count, and for whether there are enough, of
 	// n, how many each client sent, and b, their bytes. A replay reads only
 	// those windows in full, a query each.
 	might func(e *Engine, t *tableSet) (request, enough string)
+	// halves: a replay's windows overlap by half, for what goes on for
+	// long and would be cut in two.
+	halves bool
+}
+
+func (c *caughtRule) count(n int64) string {
+	if n != 1 && c.whos != "" {
+		return strconv.FormatInt(n, 10) + " " + c.whos
+	}
+	return plural(n, c.who)
 }
 
 var caughtRules = map[string]*caughtRule{
@@ -66,6 +87,57 @@ var caughtRules = map[string]*caughtRule{
 		might: func(e *Engine, t *tableSet) (string, string) {
 			return "{status} " + loginFailed + " AND " + e.loginSQL(t), "sum(n) >= " + strconv.Itoa(min(minLoginFails, minStuffFails))
 		}},
+	"traps": {window: defaultSuspectsWindow, one: "client that asked for a trap path", many: "clients that asked for a trap path", who: "client",
+		found: "that asked for a trap path", none: "no client asked for a trap path", list: (*Engine).trappedIn,
+		needs: func(e *Engine) error {
+			if len(e.opts.TrapPaths) == 0 {
+				return ErrNoTraps
+			}
+			return checkTraps(e.opts.TrapPaths, e.hide.Load())
+		},
+		might: func(e *Engine, _ *tableSet) (string, string) { return e.trapSQL(), "true" }},
+	"steady": {window: steadyRule, least: 3 * time.Hour, halves: true, one: "client at a steady pace for hours", many: "clients at a steady pace for hours", who: "client",
+		found: "opening pages at a steady pace for hours", none: "no client kept a steady pace for hours", list: (*Engine).steadyIn,
+		might: func(*Engine, *tableSet) (string, string) { return "true", "max(n) >= " + strconv.Itoa(minSteady/2) }},
+	"groups": {window: groupsRule, one: "group of clients acting together", many: "groups of clients acting together", who: "group",
+		found: "of clients acting together", none: "no group of clients acted together", list: (*Engine).groupsIn,
+		might: func(*Engine, *tableSet) (string, string) { return "true", "count(*) >= " + strconv.Itoa(groupNet) }},
+	"countries": {window: time.Hour, one: "country you don't serve, with requests answered", many: "countries you don't serve, with requests answered", who: "country", whos: "countries",
+		found: "you don't serve with requests answered 2xx", none: "no request from a country you don't serve was answered 2xx",
+		list: func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error) {
+			return e.abroadIn(ctx, t, from, to, false)
+		},
+		needs: (*Engine).abroad,
+		might: func(e *Engine, t *tableSet) (string, string) { return gotSQL(t.format.Dash), e.anyAbroad() }},
+	"countries:logins": {window: time.Hour, one: "country you don't serve that someone logged in from", many: "countries you don't serve that someone logged in from", who: "country", whos: "countries",
+		found: "you don't serve that someone logged in from", none: "nobody logged in from a country you don't serve",
+		list: func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error) {
+			return e.abroadIn(ctx, t, from, to, true)
+		},
+		needs: (*Engine).abroad,
+		might: func(e *Engine, t *tableSet) (string, string) {
+			return loginWorked + " AND " + e.loginSQL(t), e.anyAbroad()
+		}},
+}
+
+// ruleSettings says which setting a rule was given without: it would never
+// find anything.
+func ruleSettings(rules []AlertRule, opts *Options, hide *hidepaths.Rules) error {
+	for _, r := range rules {
+		var err error
+		switch r.Metric {
+		case "traps":
+			if len(opts.TrapPaths) == 0 {
+				err = ErrNoTraps
+			}
+		case "countries", "countries:logins":
+			err = countriesNeed(opts.Countries, hide, opts.GeoIP)
+		}
+		if err != nil {
+			return fmt.Errorf("alert %q: %w", r.Text, err)
+		}
+	}
+	return nil
 }
 
 // byCodes is how many requests of a client can come out as n different
@@ -78,7 +150,7 @@ const (
 	caughtLimit  = 1000 // how many one check reads
 )
 
-var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func parseCaughtRule(s string) (AlertRule, bool, error) {
 	m := caughtRe.FindStringSubmatch(s)
@@ -92,6 +164,9 @@ func parseCaughtRule(s string) (AlertRule, bool, error) {
 		var ok bool
 		if r.Window, ok = ruleWindow(m[2], m[3]); !ok {
 			return AlertRule{}, true, fmt.Errorf("alert %q: the window is from 1m to 24h", s)
+		}
+		if r.Window < c.least {
+			return AlertRule{}, true, fmt.Errorf("alert %q: the window is from %s to 24h, as it watches what goes on for hours", s, fmtWindow(c.least))
 		}
 		if r.Window != c.window {
 			r.Text += "/" + m[2] + strings.ToLower(m[3])
@@ -120,25 +195,42 @@ func (e *Engine) checkCaught(ctx context.Context, r AlertRule, t *tableSet, now 
 		newest time.Time
 		list   []newItem
 	)
-	err := e.db.QueryRowContext(ctx, "SELECT max(time) FROM "+t.name).Scan(&hi)
+	var err error
+	if c.needs != nil {
+		err = c.needs(e)
+	}
+	if err == nil {
+		err = e.db.QueryRowContext(ctx, "SELECT max(time) FROM "+t.name).Scan(&hi)
+	}
 	if err == nil && hi != nil {
 		newest = hi.UTC()
 		// The newest window, up to and with the newest log line.
 		list, err = c.list(e, ctx, t, newest.Add(-r.Window), newest.Add(time.Microsecond))
 	}
 	win := fmtWindow(r.Window)
-	detail := plural(int64(len(list)), c.who) + " " + c.found + " in the newest " + win + " of logs"
+	detail := c.count(int64(len(list))) + " " + c.found + " in the newest " + win + " of logs"
 	if len(list) == 0 {
 		detail = c.none + " in the newest " + win + " of logs"
 	}
 	e.checkFresh(r, t, now, changes, list, newest, err, c.text, detail)
 }
 
-// replayCaught replays one of them, a check per window, end to end.
+// replayCaught replays one of them, a check per window, end to end, or
+// each from the middle of the one before.
 func (b *btRun) replayCaught(ctx context.Context, r AlertRule, res *Backtest) error {
 	c, w := caughtRules[r.Metric], r.Window
+	if c.needs != nil {
+		if err := c.needs(b.e); err != nil {
+			return err
+		}
+	}
+	note, back := "windows end to end, not overlapping", int64(0)
+	if c.halves {
+		w /= 2
+		note, back = "windows that overlap by half", 1
+	}
 	res.EverySeconds = int(w / time.Second)
-	addNote(res, "windows end to end, not overlapping")
+	addNote(res, note)
 	start := b.from.Truncate(w)
 	if n := int64((b.to.Sub(start) + w - 1) / w); n > maxSuspectChecks {
 		start = start.Add(time.Duration(n-maxSuspectChecks) * w)
@@ -149,11 +241,12 @@ func (b *btRun) replayCaught(ctx context.Context, r AlertRule, res *Backtest) er
 	if err != nil {
 		return err
 	}
+	r.Window = w // from one check to the next
 	return b.replayFresh(r, res, start, func(k int64, lo, at time.Time) ([]newItem, error) {
-		if !maybe[k] {
+		if !maybe[k] && !maybe[k-back] {
 			return nil, nil
 		}
-		return c.list(b.e, ctx, b.t, lo, at)
+		return c.list(b.e, ctx, b.t, lo.Add(-time.Duration(back)*w), at)
 	}, c.text)
 }
 
@@ -283,6 +376,99 @@ func (e *Engine) guessedIn(ctx context.Context, t *tableSet, from, to time.Time)
 		out = append(out, newItem{key: text("filter_key") + " " + text("value"), text: s})
 	})
 	return out, err
+}
+
+func (e *Engine) trappedIn(ctx context.Context, t *tableSet, from, to time.Time) (out []newItem, err error) {
+	// A client can ask for several: the one it asked for most is named.
+	type caught struct {
+		client, what string
+		more         int
+	}
+	at := map[string]int{}
+	var list []caught
+	err = e.caughtRows(ctx, t, from, to, trapsSQL(e.trapSQL(), e.caughtOpts(t)), "requests DESC, client_ip, path", func(text func(string) string, num func(string) int64) {
+		c := clientText(text("client_ip"))
+		if i, ok := at[c]; ok {
+			list[i].more++
+			return
+		}
+		at[c] = len(list)
+		what := "`" + plainPath(text("path")) + "`"
+		if num("answered") > 0 {
+			what += ", answered 2xx"
+		}
+		list = append(list, caught{client: c, what: what})
+	})
+	for _, c := range list {
+		if c.more > 0 {
+			c.what += fmt.Sprintf(", and %d more", c.more)
+		}
+		out = append(out, newItem{key: c.client, text: c.client + " (" + c.what + ")"})
+	}
+	return out, err
+}
+
+func (e *Engine) steadyIn(ctx context.Context, t *tableSet, from, to time.Time) (out []newItem, err error) {
+	err = e.caughtRows(ctx, t, from, to, steadySQL(e.caughtOpts(t)), steadyOrder, func(text func(string) string, num func(string) int64) {
+		c := clientText(text("client_ip"))
+		out = append(out, newItem{key: c, text: fmt.Sprintf("%s (%s different pages, one every %s, for %s hours)", c, commas(num("pages")), fmtPause(num("every s")), text("hours"))})
+	})
+	return out, err
+}
+
+func (e *Engine) groupsIn(ctx context.Context, t *tableSet, from, to time.Time) (out []newItem, err error) {
+	at := map[string]int{}
+	err = e.caughtRows(ctx, t, from, to, groupsSQL(e.loginSQL(t), e.caughtOpts(t)), groupsOrder, func(text func(string) string, num func(string) int64) {
+		did := commas(num("times")) + " " + text("what")
+		if p := text("path"); p != "" {
+			did += ", such as `" + plainPath(p) + "`"
+		}
+		key := text("filter_key") + " " + text("value")
+		if i, ok := at[key]; ok {
+			out[i].text = strings.TrimSuffix(out[i].text, ")") + "; " + did + ")"
+			return
+		}
+		at[key] = len(out)
+		who := networkText(text("value"))
+		if text("filter_key") == "user_agent" {
+			// The user agent is what the clients say, so it isn't shown.
+			who = "clients that share a user agent, one of them " + clientText(text("client_ip"))
+		}
+		out = append(out, newItem{key: key, text: fmt.Sprintf("%s (%s, %s)", who, plural(num("clients"), "client"), did)})
+	})
+	return out, err
+}
+
+func (e *Engine) abroadIn(ctx context.Context, t *tableSet, from, to time.Time, logins bool) (out []newItem, err error) {
+	order := abroadOrder
+	q := "SELECT * FROM (" + abroadSQL(e.opts.Countries, gotSQL(t.format.Dash), e.loginSQL(t), e.caughtOpts(t)) + ")\nWHERE answered > 0"
+	if logins {
+		q = "SELECT * FROM (" + abroadSQL(e.opts.Countries, gotSQL(t.format.Dash), e.loginSQL(t), e.caughtOpts(t)) + ")\nWHERE \"logged in\" > 0"
+	}
+	err = e.caughtRows(ctx, t, from, to, q, order, func(text func(string) string, num func(string) int64) {
+		s := fmt.Sprintf("%s (%s of %s answered, from %s", text("name"), commas(num("answered")), plural(num("requests"), "request"), plural(num("clients"), "client"))
+		if logins {
+			s = fmt.Sprintf("%s (%s of %s worked, most from %s", text("name"), commas(num("logged in")), plural(num("logins"), "login"), clientText(text("client_ip")))
+		}
+		out = append(out, newItem{key: text("country"), text: s + ")"})
+	})
+	return out, err
+}
+
+// networkText is a network as an alert can show it.
+func networkText(s string) string {
+	if p, ok := parseNetwork(s); ok {
+		return p.String()
+	}
+	return clientText(s)
+}
+
+// fmtPause is a number of seconds, for people.
+func fmtPause(s int64) string {
+	if s < 120 {
+		return strconv.FormatInt(s, 10) + " s"
+	}
+	return strconv.FormatInt((s+30)/60, 10) + " min"
 }
 
 // fmtMB is a number of megabytes, for people.

@@ -323,8 +323,12 @@ func (e *Engine) findLabel(ctx context.Context, t, col string, role redact.Role,
 		if err := rows.Scan(&v); err != nil {
 			return "", err
 		}
-		if v.Valid && rd.Matches(role, v.String, l) {
-			return v.String, nil
+		s := v.String
+		if role == redact.Client && strings.Contains(l, "/") {
+			s = clientNetwork(s) // the label of a network
+		}
+		if v.Valid && rd.Matches(role, s, l) {
+			return s, nil
 		}
 	}
 	return "", rows.Err()

@@ -398,6 +398,11 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `guessed` | a login works after 10 or more that failed, in the newest hour: a password may have been guessed |
 | `walking` | a client opens [one record after another](#what-got-through-and-who-takes-too-much) (`/patients/1`, `/patients/2`…) in the newest hour |
 | `bulk` | a client takes [far more data or files](#what-got-through-and-who-takes-too-much) than the busy ones, in the newest hour |
+| `traps` | a client asks for one of your [trap paths](#trap-paths) (`--trap-paths`) in the newest 15 minutes of logs |
+| `steady` | a client opens page after page [at an even pace for hours](#slow-steady-bots), in the newest 6 hours (`steady/3h` at the least) |
+| `groups` | clients in one network, or with one user agent, [do together](#groups-acting-together) what is too little to flag of one, in the newest 6 hours |
+| `countries` | a country you [don't serve](#unexpected-countries) (`--countries`) is answered 2xx, in the newest hour |
+| `countries:logins` | someone logs in from a country you don't serve, in the newest hour |
 | `newpaths` | a path that no earlier log line went to is answered (2xx or 3xx from a target) in the newest 15 minutes of logs (`newpaths/1h` for an hour) |
 | `unhidden` | [what looks like personal data](#an-alert-on-personal-data), a patient's say, and isn't [hidden](#hidden-paths) turns up in the newest 15 minutes of any of the logs (`unhidden/1h` for an hour) |
 | `cost>2/h` | a load balancer, distribution, transit gateway or other line of the [cost estimate](#what-the-traffic-cost-on-aws) is over $2 an hour over the newest hour of logs (`cost>2/h/30m` for 30 minutes) |
@@ -454,8 +459,9 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   finds more while it fires. A client counts as new again after a day
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
-- `exposed`, `attacks`, `guessed`, `walking` and `bulk` work the same way: each
-  tells once of a client (for `exposed`, a path), names the first three, and
+- `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`,
+  `groups` and `countries` work the same way: each tells once of a client (or a
+  path, a group, a country), names the first three, and
   counts it as new again after a day without it. Give another window after a
   slash (`walking/6h`, `exposed/1h`). A scanner is news every day; these say
   that something was given out:
@@ -466,6 +472,10 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   Alert guessed: 1 new login that worked after many failed: 192.0.2.44 (120 failed logins, then 1 worked), in the newest 1 h of logs in alb_logs
   Alert walking: 1 new client walking through records: 198.51.100.77 (90 different records in `/api/orders/{n}`, 84 opened, 100% in order), in the newest 1 h of logs in alb_logs
   Alert bulk: 1 new client taking far more than the others: 198.51.100.88 (241 MB, a busy client under 1 MB), in the newest 1 h of logs in alb_logs
+  Alert traps: 1 new client that asked for a trap path: 203.0.113.210 (`/old-admin/login`), in the newest 15 min of logs in alb_logs
+  Alert steady: 1 new client at a steady pace for hours: 198.51.100.111 (95 different pages, one every 2 min, for 3.1 hours), in the newest 6 h of logs in alb_logs
+  Alert groups: 1 new group of clients acting together: 198.51.100.0/24 (16 clients, 160 different records, such as `/api/invoices/{n}`), in the newest 6 h of logs in alb_logs
+  Alert countries:logins: 1 new country you don't serve that someone logged in from: Germany (1 of 1 login worked, most from 3.120.0.10), in the newest 1 h of logs in alb_logs
   ```
 
   What each goes by is under
@@ -517,7 +527,7 @@ The route is a path as the dashboard's Paths list shows it: one of your
 (`/orders/{n}`). One the dashboard never shows is refused at start, with
 what it shows instead (`/orders/7` is `/orders/{n}`). The window still ends
 at the table's newest log entry, and a rate or percentile still needs 20 of
-the route's requests in it. `stale`, `suspects` and the five after it in the
+the route's requests in it. `stale`, `suspects` and the ten after it in the
 table are about all the requests, so they take no route. (`Alert /checkout p95>500ms: p95 1.21 s, over 500 ms
 (84 timed requests to /checkout in the newest 5 min of logs) in alb_logs`)
 To watch one load balancer or one source, see
@@ -636,9 +646,9 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
   of messages that are new to the part, and
   [`cost`](#an-alert-on-cost) takes a `group` or a `source`
   (`group=app/web/50dc6c495c0c9188 cost>2/h`).
-- `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk` and `newpaths`
-  watch every client and path of a table, and `unhidden` all the logs, so they
-  take no part.
+- `suspects`, `newpaths`, and the rules from `exposed` to `countries:logins` in
+  the table above watch every client and path of a table, and `unhidden` all the
+  logs, so they take no part.
 - With several kinds of HTTP log, a rule for a load balancer or a source is
   only checked on the tables it is in. A name that isn't in the logs isn't an
   error, as a function may not have run yet, but local-athena warns of it at
@@ -1189,8 +1199,9 @@ Here a 2% threshold would have paged all week (the sample runs at about 3%
   tested as its fast and slow burn alerts.
   So can the rules for other logs (`cloudtrail denied>20`, `cloudwatch
   newerrors`, `waf anomaly`); `findings` and `newerrors` are checked as
-  `suspects` is, and so are `exposed`, `attacks`, `guessed`, `walking` and
-  `bulk`.
+  `suspects` is, and so are `exposed`, `attacks`, `guessed`, `walking`, `bulk`,
+  `traps`, `groups` and `countries`. `steady` is checked over windows that
+  overlap by half, as what it looks for goes on for hours.
 - Percentiles are worked out from a fine histogram, within 1% of the exact
   figure. `anomaly` rules are checked as each 5 minutes of logs closes,
   against the same normal ranges a live check reads. `suspects` is checked
@@ -1958,6 +1969,12 @@ It opens on the **Dashboard**, built for "what just happened?":
   one patient, document or order after another; and those that take far more
   than the rest. A client in them is a suspicious client too. See
   [What got through, and who takes too much](#what-got-through-and-who-takes-too-much).
+- **Slow, steady bots** and **Groups acting together**: clients that stay under
+  every limit, by going slowly or by sharing the work. See
+  [Slow bots and groups](#slow-bots-and-groups-of-addresses).
+- **Trap paths** and **Unexpected countries**, once you say which
+  [paths nobody would open](#trap-paths) and which
+  [countries you serve](#unexpected-countries).
 - **Attack attempts**, **Login abuse** and **Secrets and personal data in
   URLs**: requests carrying SQL injection, cross-site scripting, Log4Shell
   and the like (any that got a 2xx or a 5xx first), clients guessing
@@ -3457,9 +3474,10 @@ path (`/patients/1017`, `/documents/{uuid}/pdf`) or in a parameter
 after the other (up to 5 apart), or when it asked for 10 times as many as a
 busy client does. When nobody else opened that kind at all, in a quiet hour, and
 the order can't tell, it takes 60. Asking again for the same record doesn't
-count, nor do a page's files or the pages of a list (`/items/page/7`). The rows
-have how many it asked for and got, and what share came in order. The alert is
-`walking`.
+count, nor do a page's files, the pages of a list (`/items/page/7`) or uploads
+(POST, PUT and PATCH), as a device that sends in its recordings takes nothing.
+The rows have how many it asked for and got, and what share came in order. The
+alert is `walking`.
 
 **Bulk downloads** lists the clients that took 10 times what a busy client did,
 or more: 100 MB or more of data, or 100 or more different files and pages. The
@@ -3473,6 +3491,123 @@ logs, a proxy's address say, there is nobody to compare with. Verified crawlers
 aren't listed, when their [lists](#fake-crawlers-and-cloud-addresses) are here.
 
 These work when paths are [hidden](#counting-hidden-records) too.
+
+### Slow bots and groups of addresses
+
+The checks above look for one client that does a lot. These two look for those
+that keep under that, by taking their time or by sharing the work.
+
+<a id="slow-steady-bots"></a>**Slow, steady bots** lists clients that opened one
+new page or record after another at an even pace: 60 or more, over two hours or
+more. People pause for three seconds on one page and ten minutes on the next. A
+program that waits between requests, even for a time it picks at random, keeps
+within a narrow band. The rows have how many pages, the usual pause (*every s*),
+how far half of the pauses are from it (*vary %*) and for how many hours. Such a
+client is a [suspicious client](#the-browser-ui) too. The alert is `steady`.
+
+Only the first request for each page or record counts, so a dashboard left open
+that asks for the same thing every 30 seconds isn't one, nor is an uptime
+monitor. Uploads don't count either, as a device that sends what it recorded
+every few minutes is steady by design. A program whose pauses do vary as much as
+a person's isn't found this way.
+
+<a id="groups-acting-together"></a>**Groups acting together** puts clients
+together by the network they are in (a /24, or a /48 of IPv6) and by the exact
+user agent they share, and counts only those that did too little to be flagged
+alone:
+
+| What they did | A network is listed from | A user agent from |
+|---|---|---|
+| **failed logins**: fewer than 10 each | 5 clients, 30 in all, 80% of those they tried | (see [Login abuse](#attacks-logins-and-secrets-in-urls)) |
+| **probes**: one or two each for `/.env`, `/wp-login.php` and the like | 5 clients, 10 in all | 10 clients, 20 in all |
+| **4xx answers** to anything else: under 20 requests each, half or more of them 4xx | 5 clients and half of all in it, 100 in all | 10 clients and half of all that have it, 100 in all |
+| **different records**: under 30 of a kind each | 5 clients, 100 in all, 10 times what a busy network opened (or of a kind no other did, with more than 5 networks in the logs) | |
+
+Click a row to see all that the group did: the dashboard then shows the network's
+clients, or the user agent's, and the row itself can be gone, with no others left
+to compare with. In a link or a filter, a client can be a network
+too: `198.51.100.0/24`. The alert is `groups`; it names a network, but not a user
+agent, which is the clients' own words.
+
+An office, a clinic or a mobile carrier can have many people behind one network,
+so a group isn't among the suspicious clients and the blocklist doesn't take it
+in. Look at it first. Bots spread over many networks that share a common
+browser's user agent, and only read pages, can't be told from people here.
+
+In SQL, two functions do the grouping:
+
+| Function | Returns |
+|---|---|
+| `ip_network(ip)` | the network an address is in: its /24, or for IPv6 its /48 |
+| `ip_in(ip, network)` | whether the address is in the network, such as `10.0.0.0/8` |
+
+```sql
+SELECT ip_network(client_ip) AS network, count(DISTINCT client_ip) AS clients, count(*) AS requests
+FROM alb_logs
+GROUP BY 1 ORDER BY 2 DESC LIMIT 20;
+```
+
+### Trap paths
+
+Name a few paths that nothing on your site links to and nobody would open, such as
+an old admin page's. Whoever asks for one is looking around, so one request is
+enough:
+
+```bash
+local-athena ./logs --trap-paths '/old-admin/*,/staff-only'
+```
+
+Each is exact, or ends in `*` for every path under it; upper and lower case and a
+`/` at the end make no difference. A client that asks for one is a
+[suspicious client](#the-browser-ui) at once, so the blocklist takes it in, and
+**Trap paths** lists who asked for what, and how many got a 2xx. The alert is
+`traps`. With [Docker Compose](#docker-compose), set `TRAP_PATHS`.
+
+To catch more than guesses, put one in `robots.txt`: crawlers that keep to the
+rules stay away from it, and those that read it for ideas don't.
+
+```text
+User-agent: *
+Disallow: /staff-only
+```
+
+Your site doesn't have to answer them: a 404 is in the log all the same. A trap
+path can't be one that is [hidden](#hidden-paths), since requests for it would
+read like all the others there; local-athena says so when it starts.
+[Known-good clients](#known-good-clients-allowlist), your own security scanner
+say, and verified crawlers aren't listed.
+
+### Unexpected countries
+
+If you serve one country, or a few, say which. Then requests and logins from
+everywhere else get a list of their own:
+
+```bash
+local-athena geoip download            # once: where addresses are
+local-athena ./logs --countries US,CA
+```
+
+**Unexpected countries** has, for each other country, how many requests and clients
+came from it, how many were answered 2xx, how many logins were tried and how many
+worked, and the client that logged in or sent most. A country where a login worked
+comes first. There are two alerts: `countries` when one is answered 2xx, and
+`countries:logins` when someone logs in from one, which is the quieter of the two.
+With [Docker Compose](#docker-compose), set `COUNTRIES`.
+
+The codes are the two-letter ones of ISO 3166 (`GB`, not `UK`). The addresses are
+looked up in the [GeoIP](#where-clients-are-geoip) database on this machine, and
+nothing is sent anywhere. With either alert and no such database, local-athena
+says so and stops, rather than watch for what it can't see. Three things to know:
+
+- An address whose country isn't known, such as a private one, isn't listed.
+- A VPN, a cloud server or a mobile carrier can be in another country than the
+  person using it. Someone who is travelling is a person all the same, so these
+  clients aren't among the suspicious ones, and the blocklist doesn't take them in.
+- A login counts as one that worked when it was answered 2xx, 302 or 303. Some
+  forms send a wrong password on to a page too, and then count.
+
+With [client addresses hidden](#hidden-text-and-addresses), their countries can't be
+told, and the panel says so.
 
 ### Hidden paths
 
@@ -4042,10 +4177,11 @@ on your [allowlist](#known-good-clients-allowlist) are left out too.
 
 Your own office, NAT gateways, uptime monitors, load tests and real crawlers
 can look like scanners. An allowlist names them, so they stay out of the
-**security views** only: the Suspicious clients, What got through, Record
-walking, Bulk downloads, Attack attempts and Login abuse panels, the blocklist,
-the `suspects`, `exposed`, `attacks`, `guessed`, `walking` and `bulk` alerts and
-the daily digest.
+**security views** only: the Suspicious clients, What got through, Trap paths,
+Groups acting together, Record walking, Bulk downloads, Slow, steady bots,
+Unexpected countries, Attack attempts and Login abuse panels, the blocklist, the
+`suspects` alert and those from `exposed` to `countries:logins` in the
+[table of rules](#alerts), and the daily digest.
 Everywhere else (traffic, latency, errors, the other alerts, the URL
 secrets panel, objectives) their requests count as before.
 
@@ -5282,6 +5418,8 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits) and [servers of yours that connect to such addresses](#your-servers-and-known-bad-addresses); `off` to disable |
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` and `guessed` alert rules |
+| `--trap-paths` | | [paths nobody would open](#trap-paths), comma-separated, each exact or ending in `*` for the paths under it: whoever asks for one is a suspicious client, with a panel and the `traps` alert rule |
+| `--countries` | | the [countries you serve](#unexpected-countries), as two-letter codes (`US,CA`): requests and logins from others get a panel and the `countries` and `countries:logins` alert rules; needs `geoip download` |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, what got through, record walking, bulk downloads, attack attempts, login abuse, the blocklist, their alerts, the digest) leave out; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to turn it off |

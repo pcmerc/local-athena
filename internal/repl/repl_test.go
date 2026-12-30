@@ -274,7 +274,7 @@ func TestFunctionsWithLists(t *testing.T) {
 	if err := r.RunScript(context.Background(), strings.NewReader(".functions\n")); err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range []string{"fake_bot(user_agent, ip)\t", "ip_known_bad(ip)\t", "is_tor(ip)\t"} {
+	for _, w := range []string{"fake_bot(user_agent, ip)\t", "ip_known_bad(ip)\t", "is_tor(ip)\t", "ip_network(ip)\t", "ip_in(ip, network)\t", "attack_kinds(url, user_agent)\t"} {
 		if !strings.Contains(out.String(), w) {
 			t.Errorf("no %q in:\n%s", w, out.String())
 		}

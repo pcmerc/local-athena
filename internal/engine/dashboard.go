@@ -343,6 +343,10 @@ type Dashboard struct {
 	// allowlisted panel counts the requests and clients it covers in the
 	// range, which the suspicious clients panel leaves out.
 	Allowlist *AllowlistState `json:"allowlist,omitempty"`
+	// Traps and Countries: how the trap paths and the countries served
+	// stand, when some are set.
+	Traps     *TrapState      `json:"traps,omitempty"`
+	Countries *CountriesState `json:"countries_served,omitempty"`
 }
 
 // The TLS panels. oldTLS: versions browsers and AWS's current policies no
@@ -600,7 +604,7 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo, routed bool
 		w = append(w, d.Target+" = "+lit(f.Target))
 	}
 	if f.ClientIP != "" {
-		w = append(w, d.Client+" = "+lit(f.ClientIP))
+		w = append(w, clientWhere(table, d.Client, f.ClientIP, lit))
 	}
 	if f.UserAgent != "" {
 		w = append(w, "coalesce("+d.UserAgent+", '') = "+lit(f.UserAgent))
@@ -829,7 +833,7 @@ type PanelUpdate struct {
 // listPanels are the dashboard's lists, in the order the page shows them.
 // A stream sends them after the figures and charts.
 var listPanels = []string{"changes", "app_errors", "errors", "paths", "targets", "slow_paths", "time_paths", "new_paths",
-	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "got_in", "walks", "bulk", "attacks", "logins", "url_secrets",
+	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "got_in", "traps", "together", "walks", "bulk", "steady", "abroad", "attacks", "logins", "url_secrets",
 	"tls", "tls_policy", "tls_clients", "requests"}
 
 // listWorkers: how many lists a stream runs at once. Each query uses every
@@ -1268,6 +1272,14 @@ LIMIT 10`)
 	queries["got_in"] = q(gotInSQL(spec, e.loginSQL(tbl), taking))
 	queries["walks"] = q(walksSQL(taking) + top(walksOrder, takingLimit))
 	queries["bulk"] = q(bulkSQL(taking) + top(bulkOrder, takingLimit))
+	queries["steady"] = q(steadySQL(taking) + top(steadyOrder, takingLimit))
+	queries["together"] = q(groupsSQL(e.loginSQL(tbl), taking) + top(groupsOrder, takingLimit))
+	if s := e.trapSQL(); s != "" {
+		queries["traps"] = q(trapsSQL(s, taking) + top(trapsOrder, takingLimit))
+	}
+	if e.abroad() == nil {
+		queries["abroad"] = q(abroadSQL(e.opts.Countries, gotSQL(spec), e.loginSQL(tbl), taking) + top(abroadOrder, takingLimit))
+	}
 	if so.allow != nil {
 		queries["allowlisted"] = q(allowedSQL(so.allow))
 	}
@@ -1452,6 +1464,7 @@ LIMIT 50`)
 		d.Side = side.info
 	}
 	d.Allowlist = e.allowState(req.ShowKnown)
+	d.Traps, d.Countries = e.trapState(), e.countriesState()
 	// The lists, in the page's order; the rest are the figures and charts.
 	var core, lists []dashQuery
 	for _, name := range listPanels {

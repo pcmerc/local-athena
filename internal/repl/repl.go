@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -309,6 +310,13 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 			}
 			fmt.Fprintf(r.out, "%s%s\t%s\n", f.Name, args, f.Doc)
 		}
+		for _, f := range info.NetFunctions {
+			args := "(ip)"
+			if f.Name == "ip_in" {
+				args = "(ip, network)"
+			}
+			fmt.Fprintf(r.out, "%s%s\t%s\n", f.Name, args, f.Doc)
+		}
 		if info.IPRanges != nil {
 			for _, f := range info.IPRanges.Functions {
 				args := "(ip)"
@@ -505,7 +513,7 @@ func (r *REPL) completer(ctx context.Context) liner.WordCompleter {
 	}
 	info := r.Engine.Info()
 	words = append(words, info.Functions...)
-	for _, f := range info.SecurityFunctions {
+	for _, f := range slices.Concat(info.SecurityFunctions, info.NetFunctions) {
 		words = append(words, f.Name)
 	}
 	if info.GeoIP != nil {

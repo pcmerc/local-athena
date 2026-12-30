@@ -192,7 +192,7 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 		}
 	}
 	if !ok && e.opts.Redactor != nil && redact.LabelRe.MatchString(req.Client) &&
-		(strings.HasPrefix(req.Client, "client-") || strings.HasPrefix(req.Client, "ip-")) && !strings.Contains(req.Client, ":") {
+		(strings.HasPrefix(req.Client, "client-") || strings.HasPrefix(req.Client, "ip-")) && !strings.ContainsAny(req.Client, ":/") {
 		// A redacted link's address: its label, turned back here.
 		role, lo, hi := redact.Client, minDashTime, maxDashTime
 		if strings.HasPrefix(req.Client, "ip-") {
