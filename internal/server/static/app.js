@@ -607,7 +607,7 @@
   // mine: something with this author is the caller's to change: everything
   // is the owner's; a teammate's own things are theirs.
   const mine = (author) => !info || !info.me || author === info.me.name;
-  const RIGHTS = { sql: "run their own SQL", notes: "add timeline notes", queries: "save queries for everyone", whois: "look up an address (whois, AbuseIPDB)" };
+  const RIGHTS = { sql: "run their own SQL", notes: "add timeline notes", queries: "save queries for everyone", whois: "look up or report an address (whois, AbuseIPDB)" };
   function showMe() {
     const me = $("me");
     me.classList.toggle("hidden", !info.me);
@@ -4315,7 +4315,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (whoisCol) {
         // CloudTrail names an AWS service where it made the call: no address.
         const ip = p.ip ? String(p.ip(res, r) || "") : key === "client_ip" && value != null && value !== "" && !/\.amazonaws\.com$|^AWS Internal$/.test(value) ? String(value) : "";
-        tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...lookupButtons(ip)] : [])));
+        tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...lookupButtons(ip), ...(p.id === "suspects" ? reportButtons(ip) : [])] : [])));
       }
       if (p.mark) p.mark(tr, res, r);
       body.append(tr);
@@ -5975,7 +5975,137 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const when = new Date(r.fetched).toLocaleString();
     body.replaceChildren(dl,
       el("p", { class: "muted", text: `From ${r.registry}, ${r.cached ? "kept from a lookup at " + when : "at " + when}. ` +
-        "What a registry says is what the holder told it; the abuse contact is where to report what this address did." }));
+        "What a registry says is what the holder told it; the abuse contact is where to report what this address did." }),
+      el("p", {}, ...reportButtons(r.ip, "btn small", "Write an abuse report…")));
+  }
+
+  // An abuse report: a mail to the abuse contact of the network an address
+  // is in, about what it did here. The server gathers the evidence and
+  // writes it, with everything out that is nobody else's business; here it
+  // is read, changed and copied, saved for a mail program or, by whoever runs
+  // local-athena, sent. Nothing is sent without the click that says so.
+  const reportButtons = (ip, cls = "btn ghost tiny", text = "Report…") => {
+    if (isLabel(ip) || !can("whois")) return [];
+    const b = el("button", { class: cls, type: "button", text, title: `Write to the abuse contact of ${ip}'s network about what it did here: you read it first, and nothing is sent by itself` });
+    b.addEventListener("click", (e) => { e.stopPropagation(); if (whoisDlg.open) whoisDlg.close(); openReport(ip); });
+    return [b];
+  };
+  const abuseDlg = $("abuse-dlg");
+  $("abuse-close").addEventListener("click", () => abuseDlg.close());
+  let abuseSeq = 0;
+  async function openReport(ip, opts = {}) {
+    const body = $("abuse-body"), seq = ++abuseSeq;
+    $("abuse-title").textContent = `Report ${ip}`;
+    body.replaceChildren(el("p", { class: "muted", role: "status", text: `Gathering what ${ip} did, and looking up who holds it…` }));
+    if (!abuseDlg.open) abuseDlg.showModal();
+    let r;
+    try {
+      r = await api("/api/abuse/draft", { client: ip, sites: !!opts.sites, ...(opts.range || {}) });
+    } catch (e) {
+      if (seq !== abuseSeq) return;
+      body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }),
+        ...(opts.range ? [el("p", {}, el("button", { class: "btn small", type: "button", text: "Look in all of the logs", onclick: () => openReport(ip, { ...opts, range: null }) }))] : []));
+      return;
+    }
+    if (seq === abuseSeq) renderReport(ip, opts, r);
+  }
+
+  function renderReport(ip, opts, r) {
+    const out = [];
+    for (const x of r.reported) out.push(el("div", { class: "dlg-warn", text: `${x.by ? x.by + " noted" : "Noted"} on ${new Date(x.at).toLocaleString()}: ${x.label}.` }));
+    if (r.notes.length) out.push(el("div", { class: "dlg-warn" }, el("b", { text: "For you, and not in the report:" }), el("ul", { class: "abuse-notes" }, ...r.notes.map((t) => el("li", { text: t })))));
+
+    // Which of the logs it covers, and whether it names your sites.
+    const changed = () => subject.value !== r.subject || text.value !== r.text;
+    const again = (o) => {
+      if (changed() && !window.confirm("Write the report again? What you changed in it is lost.")) return false;
+      openReport(ip, { ...opts, ...o });
+      return true;
+    };
+    const shown = dashData && dashData.from && dashData.to ? { from: dashData.from, to: dashData.to } : opts.range;
+    const when = el("select", { "aria-label": "Which of the logs" }, el("option", { value: "all", text: "All of the logs" }),
+      ...(shown ? [el("option", { value: "range", text: `The dashboard's range: ${rangeText(parseTs(shown.from), parseTs(shown.to))}` })] : []));
+    when.value = opts.range ? "range" : "all";
+    when.addEventListener("change", () => { if (!again({ range: when.value === "range" ? shown : null })) when.value = opts.range ? "range" : "all"; });
+    const sites = el("input", { type: "checkbox" });
+    sites.checked = !!opts.sites;
+    sites.addEventListener("change", () => { if (!again({ sites: sites.checked })) sites.checked = !!opts.sites; });
+    out.push(el("div", { class: "abuse-opts" }, when, el("label", { class: "check", title: "The host names it asked for: some abuse desks want them, and they say whose logs these are" }, sites, " Name the sites it attacked")));
+
+    const to = r.to.length > 1 ? el("select", { id: "abuse-to" }, ...r.to.map((a) => el("option", { value: a, text: a }))) :
+      el("output", { id: "abuse-to", class: "mono", text: r.to[0] || "nobody known" });
+    const toWho = () => (r.to.length > 1 ? to.value : r.to[0] || "");
+    const subject = el("input", { type: "text", id: "abuse-subject", maxlength: "200", spellcheck: "false", autocomplete: "off" });
+    subject.value = r.subject;
+    const text = el("textarea", { id: "abuse-text", rows: "20", spellcheck: "false", "aria-label": "The report" });
+    text.value = r.text;
+    out.push(el("div", { class: "abuse-form" }, el("label", { for: "abuse-to", text: "To" }), el("div", {}, to, r.holder ? el("span", { class: "muted", text: ` ${r.holder}` }) : ""),
+      el("label", { for: "abuse-subject", text: "Subject" }), subject), text);
+    if (r.no_contact) out.push(el("p", { class: "muted", text: `Who to write to isn't known: ${sentence(r.no_contact)}` }));
+    if (r.unsigned) out.push(el("p", { class: "muted" }, "Put your name and how to reach you in place of ", el("code", { text: r.unsigned }), ". To have it there from now on, start local-athena with ", el("code", { text: "--abuse-contact" }), "."));
+    out.push(el("p", { class: "muted", text: "It says what the address tried and never whether it worked. Of paths it shows what scanners look for and everyday words; {masked} stands for the rest, as that can be somebody's name or number. Read it before it goes out all the same." }));
+
+    const status = el("p", { class: "abuse-status", role: "status" });
+    const say = (t, bad) => { status.textContent = t; status.classList.toggle("bad", !!bad); };
+    const letter = () => ({ client: r.client, to: toWho(), subject: subject.value, text: text.value });
+    const btns = el("div", { class: "abuse-btns" });
+    // A report sent from elsewhere is noted by hand, once there is one.
+    const noteIt = el("button", { class: "btn ghost small hidden", type: "button", text: "I sent it: note that", title: "Adds a note to the dashboard's timeline, which the next report on this address mentions" });
+    noteIt.addEventListener("click", async () => {
+      noteIt.disabled = true;
+      try {
+        await api("/api/abuse/note", { client: r.client, to: toWho() });
+        noteIt.classList.add("hidden");
+        say("Noted on the timeline.");
+      } catch (e) { say(sentence(e.message), true); }
+      noteIt.disabled = false;
+    });
+    const offerNote = () => { if (r.can_note) noteIt.classList.remove("hidden"); };
+    const copy = el("button", { class: "btn small", type: "button", text: "Copy", title: "Copy the text, to paste into a mail or an abuse form" });
+    copy.addEventListener("click", async () => { await copyText(copy, text.value, "Copy the report:"); offerNote(); });
+    const save = el("button", { class: "btn small", type: "button", text: "Save as a mail", title: "A file (.eml) that opens in your mail program, ready to send from there" });
+    save.addEventListener("click", async () => {
+      try {
+        const f = await api("/api/abuse/file", letter());
+        download(f.name, "message/rfc822", f.mail);
+        offerNote();
+      } catch (e) { say(sentence(e.message), true); }
+    });
+    btns.append(copy, save, noteIt);
+    if (r.can_send && r.to.length) {
+      const ask = el("div", { class: "abuse-ask hidden" });
+      const send = el("button", { class: "btn primary small", type: "button", text: "Send…" });
+      send.addEventListener("click", () => {
+        if (r.unsigned && text.value.includes(r.unsigned)) { say(`Say who you are first: put your name and how to reach you in place of ${r.unsigned}`, true); text.focus(); return; }
+        const l = letter();
+        const now = el("button", { class: "btn primary small", type: "button", text: "Send it now" });
+        const no = el("button", { class: "btn ghost small", type: "button", text: "Don't send" });
+        const done = () => { ask.classList.add("hidden"); for (const x of [subject, text, to, send, when, sites]) x.disabled = false; };
+        no.addEventListener("click", () => { done(); send.focus(); });
+        now.addEventListener("click", async () => {
+          now.disabled = no.disabled = true;
+          say("Sending…");
+          try {
+            const s = await api("/api/abuse/send", l);
+            done();
+            send.disabled = true;
+            say(`Sent to ${s.to}.` + (s.noted ? " It is noted on the timeline." : ""));
+          } catch (e) { done(); say(sentence(e.message), true); }
+        });
+        // What is asked about is what is sent: nothing changes meanwhile.
+        for (const x of [subject, text, to, send, when, sites]) x.disabled = true;
+        ask.replaceChildren(el("span", { text: `Send this to ${l.to}${r.holder ? ` (${r.holder})` : ""}? It comes from ${r.from}, and ${r.copy_to} gets a copy.` }), now, no);
+        ask.classList.remove("hidden");
+        say("");
+        no.focus();
+      });
+      btns.append(send);
+      out.push(btns, ask, status);
+    } else {
+      out.push(btns, status);
+      if (isOwner() && !r.can_send) out.push(el("p", { class: "muted" }, "To send it from here, set up the mail server that alerts use (", el("code", { text: "LOCAL_ATHENA_SMTP_HOST" }), ")."));
+    }
+    $("abuse-body").replaceChildren(...out);
   }
 
   // What AbuseIPDB said of the addresses asked about on this page: a row of
@@ -7804,7 +7934,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // What the address is.
     const who = [d.geo ? geoText(d.geo) : "", d.cloud, d.crawler && `a ${d.crawler} crawler address`, d.tor && "a Tor exit"].filter(Boolean).join(" · ");
     const head = tracePanel(`Client ${d.client}`, who);
-    head.querySelector(".panel-head").append(...lookupButtons(d.client, "btn ghost small"));
+    head.querySelector(".panel-head").append(...lookupButtons(d.client, "btn ghost small"), ...reportButtons(d.client, "btn ghost small"));
     if (d.bad) head.append(el("p", { class: "trace-warn", role: "note", text: `On a known-bad list: ${d.bad}.` }));
     for (const f of d.findings || []) head.append(clientFindings(f));
     if (d.allowlisted) head.append(el("p", { class: "panel-hint", text: `On the allowlist (line ${d.allowlisted})${d.allow_some ? ", for some of its requests" : ""}: the security panels leave it out.` }));

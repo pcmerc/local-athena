@@ -81,9 +81,53 @@ const (
 	UAPrefilter = `\$\{|\(\s*\)\s*\{`
 )
 
+// A Hit is an attack found in a request, and the text that gives it away:
+// what the rule matched, decoded and in small letters, not what is around
+// it.
+type Hit struct{ Kind, Text string }
+
+// callback is Log4Shell's text to its end, with where it calls: the
+// attacker's own server.
+var callback = regexp.MustCompile(`\$\{[^\s&"'<>]{0,160}`)
+
+// Hits are what Find finds, with the text of each.
+func Hits(rawURL, ua string) []Hit {
+	texts := map[string]string{}
+	find(rawURL, ua, func(kind string, re *regexp.Regexp, s string) {
+		if texts[kind] != "" {
+			return
+		}
+		at := re.FindStringIndex(s)
+		texts[kind] = s[at[0]:at[1]]
+		if kind == Log4Shell {
+			texts[kind] = callback.FindString(s[at[0]:])
+		}
+	})
+	var out []Hit
+	for _, k := range Kinds {
+		if t, ok := texts[k]; ok {
+			out = append(out, Hit{k, t})
+		}
+	}
+	return out
+}
+
 // Find returns the kinds of attack in the request's URL and user agent,
 // each once, in the order of Kinds.
 func Find(rawURL, ua string) []string {
+	found := map[string]bool{}
+	find(rawURL, ua, func(kind string, _ *regexp.Regexp, _ string) { found[kind] = true })
+	var out []string
+	for _, k := range Kinds {
+		if found[k] {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// find calls hit for each rule that matches, with the text it does in.
+func find(rawURL, ua string, hit func(kind string, re *regexp.Regexp, s string)) {
 	if len(rawURL) > MaxInput {
 		rawURL = rawURL[:MaxInput]
 	}
@@ -92,22 +136,16 @@ func Find(rawURL, ua string) []string {
 	}
 	u := normalize(rawURL)
 	a := normalize(ua)
-	found := map[string]bool{}
 	for _, r := range rules {
-		if r.re.MatchString(u) || (r.ua && r.re.MatchString(a)) {
-			found[r.kind] = true
+		if r.re.MatchString(u) {
+			hit(r.kind, r.re, u)
+		} else if r.ua && r.re.MatchString(a) {
+			hit(r.kind, r.re, a)
 		}
 	}
-	if crlf.MatchString(strings.ToLower(rawURL)) {
-		found[CRLF] = true
+	if low := strings.ToLower(rawURL); crlf.MatchString(low) {
+		hit(CRLF, crlf, low)
 	}
-	var out []string
-	for _, k := range Kinds {
-		if found[k] {
-			out = append(out, k)
-		}
-	}
-	return out
 }
 
 // normalize decodes s as a URL is, up to three times (for payloads

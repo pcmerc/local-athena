@@ -38,7 +38,8 @@ the reports kept for alerts; --can gives more, as some of:
   queries  save queries everyone sees, and change or delete their own
   whois    look up who holds a client's address, which sends the address
            to its internet registry; and with --abuseipdb-key what is
-           reported of it, which sends it to AbuseIPDB
+           reported of it, which sends it to AbuseIPDB; and write an abuse
+           report on it, which only you can send from here
 
 or all (the default) or view (none). Someone added before a right existed
 keeps the rights they had: team rights NAME --can all gives the new one. Reloading the logs, the Ask box and
@@ -229,7 +230,7 @@ func runTeam(args []string, w io.Writer) error {
 // rightsText says what someone with rights can do.
 func rightsText(rights []string) string {
 	words := map[string]string{team.SQL: "run their own SQL", team.Notes: "add timeline notes", team.Queries: "save queries for everyone",
-		team.Whois: "look up an address (whois, AbuseIPDB)"}
+		team.Whois: "look up or report an address (whois, AbuseIPDB)"}
 	parts := []string{"see the dashboards"}
 	for _, r := range rights {
 		parts = append(parts, words[r])

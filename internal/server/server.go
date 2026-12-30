@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/mail"
 	"os"
 	"slices"
 	"strconv"
@@ -30,6 +31,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/iplookup"
 	"github.com/pcmerc/local-athena/internal/kept"
+	"github.com/pcmerc/local-athena/internal/notify"
 	"github.com/pcmerc/local-athena/internal/queries"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/sso"
@@ -79,6 +81,12 @@ type Server struct {
 	// AbuseIPDB asks AbuseIPDB about a client's address, on request; nil
 	// without an API key for it (--abuseipdb-key).
 	AbuseIPDB *abuseipdb.Client
+	// Mailer sends the owner's abuse reports; nil without a mail server.
+	// AbuseContact is who they are from (--abuse-contact); nil if it isn't
+	// said.
+	Mailer       *notify.Mailer
+	AbuseContact *mail.Address
+	abuseMail    abuseMail
 	// ParseKeep reads a --keep as the command line does (an age, a size,
 	// or both), for the owner's Preview a --keep; nil turns it off.
 	ParseKeep func(string) (age time.Duration, bytes int64, err error)
@@ -288,6 +296,11 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/digest", s.api(anyone, s.digest))
 	mux.HandleFunc("POST /api/whois", s.api(canWhois, s.whoisLookup))
 	mux.HandleFunc("POST /api/abuseipdb", s.api(canWhois, s.abuseLookup))
+	mux.HandleFunc("POST /api/abuse/draft", s.api(canWhois, s.abuseDraft))
+	mux.HandleFunc("POST /api/abuse/file", s.api(canWhois, s.abuseFile))
+	mux.HandleFunc("POST /api/abuse/note", s.api(canNotes, s.abuseNote))
+	// It goes out in the owner's name.
+	mux.HandleFunc("POST /api/abuse/send", s.api(ownerOnly, s.abuseSend))
 	mux.HandleFunc("POST /api/curl", s.api(anyone, s.curl))
 	mux.HandleFunc("POST /api/redact", s.api(anyone, s.redact))
 	// A replay script holds a range's paths and user agents in bulk: as SQL
