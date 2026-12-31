@@ -291,3 +291,49 @@ func TestEventNotes(t *testing.T) {
 		t.Fatalf("bad note by hand: %+v", evs)
 	}
 }
+
+// What another local-athena saves next to this one is neither lost nor
+// overwritten: the abuse command notes a report while the web UI is open.
+func TestEventsOfAnother(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "a.log.gz"), changeLine(time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC), "192.0.2.1", "curl/8", "10.0.0.1:80", "/", 200, 0.01))
+	o := Options{Source: dir, EventsPath: filepath.Join(t.TempDir(), "events.json")}
+	labels := func(e *Engine) string {
+		var out []string
+		for _, ev := range e.Events(time.Time{}, time.Time{}, 0) {
+			out = append(out, ev.Label)
+		}
+		return strings.Join(out, ", ")
+	}
+	at := func(n int) time.Time { return time.Date(2026, 12, 10, 10, n, 0, 0, time.UTC) }
+	page, command := load(t, o), load(t, o)
+	if _, err := page.AddEvent(EventInput{Time: at(1), Label: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := command.AddEvent(EventInput{Time: at(2), Label: "two"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := page.AddEvent(EventInput{Time: at(3), Label: "three"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := labels(page); got != "one, two, three" {
+		t.Errorf("the page has %s", got)
+	}
+	if _, err := command.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := labels(command); got != "one, two, three" {
+		t.Errorf("after the next look at the logs the other has %s", got)
+	}
+	// One that can't be read any more isn't overwritten.
+	if err := os.WriteFile(o.EventsPath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := page.AddEvent(EventInput{Time: at(4), Label: "four"}); err == nil {
+		t.Error("a broken file was overwritten")
+	}
+	if b, err := os.ReadFile(o.EventsPath); err != nil || string(b) != "{" {
+		t.Errorf("%q %v", b, err)
+	}
+}

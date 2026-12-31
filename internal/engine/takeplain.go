@@ -98,7 +98,7 @@ func (e *Engine) takeEvents(path string) (int, error) {
 	}
 	n := len(all) - len(e.uiEvents)
 	if n > 0 && !e.opts.LeavePlain {
-		if err := saveEvents(e.opts.EventsPath, all, e.opts.EventsKey); err != nil {
+		if err := e.saveUIEvents(all); err != nil {
 			return 0, err
 		}
 		got, _, err := readEvents(e.opts.EventsPath, e.opts.EventsKey)

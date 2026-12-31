@@ -39,7 +39,8 @@ the reports kept for alerts; --can gives more, as some of:
   whois    look up who holds a client's address, which sends the address
            to its internet registry; and with --abuseipdb-key what is
            reported of it, which sends it to AbuseIPDB; and write an abuse
-           report on it, which only you can send from here
+           report on it, which only you can send from here, or publish
+           on AbuseIPDB
 
 or all (the default) or view (none). Someone added before a right existed
 keeps the rights they had: team rights NAME --can all gives the new one. Reloading the logs, the Ask box and

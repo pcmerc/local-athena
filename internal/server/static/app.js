@@ -4004,6 +4004,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // A limit is worked out from the logs of what an AWS WAF web ACL goes in
   // front of (openRate).
   const canRate = () => ["alb", "cloudfront", "waf"].includes(String(dashData && dashData.format).toLowerCase());
+  const UNBLOCK = { text: "Unblock…", title: "Which addresses on a block list you have in AWS these logs haven't seen for a while, and files to take them off", always: true, onclick: () => openUnblock() };
   const RATE = { text: "Rate limit…", title: "A limit that normal visitors to a page stay under, worked out from these logs, and the AWS WAF rule for it, which only counts at first: local-athena changes nothing in AWS", when: () => canRate(), onclick: () => openRate() };
   // On the fingerprints, one that counts by those.
   const RATE_PRINTS = { ...RATE, onclick: () => openRate(null, "", "fingerprint") };
@@ -4044,7 +4045,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "user_agents", title: "Top user agents", key: "user_agent", wide: true,
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
-      action: [RATE, { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
+      action: [RATE, { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() }, UNBLOCK,
         { text: "Reports sent", title: "The abuse reports that were sent, and what each address did since", always: true, when: () => can("whois"), onclick: () => openSent() }],
       hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, sent requests that could smuggle another past the load balancer, logged in after many failed logins, opened record after record, took far more than the others" + (dashData.traps ? ", asked for a trap path" : "") + " or kept an even pace for hours (see the lists below)" +
         (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + (dashData.guardduty ? ", and addresses GuardDuty or Security Hub names in a finding of the 30 days up to the range's last" : "") + riskHint + ". Click one to filter by it." +
@@ -4858,6 +4859,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     empty: () => "No known-bad address was connected to, or let in, in this range." });
   // Who looks for open ports, on the same boards.
   const scans = (stopped) => ({ id: "scans", title: "Port scans and sweeps", key: "client_ip", wide: true, bar: "turned_away", blank: ["side"],
+    action: [{ text: "Block…", title: "Files to block those from outside with AWS Network Firewall or a network ACL, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist(true) }, UNBLOCK],
     hint: () => `Addresses whose connections ${stopped} on 20 or more different ports (a port scan) or addresses (a sweep): somebody looking for one that opens. side: whether it is a private address, so one of yours, or outside. Anything open to the internet is scanned all day; a server of yours that scans was often broken into, so those come first. open_ports: how many it did reach. Late answers to your own connections aren't counted. Nor are the web addresses outside that a server of yours isn't let out to. Click one to see only its traffic.` + knownOut(),
     empty: () => "Nobody tried many ports or addresses in this range." });
   const BOARD_PANELS = {
@@ -6205,7 +6207,54 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       out.push(btns, status);
       if (isOwner() && !r.can_send) out.push(el("p", { class: "muted" }, "To send it from here, set up the mail server that alerts use (", el("code", { text: "LOCAL_ATHENA_SMTP_HOST" }), ")."));
     }
+    if (r.abuseipdb) out.push(listBox(r.abuseipdb, opts));
     $("abuse-body").replaceChildren(...out);
+  }
+
+  // The same for AbuseIPDB, where it is public: each report just as it is
+  // sent. It can't be changed here, as the server sends what it wrote.
+  function listBox(d, opts) {
+    const box = el("details", { class: "abuse-near" });
+    box.open = !!opts.listOpen;
+    box.addEventListener("toggle", () => (opts.listOpen = box.open));
+    const draw = (d, said) => {
+      const n = d.reports.length;
+      const status = el("p", { class: "abuse-status", role: "status" });
+      const ask = el("div", { class: "abuse-ask hidden" });
+      const send = el("button", { class: "btn small", type: "button", text: n > 1 ? `Report all ${n} to AbuseIPDB…` : "Report it to AbuseIPDB…" });
+      const now = el("button", { class: "btn primary small", type: "button", text: "Publish it now" });
+      const no = el("button", { class: "btn ghost small", type: "button", text: "Don't" });
+      no.addEventListener("click", () => { ask.classList.add("hidden"); send.disabled = false; send.focus(); });
+      send.addEventListener("click", () => { send.disabled = true; status.replaceChildren(); status.classList.remove("bad"); ask.classList.remove("hidden"); no.focus(); });
+      now.addEventListener("click", async () => {
+        now.disabled = no.disabled = true;
+        status.textContent = "Sending…";
+        let res;
+        try {
+          res = await api("/api/abuse/abuseipdb", { id: d.id });
+        } catch (e) {
+          now.disabled = no.disabled = send.disabled = false;
+          ask.classList.add("hidden");
+          status.classList.add("bad");
+          status.textContent = sentence(e.message);
+          return;
+        }
+        for (const x of res.results) if (x.sent) abuseSaid.delete(x.client);
+        const lines = res.results.map((x) => el("li", { class: x.sent ? "" : "bad", text: x.sent ? `${x.client}: reported. AbuseIPDB's score for it is now ${x.score} of 100.` : `${x.client}: not reported. ${sentence(x.error)}` }));
+        if (res.noted) lines.push(el("li", { text: "It is noted on the timeline." }));
+        const left = res.id ? d.reports.filter((r) => res.results.some((x) => !x.sent && x.client === r.client)) : [];
+        draw({ id: res.id, reports: left }, [...(said || []), ...lines]);
+      });
+      ask.append(el("span", { text: `Publish ${n > 1 ? `these ${n} reports` : "this report"} on abuseipdb.com, with your key's account? Everybody can read ${n > 1 ? "them" : "it"} there.` }), now, no);
+      const results = said ? [el("ul", { class: "abuse-said", role: "status" }, ...said)] : [];
+      box.replaceChildren(el("summary", { text: n ? "Report it to AbuseIPDB too" : "Reported to AbuseIPDB" }), ...results, ...(n ? [
+        el("p", { class: "muted", text: "AbuseIPDB shows its reports to everybody, and many firewalls go by them. So this says how often the address did what, and when, and has no path, host or name in it. This is all that is sent:" }),
+        ...d.reports.map((x) => el("div", { class: "abuse-pub" }, el("div", {}, el("b", { class: "mono", text: x.client }), ` ${x.categories.map((c) => c.name).join(", ")}; last at ${isoMin(new Date(x.at))} UTC`), el("div", { text: x.comment }))),
+        el("div", { class: "abuse-btns" }, send), ask, status] : []));
+      if (said) box.open = true;
+    };
+    draw(d);
+    return box;
   }
 
   // The reports that were sent, as the timeline has them, and whether each
@@ -6716,12 +6765,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
   }
 
-  function openBlocklist() {
+  // scans: on the boards of flows, those who scan for open ports.
+  function openBlocklist(scans) {
     const d = dashData, f = d.filter || dash.filter;
-    askBlocklist("Block the suspicious clients", "Collecting the suspicious clients…", "/api/blocklist", { table: d.table, from: d.from, to: d.to, filter: f }, (b) => {
+    const [one, many] = scans ? ["port scanner", "port scanners"] : ["suspicious client", "suspicious clients"];
+    askBlocklist(`Block the ${many}`, `Collecting the ${many}…`, "/api/blocklist", { table: d.table, from: d.from, to: d.to, filter: f }, (b) => {
       const filters = LINK_FILTERS.filter((k) => f[k]).map((k) => `${filterLabel(k).toLowerCase()} ${f[k]}`);
       const where = `${b.table}, ${rangeText(parseTs(b.from), parseTs(b.to))}${filters.length ? ", with " + filters.join(", ") : ""}`;
-      renderBlocklist(b, `from the ${fmtInt(b.suspects)} suspicious ${b.suspects === 1 ? "client" : "clients"} in ${where}`, `None of the ${fmtInt(b.suspects)} suspicious clients in ${where} can be blocked by address.`);
+      renderBlocklist(b, `from the ${plural(b.suspects, one, many)} in ${where}`, `None of the ${fmtInt(b.suspects)} ${many} in ${where} can be blocked by address.`);
     });
   }
 
@@ -6736,7 +6787,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const body = $("block-body");
     const n = b.ipv4.length + b.ipv6.length;
     const versions = [b.ipv4.length && `${fmtInt(b.ipv4.length)} IPv4`, b.ipv6.length && `${fmtInt(b.ipv6.length)} IPv6`].filter(Boolean).join(" and ");
-    const out = [el("p", { text: n ? `${fmtInt(n)} ${n === 1 ? "address" : "addresses"} (${versions}) ${from}.` : none })];
+    const out = [el("p", { text: (n ? `${fmtInt(n)} ${n === 1 ? "address" : "addresses"} (${versions}) ${from}.` : none) +
+      // The reported ones: those that scanned get files for the network too.
+      (!b.table && b.scanners.length ? ` ${b.scanners.length === n ? "All" : fmtInt(b.scanners.length)} of them came back scanning for open ports, which AWS WAF never sees: the files for Network Firewall and network ACLs are for ${b.scanners.length === 1 ? "that one" : "those"}.` : "") })];
     if (b.more) out.push(el("p", { text: `There were more than ${fmtInt(b.suspects)}: the rest are left out, as an IP set holds at most that many. Narrow the range or the filters to see them.` }));
     if (b.skipped.length) {
       out.push(el("p", { text: `Left out: ${fmtInt(b.skipped.length)}.` }),
@@ -6744,27 +6797,93 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           ...(b.skipped.length > 5 ? [el("li", { text: `and ${fmtInt(b.skipped.length - 5)} more, listed in the CSV` })] : [])));
     }
     out.push(el("div", { class: "dlg-warn", text: "These are leads, not verdicts: look at the evidence before you block anyone. Blocking a shared address (a company proxy, a NAT, a mobile carrier) blocks everyone behind it. local-athena changes nothing in AWS: you run the commands." }));
-    out.push(el("ul", { class: "dlg-files" }, ...b.files.map((f) => el("li", {},
-      el("button", { class: "btn small", text: "Download", title: `Save ${f.name}`, onclick: () => download(f.name, f.type, f.text) }),
-      el("span", {}, el("code", { text: f.name }), el("br"), el("span", { class: "what", text: f.what }))))));
-    if (n) {
-      const lines = [];
-      for (const v of ["ipv4", "ipv6"]) {
-        if (!b[v].length) continue;
-        if (!lines.length) lines.push("# A new IP set; then block it with a rule in your web ACL:");
-        lines.push(`aws wafv2 create-ip-set --cli-input-json file://local-athena-blocklist-${v}.json`);
-      }
-      lines.push("", "# Or add them to an IP set you have (it shows the change and asks first):",
-        "sh local-athena-blocklist.sh IP_SET_NAME IP_SET_ID REGIONAL");
-      const text = lines.join("\n");
-      const copy = el("button", { class: "btn ghost small", text: "Copy", title: "Copy the commands" });
-      copy.addEventListener("click", async () => {
-        try { await navigator.clipboard.writeText(text); flash(copy, "Copied"); } catch { flash(copy, "Copy failed"); }
-      });
-      out.push(el("p", { text: "Then, where you saved them:" }), el("div", { class: "dlg-cmds" }, el("pre", { text }), copy),
-        el("p", { class: "muted", text: "The IP set JSON is for load balancers (REGIONAL): for CloudFront, change Scope to CLOUDFRONT and add --region us-east-1." }));
-    }
+    out.push(...stepsOf(b));
     body.replaceChildren(...out);
+  }
+
+  // The files of a block list, or of one to take off, and what to run with
+  // them.
+  function stepsOf(b) {
+    const out = [el("ul", { class: "dlg-files" }, ...b.files.map((f) => el("li", {},
+      el("button", { class: "btn small", type: "button", text: "Download", title: `Save ${f.name}`, onclick: () => download(f.name, f.type, f.text) }),
+      el("span", {}, el("code", { text: f.name }), el("br"), el("span", { class: "what", text: f.what })))))];
+    if (b.steps.length) out.push(el("p", { text: "Then, where you saved them:" }), ...b.steps.flatMap((s) => [el("p", { class: "dlg-step", text: s.what + ":" }), cmdBox(s.run.join("\n"))]));
+    if (b.notes.length) out.push(el("ul", { class: "dlg-skipped" }, ...b.notes.map((text) => el("li", { text }))));
+    return out;
+  }
+  function cmdBox(text) {
+    const copy = el("button", { class: "btn ghost small", type: "button", text: "Copy", title: "Copy the commands" });
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(text); flash(copy, "Copied"); } catch { flash(copy, "Copy failed"); }
+    });
+    return el("div", { class: "dlg-cmds" }, el("pre", { text }), copy);
+  }
+
+  // Taking addresses off a block list again: those the logs haven't seen for
+  // some days. The list is what AWS prints of it, pasted or from a file, as
+  // nothing here asks AWS.
+  const unblockDlg = $("unblock-dlg");
+  $("unblock-close").addEventListener("click", () => unblockDlg.close());
+  let unblockSeq = 0;
+  const UNBLOCK_LISTS = [["AWS WAF, an IP set", "aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL"],
+    ["AWS Network Firewall, the rule group", "aws network-firewall describe-rule-group --type STATEFUL --rule-group-name local-athena-blocklist"],
+    ["A network ACL", "aws ec2 describe-network-acls --network-acl-ids NETWORK_ACL_ID"]];
+  function openUnblock() {
+    const list = el("textarea", { id: "unblock-list", rows: "7", spellcheck: "false", autocomplete: "off", placeholder: "What the command printed, or just the addresses" });
+    const file = el("input", { type: "file", accept: ".json,.txt,.csv", "aria-label": "A file with the list" });
+    const days = el("input", { type: "number", id: "unblock-days", min: "1", max: "3650", value: "30" });
+    const go = el("button", { class: "btn primary small", type: "submit", text: "Look for them" });
+    const out = el("div", { class: "unblock-out", role: "status" });
+    const bad = (t) => out.replaceChildren(el("p", { class: "panel-error", role: "alert", text: t }));
+    const most = 2 ** 20;
+    file.addEventListener("change", async () => {
+      const f = file.files[0];
+      if (!f) return;
+      if (f.size > most) { file.value = ""; return bad("That file is over 1 MB: it holds more than a block list."); }
+      list.value = await f.text();
+      out.replaceChildren();
+    });
+    const form = el("form", { class: "unblock-form" },
+      el("p", {}, "An address can be somebody else's after a while. Give a block list you have in AWS: the addresses on it that these logs haven't seen for some days can come off."),
+      el("details", {}, el("summary", { text: "How to get the list" }), ...UNBLOCK_LISTS.flatMap(([what, cmd]) => [el("p", { class: "dlg-step", text: what + ":" }), cmdBox(cmd)])),
+      el("label", { for: "unblock-list", text: "The block list" }), list,
+      el("div", { class: "unblock-row" }, el("span", { class: "muted", text: "or a file:" }), file),
+      el("div", { class: "unblock-row" }, el("label", { for: "unblock-days", text: "Not seen for" }), days, "days", go));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const n = Number(days.value), seq = ++unblockSeq;
+      if (!list.value.trim()) { bad("Give the block list first."); return list.focus(); }
+      if (list.value.length > most) return bad("That is over 1 MB: more than a block list.");
+      if (!(Number.isInteger(n) && n >= 1 && n <= 3650)) { bad("Give a number of days from 1 to 3650."); return days.focus(); }
+      go.disabled = true;
+      out.replaceChildren(el("p", { class: "muted", text: "Looking for them in all of the logs…" }));
+      try {
+        const u = await api("/api/unblock", { list: list.value, days: n });
+        if (seq === unblockSeq) out.replaceChildren(...renderUnblock(u));
+      } catch (err) { if (seq === unblockSeq) bad(sentence(err.message)); }
+      go.disabled = false;
+    });
+    unblockSeq++;
+    $("unblock-body").replaceChildren(form, out);
+    if (!unblockDlg.open) unblockDlg.showModal();
+    list.focus();
+  }
+  function renderUnblock(u) {
+    const all = u.addresses.length, shown = u.addresses.slice(0, 200);
+    const during = `in the ${plural(u.days, "day", "days")} up to ${isoMin(new Date(u.through))} UTC`;
+    const out = [el("p", { text: all === 1 ? `The address on it was ${u.quiet ? "not " : ""}seen ${during}: it ${u.quiet ? "can come off" : "stays"}.` :
+      !u.quiet ? `All ${fmtInt(all)} addresses on it were seen ${during}: none can come off.` :
+        u.quiet === all ? `None of the ${fmtInt(all)} addresses on it were seen ${during}: all can come off.` :
+        `${fmtInt(u.quiet)} of the ${fmtInt(all)} addresses on it ${u.quiet === 1 ? "wasn't" : "weren't"} seen ${during}, and can come off.` })];
+    if (u.unread) out.push(el("p", { class: "dlg-warn", text: `${plural(u.unread, "entry looks", "entries look")} like an address and can't be read as one: ${u.unread === 1 ? "it is" : "they are"} left as ${u.unread === 1 ? "it is" : "they are"}.` }));
+    out.push(el("div", { class: "abuse-list", tabindex: "0", role: "region", "aria-label": "The addresses on the list" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...["Address", "Last seen (UTC)", "In", ""].map((text) => el("th", { text })))),
+      el("tbody", {}, ...shown.map((a) => el("tr", {}, el("td", { class: "ip", text: a.address }), el("td", { text: a.last ? isoMin(new Date(a.last)) : "never" }), el("td", { text: a.table || "" }),
+        el("td", { text: a.quiet ? "comes off" : "stays" })))))));
+    if (all > shown.length) out.push(el("p", { class: "muted", text: `These are the first ${fmtInt(shown.length)}: all of them are in the CSV.` }));
+    if (u.quiet) out.push(el("div", { class: "dlg-warn", text: "Not seen isn't harmless: whoever it was can come back. local-athena changes nothing in AWS: you run the commands." }));
+    out.push(...stepsOf(u));
+    return out;
   }
 
   // ------------------------------------------------------------ bot rule

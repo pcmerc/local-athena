@@ -2,14 +2,15 @@
 // addresses people have reported for attacks, spam and the like, with the
 // API key of whoever runs local-athena.
 //
-// There are two ways, and only one of them sends anything about the logs:
+// There are three ways, and the first of them sends nothing about the logs:
 // AbuseIPDB's list of the addresses reported most is downloaded whole
-// (see ipranges, which reads it) and compared with here, and Check asks
-// about one address, so it is made only when asked, one at a time. The
-// address and the key go to api.abuseipdb.com over HTTPS, and nowhere
-// else: no redirect is followed, as the key would go along. Private,
-// shared and reserved addresses are never sent. Answers are kept for a
-// day.
+// (see ipranges, which reads it) and compared with here. Check asks
+// about one address, so it is made only when asked, one at a time, and
+// Report reports one, for all to see (see report.go), only once whoever
+// runs local-athena has read it and said so. The address and the key go to
+// api.abuseipdb.com over HTTPS, and nowhere else: no redirect is followed,
+// as the key would go along. Private, shared and reserved addresses are
+// never sent. The answers to checks are kept for a day.
 package abuseipdb
 
 import (
@@ -174,12 +175,13 @@ type Options struct {
 	Now       func() time.Time
 }
 
-// A Client checks addresses. It is safe for concurrent use.
+// A Client checks addresses, and reports them. It is safe for concurrent use.
 type Client struct {
-	o     Options
-	http  *http.Client
-	store iplookup.Store
-	limit iplookup.Limiter
+	o       Options
+	http    *http.Client
+	store   iplookup.Store
+	limit   iplookup.Limiter
+	reports iplookup.Limiter
 
 	mu  sync.Mutex
 	mem map[string]Result // with no Dir
@@ -204,7 +206,7 @@ func New(o Options) *Client {
 		}
 	}
 	hc.CheckRedirect = NoRedirect
-	return &Client{o: o, http: &hc, store: iplookup.Store{Dir: o.Dir}, limit: iplookup.Limiter{PerMinute: PerMinute}, mem: map[string]Result{}}
+	return &Client{o: o, http: &hc, store: iplookup.Store{Dir: o.Dir}, limit: iplookup.Limiter{PerMinute: PerMinute}, reports: iplookup.Limiter{PerMinute: MaxReports}, mem: map[string]Result{}}
 }
 
 // Check asks AbuseIPDB about addr, or gives the answer kept from the last
@@ -221,24 +223,9 @@ func (c *Client) Check(ctx context.Context, addr netip.Addr) (Result, error) {
 	if !c.limit.Take(c.o.Now()) {
 		return Result{}, ErrBusy
 	}
-	u, err := url.Parse(strings.TrimSuffix(c.o.Base, "/") + "/check")
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return Result{}, errors.New("AbuseIPDB's address isn't an https one")
-	}
-	u.RawQuery = url.Values{"ipAddress": {ip}, "maxAgeInDays": {strconv.Itoa(Days)}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	res, err := c.send(ctx, http.MethodGet, "/check", url.Values{"ipAddress": {ip}, "maxAgeInDays": {strconv.Itoa(Days)}}, nil)
 	if err != nil {
 		return Result{}, err
-	}
-	SetHeaders(req, c.o.Key)
-	req.Header.Set("User-Agent", c.o.UserAgent)
-	res, err := c.http.Do(req)
-	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) && ue.Err != nil {
-			err = ue.Err
-		}
-		return Result{}, fmt.Errorf("asking %s: %w", u.Hostname(), err)
 	}
 	defer res.Body.Close()
 	if err := StatusError(res); err != nil {
@@ -263,7 +250,34 @@ func (c *Client) Check(ctx context.Context, addr netip.Addr) (Result, error) {
 	return r, nil
 }
 
-// answer is the API's to /check.
+// send makes a request to the API, with the key: a form if it has a body.
+func (c *Client) send(ctx context.Context, method, path string, query url.Values, form io.Reader) (*http.Response, error) {
+	u, err := url.Parse(strings.TrimSuffix(c.o.Base, "/") + path)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil, errors.New("AbuseIPDB's address isn't an https one")
+	}
+	u.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), form)
+	if err != nil {
+		return nil, err
+	}
+	SetHeaders(req, c.o.Key)
+	req.Header.Set("User-Agent", c.o.UserAgent)
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) && ue.Err != nil {
+			err = ue.Err
+		}
+		return nil, fmt.Errorf("asking %s: %w", u.Hostname(), err)
+	}
+	return res, nil
+}
+
+// answer is the API's to /check, and of /report the address and its score.
 type answer struct {
 	Data *struct {
 		IP       string   `json:"ipAddress"`
@@ -335,6 +349,18 @@ func (c *Client) keep(r Result) {
 	}
 	if b, err := json.Marshal(r); err == nil {
 		c.store.Write(iplookup.FileName(r.IP), b, r.Fetched)
+	}
+}
+
+// forget has an address asked about anew.
+func (c *Client) forget(ip string) {
+	c.mu.Lock()
+	delete(c.mem, ip)
+	c.mu.Unlock()
+	if name := iplookup.FileName(ip); c.o.Dir != "" {
+		if _, _, kept := c.store.Read(name); kept {
+			c.store.Write(name, []byte("null"), c.o.Now())
+		}
 	}
 }
 

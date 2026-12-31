@@ -255,7 +255,7 @@ func (e *Engine) ReportedBlocklist(ctx context.Context) (*Blocklist, error) {
 	if !through.IsZero() {
 		b.To = through.Format(time.RFC3339)
 	}
-	m := e.blockMaker(b, allow)
+	m := e.blockMaker(b, allow, ownRequests)
 	if err := m.head("reported_at", "reported_to", "since_then", "requests_since", "last_seen"); err != nil {
 		return nil, err
 	}
@@ -270,8 +270,12 @@ func (e *Engine) ReportedBlocklist(ctx context.Context) (*Blocklist, error) {
 			if c.Last != nil {
 				last = c.Last.UTC().Format(time.RFC3339)
 			}
-			if err := m.add(c.Client, !back[c.Client], r.At.UTC().Format(time.RFC3339), r.To, c.What, strconv.FormatInt(c.Requests, 10), last); err != nil {
+			cidr, err := m.add(c.Client, !back[c.Client], r.At.UTC().Format(time.RFC3339), r.To, c.What, strconv.FormatInt(c.Requests, 10), last)
+			if err != nil {
 				return nil, err
+			}
+			if c.Scanned {
+				m.scans(cidr)
 			}
 			back[c.Client] = true
 		}
@@ -284,14 +288,12 @@ func (e *Engine) ReportedBlocklist(ctx context.Context) (*Blocklist, error) {
 	return b, m.files(blockWords{
 		evidence: "local-athena-reported.csv",
 		what:     "Evidence: every reported address that attacked again, what it did since the report, and whether it is on the blocklist",
-		desc:     "Reported addresses that attacked again, up to " + until.UTC().Format("2006-01-02 15:04Z") + ", from local-athena",
-		intro: `# Adds addresses that attacked again after an abuse report on them to an AWS
-# WAF IP set, keeping the ones already in it. Made by local-athena from logs
-# up to ` + until.UTC().Format("2006-01-02 15:04Z") + `.
-#
-# Look at the evidence (local-athena-reported.csv) first: these addresses
-# are leads, not verdicts, and one can be somebody else's after a while.
-# Blocking a shared address (a corporate proxy, a NAT, a mobile carrier)
-# blocks everyone behind it.`,
+		desc:     "Reported addresses that attacked again, up to " + blockTime(until) + ", from local-athena",
+		who:      "addresses that attacked again after an abuse report on them",
+		from:     "from logs up to " + blockTime(until),
+		warn: `these addresses are
+# leads, not verdicts, and one can be somebody else's after a while. Blocking
+# a shared address (a corporate proxy, a NAT, a mobile carrier) blocks everyone
+# behind it.`,
 	})
 }

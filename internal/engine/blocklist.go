@@ -33,12 +33,18 @@ type Blocklist struct {
 	To    string `json:"to"`
 	// Suspects is how many suspicious clients there are (up to
 	// MaxBlocklist); More, that there were more, left out.
-	Suspects int             `json:"suspects"`
-	More     bool            `json:"more"`
-	IPv4     []string        `json:"ipv4"` // 203.0.113.13/32
-	IPv6     []string        `json:"ipv6"` // 2001:db8::1/128
+	Suspects int      `json:"suspects"`
+	More     bool     `json:"more"`
+	IPv4     []string `json:"ipv4"` // 203.0.113.13/32
+	IPv6     []string `json:"ipv6"` // 2001:db8::1/128
+	// Scanners are those that get files for the network too, as they were
+	// turned away there: a WAF sees no port scan.
+	Scanners []string        `json:"scanners"`
 	Skipped  []SkippedClient `json:"skipped"`
 	Files    []BlocklistFile `json:"files"`
+	// Steps are what to do with the files, and Notes what to know first.
+	Steps []BlockStep `json:"steps"`
+	Notes []string    `json:"notes"`
 }
 
 // SkippedClient is a suspicious client left off the blocklist, and why.
@@ -58,8 +64,8 @@ type BlocklistFile struct {
 // blockAddress reads a client column's value as one address to block. It
 // returns the address as a CIDR, or why it is left out. Only what parses
 // as an address is used, written back in its canonical form, so nothing
-// else from a log reaches a script.
-func blockAddress(s string) (string, string) {
+// else from a log reaches a script. own is what a private address is told.
+func blockAddress(s, own string) (string, string) {
 	if redact.StoredRe.MatchString(s) {
 		return "", "its address is hidden (--hide-paths): only a label for it is stored"
 	}
@@ -80,23 +86,67 @@ func blockAddress(s string) (string, string) {
 	case a.IsLoopback():
 		return "", "a loopback address"
 	case a.IsPrivate():
-		return "", "a private address: the WAF sees public ones, and blocking your own network rarely helps"
+		return "", "a private address: " + own
 	case !a.IsGlobalUnicast():
 		return "", "not a public unicast address"
 	}
 	return netip.PrefixFrom(a, a.BitLen()).String(), ""
 }
 
+// BlockTables are the tables a blocklist or a rule can be made from.
+type BlockTables struct {
+	Requests []string // HTTP logs: suspicious clients
+	Flows    []string // connections: port scanners
+	WAF      []string // bots' fingerprints
+	Pages    []string // rate limits
+}
+
+// BlockTables says which tables that have rows it can be done from.
+func (e *Engine) BlockTables() (b BlockTables) {
+	for _, t := range e.tablesNow() {
+		kind := strings.ToLower(t.format.Name)
+		if t.format.Dash != nil {
+			b.Requests = append(b.Requests, t.name)
+		}
+		if _, ok := flowLogs[kind]; ok {
+			b.Flows = append(b.Flows, t.name)
+		}
+		if kind == "waf" {
+			b.WAF = append(b.WAF, t.name)
+		}
+		if _, ok := rateKinds[kind]; ok {
+			b.Pages = append(b.Pages, t.name)
+		}
+	}
+	return b
+}
+
+// BlockFiles are the names of a blocklist's files that have its addresses
+// in them, whichever of them one makes.
+func BlockFiles() []string {
+	return []string{IPSetName + "-ipv4.json", IPSetName + "-ipv6.json", wafScriptFile, firewallJSONFile, firewallScriptFile, aclScriptFile}
+}
+
+// What a private address is told by the list it is left off.
+const (
+	ownRequests = "the WAF sees public ones, and blocking your own network rarely helps"
+	ownScans    = "one of your own, so find out why it scans rather than block it"
+)
+
 // Blocklist runs the suspicious clients query over req's range and
 // filters, without the panel's limit of 15, and makes the files to block
-// them with.
+// them with. In logs of connections it is those who scan for open ports
+// (scanBlocklist).
 func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklist, error) {
 	sc, err := e.scope(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	if sc.spec == nil {
-		return nil, errors.New("the blocklist is made from HTTP logs' suspicious clients: pick an HTTP table")
+		if _, ok := flowLogs[strings.ToLower(sc.tbl.format.Name)]; ok {
+			return e.scanBlocklist(ctx, sc)
+		}
+		return nil, errors.New("the blocklist is made from HTTP logs' suspicious clients, or from who scans in VPC, Transit Gateway or Network Firewall logs: pick one of those tables")
 	}
 	allow, err := e.blockAllow()
 	if err != nil {
@@ -133,7 +183,7 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	if clientCol < 0 {
 		return nil, fmt.Errorf("the suspicious clients query has no client_ip column")
 	}
-	m := e.blockMaker(b, allow)
+	m := e.blockMaker(b, allow, ownRequests)
 	if err := m.head(res.Columns...); err != nil {
 		return nil, err
 	}
@@ -142,26 +192,87 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 		for i, v := range r {
 			cells[i] = TextValue(v, res.Types[i])
 		}
-		if err := m.add(cells[clientCol], true, cells...); err != nil {
+		if _, err := m.add(cells[clientCol], true, cells...); err != nil {
 			return nil, err
 		}
 	}
-	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04Z") }
 	return b, m.files(blockWords{
 		evidence: "local-athena-suspects.csv",
 		what:     "Evidence: every suspicious client, why it was flagged, and whether it is on the blocklist",
-		desc:     ipSetDescription(b.Table, sc.from, sc.to),
-		intro: `# Adds suspicious clients' addresses to an AWS WAF IP set, keeping the ones
-# already in it. Made by local-athena from ` + nameChars.ReplaceAllString(b.Table, "-") + `, ` + at(sc.from) + ` to ` + at(sc.to) + `.
-#
-# Look at the evidence (local-athena-suspects.csv) first: these clients are
-# leads, not verdicts. Blocking a shared address (a corporate proxy, a NAT,
-# a mobile carrier) blocks everyone behind it.`,
+		desc:     blockDescription("Suspicious clients", b.Table, sc.from, sc.to),
+		who:      "suspicious clients' addresses",
+		from:     "from " + blockRange(b.Table, sc.from, sc.to),
+		warn: `these clients are leads,
+# not verdicts. Blocking a shared address (a corporate proxy, a NAT, a mobile
+# carrier) blocks everyone behind it.`,
 	})
 }
 
+// scanCols are the port scans panel's columns, as evidence.
+var scanCols = []string{"client_ip", "looks_like", "side", "turned_away", "ports", "top_ports", "hosts", "open_ports", "first_seen", "last_seen"}
+
+// scanBlocklist is the list of who scans for open ports or addresses in a
+// log of connections, those turned away most first: with files for the
+// network, as the WAF never sees them.
+func (e *Engine) scanBlocklist(ctx context.Context, sc *dashScope) (*Blocklist, error) {
+	allow, err := e.blockAllow()
+	if err != nil {
+		return nil, err
+	}
+	b := newBlocklist()
+	b.Table, b.From, b.To = sc.tbl.name, sc.from.Format(time.RFC3339), sc.to.Format(time.RFC3339)
+	m := e.blockMaker(b, allow, ownScans)
+	if err := m.head(scanCols...); err != nil {
+		return nil, err
+	}
+	// What the allowlist covers is left out already, as on the panel.
+	q := "SELECT * FROM (" + scansSQL(strings.ToLower(sc.tbl.format.Name), e.sideSQL()) + "\n)\nWHERE " + e.notAllowed("client_ip") +
+		fmt.Sprintf("\nORDER BY turned_away DESC, client_ip\nLIMIT %d", MaxBlocklist+1)
+	var bad error
+	err = e.boardRows(ctx, sc.tbl, sc.filter, sc.from, sc.to, q, func(text func(string) string, _ func(string) int64) {
+		if b.Suspects == MaxBlocklist {
+			b.More = true
+			return
+		}
+		b.Suspects++
+		cells := make([]string, len(scanCols))
+		for i, c := range scanCols {
+			cells[i] = text(c)
+		}
+		cidr, err := m.add(cells[0], true, cells...)
+		if err != nil {
+			bad = err
+		}
+		m.scans(cidr)
+	})
+	if err = errors.Join(err, bad); err != nil {
+		if ctx.Err() != nil {
+			return nil, ErrCancelled
+		}
+		return nil, err
+	}
+	return b, m.files(blockWords{
+		evidence: "local-athena-scanners.csv",
+		what:     "Evidence: every address that scanned for open ports or addresses, what it tried, how many ports let it in (open_ports), and whether it is on the blocklist",
+		desc:     blockDescription("Port scanners", b.Table, sc.from, sc.to),
+		who:      "addresses that scanned for open ports",
+		from:     "from " + blockRange(b.Table, sc.from, sc.to),
+		noWAF:    true,
+		warn: `an address can be
+# somebody else's after a while, and a shared one (a NAT, a mobile carrier)
+# has others behind it.`,
+	})
+}
+
+// blockRange is a table and a range as the files name them.
+func blockRange(table string, from, to time.Time) string {
+	return nameChars.ReplaceAllString(table, "-") + ", " + blockTime(from) + " to " + blockTime(to)
+}
+
+func blockTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04Z") }
+
 func newBlocklist() *Blocklist {
-	return &Blocklist{IPv4: []string{}, IPv6: []string{}, Skipped: []SkippedClient{}}
+	return &Blocklist{IPv4: []string{}, IPv6: []string{}, Scanners: []string{}, Skipped: []SkippedClient{}, Steps: []BlockStep{}, Notes: []string{}}
 }
 
 // blockAllow is the allowlist for a blocklist. A known-good address must
@@ -180,6 +291,7 @@ type blockMaker struct {
 	b      *Blocklist
 	allow  *allowlist.List
 	lookup allowlist.Lookup
+	own    string // what a private address is told
 	seen   map[string]bool
 	buf    bytes.Buffer
 	csv    *csv.Writer
@@ -189,11 +301,20 @@ type blockMaker struct {
 type blockWords struct {
 	evidence, what string // the evidence's file, and what is in it
 	desc           string // the new IP set's description
-	intro          string // the script's first comment
+	// The scripts' first comment: whose addresses, from which logs, and what
+	// to think of before blocking them, after a colon.
+	who, from, warn string
+	noWAF           bool // no files for the WAF, which can't see them
 }
 
-func (e *Engine) blockMaker(b *Blocklist, allow *allowlist.List) *blockMaker {
-	m := &blockMaker{b: b, allow: allow, lookup: e.allowLookup(), seen: map[string]bool{}}
+// intro is a script's first comment: it adds to a thing in AWS.
+func (w blockWords) intro(to string) string {
+	return "# Adds " + w.who + " to\n# " + to + ", keeping what is in it. Made by\n# local-athena " + w.from +
+		".\n#\n# Look at the evidence (" + w.evidence + ") first: " + w.warn
+}
+
+func (e *Engine) blockMaker(b *Blocklist, allow *allowlist.List, own string) *blockMaker {
+	m := &blockMaker{b: b, allow: allow, lookup: e.allowLookup(), own: own, seen: map[string]bool{}}
 	m.csv = csv.NewWriter(&m.buf)
 	return m
 }
@@ -210,11 +331,19 @@ func (m *blockMaker) head(cols ...string) error {
 	return m.write(append([]string{"address", "blocklist"}, cols...))
 }
 
+// scans says that an address add put on the list gets files for the network.
+func (m *blockMaker) scans(cidr string) {
+	if cidr != "" && !m.seen["scans "+cidr] {
+		m.seen["scans "+cidr] = true
+		m.b.Scanners = append(m.b.Scanners, cidr)
+	}
+}
+
 // add puts a client on the blocklist, or says why it is left out, unless
-// that was told before.
-func (m *blockMaker) add(client string, tell bool, evidence ...string) error {
+// that was told before. It returns the address as it is on the list, or "".
+func (m *blockMaker) add(client string, tell bool, evidence ...string) (string, error) {
 	b := m.b
-	cidr, why := blockAddress(client)
+	cidr, why := blockAddress(client, m.own)
 	// Requests a partial entry (a user agent or a path) covers are left out
 	// already; the address itself is left off too.
 	if line := m.allow.Covers(client, m.lookup); why == "" && line > 0 {
@@ -237,7 +366,7 @@ func (m *blockMaker) add(client string, tell bool, evidence ...string) error {
 	if cidr != "" {
 		m.seen[cidr] = true
 	}
-	return m.write(append([]string{cidr, status}, evidence...))
+	return cidr, m.write(append([]string{cidr, status}, evidence...))
 }
 
 // files makes the blocklist's files.
@@ -248,6 +377,17 @@ func (m *blockMaker) files(w blockWords) error {
 		return err
 	}
 	b.Files = append(b.Files, BlocklistFile{Name: w.evidence, Type: "text/csv", What: w.what, Text: m.buf.String()})
+	if !w.noWAF {
+		if err := b.wafFiles(w); err != nil {
+			return err
+		}
+	}
+	return b.networkFiles(w)
+}
+
+// wafFiles are for an AWS WAF IP set.
+func (b *Blocklist) wafFiles(w blockWords) error {
+	var create []string
 	for _, v := range []struct {
 		version, suffix, label string
 		addrs                  []string
@@ -259,29 +399,61 @@ func (m *blockMaker) files(w blockWords) error {
 		if err != nil {
 			return err
 		}
-		addresses := "addresses"
-		if len(v.addrs) == 1 {
-			addresses = "address"
-		}
-		b.Files = append(b.Files, BlocklistFile{Name: IPSetName + "-" + v.suffix + ".json", Type: "application/json",
-			What: fmt.Sprintf("A new WAF IP set of the %d %s %s, for aws wafv2 create-ip-set --cli-input-json",
-				len(v.addrs), v.label, addresses),
+		name := IPSetName + "-" + v.suffix + ".json"
+		b.Files = append(b.Files, BlocklistFile{Name: name, Type: "application/json",
+			What: fmt.Sprintf("A new WAF IP set of the %s, for aws wafv2 create-ip-set --cli-input-json", counted(int64(len(v.addrs)), v.label+" address", v.label+" addresses")),
 			Text: string(j)})
+		create = append(create, "aws wafv2 create-ip-set --cli-input-json file://"+name)
 	}
-	if len(b.IPv4)+len(b.IPv6) > 0 {
-		b.Files = append(b.Files, BlocklistFile{Name: IPSetName + ".sh", Type: "text/x-shellscript",
-			What: "Adds them to an IP set you have, keeping what is in it; it asks first",
-			Text: blocklistScript(b, w.intro)})
+	if len(create) == 0 {
+		return nil
 	}
+	b.Files = append(b.Files, BlocklistFile{Name: wafScriptFile, Type: "text/x-shellscript",
+		What: "Adds them to an IP set you have, keeping what is in it; it asks first",
+		Text: wafScript(w.intro("an AWS WAF IP set"), b.IPv4, b.IPv6, false)})
+	b.Steps = append(b.Steps,
+		BlockStep{"A new IP set; then block it with a rule in your web ACL", create},
+		BlockStep{"Or add them to an IP set you have (it shows the change and asks first)", []string{"sh " + wafScriptFile + " IP_SET_NAME IP_SET_ID REGIONAL"}})
+	b.Notes = append(b.Notes, "The IP set JSON is for load balancers (REGIONAL): for CloudFront, change Scope to CLOUDFRONT and add --region us-east-1.")
+	return nil
+}
+
+// networkFiles are for AWS Network Firewall and network ACLs.
+func (b *Blocklist) networkFiles(w blockWords) error {
+	if len(b.Scanners) == 0 {
+		return nil
+	}
+	j, err := firewallJSON(w.desc, b.Scanners)
+	if err != nil {
+		return err
+	}
+	n := counted(int64(len(b.Scanners)), "address", "addresses")
+	b.Files = append(b.Files,
+		BlocklistFile{Name: firewallJSONFile, Type: "application/json",
+			What: "A new Network Firewall rule group that drops all traffic from " + n + ", for aws network-firewall create-rule-group --cli-input-json", Text: string(j)},
+		BlocklistFile{Name: firewallScriptFile, Type: "text/x-shellscript",
+			What: "Adds them to the rule group made from that file before, keeping what is in it; it asks first",
+			Text: firewallScript(w.intro("an AWS Network Firewall rule group"), b.Scanners, false)},
+		BlocklistFile{Name: aclScriptFile, Type: "text/x-shellscript",
+			What: "Denies them in a network ACL, as many as fit; it asks first",
+			Text: aclAddScript(w.intro("a network ACL"), b.Scanners)})
+	b.Steps = append(b.Steps,
+		BlockStep{"AWS Network Firewall: a new rule group; then add it to your firewall's policy", []string{"aws network-firewall create-rule-group --cli-input-json file://" + firewallJSONFile}},
+		BlockStep{"Or add them to that rule group, once you have it (it shows the change and asks first)", []string{"sh " + firewallScriptFile + " " + FirewallGroup}},
+		BlockStep{"Without a firewall: deny them in the network ACL of the subnets they tried (it asks first)", []string{"sh " + aclScriptFile + " NETWORK_ACL_ID"}})
+	b.Notes = append(b.Notes,
+		"What your security groups refuse is refused with or without this: it keeps the scanners from the ports that are open too.",
+		"The rule group is for a firewall policy with strict rule order: for one with action order, change STRICT_ORDER in the JSON to DEFAULT_ACTION_ORDER.",
+		fmt.Sprintf("A network ACL takes %d inbound rules, so only those turned away most fit in one. If AWS raised your quota, give the number after the ACL's ID.", aclRules))
 	return nil
 }
 
 // nameChars is what a table's name keeps in a description or a comment.
 var nameChars = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
 
-func ipSetDescription(table string, from, to time.Time) string {
-	d := fmt.Sprintf("Suspicious clients in %s, %s to %s, from local-athena",
-		nameChars.ReplaceAllString(table, "-"), from.UTC().Format("2006-01-02 15:04Z"), to.UTC().Format("2006-01-02 15:04Z"))
+// blockDescription is what a new IP set or rule group says of itself.
+func blockDescription(who, table string, from, to time.Time) string {
+	d := who + " in " + blockRange(table, from, to) + ", from local-athena"
 	if len(d) > 256 {
 		d = d[:256]
 	}
@@ -302,98 +474,4 @@ func ipSetJSON(version, desc string, addrs []string) ([]byte, error) {
 		return nil, err
 	}
 	return append(j, '\n'), nil
-}
-
-// blocklistScript is a POSIX sh script that adds the blocklist to an
-// existing IP set, intro being what it says of itself. The addresses in it
-// went through blockAddress, so they are canonical CIDRs and nothing else.
-func blocklistScript(b *Blocklist, intro string) string {
-	var s strings.Builder
-	s.WriteString("#!/bin/sh\n" + intro + `
-#
-# Usage: sh local-athena-blocklist.sh [--yes] IP_SET_NAME IP_SET_ID [REGIONAL|CLOUDFRONT]
-#
-# It reads the IP set with the AWS CLI, shows what it would change and asks
-# before it changes anything (--yes: don't ask). Your AWS credentials need
-# wafv2:GetIPSet and wafv2:UpdateIPSet on the IP set.
-set -eu
-
-yes=
-if [ "${1:-}" = --yes ]; then yes=1; shift; fi
-if [ $# -lt 2 ] || [ $# -gt 3 ]; then
-  echo "usage: sh $0 [--yes] IP_SET_NAME IP_SET_ID [REGIONAL|CLOUDFRONT]" >&2
-  exit 2
-fi
-name=$1 id=$2 scope=${3:-REGIONAL}
-region=
-case $scope in
-  REGIONAL) ;;
-  CLOUDFRONT) region=us-east-1 ;; # CloudFront's IP sets live there
-  *) echo "the scope is REGIONAL or CLOUDFRONT, not $scope" >&2; exit 2 ;;
-esac
-
-ipv4='`)
-	s.WriteString(strings.Join(b.IPv4, "\n"))
-	s.WriteString(`'
-ipv6='`)
-	s.WriteString(strings.Join(b.IPv6, "\n"))
-	s.WriteString(`'
-
-ipset() {
-  if [ -n "$region" ]; then
-    aws wafv2 "$@" --name "$name" --scope "$scope" --id "$id" --region "$region"
-  else
-    aws wafv2 "$@" --name "$name" --scope "$scope" --id "$id"
-  fi
-}
-# The lock token first: if the set changes after it, the update is refused
-# rather than losing the change.
-token=$(ipset get-ip-set --query LockToken --output text)
-version=$(ipset get-ip-set --query IPSet.IPAddressVersion --output text)
-current=$(ipset get-ip-set --query 'IPSet.Addresses[]' --output text | tr '\t' '\n' | sed '/^$/d; /^None$/d')
-case $version in
-  IPV4) add=$ipv4 ;;
-  IPV6) add=$ipv6 ;;
-  *) echo "the IP set's address version is $version, not IPV4 or IPV6" >&2; exit 1 ;;
-esac
-if [ -z "$add" ]; then
-  echo "No $version addresses to add to $name: nothing changed."
-  exit 0
-fi
-count() { if [ -z "$1" ]; then echo 0; else printf '%s\n' "$1" | wc -l | tr -d ' '; fi; }
-merged=$(printf '%s\n%s\n' "$current" "$add" | sed '/^$/d' | sort -u)
-before=$(count "$current")
-after=$(count "$merged")
-if [ "$after" -eq "$before" ]; then
-  echo "All of them are in $name already: nothing changed."
-  exit 0
-fi
-if [ "$after" -gt ` + fmt.Sprint(MaxBlocklist) + ` ]; then
-  echo "$name would hold $after addresses, more than an IP set takes (` + fmt.Sprint(MaxBlocklist) + `): nothing changed." >&2
-  exit 1
-fi
-if [ -z "$current" ]; then
-  added=$add
-else
-  added=$(printf '%s\n' "$add" | grep -vxF -e "$current" || true)
-fi
-echo "Adding $((after - before)) $version addresses to $name ($scope, $before in it now):"
-printf '%s\n' "$added" | sed 's/^/  /'
-if [ -z "$yes" ]; then
-  printf 'Update the IP set? [y/N] '
-  answer=
-  read -r answer </dev/tty || true
-  case $answer in
-    y|Y|yes|YES) ;;
-    *) echo "Nothing changed."; exit 1 ;;
-  esac
-fi
-# The whole list, old and new, as a JSON file: update-ip-set replaces it.
-list=$(mktemp "${TMPDIR:-/tmp}/local-athena-blocklist.XXXXXX")
-trap 'rm -f "$list"' EXIT
-printf '%s\n' "$merged" | sed 's/.*/"&"/' | paste -s -d , - | sed 's/^/[/; s/$/]/' > "$list"
-ipset update-ip-set --lock-token "$token" --addresses "file://$list" >/dev/null
-echo "Done: $name holds $after addresses."
-`)
-	return s.String()
 }

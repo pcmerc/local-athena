@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/pcmerc/local-athena/internal/abuseipdb"
 	"github.com/pcmerc/local-athena/internal/abusemail"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/notify"
@@ -28,12 +29,17 @@ const abuseUsage = `Usage: local-athena abuse <folder | file | s3://bucket/prefi
 
 Writes a report on a client's address to the abuse contact of the network it
 is in: what it did here, when, and some of its requests. It is the web UI's
-Report… on a suspicious client. It sends nothing: read it, and send it from
+Report… on a suspicious client. It sends no mail: read it, and send it from
 your own mail program.
 
 One report can be about up to 20 addresses of the same network: give them
 with commas between, or --network for all that did something to report.
 Without it, stderr says how many more there are.
+
+--abuseipdb reports them to AbuseIPDB instead, with your API key
+(--abuseipdb-key): how often each did what, and when, and no path, site or
+name. AbuseIPDB shows its reports to everybody, so it prints them and asks
+first, and notes on the timeline that they were sent.
 
 --sent lists the reports that were noted as sent on the dashboard's
 timeline, and what each address did since: whether it came back.
@@ -58,6 +64,7 @@ Examples:
   local-athena abuse ./logs --client 198.51.100.23 --abuse-contact 'Example Security <security@example.com>' --out report.eml
   local-athena abuse ./logs --client 198.51.100.23 --from 2026-12-10T00:00Z --to 2026-12-11T00:00Z --name-sites
   local-athena abuse ./logs --client 198.51.100.23 --network --out report.eml
+  local-athena abuse ./logs --client 198.51.100.23 --abuseipdb --abuseipdb-key env:ABUSEIPDB_API_KEY
   local-athena abuse ./logs --sent
 
 Flags:
@@ -67,6 +74,8 @@ Flags:
 func (c *cli) abuseFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.traceClient, "client", "", "the `address` to report, or several of the same network with commas between")
 	fs.BoolVar(&c.abuseNetwork, "network", false, "put the others of its network that did something to report in the same report")
+	fs.BoolVar(&c.abuseList, "abuseipdb", false, "report it to AbuseIPDB, where everybody can read it, instead of writing a mail: it shows what it sends and asks first")
+	fs.BoolVar(&c.yes, "yes", false, "with --abuseipdb: don't ask first")
 	fs.BoolVar(&c.abuseSent, "sent", false, "list the reports that were sent, and what each address did since, instead of writing one")
 	fs.StringVar(&c.replayFrom, "from", "", "only what it did from this UTC `time` on, such as 2026-12-10T14:00Z (with --to)")
 	fs.StringVar(&c.replayTo, "to", "", "only what it did before this UTC `time` (with --from)")
@@ -79,11 +88,11 @@ func checkAbuse(c cli) error {
 	case c.follow || c.execute != "" || c.repl:
 		return errors.New("abuse writes one report and exits: leave out --follow, -e and --repl")
 	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0 || c.digest != "":
-		return errors.New("abuse doesn't watch anything, and sends nothing: leave out --alert, --slo, --notify and --digest")
+		return errors.New("abuse doesn't watch anything: leave out --alert, --slo, --notify and --digest")
 	case c.format != "table":
 		return errors.New("abuse writes a mail: leave out --format")
 	case c.abuseSent:
-		if c.traceClient != "" || c.abuseNetwork || c.nameSites || c.replayOut != "" || c.replayFrom != "" || c.replayTo != "" {
+		if c.traceClient != "" || c.abuseNetwork || c.nameSites || c.replayOut != "" || c.replayFrom != "" || c.replayTo != "" || c.abuseList || c.yes {
 			return errors.New("--sent lists the reports sent, and goes with no other flag of the abuse command")
 		}
 		return nil
@@ -91,6 +100,12 @@ func checkAbuse(c cli) error {
 		return errors.New("which address? Give it with --client")
 	case c.replayOut != "" && reportFolder(c.replayOut):
 		return errors.New("--out: give a file, such as report.eml")
+	case c.abuseList && (c.replayOut != "" || c.nameSites):
+		return errors.New("--abuseipdb writes no mail, and a report there names no site: leave out --out and --name-sites")
+	case c.abuseList && strings.TrimSpace(c.abuseKey) == "":
+		return errors.New("--abuseipdb takes your API key: give --abuseipdb-key env:NAME, or a file that holds it")
+	case c.yes && !c.abuseList:
+		return errors.New("--yes is for --abuseipdb: nothing else is asked, as nothing else is sent")
 	}
 	_, err := abuseRequest(c)
 	return err
@@ -155,8 +170,9 @@ func (c cli) whoisOn() (bool, error) {
 
 // runAbuse writes the report on an address, or on several of its network, to
 // w, or to a file whose name goes to w, and what only its sender should know
-// to stderr. look is nil with --whois off.
-func runAbuse(ctx context.Context, w io.Writer, e *engine.Engine, look *whois.Client, c cli) error {
+// to stderr. look is nil with --whois off. With --abuseipdb they go to list
+// instead, once ask, if there is one, says yes.
+func runAbuse(ctx context.Context, w io.Writer, e *engine.Engine, look *whois.Client, list *abuseipdb.Client, ask func(string) (bool, error), c cli) error {
 	if c.abuseSent {
 		return listAbuse(ctx, w, e)
 	}
@@ -170,11 +186,16 @@ func runAbuse(ctx context.Context, w io.Writer, e *engine.Engine, look *whois.Cl
 	}
 	var res *whois.Result
 	var contacts []string
+	if c.abuseList && !c.abuseNetwork && len(req.Also) == 0 {
+		look = nil // who holds it isn't asked for one report there
+	}
 	if look != nil {
 		var err error
 		if res, contacts, err = server.AbuseHolder(ctx, look, req.Client); err != nil {
 			res = nil
-			eprintf("Who to write to isn't known: %s\n", termsafe.Line(err.Error()))
+			if !c.abuseList {
+				eprintf("Who to write to isn't known: %s\n", termsafe.Line(err.Error()))
+			}
 		}
 	}
 	nets, err := server.AbuseSameNet(res, req.Client, req.Also)
@@ -195,10 +216,10 @@ func runAbuse(ctx context.Context, w io.Writer, e *engine.Engine, look *whois.Cl
 		holder = server.AbuseNetwork(res, clients)
 		if len(contacts) > 0 {
 			to = contacts[0]
-		} else {
+		} else if !c.abuseList {
 			eprintf("Who to write to isn't known: %s gives no abuse contact for it\n", termsafe.Line(res.Registry))
 		}
-		if len(contacts) > 1 {
+		if len(contacts) > 1 && !c.abuseList {
 			eprintf("It gives more than one abuse contact: %s\n", termsafe.Line(strings.Join(contacts, ", ")))
 		}
 	}
@@ -210,6 +231,9 @@ func runAbuse(ctx context.Context, w io.Writer, e *engine.Engine, look *whois.Cl
 			eprintln("For you, and not in the report:")
 		}
 		eprintln("  - " + termsafe.Line(n))
+	}
+	if c.abuseList {
+		return abuseToList(ctx, w, e, list, rep, ask)
 	}
 	text := abusemail.Text(rep.Evidence, holder, from)
 	if from == nil {
@@ -243,6 +267,68 @@ func runAbuse(ctx context.Context, w io.Writer, e *engine.Engine, look *whois.Cl
 	eprintln("The report is in this file. Read it, then send it from your mail program:")
 	fmt.Fprintln(w, termsafe.Line(name))
 	return nil
+}
+
+// abuseToList reports what rep has to AbuseIPDB, once ask says yes to just
+// what is sent, and notes on the timeline that it did.
+func abuseToList(ctx context.Context, w io.Writer, e *engine.Engine, list *abuseipdb.Client, rep *engine.AbuseReport, ask func(string) (bool, error)) error {
+	reports := server.AbuseListReports(rep.Evidence)
+	if len(reports) == 0 {
+		return abuseipdb.ErrNotPublic
+	}
+	eprintln("This is all that is sent to AbuseIPDB, where everybody can read it:")
+	for _, r := range reports {
+		var cats []string
+		for _, x := range r.Categories {
+			cats = append(cats, x.Name)
+		}
+		eprintf("\n%s  %s; last at %s UTC\n  %s\n", termsafe.Line(r.Client), strings.Join(cats, ", "), r.At.UTC().Format("2006-01-02 15:04:05"), termsafe.Line(r.Comment))
+	}
+	eprintln("")
+	if ask != nil {
+		question := "Publish this report? [y/N] "
+		if n := len(reports); n > 1 {
+			question = fmt.Sprintf("Publish these %d reports? [y/N] ", n)
+		}
+		ok, err := ask(question)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("nothing was sent")
+		}
+	}
+	results, sent := server.AbuseListSend(ctx, list, reports)
+	for _, r := range results {
+		if r.Sent {
+			fmt.Fprintf(w, "%s: reported; AbuseIPDB's score for it is now %d of 100\n", termsafe.Line(r.Client), r.Score)
+		} else {
+			eprintf("%s: not reported: %s\n", termsafe.Line(r.Client), termsafe.Line(r.Error))
+		}
+	}
+	if len(sent) > 0 {
+		if _, err := server.NoteAbuse(e, sent, engine.ToAbuseIPDB, ""); err != nil {
+			eprintf("It isn't noted on the timeline: %s\n", termsafe.Line(err.Error()))
+		}
+	}
+	if n := len(reports) - len(sent); n > 0 {
+		return fmt.Errorf("%d of %s to AbuseIPDB %s not sent", n, plural(len(reports), "report"), map[bool]string{true: "was", false: "were"}[n == 1])
+	}
+	return nil
+}
+
+// askAbuse is how to ask whether to publish, nil with --yes.
+func (c cli) askAbuse() func(string) (bool, error) {
+	if c.yes {
+		return nil
+	}
+	return func(question string) (bool, error) {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return false, errors.New("nothing was sent, as there is nobody here to ask: --yes sends it without asking")
+		}
+		eprint(question)
+		return askYes(os.Stdin)
+	}
 }
 
 // abuseOthers finds the others of the network that did something to report:

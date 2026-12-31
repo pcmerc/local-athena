@@ -4,10 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +41,7 @@ func TestBlockAddress(t *testing.T) {
 		"2001:db8::1%25eth0":    "",
 		"[2001:db8::1%eth0]:80": "",
 	} {
-		got, why := blockAddress(in)
+		got, why := blockAddress(in, "yours")
 		if got != want || (got == "") == (why == "") {
 			t.Errorf("blockAddress(%q) = %q, %q; want %q", in, got, why, want)
 		}
@@ -150,101 +147,76 @@ func TestBlocklistSkips(t *testing.T) {
 	}
 }
 
-// The script, run against a stand-in for the AWS CLI.
-func TestBlocklistScript(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("needs sh")
+// blockFiles are a blocklist's files by name.
+func blockFiles(b *Blocklist) map[string]string {
+	files := map[string]string{}
+	for _, f := range b.Files {
+		files[f.Name] = f.Text
 	}
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no sh")
-	}
-	dir := t.TempDir()
-	b := &Blocklist{Table: "alb_logs", IPv4: []string{"203.0.113.50/32", "198.51.100.7/32"}, IPv6: []string{"2001:db8::7/128"}}
-	script := filepath.Join(dir, "block.sh")
-	if err := os.WriteFile(script, []byte(blocklistScript(b, "# Made from logs.")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(dir, "bin")
-	os.Mkdir(bin, 0o755)
-	// The IP set holds 198.51.100.7/32 and 192.0.2.1/32 now.
-	fake := `#!/bin/sh
-log="$FAKE_DIR/calls"
-echo "$*" >> "$log"
-case "$*" in
-  *get-ip-set*LockToken*) echo tok-1 ;;
-  *get-ip-set*IPAddressVersion*) echo "${FAKE_VERSION:-IPV4}" ;;
-  *get-ip-set*Addresses*) printf '%s\n' "$FAKE_CURRENT" ;;
-  *update-ip-set*)
-    for a in "$@"; do case $a in file://*) echo "addresses: $(cat "${a#file://}")" >> "$log" ;; esac; done
-    echo '{"NextLockToken": "tok-2"}' ;;
-  *) echo "unexpected: $*" >&2; exit 9 ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(bin, "aws"), []byte(fake), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	shells := []string{"sh"}
-	for _, sh := range []string{"bash", "zsh", "dash"} {
-		if _, err := exec.LookPath(sh); err == nil {
-			shells = append(shells, sh)
-		}
-	}
-	for _, sh := range shells {
-		t.Run(sh, func(t *testing.T) { blocklistScriptIn(t, sh, dir, script, bin) })
-	}
+	return files
 }
 
-func blocklistScriptIn(t *testing.T, sh, dir, script, bin string) {
-	run := func(env []string, args ...string) (string, string, int) {
-		os.Remove(filepath.Join(dir, "calls"))
-		cmd := exec.Command(sh, append([]string{script}, args...)...)
-		cmd.Env = append(os.Environ(), append([]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "FAKE_DIR=" + dir,
-			"FAKE_CURRENT=198.51.100.7/32\t192.0.2.1/32"}, env...)...)
-		cmd.Stdin = strings.NewReader("y\n") // not read: the answer comes from the terminal
-		out, err := cmd.CombinedOutput()
-		calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-		code := 0
-		if ee, ok := err.(*exec.ExitError); ok {
-			code = ee.ExitCode()
-		} else if err != nil {
+// In logs of connections the list is of who scans, with files for the
+// network: the busiest first, and nobody of one's own.
+func TestScanBlocklist(t *testing.T) {
+	ctx := context.Background()
+	dir := scanLogs(t)
+	e := load(t, Options{Source: dir})
+	for _, table := range []string{"vpc_flow_logs", "tgw_flow_logs", "network_firewall_logs"} {
+		b, err := e.Blocklist(ctx, DashboardRequest{Table: table, Last: -1})
+		if err != nil {
 			t.Fatal(err)
 		}
-		return string(out), string(calls), code
-	}
-
-	out, calls, code := run(nil, "--yes", "blocklist", "abc-123")
-	if code != 0 || !strings.Contains(out, "Adding 1 IPV4 addresses to blocklist (REGIONAL, 2 in it now):\n  203.0.113.50/32\n") ||
-		!strings.Contains(out, "Done: blocklist holds 3 addresses.") {
-		t.Errorf("--yes: %d %s", code, out)
-	}
-	if !strings.Contains(calls, "wafv2 update-ip-set --lock-token tok-1 --addresses file://") ||
-		!strings.Contains(calls, " --name blocklist --scope REGIONAL --id abc-123\n") ||
-		!strings.Contains(calls, `addresses: ["192.0.2.1/32","198.51.100.7/32","203.0.113.50/32"]`) ||
-		strings.Contains(calls, "--region") {
-		t.Errorf("calls: %s", calls)
-	}
-
-	// IPv6 sets get the IPv6 addresses; CloudFront's are in us-east-1.
-	_, calls, code = run([]string{"FAKE_VERSION=IPV6", "FAKE_CURRENT="}, "--yes", "v6", "id-6", "CLOUDFRONT")
-	if code != 0 || !strings.Contains(calls, "--name v6 --scope CLOUDFRONT --id id-6 --region us-east-1\n") ||
-		!strings.Contains(calls, `addresses: ["2001:db8::7/128"]`) {
-		t.Errorf("ipv6: %d %s", code, calls)
-	}
-
-	// Without --yes and no terminal to answer from, nothing changes.
-	out, calls, code = run(nil, "blocklist", "abc-123")
-	if code == 0 || strings.Contains(calls, "update-ip-set") || !strings.Contains(out, "Nothing changed.") {
-		t.Errorf("no answer: %d %s %s", code, out, calls)
-	}
-	// Everything there already: no update.
-	out, calls, code = run([]string{"FAKE_CURRENT=198.51.100.7/32\t203.0.113.50/32"}, "--yes", "blocklist", "abc-123")
-	if code != 0 || strings.Contains(calls, "update-ip-set") || !strings.Contains(out, "already") {
-		t.Errorf("nothing new: %d %s %s", code, out, calls)
-	}
-	// Wrong arguments.
-	for _, args := range [][]string{{}, {"only-name"}, {"n", "i", "GLOBAL"}, {"n", "i", "REGIONAL", "extra"}} {
-		if _, calls, code := run(nil, args...); code != 2 || calls != "" {
-			t.Errorf("%q: %d %s", args, code, calls)
+		if strings.Join(b.Scanners, " ") != "203.0.113.9/32" || strings.Join(b.IPv4, " ") != "203.0.113.9/32" || b.Suspects != 2 || b.More || b.Table != table ||
+			len(b.Skipped) != 1 || b.Skipped[0] != (SkippedClient{"10.0.3.99", "a private address: " + ownScans}) {
+			t.Errorf("%s: %+v", table, b)
 		}
+		files := blockFiles(b)
+		if len(files) != 4 || !strings.Contains(files["local-athena-firewall.json"], `"203.0.113.9/32"`) || !strings.Contains(files["local-athena-firewall.json"], `"Port scanners in `+table+`, `) ||
+			!strings.Contains(files["local-athena-firewall.sh"], "list='203.0.113.9/32'") || !strings.Contains(files["local-athena-acl.sh"], "list='203.0.113.9/32'") {
+			t.Errorf("%s: %v", table, files)
+		}
+		recs, err := csv.NewReader(strings.NewReader(files["local-athena-scanners.csv"])).ReadAll()
+		if err != nil || len(recs) != 3 {
+			t.Fatalf("%v %q", err, recs)
+		}
+		if got := strings.Join(recs[1][:10], "|"); got != "203.0.113.9/32|yes|203.0.113.9|port scan|outside|50|25|22, 20, 21, 23, 24|2|1" {
+			t.Errorf("%s: %s", table, got)
+		}
+		if len(b.Steps) != 3 || len(b.Notes) != 3 || b.Steps[2].Run[0] != "sh local-athena-acl.sh NETWORK_ACL_ID" {
+			t.Errorf("steps: %+v %q", b.Steps, b.Notes)
+		}
+	}
+	// The board's filters narrow it; a filter's value is only compared.
+	b, err := e.Blocklist(ctx, DashboardRequest{Table: "vpc_flow_logs", Last: -1, Filter: DashboardFilter{ClientIP: "10.0.3.99"}})
+	if err != nil || len(b.Scanners) != 0 || len(b.Files) != 1 || len(b.Steps) != 0 {
+		t.Errorf("only mine: %+v %v", b, err)
+	}
+	if b, err = e.Blocklist(ctx, DashboardRequest{Table: "vpc_flow_logs", Last: -1, Filter: DashboardFilter{ClientIP: "x' OR 1=1 --"}}); err != nil || b.Suspects != 0 {
+		t.Errorf("odd filter: %+v %v", b, err)
+	}
+	e = load(t, Options{Source: dir, Allowlist: allowOpen(t, "203.0.113.9")})
+	if b, err := e.Blocklist(ctx, DashboardRequest{Table: "vpc_flow_logs", Last: -1}); err != nil || len(b.Scanners) != 0 || b.Suspects != 1 {
+		t.Errorf("known good: %+v %v", b, err)
+	}
+	e = load(t, Options{Source: dir, Hide: hideFile(t, nil, "addresses all"), HideKey: hideKeyFor("k")})
+	if b, err := e.Blocklist(ctx, DashboardRequest{Table: "vpc_flow_logs", Last: -1}); err != nil || len(b.Scanners) != 0 || len(b.Skipped) != 2 || !strings.Contains(b.Skipped[0].Why, "hidden") {
+		t.Errorf("hidden: %+v %v", b, err)
+	}
+
+	// One that was reported and scanned since gets both kinds of files.
+	e = load(t, Options{Source: dir, EventsPath: filepath.Join(t.TempDir(), "events.json")})
+	reportOn(t, e, ownBadAt.Add(-time.Hour), "203.0.113.9 10.0.3.99")
+	b, err = e.ReportedBlocklist(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := blockFiles(b)
+	if strings.Join(b.Scanners, " ") != "203.0.113.9/32" || len(b.IPv4) != 1 || len(b.Skipped) != 1 || !strings.HasPrefix(b.Skipped[0].Why, "a private address: the WAF") ||
+		files["local-athena-blocklist.sh"] == "" || files["local-athena-firewall.json"] == "" || files["local-athena-acl.sh"] == "" || len(b.Steps) != 5 || len(b.Notes) != 4 {
+		t.Errorf("reported: %+v", b)
+	}
+	if script := files["local-athena-acl.sh"]; !strings.HasPrefix(script, "#!/bin/sh\n# Adds addresses that attacked again after an abuse report on them to\n# a network ACL, keeping") {
+		t.Errorf("script: %.300s", script)
 	}
 }

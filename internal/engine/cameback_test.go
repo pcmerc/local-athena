@@ -372,9 +372,13 @@ func TestReportedBlocklist(t *testing.T) {
 		t.Errorf("IP set: %s", set)
 	}
 	script := files["local-athena-blocklist.sh"]
-	if !strings.HasPrefix(script, "#!/bin/sh\n# Adds addresses that attacked again after an abuse report on them to an AWS\n") || !strings.Contains(script, "\n# up to 2026-12-15 10:31Z.\n#\n# Look at the evidence (local-athena-reported.csv) first") ||
+	if !strings.HasPrefix(script, "#!/bin/sh\n# Adds addresses that attacked again after an abuse report on them to\n# an AWS WAF IP set, keeping") || !strings.Contains(script, "from logs up to 2026-12-15 10:31Z.\n#\n# Look at the evidence (local-athena-reported.csv) first") ||
 		!strings.Contains(script, "\n#\n# Usage: sh local-athena-blocklist.sh") || !strings.Contains(script, "ipv4='203.0.113.60/32\n198.51.100.9/32'") {
 		t.Errorf("script:\n%.900s", script)
+	}
+
+	if len(b.Scanners) != 0 || len(b.Files) != 3 {
+		t.Errorf("nobody scanned: %v, %d files", b.Scanners, len(b.Files))
 	}
 
 	// Known-good ones stay off it.

@@ -270,7 +270,8 @@ func (a *abuseTally) again(reps []Event) {
 		}
 	}
 	for _, r := range reps {
-		if r.t.Before(last) {
+		// Whoever holds it was told of those that were mailed only.
+		if r.t.Before(last) && r.ReportedTo != ToAbuseIPDB {
 			a.before = r.t
 			return
 		}
@@ -1158,9 +1159,15 @@ func cleanReported(s string) string {
 	return strings.Join(out, " ")
 }
 
-// cleanReportedTo is who a report was sent to, an email address, or "": also
-// if it is about nothing.
+// ToAbuseIPDB is who a report went to that isn't a mail.
+const ToAbuseIPDB = "AbuseIPDB"
+
+// cleanReportedTo is who a report was sent to, an email address or
+// ToAbuseIPDB, or "": also if it is about nothing.
 func cleanReportedTo(s, reported string) string {
+	if s == ToAbuseIPDB && reported != "" {
+		return s
+	}
 	a, err := mail.ParseAddress(s)
 	if reported == "" || err != nil || a.Name != "" || a.Address != s || len(s) > 254 || strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return ""

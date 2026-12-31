@@ -1,14 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
+	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/mail"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/abuseipdb"
+	"github.com/pcmerc/local-athena/internal/engine"
 )
 
 func TestAbuseCommand(t *testing.T) {
@@ -109,6 +117,10 @@ func TestAbuseCommand(t *testing.T) {
 		t.Errorf("encrypted notes: %v", err)
 	}
 
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte(strings.Repeat("0123456789", 8)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		args []string
 		want string
@@ -128,9 +140,86 @@ func TestAbuseCommand(t *testing.T) {
 		{[]string{"--client", "203.0.113.60", "--redact"}, "--redact"},
 		{[]string{"--client", "203.0.113.60", "--follow"}, "--follow"},
 		{[]string{"--client", "203.0.113.60", "--abuse-contact", "nobody"}, "--abuse-contact"},
+		{[]string{"--client", "203.0.113.60", "--abuseipdb"}, "--abuseipdb-key"},
+		{[]string{"--client", "203.0.113.60", "--yes"}, "--yes is for"},
+		{[]string{"--sent", "--abuseipdb"}, "--sent"},
+		{[]string{"--client", "203.0.113.60", "--abuseipdb", "--abuseipdb-key", key, "--out", "x"}, "--out"},
+		{[]string{"--client", "203.0.113.60", "--abuseipdb", "--abuseipdb-key", key, "--name-sites"}, "--name-sites"},
+		// It isn't an address of the internet's: nobody is asked, and nothing sent.
+		{[]string{"--client", "203.0.113.60", "--abuseipdb", "--abuseipdb-key", key, "--yes"}, "not a public address"},
 	} {
 		if _, err := run(c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%v: %v, want %q", c.args, err, c.want)
 		}
+	}
+}
+
+func TestAbuseToList(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "a.log.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	for i, p := range []string{"/.env", "/.git/config", "/wp-login.php", "/files/Zelda_Quimby.bak"} {
+		for j, ip := range []string{"45.155.205.99", "45.155.205.60"} {
+			fmt.Fprintf(gz, "https %s app/lb-a/1 %s:4100%d 10.0.0.1:80 0.001 0.010 0.000 404 404 10 100 \"GET https://shop.example.com:443%s HTTP/1.1\" \"curl/8\" - - arn:tg\n",
+				at.Add(time.Duration(i*2+j)*time.Second).Format("2006-01-02T15:04:05.000000Z"), ip, i, p)
+		}
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	e, err := engine.Open(engine.Options{Source: dir, EventsPath: filepath.Join(t.TempDir(), "events.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if _, err := e.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := r.PostFormValue("ip")
+		if ip == "45.155.205.60" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		got = append(got, ip+" "+r.PostFormValue("categories")+" "+r.PostFormValue("comment"))
+		fmt.Fprintf(w, `{"data":{"ipAddress":%q,"abuseConfidenceScore":12}}`, ip)
+	}))
+	defer srv.Close()
+	list := abuseipdb.New(abuseipdb.Options{Key: strings.Repeat("0123456789", 8), HTTP: srv.Client(), Base: srv.URL})
+	var out bytes.Buffer
+	run := func(clients string, ask func(string) (bool, error)) (said string, err error) {
+		t.Helper()
+		out.Reset()
+		said = stderrOf(t, func() {
+			err = runAbuse(ctx, &out, e, nil, list, ask, cli{traceClient: clients, abuseList: true})
+		})
+		return said, err
+	}
+	asked := ""
+	said, err := run("45.155.205.99", func(q string) (bool, error) { asked = q; return false, nil })
+	if err == nil || err.Error() != "nothing was sent" || len(got) != 0 || out.Len() != 0 || asked != "Publish this report? [y/N] " {
+		t.Errorf("told no: %v %v %q %q", err, got, asked, out.String())
+	}
+	if !strings.Contains(said, "\n45.155.205.99  Web App Attack; last at 2026-12-10 10:00:06 UTC\n  4 requests for files") || strings.Contains(said, "Quimby") || strings.Contains(said, "shop.example.com") {
+		t.Errorf("shown:\n%s", said)
+	}
+	if _, err = run("45.155.205.99", func(string) (bool, error) { return false, errors.New("nobody here") }); err == nil || len(got) != 0 {
+		t.Errorf("nobody to ask: %v %v", err, got)
+	}
+	// One is taken, one isn't.
+	said, err = run("45.155.205.99,45.155.205.60", func(q string) (bool, error) { asked = q; return true, nil })
+	if err == nil || err.Error() != "1 of 2 reports to AbuseIPDB was not sent" || asked != "Publish these 2 reports? [y/N] " || out.String() != "45.155.205.99: reported; AbuseIPDB's score for it is now 12 of 100\n" ||
+		!strings.Contains(said, "45.155.205.60: not reported: ") || len(got) != 1 || !strings.HasPrefix(got[0], "45.155.205.99 21 4 requests for files") {
+		t.Errorf("%v %q %q\n%s\n%s", err, asked, got, out.String(), said)
+	}
+	if evs := e.AbuseReported("45.155.205.99"); len(evs) != 1 || evs[0].ReportedTo != engine.ToAbuseIPDB || len(e.AbuseReported("45.155.205.60")) != 0 {
+		t.Errorf("noted: %+v", evs)
 	}
 }
