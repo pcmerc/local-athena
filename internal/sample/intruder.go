@@ -23,7 +23,9 @@ const (
 // each until it is blocked, one that reads the search from many more, a
 // request or two each, as three different browsers, and one that does so
 // for ten minutes with a real Chrome, so that nothing but how much is asked
-// for tells it from people.
+// for tells it from people. And a few people a rule is wrong about: they look
+// around, and the photo they send of what they return is larger than it lets
+// in.
 const (
 	rotatorAt    = 2*time.Hour + 20*time.Minute
 	rotatorIPs   = 36
@@ -34,6 +36,10 @@ const (
 	driverAt     = 15*time.Hour + 25*time.Minute
 	driverIPs    = 230
 	driverAsks   = 460
+	senderAt     = 17*time.Hour + 5*time.Minute
+	senderIPs    = 7
+	senderAsks   = 12 // of each, of which
+	senderFirst  = 9  // ...this one, from 0, is the photo, and the next in turn it again
 	firefoxAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0"
 )
 
@@ -42,27 +48,43 @@ var (
 	readerTLS  = tlsPrint{"t13d1311h1_f57a46bbacb6_ab7e3b40a677", "3fed133de60c35724739b913924b6c24"}
 )
 
+var senderPages = []string{"/", "/account/orders", "/returns", "/returns/new", "/help/returns"}
+
 func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 	const each = rotatorLet + rotatorStop
 	const reads, drives = rotatorIPs * each, rotatorIPs*each + readerIPs*3/2 // where theirs start
-	at := make([]time.Time, drives+driverAsks)
+	const sends = drives + driverAsks
+	at := make([]time.Time, sends+senderIPs*senderAsks)
 	for i := range at {
 		switch {
 		case i < reads:
 			at[i] = day.Add(rotatorAt + time.Duration(i)*5*time.Second)
 		case i < drives:
 			at[i] = day.Add(readerAt + time.Duration(i-reads)*20*time.Second)
-		default:
+		case i < sends:
 			at[i] = day.Add(driverAt + time.Duration(i-drives)*10*time.Minute/driverAsks)
+		default:
+			at[i] = day.Add(senderAt + time.Duration(i-sends)*13*time.Second)
 		}
 	}
 	return at, func(i int) string {
 		who, action, rule, ruleType := i/each, "ALLOW", "Default_Action", "REGULAR"
+		labels, groups := "", ""
 		q := request{verb: "POST", path: "/api/login", agent: agents[1], tls: rotatorTLS}
 		if i%each >= rotatorLet {
 			action, rule, ruleType = "BLOCK", "RateLimitLogin", "RATE_BASED"
 		}
 		switch {
+		case i >= sends:
+			n, k := (i-sends)/senderAsks, (i-sends)%senderAsks
+			who, action, rule, ruleType = 500+n, "ALLOW", "Default_Action", "REGULAR"
+			q = request{verb: "GET", path: senderPages[k%len(senderPages)], agent: agents[n%2]}
+			if k == senderFirst || k == senderFirst+1 && n%2 == 0 {
+				q.verb, q.path = "POST", "/returns/photo"
+				action, rule, ruleType = "BLOCK", "AWS-AWSManagedRulesCommonRuleSet", "MANAGED_RULE_GROUP"
+				labels = `,"labels":[{"name":"awswaf:managed:aws:core-rule-set:SizeRestrictions_Body"}]`
+				groups = `{"ruleGroupId":"AWS#AWSManagedRulesCommonRuleSet","terminatingRule":{"ruleId":"SizeRestrictions_BODY","action":"BLOCK"},"nonTerminatingMatchingRules":[],"excludedRules":null}`
+			}
 		case i >= drives:
 			n := i - drives
 			who, action, rule, ruleType = 200+n%driverIPs, "ALLOW", "Default_Action", "REGULAR"
@@ -73,7 +95,7 @@ func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 			q = request{verb: "GET", path: fmt.Sprintf("/api/search?q=shoes&page=%d", n+1), agent: []string{agents[1], agents[0], firefoxAgent}[n%3], tls: readerTLS}
 		}
 		q.client = fmt.Sprintf("198.%d.%d.%d", 18+who/256, who%256, 1+who*37%250)
-		return wafJSON(r, at[i], q, countries[who%len(countries)], action, rule, ruleType, "", "", fmt.Sprintf("1-%08x-%024x", at[i].Unix(), r.Uint64()))
+		return wafJSON(r, at[i], q, countries[who%len(countries)], action, rule, ruleType, labels, groups, fmt.Sprintf("1-%08x-%024x", at[i].Unix(), r.Uint64()))
 	}
 }
 

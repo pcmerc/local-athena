@@ -29,6 +29,9 @@ type Digest struct {
 	// CameBack: the addresses an abuse report was sent about that attacked
 	// again, in any of these tables (cameback.go).
 	CameBack *DigestFound `json:"came_back,omitempty"`
+	// GotIn: the addresses on the block list that is kept that still got in,
+	// to any of these tables (blockkept.go).
+	GotIn *DigestFound `json:"got_in,omitempty"`
 	// Redacted: labels stand in for who it names (digestredact.go).
 	Redacted bool `json:"redacted,omitempty"`
 	// unwatched: see Unwatched.
@@ -296,7 +299,7 @@ func (d *Digest) Lines() []string {
 	for _, b := range d.Boards {
 		out = append(out, b.lines(d.To.Location())...)
 	}
-	return append(append(out, d.cameBackLines()...), d.rest()...)
+	return slices.Concat(out, foundLine(d.CameBack), foundLine(d.GotIn), d.rest())
 }
 
 // head is what a digest is of, and from when.

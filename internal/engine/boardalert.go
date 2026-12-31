@@ -359,7 +359,8 @@ func boardRuleHint(s string) string {
 // watches says whether a rule is checked on a table: a rule with a kind on
 // that kind's, a cost rule on those with a cost estimate, an unhidden one on
 // all that have text in them, a smuggling one on those that say, a cameback one
-// on all that an abuse report is made from, and the rest on HTTP logs.
+// on all that an abuse report is made from, a blocklist one on all that can
+// tell who got through a block, and the rest on HTTP logs.
 func (r AlertRule) watches(t *tableSet) bool {
 	switch {
 	case r.Kind != "":
@@ -372,6 +373,8 @@ func (r AlertRule) watches(t *tableSet) bool {
 		return smuggleSQL(t.format.Dash) != ""
 	case r.Metric == "cameback":
 		return abuseKindOf(t) != ""
+	case r.Metric == "blocklist":
+		return tellsBlocks(t)
 	}
 	return t.format.Dash != nil
 }

@@ -470,6 +470,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `smuggling` | a client sends requests an ALB marks as [crafted to confuse a server](#request-smuggling), in the newest 15 minutes of logs |
 | `repeat` | a client is flagged for something serious in the newest hour that was on [2 or more earlier days](#risk-scores-and-repeat-offenders) too |
 | `cameback` | an address you [reported to its network](#when-one-comes-back) attacks again, in the newest hour of any of the logs a report is made from |
+| `blocklist` | an address on a [block list you have in AWS](#when-a-blocked-address-gets-in) still gets in, in the newest hour of any of the logs that can tell |
 | `countries` | a country you [don't serve](#unexpected-countries) (`--countries`) is answered 2xx, in the newest hour |
 | `countries:logins` | someone logs in from a country you don't serve, in the newest hour |
 | `newpaths` | a path that no earlier log line went to is answered (2xx or 3xx from a target) in the newest 15 minutes of logs (`newpaths/1h` for an hour) |
@@ -493,7 +494,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   Classic ELB, CloudFront, API Gateway, WAF, CloudWatch, Transit Gateway, VPC
   Lattice, Network Firewall and Route 53 Resolver logs), `cameback` also for
   AWS WAF, VPC, Transit Gateway, Network Firewall and CloudTrail logs and
-  GuardDuty's and Security Hub's findings, and `unhidden` for
+  GuardDuty's and Security Hub's findings, `blocklist` for every log that shows
+  [whether a block works](#checking-that-a-block-works), and `unhidden` for
   every table with text in it. Repeat `--alert`, or separate rules with commas.
 - <a id="causes-in-alerts"></a>**What is behind it**: an alert on a count, share or percentile of
   HTTP logs (`5xx`, `4xx`, `p95`…, `anomaly`), and on an
@@ -531,7 +533,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
 - `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`,
-  `groups`, `smuggling`, `repeat`, `cameback` and `countries` work the same way: each tells
+  `groups`, `smuggling`, `repeat`, `cameback`, `blocklist` and `countries` work the same way: each tells
   once of a client (or a path, a group, a country), names the first three, and
   counts it as new again after a day without it. Give another window after a
   slash (`walking/6h`, `exposed/1h`). A scanner is news every day; these say
@@ -549,6 +551,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   Alert smuggling: 1 new client sending requests that could smuggle another: 203.0.113.222 (3 requests, 1 passed on to a target; BothTeClPresent; MultipleContentLength; SuspiciousTeClPresent), in the newest 15 min of logs in alb_logs
   Alert repeat: 1 new client flagged on earlier days that is back: 203.0.113.13 (nuclei user agent, 6 probes, flagged on 3 of the last 30 days), in the newest 1 h of logs in alb_logs
   Alert cameback: 1 new reported address that attacked again: 198.51.100.23 (12 probes, 3 blocked requests; reported 28 Dec 2026), in the newest 1 h of logs in alb_logs
+  Alert blocklist: 1 new blocked address that still gets in: 198.51.100.23 (14 requests let in: only counted by the rule BlockedAddresses, at `shop-acl`), in the newest 1 h of logs in waf_logs
   Alert countries:logins: 1 new country you don't serve that someone logged in from: Germany (1 of 1 login worked, most from 3.120.0.10), in the newest 1 h of logs in alb_logs
   ```
 
@@ -556,7 +559,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   [What got through, and who takes too much](#what-got-through-and-who-takes-too-much)
   and the sections after it.
   Your [allowlist](#known-good-clients-allowlist) has the last word on all of
-  them.
+  them but `blocklist`, which goes by the block list alone.
 - `anomaly` needs no threshold: it compares the newest logs with the
   [normal range](#the-browser-ui) the charts shade, the same time of day on
   each of the previous 7 days. It looks at the newest whole 5-minute
@@ -619,6 +622,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 |---|---|
 | HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins` |
 | Every log a [report](#reporting-a-client-to-its-network) is made from | `cameback` |
+| Every log that shows [whether a block works](#checking-that-a-block-works) | `blocklist` |
 | AWS WAF | `waf rotating` |
 | CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
 | Amazon GuardDuty | `guardduty findings` |
@@ -635,8 +639,9 @@ local-athena ./logs --follow --alert '5xx>2%,security'
   `countries` your [`--countries`](#unexpected-countries), `newplaces` a
   [GeoIP database](#where-clients-are-geoip), `knownbad` the
   [known-bad lists](#known-bad-addresses-and-tor-exits), `repeat` a record
-  that `--lazy` doesn't keep, and `cameback` addresses that aren't
-  [hidden](#hidden-text-and-addresses). Without it the rule is left out, and the start
+  that `--lazy` doesn't keep, and `cameback` and `blocklist` addresses that aren't
+  [hidden](#hidden-text-and-addresses). (`blocklist` waits for a
+  [list to be kept](#when-a-blocked-address-gets-in), and says nothing until then.) Without it the rule is left out, and the start
   says so and what it needs, rather than stop as it does for a rule you name:
 
   ```text
@@ -794,7 +799,7 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
   [`cost`](#an-alert-on-cost) takes a `group` or a `source`
   (`group=app/web/50dc6c495c0c9188 cost>2/h`).
 - `security`, `suspects`, `newpaths`, and the rules from `exposed` to `countries:logins` in
-  [the table](#alerts) watch every client and path of a table, and `cameback` and
+  [the table](#alerts) watch every client and path of a table, and `cameback`, `blocklist` and
   `unhidden` all the logs, so they take no part.
 - With several kinds of HTTP log, a rule for a load balancer or a source is
   only checked on the tables it is in. A name that isn't in the logs isn't an
@@ -1241,6 +1246,7 @@ alb_logs: 2,760 requests (+38% on the day before) · 5xx 3.6% (was 4.5%) · p95 
   1 client flagged on earlier days that is back: 203.0.113.13 (nuclei user agent, 49 probes, flagged on 3 of the last 30 days)
   1 target change (deploys, scaling or failing health checks)
 1 reported address that attacked again: 198.51.100.23 (12 probes, 3 blocked requests; reported 28 Dec 2026)
+1 blocked address that still gets in: 198.51.100.23 (14 requests let in: only counted by the rule BlockedAddresses, at `shop-acl`)
 1 alert: 5xx>2% on alb_logs (12 min)
 Objective availability 99.9% on alb_logs: 72% of the error budget left
 ```
@@ -1270,7 +1276,8 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   the five minutes a digest has, it goes out all the same and says what it
   couldn't look for.
 - After the tables, the addresses you [reported](#when-one-comes-back) that
-  attacked again over the day: one line for all the logs together.
+  attacked again over the day: one line for all the logs together. Then one for those on the
+  [block list you gave it](#when-a-blocked-address-gets-in) that still got in.
 - For each table with a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs):
   how many log lines, the figures its [alert rules](#alerts) know (what the
   WAF blocked, denied calls, errors…) against the day before, and what most
@@ -1323,7 +1330,7 @@ local-athena digest s3://my-bucket/AWSLogs/... --since 3d --day 'yesterday Europ
 - There is no line about alerts in it: the command has watched for none. To see
   when a rule would have fired, [test it against the logs](#testing-a-rule-against-the-logs).
 - The security checks use the same [allowlist](#known-good-clients-allowlist),
-  `--trap-paths`, `--countries`, GeoIP database and address lists as the web UI.
+  `--trap-paths`, `--countries`, `--blocklist`, GeoIP database and address lists as the web UI.
 - `--format json` prints what JSON webhooks get as `digest`.
 - It names addresses and callers, as the daily one does. **`--redact`** makes one
   to pass on: addresses, callers, account IDs and access keys are
@@ -1932,7 +1939,7 @@ docker compose run --rm local-athena cache clear --all --plain
   backups of the volume alone, but not from anyone who has `.env` as well: someone who
   can read it or run Docker on this machine, or a backup of the whole disk.
 - What was there before is taken over: events, notes and silences you added on the
-  dashboard, closed findings, saved queries, the patterns and the allowlist in the volume, the team list,
+  dashboard, closed findings, the block list that is watched, saved queries, the patterns and the allowlist in the volume, the team list,
   its access log, and the reports in `REPORTS`. That start encrypts them, checks that it
   can read them back, and deletes the plain copies. The log says how many.
 - Once the patterns or the allowlist are encrypted, it doesn't start without the key:
@@ -2617,6 +2624,8 @@ The **WAF** board:
   Block: check those requests before you do. The **Rule** filter matches the
   rule that decided a request or any COUNT rule it matched, so clicking one
   shows exactly those requests.
+- <a id="blocked-by-mistake"></a>**Visitors who may be blocked by mistake**: the rules that turned away people who
+  otherwise look real; see [When a rule turns away real visitors](#when-a-rule-turns-away-real-visitors).
 - Paths, countries (as the WAF saw them), top clients and the labels rules
   added, each with how much was blocked.
 - **TLS fingerprints**: the clients by their software rather than their
@@ -5121,8 +5130,9 @@ suspicious clients in the range and filters on show (all of them, up to
 [Reports sent](#reporting-a-client-to-its-network) makes the same from every address you
 reported that attacked again, whatever the range. [Port scanners](#port-scanners) have
 their own, as has [a network](#blocking-a-network) whose addresses act together. Once a
-list is in AWS, **Check a block…** says [whether it works](#checking-that-a-block-works)
-and who on it [can come off again](#taking-addresses-off-again).
+list is in AWS, **Check a block…** says [whether it works](#checking-that-a-block-works),
+can [keep an eye on it](#when-a-blocked-address-gets-in),
+and says who on it [can come off again](#taking-addresses-off-again).
 [`local-athena block`](#block-lists-from-the-terminal) does it all without a browser.
 
 | File | What it is |
@@ -5297,6 +5307,85 @@ Each address is one of three, for each log and load balancer (or web ACL) it was
   have what the firewall drops too.
 - A block takes a few minutes to start everywhere, so give it some, and check a time after.
 - `local-athena-block-check.csv` has all of it.
+
+#### When a blocked address gets in
+
+A block that works today can stop working: somebody sets its rule to *Count* to try
+something, puts another rule first, or adds a load balancer with no web ACL. local-athena
+can keep your block list and tell you when somebody on it still gets in, by an
+[alert](#alerts) and a line in the [daily digest](#daily-digest).
+
+After a check, **Watch this list** keeps the one you checked. Or name a file with it, which
+suits a server:
+
+```bash
+aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL > blocklist.json
+```
+
+```bash
+local-athena ./logs --follow --alert blocklist --blocklist blocklist.json --notify env:SLACK_HOOK
+```
+
+`security` has the `blocklist` rule in it. The digest has its line with or without the alert.
+With [Docker Compose](#docker-compose), set `BLOCKLIST` to the file's name; everyone must be able
+to read it (`chmod 644`), as the container runs as another user.
+
+- **From when on.** What an address did before it was blocked is no failing of the block. On
+  the page you say whether to count from now on, or from the start of the time you checked. With a
+  file, an address counts from ten minutes after the file first had it, as a change takes AWS a
+  few minutes; local-athena remembers when that was for each.
+- **When the list changes**, write to the same file again: it is read at the next look for new logs, and the
+  addresses that were on it keep their time. A list kept from the page changes when you watch another
+  one. local-athena never asks AWS for it, so an address you only took off in AWS is
+  still told of.
+- It tells of an address **once**, with what let it in, and again after a day without it. An
+  address whose last five requests or more were turned away counts as stopped, as in a check.
+- The alert has **Check the block…** on the page, which runs the whole check of the list
+  that is kept. **Stop watching it**, in the same dialog, deletes that list. One from a
+  file is only changed there.
+- One list is kept for each source, in the cache folder, and encrypted if
+  [the cache is](#encrypting-the-cache). In [team mode](#team-mode) teammates
+  can check it, and only the owner can change it.
+- [`check`](#checking-from-a-script), [`backtest`](#testing-a-rule-against-the-logs) and
+  `digest` go by the list that is kept, or by `--blocklist`. If the cache is encrypted, give them
+  `--encrypt-cache` as well.
+- With [addresses hidden](#hidden-text-and-addresses) it can't work, and says so.
+
+#### When a rule turns away real visitors
+
+A rule meant for attacks can stop somebody who does nothing wrong: a report they upload is larger
+than a managed rule lets in, or has text in it that looks like an attack. They see an
+error and may never tell you. **Visitors who may be blocked by mistake**, on the
+[AWS WAF board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs), lists the rules that did
+so, with how many visitors, what they were after, and one of them to look at.
+
+A visitor counts as real if all of this is so, over the whole range:
+
+- they opened two pages or more in a browser, or are an app that was let in 50 times or more
+  and blocked for 5% of that at most;
+- they were let in five times or more, and at least twice for each time they were turned
+  away; and after being turned away three times or more, they were let in again;
+- they asked for nothing that scanners or attackers do, aren't a crawler, and aren't on a
+  [known-bad list](#known-bad-addresses-and-tor-exits).
+
+`of all %` is how much of what the rule stopped at those paths was theirs. Near 100, the rule stops
+hardly anybody else there. Low, it mostly stops others, and these may be what it
+is for.
+
+1. Click the rule to see the requests it blocked, and the address to see what else that
+   visitor did.
+2. If they are real, change that one rule and not its whole group: in the AWS console, set
+   it to *Count* in the rule group's rule overrides, or keep the path out of the group with a
+   scope-down statement.
+3. If you set it to *Count*, watch it in *What COUNT rules would block*.
+
+- It is a guess from how they behave. AWS WAF's logs don't have what was sent, so they can't
+  tell you that an upload was harmless.
+- Rules that limit how often somebody asks, CAPTCHAs and challenges aren't counted: people
+  who meet one can go on in a moment.
+- It needs WAF logs that keep allowed requests too. With only the blocked ones there is nothing
+  to tell a real visitor by, and the list stays empty.
+- With [addresses hidden](#hidden-text-and-addresses) it goes by their labels, and works all the same.
 
 #### Taking addresses off again
 
@@ -6894,6 +6983,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits) and [servers of yours that connect to such addresses](#your-servers-and-known-bad-addresses); `off` to disable |
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` and `guessed` alert rules |
 | `--trap-paths` | | [paths nobody would open](#trap-paths), comma-separated, each exact or ending in `*` for the paths under it: whoever asks for one is a suspicious client, with a panel and the `traps` alert rule |
+| `--blocklist` | | a file with a [block list you have in AWS](#when-a-blocked-address-gets-in), for the `blocklist` alert rule and the digest: what the AWS CLI prints of it, a Terraform file, or just the addresses; read again when it changes. Without it, **Watch this list** on the page keeps one |
 | `--countries` | | the [countries you serve](#unexpected-countries), as two-letter codes (`US,CA`): requests and logins from others get a panel and the `countries` and `countries:logins` alert rules; needs `geoip download` |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--abuse-contact` | | who the [abuse reports](#reporting-a-client-to-its-network) you write on a client are from, and who is answered: `'Example Security <security@example.com>'` |
@@ -7210,7 +7300,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   it, answering only requests signed with a key made for that run.
 - **What you add in the browser** is sealed too (AES-256-GCM, with keys derived
   from the cache's): events, timeline notes, [silences](#silences-and-maintenance-windows),
-  [closed findings](#closing-a-finding) and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
+  [closed findings](#closing-a-finding), the [block list that is watched](#when-a-blocked-address-gets-in) and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
   in git, stays as it is.
 - **The reports kept with alerts**, in `--alert-report-dir`, are sealed
   [with their names](#encrypted-reports).
@@ -7222,7 +7312,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   sealed, the log line by line.
 - **What was in plain text before** of these is taken over by the first run with
   the flag: written encrypted, read back to check, then deleted. It says how much.
-  Events, notes, silences and closed findings are kept per source, so each source's are taken over
+  Events, notes, silences, closed findings and the block list are kept per source, so each source's are taken over
   when that source is next opened; reports, when it is started with their folder, and the
   team list, with `--team`. What can't be read, or is there twice, isn't
   thrown away: a warning says which file stays, and a saved query whose name is
@@ -7310,8 +7400,8 @@ browser:
 #### Changing the encryption key
 
 `local-athena cache rekey` gives all that is encrypted a new key: the cache
-databases, the events pulled from CloudWatch, dashboard events, notes, silences and
-closed findings, saved queries, the patterns to hide, the allowlist, the team list and its access log, and
+databases, the events pulled from CloudWatch, dashboard events, notes, silences,
+closed findings and the block list that is watched, saved queries, the patterns to hide, the allowlist, the team list and its access log, and
 the kept reports. No logs are read again, and nothing is lost.
 
 ```bash
@@ -7352,8 +7442,8 @@ local-athena cache rekey --encrypt-cache=env:OLD_KEY --to env:NEW_KEY  # from a 
 
 `local-athena cache decrypt` writes what is encrypted to disk in plain text, where
 local-athena looks for it without `--encrypt-cache`: the patterns to hide, the allowlist,
-the team list and its access log, saved queries, dashboard events, notes, silences and closed findings, the
-events pulled from CloudWatch, and the kept reports. Everybody's team link goes on
+the team list and its access log, saved queries, dashboard events, notes, silences, closed findings, the
+block list that is watched, the events pulled from CloudWatch, and the kept reports. Everybody's team link goes on
 working.
 
 ```bash
@@ -7376,7 +7466,7 @@ Then start local-athena without `--encrypt-cache`, and without
   that is shared with one), and read back before the encrypted one is deleted. If it is
   cut short, run it again, and it goes on from there.
 - **What is there in plain text already** isn't lost: events, notes, silences and closed findings are put
-  together, a saved query whose name is taken gets a number after it, and of two reports of
+  together, of two block lists the one kept last stays, a saved query whose name is taken gets a number after it, and of two reports of
   one name the newer is kept. Where a run without the key has pulled some of a log group
   too, the encrypted events stay, and it says what to do.
 - **The cache databases stay encrypted.** The next run without the key reads the logs again,

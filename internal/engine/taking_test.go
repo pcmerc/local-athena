@@ -295,6 +295,7 @@ func TestCaughtWindows(t *testing.T) {
 	} {
 		o.TrapPaths, o.Countries, o.GeoIP = []string{"/old-admin/*"}, []string{"US"}, testGeoDB(t)
 		o.EventsPath = filepath.Join(t.TempDir(), "events.json")
+		o.BlockedPath = filepath.Join(t.TempDir(), "blocklist.json")
 		e := load(t, o)
 		tb := e.tablesNow()[0]
 		var lo, hi time.Time
@@ -306,6 +307,7 @@ func TestCaughtWindows(t *testing.T) {
 			t.Fatal(err)
 		}
 		reportOn(t, e, lo.Add(-24*time.Hour), scanner)
+		keep(t, e, BlockCheckRequest{List: scanner, Last: -1})
 		b := &btRun{e: e, t: tb, first: lo, from: lo, to: hi.Add(time.Microsecond)}
 		for rule, c := range caughtRules {
 			if c.kinds != nil {

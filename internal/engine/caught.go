@@ -29,6 +29,7 @@ import (
 //	smuggling    a client whose requests could smuggle another (smuggling.go)
 //	repeat       a client flagged on earlier days that is back (offenders.go)
 //	cameback     an address you reported that attacked again (cameback.go)
+//	blocklist    an address on your block list that gets in (blockkept.go)
 //	countries    a country you don't serve that was given something, and
 //	countries:logins, one that someone logged in from (traps.go)
 //
@@ -48,7 +49,9 @@ type caughtRule struct {
 	whos string // several of them; "" for who with an s
 	// needs is what it can't do without: a setting, a list.
 	needs func(e *Engine) error
-	list  func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error)
+	// idle says why it can't find anything in logs up to to, or "".
+	idle func(e *Engine, to time.Time) string
+	list func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error)
 	// kinds are the kinds of log it is for, when that isn't HTTP
 	// (boardcaught.go): part is list for the rows a rule is for, and windows
 	// what might is.
@@ -192,6 +195,8 @@ func (r AlertRule) setting(opts *Options, hide *hidepaths.Rules) error {
 		}
 	case "cameback":
 		return opts.reportedNeed(hide)
+	case "blocklist":
+		return opts.blockedNeed(hide)
 	case "countries", "countries:logins":
 		return countriesNeed(opts.Countries, hide, opts.GeoIP)
 	case "newplaces", "newplaces:countries":
@@ -218,7 +223,7 @@ const (
 	caughtLimit  = 1000 // how many one check reads
 )
 
-var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|repeat|cameback|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|repeat|cameback|blocklist|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func parseCaughtRule(s string) (AlertRule, bool, error) {
 	m := caughtRe.FindStringSubmatch(s)
@@ -287,6 +292,12 @@ func (e *Engine) checkCaught(ctx context.Context, r AlertRule, t *tableSet, now 
 		from, to := newest.Add(-r.Window), newest.Add(time.Microsecond)
 		if c.since {
 			from, read = e.freshSpan(r, t, newest)
+		}
+		if c.idle != nil {
+			if why := c.idle(e, to); why != "" {
+				e.alertUnknown(r, t, why)
+				return
+			}
 		}
 		if c.before > 0 && newest.Sub(lo.UTC()) < c.before {
 			e.alertUnknown(r, t, "no logs from "+fmtWindow(c.before)+" before the newest to compare with")

@@ -271,6 +271,9 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/blocklist", s.api(anyone, s.blocklist))
 	mux.HandleFunc("POST /api/unblock", s.api(anyone, s.unblock))
 	mux.HandleFunc("POST /api/blockcheck", s.api(anyone, s.blockCheck))
+	mux.HandleFunc("GET /api/blocklist/kept", s.api(anyone, s.blockKept))
+	mux.HandleFunc("POST /api/blocklist/keep", s.api(ownerOnly, s.blockKeep))
+	mux.HandleFunc("POST /api/blocklist/forget", s.api(ownerOnly, s.blockForget))
 	mux.HandleFunc("POST /api/botrule", s.api(anyone, s.botRule))
 	mux.HandleFunc("POST /api/ratelimit", s.api(anyone, s.rateLimit))
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
@@ -841,6 +844,44 @@ func (s *Server) blockCheck(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return s.throughAll(r, func(ctx context.Context) (any, error) { return s.Engine.BlockCheck(ctx, req) })
+}
+
+// blockKept sums up the block list that is kept for the blocklist alert.
+func (s *Server) blockKept(*http.Request) (any, error) {
+	k, err := s.Engine.KeptBlocklist()
+	if err != nil {
+		return map[string]any{"kept": nil, "problem": err.Error()}, nil
+	}
+	return map[string]any{"kept": k}, nil
+}
+
+// blockKeep keeps a block list for the alert, in place of the one there was.
+// Only the owner can.
+func (s *Server) blockKeep(r *http.Request) (any, error) {
+	var req engine.BlockCheckRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	k, err := s.Engine.KeepBlocklist(r.Context(), req)
+	if err != nil {
+		return nil, keptError(err)
+	}
+	return map[string]any{"kept": k}, nil
+}
+
+// blockForget keeps none any more.
+func (s *Server) blockForget(*http.Request) (any, error) {
+	if err := s.Engine.ForgetBlocklist(); err != nil {
+		return nil, keptError(err)
+	}
+	return map[string]any{"kept": nil}, nil
+}
+
+func keptError(err error) error {
+	if errors.Is(err, engine.ErrBlockedFromFile) {
+		return &apiError{http.StatusConflict, err.Error(), "blocklist"}
+	}
+	return err
 }
 
 // throughAll runs what looks for addresses in all of the logs, which counts

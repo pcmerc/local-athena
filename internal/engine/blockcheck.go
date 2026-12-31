@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +41,8 @@ type BlockCheckRequest struct {
 	Last int    `json:"last"`
 	From string `json:"from"`
 	To   string `json:"to"`
+	// Kept: the list is the one that is kept (blockkept.go), not List.
+	Kept bool `json:"kept"`
 }
 
 // What became of an address on a block list.
@@ -105,8 +108,8 @@ type blockEye struct {
 	// why is what let them in, from how, and what to look at for that.
 	why func(how string) (string, string)
 	// wafs: these are AWS WAF's own; guess: what it stopped is taken from
-	// the answer.
-	wafs, guess bool
+	// the answer; conns: its rows are connections, not requests.
+	wafs, guess, conns bool
 }
 
 // Reasons and what to look at that several logs share.
@@ -122,9 +125,9 @@ const (
 	fixFirewall = "A firewall only stops what is routed through it: do the subnets' route tables, and the internet gateway's, go by the firewall's endpoint, and is the rule group in its policy before those that pass traffic?"
 )
 
-// blockEye is how a log tells who got through what a list is of; nil for one
-// that can't.
-func (e *Engine) blockEye(t *tableSet, kind string) *blockEye {
+// blockEyeOf is how a log tells who got through what a list is of; nil for
+// one that can't.
+func blockEyeOf(t *tableSet, kind string) *blockEye {
 	name := strings.ToLower(t.format.Name)
 	network := kind == "firewall" || kind == "acl"
 	row := func(who, part, in, how string) string {
@@ -134,6 +137,11 @@ func (e *Engine) blockEye(t *tableSet, kind string) *blockEye {
 	// Every row of it got in: what a block stops doesn't get this far.
 	reached := func(who, part, why, fix string) *blockEye {
 		return &blockEye{rows: row(who, part, "true", "''"), why: func(string) (string, string) { return why, fix }}
+	}
+	connected := func(who, part, why, fix string) *blockEye {
+		w := reached(who, part, why, fix)
+		w.conns = true
+		return w
 	}
 	if c, ok := flowLogs[name]; ok {
 		if !network {
@@ -145,7 +153,7 @@ func (e *Engine) blockEye(t *tableSet, kind string) *blockEye {
 	if d := t.format.Dash; d != nil {
 		client, group = d.Client, d.Group
 	}
-	const atLB = "its requests reach the load balancer"
+	const atLB, atConn = "its requests reach the load balancer", "its connections reach the load balancer"
 	switch name {
 	case "alb":
 		if network {
@@ -191,12 +199,12 @@ func (e *Engine) blockEye(t *tableSet, kind string) *blockEye {
 		return reached(client, group, "AWS WAF can't be in front of a Classic Load Balancer", fixAll)
 	case "nlb":
 		if network {
-			return reached("client_ip", "elb", "its connections reach the load balancer", fixNetwork(kind))
+			return connected("client_ip", "elb", atConn, fixNetwork(kind))
 		}
-		return reached("client_ip", "elb", "AWS WAF can't be in front of a Network Load Balancer", fixAll)
+		return connected("client_ip", "elb", "AWS WAF can't be in front of a Network Load Balancer", fixAll)
 	case "alb-conn":
 		if network {
-			return reached("client_ip", "''", "its connections reach the load balancer", fixNetwork(kind))
+			return connected("client_ip", "''", atConn, fixNetwork(kind))
 		}
 	case "s3":
 		if !network {
@@ -222,7 +230,7 @@ func fixNetwork(kind string) string {
 // one that was answered is, as everywhere else.
 func (c flowCols) eye(name, kind string, row func(who, part, in, how string) string) *blockEye {
 	fix := fixNetwork(kind)
-	w := &blockEye{why: func(string) (string, string) { return "its connections are answered", fix }}
+	w := &blockEye{conns: true, why: func(string) (string, string) { return "its connections are answered", fix }}
 	part := map[string]string{"vpc": "coalesce(subnet_id, interface_id)", "tgw": "tgw_id", "netfw": "firewall_name"}[name]
 	if name == "vpc" && kind == "acl" {
 		w.rows = row(c.src, part, "action = 'ACCEPT'", "''") + " AND " + c.started()
@@ -300,12 +308,16 @@ type checkedEye struct {
 	log UnblockLog
 }
 
-// sql is the query for what each address did in the range during, as a
-// condition: what got in or was stopped, and how many were stopped after the
-// last that got in.
-func (x checkedEye) sql(during string) string {
+// sql is the query for what each address, or each of those in who, did in
+// the range during, as a condition: what got in or was stopped, and how many
+// were stopped after the last that got in.
+func (x checkedEye) sql(during string, who []string) string {
+	rows := strings.ReplaceAll(x.rows, "{range}", during)
+	if len(who) > 0 {
+		rows = "SELECT * FROM (\n  " + rows + "\n  )\n  WHERE who IN (" + sqlStrings(who) + ")"
+	}
 	return `WITH r AS (
-  ` + strings.ReplaceAll(x.rows, "{range}", during) + `
+  ` + rows + `
 ), l AS (
   SELECT who, part, max(time) FILTER (WHERE got_in) AS last_in
   FROM r
@@ -346,7 +358,7 @@ func (e *Engine) blockEyes(ctx context.Context, kind string) (eyes []checkedEye,
 		return eyes, false, err
 	}
 	for _, t := range tables {
-		eye := e.blockEye(t, kind)
+		eye := blockEyeOf(t, kind)
 		if eye == nil {
 			continue
 		}
@@ -409,7 +421,7 @@ func later(a, b time.Time) time.Time {
 
 // BlockCheck says which addresses on a block list still get through.
 func (e *Engine) BlockCheck(ctx context.Context, req BlockCheckRequest) (*BlockCheck, error) {
-	list, err := parseBlocked(req.List)
+	list, err := e.listOf(req)
 	if err != nil {
 		return nil, err
 	}
@@ -438,51 +450,60 @@ func (e *Engine) BlockCheck(ctx context.Context, req BlockCheckRequest) (*BlockC
 	b.From, b.To = from.Format(time.RFC3339), to.Format(time.RFC3339)
 
 	set := newBlockedSet(list.addrs)
-	places := map[checkedAt]map[string]*checkedClient{}
 	fixes := map[string]string{} // by why
-	during := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))
 	for _, x := range eyes {
 		b.Logs = append(b.Logs, x.log)
-		if err := e.eachWho(ctx, x.sql(during), func(rows *sql.Rows) error {
-			var who, part string
-			var how sql.NullString
-			var in bool
-			var n, after int64
-			var last time.Time
-			if err := rows.Scan(&who, &part, &in, &how, &n, &last, &after); err != nil {
-				return err
-			}
-			set.each(who, func(i int) {
-				at := checkedAt{i, x.log.Table, part}
-				if places[at] == nil {
-					places[at] = map[string]*checkedClient{}
-				}
-				c := places[at][who]
-				if c == nil {
-					c = &checkedClient{why: map[string]int64{}}
-					places[at][who] = c
-				}
-				if c.after += after; !in {
-					c.out, c.lastOut = c.out+n, later(c.lastOut, last.UTC())
-					return
-				}
-				why, fix := x.why(how.String)
-				c.in, c.lastIn = c.in+n, later(c.lastIn, last.UTC())
-				c.why[why] += n
-				fixes[why] = fix
-			})
-			return nil
-		}); err != nil {
+		places, fix, err := e.checkedIn(ctx, x, set, betweenSQL(from, to), nil)
+		if err != nil {
 			return nil, fail(err)
 		}
-	}
-	for at, clients := range places {
-		a := &b.Addresses[at.entry]
-		a.Seen = append(a.Seen, checkedPlace(at, clients))
+		maps.Copy(fixes, fix)
+		for at, clients := range places {
+			a := &b.Addresses[at.entry]
+			a.Seen = append(a.Seen, checkedPlace(at, clients))
+		}
 	}
 	b.settle()
 	b.advise(eyes, fixes, flows)
 	return b, b.evidence()
+}
+
+// checkedIn is what the addresses that the entries of set cover did in the
+// range during of a log, of those in who if there are any, and what to look
+// at for each reason one was let in.
+func (e *Engine) checkedIn(ctx context.Context, x checkedEye, set blockedSet, during string, who []string) (places map[checkedAt]map[string]*checkedClient, fixes map[string]string, err error) {
+	places, fixes = map[checkedAt]map[string]*checkedClient{}, map[string]string{}
+	err = e.eachWho(ctx, x.sql(during, who), func(rows *sql.Rows) error {
+		var who, part string
+		var how sql.NullString
+		var in bool
+		var n, after int64
+		var last time.Time
+		if err := rows.Scan(&who, &part, &in, &how, &n, &last, &after); err != nil {
+			return err
+		}
+		set.each(who, func(i int) {
+			at := checkedAt{i, x.log.Table, part}
+			if places[at] == nil {
+				places[at] = map[string]*checkedClient{}
+			}
+			c := places[at][who]
+			if c == nil {
+				c = &checkedClient{why: map[string]int64{}}
+				places[at][who] = c
+			}
+			if c.after += after; !in {
+				c.out, c.lastOut = c.out+n, later(c.lastOut, last.UTC())
+				return
+			}
+			why, fix := x.why(how.String)
+			c.in, c.lastIn = c.in+n, later(c.lastIn, last.UTC())
+			c.why[why] += n
+			fixes[why] = fix
+		})
+		return nil
+	})
+	return places, fixes, err
 }
 
 // checkedPlace adds up what an entry's addresses did in one place.

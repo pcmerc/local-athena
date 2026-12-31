@@ -217,7 +217,7 @@ func (e *Engine) addCameBack(ctx context.Context, d *Digest) {
 	}
 	var tables []*tableSet
 	for _, t := range e.abuseTables() {
-		if slices.ContainsFunc(d.Tables, func(x DigestTable) bool { return x.Table == t.name }) || slices.ContainsFunc(d.Boards, func(x DigestBoard) bool { return x.Table == t.name }) {
+		if d.has(t.name) {
 			tables = append(tables, t)
 		}
 	}
@@ -230,10 +230,15 @@ func (e *Engine) addCameBack(ctx context.Context, d *Digest) {
 	}
 }
 
-// cameBackLines are what a digest says of them.
-func (d *Digest) cameBackLines() (out []string) {
-	if d.CameBack != nil {
-		for _, l := range foundLines([]DigestFound{*d.CameBack}) {
+// has says that a table is in the digest.
+func (d *Digest) has(table string) bool {
+	return slices.ContainsFunc(d.Tables, func(x DigestTable) bool { return x.Table == table }) || slices.ContainsFunc(d.Boards, func(x DigestBoard) bool { return x.Table == table })
+}
+
+// foundLine is what a digest says of what was found in all its logs.
+func foundLine(f *DigestFound) (out []string) {
+	if f != nil {
+		for _, l := range foundLines([]DigestFound{*f}) {
 			out = append(out, strings.TrimSpace(l))
 		}
 	}

@@ -1656,6 +1656,8 @@
         title: "Look for it in the logs, and choose what to hide", onclick: () => openHide("") }));
       if (/^cameback/.test(a.rule) && (a.firing || /^\d/.test(a.detail || "")) && can("whois")) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Reports sent…",
         title: "What each reported address did since, to report or block it", onclick: () => openSent() }));
+      if (/^blocklist/.test(a.rule) && (a.firing || /^\d/.test(a.detail || ""))) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Check the block…",
+        title: "Who on the list still gets in, where, and why", onclick: () => openCheck(true) }));
       if (isOwner()) li.append(silenceMenu(`Silence ${a.rule} on ${a.table}`, { rule: a.rule, table: a.table }));
       return li;
     };
@@ -2416,14 +2418,16 @@
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["security", "5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "repeat", "cameback", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "repeat", "cameback", "blocklist", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The logs security has rules for, besides HTTP ones.
   const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail", "guardduty", "securityhub"];
   // The logs an abuse report is made from, besides HTTP ones: cameback looks
   // for reported addresses in them.
   const REPORT_KINDS = ["waf", "vpc", "tgw", "netfw", "cloudtrail", "guardduty", "securityhub"];
+  // The logs that tell who on a block list still gets in, besides HTTP ones.
+  const BLOCK_KINDS = ["waf", "vpc", "tgw", "netfw", "nlb", "alb-conn"];
   // allRules are the rules for a kind of log that don't start with it.
-  const allRules = (kind) => [...(SECURITY_KINDS.includes(kind) ? ["security"] : []), ...(REPORT_KINDS.includes(kind) ? ["cameback"] : []), "unhidden"];
+  const allRules = (kind) => [...(SECURITY_KINDS.includes(kind) ? ["security"] : []), ...(REPORT_KINDS.includes(kind) ? ["cameback"] : []), ...(BLOCK_KINDS.includes(kind) ? ["blocklist"] : []), "unhidden"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
     waf: ["waf blocked>10%", "waf anomaly", "waf rotating", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
@@ -4870,6 +4874,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "count_rules", title: "What COUNT rules would block", key: "rule", wide: true,
         hint: "Rules in COUNT mode (in the web ACL or a rule group) and the requests they matched. let_through: requests nothing else stopped, which the rule would block if you set it to Block. Click one to see those requests.",
         empty: () => "No request matched a rule in COUNT mode in this range." },
+      { id: "mistaken", title: "Visitors who may be blocked by mistake", key: "rule", wide: true, bar: "visitors", blank: ["in_group"], ip: (res, r) => r[res.columns.indexOf("client_ip")],
+        hint: "Rules that blocked some requests of visitors who otherwise do what real ones do: they opened several pages in a browser, or are an app that is hardly ever blocked, were let in at least twice as often as blocked, and asked for nothing a scanner or an attacker does. A report somebody uploads can look like an attack to a rule, or be larger than it lets in. in_group: the rule inside a rule group. of all %: how much of what the rule blocked at those paths was theirs. client_ip: the one blocked most. Click a rule to see what it blocked. If they are real, in AWS set that rule to Count, or leave the path out of it with a scope-down statement. The logs don't hold what was sent, so look before you do. Rate limits and challenges aren't counted.",
+        empty: () => "No rule blocked anybody who otherwise looks like a real visitor in this range." },
       { id: "paths", title: "Paths", key: "path", action: RATE, hint: () => "The paths blocked most. " + pathsHint() },
       { id: "countries", title: "Countries", key: "country", hint: "Where the requests came from, as the WAF saw it" },
       { id: "clients", title: "Top clients", key: "client_ip", wide: true, wrap: "user_agent",
@@ -6889,7 +6896,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ["AWS WAF, an IP set for CloudFront", "aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope CLOUDFRONT --region us-east-1"]];
   const FLOW_LISTS = [["AWS Network Firewall, the rule group", "aws network-firewall describe-rule-group --type STATEFUL --rule-group-name local-athena-blocklist"],
     ["A network ACL", "aws ec2 describe-network-acls --network-acl-ids NETWORK_ACL_ID"]];
-  function openCheck() {
+  // openCheck asks for a list, or checks the one that is kept for the alert
+  // at once.
+  async function openCheck(kept) {
     const list = el("textarea", { id: "check-list", rows: "7", spellcheck: "false", autocomplete: "off", placeholder: "What the command printed, a Terraform file, or just the addresses" });
     const file = el("input", { type: "file", accept: ".json,.txt,.csv,.tf", "aria-label": "A file with the list" });
     const last = el("select", { id: "check-last" }, ...[["3600", "the last hour"], ["86400", "the last 24 hours"], ["604800", "the last 7 days"], ["2592000", "the last 30 days"], ["-1", "all of the logs"]].map(([value, text]) => el("option", { value, text })));
@@ -6900,6 +6909,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const out = el("div", { class: "unblock-out", role: "status" });
     const bad = (t) => out.replaceChildren(el("p", { class: "panel-error", role: "alert", text: t }));
     const most = 2 ** 20;
+    const watch = el("div", { class: "check-kept" });
     file.addEventListener("change", async () => {
       const f = file.files[0];
       if (!f) return;
@@ -6925,15 +6935,55 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       goCheck.disabled = goDays.disabled = true;
       out.replaceChildren(el("p", { class: "muted", text: `Looking for them in ${off || last.value === "-1" ? "all of " : ""}the logs…` }));
       try {
-        const got = off ? renderUnblock(await api("/api/unblock", { list: list.value, days: n })) : renderCheck(await api("/api/blockcheck", { list: list.value, last: Number(last.value) }));
+        const text = list.value, got = off ? renderUnblock(await api("/api/unblock", { list: text, days: n })) : await checked({ list: text });
         if (seq === checkSeq) out.replaceChildren(...got);
       } catch (err) { if (seq === checkSeq) bad(sentence(err.message)); }
       goCheck.disabled = goDays.disabled = false;
     });
-    checkSeq++;
-    $("check-body").replaceChildren(form, out);
+    const checked = async (which) => {
+      const c = await api("/api/blockcheck", { ...which, last: Number(last.value) });
+      return [...renderCheck(c), ...(which.list ? keepRow(which.list, c) : [])];
+    };
+    const checkKept = async () => {
+      const seq = ++checkSeq;
+      goCheck.disabled = goDays.disabled = false;
+      out.replaceChildren(el("p", { class: "muted", text: `Looking for them in ${last.value === "-1" ? "all of " : ""}the logs…` }));
+      try { const got = await checked({ kept: true }); if (seq === checkSeq) out.replaceChildren(...got); } catch (err) { if (seq === checkSeq) bad(sentence(err.message)); }
+    };
+    // The list that is kept: what of it, and whether an alert tells of it.
+    const showKept = ({ kept: k, problem }) => {
+      if (!k) return watch.replaceChildren(...(problem && isOwner() ? [el("p", { class: "muted", text: "No list can be kept for an alert: " + problem + "." })] : []));
+      const row = el("div", { class: "unblock-row" }, el("button", { class: "btn small", type: "button", text: "Check that one", title: "Who on it still got through, in the time chosen below", onclick: checkKept }));
+      if (isOwner() && !k.file) row.append(el("button", { class: "btn ghost small", type: "button", text: "Stop watching it", onclick: async (e) => {
+        e.target.disabled = true;
+        try { showKept(await api("/api/blocklist/forget", {})); list.focus(); } catch (err) { e.target.disabled = false; bad(sentence(err.message)); }
+      } }));
+      watch.replaceChildren(el("p", {}, el("b", { text: "A block list is watched: " }), `${plural(k.addresses, "address or network", "addresses and networks")}, ${k.file ? "from the file --blocklist names," : ""} since ${isoMin(new Date(k.since))} UTC. `,
+        k.watched ? "You get an alert when one of them still gets in, and the digest says so." : "The digest says when one of them still gets in. For an alert too, start local-athena with --follow --alert blocklist (or --alert security)."), row);
+    };
+    const keepRow = (text, c) => {
+      if (!isOwner() || keptNow.problem || keptNow.kept && keptNow.kept.file) return [];
+      const from = el("select", { id: "keep-from" }, el("option", { value: "", text: "from now on" }), el("option", { value: c.from, text: `since ${isoMin(new Date(c.from))} UTC, as above` }));
+      const go = el("button", { class: "btn small", type: "button", text: keptNow.kept ? "Watch this list instead" : "Watch this list" });
+      const said = el("span", { class: "muted", role: "status" });
+      go.addEventListener("click", async () => {
+        go.disabled = true;
+        try {
+          showKept(keptNow = await api("/api/blocklist/keep", { list: text, from: from.value }));
+          said.textContent = "It is watched.";
+        } catch (err) { go.disabled = false; said.textContent = sentence(err.message); }
+      });
+      return [el("p", { text: "local-athena can keep this list, on this computer, and tell when somebody on it still gets in:" }), el("div", { class: "unblock-row" }, el("label", { for: "keep-from", text: "Tell of what gets in" }), from, go, said)];
+    };
+    let keptNow = {};
+    const seq = ++checkSeq;
+    $("check-body").replaceChildren(watch, form, out);
     if (!checkDlg.open) checkDlg.showModal();
     list.focus();
+    try { keptNow = await api("/api/blocklist/kept"); } catch { return; }
+    if (seq !== checkSeq && !watch.isConnected) return; // opened again
+    showKept(keptNow);
+    if (kept && keptNow.kept && seq === checkSeq) checkKept();
   }
   const unreadNote = (n) => el("p", { class: "dlg-warn", text: `${plural(n, "entry looks", "entries look")} like an address and can't be read as one: ${n === 1 ? "it is" : "they are"} left as ${n === 1 ? "it is" : "they are"}.` });
   function renderCheck(c) {
