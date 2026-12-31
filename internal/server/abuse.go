@@ -396,6 +396,20 @@ func (s *Server) abuseSent(r *http.Request) (any, error) {
 	return out, nil
 }
 
+// abuseBlocklist makes the files to block the reported addresses with that
+// attacked again. As with the suspicious clients', nothing here calls AWS.
+func (s *Server) abuseBlocklist(r *http.Request) (any, error) {
+	var b *engine.Blocklist
+	err := s.abuseQuery(r, func(ctx context.Context) (err error) {
+		b, err = s.Engine.ReportedBlocklist(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
 // abuseLetter is a report as whoever sends it left it.
 type abuseLetter struct {
 	Client  string   `json:"client"`

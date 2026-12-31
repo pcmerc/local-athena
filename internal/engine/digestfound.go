@@ -33,6 +33,7 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 		sctx, cancel = context.WithTimeout(ctx, time.Until(end)*9/10)
 		defer cancel()
 	}
+	e.addCameBack(sctx, d)
 	for _, t := range e.tablesNow() {
 		for i := range d.Tables {
 			if dt := &d.Tables[i]; dt.Table == t.name && dt.Requests > 0 && dt.Error == "" {
@@ -51,7 +52,8 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 // foundIn is what security's rules find in [from, to) of a table: as their
 // panels do for that day. The suspicious clients, CloudTrail's findings
 // and the known-bad addresses have lines of their own; what lacks a
-// setting or a list isn't looked for.
+// setting or a list isn't looked for. Reported addresses that attacked again
+// are told of once for all the tables (addCameBack).
 func (e *Engine) foundIn(ctx context.Context, t *tableSet, from, to time.Time) (out []DigestFound) {
 	for _, s := range securityRules {
 		r, err := ParseAlertRule(s)
@@ -59,25 +61,33 @@ func (e *Engine) foundIn(ctx context.Context, t *tableSet, from, to time.Time) (
 			continue
 		}
 		c := caughtRules[r.Metric]
-		if c == nil || !r.watches(t) || c.needs != nil && c.needs(e) != nil {
+		if c == nil || c.across || !r.watches(t) || c.needs != nil && c.needs(e) != nil {
 			continue
 		}
 		list, err := e.foundBy(ctx, c, r, t, from, to)
-		f := DigestFound{Rule: r.Text, Count: len(list)}
-		switch {
-		case ctx.Err() != nil:
-			f.Error = digestLate
-		case err != nil:
-			f.Error = err.Error()
-		case len(list) == 0:
-			continue
+		if f, ok := foundOf(ctx, r.Text, list, err); ok {
+			out = append(out, f)
 		}
-		for _, it := range list[:min(len(list), digestFound)] {
-			f.Top = append(f.Top, it.text)
-		}
-		out = append(out, f)
 	}
 	return out
+}
+
+// foundOf is what a rule found, or why it couldn't look, for a digest; ok is
+// false if there is nothing to say.
+func foundOf(ctx context.Context, rule string, list []newItem, err error) (f DigestFound, ok bool) {
+	f = DigestFound{Rule: rule, Count: len(list)}
+	switch {
+	case ctx.Err() != nil:
+		f.Error = digestLate
+	case err != nil:
+		f.Error = err.Error()
+	case len(list) == 0:
+		return f, false
+	}
+	for _, it := range list[:min(len(list), digestFound)] {
+		f.Top = append(f.Top, it.text)
+	}
+	return f, true
 }
 
 func (e *Engine) foundBy(ctx context.Context, c *caughtRule, r AlertRule, t *tableSet, from, to time.Time) ([]newItem, error) {

@@ -335,12 +335,15 @@ func TestTeamAbuse(t *testing.T) {
 	if code, out := f.do(t, f.teamURL, "POST", "/api/abuse/sent", f.alice, `{}`); code != 200 || !strings.Contains(fmt.Sprint(out["reports"]), "by:alice") {
 		t.Errorf("alice lists: %d %v", code, out)
 	}
+	if code, out := f.do(t, f.teamURL, "POST", "/api/abuse/blocklist", f.alice, `{}`); code != 200 || out["files"] == nil {
+		t.Errorf("alice blocks: %d %v", code, out)
+	}
 	for _, body := range []string{`{"client":"x"}`, `{"client":"3.88.14.201","to":"x"}`} {
 		if code, _ := f.do(t, f.teamURL, "POST", "/api/abuse/note", f.alice, body); code != 400 {
 			t.Errorf("%s: %d", body, code)
 		}
 	}
-	for path, toks := range map[string][]string{"near": {f.bob, f.carol}, "sent": {f.bob, f.carol}, "draft": {f.bob, f.carol}, "file": {f.bob, f.carol}, "send": {f.bob, f.carol}, "note": {f.bob}} {
+	for path, toks := range map[string][]string{"near": {f.bob, f.carol}, "sent": {f.bob, f.carol}, "blocklist": {f.bob, f.carol}, "draft": {f.bob, f.carol}, "file": {f.bob, f.carol}, "send": {f.bob, f.carol}, "note": {f.bob}} {
 		for _, tok := range toks {
 			if code, out := f.do(t, f.teamURL, "POST", "/api/abuse/"+path, tok, req); code != 403 || out["kind"] != "forbidden" {
 				t.Errorf("%s without the right: %d %v", path, code, out)
@@ -478,6 +481,12 @@ func TestAbuseNetwork(t *testing.T) {
 	since := fmt.Sprint(before["clients"])
 	if !strings.Contains(since, "client:3.88.14.201 state:quiet") || !strings.Contains(since, "client:3.88.14.202") || !strings.Contains(since, "state:back what:3 probes") {
 		t.Errorf("the one before: %v", before)
+	}
+	// The one that came back, as files to block it with.
+	code, out = post("blocklist", `{}`)
+	files := fmt.Sprint(out["files"])
+	if code != 200 || fmt.Sprint(out["ipv4"], out["suspects"]) != "[3.88.14.202/32] 1" || !strings.Contains(files, "local-athena-reported.csv") || !strings.Contains(files, "local-athena-blocklist.sh") || strings.Contains(files, "Quimby") {
+		t.Errorf("blocklist: %d %v", code, out)
 	}
 	if hits.Load() != 1 {
 		t.Errorf("%d lookups: the others of a network aren't asked about", hits.Load())

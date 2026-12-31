@@ -172,17 +172,12 @@ const maxAbuseSent = 200
 // AbuseSentList lists the reports that were noted, the newest first, with
 // what each address did since, and says up to when there are logs.
 func (e *Engine) AbuseSentList(ctx context.Context) ([]AbuseSent, time.Time, error) {
-	var evs []Event
-	e.evMu.RLock()
-	for _, ev := range e.uiEvents {
-		if ev.Reported != "" {
-			evs = append(evs, ev)
-		}
-	}
-	e.evMu.RUnlock()
-	slices.SortStableFunc(evs, func(x, y Event) int { return y.t.Compare(x.t) })
 	out := []AbuseSent{}
 	var newest time.Time
+	evs, err := e.reports()
+	if err != nil {
+		return nil, newest, err
+	}
 	var s abuseScope
 	hidden := e.hide.Load().Addresses()
 	if len(evs) > 0 && !hidden {
@@ -225,12 +220,7 @@ func (e *Engine) AbuseSentList(ctx context.Context) ([]AbuseSent, time.Time, err
 			if a == nil {
 				continue
 			}
-			// Whatever it does now counts, however little.
-			for key := range a.low {
-				if k := a.little(key); k != nil {
-					addKind(a.kinds, k)
-				}
-			}
+			a.whatever()
 			last := a.last
 			if len(a.kinds) > 0 {
 				var at time.Time

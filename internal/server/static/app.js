@@ -1654,6 +1654,8 @@
       // While it is there, told of before or not.
       if (/^unhidden/.test(a.rule) && (a.firing || /^\d/.test(a.detail || "")) && info.hide_paths && info.hide_paths.can_add) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Hide…",
         title: "Look for it in the logs, and choose what to hide", onclick: () => openHide("") }));
+      if (/^cameback/.test(a.rule) && (a.firing || /^\d/.test(a.detail || "")) && can("whois")) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Reports sent…",
+        title: "What each reported address did since, to report or block it", onclick: () => openSent() }));
       if (isOwner()) li.append(silenceMenu(`Silence ${a.rule} on ${a.table}`, { rule: a.rule, table: a.table }));
       return li;
     };
@@ -2414,9 +2416,14 @@
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["security", "5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "repeat", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "repeat", "cameback", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The logs security has rules for, besides HTTP ones.
   const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail", "guardduty", "securityhub"];
+  // The logs an abuse report is made from, besides HTTP ones: cameback looks
+  // for reported addresses in them.
+  const REPORT_KINDS = ["waf", "vpc", "tgw", "netfw", "cloudtrail", "guardduty", "securityhub"];
+  // allRules are the rules for a kind of log that don't start with it.
+  const allRules = (kind) => [...(SECURITY_KINDS.includes(kind) ? ["security"] : []), ...(REPORT_KINDS.includes(kind) ? ["cameback"] : []), "unhidden"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
     waf: ["waf blocked>10%", "waf anomaly", "waf rotating", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
@@ -2465,12 +2472,12 @@
     dl.replaceChildren();
     const kind = btBoard();
     $("bt-rule").placeholder = kind ? BT_BOARD_EXAMPLES[kind][0] : "5xx>2%";
-    $("bt-takes").textContent = kind ? `(as --alert or --slo takes it, starting with ${kind}, or ${SECURITY_KINDS.includes(kind) ? "security or " : ""}unhidden)` : "(as --alert or --slo takes it)";
+    $("bt-takes").textContent = kind ? `(as --alert or --slo takes it, starting with ${kind}, or ${allRules(kind).join(" or ")})` : "(as --alert or --slo takes it)";
     const parts = btParts(kind);
-    for (const r of [...parts, ...((info && info.rules) || []), ...(kind ? [...(SECURITY_KINDS.includes(kind) ? ["security"] : []), ...BT_BOARD_EXAMPLES[kind], "unhidden"] : BT_EXAMPLES)]) {
+    for (const r of [...parts, ...((info && info.rules) || []), ...(kind ? [...BT_BOARD_EXAMPLES[kind], ...allRules(kind)] : BT_EXAMPLES)]) {
       // Only rules that watch these logs: on a board, those of its kind.
       const of = Object.keys(BT_BOARD_EXAMPLES).find((k) => r.startsWith(k + " ")) || "";
-      if (seen.has(r) || of !== kind && !(COST_FORMATS.includes(kind) && r.startsWith("cost")) && !r.startsWith("unhidden") && r !== "security") continue;
+      if (seen.has(r) || of !== kind && !(COST_FORMATS.includes(kind) && r.startsWith("cost")) && !allRules(kind).some((x) => r === x || r.startsWith(x + "/"))) continue;
       seen.add(r);
       dl.append(el("option", { value: r }));
     }
@@ -6227,6 +6234,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const about = new Set(d.reports.flatMap((r) => r.clients.map((c) => c.client)));
     const out = [el("p", { text: `${plural(d.reports.length, "report", "reports")} on ${plural(about.size, "address", "addresses")}: ` +
       (came.size ? `${fmtInt(came.size)} came back.` : "none came back.") + (d.through ? ` The logs here go up to ${isoMin(new Date(d.through))} UTC.` : "") })];
+    if (came.size) out.push(el("p", {}, el("button", { class: "btn small", type: "button", text: "Block…", title: "Files to block those that came back with, in AWS WAF: you look at them and run them yourself",
+      onclick: () => { sentDlg.close(); openReportedBlock(); } })));
     for (const r of d.reports) {
       const back = r.clients.filter((c) => c.state === "back").map((c) => c.client).filter((c) => !isLabel(c));
       const rows = r.clients.map((c) => el("tr", {}, el("td", { class: "ip", text: c.client }),
@@ -6693,30 +6702,41 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   $("block-close").addEventListener("click", () => blockDlg.close());
   blockDlg.addEventListener("click", (e) => { if (e.target === blockDlg) blockDlg.close(); }); // the backdrop
 
-  async function openBlocklist() {
-    const body = $("block-body");
-    body.replaceChildren(el("p", { class: "muted", text: "Collecting the suspicious clients…" }));
+  let blockSeq = 0;
+  async function askBlocklist(title, doing, path, req, render) {
+    const body = $("block-body"), seq = ++blockSeq;
+    $("block-title").textContent = title;
+    body.replaceChildren(el("p", { class: "muted", role: "status", text: doing }));
     if (!blockDlg.open) blockDlg.showModal();
-    const d = dashData;
-    let b;
     try {
-      b = await api("/api/blocklist", { table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter });
+      const b = await api(path, req);
+      if (seq === blockSeq) render(b);
     } catch (e) {
-      body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
-      return;
+      if (seq === blockSeq) body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
     }
-    renderBlocklist(b);
   }
 
-  function renderBlocklist(b) {
+  function openBlocklist() {
+    const d = dashData, f = d.filter || dash.filter;
+    askBlocklist("Block the suspicious clients", "Collecting the suspicious clients…", "/api/blocklist", { table: d.table, from: d.from, to: d.to, filter: f }, (b) => {
+      const filters = LINK_FILTERS.filter((k) => f[k]).map((k) => `${filterLabel(k).toLowerCase()} ${f[k]}`);
+      const where = `${b.table}, ${rangeText(parseTs(b.from), parseTs(b.to))}${filters.length ? ", with " + filters.join(", ") : ""}`;
+      renderBlocklist(b, `from the ${fmtInt(b.suspects)} suspicious ${b.suspects === 1 ? "client" : "clients"} in ${where}`, `None of the ${fmtInt(b.suspects)} suspicious clients in ${where} can be blocked by address.`);
+    });
+  }
+
+  // The reported addresses that attacked again, those Reports sent says
+  // came back, whatever the range and filters on show.
+  function openReportedBlock() {
+    askBlocklist("Block the reported addresses that came back", "Looking up which reported addresses came back…", "/api/abuse/blocklist", {}, (b) =>
+      renderBlocklist(b, `from the ${b.suspects === 1 ? "one" : fmtInt(b.suspects)} you reported that attacked again`, b.suspects ? "None of the reported addresses that attacked again can be blocked." : "No reported address attacked again."));
+  }
+
+  function renderBlocklist(b, from, none) {
     const body = $("block-body");
     const n = b.ipv4.length + b.ipv6.length;
-    const filters = LINK_FILTERS.filter((k) => (dashData.filter || dash.filter)[k]).map((k) => `${filterLabel(k).toLowerCase()} ${(dashData.filter || dash.filter)[k]}`);
-    const where = `${b.table}, ${rangeText(parseTs(b.from), parseTs(b.to))}${filters.length ? ", with " + filters.join(", ") : ""}`;
     const versions = [b.ipv4.length && `${fmtInt(b.ipv4.length)} IPv4`, b.ipv6.length && `${fmtInt(b.ipv6.length)} IPv6`].filter(Boolean).join(" and ");
-    const out = [el("p", { text: n ?
-      `${fmtInt(n)} ${n === 1 ? "address" : "addresses"} (${versions}) from the ${fmtInt(b.suspects)} suspicious ${b.suspects === 1 ? "client" : "clients"} in ${where}.` :
-      `None of the ${fmtInt(b.suspects)} suspicious clients in ${where} can be blocked by address.` })];
+    const out = [el("p", { text: n ? `${fmtInt(n)} ${n === 1 ? "address" : "addresses"} (${versions}) ${from}.` : none })];
     if (b.more) out.push(el("p", { text: `There were more than ${fmtInt(b.suspects)}: the rest are left out, as an IP set holds at most that many. Narrow the range or the filters to see them.` }));
     if (b.skipped.length) {
       out.push(el("p", { text: `Left out: ${fmtInt(b.skipped.length)}.` }),
@@ -8329,7 +8349,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (d.redacted) box.append(el("p", { class: "panel-hint", text: "Labels stand in for who it names, as in the other redacted copies. Turn Redact off to see the logs as they are." }));
     for (const s of d.sections) {
       const panel = el("section", { class: "panel digest-part" });
-      const head = el("div", { class: "panel-head" }, el("h3", { text: s.table || "Objectives" }));
+      const head = el("div", { class: "panel-head" }, el("h3", { text: s.table || s.title }));
       if (s.table) {
         head.append(el("a", { class: "btn ghost small", href: dashLink({ table: s.table, last: 0, from: new Date(d.from).toISOString(), to: new Date(d.to).toISOString(), filter: {} }),
           text: "On the dashboard", title: `${s.table} over the same time, on the dashboard` }));

@@ -353,7 +353,7 @@ func (e *Engine) eventsInfo() EventsInfo {
 	if e.uiEventsErr != "" {
 		msg = strings.TrimPrefix(msg+"; "+e.uiEventsErr, "; ")
 	}
-	return EventsInfo{Files: files, Editable: e.opts.EventsPath != "" && e.uiEventsErr == "", Error: msg}
+	return EventsInfo{Files: files, Editable: e.opts.EventsPath != "" && !e.opts.EventsRead && e.uiEventsErr == "", Error: msg}
 }
 
 // EventInput is what someone writes for an event: its time, label and
@@ -463,7 +463,7 @@ func (e *Engine) DeleteEvent(id, by string) error {
 
 func (e *Engine) editEvents(fn func([]Event) ([]Event, error)) error {
 	e.evMu.Lock()
-	if e.opts.EventsPath == "" {
+	if e.opts.EventsPath == "" || e.opts.EventsRead {
 		e.evMu.Unlock()
 		return errors.New("there is nowhere to save events")
 	}

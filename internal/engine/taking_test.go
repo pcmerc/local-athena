@@ -268,7 +268,7 @@ func TestTakingAlerts(t *testing.T) {
 func TestParseCaughtRule(t *testing.T) {
 	for s, want := range map[string]string{"walking": "walking 1h0m0s", " Bulk / 6H ": "bulk/6h 6h0m0s", "exposed": "exposed 15m0s", "attacks/15m": "attacks 15m0s",
 		"guessed/30m": "guessed/30m 30m0s", "walking/60m": "walking 1h0m0s", "traps": "traps 15m0s", "steady": "steady 6h0m0s", "steady/3h": "steady/3h 3h0m0s",
-		"groups/12h": "groups/12h 12h0m0s", "smuggling": "smuggling 15m0s", " Repeat ": "repeat 1h0m0s", "countries": "countries 1h0m0s", "Countries:Logins/15m": "countries:logins/15m 15m0s"} {
+		"groups/12h": "groups/12h 12h0m0s", "smuggling": "smuggling 15m0s", " Repeat ": "repeat 1h0m0s", "cameback": "cameback 1h0m0s", "CameBack/6h": "cameback/6h 6h0m0s", "countries": "countries 1h0m0s", "Countries:Logins/15m": "countries:logins/15m 15m0s"} {
 		r, err := ParseAlertRule(s)
 		if err != nil || r.Text+" "+r.Window.String() != want || !r.tellsNew() || r.threshold() != "none new" {
 			t.Errorf("%q: %q %v %v, want %q", s, r.Text, r.Window, err, want)
@@ -294,12 +294,18 @@ func TestCaughtWindows(t *testing.T) {
 		"hidden": {Source: dir, Hide: hideFile(t, nil, "/api/orders/*", "/api/invoices/*"), HideKey: hideKeyFor("k")},
 	} {
 		o.TrapPaths, o.Countries, o.GeoIP = []string{"/old-admin/*"}, []string{"US"}, testGeoDB(t)
+		o.EventsPath = filepath.Join(t.TempDir(), "events.json")
 		e := load(t, o)
 		tb := e.tablesNow()[0]
 		var lo, hi time.Time
 		if err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+tb.name).Scan(&lo, &hi); err != nil {
 			t.Fatal(err)
 		}
+		var scanner string // reported the day before
+		if err := e.db.QueryRowContext(ctx, "SELECT any_value(client_ip) FROM "+tb.name+" WHERE contains(request_url, '/.env')").Scan(&scanner); err != nil {
+			t.Fatal(err)
+		}
+		reportOn(t, e, lo.Add(-24*time.Hour), scanner)
 		b := &btRun{e: e, t: tb, first: lo, from: lo, to: hi.Add(time.Microsecond)}
 		for rule, c := range caughtRules {
 			if c.kinds != nil {

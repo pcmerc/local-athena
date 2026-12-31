@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/redact"
 )
 
@@ -22,11 +23,12 @@ const MaxBlocklist = 10000
 // IPSetName is the name the IP set JSON gives a new IP set.
 const IPSetName = "local-athena-blocklist"
 
-// Blocklist is a dashboard range's suspicious clients as addresses to
-// block, with the evidence for each. local-athena only writes files: the
-// person running the commands decides what is blocked.
+// Blocklist is a dashboard range's suspicious clients, or the reported
+// addresses that attacked again (cameback.go), as addresses to block, with
+// the evidence for each. local-athena only writes files: the person running
+// the commands decides what is blocked.
 type Blocklist struct {
-	Table string `json:"table"`
+	Table string `json:"table,omitempty"`
 	From  string `json:"from"`
 	To    string `json:"to"`
 	// Suspects is how many suspicious clients there are (up to
@@ -96,11 +98,9 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	if sc.spec == nil {
 		return nil, errors.New("the blocklist is made from HTTP logs' suspicious clients: pick an HTTP table")
 	}
-	// A known-good address must never go on it: with the allowlist
-	// unreadable, there is no telling which those are.
-	allow, err := e.allowList()
+	allow, err := e.blockAllow()
 	if err != nil {
-		return nil, fmt.Errorf("the allowlist has a problem, and the blocklist leaves its addresses out, so fix it first: %w", err)
+		return nil, err
 	}
 	o := e.suspectOpts(true, MaxBlocklist+1)
 	o.allow = allow
@@ -116,8 +116,8 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	if err != nil {
 		return nil, err
 	}
-	b := &Blocklist{Table: sc.tbl.name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339),
-		IPv4: []string{}, IPv6: []string{}, Skipped: []SkippedClient{}}
+	b := newBlocklist()
+	b.Table, b.From, b.To = sc.tbl.name, sc.from.Format(time.RFC3339), sc.to.Format(time.RFC3339)
 	rows := res.Rows
 	if len(rows) > MaxBlocklist {
 		rows, b.More = rows[:MaxBlocklist], true
@@ -133,59 +133,121 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	if clientCol < 0 {
 		return nil, fmt.Errorf("the suspicious clients query has no client_ip column")
 	}
-	var csvBuf bytes.Buffer
-	cw := csv.NewWriter(&csvBuf)
-	head := append([]string{"address", "blocklist"}, res.Columns...)
-	for i := range head {
-		head[i] = FormulaSafe(head[i])
-	}
-	if err := cw.Write(head); err != nil {
+	m := e.blockMaker(b, allow)
+	if err := m.head(res.Columns...); err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
-	lookup := e.allowLookup()
 	for _, r := range rows {
-		client := TextValue(r[clientCol], res.Types[clientCol])
-		cidr, why := blockAddress(client)
-		// Requests a partial entry (a user agent or a path) covers are
-		// left out already; the address itself is left off too.
-		if line := allow.Covers(client, lookup); why == "" && line > 0 {
-			cidr, why = "", fmt.Sprintf("on the allowlist (line %d)", line)
-		}
-		status := "yes"
-		switch {
-		case why != "":
-			b.Skipped = append(b.Skipped, SkippedClient{Client: client, Why: why})
-			status = "left out: " + why
-		case seen[cidr]:
-			status = "yes (listed above)"
-		case strings.Contains(cidr, ":"):
-			b.IPv6 = append(b.IPv6, cidr)
-		default:
-			b.IPv4 = append(b.IPv4, cidr)
-		}
-		if cidr != "" {
-			seen[cidr] = true
-		}
-		line := []string{cidr, status}
+		cells := make([]string, len(r))
 		for i, v := range r {
-			line = append(line, TextValue(v, res.Types[i]))
+			cells[i] = TextValue(v, res.Types[i])
 		}
-		for i := range line {
-			line[i] = FormulaSafe(line[i])
-		}
-		if err := cw.Write(line); err != nil {
+		if err := m.add(cells[clientCol], true, cells...); err != nil {
 			return nil, err
 		}
 	}
-	cw.Flush()
-	if err := cw.Error(); err != nil {
-		return nil, err
-	}
+	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04Z") }
+	return b, m.files(blockWords{
+		evidence: "local-athena-suspects.csv",
+		what:     "Evidence: every suspicious client, why it was flagged, and whether it is on the blocklist",
+		desc:     ipSetDescription(b.Table, sc.from, sc.to),
+		intro: `# Adds suspicious clients' addresses to an AWS WAF IP set, keeping the ones
+# already in it. Made by local-athena from ` + nameChars.ReplaceAllString(b.Table, "-") + `, ` + at(sc.from) + ` to ` + at(sc.to) + `.
+#
+# Look at the evidence (local-athena-suspects.csv) first: these clients are
+# leads, not verdicts. Blocking a shared address (a corporate proxy, a NAT,
+# a mobile carrier) blocks everyone behind it.`,
+	})
+}
 
-	b.Files = append(b.Files, BlocklistFile{Name: "local-athena-suspects.csv", Type: "text/csv",
-		What: "Evidence: every suspicious client, why it was flagged, and whether it is on the blocklist", Text: csvBuf.String()})
-	desc := ipSetDescription(b.Table, sc.from, sc.to)
+func newBlocklist() *Blocklist {
+	return &Blocklist{IPv4: []string{}, IPv6: []string{}, Skipped: []SkippedClient{}}
+}
+
+// blockAllow is the allowlist for a blocklist. A known-good address must
+// never go on one: with the allowlist unreadable, there is no telling which
+// those are.
+func (e *Engine) blockAllow() (*allowlist.List, error) {
+	allow, err := e.allowList()
+	if err != nil {
+		return nil, fmt.Errorf("the allowlist has a problem, and the blocklist leaves its addresses out, so fix it first: %w", err)
+	}
+	return allow, nil
+}
+
+// A blockMaker puts addresses on a blocklist, each with a row of evidence.
+type blockMaker struct {
+	b      *Blocklist
+	allow  *allowlist.List
+	lookup allowlist.Lookup
+	seen   map[string]bool
+	buf    bytes.Buffer
+	csv    *csv.Writer
+}
+
+// blockWords is what a blocklist's files say of where it is from.
+type blockWords struct {
+	evidence, what string // the evidence's file, and what is in it
+	desc           string // the new IP set's description
+	intro          string // the script's first comment
+}
+
+func (e *Engine) blockMaker(b *Blocklist, allow *allowlist.List) *blockMaker {
+	m := &blockMaker{b: b, allow: allow, lookup: e.allowLookup(), seen: map[string]bool{}}
+	m.csv = csv.NewWriter(&m.buf)
+	return m
+}
+
+func (m *blockMaker) write(cells []string) error {
+	for i := range cells {
+		cells[i] = FormulaSafe(cells[i])
+	}
+	return m.csv.Write(cells)
+}
+
+// head names the evidence's columns.
+func (m *blockMaker) head(cols ...string) error {
+	return m.write(append([]string{"address", "blocklist"}, cols...))
+}
+
+// add puts a client on the blocklist, or says why it is left out, unless
+// that was told before.
+func (m *blockMaker) add(client string, tell bool, evidence ...string) error {
+	b := m.b
+	cidr, why := blockAddress(client)
+	// Requests a partial entry (a user agent or a path) covers are left out
+	// already; the address itself is left off too.
+	if line := m.allow.Covers(client, m.lookup); why == "" && line > 0 {
+		cidr, why = "", fmt.Sprintf("on the allowlist (line %d)", line)
+	}
+	status := "yes"
+	switch {
+	case why != "":
+		if tell {
+			b.Skipped = append(b.Skipped, SkippedClient{Client: client, Why: why})
+		}
+		status = "left out: " + why
+	case m.seen[cidr]:
+		status = "yes (listed above)"
+	case strings.Contains(cidr, ":"):
+		b.IPv6 = append(b.IPv6, cidr)
+	default:
+		b.IPv4 = append(b.IPv4, cidr)
+	}
+	if cidr != "" {
+		m.seen[cidr] = true
+	}
+	return m.write(append([]string{cidr, status}, evidence...))
+}
+
+// files makes the blocklist's files.
+func (m *blockMaker) files(w blockWords) error {
+	b := m.b
+	m.csv.Flush()
+	if err := m.csv.Error(); err != nil {
+		return err
+	}
+	b.Files = append(b.Files, BlocklistFile{Name: w.evidence, Type: "text/csv", What: w.what, Text: m.buf.String()})
 	for _, v := range []struct {
 		version, suffix, label string
 		addrs                  []string
@@ -193,21 +255,25 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 		if len(v.addrs) == 0 {
 			continue
 		}
-		j, err := ipSetJSON(v.version, desc, v.addrs)
+		j, err := ipSetJSON(v.version, w.desc, v.addrs)
 		if err != nil {
-			return nil, err
+			return err
+		}
+		addresses := "addresses"
+		if len(v.addrs) == 1 {
+			addresses = "address"
 		}
 		b.Files = append(b.Files, BlocklistFile{Name: IPSetName + "-" + v.suffix + ".json", Type: "application/json",
-			What: fmt.Sprintf("A new WAF IP set of the %d %s addresses, for aws wafv2 create-ip-set --cli-input-json",
-				len(v.addrs), v.label),
+			What: fmt.Sprintf("A new WAF IP set of the %d %s %s, for aws wafv2 create-ip-set --cli-input-json",
+				len(v.addrs), v.label, addresses),
 			Text: string(j)})
 	}
 	if len(b.IPv4)+len(b.IPv6) > 0 {
 		b.Files = append(b.Files, BlocklistFile{Name: IPSetName + ".sh", Type: "text/x-shellscript",
 			What: "Adds them to an IP set you have, keeping what is in it; it asks first",
-			Text: blocklistScript(b, sc.from, sc.to)})
+			Text: blocklistScript(b, w.intro)})
 	}
-	return b, nil
+	return nil
 }
 
 // nameChars is what a table's name keeps in a description or a comment.
@@ -239,18 +305,11 @@ func ipSetJSON(version, desc string, addrs []string) ([]byte, error) {
 }
 
 // blocklistScript is a POSIX sh script that adds the blocklist to an
-// existing IP set. The addresses in it went through blockAddress, so they
-// are canonical CIDRs and nothing else.
-func blocklistScript(b *Blocklist, from, to time.Time) string {
+// existing IP set, intro being what it says of itself. The addresses in it
+// went through blockAddress, so they are canonical CIDRs and nothing else.
+func blocklistScript(b *Blocklist, intro string) string {
 	var s strings.Builder
-	s.WriteString(`#!/bin/sh
-# Adds suspicious clients' addresses to an AWS WAF IP set, keeping the ones
-# already in it. Made by local-athena from ` + nameChars.ReplaceAllString(b.Table, "-") + `, ` +
-		from.UTC().Format("2006-01-02 15:04Z") + ` to ` + to.UTC().Format("2006-01-02 15:04Z") + `.
-#
-# Look at the evidence (local-athena-suspects.csv) first: these clients are
-# leads, not verdicts. Blocking a shared address (a corporate proxy, a NAT,
-# a mobile carrier) blocks everyone behind it.
+	s.WriteString("#!/bin/sh\n" + intro + `
 #
 # Usage: sh local-athena-blocklist.sh [--yes] IP_SET_NAME IP_SET_ID [REGIONAL|CLOUDFRONT]
 #

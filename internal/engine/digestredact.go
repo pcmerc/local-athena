@@ -91,6 +91,11 @@ func (d *Digest) redact(rd *redact.Redactor) {
 		found(b.Found)
 		b.Error = rd.Text(b.Error)
 	}
+	if d.CameBack != nil {
+		x := []DigestFound{*d.CameBack}
+		found(x)
+		d.CameBack = &x[0]
+	}
 	for i := range d.SLOs {
 		redactSLO(rd, &d.SLOs[i].SLO)
 	}

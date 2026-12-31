@@ -118,8 +118,8 @@ type DigestPage struct {
 	From     time.Time `json:"from"`
 	To       time.Time `json:"to"`
 	Redacted bool      `json:"redacted"`
-	// Sections: each table's, and last what is said of the objectives, which
-	// has no table.
+	// Sections: each table's, then the reported addresses that attacked
+	// again, and the objectives.
 	Sections []DigestSection `json:"sections"`
 	// Text is all of it, to copy.
 	Text string `json:"text"`
@@ -127,10 +127,12 @@ type DigestPage struct {
 	Tables []string `json:"tables"`
 }
 
-// DigestSection is what a digest says of one table: Head sums it up. What
-// comes from the logs is in backticks, but for addresses (or their labels).
+// DigestSection is what a digest says of one table, or of what Title names:
+// Head sums it up. What comes from the logs is in backticks, but for
+// addresses (or their labels).
 type DigestSection struct {
 	Table string   `json:"table,omitempty"`
+	Title string   `json:"title,omitempty"`
 	Head  string   `json:"head,omitempty"`
 	Lines []string `json:"lines"`
 }
@@ -175,8 +177,11 @@ func (d *Digest) sections() []DigestSection {
 	for _, b := range d.Boards {
 		add(b.Table, b.lines(d.To.Location()))
 	}
+	if back := d.cameBackLines(); len(back) > 0 {
+		out = append(out, DigestSection{Title: "Reported addresses", Lines: back})
+	}
 	if rest := d.rest(); len(rest) > 0 {
-		out = append(out, DigestSection{Lines: rest})
+		out = append(out, DigestSection{Title: "Objectives", Lines: rest})
 	}
 	return out
 }
