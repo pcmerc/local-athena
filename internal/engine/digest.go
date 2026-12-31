@@ -16,8 +16,9 @@ import (
 // table the requests, 5xx rate and p95 against the period before, the
 // paths with the most 5xx, the suspicious clients, what the other security
 // checks found and the deploys; for each table with a board, its own
-// figures (digestboard.go) and what those checks found; then the period's
-// alerts and how the objectives stand.
+// figures (digestboard.go) and what those checks found; then the reported
+// addresses that attacked again, the period's alerts and how the objectives
+// stand.
 type Digest struct {
 	From   time.Time      `json:"from"`
 	To     time.Time      `json:"to"`
@@ -25,6 +26,9 @@ type Digest struct {
 	Boards []DigestBoard  `json:"boards,omitempty"`
 	Alerts []AlertEpisode `json:"alerts,omitzero"`
 	SLOs   []SLOStatus    `json:"slos,omitempty"`
+	// CameBack: the addresses an abuse report was sent about that attacked
+	// again, in any of these tables (cameback.go).
+	CameBack *DigestFound `json:"came_back,omitempty"`
 	// Redacted: labels stand in for who it names (digestredact.go).
 	Redacted bool `json:"redacted,omitempty"`
 	// unwatched: see Unwatched.
@@ -292,7 +296,7 @@ func (d *Digest) Lines() []string {
 	for _, b := range d.Boards {
 		out = append(out, b.lines(d.To.Location())...)
 	}
-	return append(out, d.rest()...)
+	return append(append(out, d.cameBackLines()...), d.rest()...)
 }
 
 // head is what a digest is of, and from when.
@@ -355,7 +359,7 @@ func (t *DigestTable) lines(loc *time.Location) []string {
 	return out
 }
 
-// rest is what a digest says after the tables: the alerts and how the
+// rest is what a digest says after the logs: the alerts and how the
 // objectives stand.
 func (d *Digest) rest() []string {
 	var out []string

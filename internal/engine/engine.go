@@ -172,6 +172,10 @@ type Options struct {
 	// EventsPath is the JSON file events added in the UI are saved in; ""
 	// means they can't be added.
 	EventsPath string
+	// EventsRead: they are only read, by a command that leaves none behind.
+	EventsRead bool
+	// EventsSealed: there are some, encrypted, that this run has no key for.
+	EventsSealed bool
 	// Alerts are checked at the end of every Load; OnAlert, if set, is told
 	// when one starts or stops firing.
 	Alerts  []AlertRule

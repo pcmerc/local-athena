@@ -469,6 +469,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `groups` | clients in one network, or with one user agent, [do together](#groups-acting-together) what is too little to flag of one, in the newest 6 hours |
 | `smuggling` | a client sends requests an ALB marks as [crafted to confuse a server](#request-smuggling), in the newest 15 minutes of logs |
 | `repeat` | a client is flagged for something serious in the newest hour that was on [2 or more earlier days](#risk-scores-and-repeat-offenders) too |
+| `cameback` | an address you [reported to its network](#when-one-comes-back) attacks again, in the newest hour of any of the logs a report is made from |
 | `countries` | a country you [don't serve](#unexpected-countries) (`--countries`) is answered 2xx, in the newest hour |
 | `countries:logins` | someone logs in from a country you don't serve, in the newest hour |
 | `newpaths` | a path that no earlier log line went to is answered (2xx or 3xx from a target) in the newest 15 minutes of logs (`newpaths/1h` for an hour) |
@@ -490,7 +491,9 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   Lattice, HAProxy, Envoy, Traefik and Cloudflare logs); `cost` for each
   table with a [cost estimate](#what-the-traffic-cost-on-aws) (ALB, NLB,
   Classic ELB, CloudFront, API Gateway, WAF, CloudWatch, Transit Gateway, VPC
-  Lattice, Network Firewall and Route 53 Resolver logs), and `unhidden` for
+  Lattice, Network Firewall and Route 53 Resolver logs), `cameback` also for
+  AWS WAF, VPC, Transit Gateway, Network Firewall and CloudTrail logs and
+  GuardDuty's and Security Hub's findings, and `unhidden` for
   every table with text in it. Repeat `--alert`, or separate rules with commas.
 - <a id="causes-in-alerts"></a>**What is behind it**: an alert on a count, share or percentile of
   HTTP logs (`5xx`, `4xx`, `p95`…, `anomaly`), and on an
@@ -528,7 +531,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
 - `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`,
-  `groups`, `smuggling`, `repeat` and `countries` work the same way: each tells
+  `groups`, `smuggling`, `repeat`, `cameback` and `countries` work the same way: each tells
   once of a client (or a path, a group, a country), names the first three, and
   counts it as new again after a day without it. Give another window after a
   slash (`walking/6h`, `exposed/1h`). A scanner is news every day; these say
@@ -545,6 +548,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   Alert groups: 1 new group of clients acting together: 198.51.100.0/24 (16 clients, 160 different records, such as `/api/invoices/{n}`), in the newest 6 h of logs in alb_logs
   Alert smuggling: 1 new client sending requests that could smuggle another: 203.0.113.222 (3 requests, 1 passed on to a target; BothTeClPresent; MultipleContentLength; SuspiciousTeClPresent), in the newest 15 min of logs in alb_logs
   Alert repeat: 1 new client flagged on earlier days that is back: 203.0.113.13 (nuclei user agent, 6 probes, flagged on 3 of the last 30 days), in the newest 1 h of logs in alb_logs
+  Alert cameback: 1 new reported address that attacked again: 198.51.100.23 (12 probes, 3 blocked requests; reported 28 Dec 2026), in the newest 1 h of logs in alb_logs
   Alert countries:logins: 1 new country you don't serve that someone logged in from: Germany (1 of 1 login worked, most from 3.120.0.10), in the newest 1 h of logs in alb_logs
   ```
 
@@ -614,6 +618,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 | Logs | Rules it turns on |
 |---|---|
 | HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins` |
+| Every log a [report](#reporting-a-client-to-its-network) is made from | `cameback` |
 | AWS WAF | `waf rotating` |
 | CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
 | Amazon GuardDuty | `guardduty findings` |
@@ -629,8 +634,9 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 - Some need a setting or a list: `traps` your [`--trap-paths`](#trap-paths),
   `countries` your [`--countries`](#unexpected-countries), `newplaces` a
   [GeoIP database](#where-clients-are-geoip), `knownbad` the
-  [known-bad lists](#known-bad-addresses-and-tor-exits), and `repeat` a record
-  that `--lazy` doesn't keep. Without it the rule is left out, and the start
+  [known-bad lists](#known-bad-addresses-and-tor-exits), `repeat` a record
+  that `--lazy` doesn't keep, and `cameback` addresses that aren't
+  [hidden](#hidden-text-and-addresses). Without it the rule is left out, and the start
   says so and what it needs, rather than stop as it does for a rule you name:
 
   ```text
@@ -788,8 +794,8 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
   [`cost`](#an-alert-on-cost) takes a `group` or a `source`
   (`group=app/web/50dc6c495c0c9188 cost>2/h`).
 - `security`, `suspects`, `newpaths`, and the rules from `exposed` to `countries:logins` in
-  [the table](#alerts) watch every client and path of a table, and `unhidden` all the
-  logs, so they take no part.
+  [the table](#alerts) watch every client and path of a table, and `cameback` and
+  `unhidden` all the logs, so they take no part.
 - With several kinds of HTTP log, a rule for a load balancer or a source is
   only checked on the tables it is in. A name that isn't in the logs isn't an
   error, as a function may not have run yet, but local-athena warns of it at
@@ -1234,6 +1240,7 @@ alb_logs: 2,760 requests (+38% on the day before) · 5xx 3.6% (was 4.5%) · p95 
   1 client walking through records: 198.51.100.77 (90 different records in `/api/orders/{n}`, 84 opened, 100% in order)
   1 client flagged on earlier days that is back: 203.0.113.13 (nuclei user agent, 49 probes, flagged on 3 of the last 30 days)
   1 target change (deploys, scaling or failing health checks)
+1 reported address that attacked again: 198.51.100.23 (12 probes, 3 blocked requests; reported 28 Dec 2026)
 1 alert: 5xx>2% on alb_logs (12 min)
 Objective availability 99.9% on alb_logs: 72% of the error budget left
 ```
@@ -1262,6 +1269,8 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   without it. They are looked for last: should a day be too much to read in
   the five minutes a digest has, it goes out all the same and says what it
   couldn't look for.
+- After the tables, the addresses you [reported](#when-one-comes-back) that
+  attacked again over the day: one line for all the logs together.
 - For each table with a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs):
   how many log lines, the figures its [alert rules](#alerts) know (what the
   WAF blocked, denied calls, errors…) against the day before, and what most
@@ -1287,7 +1296,8 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   terminal prints it too. Slack and Teams get it as a message, email as a
   mail; JSON webhooks get `"type": "digest"`, the text in `message`, and
   the figures in `digest`, with what the security checks found in each
-  table's `found` (`{"rule": "vpc scans", "count": 4, "top": […]}`).
+  table's `found` (`{"rule": "vpc scans", "count": 4, "top": […]}`), and the
+  reported addresses in `came_back`, written the same way.
 - Like alerts, it carries no log line whole: counts, names and addresses,
   with paths, callers and error messages in backticks (where Slack makes no
   links or mentions of them), cut short, and with what looks like a
@@ -2218,7 +2228,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   [Who holds an address (whois)](#who-holds-an-address-whois), and
   **AbuseIPDB**, with an API key, what people have reported of it.
   **Report…** writes to [its network's abuse contact](#reporting-a-client-to-its-network),
-  and **Reports sent** says whether those you reported came back.
+  and **Reports sent** says whether those you reported came back, and
+  makes files to block those that did.
   **Client** on a row shows everything every log says about the address;
   see [Everything about one client](#everything-about-one-client).
 - **Repeat offenders**: the clients that were flagged on earlier days too. See
@@ -4958,8 +4969,33 @@ each address came back.
 | Can't tell | has no logs after the report: load newer ones |
 
 **Report again…** writes a new mail on those that came back, about what they did
-since. The list is the notes on the timeline, so deleting a note there takes the
-report off it.
+since. **Block…** makes files to block all of them in AWS WAF, as
+[on Suspicious clients](#blocking-suspicious-clients). The list is the notes on the
+timeline, so deleting a note there takes the report off it.
+
+<a id="when-one-comes-back"></a>**When one comes back**, the `cameback` [alert](#alerts) tells you, so you don't have
+to open the list to find out:
+
+```bash
+local-athena ./logs --follow --alert cameback --notify env:SLACK_HOOK
+```
+
+`security` has it in it, and the [daily digest](#daily-digest) has a line on them
+with or without the alert. It only tells you: nothing is reported again or
+blocked by itself.
+
+- It starts **an hour after the report**, as the attack you reported often goes on
+  for a while. Reports sent has no such pause, so an address can be *Came back*
+  there with no alert.
+- An attack that was **stopped counts too**: a request AWS WAF blocked, a connection
+  your network refused.
+- It tells of an address **once**, though several logs may show it, and again after
+  a day without it, or when you have reported it again since.
+- Addresses on your [allowlist](#known-good-clients-allowlist) are left out. With
+  [addresses hidden](#hidden-text-and-addresses) it can't work, and says so.
+- [`check`](#checking-from-a-script), [`backtest`](#testing-a-rule-against-the-logs)
+  and `digest` know of the reports too. If the cache is
+  [encrypted](#encrypting-the-cache), give them `--encrypt-cache` as well.
 
 **What is in it.** Only what the address did that nobody does by accident:
 attacks in the URL, probes for secrets and admin pages, 10 or more failed
@@ -5036,11 +5072,13 @@ keep their own records for a few days only.
 
 **Block…** on the Suspicious clients panel makes three files from the
 suspicious clients in the range and filters on show (all of them, up to
-10,000, not just the 15 the panel lists):
+10,000, not just the 15 the panel lists). **Block…** in
+[Reports sent](#reporting-a-client-to-its-network) makes the same from every address you
+reported that attacked again, whatever the range:
 
 | File | What it is |
 |---|---|
-| `local-athena-suspects.csv` | The evidence: every suspicious client, why it was flagged, its requests, busiest minute, 4xx share, WAF blocks, when it was first and last seen, and whether it is on the blocklist |
+| `local-athena-suspects.csv` | The evidence: every suspicious client, why it was flagged, its requests, busiest minute, 4xx share, WAF blocks, when it was first and last seen, and whether it is on the blocklist. From Reports sent it is `local-athena-reported.csv`: each address, when and to whom you reported it, and what it did since |
 | `local-athena-blocklist-ipv4.json` (and `-ipv6`) | A new WAF IP set of the addresses, as `aws wafv2 create-ip-set` takes it |
 | `local-athena-blocklist.sh` | A script that adds the addresses to an IP set you have |
 

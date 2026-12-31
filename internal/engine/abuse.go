@@ -239,6 +239,17 @@ func (a *abuseTally) little(key string) *abusemail.Kind {
 	return a.low[key]
 }
 
+// whatever has all it did told, however little: what counts of one that was
+// reported.
+func (a *abuseTally) whatever() {
+	for _, key := range slices.Collect(maps.Keys(a.low)) {
+		if k := a.little(key); k != nil {
+			delete(a.low, key)
+			addKind(a.kinds, k)
+		}
+	}
+}
+
 // again has all it did told if it was reported before, reps being the
 // reports, the newest first, and did more after one: what would be too little
 // of another is it going on.
@@ -284,14 +295,20 @@ type abuseScope struct {
 	nets  []netip.Prefix
 	since []abuseSince
 	rng   string // a condition on the time, from " AND"
+	// in are the logs to look in, nil for all of abuseTables.
+	in []*tableSet
 }
 
-// abuseSince is an address from a time on.
+// abuseSince is an address from a time on, or up to another too.
 type abuseSince struct {
-	id   string
-	addr string
-	at   time.Time
+	id        string
+	addr      string
+	at, until time.Time
+	report    time.Time // the report it is since (cameback.go)
 }
+
+// forever is an abuseSince's until where it has none.
+var forever = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // rows says how to find the scope's rows in from, where col has the address
 // and at the time: from what, by which name each counts, its address, and
@@ -311,12 +328,16 @@ func (s abuseScope) rows(from, table, col, at string) (src, who, addr, where str
 		var vals []string
 		first := s.since[0].at
 		for _, x := range s.since {
-			vals = append(vals, "("+alb.SQLString(x.addr)+", "+tsLiteral(x.at)+", "+alb.SQLString(x.id)+")")
+			until := x.until
+			if until.IsZero() {
+				until = forever
+			}
+			vals = append(vals, "("+alb.SQLString(x.addr)+", "+tsLiteral(x.at)+", "+tsLiteral(until)+", "+alb.SQLString(x.id)+")")
 			if x.at.Before(first) {
 				first = x.at
 			}
 		}
-		return from + " JOIN (VALUES " + strings.Join(vals, ", ") + ") AS _reported(_addr, _at, _id) ON " + c + " = _addr AND " + at + " > _at", "_id", "_addr", at + " > " + tsLiteral(first)
+		return from + " JOIN (VALUES " + strings.Join(vals, ", ") + ") AS _reported(_addr, _at, _until, _id) ON " + c + " = _addr AND " + at + " > _at AND " + at + " <= _until", "_id", "_addr", at + " > " + tsLiteral(first)
 	case len(s.nets) > 0:
 		return from, c, c, eachOnce(table, c, "ip", func(ip string) string {
 			var in []string
@@ -519,7 +540,11 @@ func (g *abuseGathered) of(s abuseScope, who string) *abuseTally {
 // abuseGather adds up what each log has.
 func (e *Engine) abuseGather(ctx context.Context, s abuseScope) (*abuseGathered, error) {
 	g := &abuseGathered{by: map[string]*abuseTally{}}
-	for _, t := range e.abuseTables() {
+	in := s.in
+	if in == nil {
+		in = e.abuseTables()
+	}
+	for _, t := range in {
 		var err error
 		switch name := strings.ToLower(t.format.Name); {
 		case abuseKindOf(t) == "flows":

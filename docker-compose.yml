@@ -56,7 +56,8 @@
 #                 One by one those are walking (a client that opens one patient or document after another),
 #                 exposed (a /.env or the like that was answered),
 #                 traps (with TRAP_PATHS), countries:logins (with COUNTRIES), repeat (a client flagged on
-#                 earlier days that is back), cloudtrail newplaces (an account used from a country or network
+#                 earlier days that is back), cameback (an address you reported to its network that attacks
+#                 again), cloudtrail newplaces (an account used from a country or network
 #                 it never was before; with a GeoIP database, below), guardduty findings (what Amazon GuardDuty found,
 #                 of medium severity and above, given its findings in S3), securityhub findings (the same for AWS
 #                 Security Hub: sensitive data in S3 files, vulnerabilities and failed checks too), vpc scans:inside

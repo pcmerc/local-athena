@@ -159,10 +159,9 @@ func TestBlocklistScript(t *testing.T) {
 		t.Skip("no sh")
 	}
 	dir := t.TempDir()
-	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	b := &Blocklist{Table: "alb_logs", IPv4: []string{"203.0.113.50/32", "198.51.100.7/32"}, IPv6: []string{"2001:db8::7/128"}}
 	script := filepath.Join(dir, "block.sh")
-	if err := os.WriteFile(script, []byte(blocklistScript(b, at, at.Add(time.Hour))), 0o600); err != nil {
+	if err := os.WriteFile(script, []byte(blocklistScript(b, "# Made from logs.")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "bin")

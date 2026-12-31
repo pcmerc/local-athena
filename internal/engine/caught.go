@@ -28,6 +28,7 @@ import (
 //	groups       clients that do together what is too little alone (groups.go)
 //	smuggling    a client whose requests could smuggle another (smuggling.go)
 //	repeat       a client flagged on earlier days that is back (offenders.go)
+//	cameback     an address you reported that attacked again (cameback.go)
 //	countries    a country you don't serve that was given something, and
 //	countries:logins, one that someone logged in from (traps.go)
 //
@@ -60,6 +61,10 @@ type caughtRule struct {
 	// since: a check looks back to the one before, however long ago that
 	// was, for what is there once.
 	since bool
+	// across: it looks in every kind of log a report is made from, which
+	// can have the same requests, and tells of each once. A digest has one
+	// line on them for all its logs (cameback.go).
+	across bool
 	// ready brings what list reads next to the logs up to date over [from,
 	// to), if it reads any.
 	ready func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) error
@@ -185,6 +190,8 @@ func (r AlertRule) setting(opts *Options, hide *hidepaths.Rules) error {
 		if opts.Lazy {
 			return errNoRecord
 		}
+	case "cameback":
+		return opts.reportedNeed(hide)
 	case "countries", "countries:logins":
 		return countriesNeed(opts.Countries, hide, opts.GeoIP)
 	case "newplaces", "newplaces:countries":
@@ -211,7 +218,7 @@ const (
 	caughtLimit  = 1000 // how many one check reads
 )
 
-var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|repeat|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|repeat|cameback|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func parseCaughtRule(s string) (AlertRule, bool, error) {
 	m := caughtRe.FindStringSubmatch(s)
@@ -291,6 +298,9 @@ func (e *Engine) checkCaught(ctx context.Context, r AlertRule, t *tableSet, now 
 		if err == nil {
 			list, err = c.find(e, ctx, r, t, from, to)
 		}
+	}
+	if c.across && err == nil {
+		e.seenElsewhere(r, t, list, now)
 	}
 	win := fmtWindow(read.Window)
 	detail := c.count(int64(len(list))) + r.of() + " " + c.found + " in the newest " + win + " of logs"
