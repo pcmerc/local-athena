@@ -48,7 +48,17 @@ func abuseText(t *testing.T, e *Engine, req AbuseRequest) (*abusemail.Evidence, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ev, ev.Subject() + "\n" + ev.Text(abusemail.Network{Name: "EXAMPLE"}, &mail.Address{Address: "security@example.net"})
+	evs, n := []*abusemail.Evidence{ev}, abusemail.Network{Name: "EXAMPLE"}
+	return ev, abusemail.Subject(evs, n) + "\n" + abusemail.Text(evs, n, &mail.Address{Address: "security@example.net"})
+}
+
+func abuseNotesOf(t *testing.T, e *Engine, req AbuseRequest) string {
+	t.Helper()
+	r, err := e.AbuseReport(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(r.Notes, "\n")
 }
 
 func abuseKindsOf(ev *abusemail.Evidence) string {
@@ -84,7 +94,7 @@ func TestAbuseEvidence(t *testing.T) {
 		}
 	}
 	// What the sender should know is said beside it.
-	notes := strings.Join(ev.Notes, "\n")
+	notes := abuseNotesOf(t, e, AbuseRequest{Client: "203.0.113.60"})
 	for _, want := range []string{"1 of its probes and attacks was answered", "It also logged in", "days old"} {
 		if !strings.Contains(notes, want) {
 			t.Errorf("no %q in the notes: %s", want, notes)
@@ -124,8 +134,8 @@ func TestAbuseHiddenAddresses(t *testing.T) {
 
 func TestAbuseAllowlisted(t *testing.T) {
 	e := abuseLogs(t, Options{Allowlist: allowOpen(t, "203.0.113.0/24")})
-	if ev, _ := abuseText(t, e, AbuseRequest{Client: "203.0.113.60"}); !strings.Contains(strings.Join(ev.Notes, "\n"), "on your allowlist") {
-		t.Errorf("notes: %v", ev.Notes)
+	if notes := abuseNotesOf(t, e, AbuseRequest{Client: "203.0.113.60"}); !strings.Contains(notes, "on your allowlist") {
+		t.Errorf("notes: %v", notes)
 	}
 }
 

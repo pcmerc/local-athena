@@ -297,6 +297,8 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/whois", s.api(canWhois, s.whoisLookup))
 	mux.HandleFunc("POST /api/abuseipdb", s.api(canWhois, s.abuseLookup))
 	mux.HandleFunc("POST /api/abuse/draft", s.api(canWhois, s.abuseDraft))
+	mux.HandleFunc("POST /api/abuse/near", s.api(canWhois, s.abuseNear))
+	mux.HandleFunc("POST /api/abuse/sent", s.api(canWhois, s.abuseSent))
 	mux.HandleFunc("POST /api/abuse/file", s.api(canWhois, s.abuseFile))
 	mux.HandleFunc("POST /api/abuse/note", s.api(canNotes, s.abuseNote))
 	// It goes out in the owner's name.

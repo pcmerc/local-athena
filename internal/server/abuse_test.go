@@ -21,6 +21,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/abusemail"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/notify"
+	"github.com/pcmerc/local-athena/internal/whois"
 )
 
 // attackLog adds a log to a folder in which 3.88.14.201 looks for a way in.
@@ -36,6 +37,34 @@ func attackLog(o *engine.Options) {
 		fmt.Fprintf(gz, "https %s app/lb-a/1 3.88.14.201:4100%d 10.0.0.1:80 0.001 0.010 0.000 404 404 10 100 \"GET https://shop.example.com:443%s HTTP/1.1\" \"curl/8\" - - arn:tg\n",
 			at.Add(time.Duration(i)*time.Second).Format("2006-01-02T15:04:05.000000Z"), i, p)
 	}
+	if err := gz.Close(); err != nil {
+		panic(err)
+	}
+	f.Close()
+}
+
+// networkAttackLog has two more of the same network that look for a way in, a
+// person in it who gets a password wrong, and another network's 3.96.0.9.
+func networkAttackLog(o *engine.Options) {
+	attackLog(o)
+	f, err := os.Create(filepath.Join(o.Source, "attack2.log.gz"))
+	if err != nil {
+		panic(err)
+	}
+	gz := gzip.NewWriter(f)
+	at := time.Now().UTC().Add(-50 * time.Minute)
+	n := 0
+	add := func(client, verb, path string, status int) {
+		n++
+		fmt.Fprintf(gz, "https %s app/lb-a/1 %s:4100%d 10.0.0.1:80 0.001 0.010 0.000 %d %d 10 100 \"%s https://shop.example.com:443%s HTTP/1.1\" \"curl/8\" - - arn:tg\n",
+			at.Add(time.Duration(n)*time.Second).Format("2006-01-02T15:04:05.000000Z"), client, n%10, status, status, verb, path)
+	}
+	for _, p := range []string{"/.env", "/.git/config", "/patients/Zelda_Quimby/.env"} {
+		add("3.88.14.202", "GET", p, 404)
+		add("3.90.1.1", "GET", p, 404)
+		add("3.96.0.9", "GET", p, 404)
+	}
+	add("3.88.14.203", "POST", "/login", 401)
 	if err := gz.Close(); err != nil {
 		panic(err)
 	}
@@ -303,16 +332,190 @@ func TestTeamAbuse(t *testing.T) {
 	if code, out := f.do(t, f.teamURL, "POST", "/api/abuse/note", f.alice, `{"client":"3.88.14.201","to":"abuse@amazonaws.com"}`); code != 200 || out["author"] != "alice" || out["reported"] != "3.88.14.201" {
 		t.Errorf("alice notes: %d %v", code, out)
 	}
+	if code, out := f.do(t, f.teamURL, "POST", "/api/abuse/sent", f.alice, `{}`); code != 200 || !strings.Contains(fmt.Sprint(out["reports"]), "by:alice") {
+		t.Errorf("alice lists: %d %v", code, out)
+	}
 	for _, body := range []string{`{"client":"x"}`, `{"client":"3.88.14.201","to":"x"}`} {
 		if code, _ := f.do(t, f.teamURL, "POST", "/api/abuse/note", f.alice, body); code != 400 {
 			t.Errorf("%s: %d", body, code)
 		}
 	}
-	for path, toks := range map[string][]string{"draft": {f.bob, f.carol}, "file": {f.bob, f.carol}, "send": {f.bob, f.carol}, "note": {f.bob}} {
+	for path, toks := range map[string][]string{"near": {f.bob, f.carol}, "sent": {f.bob, f.carol}, "draft": {f.bob, f.carol}, "file": {f.bob, f.carol}, "send": {f.bob, f.carol}, "note": {f.bob}} {
 		for _, tok := range toks {
 			if code, out := f.do(t, f.teamURL, "POST", "/api/abuse/"+path, tok, req); code != 403 || out["kind"] != "forbidden" {
 				t.Errorf("%s without the right: %d %v", path, code, out)
 			}
+		}
+	}
+}
+
+func TestAbuseNetwork(t *testing.T) {
+	s, ts := setupWith(t, networkAttackLog)
+	post := func(path string, req any) (int, map[string]any) {
+		t.Helper()
+		b, ok := req.(string)
+		if !ok {
+			b = body(req)
+		}
+		return do(t, ts, "POST", "/api/abuse/"+path, s.Token, b)
+	}
+	near := func(req string) string {
+		t.Helper()
+		code, out := post("near", req)
+		if code != 200 {
+			t.Fatalf("near: %d %v", code, out)
+		}
+		var got []string
+		for _, x := range out["near"].([]any) {
+			m := x.(map[string]any)
+			got = append(got, fmt.Sprint(m["client"], " ", m["what"]))
+		}
+		return fmt.Sprint(out["networks"], " ", out["holder"], " ", out["total"], " ", out["most"], " ", strings.Join(got, ", "))
+	}
+	// Without a registry to ask, a network is a /24.
+	if got, want := near(`{"client":"3.88.14.201"}`), "[3.88.14.0/24] false 1 19 3.88.14.202 3 probes"; got != want {
+		t.Errorf("near: %s, want %s", got, want)
+	}
+	var hits atomic.Int64
+	s.Whois = fakeRegistry(t, &hits)
+	if got, want := near(`{"client":"3.88.14.201"}`), "[3.80.0.0/12] true 2 19 3.88.14.202 3 probes, 3.90.1.1 3 probes"; got != want {
+		t.Errorf("near: %s, want %s", got, want)
+	}
+	if got, want := near(`{"client":"3.88.14.201","network":"3.88.14.0/24"}`), "[3.88.14.0/24] true 1 19 3.88.14.202 3 probes"; got != want {
+		t.Errorf("near: %s, want %s", got, want)
+	}
+	if got, want := near(`{"client":"3.88.14.201","network":"3.0.0.0/8"}`), "[3.80.0.0/12] true 2 19 3.88.14.202 3 probes, 3.90.1.1 3 probes"; got != want {
+		t.Errorf("near: %s, want %s", got, want)
+	}
+	for _, bad := range []string{`{}`, `{"client":"x"}`, `{"client":"3.88.14.201","network":"x"}`, `{"client":"3.88.14.201","network":"3.88.15.0/24"}`} {
+		if code, _ := post("near", bad); code != 400 {
+			t.Errorf("near %s: %d", bad, code)
+		}
+	}
+
+	s.AbuseContact = &mail.Address{Name: "Example Security", Address: "security@example.com"}
+	box, mailer := newMailbox(t)
+	s.Mailer = mailer
+	code, out := post("draft", `{"client":"3.88.14.201","also":["3.88.14.202","3.90.1.1","3.88.14.203"]}`)
+	text := fmt.Sprint(out["text"])
+	if code != 200 || out["client"] != "3.88.14.201" || fmt.Sprint(out["also"]) != "[3.88.14.202 3.90.1.1]" || !strings.Contains(fmt.Sprint(out["notes"]), "3.88.14.203") ||
+		!strings.Contains(text, "3 addresses in your network AT-88-Z (3.80.0.0/12)") || !strings.Contains(fmt.Sprint(out["subject"]), "from 3 addresses in 3.80.0.0/12") ||
+		strings.Contains(text, "Quimby") || strings.Contains(text, "3.88.14.203") || strings.Contains(text, "shop.example.com") {
+		t.Fatalf("draft: %d %v\n%s", code, out, text)
+	}
+	// Not an address of another network, and not too many.
+	many := []string{}
+	for i := range engine.MaxAbuseClients {
+		many = append(many, fmt.Sprintf("3.88.14.%d", i))
+	}
+	for _, also := range [][]string{{"3.96.0.9"}, {"3.88.14.202", "x"}, {"10.0.0.1"}, many} {
+		if code, out := post("draft", map[string]any{"client": "3.88.14.201", "also": also}); code != 400 && code != 500 {
+			t.Errorf("also %v: %d %v", also, code, out)
+		}
+	}
+
+	letter := map[string]any{"client": "3.88.14.201", "also": []string{"3.88.14.202", "3.90.1.1"}, "to": "abuse@amazonaws.com", "subject": out["subject"], "text": text}
+	send := func(k string, v any) (int, map[string]any) {
+		t.Helper()
+		l := map[string]any{}
+		for k, v := range letter {
+			l[k] = v
+		}
+		if k != "" {
+			l[k] = v
+		}
+		return post("send", l)
+	}
+	for _, c := range []struct {
+		key  string
+		v    any
+		code int
+	}{
+		{"also", []string{"3.88.14.202", "3.96.0.9"}, 403},
+		{"also", []string{"3.88.14.202", "3.90.1.10"}, 400},
+		{"also", []string{"nobody"}, 400},
+		{"also", many, 400},
+		{"text", strings.ReplaceAll(text, "3.90.1.1", "3.90.1.12"), 400},
+		{"to", "victim@example.com", 403},
+	} {
+		if code, out := send(c.key, c.v); code != c.code {
+			t.Errorf("%s %.60v: %d %v, want %d", c.key, c.v, code, out, c.code)
+		}
+	}
+	if to, _ := box.got(); len(to) != 0 {
+		t.Fatalf("sent to %v", to)
+	}
+	if code, out := send("", nil); code != 200 || out["noted"] != true {
+		t.Fatalf("send: %d %v", code, out)
+	}
+	if _, mails := box.got(); len(mails) != 1 {
+		t.Errorf("%d mails", len(mails))
+	}
+	// The next draft on any of them says so.
+	for _, c := range []string{"3.88.14.201", "3.90.1.1"} {
+		if _, out := post("draft", `{"client":"`+c+`"}`); strings.Count(fmt.Sprint(out["reported"]), "Abuse report on 3.88.14.201 and 2 more sent to abuse@amazonaws.com") != 1 {
+			t.Errorf("reported %s: %v", c, out["reported"])
+		}
+	}
+	if _, out := post("draft", `{"client":"3.88.14.201","also":["3.88.14.202"]}`); len(out["reported"].([]any)) != 1 {
+		t.Errorf("reported: %v", out["reported"])
+	}
+
+	// An earlier report, noted by hand: both are listed, with what each did
+	// since.
+	if _, err := s.Engine.AddEvent(engine.EventInput{Time: time.Now().Add(-55 * time.Minute), Label: "Told them", Reported: "3.88.14.201 3.88.14.202", ReportedTo: "abuse@amazonaws.com"}); err != nil {
+		t.Fatal(err)
+	}
+	code, out = post("sent", `{}`)
+	list, _ := out["reports"].([]any)
+	if code != 200 || len(list) != 2 || out["through"] == nil {
+		t.Fatalf("sent: %d %v", code, out)
+	}
+	now, before := list[0].(map[string]any), list[1].(map[string]any)
+	if now["to"] != "abuse@amazonaws.com" || len(now["clients"].([]any)) != 3 || !strings.Contains(fmt.Sprint(now["clients"]), "state:unknown") {
+		t.Errorf("the newest: %v", now)
+	}
+	since := fmt.Sprint(before["clients"])
+	if !strings.Contains(since, "client:3.88.14.201 state:quiet") || !strings.Contains(since, "client:3.88.14.202") || !strings.Contains(since, "state:back what:3 probes") {
+		t.Errorf("the one before: %v", before)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("%d lookups: the others of a network aren't asked about", hits.Load())
+	}
+}
+
+func TestAbuseNets(t *testing.T) {
+	for _, c := range []struct{ cidr, rng, want string }{
+		{"203.0.113.0/24, 198.51.100.0/25", "203.0.113.0 - 203.0.113.255", "[203.0.113.0/24 198.51.100.0/25]"},
+		{"", "203.0.113.0 - 203.0.113.255", "[203.0.113.0/24]"},
+		{"", "3.80.0.0 - 3.95.255.255", "[3.80.0.0/12]"},
+		{"", "203.0.113.4 - 203.0.113.11", "[203.0.113.4/30 203.0.113.8/30]"},
+		{"", "203.0.113.9 - 203.0.113.9", "[203.0.113.9/32]"},
+		{"", "2001:db8:: - 2001:db8:0:ffff:ffff:ffff:ffff:ffff", "[2001:db8::/48]"},
+		{"", "255.255.255.0 - 255.255.255.255", "[255.255.255.0/24]"},
+		{"0.0.0.0/0", "0.0.0.0 - 255.255.255.255", "[]"},
+		{"::/0", "", "[]"},
+		{"x", "3.80.0.0", "[]"},
+		{"", "3.95.0.0 - 3.80.0.0", "[]"},
+		{"", "3.80.0.0 - 2001:db8::", "[]"},
+	} {
+		if got := fmt.Sprint(AbuseNets(&whois.Result{CIDR: c.cidr, Range: c.rng})); got != c.want {
+			t.Errorf("%q, %q: %s, want %s", c.cidr, c.rng, got, c.want)
+		}
+	}
+}
+
+func TestNames(t *testing.T) {
+	for _, c := range []struct {
+		text, addr string
+		want       bool
+	}{
+		{"it was 10.0.0.1.", "10.0.0.1", true}, {"10.0.0.1", "10.0.0.1", true}, {"10.0.0.1:443", "10.0.0.1", true}, {"10.0.0.12", "10.0.0.1", false}, {"110.0.0.1", "10.0.0.1", false},
+		{"5.10.0.0.1", "10.0.0.1", false}, {"10.0.0.1.2", "10.0.0.1", false}, {"10.0.0.12 and 10.0.0.1, both", "10.0.0.1", true}, {"", "10.0.0.1", false},
+		{"2001:db8::1:5", "2001:db8::1", false}, {"2001:db8::1: it", "2001:db8::1", true}, {"2001:db8::10", "2001:db8::1", false}, {"(2001:db8::1)", "2001:db8::1", true},
+	} {
+		if got := names(c.text, c.addr); got != c.want {
+			t.Errorf("%q in %q: %v", c.addr, c.text, got)
 		}
 	}
 }

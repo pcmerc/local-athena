@@ -1,11 +1,12 @@
-// Package abusemail writes the report on an address that goes to whoever
-// holds its network: what it did to these servers, when, and some of its
-// requests, as an abuse desk needs them to find the customer.
+// Package abusemail writes the report on an address, or on several of one
+// network, that goes to whoever holds it: what they did to these servers,
+// when, and some of their requests, as an abuse desk needs them to find the
+// customer.
 //
 // The report leaves the building, so it has what was tried and never what
 // came of it, no account, no server's name (but when asked for), no name of
 // a user or a file, and of a path only what Path shows. What the person who
-// sends it should know besides is in Evidence.Notes.
+// sends it should know besides is for the notes beside it (engine.AbuseReport).
 package abusemail
 
 import (
@@ -13,6 +14,7 @@ import (
 	"net/mail"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -55,12 +57,23 @@ type Evidence struct {
 	Last     time.Time `json:"last"`
 	// Sites are the hosts it asked for, if they are to be named.
 	Sites []string `json:"sites,omitempty"`
-	// Notes are for the person who sends the report, and not in it.
-	Notes []string `json:"notes,omitempty"`
+	// Together: it did too little to be reported alone, but others in its
+	// network did the same.
+	Together bool `json:"together,omitempty"`
+	// Before is when it was last reported, if it did more since.
+	Before time.Time `json:"before,omitzero"`
 }
 
 // Network is who holds the address, as its registry says.
 type Network struct{ Name, CIDR string }
+
+// before says that it was reported before, if it was.
+func (ev *Evidence) before() string {
+	if ev.Before.IsZero() {
+		return ""
+	}
+	return "We reported it on " + ev.Before.UTC().Format(day) + " as well, and it has gone on since."
+}
 
 // Unsigned stands in a draft for who sends it, when that isn't set: nothing
 // is sent with it.
@@ -78,11 +91,15 @@ func Contact(s string) (*mail.Address, error) {
 
 const day, clock = "2006-01-02", "15:04:05"
 
-// Subject is the mail's subject line.
-func (ev *Evidence) Subject() string {
+// Subject is the subject line of the mail on what evs have, one address or
+// several.
+func Subject(evs []*Evidence, n Network) string {
 	has := map[string]bool{}
-	for _, k := range ev.Kinds {
-		has[k.Key] = true
+	first, last := span(evs)
+	for _, ev := range evs {
+		for _, k := range ev.Kinds {
+			has[k.Key] = true
+		}
 	}
 	var what []string
 	for _, w := range []struct {
@@ -99,16 +116,55 @@ func (ev *Evidence) Subject() string {
 	if len(what) == 0 {
 		what = []string{"unwanted traffic"}
 	}
-	when := ev.First.UTC().Format(day)
-	if last := ev.Last.UTC().Format(day); last != when {
+	when := first.Format(day)
+	if last := last.Format(day); last != when {
 		when += " to " + last
 	}
-	return fmt.Sprintf("Abuse report: %s from %s, %s", list(what), ev.Client, when)
+	from := evs[0].Client
+	if len(evs) > 1 {
+		from = fmt.Sprintf("%d addresses", len(evs))
+		if c := oneLine(n.CIDR, 60); c != "" {
+			from += " in " + c
+		}
+	}
+	return fmt.Sprintf("Abuse report: %s from %s, %s", list(what), from, when)
 }
 
-// Text is the mail: plain text, its evidence in columns. from is who sends
-// it, nil if that isn't known.
-func (ev *Evidence) Text(n Network, from *mail.Address) string {
+// span is from the first of the evidence to the last.
+func span(evs []*Evidence) (first, last time.Time) {
+	first, last = evs[0].First, evs[0].Last
+	for _, ev := range evs[1:] {
+		if ev.First.Before(first) {
+			first = ev.First
+		}
+		if ev.Last.After(last) {
+			last = ev.Last
+		}
+	}
+	return first.UTC(), last.UTC()
+}
+
+// mostText is about as long as a report gets, in bytes.
+const mostText = 30 << 10
+
+// Text is the mail on what evs have: plain text, its evidence in columns. from
+// is who sends it, nil if that isn't known.
+func Text(evs []*Evidence, n Network, from *mail.Address) string {
+	most := 0
+	for _, ev := range evs {
+		most = max(most, len(ev.Lines))
+	}
+	for {
+		s := text(evs, n, from, most)
+		if len(s) <= mostText || most == 0 {
+			return s
+		}
+		most /= 2
+	}
+}
+
+// text is Text with at most so many requests of each address.
+func text(evs []*Evidence, n Network, from *mail.Address, most int) string {
 	var b strings.Builder
 	p := func(s string) { b.WriteString(wrap(s, "", "") + "\n\n") }
 	where := "in your network"
@@ -118,54 +174,96 @@ func (ev *Evidence) Text(n Network, from *mail.Address) string {
 	if c := oneLine(n.CIDR, 60); c != "" {
 		where += " (" + c + ")"
 	}
-	p("Hello,")
-	p("The address " + ev.Client + ", " + where + ", attacked servers of ours. Please look into it and stop it.")
-
 	row := func(k, v string) { fmt.Fprintf(&b, "  %-9s %s\n", k+":", v) }
-	row("Address", ev.Client)
-	row("First", stamp(ev.First)+" UTC")
-	row("Last", stamp(ev.Last)+" UTC")
-	masked := false
-	if len(ev.Sites) > 0 {
-		masked = strings.Contains(strings.Join(ev.Sites, ""), Masked)
-		row("Target", strings.Join(ev.Sites, ", "))
-	}
-	b.WriteString("\n")
-	p("What our logs have of it:")
-	for _, k := range ev.Kinds {
-		what := k.What
-		if k.Count == 1 {
-			what = one.Replace(what)
+	one := len(evs) == 1
+	masked, ports, together := false, false, false
+	var sites []string
+	for _, ev := range evs {
+		together = together || ev.Together
+		for _, s := range ev.Sites {
+			if masked = masked || strings.Contains(s, Masked); len(sites) < 5 && !slices.Contains(sites, s) {
+				sites = append(sites, s)
+			}
 		}
-		s := fmt.Sprintf("%s %s (%s)", thousands(k.Count), what, between(k.First, k.Last))
-		if k.Key == "finding" {
-			s = fmt.Sprintf("%s (%s)", k.What, between(k.First, k.Last))
-		}
-		b.WriteString(wrap(s, "  * ", "    ") + "\n")
-	}
-	b.WriteString("\n")
-	if ev.Requests > 0 {
-		s := "In all it sent us " + thousands(ev.Requests) + " requests"
-		if ev.Peak > 1 {
-			s += ", up to " + thousands(ev.Peak) + " in a minute"
-		}
-		s += "."
-		if len(ev.Kinds) > 1 {
-			s += " One request can count in more than one of the lines above."
-		}
-		p(s)
-	}
-	if len(ev.Lines) > 0 {
-		ports := false
-		for _, l := range ev.Lines {
+		for _, l := range ev.Lines[:min(len(ev.Lines), most)] {
 			ports, masked = ports || l.Port > 0, masked || strings.Contains(l.What, Masked)
 		}
+	}
+
+	p("Hello,")
+	if one {
+		p("The address " + evs[0].Client + ", " + where + ", attacked servers of ours. Please look into it and stop it.")
+		if s := evs[0].before(); s != "" {
+			p(s)
+		}
+		row("Address", evs[0].Client)
+		row("First", stamp(evs[0].First)+" UTC")
+		row("Last", stamp(evs[0].Last)+" UTC")
+		if len(sites) > 0 {
+			row("Target", strings.Join(sites, ", "))
+		}
+		b.WriteString("\n")
+		p("What our logs have of it:")
+		evs[0].kinds(&b)
+	} else {
+		p(fmt.Sprintf("%d addresses %s attacked servers of ours. Please look into them and stop it.", len(evs), where))
+		if together {
+			p("Some of them did only a little each. We report them as they did it together, as somebody does who spreads an attack over many addresses.")
+		}
+		p("The addresses, and when we saw this of them (UTC):")
+		wide := 0
+		for _, ev := range evs {
+			wide = max(wide, len(ev.Client))
+		}
+		for _, ev := range evs {
+			fmt.Fprintf(&b, "  %-*s  %s\n", wide, ev.Client, between(ev.First, ev.Last))
+		}
+		b.WriteString("\n")
+		if len(sites) > 0 {
+			row("Target", strings.Join(sites, ", "))
+			b.WriteString("\n")
+		}
+		s := "What our logs have of each follows"
 		if ports {
+			s += ", with some of its requests: the time, the source port and what was asked for"
+		} else if most > 0 {
+			s += ", with some of its requests"
+		}
+		p(s + ". All times are UTC.")
+	}
+	for _, ev := range evs {
+		if !one {
+			b.WriteString(ev.Client + "\n" + strings.Repeat("-", len(ev.Client)) + "\n")
+			if s := ev.before(); s != "" {
+				p(s)
+			}
+			ev.kinds(&b)
+		}
+		b.WriteString("\n")
+		if ev.Requests > 0 {
+			s := "In all it sent us " + thousands(ev.Requests) + " requests"
+			if ev.Requests == 1 {
+				s = "In all it sent us 1 request"
+			}
+			if ev.Peak > 1 {
+				s += ", up to " + thousands(ev.Peak) + " in a minute"
+			}
+			s += "."
+			if one && len(ev.Kinds) > 1 {
+				s += " One request can count in more than one of the lines above."
+			}
+			p(s)
+		}
+		lines := ev.Lines[:min(len(ev.Lines), most)]
+		if len(lines) == 0 {
+			continue
+		}
+		if one && ports {
 			p("Some of it, with the source port. All times are UTC.")
-		} else {
+		} else if one {
 			p("Some of it. All times are UTC.")
 		}
-		for _, l := range ev.Lines {
+		for _, l := range lines {
 			b.WriteString("  " + stamp(l.Time))
 			switch {
 			case l.Port > 0:
@@ -181,10 +279,17 @@ func (ev *Evidence) Text(n Network, from *mail.Address) string {
 		}
 		b.WriteString("\n")
 	}
+	if !one {
+		p("One request can count in more than one of the lines on an address.")
+	}
 	if masked {
 		p(Masked + " stands for parts that we don't share, as they may be about somebody.")
 	}
-	p("If your customer knows nothing of this, their machine may have been broken into. If you need more from us to find it, please answer this mail.")
+	if one {
+		p("If your customer knows nothing of this, their machine may have been broken into. If you need more from us to find it, please answer this mail.")
+	} else {
+		p("If your customers know nothing of this, their machines may have been broken into. If you need more from us to find them, please answer this mail.")
+	}
 	b.WriteString("Regards,\n")
 	switch {
 	case from == nil:
@@ -195,6 +300,56 @@ func (ev *Evidence) Text(n Network, from *mail.Address) string {
 		b.WriteString(from.Address + "\n")
 	}
 	return b.String()
+}
+
+// kinds writes what an address did, a line or two for each kind.
+func (ev *Evidence) kinds(b *strings.Builder) {
+	for _, k := range ev.Kinds {
+		what := k.What
+		if k.Count == 1 {
+			what = one.Replace(what)
+		}
+		s := fmt.Sprintf("%s %s (%s)", thousands(k.Count), what, between(k.First, k.Last))
+		if k.Key == "finding" {
+			s = fmt.Sprintf("%s (%s)", k.What, between(k.First, k.Last))
+		}
+		b.WriteString(wrap(s, "  * ", "    ") + "\n")
+	}
+}
+
+// brief are the kinds in a few words, for one and for more.
+var brief = []struct{ key, one, more string }{
+	{"attacks", "attack attempt", "attack attempts"},
+	{"probes", "probe", "probes"},
+	{"logins", "failed login", "failed logins"},
+	{"signins", "failed AWS sign-in", "failed AWS sign-ins"},
+	{"refused", "refused connection", "refused connections"},
+	{"smuggling", "smuggling attempt", "smuggling attempts"},
+	{"flood", "request in a flood", "requests in a flood"},
+	{"tool", "request with a scanning tool", "requests with a scanning tool"},
+	{"fake", "request as a crawler it isn't", "requests as a crawler it isn't"},
+	{"blocked", "blocked request", "blocked requests"},
+	{"finding", "AWS finding", "AWS findings"},
+}
+
+// Brief is what kinds are, in a few words: "12 probes, 1 failed login".
+func Brief(kinds []Kind) string {
+	var out []string
+	for _, w := range brief {
+		n := int64(0)
+		for _, k := range kinds {
+			if k.Key == w.key {
+				n += k.Count
+			}
+		}
+		switch {
+		case n == 1:
+			out = append(out, "1 "+w.one)
+		case n > 1:
+			out = append(out, thousands(n)+" "+w.more)
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // one makes what a Kind says be about one of them.
