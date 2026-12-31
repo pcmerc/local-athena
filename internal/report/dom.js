@@ -309,7 +309,7 @@
   g.NodeFilter = { SHOW_TEXT: 4 };
   g.CSS = { escape: (s) => String(s).replace(/[^A-Za-z0-9_-]/g, "\\$&") };
   g.getComputedStyle = () => ({ getPropertyValue: (k) => (k === "--ts" ? "1" : "") });
-  g.ResizeObserver = class { observe() {} disconnect() {} };
+  g.ResizeObserver = g.MutationObserver = class { observe() {} disconnect() {} };
   g.navigator = {}; // no clipboard
   g.isSecureContext = false;
   g.alert = g.confirm = g.prompt = () => null;

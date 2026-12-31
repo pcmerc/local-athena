@@ -254,6 +254,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /index.html", s.index)
 	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /boot.js", s.asset("static/boot.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /style.css", s.asset("static/style.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /favicon.svg", s.asset("static/favicon.svg", "image/svg+xml"))
 	mux.HandleFunc("GET /api/info", s.api(anyone, s.info))
