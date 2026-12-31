@@ -93,7 +93,7 @@ func TestAllowlist(t *testing.T) {
 
 	// The blocklist never shows them, and leaves off an address an entry
 	// names even for some of its requests.
-	b, err := e.Blocklist(ctx, show)
+	b, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: show})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestAllowlist(t *testing.T) {
 	if len(d.Panels["suspects"].Result.Rows) != 6 || d.Panels["allowlisted"] != nil {
 		t.Errorf("with a broken allowlist: %v", d.Panels["suspects"].Result.Rows)
 	}
-	if _, err := e.Blocklist(ctx, hour); err == nil || !strings.Contains(err.Error(), "fix it first") {
+	if _, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: hour}); err == nil || !strings.Contains(err.Error(), "fix it first") {
 		t.Errorf("blocklist with a broken allowlist: %v", err)
 	}
 

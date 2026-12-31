@@ -127,7 +127,7 @@ func TestIPRanges(t *testing.T) {
 		}
 	}
 	// The blocklist takes the fake crawler too.
-	b, err := e.Blocklist(ctx, DashboardRequest{Last: -1})
+	b, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: DashboardRequest{Last: -1}})
 	if err != nil || !strings.Contains(strings.Join(b.IPv4, " "), "3.88.14.201/32") {
 		t.Errorf("blocklist: %v %v", err, b)
 	}

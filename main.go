@@ -291,7 +291,9 @@ type cli struct {
 	blockPrints                                                            listFlag
 	ratePage, rateWindow, rateBy                                           string
 	rateRequests                                                           int64
-	unblock, unblockList                                                   string // --unblock, and what is in that file
+	unblock, checkList, blockList                                          string // --unblock or --check, and what is in that file
+	blockNet, blockScope                                                   string // --network, --scope
+	blockWhole                                                             bool   // --whole
 	unblockDays                                                            int
 	compareAt, compareWindow, digestDay                                    string
 	findingsDo                                                             string // "" (list them), "close" or "reopen"
@@ -1321,7 +1323,7 @@ func runMain(args []string, mode string) error {
 		opts.EventsPath, opts.SilencesPath, opts.ClosedPath = notes+".sealed", notes+".silences.sealed", notes+".closed.sealed"
 		// A web UI may have the encrypted ones open next to a command.
 		opts.LeavePlain = c.once()
-	} else if (c.findings || c.block && !c.blockReported && c.unblock == "") && isFile(notes+".closed.sealed") {
+	} else if (c.findings || c.block && !c.blockReported && c.unblock == "" && c.checkList == "") && isFile(notes+".closed.sealed") {
 		return errors.New("the findings closed in these logs are encrypted: add --encrypt-cache, as the web UI has it, or those closed there would count as open here. To have them in plain text for good: local-athena cache decrypt")
 	} else if (c.abuse || c.blockReported) && isFile(notes+".sealed") {
 		// Both ask whether a client was reported before.

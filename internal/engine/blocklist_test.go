@@ -52,7 +52,7 @@ func TestBlocklist(t *testing.T) {
 	ctx := context.Background()
 	hour := DashboardRequest{Table: "alb_logs", From: "2026-12-10T10:00:00Z", To: "2026-12-10T11:00:00Z"}
 	e := suspectsFixture(t, true)
-	b, err := e.Blocklist(ctx, hour)
+	b, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestBlocklist(t *testing.T) {
 	for _, f := range b.Files {
 		files[f.Name] = f
 	}
-	if len(files) != 3 || files["local-athena-blocklist-ipv6.json"].Name != "" {
+	if len(files) != 4 || files["local-athena-blocklist-ipv6.json"].Name != "" || files["local-athena-blocklist.tf"].Name == "" {
 		t.Errorf("files: %v", files)
 	}
 
@@ -79,7 +79,7 @@ func TestBlocklist(t *testing.T) {
 	if err := json.Unmarshal([]byte(files["local-athena-blocklist-ipv4.json"].Text), &set); err != nil {
 		t.Fatal(err)
 	}
-	if set.Name != "local-athena-blocklist" || set.Scope != "REGIONAL" || set.IPAddressVersion != "IPV4" || len(set.Addresses) != 6 ||
+	if set.Name != "local-athena-blocklist-ipv4" || set.Scope != "REGIONAL" || set.IPAddressVersion != "IPV4" || len(set.Addresses) != 6 ||
 		set.Description != "Suspicious clients in alb_logs, 2026-12-10 10:00Z to 2026-12-10 11:00Z, from local-athena" {
 		t.Errorf("IP set: %+v", set)
 	}
@@ -98,16 +98,16 @@ func TestBlocklist(t *testing.T) {
 	// The filters narrow it, as on the dashboard.
 	f := hour
 	f.Filter.ClientIP = "203.0.113.50"
-	if b, err := e.Blocklist(ctx, f); err != nil || strings.Join(b.IPv4, " ") != "203.0.113.50/32" {
+	if b, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: f}); err != nil || strings.Join(b.IPv4, " ") != "203.0.113.50/32" {
 		t.Errorf("filtered: %+v %v", b, err)
 	}
 	// Nothing suspicious: no addresses, no script.
 	f = hour
 	f.Filter.ClientIP = "198.51.100.1"
-	if b, err := e.Blocklist(ctx, f); err != nil || len(b.IPv4) != 0 || len(b.Files) != 1 {
+	if b, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: f}); err != nil || len(b.IPv4) != 0 || len(b.Files) != 1 {
 		t.Errorf("nothing suspicious: %+v %v", b, err)
 	}
-	if _, err := e.Blocklist(ctx, DashboardRequest{Filter: DashboardFilter{Status: "abc"}}); err == nil {
+	if _, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: DashboardRequest{Filter: DashboardFilter{Status: "abc"}}}); err == nil {
 		t.Error("a bad filter accepted")
 	}
 }
@@ -128,7 +128,7 @@ func TestBlocklistSkips(t *testing.T) {
 	if _, err := e.Load(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	b, err := e.Blocklist(context.Background(), DashboardRequest{Last: -1})
+	b, err := e.Blocklist(context.Background(), BlocklistRequest{DashboardRequest: DashboardRequest{Last: -1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestScanBlocklist(t *testing.T) {
 	dir := scanLogs(t)
 	e := load(t, Options{Source: dir})
 	for _, table := range []string{"vpc_flow_logs", "tgw_flow_logs", "network_firewall_logs"} {
-		b, err := e.Blocklist(ctx, DashboardRequest{Table: table, Last: -1})
+		b, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: DashboardRequest{Table: table, Last: -1}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +172,7 @@ func TestScanBlocklist(t *testing.T) {
 			t.Errorf("%s: %+v", table, b)
 		}
 		files := blockFiles(b)
-		if len(files) != 4 || !strings.Contains(files["local-athena-firewall.json"], `"203.0.113.9/32"`) || !strings.Contains(files["local-athena-firewall.json"], `"Port scanners in `+table+`, `) ||
+		if len(files) != 5 || b.Scope != "" || strings.Contains(files["local-athena-blocklist.tf"], "aws_wafv2") || !strings.Contains(files["local-athena-firewall.json"], `"203.0.113.9/32"`) || !strings.Contains(files["local-athena-firewall.json"], `"Port scanners in `+table+`, `) ||
 			!strings.Contains(files["local-athena-firewall.sh"], "list='203.0.113.9/32'") || !strings.Contains(files["local-athena-acl.sh"], "list='203.0.113.9/32'") {
 			t.Errorf("%s: %v", table, files)
 		}
@@ -183,37 +183,37 @@ func TestScanBlocklist(t *testing.T) {
 		if got := strings.Join(recs[1][:10], "|"); got != "203.0.113.9/32|yes|203.0.113.9|port scan|outside|50|25|22, 20, 21, 23, 24|2|1" {
 			t.Errorf("%s: %s", table, got)
 		}
-		if len(b.Steps) != 3 || len(b.Notes) != 3 || b.Steps[2].Run[0] != "sh local-athena-acl.sh NETWORK_ACL_ID" {
+		if len(b.Steps) != 4 || len(b.Notes) != 4 || b.Steps[2].Run[0] != "sh local-athena-acl.sh NETWORK_ACL_ID" {
 			t.Errorf("steps: %+v %q", b.Steps, b.Notes)
 		}
 	}
 	// The board's filters narrow it; a filter's value is only compared.
-	b, err := e.Blocklist(ctx, DashboardRequest{Table: "vpc_flow_logs", Last: -1, Filter: DashboardFilter{ClientIP: "10.0.3.99"}})
+	b, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: DashboardRequest{Table: "vpc_flow_logs", Last: -1, Filter: DashboardFilter{ClientIP: "10.0.3.99"}}})
 	if err != nil || len(b.Scanners) != 0 || len(b.Files) != 1 || len(b.Steps) != 0 {
 		t.Errorf("only mine: %+v %v", b, err)
 	}
-	if b, err = e.Blocklist(ctx, DashboardRequest{Table: "vpc_flow_logs", Last: -1, Filter: DashboardFilter{ClientIP: "x' OR 1=1 --"}}); err != nil || b.Suspects != 0 {
+	if b, err = e.Blocklist(ctx, BlocklistRequest{DashboardRequest: DashboardRequest{Table: "vpc_flow_logs", Last: -1, Filter: DashboardFilter{ClientIP: "x' OR 1=1 --"}}}); err != nil || b.Suspects != 0 {
 		t.Errorf("odd filter: %+v %v", b, err)
 	}
 	e = load(t, Options{Source: dir, Allowlist: allowOpen(t, "203.0.113.9")})
-	if b, err := e.Blocklist(ctx, DashboardRequest{Table: "vpc_flow_logs", Last: -1}); err != nil || len(b.Scanners) != 0 || b.Suspects != 1 {
+	if b, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: DashboardRequest{Table: "vpc_flow_logs", Last: -1}}); err != nil || len(b.Scanners) != 0 || b.Suspects != 1 {
 		t.Errorf("known good: %+v %v", b, err)
 	}
 	e = load(t, Options{Source: dir, Hide: hideFile(t, nil, "addresses all"), HideKey: hideKeyFor("k")})
-	if b, err := e.Blocklist(ctx, DashboardRequest{Table: "vpc_flow_logs", Last: -1}); err != nil || len(b.Scanners) != 0 || len(b.Skipped) != 2 || !strings.Contains(b.Skipped[0].Why, "hidden") {
+	if b, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: DashboardRequest{Table: "vpc_flow_logs", Last: -1}}); err != nil || len(b.Scanners) != 0 || len(b.Skipped) != 2 || !strings.Contains(b.Skipped[0].Why, "hidden") {
 		t.Errorf("hidden: %+v %v", b, err)
 	}
 
 	// One that was reported and scanned since gets both kinds of files.
 	e = load(t, Options{Source: dir, EventsPath: filepath.Join(t.TempDir(), "events.json")})
 	reportOn(t, e, ownBadAt.Add(-time.Hour), "203.0.113.9 10.0.3.99")
-	b, err = e.ReportedBlocklist(ctx)
+	b, err = e.ReportedBlocklist(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	files := blockFiles(b)
 	if strings.Join(b.Scanners, " ") != "203.0.113.9/32" || len(b.IPv4) != 1 || len(b.Skipped) != 1 || !strings.HasPrefix(b.Skipped[0].Why, "a private address: the WAF") ||
-		files["local-athena-blocklist.sh"] == "" || files["local-athena-firewall.json"] == "" || files["local-athena-acl.sh"] == "" || len(b.Steps) != 5 || len(b.Notes) != 4 {
+		files["local-athena-blocklist.sh"] == "" || files["local-athena-firewall.json"] == "" || files["local-athena-acl.sh"] == "" || len(b.Steps) != 6 || len(b.Notes) != 5 || b.Scope != "REGIONAL" {
 		t.Errorf("reported: %+v", b)
 	}
 	if script := files["local-athena-acl.sh"]; !strings.HasPrefix(script, "#!/bin/sh\n# Adds addresses that attacked again after an abuse report on them to\n# a network ACL, keeping") {

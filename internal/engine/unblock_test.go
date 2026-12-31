@@ -28,13 +28,17 @@ func TestParseBlocked(t *testing.T) {
 			"203.0.113.50/32 198.51.100.7/32 198.51.100.9/32 2001:db8::7/128 192.0.2.9/32 198.51.100.0/24"},
 		{"a bare array", `["203.0.113.50/32"]`, "", "203.0.113.50/32"},
 	} {
-		kind, list, unread, err := parseBlocked(c.in)
-		if got := strings.Trim(fmt.Sprint(list), "[]"); err != nil || kind != c.kind || got != c.want || unread != 0 {
-			t.Errorf("%s: %q %s, %d unread, %v", c.name, kind, got, unread, err)
+		l, err := parseBlocked(c.in)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := strings.Trim(fmt.Sprint(l.addrs), "[]"); l.kind != c.kind || got != c.want || l.unread != 0 {
+			t.Errorf("%s: %q %s, %d unread", c.name, l.kind, got, l.unread)
 		}
 	}
-	if _, list, unread, err := parseBlocked("203.0.113.50 203.0.113.999 on 2026-12-10T10:00:00Z, 2001:db8::1::2"); err != nil || len(list) != 1 || unread != 2 {
-		t.Errorf("mistyped: %v, %d unread, %v", list, unread, err)
+	if l, err := parseBlocked("203.0.113.50 203.0.113.999 on 2026-12-10T10:00:00Z, 2001:db8::1::2"); err != nil || len(l.addrs) != 1 || l.unread != 2 {
+		t.Errorf("mistyped: %+v, %v", l, err)
 	}
 	var many strings.Builder
 	for i := range MaxBlocklist + 1 {
@@ -42,8 +46,8 @@ func TestParseBlocked(t *testing.T) {
 	}
 	for name, in := range map[string]string{"nothing": "", "no address": "hello, world", "cut off": `{"IPSet": {"Addresses": ["203.0.113.50/32",`,
 		"all": "0.0.0.0/0", "too many": many.String()} {
-		if _, list, _, err := parseBlocked(in); err == nil {
-			t.Errorf("%s: %v", name, list)
+		if l, err := parseBlocked(in); err == nil {
+			t.Errorf("%s: %+v", name, l)
 		}
 	}
 }

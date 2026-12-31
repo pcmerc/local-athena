@@ -119,7 +119,7 @@ func TestWalks(t *testing.T) {
 			t.Errorf("suspects lack %q:\n%s", w, got)
 		}
 	}
-	b, err := e.Blocklist(context.Background(), takingHour)
+	b, err := e.Blocklist(context.Background(), BlocklistRequest{DashboardRequest: takingHour})
 	if err != nil || !strings.Contains(strings.Join(b.IPv4, ","), "203.0.113.70/32") {
 		t.Errorf("blocklist: %+v %v", b, err)
 	}

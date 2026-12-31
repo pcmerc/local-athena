@@ -54,6 +54,16 @@ func TestLookups(t *testing.T) {
 			t.Errorf("Crawler(%s) = %q, want %q", ip, got, want)
 		}
 	}
+	for p, want := range map[string]string{
+		"66.249.64.0/24": "Google", "66.249.64.5/32": "Google", "66.249.64.40/32": "", "66.249.65.0/24": "", "157.0.0.0/8": "Bing", "0.0.0.0/0": "Bing", "2001:4860::/32": "Google", "2001:db8::/32": "",
+	} {
+		if got := s.CrawlerIn(netip.MustParsePrefix(p)); got != want {
+			t.Errorf("CrawlerIn(%s) = %q, want %q", p, got, want)
+		}
+	}
+	if none := (*Set)(nil); none.CrawlerIn(netip.MustParsePrefix("66.249.64.0/24")) != "" || s.CrawlerIn(netip.Prefix{}) != "" {
+		t.Error("crawlers in nothing")
+	}
 	for ip, want := range map[string]string{
 		"3.80.1.2":      "AWS EC2 us-east-1", // the named service, not AMAZON
 		"3.1.2.3":       "AWS",               // only the wide one

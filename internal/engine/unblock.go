@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +25,13 @@ import (
 // is blocked is still in the logs of whatever blocks it, and in no log
 // behind that, so the logs that count here must see it knock, and go back
 // far enough to say that it didn't.
+
+// The scopes of an AWS WAF IP set: for load balancers, API Gateway and the
+// like, in their region, or for CloudFront, in us-east-1.
+const (
+	wafRegional   = "REGIONAL"
+	wafCloudFront = "CLOUDFRONT"
+)
 
 const (
 	// UnblockDays is how many days without a trace make an address quiet,
@@ -96,59 +104,116 @@ var (
 
 // UnblockFiles are the names of the scripts that take addresses off a list.
 func UnblockFiles() []string {
-	return []string{unblockWAFFile, unblockFirewallFile, unblockACLFile}
+	return []string{unblockWAFFile, unblockFirewallFile, unblockACLFile, unblockTerraform}
 }
 
 // CheckBlocked says what is wrong with a block list, before any logs are
 // looked through for it.
 func CheckBlocked(list string) error {
-	_, _, _, err := parseBlocked(list)
+	_, err := parseBlocked(list)
 	return err
 }
 
-// parseBlocked reads a block list: what it is of, if it says, and its
-// addresses and networks, each once.
-func parseBlocked(s string) (kind string, list []netip.Prefix, unread int, err error) {
+// A blockedList is a block list as it was given.
+type blockedList struct {
+	kind   string         // what it is of, if it says: waf, firewall or acl
+	addrs  []netip.Prefix // its addresses and networks, each once
+	unread int            // how much of it looks like an address and isn't one
+	// name, id and scope are the IP set's, for the commands on it: "" for
+	// what the list doesn't say, or what isn't written as AWS writes it.
+	name, id, scope string
+	tf              *tfList // if it is a Terraform file
+}
+
+var (
+	ipSetName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$`)
+	ipSetID   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]{0,35}$`)
+	ipSetARN  = regexp.MustCompile(`^arn:[a-z-]+:wafv2:[a-z0-9-]+:[0-9]*:(global|regional)/ipset/`)
+)
+
+// about takes in what a JSON list says of its IP set.
+func (l *blockedList) about(m map[string]any) {
+	for key, k := range map[string]string{"IPSet": "waf", "Addresses": "waf", "RuleGroup": "firewall", "NetworkAcls": "acl"} {
+		if _, ok := m[key]; ok {
+			l.kind = k
+		}
+	}
+	set, ok := m["IPSet"].(map[string]any)
+	if !ok {
+		if l.kind == "waf" && (m["Scope"] == wafRegional || m["Scope"] == wafCloudFront) {
+			l.scope = m["Scope"].(string)
+		}
+		return
+	}
+	str := func(key string, like *regexp.Regexp) string {
+		if s, _ := set[key].(string); like.MatchString(s) {
+			return s
+		}
+		return ""
+	}
+	l.name, l.id = str("Name", ipSetName), str("Id", ipSetID)
+	if arn := ipSetARN.FindStringSubmatch(str("ARN", ipSetARN)); arn != nil {
+		l.scope = map[string]string{"global": wafCloudFront, "regional": wafRegional}[arn[1]]
+	}
+}
+
+// blockedPrefix reads an address or a network as it is on a list.
+func blockedPrefix(s string) (netip.Prefix, bool) {
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		a, err := netip.ParseAddr(s)
+		if err != nil || a.Zone() != "" {
+			return netip.Prefix{}, false
+		}
+		p = netip.PrefixFrom(a, a.BitLen())
+	}
+	if a := p.Addr(); a.Is4In6() && p.Bits() >= 96 {
+		p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
+	}
+	return p.Masked(), true
+}
+
+// looksLike says that a word is written like an address, or meant to be.
+func looksLike(s string) bool { return strings.Count(s, ".") == 3 || strings.Count(s, ":") > 2 }
+
+// parseBlocked reads a block list.
+func parseBlocked(s string) (*blockedList, error) {
+	l := &blockedList{}
 	seen := map[netip.Prefix]bool{}
 	add := func(s string) bool {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			a, err := netip.ParseAddr(s)
-			if err != nil || a.Zone() != "" {
-				return false
-			}
-			p = netip.PrefixFrom(a, a.BitLen())
-		}
-		if a := p.Addr(); a.Is4In6() && p.Bits() >= 96 {
-			p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
-		}
+		p, ok := blockedPrefix(s)
 		// Everybody is no address to look for: a network ACL ends in a rule
 		// for all others.
-		if p = p.Masked(); p.Bits() > 0 && !seen[p] {
+		if ok && p.Bits() > 0 && !seen[p] {
 			seen[p] = true
-			list = append(list, p)
+			l.addrs = append(l.addrs, p)
 		}
-		return true
+		return ok
 	}
-	looksLike := func(s string) bool { return strings.Count(s, ".") == 3 || strings.Count(s, ":") > 2 }
-	if s = strings.TrimSpace(s); strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
-		var v any
-		if err := json.Unmarshal([]byte(s), &v); err != nil {
-			return "", nil, 0, errors.New("that isn't all of what the AWS CLI printed: it is JSON that ends too early, or has something else in it")
-		}
-		if m, ok := v.(map[string]any); ok {
-			for key, k := range map[string]string{"IPSet": "waf", "Addresses": "waf", "RuleGroup": "firewall", "NetworkAcls": "acl"} {
-				if _, ok := m[key]; ok {
-					kind = k
+	words := func(s string) {
+		for _, line := range strings.Split(s, "\n") {
+			line, _, _ = strings.Cut(line, "#")
+			for _, w := range strings.FieldsFunc(line, func(r rune) bool { return !strings.ContainsRune("0123456789abcdefABCDEF.:/", r) }) {
+				if !add(w) && looksLike(w) {
+					l.unread++
 				}
 			}
+		}
+	}
+	if j := strings.TrimSpace(s); strings.HasPrefix(j, "{") || strings.HasPrefix(j, "[") {
+		var v any
+		if err := json.Unmarshal([]byte(j), &v); err != nil {
+			return nil, errors.New("that isn't all of what the AWS CLI printed: it is JSON that ends too early, or has something else in it")
+		}
+		if m, ok := v.(map[string]any); ok {
+			l.about(m)
 		}
 		var walk func(v any)
 		walk = func(v any) {
 			switch v := v.(type) {
 			case string:
 				if !add(v) && looksLike(v) && !strings.ContainsFunc(v, func(r rune) bool { return !strings.ContainsRune("0123456789abcdefABCDEF.:/", r) }) {
-					unread++
+					l.unread++
 				}
 			case []any:
 				for _, x := range v {
@@ -165,23 +230,27 @@ func parseBlocked(s string) (kind string, list []netip.Prefix, unread int, err e
 			}
 		}
 		walk(v)
-	} else {
-		for _, line := range strings.Split(s, "\n") {
-			line, _, _ = strings.Cut(line, "#")
-			for _, w := range strings.FieldsFunc(line, func(r rune) bool { return !strings.ContainsRune("0123456789abcdefABCDEF.:/", r) }) {
-				if !add(w) && looksLike(w) {
-					unread++
-				}
+	} else if l.tf = parseTerraform(s); l.tf != nil {
+		l.kind, l.scope = l.tf.kind, l.tf.scope
+		for _, w := range l.tf.lists() {
+			if !add(w) && looksLike(w) {
+				l.unread++
 			}
 		}
+		if len(l.addrs) == 0 { // they are elsewhere in it, in a variable
+			l.tf, l.unread = nil, 0
+			words(s)
+		}
+	} else {
+		words(s)
 	}
 	switch {
-	case len(list) == 0:
-		return "", nil, 0, errNoList
-	case len(list) > MaxBlocklist:
-		return "", nil, 0, fmt.Errorf("the list has more than %s addresses, as many as an IP set takes: give it in parts", commas(MaxBlocklist))
+	case len(l.addrs) == 0:
+		return nil, errNoList
+	case len(l.addrs) > MaxBlocklist:
+		return nil, fmt.Errorf("the list has more than %s addresses, as many as an IP set takes: give it in parts", commas(MaxBlocklist))
 	}
-	return kind, list, unread, nil
+	return l, nil
 }
 
 // A blockedSet finds which entries of a block list an address is in.
@@ -256,16 +325,16 @@ func (e *Engine) Unblock(ctx context.Context, req UnblockRequest) (*Unblock, err
 	if req.Days < 1 || req.Days > maxUnblockDays {
 		return nil, fmt.Errorf("give a number of days from 1 to %d", maxUnblockDays)
 	}
-	kind, list, unread, err := parseBlocked(req.List)
+	list, err := parseBlocked(req.List)
 	if err != nil {
 		return nil, err
 	}
 	if e.hide.Load().Addresses() {
 		return nil, errUnblockHidden
 	}
-	u := &Unblock{Days: req.Days, Kind: kind, Unread: unread, Addresses: make([]BlockedAddress, len(list)), Logs: []UnblockLog{},
+	u := &Unblock{Days: req.Days, Kind: list.kind, Unread: list.unread, Addresses: make([]BlockedAddress, len(list.addrs)), Logs: []UnblockLog{},
 		Files: []BlocklistFile{}, Steps: []BlockStep{}, Notes: []string{}}
-	for i, p := range list {
+	for i, p := range list.addrs {
 		u.Addresses[i].Address = p.String()
 	}
 	fail := func(err error) error {
@@ -275,7 +344,7 @@ func (e *Engine) Unblock(ctx context.Context, req UnblockRequest) (*Unblock, err
 		return err
 	}
 
-	set := newBlockedSet(list)
+	set := newBlockedSet(list.addrs)
 	var through time.Time
 	for _, t := range e.tablesNow() {
 		q, sees := e.seenSQL(t)
@@ -341,7 +410,7 @@ func (e *Engine) Unblock(ctx context.Context, req UnblockRequest) (*Unblock, err
 		}
 		return x.Last.Compare(*y.Last)
 	})
-	return u, u.files(netFar, through)
+	return u, u.files(list, cmp.Or(list.scope, scopeOf(e.tablesNow()...)), netFar, through)
 }
 
 const blockedUnseen = "What a firewall or a network ACL drops never reaches a load balancer, so only VPC flow logs, Transit Gateway flow logs or Network Firewall's own logs can say that it stopped trying"
@@ -370,7 +439,7 @@ func (u *Unblock) tooShort(anyFar, netFar bool, through time.Time) error {
 
 // files makes the evidence, and what takes the quiet ones off each kind of
 // list that the logs can tell of.
-func (u *Unblock) files(netFar bool, through time.Time) error {
+func (u *Unblock) files(list *blockedList, scope string, netFar bool, through time.Time) error {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
 	_ = w.Write([]string{"address", "take_off", "last_seen", "seen_in"})
@@ -408,6 +477,21 @@ func (u *Unblock) files(netFar bool, through time.Time) error {
 	if len(all) == 0 {
 		return nil
 	}
+	if list.tf != nil {
+		off := map[netip.Prefix]bool{}
+		for _, a := range all {
+			off[netip.MustParsePrefix(a)] = true
+		}
+		text, n := list.tf.without(off)
+		if n > 0 {
+			u.Files = append(u.Files, BlocklistFile{Name: unblockTerraform, Type: "text/plain", What: "Your Terraform file without " + counted(int64(n), "address that went quiet", "addresses that went quiet"), Text: text})
+			u.Steps = append(u.Steps, BlockStep{"To take them off: put what is in " + unblockTerraform + " in place of the file you gave, and look at the plan", []string{"terraform plan"}})
+		}
+		if n < len(off) {
+			u.Notes = append(u.Notes, fmt.Sprintf("Of the quiet ones, %d %s in the file in some other way than as an address of its own in a list: take them out by hand.", len(off)-n, map[bool]string{true: "is", false: "are"}[len(off)-n == 1]))
+		}
+		return nil
+	}
 	intro := func(to string) string {
 		return fmt.Sprintf(`# Takes addresses off %s that weren't seen for %d days
 # before %s. Made by local-athena from
@@ -422,7 +506,8 @@ func (u *Unblock) files(netFar bool, through time.Time) error {
 			u.Steps = append(u.Steps, BlockStep{what + " (it shows the change and asks first)", []string{"sh " + name + " " + args}})
 		}
 	}
-	add("waf", unblockWAFFile, "To take them off an AWS WAF IP set", "IP_SET_NAME IP_SET_ID REGIONAL", wafScript(intro("an AWS WAF IP set"), ipv4, ipv6, true))
+	add("waf", unblockWAFFile, "To take them off "+cmp.Or(list.name, "an AWS WAF IP set"), strings.Join([]string{cmp.Or(list.name, "IP_SET_NAME"), cmp.Or(list.id, "IP_SET_ID"), scope}, " "),
+		wafScript(intro("an AWS WAF IP set"), scope, ipv4, ipv6, true))
 	if netFar {
 		add("firewall", unblockFirewallFile, "To take them off a Network Firewall rule group that was made here", FirewallGroup, firewallScript(intro("an AWS Network Firewall rule group"), all, true))
 		add("acl", unblockACLFile, "To delete the rules that deny them in a network ACL", "NETWORK_ACL_ID", aclRemoveScript(intro("a network ACL"), all))

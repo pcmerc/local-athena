@@ -186,8 +186,24 @@ func TestTeamAbuseList(t *testing.T) {
 
 func TestUnblockAPI(t *testing.T) {
 	s, ts := setup(t)
-	if code, _ := do(t, ts, "POST", "/api/unblock", "", `{"list":"203.0.113.50"}`); code != 403 {
-		t.Errorf("no token: %d", code)
+	for _, path := range []string{"/api/unblock", "/api/blockcheck"} {
+		if code, _ := do(t, ts, "POST", path, "", `{"list":"203.0.113.50"}`); code != 403 {
+			t.Errorf("%s, no token: %d", path, code)
+		}
+	}
+	for _, bad := range []string{`{}`, `{"list":"hello"}`, `{"list":"203.0.113.50","from":"x"}`, `{"list":"203.0.113.50","from":"b","to":"a"}`} {
+		if code, out := do(t, ts, "POST", "/api/blockcheck", s.Token, bad); code != 400 || out["error"] == "" {
+			t.Errorf("check %s: %d %v", bad, code, out)
+		}
+	}
+	code, out := do(t, ts, "POST", "/api/blockcheck", s.Token, `{"list":"192.0.2.99","last":-1}`)
+	if code != 200 || out["unseen"] != 1.0 || len(out["addresses"].([]any)) != 1 {
+		t.Errorf("check: %d %v", code, out)
+	}
+	for _, k := range []string{"files", "fixes", "notes", "logs"} {
+		if _, ok := out[k].([]any); !ok {
+			t.Errorf("%s: %v", k, out[k])
+		}
 	}
 	for _, bad := range []string{`{}`, `{"list":"hello"}`, `{"list":"203.0.113.50","days":-1}`, `{"list":"203.0.113.50","days":3000}`} {
 		if code, out := do(t, ts, "POST", "/api/unblock", s.Token, bad); code != 400 || out["error"] == "" {

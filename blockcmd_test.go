@@ -77,14 +77,14 @@ func TestBlockCommand(t *testing.T) {
 		t.Errorf("printed: %v\n%s", err, out)
 	}
 	has("printed", said, "1 of the 2 suspicious clients in alb_logs, 2026-12-14 10:00 to 2026-12-15 10:00 UTC can be blocked.\nLeft out: 1.\n  10.1.2.3: a private address",
-		"leads, not verdicts", "--out FOLDER writes the files: local-athena-suspects.csv, local-athena-blocklist-ipv4.json, local-athena-blocklist.sh.")
+		"leads, not verdicts", "--out FOLDER writes the files: local-athena-suspects.csv, local-athena-blocklist-ipv4.json, local-athena-blocklist.sh, local-athena-blocklist.tf.")
 
 	// The files, which only this user can read.
 	blocks := filepath.Join(t.TempDir(), "new", "blocks")
-	if out, said, err = run("--out", blocks, "--last", "all"); err != nil || out != filepath.Join(blocks, "local-athena-suspects.csv")+"\n"+filepath.Join(blocks, "local-athena-blocklist-ipv4.json")+"\n"+filepath.Join(blocks, "local-athena-blocklist.sh")+"\n" {
+	if out, said, err = run("--out", blocks, "--last", "all"); err != nil || out != filepath.Join(blocks, "local-athena-suspects.csv")+"\n"+filepath.Join(blocks, "local-athena-blocklist-ipv4.json")+"\n"+filepath.Join(blocks, "local-athena-blocklist.sh")+"\n"+filepath.Join(blocks, "local-athena-blocklist.tf")+"\n" {
 		t.Errorf("written: %v\n%s", err, out)
 	}
-	has("written", said, "Nothing is changed in AWS yet.", "    aws wafv2 create-ip-set --cli-input-json file://local-athena-blocklist-ipv4.json\n", "    sh local-athena-blocklist.sh IP_SET_NAME IP_SET_ID REGIONAL\n", "- The IP set JSON is for load balancers")
+	has("written", said, "Nothing is changed in AWS yet.", "    aws wafv2 create-ip-set --cli-input-json file://local-athena-blocklist-ipv4.json\n", "    sh local-athena-blocklist.sh IP_SET_NAME IP_SET_ID REGIONAL\n", "- The IP sets are for load balancers", "    terraform plan\n", "- With Terraform, use its file")
 	b, err := os.ReadFile(filepath.Join(blocks, "local-athena-blocklist-ipv4.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestBlockCommand(t *testing.T) {
 	}
 
 	var list engine.Blocklist
-	if out, _, err = run("--format", "json"); err != nil || json.Unmarshal([]byte(out), &list) != nil || len(list.IPv4) != 1 || len(list.Files) != 3 || len(list.Skipped) != 1 {
+	if out, _, err = run("--format", "json"); err != nil || json.Unmarshal([]byte(out), &list) != nil || len(list.IPv4) != 1 || len(list.Files) != 4 || len(list.Skipped) != 1 {
 		t.Errorf("json: %v\n%s", err, out)
 	}
 
@@ -123,8 +123,14 @@ func TestBlockCommand(t *testing.T) {
 	if _, said, err = run("--rate-limit", "/.env", "--last", "all"); err != nil || !strings.Contains(said, "100 requests in 5 minutes from one address, only a start, as nobody normal asked for this page, for /.env (") {
 		t.Errorf("a limit with nothing to go by: %v\n%s", err, said)
 	}
-	if out, said, err = run("--rate-limit", "/login", "--out", blocks); err != nil || out != filepath.Join(blocks, "local-athena-rate-rule.json")+"\n" {
+	if out, said, err = run("--rate-limit", "/login", "--out", blocks); err != nil || out != filepath.Join(blocks, "local-athena-rate-rule.json")+"\n"+filepath.Join(blocks, "local-athena-rate-rule.tf.txt")+"\n" {
 		t.Errorf("a limit, written: %v\n%s\n%s", err, out, said)
+	}
+	has("a limit, written", said, "The rule, for the JSON editor", "The same rule for Terraform, to paste into your aws_wafv2_web_acl:\n")
+
+	// For CloudFront's web ACL.
+	if out, _, err = run("--scope", "cloudfront", "--format", "json"); err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Scope != "CLOUDFRONT" || !strings.Contains(out, "create-ip-set --region us-east-1") {
+		t.Errorf("for CloudFront: %v\n%s", err, out)
 	}
 
 	// Whom to take off again.
@@ -138,6 +144,37 @@ func TestBlockCommand(t *testing.T) {
 	has("quiet", said, "2 of the 3 addresses on the list weren't seen in the 30 days up to 2026-12-15 10:00 UTC, and can come off.\n", "can come back", "--out FOLDER writes the files: local-athena-unblock.csv, local-athena-unblock.sh.")
 	if out, said, err = run("--unblock", set, "--out", blocks, "--days", "20"); err != nil || out != filepath.Join(blocks, "local-athena-unblock.csv")+"\n"+filepath.Join(blocks, "local-athena-unblock.sh")+"\n" || !strings.Contains(said, "    sh local-athena-unblock.sh IP_SET_NAME IP_SET_ID REGIONAL\n") {
 		t.Errorf("quiet, written: %v\n%s\n%s", err, out, said)
+	}
+
+	// Who on it still gets through: these logs have no web ACL.
+	if out, said, err = run("--check", set); err != nil || out != "203.0.113.60/32\n" {
+		t.Errorf("a check: %v\n%s\n%s", err, out, said)
+	}
+	has("a check", said, "Of the 3 addresses on the list, 2026-12-14 10:00 to 2026-12-15 10:00 UTC: 1 still got through, 0 were stopped, 2 weren't seen.\n  203.0.113.60/32\n    alb_logs, app/lb-a/1: 4 let in, the last at 2026-12-15 10:00 UTC; 0 stopped\n",
+		"What to look at in AWS:\n- AWS WAF only stops what comes to something its web ACL is associated with", "--out FOLDER writes the files: local-athena-block-check.csv.")
+	if out, said, err = run("--check", set, "--last", "all", "--out", blocks); err != nil || out != filepath.Join(blocks, "local-athena-block-check.csv")+"\n" || !strings.Contains(said, ": 2 still got through, 0 were stopped, 1 wasn't seen.") || strings.Contains(said, "earlier run") {
+		t.Errorf("a check, written: %v\n%s\n%s", err, out, said)
+	}
+	var check engine.BlockCheck
+	if out, _, err = run("--check", set, "--from", "2026-12-10T00:00Z", "--to", "2026-12-14T00:00Z", "--format", "json"); err != nil || json.Unmarshal([]byte(out), &check) != nil || check.Unseen != 3 || check.From != "2026-12-10T00:00:00Z" {
+		t.Errorf("a check, json: %v\n%s", err, out)
+	}
+
+	// A network: those that attacked in it, and who else is there.
+	if out, said, err = run("--network", "203.0.113.0/24"); err != nil || out != "203.0.113.60/32\n" {
+		t.Errorf("a network: %v\n%s\n%s", err, out, said)
+	}
+	has("a network", said, "In 203.0.113.0/24, 1 address acted together or was suspicious alone in alb_logs, ", "Nobody else from it was seen since 2026-11-05, when these logs start.\n", "  203.0.113.60     suspicious alone: 4 requests, 0 answered, the last at 2026-12-15 10:00\n",
+		"--whole blocks all of it", "The list is of those that acted: 1 address.\n", "local-athena-network.csv")
+	if out, said, err = run("--network", "203.0.113.60/24", "--whole"); err != nil || out != "203.0.113.0/24\n" || !strings.Contains(said, "All of 203.0.113.0/24 is blocked by these.\n") || strings.Contains(said, "--whole") {
+		t.Errorf("all of it: %v\n%s\n%s", err, out, said)
+	}
+	// One where nobody did anything is blocked only if all of it is asked for.
+	if out, said, err = run("--network", "192.0.2.0/24"); err != nil || out != "" || !strings.Contains(said, "1 other of it was seen in any of the logs since 2026-11-05, with 41 requests, and did nothing of that kind in that table and range") || !strings.Contains(said, "There are no clients acting together in alb_logs, ") {
+		t.Errorf("a quiet network: %v\n%s\n%s", err, out, said)
+	}
+	if out, said, err = run("--network", "192.0.2.0/24", "--whole"); err != nil || out != "192.0.2.0/24\n" || !strings.Contains(said, "All of 192.0.2.0/24 is blocked by these.\n") {
+		t.Errorf("all of a quiet network: %v\n%s\n%s", err, out, said)
 	}
 
 	// Those reported that attacked again; not told while the notes are
@@ -195,6 +232,17 @@ func TestBlockCommand(t *testing.T) {
 		{[]string{"--unblock", filepath.Join(logs, "nope")}, "--unblock"},
 		{[]string{"--unblock", big}, "over 1 MB"},
 		{[]string{"--reported", "--filter", "path=/"}, "all of the logs"},
+		{[]string{"--check", set, "--unblock", set}, "--unblock and --check make different things"},
+		{[]string{"--check", set, "--filter", "path=/"}, "every log"},
+		{[]string{"--check", set, "--days", "10"}, "--unblock"},
+		{[]string{"--check", filepath.Join(logs, "nope")}, "--check: "},
+		{[]string{"--check", big}, "--check: that is over 1 MB"},
+		{[]string{"--network", "10.1.2.0/24"}, "a private address"},
+		{[]string{"--network", "203.0.113.60"}, "such as 198.51.100.0/24"},
+		{[]string{"--network", "192.88.7.0/24"}, "nobody from 192.88.7.0/24"},
+		{[]string{"--whole"}, "--network"},
+		{[]string{"--scope", "global"}, "regional"},
+		{[]string{"--rate-limit", "/login", "--scope", "cloudfront"}, "--scope"},
 		{[]string{"--from", "2026-12-10T10:00Z"}, "go together"},
 		{[]string{"--filter", "nope=1"}, "is not a filter"},
 		{[]string{"--out", set}, "is a file"},
@@ -231,7 +279,7 @@ func TestBlockNetwork(t *testing.T) {
 	}
 	dir := t.TempDir()
 	out, said, err := run("--scanners", "--out", dir)
-	if err != nil || strings.Count(out, "\n") != 4 || !strings.Contains(said, "    sh local-athena-acl.sh NETWORK_ACL_ID\n") || !strings.Contains(said, "find out why it scans") || strings.Contains(said, "wafv2") {
+	if err != nil || strings.Count(out, "\n") != 5 || !strings.Contains(said, "    sh local-athena-acl.sh NETWORK_ACL_ID\n") || !strings.Contains(said, "find out why it scans") || strings.Contains(said, "wafv2") {
 		t.Errorf("scanners: %v\n%s\n%s", err, out, said)
 	}
 	out, said, err = run("--bots")
@@ -254,10 +302,10 @@ func TestBlockNetwork(t *testing.T) {
 }
 
 func TestReadBlockList(t *testing.T) {
-	if got, err := readBlockList("-", strings.NewReader("203.0.113.60\n")); err != nil || got != "203.0.113.60\n" {
+	if got, err := readBlockList("--check", "-", strings.NewReader("203.0.113.60\n")); err != nil || got != "203.0.113.60\n" {
 		t.Errorf("stdin: %q %v", got, err)
 	}
-	if _, err := readBlockList("-", strings.NewReader("An error occurred (AccessDenied)")); err == nil || !strings.Contains(err.Error(), "give the block list") {
+	if _, err := readBlockList("--check", "-", strings.NewReader("An error occurred (AccessDenied)")); err == nil || !strings.Contains(err.Error(), "give the block list") {
 		t.Errorf("no list: %v", err)
 	}
 }

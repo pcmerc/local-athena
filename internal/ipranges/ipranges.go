@@ -277,6 +277,24 @@ func (t *table) lookup(a netip.Addr) string {
 	return ""
 }
 
+// overlap returns the label of a prefix that has an address in p; of several,
+// the first by label.
+func (t *table) overlap(p netip.Prefix) string {
+	ls := t.v4
+	if p.Addr().Is6() {
+		ls = t.v6
+	}
+	found := ""
+	for _, l := range ls {
+		for _, e := range l.m {
+			if e.prefix.Overlaps(p) && (found == "" || e.label < found) {
+				found = e.label
+			}
+		}
+	}
+	return found
+}
+
 // Load reads the lists Download saved in dir (the ones there: a missing
 // list is left out). It returns nil, nil when there are none.
 func Load(dir string) (*Set, error) {
@@ -432,6 +450,15 @@ func (s *Set) Crawler(ip string) string {
 		return ""
 	}
 	return s.crawlers.lookup(a)
+}
+
+// CrawlerIn returns a company whose crawlers are published to use an address
+// in p, or "".
+func (s *Set) CrawlerIn(p netip.Prefix) string {
+	if s == nil || !p.IsValid() {
+		return ""
+	}
+	return s.crawlers.overlap(p)
 }
 
 // Cloud returns the cloud, service and region of the address in ip, such

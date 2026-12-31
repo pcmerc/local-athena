@@ -111,6 +111,8 @@ type RateLimit struct {
 	Name   string         `json:"name"`
 	File   *BlocklistFile `json:"file"`
 	NoFile string         `json:"no_file,omitempty"`
+	// Terraform is the same rule for a web ACL that Terraform has.
+	Terraform *BlocklistFile `json:"terraform"`
 }
 
 // RatePage is a page a limit can be for, as the dashboard groups paths.
@@ -498,7 +500,7 @@ func (x *rateRun) finish(ctx context.Context, suggested int64, reach func(ctx co
 	}
 	r.Name = rateNames + rateSlug(pathOnly(r.Page)) + map[string]string{rateByPrint: "-tls"}[r.By] + "-" + x.sc.to.Add(-time.Second).UTC().Format(time.DateOnly)
 	var err error
-	r.File, err = rateRuleJSON(r, m)
+	r.File, r.Terraform, err = rateRuleFiles(r, m)
 	return err
 }
 
@@ -718,8 +720,8 @@ type (
 	}
 )
 
-// rateRuleJSON writes r's rule: in Count mode always.
-func rateRuleJSON(r *RateLimit, m rateMatched) (*BlocklistFile, error) {
+// rateRuleFiles writes r's rule: in Count mode always.
+func rateRuleFiles(r *RateLimit, m rateMatched) (rule, tf *BlocklistFile, err error) {
 	uri := map[string]wafFallback{"UriPath": {}}
 	// Decoded and tidied up first, or %6cogin and //login would be ways
 	// around it.
@@ -739,7 +741,7 @@ func rateRuleJSON(r *RateLimit, m rateMatched) (*BlocklistFile, error) {
 		// those would be one client.
 		rate.AggregateKeyType, rate.CustomKeys = "CUSTOM_KEYS", []map[string]wafFallback{{r.Print + "Fingerprint": {"NO_MATCH"}}}
 	}
-	return ruleFile(rateFile, countRule(r.Name, wafStatement{RateBasedStatement: &rate}))
+	return ruleFiles(rateFile, countRule(r.Name, wafStatement{RateBasedStatement: &rate}))
 }
 
 // countRule is a rule of a web ACL that counts what st matches.
@@ -749,14 +751,16 @@ func countRule(name string, st wafStatement) webACLRule {
 	return rule
 }
 
-// ruleFile is a rule as a file to save.
-func ruleFile(name string, rule webACLRule) (*BlocklistFile, error) {
+// ruleFiles are a rule as files to save: name's, in JSON, and one for
+// Terraform.
+func ruleFiles(name string, rule webACLRule) (*BlocklistFile, *BlocklistFile, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(rule); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &BlocklistFile{Name: name, Type: "application/json", What: "the rule, for the JSON editor of a web ACL's rules in the AWS console", Text: b.String()}, nil
+	return &BlocklistFile{Name: name, Type: "application/json", What: "the rule, for the JSON editor of a web ACL's rules in the AWS console", Text: b.String()},
+		rule.terraform(strings.TrimSuffix(name, ".json") + terraformRuleEnd), nil
 }
