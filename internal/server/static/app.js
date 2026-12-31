@@ -4037,7 +4037,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "user_agents", title: "Top user agents", key: "user_agent", wide: true,
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
-      action: [RATE, { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() }],
+      action: [RATE, { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() },
+        { text: "Reports sent", title: "The abuse reports that were sent, and what each address did since", always: true, when: () => can("whois"), onclick: () => openSent() }],
       hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, sent requests that could smuggle another past the load balancer, logged in after many failed logins, opened record after record, took far more than the others" + (dashData.traps ? ", asked for a trap path" : "") + " or kept an even pace for hours (see the lists below)" +
         (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + (dashData.guardduty ? ", and addresses GuardDuty or Security Hub names in a finding of the 30 days up to the range's last" : "") + riskHint + ". Click one to filter by it." +
         (dashData.allowlist ? " The requests your allowlist covers (known-good clients) don't count." : ""),
@@ -4228,7 +4229,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const res = panel.result;
     const head = el("div", { class: "panel-head" }, el("h3", { text: title }),
       el("span", { class: "panel-tools" },
-        ...(res.rows.length ? [p.action || []].flat() : []).filter((a) => !a.when || a.when()).map((a) =>
+        ...[p.action || []].flat().filter((a) => (res.rows.length || a.always) && (!a.when || a.when())).map((a) =>
           el("button", { class: "btn ghost small", text: a.text, title: a.title, onclick: a.onclick })),
         el("button", { class: "btn ghost small", text: "Open in SQL", title: "Open this panel's query in the SQL editor",
           onclick: () => { setView("sql"); openSql(panel.sql, title, true); } })));
@@ -4315,7 +4316,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (whoisCol) {
         // CloudTrail names an AWS service where it made the call: no address.
         const ip = p.ip ? String(p.ip(res, r) || "") : key === "client_ip" && value != null && value !== "" && !/\.amazonaws\.com$|^AWS Internal$/.test(value) ? String(value) : "";
-        tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...lookupButtons(ip), ...(p.id === "suspects" ? reportButtons(ip) : [])] : [])));
+        tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...lookupButtons(ip), ...(p.id === "suspects" ? reportButtons(ip) : groupNet(p, res, r) ? reportButtons(ip, undefined, undefined, { network: groupNet(p, res, r) }) : [])] : [])));
       }
       if (p.mark) p.mark(tr, res, r);
       body.append(tr);
@@ -5980,34 +5981,113 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   // An abuse report: a mail to the abuse contact of the network an address
-  // is in, about what it did here. The server gathers the evidence and
+  // is in, about what it did here, and what others of the network did if
+  // they are to be in it. The server gathers the evidence and
   // writes it, with everything out that is nobody else's business; here it
   // is read, changed and copied, saved for a mail program or, by whoever runs
   // local-athena, sent. Nothing is sent without the click that says so.
-  const reportButtons = (ip, cls = "btn ghost tiny", text = "Report…") => {
+  const reportButtons = (ip, cls = "btn ghost tiny", text = "Report…", opts = {}) => {
     if (isLabel(ip) || !can("whois")) return [];
-    const b = el("button", { class: cls, type: "button", text, title: `Write to the abuse contact of ${ip}'s network about what it did here: you read it first, and nothing is sent by itself` });
-    b.addEventListener("click", (e) => { e.stopPropagation(); if (whoisDlg.open) whoisDlg.close(); openReport(ip); });
+    const what = opts.network ? `the abuse contact of ${opts.network} about what these clients did here together` : `the abuse contact of ${ip}'s network about what it did here`;
+    const b = el("button", { class: cls, type: "button", text, title: `Write to ${what}: you read it first, and nothing is sent by itself` });
+    b.addEventListener("click", (e) => { e.stopPropagation(); if (whoisDlg.open) whoisDlg.close(); openReport(ip, { ...opts }); });
     return [b];
+  };
+  // The network of a group that attacks: not of one that shares a user
+  // agent, which are all over, nor one that only gets errors or reads much.
+  const groupNet = (p, res, r) => {
+    const v = (c) => r[res.columns.indexOf(c)];
+    return p.id === "together" && v("filter_key") === "client_ip" && /^(failed logins|probes)$/.test(v("what")) ? String(v("value")) : "";
   };
   const abuseDlg = $("abuse-dlg");
   $("abuse-close").addEventListener("click", () => abuseDlg.close());
   let abuseSeq = 0;
+  // opts: also (the others it is about), network (only those of it, and all
+  // of them unless also says which), sites, range and what kind of range it
+  // is, and near, the last answer to who else there is.
   async function openReport(ip, opts = {}) {
     const body = $("abuse-body"), seq = ++abuseSeq;
-    $("abuse-title").textContent = `Report ${ip}`;
-    body.replaceChildren(el("p", { class: "muted", role: "status", text: `Gathering what ${ip} did, and looking up who holds it…` }));
+    const title = (n) => ($("abuse-title").textContent = `Report ${ip}` + (n ? ` and ${n} more` : ""));
+    title((opts.also || []).length);
+    body.replaceChildren(el("p", { class: "muted", role: "status", text: `Gathering what ${ip}${(opts.also || []).length || opts.network ? " and others of its network" : ""} did, and looking up who holds it…` }));
     if (!abuseDlg.open) abuseDlg.showModal();
     let r;
     try {
-      r = await api("/api/abuse/draft", { client: ip, sites: !!opts.sites, ...(opts.range || {}) });
+      if (opts.network && !opts.also) {
+        const near = await nearOf(ip, opts);
+        if (seq !== abuseSeq) return;
+        opts.also = near.near.slice(0, near.most).map((x) => x.client);
+      }
+      r = await api("/api/abuse/draft", { client: ip, also: opts.also || [], sites: !!opts.sites, ...(opts.range || {}) });
     } catch (e) {
       if (seq !== abuseSeq) return;
       body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }),
-        ...(opts.range ? [el("p", {}, el("button", { class: "btn small", type: "button", text: "Look in all of the logs", onclick: () => openReport(ip, { ...opts, range: null }) }))] : []));
+        ...(opts.range ? [el("p", {}, el("button", { class: "btn small", type: "button", text: "Look in all of the logs", onclick: () => openReport(ip, { ...opts, range: null, kind: "all" }) }))] : []),
+        // Too little to report alone can be enough with the others.
+        ...(e.kind === "no_abuse" ? [nearBox(ip, opts, opts.also || [], (o) => openReport(ip, { ...opts, ...o })).box] : []));
       return;
     }
-    if (seq === abuseSeq) renderReport(ip, opts, r);
+    if (seq !== abuseSeq) return;
+    title(r.also.length);
+    renderReport(ip, opts, r);
+  }
+
+  // Who else in the network did the like, asked for once a range.
+  async function nearOf(ip, opts) {
+    const key = JSON.stringify([ip, opts.network || "", opts.range || null]);
+    if (!opts.near || opts.near.key !== key) opts.near = { key, ...(await api("/api/abuse/near", { client: ip, network: opts.network || "", ...(opts.range || {}) })) };
+    return opts.near;
+  }
+
+  // The others of the network, with a tick for each that the report is to be
+  // about: also are those it is about now, and write has it written again.
+  function nearBox(ip, opts, also, write) {
+    const box = el("div", { class: "abuse-near" }, el("span", { class: "muted", role: "status", text: "Looking for others in the same network…" }));
+    const set = el("fieldset", { "aria-label": "Others in the same network" });
+    const fill = (near) => {
+      const where = near.networks.length > 3 ? `${near.networks.slice(0, 3).join(", ")}, …` : near.networks.join(", ");
+      // For who runs the site alone: it isn't in the report.
+      const look = near.look ? [el("div", { class: "dlg-warn", text: near.look })] : [];
+      const rows = [...near.near, ...also.filter((c) => !near.near.some((x) => x.client === c)).map((client) => ({ client }))];
+      if (!rows.length) {
+        box.replaceChildren(el("span", { class: "muted", text: `Nobody else in its network (${where}) did anything to report.` }), ...look);
+        return;
+      }
+      const ticks = new Map();
+      const ticked = () => rows.map((x) => x.client).filter((c) => ticks.get(c).checked);
+      const all = el("button", { class: "btn small", type: "button" });
+      const go = el("button", { class: "btn small", type: "button", text: "Write it about the ticked" });
+      const said = el("span", { class: "muted", role: "status" });
+      const show = () => {
+        const now = ticked(), over = now.length > near.most;
+        all.textContent = now.length ? "Tick none" : rows.length > near.most ? `Tick the first ${near.most}` : "Tick all";
+        go.disabled = over || (now.length === also.length && now.every((c) => also.includes(c)));
+        said.textContent = over ? `A report is about at most ${near.most + 1} addresses: leave out ${now.length - near.most}.` : `${now.length} ticked`;
+      };
+      const body = el("tbody", {}, ...rows.map((x) => {
+        const t = el("input", { type: "checkbox" });
+        t.checked = also.includes(x.client);
+        t.addEventListener("change", show);
+        ticks.set(x.client, t);
+        return el("tr", {}, el("td", { class: "ip" }, el("label", {}, t, " " + x.client)), el("td", { text: x.what ? x.what + (x.together ? ", with the others" : "") : "" }),
+          el("td", { text: x.last ? isoMin(new Date(x.last)) : "" }));
+      }));
+      all.addEventListener("click", () => { const on = !ticked().length; rows.forEach((x, i) => { ticks.get(x.client).checked = on && i < near.most; }); show(); });
+      go.addEventListener("click", () => write({ also: ticked() }));
+      set.replaceChildren(el("p", { class: "muted", text: "One mail can be about all of them, as the same holder is responsible for the network. They did what is reported, alone or, where each did only a little, together with others of the network." +
+        (near.holder ? "" : " The registry's range isn't known, so this is only the addresses closest to it.") }),
+        el("div", { class: "abuse-list", tabindex: "0", role: "region", "aria-label": "Others in the same network" }, el("table", {}, el("thead", {}, el("tr", {}, el("th", { text: "Address" }), el("th", { text: "What it did" }), el("th", { text: "Last (UTC)" }))), body)),
+        ...(near.total > near.near.length ? [el("p", { class: "muted", text: `These are the ${fmtInt(near.near.length)} that did most, of ${fmtInt(near.total)}.` })] : []),
+        el("div", { class: "abuse-btns" }, all, go, said));
+      show();
+      const n = Math.max(near.total, near.near.length);
+      const d = el("details", {}, el("summary", { text: n ? `${plural(n, "other address", "other addresses")} in its network (${where}) attacked too` + (also.length ? `: ${also.length} in this report` : "") : `${also.length} of its network in this report` }), set);
+      d.open = !!opts.nearOpen;
+      d.addEventListener("toggle", () => (opts.nearOpen = d.open));
+      box.replaceChildren(...look, d);
+    };
+    nearOf(ip, opts).then(fill, (e) => box.replaceChildren(el("span", { class: "muted", text: `Whether others in the network did the like couldn't be told: ${sentence(e.message)}` })));
+    return { box, set };
   }
 
   function renderReport(ip, opts, r) {
@@ -6019,18 +6099,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const changed = () => subject.value !== r.subject || text.value !== r.text;
     const again = (o) => {
       if (changed() && !window.confirm("Write the report again? What you changed in it is lost.")) return false;
-      openReport(ip, { ...opts, ...o });
+      openReport(ip, { ...opts, also: r.also, ...o });
       return true;
     };
-    const shown = dashData && dashData.from && dashData.to ? { from: dashData.from, to: dashData.to } : opts.range;
+    const kind = opts.range ? opts.kind || "range" : "all";
+    const shown = dashData && dashData.from && dashData.to ? { from: dashData.from, to: dashData.to } : kind === "range" ? opts.range : null;
+    const last = kind === "since" ? opts.range.from : r.reported.length ? r.reported[0].at : "";
+    const ranges = { all: null, range: shown, since: last && (kind === "since" ? opts.range : { from: last, to: new Date().toISOString() }) };
     const when = el("select", { "aria-label": "Which of the logs" }, el("option", { value: "all", text: "All of the logs" }),
-      ...(shown ? [el("option", { value: "range", text: `The dashboard's range: ${rangeText(parseTs(shown.from), parseTs(shown.to))}` })] : []));
-    when.value = opts.range ? "range" : "all";
-    when.addEventListener("change", () => { if (!again({ range: when.value === "range" ? shown : null })) when.value = opts.range ? "range" : "all"; });
+      ...(shown ? [el("option", { value: "range", text: `The dashboard's range: ${rangeText(parseTs(shown.from), parseTs(shown.to))}` })] : []),
+      ...(last ? [el("option", { value: "since", text: `Since it was last reported: ${isoMin(new Date(last))} UTC` })] : []));
+    when.value = kind;
+    when.addEventListener("change", () => { if (!again({ range: ranges[when.value], kind: when.value })) when.value = kind; });
     const sites = el("input", { type: "checkbox" });
     sites.checked = !!opts.sites;
     sites.addEventListener("change", () => { if (!again({ sites: sites.checked })) sites.checked = !!opts.sites; });
     out.push(el("div", { class: "abuse-opts" }, when, el("label", { class: "check", title: "The host names it asked for: some abuse desks want them, and they say whose logs these are" }, sites, " Name the sites it attacked")));
+    const near = nearBox(ip, opts, r.also, again);
+    out.push(near.box);
 
     const to = r.to.length > 1 ? el("select", { id: "abuse-to" }, ...r.to.map((a) => el("option", { value: a, text: a }))) :
       el("output", { id: "abuse-to", class: "mono", text: r.to[0] || "nobody known" });
@@ -6043,18 +6129,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("label", { for: "abuse-subject", text: "Subject" }), subject), text);
     if (r.no_contact) out.push(el("p", { class: "muted", text: `Who to write to isn't known: ${sentence(r.no_contact)}` }));
     if (r.unsigned) out.push(el("p", { class: "muted" }, "Put your name and how to reach you in place of ", el("code", { text: r.unsigned }), ". To have it there from now on, start local-athena with ", el("code", { text: "--abuse-contact" }), "."));
-    out.push(el("p", { class: "muted", text: "It says what the address tried and never whether it worked. Of paths it shows what scanners look for and everyday words; {masked} stands for the rest, as that can be somebody's name or number. Read it before it goes out all the same." }));
+    out.push(el("p", { class: "muted", text: "It says what was tried and never whether it worked. Of paths it shows what scanners look for and everyday words; {masked} stands for the rest, as that can be somebody's name or number. Read it before it goes out all the same." }));
 
     const status = el("p", { class: "abuse-status", role: "status" });
     const say = (t, bad) => { status.textContent = t; status.classList.toggle("bad", !!bad); };
-    const letter = () => ({ client: r.client, to: toWho(), subject: subject.value, text: text.value });
+    const letter = () => ({ client: r.client, also: r.also, to: toWho(), subject: subject.value, text: text.value });
     const btns = el("div", { class: "abuse-btns" });
     // A report sent from elsewhere is noted by hand, once there is one.
     const noteIt = el("button", { class: "btn ghost small hidden", type: "button", text: "I sent it: note that", title: "Adds a note to the dashboard's timeline, which the next report on this address mentions" });
     noteIt.addEventListener("click", async () => {
       noteIt.disabled = true;
       try {
-        await api("/api/abuse/note", { client: r.client, to: toWho() });
+        await api("/api/abuse/note", { client: r.client, also: r.also, to: toWho() });
         noteIt.classList.add("hidden");
         say("Noted on the timeline.");
       } catch (e) { say(sentence(e.message), true); }
@@ -6071,7 +6157,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         offerNote();
       } catch (e) { say(sentence(e.message), true); }
     });
-    btns.append(copy, save, noteIt);
+    const sentList = el("button", { class: "btn ghost small", type: "button", text: "Reports sent", title: "The abuse reports that were sent, and what each address did since" });
+    sentList.addEventListener("click", () => {
+      if (changed() && !window.confirm("Leave this report? What you changed in it is lost.")) return;
+      abuseDlg.close();
+      openSent();
+    });
+    btns.append(copy, save, noteIt, sentList);
     if (r.can_send && r.to.length) {
       const ask = el("div", { class: "abuse-ask hidden" });
       const send = el("button", { class: "btn primary small", type: "button", text: "Send…" });
@@ -6080,7 +6172,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const l = letter();
         const now = el("button", { class: "btn primary small", type: "button", text: "Send it now" });
         const no = el("button", { class: "btn ghost small", type: "button", text: "Don't send" });
-        const done = () => { ask.classList.add("hidden"); for (const x of [subject, text, to, send, when, sites]) x.disabled = false; };
+        const held = [subject, text, to, send, when, sites, near.set, sentList];
+        const done = () => { ask.classList.add("hidden"); for (const x of held) x.disabled = false; };
         no.addEventListener("click", () => { done(); send.focus(); });
         now.addEventListener("click", async () => {
           now.disabled = no.disabled = true;
@@ -6093,7 +6186,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           } catch (e) { done(); say(sentence(e.message), true); }
         });
         // What is asked about is what is sent: nothing changes meanwhile.
-        for (const x of [subject, text, to, send, when, sites]) x.disabled = true;
+        for (const x of held) x.disabled = true;
         ask.replaceChildren(el("span", { text: `Send this to ${l.to}${r.holder ? ` (${r.holder})` : ""}? It comes from ${r.from}, and ${r.copy_to} gets a copy.` }), now, no);
         ask.classList.remove("hidden");
         say("");
@@ -6106,6 +6199,49 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (isOwner() && !r.can_send) out.push(el("p", { class: "muted" }, "To send it from here, set up the mail server that alerts use (", el("code", { text: "LOCAL_ATHENA_SMTP_HOST" }), ")."));
     }
     $("abuse-body").replaceChildren(...out);
+  }
+
+  // The reports that were sent, as the timeline has them, and whether each
+  // address came back: what it did in the logs since then.
+  const sentDlg = $("sent-dlg");
+  $("sent-close").addEventListener("click", () => sentDlg.close());
+  let sentSeq = 0;
+  async function openSent() {
+    const body = $("sent-body"), seq = ++sentSeq;
+    body.replaceChildren(el("p", { class: "muted", role: "status", text: "Looking up what the reported addresses did since…" }));
+    if (!sentDlg.open) sentDlg.showModal();
+    let d;
+    try {
+      d = await api("/api/abuse/sent", {});
+    } catch (e) {
+      if (seq === sentSeq) body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    if (seq !== sentSeq) return;
+    if (!d.reports.length) {
+      body.replaceChildren(el("p", { text: "None yet. A report you send from here is listed by itself; one you send from your mail program is once you click “I sent it: note that” in its dialog." }));
+      return;
+    }
+    const states = { back: "Came back", seen: "Still sends requests, none of them an attack", quiet: "Not seen since", unknown: "Can't tell: no logs from after it" };
+    const came = new Set(d.reports.flatMap((r) => r.clients.filter((c) => c.state === "back").map((c) => c.client)));
+    const about = new Set(d.reports.flatMap((r) => r.clients.map((c) => c.client)));
+    const out = [el("p", { text: `${plural(d.reports.length, "report", "reports")} on ${plural(about.size, "address", "addresses")}: ` +
+      (came.size ? `${fmtInt(came.size)} came back.` : "none came back.") + (d.through ? ` The logs here go up to ${isoMin(new Date(d.through))} UTC.` : "") })];
+    for (const r of d.reports) {
+      const back = r.clients.filter((c) => c.state === "back").map((c) => c.client).filter((c) => !isLabel(c));
+      const rows = r.clients.map((c) => el("tr", {}, el("td", { class: "ip", text: c.client }),
+        el("td", { class: "since" + (c.state === "back" ? " back" : ""), text: (states[c.state] || c.state) + (c.what ? `: ${c.what}` : "") }),
+        el("td", { text: c.requests ? fmtInt(c.requests) : "" }), el("td", { class: "when", text: c.last ? isoMin(new Date(c.last)) : "" }),
+        el("td", {}, ...(isLabel(c.client) ? [] : [el("button", { class: "btn ghost tiny", type: "button", text: "Client", title: `Everything the logs say about ${c.client}, from every source`, onclick: () => { sentDlg.close(); openClient(c.client); } })]))));
+      out.push(el("section", { class: "sent" },
+        el("div", { class: "sent-head" }, el("h3", { text: `${isoMin(new Date(r.at))} UTC` }),
+          el("span", {}, r.to ? "to " : "", r.to ? el("span", { class: "mono", text: r.to }) : el("span", { class: "muted", text: r.label })), ...(r.by ? [el("span", { class: "muted", text: `by ${r.by}` })] : []),
+          ...(back.length ? [el("button", { class: "btn small", type: "button", text: "Report again…", title: "A new report, on what those that came back did since this one",
+            onclick: () => { sentDlg.close(); openReport(back[0], { also: back.slice(1), kind: "since", range: { from: r.at, to: new Date().toISOString() } }); } })] : [])),
+        el("div", { class: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Address", "Since then", "Requests", "Last seen (UTC)", ""].map((t) => el("th", { text: t })))), el("tbody", {}, ...rows)))));
+    }
+    out.push(el("p", { class: "muted", text: "These are the notes on the dashboard's timeline: deleting one there takes it off this list. An address can be somebody else's after a while." }));
+    body.replaceChildren(...out);
   }
 
   // What AbuseIPDB said of the addresses asked about on this page: a row of

@@ -284,6 +284,7 @@ type cli struct {
 	replayFilter                                                           listFlag
 	reportCompare, reportExplain, reportAs                                 string
 	traceID, traceTime, traceClient                                        string
+	abuseNetwork, abuseSent                                                bool
 	compareAt, compareWindow, digestDay                                    string
 	findingsDo                                                             string // "" (list them), "close" or "reopen"
 	pick                                                                   engine.FindingPick
@@ -1300,11 +1301,17 @@ func runMain(args []string, mode string) error {
 		opts.LeavePlain = c.once()
 	} else if c.findings && isFile(notes+".closed.sealed") {
 		return errors.New("the findings closed in these logs are encrypted: add --encrypt-cache, as the web UI has it, or those closed there would count as open here. To have them in plain text for good: local-athena cache decrypt")
+	} else if c.abuse && isFile(notes+".sealed") {
+		// Both ask whether a client was reported before.
+		if c.abuseSent {
+			return errors.New("the notes on the timeline, with the reports sent, are encrypted: add --encrypt-cache, as the web UI has it. To have them in plain text for good: local-athena cache decrypt")
+		}
+		eprintln("note: the notes on the timeline are encrypted, so this can't say whether the address was reported before: add --encrypt-cache for that")
 	} else if !c.once() && (isFile(notes+".sealed") || isFile(notes+".silences.sealed") || isFile(notes+".closed.sealed")) {
 		eprintln("note: the events, notes, silences and closed findings added with --encrypt-cache are encrypted: this run, without it, doesn't have them. To have them in plain text for good: local-athena cache decrypt")
 	}
-	if c.report {
-		opts.OnAlert = nil // the events here are in the report
+	if c.report || c.abuse {
+		opts.OnAlert = nil // the events here are in the report, or say what was reported
 	} else if c.command() || c.keepPreview {
 		// These report on stdout and leave no events behind.
 		opts.EventsPath, opts.OnAlert = "", nil

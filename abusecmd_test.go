@@ -56,11 +56,69 @@ func TestAbuseCommand(t *testing.T) {
 		t.Errorf("%v\n%s", err, b)
 	}
 
+	// Others of the network: told of, put in with --network, or named.
+	f2, err := os.Create(filepath.Join(dir, "b.log.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz = gzip.NewWriter(f2)
+	for i, p := range []string{"/.env", "/.git/config", "/.aws/credentials"} {
+		for j, ip := range []string{"203.0.113.61", "203.0.113.62", "198.51.100.7"} {
+			fmt.Fprintf(gz, "https %s app/lb-a/1 %s:4100%d 10.0.0.1:80 0.001 0.010 0.000 404 404 10 100 \"GET https://shop.example.com:443%s HTTP/1.1\" \"curl/8\" - - arn:tg\n",
+				at.Add(time.Duration(60+i*3+j)*time.Second).Format("2006-01-02T15:04:05.000000Z"), ip, i, p)
+		}
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f2.Close()
+	if out, err = run("--client", "203.0.113.60"); err != nil || !strings.Contains(out, "web attacks from 203.0.113.60,") || strings.Contains(out, "203.0.113.61") {
+		t.Errorf("one alone: %v\n%s", err, out)
+	}
+	if out, err = run("--client", "203.0.113.60", "--network"); err != nil || !strings.Contains(out, "from 3 addresses, ") || !strings.Contains(out, "203.0.113.61") || !strings.Contains(out, "203.0.113.62") || strings.Contains(out, "198.51.100.7") {
+		t.Errorf("the network: %v\n%s", err, out)
+	}
+	if out, err = run("--client", "203.0.113.60, 203.0.113.62,"); err != nil || !strings.Contains(out, "from 2 addresses, ") || strings.Contains(out, "203.0.113.61") {
+		t.Errorf("two of them: %v\n%s", err, out)
+	}
+
+	// The reports sent, from the timeline.
+	if out, err = run("--sent"); err != nil || out != "" {
+		t.Errorf("none sent: %v\n%s", err, out)
+	}
+	events := filepath.Join(cache, "events", sourcesKey([]string{dir})+".json")
+	if err := os.MkdirAll(filepath.Dir(events), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(events, []byte(`{"events":[{"id":"a1","time":"2026-12-10T10:01:02Z","label":"Abuse report","author":"alice","reported":"203.0.113.61 203.0.113.60","reported_to":"abuse@example.net"},{"id":"a2","time":"2026-12-10T10:00:00Z","label":"Deploy"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const sent = "2026-12-10 10:01 UTC  to abuse@example.net  by alice\n  203.0.113.61     came back: 2 probes, last at 2026-12-10 10:01 UTC\n  203.0.113.60     not seen since\n"
+	if out, err = run("--sent"); err != nil || out != sent {
+		t.Errorf("sent: %v\n%s\nwant\n%s", err, out, sent)
+	}
+
+	said := stderrOf(t, func() { _, err = run("--client", "203.0.113.61") })
+	if err != nil || !strings.Contains(said, "Noted on 2026-12-10T10:01:02Z: Abuse report\n") || !strings.Contains(said, "2 more addresses in its network (203.0.113.0/24) did something to report too: --network") {
+		t.Errorf("reported before: %v\n%s", err, said)
+	}
+	if err := os.WriteFile(strings.TrimSuffix(events, ".json")+".sealed", []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = run("--sent"); err == nil || !strings.Contains(err.Error(), "--encrypt-cache") {
+		t.Errorf("encrypted notes: %v", err)
+	}
+
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
 		{nil, "--client"},
+		{[]string{"--client", " , "}, "--client"},
+		{[]string{"--client", "203.0.113.60,198.51.100.7"}, "isn't in the same network"},
+		{[]string{"--client", "203.0.113.60" + strings.Repeat(",203.0.113.61", 20)}, "at most 20"},
+		{[]string{"--sent", "--client", "203.0.113.60"}, "--sent"},
+		{[]string{"--sent", "--out", "x.eml"}, "--sent"},
 		{[]string{"--client", "192.0.2.1"}, "nothing of it to report"},
 		{[]string{"--client", "x"}, "give an IP address"},
 		{[]string{"--client", "203.0.113.60", "--from", "2026-12-10T10:00Z"}, "go together"},

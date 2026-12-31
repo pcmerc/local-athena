@@ -1,6 +1,7 @@
 package abusemail
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -120,17 +121,16 @@ func evidence() *Evidence {
 			{Key: "finding", What: "AWS GuardDuty reported it for scanning ports", Count: 1, First: at, Last: at}},
 		Lines: []Line{
 			{Time: at, Port: 40123, What: "GET /.env"},
-			{Time: at.Add(time.Second), What: "GET /patients/{masked}", Why: "SQL injection: ' or 1=1"}},
-		Notes: []string{"for me alone"}}
+			{Time: at.Add(time.Second), What: "GET /patients/{masked}", Why: "SQL injection: ' or 1=1"}}}
 }
 
 func TestText(t *testing.T) {
 	ev := evidence()
-	if got, want := ev.Subject(), "Abuse report: web attacks and password guessing from 203.0.113.7, 2026-12-10 to 2026-12-11"; got != want {
+	if got, want := Subject([]*Evidence{ev}, Network{}), "Abuse report: web attacks and password guessing from 203.0.113.7, 2026-12-10 to 2026-12-11"; got != want {
 		t.Errorf("subject %q", got)
 	}
 	from, _ := Contact("Example Security <security@example.com>")
-	got := ev.Text(Network{Name: "EXAMPLE-NET\r\nBcc: x", CIDR: "203.0.113.0/24"}, from)
+	got := Text([]*Evidence{ev}, Network{Name: "EXAMPLE-NET\r\nBcc: x", CIDR: "203.0.113.0/24"}, from)
 	for _, want := range []string{
 		"The address 203.0.113.7, in your network EXAMPLE-NET Bcc: x",
 		"  First:    2026-12-10 10:00:00 UTC\n  Last:     2026-12-11 12:00:00 UTC\n",
@@ -147,17 +147,99 @@ func TestText(t *testing.T) {
 	}
 	bare := *ev
 	bare.Lines, bare.Sites = nil, []string{Host("mrn-0312991.shop.example.com")}
-	if s := bare.Text(Network{}, nil); !strings.Contains(s, "Target:   {masked}.shop.example.com\n") || !strings.Contains(s, "{masked} stands for") {
+	if s := Text([]*Evidence{&bare}, Network{}, nil); !strings.Contains(s, "Target:   {masked}.shop.example.com\n") || !strings.Contains(s, "{masked} stands for") {
 		t.Errorf("a masked site:\n%s", s)
 	}
 	ev.Kinds[1].Count = 1
-	if s := ev.Text(Network{}, nil); !strings.Contains(s, "  * 1 failed login (") {
+	if s := Text([]*Evidence{ev}, Network{}, nil); !strings.Contains(s, "  * 1 failed login (") {
 		t.Errorf("one of them:\n%s", s)
 	}
-	if strings.Contains(got, "for me alone") || strings.Contains(got, "Target") || strings.Contains(got, "\r") {
-		t.Errorf("it has a note, a target or a carriage return:\n%s", got)
+	if strings.Contains(got, "Target") || strings.Contains(got, "\r") {
+		t.Errorf("it has a target or a carriage return:\n%s", got)
 	}
-	if ev.Sites = []string{"shop.example.com"}; !strings.Contains(ev.Text(Network{}, nil), "  Target:   shop.example.com\n") || !strings.Contains(ev.Text(Network{}, nil), Unsigned) {
-		t.Error(ev.Text(Network{}, nil))
+	if ev.Sites = []string{"shop.example.com"}; !strings.Contains(Text([]*Evidence{ev}, Network{}, nil), "  Target:   shop.example.com\n") || !strings.Contains(Text([]*Evidence{ev}, Network{}, nil), Unsigned) {
+		t.Error(Text([]*Evidence{ev}, Network{}, nil))
+	}
+}
+
+func TestTextOfSeveral(t *testing.T) {
+	a, b := evidence(), evidence()
+	at := a.First
+	b.Client, b.First, b.Last, b.Requests, b.Peak, b.Together = "203.0.113.140", at.Add(-time.Hour), at, 1, 1, true
+	b.Kinds = []Kind{{Key: "logins", What: "failed logins", Count: 1, First: b.First, Last: b.Last}}
+	b.Lines = b.Lines[:1]
+	a.Sites, b.Sites = []string{"shop.example.com"}, []string{"shop.example.com", "www.example.com"}
+	evs, n := []*Evidence{a, b}, Network{Name: "EXAMPLE-NET", CIDR: "203.0.113.0/24"}
+	if got, want := Subject(evs, n), "Abuse report: web attacks and password guessing from 2 addresses in 203.0.113.0/24, 2026-12-10 to 2026-12-11"; got != want {
+		t.Errorf("subject %q", got)
+	}
+	got := Text(evs, n, nil)
+	for _, want := range []string{
+		"2 addresses in your network EXAMPLE-NET (203.0.113.0/24) attacked servers of\nours.",
+		"Some of them did only a little each.",
+		"  203.0.113.7    2026-12-10 10:00:00 to 2026-12-11 12:00:00\n  203.0.113.140  2026-12-10 09:00:00 to 10:00:00\n",
+		"  Target:   shop.example.com, www.example.com\n",
+		"\n203.0.113.7\n-----------\n  * 1,204 attack attempts",
+		"\n203.0.113.140\n-------------\n  * 1 failed login (2026-12-10 09:00:00 to 10:00:00)\n\nIn all it sent us 1 request.\n\n  2026-12-10 10:00:00  40123  GET /.env\n",
+		"{masked} stands for", "their machines may have been", Unsigned,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "Regards,") != 1 || strings.Count(got, "Hello,") != 1 || strings.Contains(got, "\n\n\n") {
+		t.Errorf("text:\n%s", got)
+	}
+
+	// However much there is, it stays short enough to send.
+	evs = nil
+	for i := range 20 {
+		x := *evidence()
+		x.Client = fmt.Sprintf("2001:db8:1234:5678:9abc:def0:1234:%x", 0xf000+i)
+		for range 6 {
+			x.Kinds = append(x.Kinds, x.Kinds[0])
+		}
+		for range 18 {
+			x.Lines = append(x.Lines, Line{Time: at, Port: 1, What: "GET /" + strings.Repeat("x", 200), Why: strings.Repeat("y", 80)})
+		}
+		evs = append(evs, &x)
+	}
+	got = Text(evs, n, nil)
+	if len(got) > 32<<10 {
+		t.Errorf("%d bytes", len(got))
+	}
+	for _, ev := range evs {
+		if strings.Count(got, ev.Client) != 2 {
+			t.Errorf("%s is there %d times", ev.Client, strings.Count(got, ev.Client))
+		}
+	}
+}
+
+func TestBrief(t *testing.T) {
+	if got, want := Brief(evidence().Kinds), "1,204 attack attempts, 30 failed logins, 1 AWS finding"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := Brief(nil); got != "" {
+		t.Errorf("nothing: %q", got)
+	}
+}
+
+func TestTextBefore(t *testing.T) {
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	ev := func(client string, before time.Time) *Evidence {
+		return &Evidence{Client: client, Kinds: []Kind{{Key: "probes", Count: 3, First: at, Last: at}}, Requests: 3, First: at, Last: at, Before: before}
+	}
+	const said = "We reported it on 2026-12-04 as well, and it has gone on since."
+	was := time.Date(2026, 12, 4, 23, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		evs  []*Evidence
+		want int
+	}{
+		{[]*Evidence{ev("203.0.113.1", was)}, 1}, {[]*Evidence{ev("203.0.113.1", time.Time{})}, 0},
+		{[]*Evidence{ev("203.0.113.1", was), ev("203.0.113.2", time.Time{}), ev("203.0.113.3", was)}, 2},
+	} {
+		if got := Text(c.evs, Network{}, nil); strings.Count(got, said) != c.want {
+			t.Errorf("%d of them: said %d times, want %d:\n%s", len(c.evs), strings.Count(got, said), c.want, got)
+		}
 	}
 }

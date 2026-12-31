@@ -2217,7 +2217,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   **Whois** on a row says who holds the address; see
   [Who holds an address (whois)](#who-holds-an-address-whois), and
   **AbuseIPDB**, with an API key, what people have reported of it.
-  **Report…** writes to [its network's abuse contact](#reporting-a-client-to-its-network).
+  **Report…** writes to [its network's abuse contact](#reporting-a-client-to-its-network),
+  and **Reports sent** says whether those you reported came back.
   **Client** on a row shows everything every log says about the address;
   see [Everything about one client](#everything-about-one-client).
 - **Repeat offenders**: the clients that were flagged on earlier days too. See
@@ -3953,7 +3954,9 @@ Click a row to see all that the group did: the dashboard then shows the network'
 clients, or the user agent's, and the row itself can be gone, with no others left
 to compare with. In a link or a filter, a client can be a network
 too: `198.51.100.0/24`. The alert is `groups`; it names a network, but not a user
-agent, which is the clients' own words.
+agent, which is the clients' own words. **Report…**, on a network that guessed
+passwords or probed, writes [one mail on all of
+them](#reporting-a-client-to-its-network) to whoever holds it.
 
 An office, a clinic or a mobile carrier can have many people behind one network,
 so a group isn't among the suspicious clients and the blocklist doesn't take it
@@ -4902,7 +4905,8 @@ it.
   2026-12-10 20:54:52  40312  GET /patients/{masked}   (SQL injection: union select)
 ```
 
-It covers all of the logs, or the dashboard's range if you pick that. Then:
+It covers all of the logs, or the dashboard's range if you pick that, or what the
+address did since you last reported it. Then:
 
 - **Copy** it, or **Save as a mail**: an `.eml` file that opens in your own mail
   program as a new message. Programs differ in how they open one; if yours shows
@@ -4913,7 +4917,8 @@ It covers all of the logs, or the dashboard's range if you pick that. Then:
   itself gives for that address, with a copy to you, and at most 20 an hour.
   Nothing is ever sent on its own.
 - **I sent it: note that** puts a note on the timeline, as Send… does by itself.
-  The next time you open a report on the address it says when it was reported.
+  The next time you open a report on the address it says when it was reported,
+  and so does the mail if the address has gone on since.
 
 Say who it is from with `--abuse-contact`; answers go there:
 
@@ -4921,13 +4926,49 @@ Say who it is from with `--abuse-contact`; answers go there:
 local-athena ./logs --abuse-contact 'Example Security <security@example.com>'
 ```
 
+**One report for a whole network.** Attackers often use many addresses of one
+network, and the same company is responsible for all of them. A box above the
+mail says how many others in the network attacked too: open it, tick those you
+want, and **Write it about the ticked** writes one mail on all of them, with what
+each did, up to 20 addresses in one. Nothing is ticked until you do.
+
+- The network is the range the registry gives for the address, so only that
+  address is looked up. If the registry can't be asked, it is the address's /24
+  (/48 for IPv6). Send… only takes addresses inside the registry's range.
+- Each of them did something a report is about. Those that did only a little,
+  such as three wrong passwords each, are in the list if enough of their
+  neighbors did the same, as in [Groups acting together](#groups-acting-together),
+  and the mail says so. Your [known-good clients](#known-good-clients-allowlist)
+  and the real crawlers of search engines are not.
+- One that failed to log in like its neighbors and **then got in** isn't in the
+  list either, as it can be a person who mistyped. It can also be the guess that
+  worked, so the box names it, for you alone: look into it.
+- **Report…** on a row of Groups acting together writes the mail on the whole
+  group at once, where it guessed passwords or probed from one network.
+
+**Reports sent**, in the header of Suspicious clients and in the report itself,
+lists every report you sent: when, about which addresses, to whom, and whether
+each address came back.
+
+| It says | The address |
+| --- | --- |
+| Came back | did more of what a report is about, however little, and what that was |
+| Still sends requests, none of them an attack | is there, but behaves |
+| Not seen since | sent nothing since |
+| Can't tell | has no logs after the report: load newer ones |
+
+**Report again…** writes a new mail on those that came back, about what they did
+since. The list is the notes on the timeline, so deleting a note there takes the
+report off it.
+
 **What is in it.** Only what the address did that nobody does by accident:
 attacks in the URL, probes for secrets and admin pages, 10 or more failed
 logins, failed sign-ins to the AWS console, scanning tools, a false crawler
 name, request smuggling, floods of 1,000 or more requests a minute, requests
 AWS WAF blocked, connections refused by your network, and password guessing or
 port scans that GuardDuty saw. An address with none of that gets no report, and
-the page says so.
+the page says so. One you reported before needs less: what it did since counts
+even if it is a single probe.
 
 **What is not.** The mail goes to a company you don't know, and they often pass
 it on to their customer, who may be the attacker. So:
@@ -4959,6 +5000,23 @@ local-athena abuse ./logs --client 198.51.100.23
 local-athena abuse ./logs --client 198.51.100.23 --from 2026-12-10T00:00Z --to 2026-12-11T00:00Z --out report.eml
 ```
 
+It says how many others in the network attacked too. `--network` puts them in the
+same mail, those that did most first; or name the ones you want:
+
+```bash
+local-athena abuse ./logs --client 198.51.100.23 --network --out report.eml
+```
+
+```bash
+local-athena abuse ./logs --client 198.51.100.23,198.51.100.40
+```
+
+And the reports sent, with what each address did since:
+
+```bash
+local-athena abuse ./logs --sent
+```
+
 With Docker Compose, put `ABUSE_CONTACT='Example Security <security@example.com>'`
 in `.env`, and for the terminal:
 
@@ -4968,7 +5026,7 @@ docker compose run --rm -T local-athena abuse --client 198.51.100.23 > report.tx
 
 `--whois off` takes **Report…** away with the Whois buttons, and has the command
 leave out who to write to. In [team mode](#team-mode) it goes by the `whois`
-right; only you can use Send….
+right, and so does Reports sent; only you can use Send….
 
 An address changes hands, and may be a hacked machine or a whole office: the
 mail asks them to look into it, and blames nobody. Report soon; many networks
@@ -5552,7 +5610,7 @@ these (`all`, the default, is the four; `view` is none):
   [AbuseIPDB](#abuseipdb) key what is reported of it, which sends it there.
   Lookups by everyone share the limit of 20 a minute for each. They can also
   write an [abuse report](#reporting-a-client-to-its-network) on it, to send
-  from their own mail program.
+  from their own mail program, and see the reports sent.
 
 Someone added before a right existed keeps the rights they had, so people
 added before `whois` don't have it: `team rights NAME --can all` gives it.

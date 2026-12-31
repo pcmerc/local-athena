@@ -40,8 +40,10 @@ type Event struct {
 	// name a teammate's link was made for.
 	Author string `json:"author,omitempty"`
 	// Reported is the address an abuse report was sent about, if this is
-	// the note of that (see abusemail).
-	Reported string `json:"reported,omitempty"`
+	// the note of that (see abusemail), or several with a space between,
+	// and ReportedTo is who it was sent to, if that is known.
+	Reported   string `json:"reported,omitempty"`
+	ReportedTo string `json:"reported_to,omitempty"`
 	// Edited is when it was last changed, if it was (RFC 3339, UTC).
 	Edited string `json:"edited,omitempty"`
 
@@ -257,6 +259,7 @@ func parseEvents(b []byte) (out []Event, bad int, err error) {
 		}
 		x := newEvent(t, label, ev.ID, "")
 		x.Note, x.Author, x.Reported = note, cleanAuthor(ev.Author), cleanReported(ev.Reported)
+		x.ReportedTo = cleanReportedTo(ev.ReportedTo, x.Reported)
 		if ed, err := ParseEventTime(ev.Edited); err == nil {
 			x.Edited = ed.Format(time.RFC3339)
 		}
@@ -360,8 +363,10 @@ type EventInput struct {
 	Label  string
 	Note   string
 	Author string
-	// Reported is the address an abuse report was sent about.
-	Reported string
+	// Reported is the address an abuse report was sent about, or several
+	// with a space between, and ReportedTo who it was sent to.
+	Reported   string
+	ReportedTo string
 }
 
 // clean checks and tidies what was written.
@@ -395,6 +400,7 @@ func (e *Engine) AddEvent(in EventInput) (Event, error) {
 	}
 	ev := newEvent(in.Time, in.Label, newEventID(), "")
 	ev.Note, ev.Author, ev.Reported = in.Note, in.Author, cleanReported(in.Reported)
+	ev.ReportedTo = cleanReportedTo(in.ReportedTo, ev.Reported)
 	err = e.editEvents(func(list []Event) ([]Event, error) {
 		if len(list) >= MaxEvents {
 			return nil, fmt.Errorf("there are %d events already; delete some first", MaxEvents)
@@ -429,7 +435,7 @@ func (e *Engine) EditEvent(id string, in EventInput) (Event, error) {
 				return list, nil
 			}
 			x := newEvent(in.Time, in.Label, ev.ID, "")
-			x.Note, x.Author, x.Reported = in.Note, ev.Author, ev.Reported
+			x.Note, x.Author, x.Reported, x.ReportedTo = in.Note, ev.Author, ev.Reported, ev.ReportedTo
 			x.Edited = time.Now().UTC().Format(time.RFC3339)
 			list[i], out = x, x
 			return list, nil
