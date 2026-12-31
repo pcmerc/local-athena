@@ -147,7 +147,7 @@ func TestBoards(t *testing.T) {
 	}
 	// Pinned panels run on a board's table and filters too; the blocklist
 	// is for HTTP logs.
-	if _, err := e.Blocklist(ctx, DashboardRequest{Table: "waf_logs", Last: -1}); err == nil {
+	if _, err := e.Blocklist(ctx, BlocklistRequest{DashboardRequest: DashboardRequest{Table: "waf_logs", Last: -1}}); err == nil {
 		t.Error("a blocklist from a board")
 	}
 }

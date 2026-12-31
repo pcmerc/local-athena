@@ -338,13 +338,13 @@ func TestEventsRead(t *testing.T) {
 func TestReportedBlocklist(t *testing.T) {
 	ctx := context.Background()
 	e := backLogs(t, Options{})
-	b, err := e.ReportedBlocklist(ctx)
+	b, err := e.ReportedBlocklist(ctx, "")
 	if err != nil || b.Suspects != 0 || len(b.IPv4)+len(b.IPv6)+len(b.Skipped) != 0 || len(b.Files) != 1 {
 		t.Fatalf("nobody reported: %+v, %v", b, err)
 	}
 	reportOn(t, e, backAt(8, 5), "203.0.113.60 203.0.113.61 2001:db8:7::9 198.51.100.9")
 	reportOn(t, e, backAt(9, 45), "203.0.113.60")
-	if b, err = e.ReportedBlocklist(ctx); err != nil {
+	if b, err = e.ReportedBlocklist(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	if fmt.Sprint(b.IPv4, b.IPv6, b.Skipped, b.Suspects) != "[203.0.113.60/32 198.51.100.9/32] [] [] 2" || b.Table != "" || b.To != "2026-12-15T10:31:00Z" {
@@ -377,13 +377,13 @@ func TestReportedBlocklist(t *testing.T) {
 		t.Errorf("script:\n%.900s", script)
 	}
 
-	if len(b.Scanners) != 0 || len(b.Files) != 3 {
+	if len(b.Scanners) != 0 || len(b.Files) != 4 {
 		t.Errorf("nobody scanned: %v, %d files", b.Scanners, len(b.Files))
 	}
 
 	// Known-good ones stay off it.
 	e.opts.Allowlist = allowOpen(t, "203.0.113.0/24")
-	if b, err = e.ReportedBlocklist(ctx); err != nil || fmt.Sprint(b.IPv4, b.Skipped) != "[198.51.100.9/32] [{203.0.113.60 on the allowlist (line 1)}]" || b.Suspects != 2 {
+	if b, err = e.ReportedBlocklist(ctx, ""); err != nil || fmt.Sprint(b.IPv4, b.Skipped) != "[198.51.100.9/32] [{203.0.113.60 on the allowlist (line 1)}]" || b.Suspects != 2 {
 		t.Errorf("allowed: %+v, %v", b, err)
 	}
 }

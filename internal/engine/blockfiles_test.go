@@ -99,7 +99,7 @@ func hasAll(t *testing.T, what, s string, want ...string) {
 
 func TestWAFScript(t *testing.T) {
 	const long = "2001:0db8:0000:0000:0000:0000:0000:0007/128"
-	add := wafScript("# Made from logs.", []string{"203.0.113.50/32", "198.51.100.7/32"}, []string{"2001:db8::7/128"}, false)
+	add := wafScript("# Made from logs.", "REGIONAL", []string{"203.0.113.50/32", "198.51.100.7/32"}, []string{"2001:db8::7/128"}, false)
 	inShells(t, add, func(t *testing.T, run func([]string, ...string) (string, string, int)) {
 		two := []string{"FAKE_CURRENT=198.51.100.7/32\t192.0.2.1/32"}
 		out, calls, code := run(two, "--yes", "blocklist", "abc-123")
@@ -148,7 +148,7 @@ func TestWAFScript(t *testing.T) {
 		}
 	})
 
-	off := wafScript("# Made from logs.", []string{"203.0.113.50/32", "198.51.100.7/32"}, []string{"2001:db8::7/128"}, true)
+	off := wafScript("# Made from logs.", "REGIONAL", []string{"203.0.113.50/32", "198.51.100.7/32"}, []string{"2001:db8::7/128"}, true)
 	inShells(t, off, func(t *testing.T, run func([]string, ...string) (string, string, int)) {
 		out, calls, code := run([]string{"FAKE_CURRENT=198.51.100.7/32\t192.0.2.1/32\t192.0.2.0/28"}, "--yes", "blocklist", "abc-123")
 		if code != 0 {
@@ -180,7 +180,7 @@ func TestWAFScriptLarge(t *testing.T) {
 		now = append(now, fmt.Sprintf("198.%d.%d.%d/32", 18+i/62500, i/250%250, i%250))
 	}
 	all = append(append(all, now...), "203.0.113.50/32")
-	inShells(t, wafScript("# Made from logs.", all, nil, false), func(t *testing.T, run func([]string, ...string) (string, string, int)) {
+	inShells(t, wafScript("# Made from logs.", "REGIONAL", all, nil, false), func(t *testing.T, run func([]string, ...string) (string, string, int)) {
 		// Most of the list in the environment, as much as one variable takes.
 		have := strings.Join(now[:6000], "\t")
 		out, calls, code := run([]string{"FAKE_CURRENT=" + have}, "--yes", "blocklist", "abc-123")

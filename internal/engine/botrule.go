@@ -55,6 +55,8 @@ type BotRule struct {
 	// when no fingerprint is in it.
 	Name string         `json:"name"`
 	File *BlocklistFile `json:"file"`
+	// Terraform is the same rule for a web ACL that Terraform has.
+	Terraform *BlocklistFile `json:"terraform"`
 }
 
 // BotPrint is a fingerprint and what a rule on it would have matched in the
@@ -142,7 +144,7 @@ func (e *Engine) BotRule(ctx context.Context, req BotRuleRequest) (*BotRule, err
 		return nil, fail(err)
 	}
 	if in > 0 {
-		if r.File, err = botRuleJSON(r); err != nil {
+		if r.File, r.Terraform, err = botRuleFiles(r); err != nil {
 			return nil, err
 		}
 	}
@@ -265,8 +267,8 @@ type (
 	}
 )
 
-// botRuleJSON writes r's rule: in Count mode always.
-func botRuleJSON(r *BotRule) (*BlocklistFile, error) {
+// botRuleFiles writes r's rule: in Count mode always.
+func botRuleFiles(r *BotRule) (rule, tf *BlocklistFile, err error) {
 	var each []wafStatement
 	for _, p := range r.Fingerprints {
 		if !p.In {
@@ -281,5 +283,5 @@ func botRuleJSON(r *BotRule) (*BlocklistFile, error) {
 	if len(each) > 1 { // an OrStatement takes two or more
 		st = wafStatement{OrStatement: &wafOrStatement{each}}
 	}
-	return ruleFile(botRuleFile, countRule(r.Name, st))
+	return ruleFiles(botRuleFile, countRule(r.Name, st))
 }

@@ -603,8 +603,18 @@ func TestBlocklistAPI(t *testing.T) {
 			t.Errorf("%s: %v", k, out[k])
 		}
 	}
-	if code, out := do(t, ts, "POST", "/api/blocklist", s.Token, `{"filter":{"ua_kind":"x"}}`); code != 400 {
-		t.Errorf("bad filter: %d %v", code, out)
+	for _, bad := range []string{`{"filter":{"ua_kind":"x"}}`, `{"last":-1,"scope":"global"}`, `{"last":-1,"network":"10.0.0.0/24"}`, `{"last":-1,"network":"hello"}`, `{"last":-1,"network":"192.88.7.0/24"}`, `{"table":"none","last":-1,"network":"203.0.113.0/24"}`} {
+		if code, out := do(t, ts, "POST", "/api/blocklist", s.Token, bad); code != 400 || out["error"] == "" {
+			t.Errorf("%s: %d %v", bad, code, out)
+		}
+	}
+	client, err := s.Engine.Query(context.Background(), "SELECT CAST(client_ip AS VARCHAR), ip_network(client_ip) FROM alb_logs WHERE NOT ip_in(client_ip, '10.0.0.0/8') LIMIT 1", 1, "")
+	if err != nil || len(client.Rows) != 1 {
+		t.Fatalf("a client: %+v %v", client, err)
+	}
+	code, out = do(t, ts, "POST", "/api/blocklist", s.Token, fmt.Sprintf(`{"last":-1,"network":%q,"whole":true,"scope":"cloudfront"}`, client.Rows[0][1]))
+	if code != 200 || out["scope"] != "CLOUDFRONT" || fmt.Sprint(out["ipv4"]) != fmt.Sprintf("[%v]", client.Rows[0][1]) || out["network"].(map[string]any)["whole"] != true {
+		t.Errorf("a network: %d %v", code, out)
 	}
 }
 

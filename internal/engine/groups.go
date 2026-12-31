@@ -36,6 +36,22 @@ const groupsOrder = "rank, clients DESC, times DESC, value"
 // client, or the user agent. most is what the busiest client of it sent, and
 // client_ip who that is.
 func groupsSQL(login string, o takingOpts) string {
+	return foundGroups(login, o) + `
+SELECT filter_key, value, what, clients, times, most AS "most by one", requests, client_ip, path, first_seen, last_seen
+FROM found`
+}
+
+// groupMembersSQL lists who is in the groups of networks: a row for each
+// client and thing it did in one.
+func groupMembersSQL(login string, o takingOpts) string {
+	return foundGroups(login, o) + `
+SELECT value AS network, what, unnest(members) AS client_ip
+FROM found
+WHERE filter_key = 'client_ip'`
+}
+
+// foundGroups is the start of both queries: the CTEs up to found.
+func foundGroups(login string, o takingOpts) string {
 	with, join, not := o.known()
 	n := strconv.Itoa
 	// enough is how many clients a group of either kind takes.
@@ -95,7 +111,7 @@ nets AS (
 busy AS (SELECT shape, list_reverse_sort(list(records))[` + busyRank + `] AS usual FROM nets GROUP BY shape),
 walked AS (
   SELECT net, shape, any_value(nets.records) AS records, count(*) AS clients, max(per.records) AS most, arg_max(client, (per.records, client)) AS client,
-         sum(requests) AS requests, min(first) AS first, max(last) AS last
+         sum(requests) AS requests, min(first) AS first, max(last) AS last, list(client) AS members
   FROM nets JOIN busy USING (shape) JOIN one USING (net) JOIN per USING (client, shape)
   WHERE nets.records >= ` + n(groupRecords) + `
     AND (nets.records >= ` + n(groupWalkers) + ` * usual OR usual IS NULL AND (SELECT count(DISTINCT net) FROM one) > ` + n(groupOthers) + `)
@@ -107,7 +123,8 @@ found AS (
   SELECT filter_key, value, 'failed logins' AS what, count(*) FILTER (WHERE guessed AND failed > 0) AS clients,
          sum(failed) FILTER (WHERE guessed) AS times, sum(n) FILTER (WHERE guessed) AS requests, max(failed) FILTER (WHERE guessed) AS most,
          arg_max(client, (failed, client)) FILTER (WHERE guessed) AS client_ip, mode(login ORDER BY login) FILTER (WHERE guessed AND failed > 0) AS path,
-         min(first) FILTER (WHERE guessed AND failed > 0) AS first_seen, max(last) FILTER (WHERE guessed AND failed > 0) AS last_seen, 0 AS rank
+         min(first) FILTER (WHERE guessed AND failed > 0) AS first_seen, max(last) FILTER (WHERE guessed AND failed > 0) AS last_seen, 0 AS rank,
+         list(DISTINCT client) FILTER (WHERE guessed AND failed > 0) AS members
   FROM members
   WHERE filter_key = 'client_ip'
   GROUP BY filter_key, value
@@ -116,7 +133,8 @@ found AS (
   SELECT filter_key, value, 'probes', count(*) FILTER (WHERE probed AND probes > 0),
          sum(probes) FILTER (WHERE probed) AS times, sum(n) FILTER (WHERE probed AND probes > 0), max(probes) FILTER (WHERE probed),
          arg_max(client, (probes, client)) FILTER (WHERE probed), mode(probe ORDER BY probe) FILTER (WHERE probed),
-         min(first) FILTER (WHERE probed AND probes > 0), max(last) FILTER (WHERE probed AND probes > 0), 2
+         min(first) FILTER (WHERE probed AND probes > 0), max(last) FILTER (WHERE probed AND probes > 0), 2,
+         list(DISTINCT client) FILTER (WHERE probed AND probes > 0)
   FROM members
   GROUP BY filter_key, value
   HAVING count(*) FILTER (WHERE probed AND probes > 0) >= ` + enough + `
@@ -125,14 +143,13 @@ found AS (
   SELECT filter_key, value, '4xx answers', count(*) FILTER (WHERE missed),
          sum(n4) FILTER (WHERE missed) AS times, sum(n) FILTER (WHERE missed), max(n4) FILTER (WHERE missed),
          arg_max(client, (n4, client)) FILTER (WHERE missed), mode(missing ORDER BY missing) FILTER (WHERE missed),
-         min(first) FILTER (WHERE missed), max(last) FILTER (WHERE missed), 3
+         min(first) FILTER (WHERE missed), max(last) FILTER (WHERE missed), 3,
+         list(DISTINCT client) FILTER (WHERE missed)
   FROM members JOIN sizes USING (filter_key, value)
   GROUP BY filter_key, value
   HAVING count(*) FILTER (WHERE missed) >= ` + enough + ` AND 2 * count(*) FILTER (WHERE missed) >= max(everyone) AND times >= ` + n(groupErrors) + `
   UNION ALL
-  SELECT 'client_ip', net, 'different records', clients, records, requests, most, client, shape, first, last, 1
+  SELECT 'client_ip', net, 'different records', clients, records, requests, most, client, shape, first, last, 1, members
   FROM walked
-)
-SELECT filter_key, value, what, clients, times, most AS "most by one", requests, client_ip, path, first_seen, last_seen
-FROM found`
+)`
 }

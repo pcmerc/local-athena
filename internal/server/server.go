@@ -270,6 +270,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/cost", s.api(anyone, s.cost))
 	mux.HandleFunc("POST /api/blocklist", s.api(anyone, s.blocklist))
 	mux.HandleFunc("POST /api/unblock", s.api(anyone, s.unblock))
+	mux.HandleFunc("POST /api/blockcheck", s.api(anyone, s.blockCheck))
 	mux.HandleFunc("POST /api/botrule", s.api(anyone, s.botRule))
 	mux.HandleFunc("POST /api/ratelimit", s.api(anyone, s.rateLimit))
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
@@ -801,21 +802,25 @@ func (s *Server) dashboardStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// panels runs the saved queries pinned to the dashboard over its table,
-// range and filters.
 // blocklist makes the files to block the dashboard's suspicious clients
-// with. They come back as text for the page to save: nothing is sent to
-// AWS, by this or anything else in local-athena.
+// with, or a network. They come back as text for the page to save: nothing
+// is sent to AWS, by this or anything else in local-athena.
 func (s *Server) blocklist(r *http.Request) (any, error) {
-	var req engine.DashboardRequest
+	var req engine.BlocklistRequest
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	b, err := s.Engine.Blocklist(r.Context(), req)
-	if errors.Is(err, engine.ErrNoDashboard) {
-		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	look := func(ctx context.Context) (any, error) {
+		b, err := s.Engine.Blocklist(ctx, req)
+		if errors.Is(err, engine.ErrNoDashboard) {
+			return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+		}
+		return b, err
 	}
-	return b, err
+	if req.Network != "" { // who else is in it is looked up in all of the logs
+		return s.throughAll(r, look)
+	}
+	return look(r.Context())
 }
 
 // unblock says which addresses of a block list went quiet, and makes the
@@ -826,6 +831,21 @@ func (s *Server) unblock(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
+	return s.throughAll(r, func(ctx context.Context) (any, error) { return s.Engine.Unblock(ctx, req) })
+}
+
+// blockCheck says which addresses of a block list still get through.
+func (s *Server) blockCheck(r *http.Request) (any, error) {
+	var req engine.BlockCheckRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	return s.throughAll(r, func(ctx context.Context) (any, error) { return s.Engine.BlockCheck(ctx, req) })
+}
+
+// throughAll runs what looks for addresses in all of the logs, which counts
+// as a query of the person's and has a query's time.
+func (s *Server) throughAll(r *http.Request, look func(ctx context.Context) (any, error)) (any, error) {
 	c := callerOf(r)
 	done, err := s.startQuery(c)
 	if err != nil {
@@ -834,11 +854,11 @@ func (s *Server) unblock(r *http.Request) (any, error) {
 	defer done()
 	ctx, cancel := teamContext(r.Context(), c)
 	defer cancel()
-	u, err := s.Engine.Unblock(ctx, req)
+	v, err := look(ctx)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
 		return nil, &apiError{http.StatusRequestTimeout, "looking for the addresses in all of the logs took too long", "timeout"}
 	}
-	return u, err
+	return v, err
 }
 
 // botRule makes an AWS WAF rule that counts the requests with the TLS
@@ -1537,6 +1557,8 @@ func (s *Server) cost(r *http.Request) (any, error) {
 	return map[string]any{"cost": c}, nil
 }
 
+// panels runs the saved queries pinned to the dashboard over its table,
+// range and filters.
 func (s *Server) panels(r *http.Request) (any, error) {
 	var req engine.DashboardRequest
 	if err := decode(r, &req); err != nil {

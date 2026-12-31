@@ -693,9 +693,9 @@ body.redacting .share::after { content: " · redacted"; font-weight: 400; opacit
 .dlg-head h2 { margin: 0; font-size: calc(15px * var(--ts)); font-weight: 650; }
 .dlg-close { margin-left: auto; border: 0; background: none; color: var(--muted); font-size: calc(20px * var(--ts)); line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
 .dlg-close:hover { background: var(--panel-2); color: var(--text); }
-#block-body, #unblock-body, #bot-body, #rate-body, #routes-body, #team-body, #replay-body, #allow-body, #finding-body, #hide-body, #keep-body { padding: 8px 16px 16px; font-size: calc(13px * var(--ts)); line-height: 1.5; }
-#block-body p, #unblock-body p, #bot-body p, #routes-body p, #team-body p, #replay-body p, #allow-body p, #finding-body p, #hide-body p, #keep-body p { margin: 6px 0; }
-#block-body .muted, #unblock-body .muted, #bot-body .muted, #routes-body .muted, #team-body .muted, #replay-body .muted, #allow-body .muted, #finding-body .muted, #hide-body .muted, #keep-body .muted { color: var(--muted); }
+#block-body, #check-body, #bot-body, #rate-body, #routes-body, #team-body, #replay-body, #allow-body, #finding-body, #hide-body, #keep-body { padding: 8px 16px 16px; font-size: calc(13px * var(--ts)); line-height: 1.5; }
+#block-body p, #check-body p, #bot-body p, #routes-body p, #team-body p, #replay-body p, #allow-body p, #finding-body p, #hide-body p, #keep-body p { margin: 6px 0; }
+#block-body .muted, #check-body .muted, #bot-body .muted, #routes-body .muted, #team-body .muted, #replay-body .muted, #allow-body .muted, #finding-body .muted, #hide-body .muted, #keep-body .muted { color: var(--muted); }
 #allow-body code, #finding-body code, #hide-body code { font-family: var(--mono); font-size: calc(12px * var(--ts)); overflow-wrap: anywhere; }
 .allow-form { display: grid; gap: 8px; margin: 10px 0 4px; }
 .allow-form input[type=text] { width: 100%; box-sizing: border-box; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px;
@@ -822,6 +822,17 @@ body.sso-page { display: block; overflow: auto; }
 .bot-steps li { margin: 4px 0; }
 .bot-steps code { font-family: var(--mono); font-size: calc(12px * var(--ts)); overflow-wrap: anywhere; }
 .dlg-step { margin: 10px 0 4px; }
+.dlg-picks { margin: 8px 0; padding: 4px 12px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.dlg-pick { display: flex; gap: 8px; align-items: baseline; margin: 4px 0; cursor: pointer; }
+.dlg-pick input { margin: 0; }
+.dlg-pick:has(input:disabled) { cursor: default; }
+.dlg-scope select { max-width: 100%; }
+.check-list { max-height: 24em; }
+.wide-rows table { min-width: 46em; } /* scrolls sideways on a phone */
+.wide-rows .ip { white-space: nowrap; }
+#check-body .bad { color: var(--danger); font-weight: 600; }
+.abuse-list td.n, .abuse-list th.n { text-align: right; }
+.abuse-list .muted, .dlg-pick .muted { color: var(--muted); }
 .unblock-form textarea { width: 100%; box-sizing: border-box; resize: vertical; max-height: 40vh; margin: 4px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font: calc(12px * var(--ts))/1.45 var(--mono); }
 .unblock-form > label { display: block; margin-top: 10px; font-weight: 600; }
 .unblock-form summary { cursor: pointer; }

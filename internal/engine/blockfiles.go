@@ -13,8 +13,8 @@ import (
 // other two see every connection, so a port scan too.
 //
 // The scripts are POSIX sh; that a failed command ends them is spelled out
-// where a function runs it, as zsh would leave the files behind. Each reads what is there now with the AWS CLI,
-// shows what it would change, and asks. The addresses in them are written
+// where a function runs it, as zsh would leave the files behind. Each reads
+// what is there now with the AWS CLI, shows what it would change, and asks. The addresses in them are written
 // by netip, so they are canonical and nothing else; what comes back from
 // AWS is checked before it is sent on.
 
@@ -37,6 +37,7 @@ const (
 	firewallJSONFile   = "local-athena-firewall.json"
 	firewallScriptFile = "local-athena-firewall.sh"
 	aclScriptFile      = "local-athena-acl.sh"
+	terraformFile      = IPSetName + ".tf"
 )
 
 // BlockStep is something to do with the files: the commands to run, and what
@@ -113,8 +114,9 @@ fi
 }
 
 // wafScript adds addresses to an IP set or, with off, takes them off it.
-// intro is what it says of itself, as comments.
-func wafScript(intro string, ipv4, ipv6 []string, off bool) string {
+// intro is what it says of itself, as comments, and scope the IP set's if it
+// isn't given one.
+func wafScript(intro, scope string, ipv4, ipv6 []string, off bool) string {
 	file := wafScriptFile
 	none, all := "add to", "All of them are in $name already"
 	pick := shNew + "\ncat \"$dir/now\" \"$dir/add\" | sort -u > \"$dir/after\""
@@ -130,6 +132,9 @@ func wafScript(intro string, ipv4, ipv6 []string, off bool) string {
 #
 # Usage: sh ` + file + ` [--yes] IP_SET_NAME IP_SET_ID [REGIONAL|CLOUDFRONT]
 #
+# Without a scope it takes ` + scope + `: CLOUDFRONT is for CloudFront,
+# REGIONAL for load balancers, API Gateway and the like.
+#
 # It reads the IP set with the AWS CLI, shows what it would change and asks
 # before it changes anything (--yes: don't ask). Your AWS credentials need
 # wafv2:GetIPSet and wafv2:UpdateIPSet on the IP set.
@@ -137,7 +142,7 @@ func wafScript(intro string, ipv4, ipv6 []string, off bool) string {
   echo "usage: sh $0 [--yes] IP_SET_NAME IP_SET_ID [REGIONAL|CLOUDFRONT]" >&2
   exit 2
 fi
-name=$1 id=$2 scope=${3:-REGIONAL}
+name=$1 id=$2 scope=${3:-` + scope + `}
 region=
 case $scope in
   REGIONAL) ;;

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,8 +21,23 @@ import (
 // WAF IP set takes.
 const MaxBlocklist = 10000
 
-// IPSetName is the name the IP set JSON gives a new IP set.
+// IPSetName is the name the IP set JSON gives a new IP set, with -ipv4 or
+// -ipv6 after it.
 const IPSetName = "local-athena-blocklist"
+
+// BlocklistRequest is what to make a block list of: the suspicious clients of
+// a dashboard's range and filters, or a network.
+type BlocklistRequest struct {
+	DashboardRequest
+	// Scope is what an IP set is for: regional (load balancers, API Gateway
+	// and the like) or cloudfront; "" is as the logs are.
+	Scope string `json:"scope"`
+	// Network is one to block instead: all of it if Whole, only those in it
+	// that acted together if not; nil is all of it where nobody else in it
+	// was seen (blocknet.go).
+	Network string `json:"network"`
+	Whole   *bool  `json:"whole"`
+}
 
 // Blocklist is a dashboard range's suspicious clients, or the reported
 // addresses that attacked again (cameback.go), as addresses to block, with
@@ -39,9 +55,14 @@ type Blocklist struct {
 	IPv6     []string `json:"ipv6"` // 2001:db8::1/128
 	// Scanners are those that get files for the network too, as they were
 	// turned away there: a WAF sees no port scan.
-	Scanners []string        `json:"scanners"`
-	Skipped  []SkippedClient `json:"skipped"`
-	Files    []BlocklistFile `json:"files"`
+	Scanners []string `json:"scanners"`
+	// Scope is the one of the IP set files, REGIONAL or CLOUDFRONT; "" where
+	// there are none.
+	Scope string `json:"scope,omitempty"`
+	// Network is the one that is blocked, if one was asked for.
+	Network *BlockedNetwork `json:"network,omitempty"`
+	Skipped []SkippedClient `json:"skipped"`
+	Files   []BlocklistFile `json:"files"`
 	// Steps are what to do with the files, and Notes what to know first.
 	Steps []BlockStep `json:"steps"`
 	Notes []string    `json:"notes"`
@@ -124,7 +145,7 @@ func (e *Engine) BlockTables() (b BlockTables) {
 // BlockFiles are the names of a blocklist's files that have its addresses
 // in them, whichever of them one makes.
 func BlockFiles() []string {
-	return []string{IPSetName + "-ipv4.json", IPSetName + "-ipv6.json", wafScriptFile, firewallJSONFile, firewallScriptFile, aclScriptFile}
+	return []string{IPSetName + "-ipv4.json", IPSetName + "-ipv6.json", wafScriptFile, firewallJSONFile, firewallScriptFile, aclScriptFile, terraformFile}
 }
 
 // What a private address is told by the list it is left off.
@@ -133,14 +154,47 @@ const (
 	ownScans    = "one of your own, so find out why it scans rather than block it"
 )
 
+// wafScope is the scope asked for as AWS writes it, or auto if none is.
+func wafScope(asked, auto string) (string, error) {
+	switch s := strings.ToUpper(strings.TrimSpace(asked)); s {
+	case "":
+		return auto, nil
+	case wafRegional, wafCloudFront:
+		return s, nil
+	}
+	return "", errors.New("the scope of an IP set is regional (for load balancers, API Gateway and the like) or cloudfront")
+}
+
+// scopeOf is the scope of what tables of requests are logs of.
+func scopeOf(tables ...*tableSet) string {
+	scope := wafRegional
+	for _, t := range tables {
+		if t.format.Dash == nil {
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(t.format.Name), "cloudfront") {
+			return wafRegional
+		}
+		scope = wafCloudFront
+	}
+	return scope
+}
+
 // Blocklist runs the suspicious clients query over req's range and
 // filters, without the panel's limit of 15, and makes the files to block
 // them with. In logs of connections it is those who scan for open ports
-// (scanBlocklist).
-func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklist, error) {
-	sc, err := e.scope(ctx, req)
+// (scanBlocklist), and with a network, that one (blockNetwork).
+func (e *Engine) Blocklist(ctx context.Context, req BlocklistRequest) (*Blocklist, error) {
+	sc, err := e.scope(ctx, req.DashboardRequest)
 	if err != nil {
 		return nil, err
+	}
+	scope, err := wafScope(req.Scope, scopeOf(sc.tbl))
+	if err != nil {
+		return nil, err
+	}
+	if req.Network != "" {
+		return e.blockNetwork(ctx, sc, req, scope)
 	}
 	if sc.spec == nil {
 		if _, ok := flowLogs[strings.ToLower(sc.tbl.format.Name)]; ok {
@@ -152,17 +206,7 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	if err != nil {
 		return nil, err
 	}
-	o := e.suspectOpts(true, MaxBlocklist+1)
-	o.allow = allow
-	o.taking(e, sc.tbl)
-	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
-	where := strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")
-	// The format's fields first, the range and filters last, so a filter
-	// value is never read as a placeholder.
-	q := e.securityFields(sc.tbl).Replace(suspectsSQL(o))
-	q = strings.NewReplacer("{t}", sc.tbl.name, "{from}", tsLiteral(sc.from), "{to}", tsLiteral(sc.to),
-		"{where}", where).Replace(q)
-	res, err := e.Query(ctx, q, MaxBlocklist+1, "")
+	res, clientCol, err := e.allSuspects(ctx, sc, allow)
 	if err != nil {
 		return nil, err
 	}
@@ -174,15 +218,6 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 	}
 	b.Suspects = len(rows)
 
-	clientCol := -1
-	for i, c := range res.Columns {
-		if c == "client_ip" {
-			clientCol = i
-		}
-	}
-	if clientCol < 0 {
-		return nil, fmt.Errorf("the suspicious clients query has no client_ip column")
-	}
 	m := e.blockMaker(b, allow, ownRequests)
 	if err := m.head(res.Columns...); err != nil {
 		return nil, err
@@ -200,12 +235,39 @@ func (e *Engine) Blocklist(ctx context.Context, req DashboardRequest) (*Blocklis
 		evidence: "local-athena-suspects.csv",
 		what:     "Evidence: every suspicious client, why it was flagged, and whether it is on the blocklist",
 		desc:     blockDescription("Suspicious clients", b.Table, sc.from, sc.to),
+		scope:    scope,
 		who:      "suspicious clients' addresses",
 		from:     "from " + blockRange(b.Table, sc.from, sc.to),
 		warn: `these clients are leads,
 # not verdicts. Blocking a shared address (a corporate proxy, a NAT, a mobile
 # carrier) blocks everyone behind it.`,
 	})
+}
+
+// allSuspects is every suspicious client in a scope, up to one more than a
+// block list holds, and which column has the address.
+func (e *Engine) allSuspects(ctx context.Context, sc *dashScope, allow *allowlist.List) (*Result, int, error) {
+	o := e.suspectOpts(true, MaxBlocklist+1)
+	o.allow = allow
+	o.taking(e, sc.tbl)
+	res, err := e.Query(ctx, e.inScope(sc, suspectsSQL(o)), MaxBlocklist+1, "")
+	if err != nil {
+		return nil, 0, err
+	}
+	i := slices.Index(res.Columns, "client_ip")
+	if i < 0 {
+		return nil, 0, errors.New("the suspicious clients query has no client_ip column")
+	}
+	return res, i, nil
+}
+
+// inScope is a security panel's query over a scope's range and filters.
+func (e *Engine) inScope(sc *dashScope, q string) string {
+	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
+	// The format's fields first, the range and filters last, so a filter
+	// value is never read as a placeholder.
+	return strings.NewReplacer("{t}", sc.tbl.name, "{from}", tsLiteral(sc.from), "{to}", tsLiteral(sc.to),
+		"{where}", strings.Join(append([]string{inRange}, sc.conds...), "\n  AND ")).Replace(e.securityFields(sc.tbl).Replace(q))
 }
 
 // scanCols are the port scans panel's columns, as evidence.
@@ -257,7 +319,6 @@ func (e *Engine) scanBlocklist(ctx context.Context, sc *dashScope) (*Blocklist, 
 		desc:     blockDescription("Port scanners", b.Table, sc.from, sc.to),
 		who:      "addresses that scanned for open ports",
 		from:     "from " + blockRange(b.Table, sc.from, sc.to),
-		noWAF:    true,
 		warn: `an address can be
 # somebody else's after a while, and a shared one (a NAT, a mobile carrier)
 # has others behind it.`,
@@ -304,7 +365,7 @@ type blockWords struct {
 	// The scripts' first comment: whose addresses, from which logs, and what
 	// to think of before blocking them, after a colon.
 	who, from, warn string
-	noWAF           bool // no files for the WAF, which can't see them
+	scope           string // the IP set's; "" for no files for the WAF, which can't see them
 }
 
 // intro is a script's first comment: it adds to a thing in AWS.
@@ -377,12 +438,25 @@ func (m *blockMaker) files(w blockWords) error {
 		return err
 	}
 	b.Files = append(b.Files, BlocklistFile{Name: w.evidence, Type: "text/csv", What: w.what, Text: m.buf.String()})
-	if !w.noWAF {
+	if w.scope != "" {
 		if err := b.wafFiles(w); err != nil {
 			return err
 		}
 	}
-	return b.networkFiles(w)
+	if err := b.networkFiles(w); err != nil {
+		return err
+	}
+	b.terraform(w)
+	return nil
+}
+
+// those names the addresses of an IP set: how many there are, or the
+// network that is all of it.
+func (b *Blocklist) those(version string, addrs []string) string {
+	if b.Network != nil && b.Network.Whole {
+		return b.Network.Network
+	}
+	return "the " + counted(int64(len(addrs)), version+" address", version+" addresses")
 }
 
 // wafFiles are for an AWS WAF IP set.
@@ -395,26 +469,30 @@ func (b *Blocklist) wafFiles(w blockWords) error {
 		if len(v.addrs) == 0 {
 			continue
 		}
-		j, err := ipSetJSON(v.version, w.desc, v.addrs)
+		// The two are sets of their own, and AWS WAF takes a name once.
+		j, err := ipSetJSON(IPSetName+"-"+v.suffix, w.scope, v.version, w.desc, v.addrs)
 		if err != nil {
 			return err
 		}
 		name := IPSetName + "-" + v.suffix + ".json"
 		b.Files = append(b.Files, BlocklistFile{Name: name, Type: "application/json",
-			What: fmt.Sprintf("A new WAF IP set of the %s, for aws wafv2 create-ip-set --cli-input-json", counted(int64(len(v.addrs)), v.label+" address", v.label+" addresses")),
+			What: fmt.Sprintf("A new WAF IP set of %s, for aws wafv2 create-ip-set --cli-input-json", b.those(v.label, v.addrs)),
 			Text: string(j)})
-		create = append(create, "aws wafv2 create-ip-set --cli-input-json file://"+name)
+		create = append(create, "aws wafv2 create-ip-set "+map[bool]string{true: "--region us-east-1 "}[w.scope == wafCloudFront]+"--cli-input-json file://"+name)
 	}
 	if len(create) == 0 {
 		return nil
 	}
+	b.Scope = w.scope
 	b.Files = append(b.Files, BlocklistFile{Name: wafScriptFile, Type: "text/x-shellscript",
 		What: "Adds them to an IP set you have, keeping what is in it; it asks first",
-		Text: wafScript(w.intro("an AWS WAF IP set"), b.IPv4, b.IPv6, false)})
+		Text: wafScript(w.intro("an AWS WAF IP set"), w.scope, b.IPv4, b.IPv6, false)})
 	b.Steps = append(b.Steps,
 		BlockStep{"A new IP set; then block it with a rule in your web ACL", create},
-		BlockStep{"Or add them to an IP set you have (it shows the change and asks first)", []string{"sh " + wafScriptFile + " IP_SET_NAME IP_SET_ID REGIONAL"}})
-	b.Notes = append(b.Notes, "The IP set JSON is for load balancers (REGIONAL): for CloudFront, change Scope to CLOUDFRONT and add --region us-east-1.")
+		BlockStep{"Or add them to an IP set you have (it shows the change and asks first)", []string{"sh " + wafScriptFile + " IP_SET_NAME IP_SET_ID " + w.scope}})
+	b.Notes = append(b.Notes, map[string]string{
+		wafRegional:   "The IP sets are for load balancers, API Gateway and the like (scope REGIONAL), in the region the AWS CLI is set to. CloudFront's web ACLs only take those of the scope CLOUDFRONT.",
+		wafCloudFront: "The IP sets are for CloudFront (scope CLOUDFRONT), which has them in us-east-1 wherever you are. The web ACLs of load balancers and API Gateway only take those of the scope REGIONAL."}[w.scope])
 	return nil
 }
 
@@ -461,15 +539,16 @@ func blockDescription(who, table string, from, to time.Time) string {
 }
 
 // ipSetJSON is the input of aws wafv2 create-ip-set, for --cli-input-json.
-// The scope is REGIONAL (load balancers); CLOUDFRONT needs us-east-1.
-func ipSetJSON(version, desc string, addrs []string) ([]byte, error) {
+// The scope is REGIONAL (load balancers) or CLOUDFRONT, which needs
+// us-east-1.
+func ipSetJSON(name, scope, version, desc string, addrs []string) ([]byte, error) {
 	j, err := json.MarshalIndent(struct {
 		Name             string
 		Scope            string
 		Description      string
 		IPAddressVersion string
 		Addresses        []string
-	}{IPSetName, "REGIONAL", desc, version, addrs}, "", "  ")
+	}{name, scope, desc, version, addrs}, "", "  ")
 	if err != nil {
 		return nil, err
 	}

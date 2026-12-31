@@ -242,7 +242,12 @@ func (d *Digest) cameBackLines() (out []string) {
 
 // ReportedBlocklist makes the files to block the addresses with that were
 // reported and attacked again since, those AbuseSentList says are back.
-func (e *Engine) ReportedBlocklist(ctx context.Context) (*Blocklist, error) {
+// scope is the IP set's (BlocklistRequest).
+func (e *Engine) ReportedBlocklist(ctx context.Context, scope string) (*Blocklist, error) {
+	scope, err := wafScope(scope, scopeOf(e.tablesNow()...))
+	if err != nil {
+		return nil, err
+	}
 	allow, err := e.blockAllow()
 	if err != nil {
 		return nil, err
@@ -288,6 +293,7 @@ func (e *Engine) ReportedBlocklist(ctx context.Context) (*Blocklist, error) {
 	return b, m.files(blockWords{
 		evidence: "local-athena-reported.csv",
 		what:     "Evidence: every reported address that attacked again, what it did since the report, and whether it is on the blocklist",
+		scope:    scope,
 		desc:     "Reported addresses that attacked again, up to " + blockTime(until) + ", from local-athena",
 		who:      "addresses that attacked again after an abuse report on them",
 		from:     "from logs up to " + blockTime(until),

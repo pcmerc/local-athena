@@ -31,16 +31,24 @@ One of these at a time:
   --scanners          who scans for open ports in VPC, Transit Gateway or
                       Network Firewall logs: a firewall rule group, and deny
                       rules for a network ACL (the WAF never sees them)
+  --network NET       those in this network that did a little each, such as one
+                      the dashboard's Groups acting together names; it says who
+                      else in it visits, and --whole blocks all of it
   --reported          the addresses you reported that attacked again since
   --bots              a WAF rule on the TLS fingerprints of bots that change
                       address, from the WAF's logs; --fingerprint picks which
   --rate-limit PAGE   a WAF rule on how often one address may ask for a page,
                       worked out from what normal ones do; auto picks the page
                       that suspicious clients ask for most
-  --unblock FILE      which addresses on a block list you have in AWS weren't
-                      seen for 30 days (--days), and what takes them off. FILE
-                      is what the AWS CLI prints of it, or - for stdin:
+  --check FILE        whether a block list you have in AWS works: who on it still
+                      gets through, and what let them in
+  --unblock FILE      which addresses on it weren't seen for 30 days (--days),
+                      and what takes them off
+
+FILE is what the AWS CLI prints of the list, a Terraform file with it, just
+the addresses, or - for stdin:
     aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL
+    aws wafv2 get-ip-set --name NAME --id ID --scope CLOUDFRONT --region us-east-1
     aws network-firewall describe-rule-group --type STATEFUL --rule-group-name local-athena-blocklist
     aws ec2 describe-network-acls --network-acl-ids ID
 
@@ -48,7 +56,10 @@ The addresses, or the rule, go to stdout, and all else to stderr. --out names
 a folder for the files, with the evidence and the scripts, which show the
 change and ask before they make it; only you can read a new one, as the
 evidence has what the logs do, such as paths. The rules only count, and turn
-nobody away, until you change them in AWS.
+nobody away, until you change them in AWS. Each comes for Terraform too, for
+those who have their web ACL or firewall in it: use that instead of the scripts.
+The files for AWS WAF are for CloudFront where the logs are its, and for load
+balancers where not, unless --scope says.
 
 The range is the last 24 hours of the logs unless --last, or --from and --to,
 say otherwise, and --filter narrows it as the dashboard does. Whom the
@@ -57,9 +68,11 @@ allowlist covers, known crawlers and your own addresses are left out.
 Examples:
   local-athena block ./logs --out blocks/
   local-athena block ./logs --last 7d --filter path=/login --out blocks/
+  local-athena block ./logs --network 198.51.100.0/24 --out blocks/
   local-athena block ./flow-logs --scanners --last 7d --out blocks/
   local-athena block ./waf-logs --bots > rule.json
   local-athena block ./logs --rate-limit /login --last 7d --out blocks/
+  aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL | local-athena block ./logs --check - --last 1h
   aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL | local-athena block ./logs --unblock - --days 30 --out blocks/
 
 Flags:
@@ -78,6 +91,10 @@ func (c *cli) blockFlags(fs *flag.FlagSet) {
 	fs.Int64Var(&c.rateRequests, "requests", 0, "with --rate-limit: the most requests in the window (default: worked out from the logs)")
 	fs.StringVar(&c.rateWindow, "window", "", "with --rate-limit: how `long` it counts over, 1m, 2m, 5m or 10m (default 5m)")
 	fs.StringVar(&c.rateBy, "by", "", "with --rate-limit: count by address (the default) or, in the WAF's logs, by `what`: fingerprint")
+	fs.StringVar(&c.blockNet, "network", "", "those in this `network`, such as 198.51.100.0/24, that acted together, and who else in it visits")
+	fs.BoolVar(&c.blockWhole, "whole", false, "with --network: block all of it")
+	fs.StringVar(&c.blockScope, "scope", "", "`what` the AWS WAF files are for: regional (load balancers, API Gateway and the like) or cloudfront (default: as the logs are)")
+	fs.StringVar(&c.checkList, "check", "", "a `file` with a block list you have in AWS, or - for stdin: say who on it still gets through, and why")
 	fs.StringVar(&c.unblock, "unblock", "", "a `file` with a block list you have in AWS, or - for stdin: say who on it went quiet, and make what takes them off")
 	fs.IntVar(&c.unblockDays, "days", engine.UnblockDays, "with --unblock: how many `days` without a trace make an address quiet")
 	fs.StringVar(&c.replayFrom, "from", "", "the range's start, a UTC `time` such as 2026-12-10T14:00Z (with --to)")
@@ -96,6 +113,8 @@ const (
 	blockBots     = "a rule on bots' fingerprints"
 	blockRate     = "a rate limit"
 	blockOff      = "what takes quiet ones off"
+	blockChecked  = "a check of a block"
+	blockNet      = "clients acting together"
 )
 
 // blockWhat is which of them the flags ask for; the error is for several.
@@ -105,7 +124,8 @@ func (c cli) blockWhat() (string, error) {
 		on         bool
 		flag, what string
 	}{{c.blockScanners, "--scanners", blockScans}, {c.blockReported, "--reported", blockReported}, {c.blockBots || len(c.blockPrints) > 0, "--bots", blockBots},
-		{c.ratePage != "", "--rate-limit", blockRate}, {c.unblock != "", "--unblock", blockOff}} {
+		{c.ratePage != "", "--rate-limit", blockRate}, {c.unblock != "", "--unblock", blockOff},
+		{c.checkList != "", "--check", blockChecked}, {c.blockNet != "", "--network", blockNet}} {
 		if f.on {
 			what, flags = f.what, append(flags, f.flag)
 		}
@@ -149,6 +169,15 @@ func checkBlock(c *cli, in io.Reader) error {
 	if len(c.reportTables()) > 1 {
 		return errors.New("--tables: a block list is made from one table: give one")
 	}
+	if c.blockWhole && what != blockNet {
+		return errors.New("--whole is for --network")
+	}
+	if c.blockScope != "" && what != blockSuspects && what != blockNet && what != blockReported {
+		return errors.New("--scope is for the addresses of an AWS WAF IP set: the suspicious clients, --network and --reported")
+	}
+	if what == blockChecked && (len(c.replayFilter) > 0 || c.tablesOnly != "") {
+		return errors.New("--check looks for the addresses in every log: leave out --filter and --tables")
+	}
 	if (what == blockOff || what == blockReported) && (c.replayFrom != "" || c.replayTo != "" || c.replayLast != "" || len(c.replayFilter) > 0 || c.tablesOnly != "") {
 		return errors.New("--unblock and --reported look in all of the logs: leave out --from, --to, --last, --filter and --tables")
 	}
@@ -158,36 +187,42 @@ func checkBlock(c *cli, in io.Reader) error {
 		}
 	}
 	if what != blockOff {
-		_, err := blockRequest(*c)
-		return err
+		if _, err := blockRequest(*c); err != nil {
+			return err
+		}
 	}
-	if c.unblockDays < 1 {
+	switch {
+	case what == blockChecked:
+		c.blockList, err = readBlockList("--check", c.checkList, in)
+	case what != blockOff:
+	case c.unblockDays < 1:
 		return errors.New("--days: give one or more")
+	default:
+		c.blockList, err = readBlockList("--unblock", c.unblock, in)
 	}
-	c.unblockList, err = readBlockList(c.unblock, in)
 	return err
 }
 
 // readBlockList reads the block list in the file at path, or from in if that
-// is -.
-func readBlockList(path string, in io.Reader) (string, error) {
+// is -. flag is what names it.
+func readBlockList(flag, path string, in io.Reader) (string, error) {
 	if path != "-" {
 		f, err := os.Open(path)
 		if err != nil {
-			return "", fmt.Errorf("--unblock: %w", err)
+			return "", fmt.Errorf("%s: %w", flag, err)
 		}
 		defer f.Close()
 		in = f
 	}
 	b, err := io.ReadAll(io.LimitReader(in, maxBlockListFile+1))
 	if err != nil {
-		return "", fmt.Errorf("--unblock: %w", err)
+		return "", fmt.Errorf("%s: %w", flag, err)
 	}
 	if len(b) > maxBlockListFile {
-		return "", errors.New("--unblock: that is over 1 MB, more than a block list")
+		return "", errors.New(flag + ": that is over 1 MB, more than a block list")
 	}
 	if err := engine.CheckBlocked(string(b)); err != nil {
-		return "", fmt.Errorf("--unblock: %w", err)
+		return "", fmt.Errorf("%s: %w", flag, err)
 	}
 	return string(b), nil
 }
@@ -282,13 +317,23 @@ func runBlock(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 	}
 	switch what {
 	case blockOff:
-		u, err := e.Unblock(ctx, engine.UnblockRequest{List: c.unblockList, Days: c.unblockDays})
+		u, err := e.Unblock(ctx, engine.UnblockRequest{List: c.blockList, Days: c.unblockDays})
 		if err != nil {
 			return err
 		}
 		return c.putUnblock(w, u)
+	case blockChecked:
+		r, err := blockRequest(c)
+		if err != nil {
+			return err
+		}
+		b, err := e.BlockCheck(ctx, engine.BlockCheckRequest{List: c.blockList, Last: r.Last, From: r.From, To: r.To})
+		if err != nil {
+			return err
+		}
+		return c.putCheck(w, b)
 	case blockReported:
-		b, err := e.ReportedBlocklist(ctx)
+		b, err := e.ReportedBlocklist(ctx, c.blockScope)
 		if err != nil {
 			return err
 		}
@@ -318,7 +363,11 @@ func runBlock(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 		return err
 	}
 	req.Table = table
-	b, err := e.Blocklist(ctx, req)
+	ask := engine.BlocklistRequest{DashboardRequest: req, Scope: c.blockScope, Network: c.blockNet}
+	if c.blockNet != "" {
+		ask.Whole = &c.blockWhole
+	}
+	b, err := e.Blocklist(ctx, ask)
 	if err != nil {
 		return err
 	}
@@ -330,17 +379,24 @@ func (c cli) putBlocklist(w io.Writer, b *engine.Blocklist, what string) error {
 		return blockJSON(w, b)
 	}
 	n := len(b.IPv4) + len(b.IPv6)
+	if b.Network != nil {
+		c.sayNetwork(b)
+	}
 	in := "that attacked again since"
 	if b.Table != "" {
 		in = "in " + termsafe.Line(b.Table) + ", " + blockSpan(b.From, b.To)
 	}
-	if b.Suspects == 0 {
+	if b.Suspects == 0 && (b.Network == nil || !b.Network.Whole) {
 		eprintf("There are no %s %s: nobody to block.\n", what, in)
 		return nil
 	}
 	switch {
+	case b.Network != nil && b.Network.Whole:
+		eprintf("All of %s is blocked by these.\n", b.Network.Network)
+	case b.Network != nil && n == b.Suspects:
+		eprintf("The list is of those that acted: %s.\n", humanAddresses(n))
 	case b.Suspects == 1:
-		one := map[string]string{blockSuspects: "suspicious client", blockScans: "port scanner", blockReported: "reported address"}[what]
+		one := map[string]string{blockSuspects: "suspicious client", blockScans: "port scanner", blockReported: "reported address", blockNet: "client acting together"}[what]
 		eprintf("There is one %s %s: it %s be blocked by address.\n", one, in, map[bool]string{true: "can", false: "can't"}[n == 1])
 	case n == b.Suspects:
 		eprintf("All %s %s %s can be blocked.\n", humanInt(int64(n)), what, in)
@@ -363,6 +419,92 @@ func (c cli) putBlocklist(w io.Writer, b *engine.Blocklist, what string) error {
 		eprintln("These are leads, not verdicts: look at the evidence before you block anyone. Blocking a shared address (a company proxy, a NAT, a mobile carrier) blocks everyone behind it.")
 	}
 	return c.putFiles(w, slices.Concat(b.IPv4, b.IPv6), b.Files, b.Steps, b.Notes, engine.BlockFiles())
+}
+
+// sayNetwork says who is in the network to block.
+func (c cli) sayNetwork(b *engine.Blocklist) {
+	n := b.Network
+	eprintf("In %s, %s acted together or %s suspicious alone in %s, %s.\n", n.Network, humanAddresses(n.Acting), map[bool]string{true: "was", false: "were"}[n.Acting == 1], termsafe.Line(b.Table), blockSpan(b.From, b.To))
+	since := strings.SplitN(blockMoment(n.Since), " ", 2)[0]
+	if n.Others == 0 {
+		eprintf("Nobody else from it was seen since %s, when these logs start.\n", since)
+	} else {
+		eprintf("%s of it %s seen in any of the logs since %s, with %s, and did nothing of that kind in that table and range: they can be people in the same office, clinic or mobile network.\n", plural(n.Others, "other"), map[bool]string{true: "was", false: "were"}[n.Others == 1], since, humanRequests(n.Requests))
+	}
+	for i, x := range n.Clients {
+		if i == 20 {
+			eprintf("  and %s more, listed in the evidence\n", humanInt(int64(n.Acting+n.Others-i)))
+			break
+		}
+		what := x.What
+		if what == "" {
+			what = "nothing of that kind"
+		}
+		eprintf("  %-15s  %s: %s, %s answered, the last at %s\n", termsafe.Line(x.Client), termsafe.Line(what), humanRequests(x.Requests), humanInt(x.Answered), x.Last.UTC().Format("2006-01-02 15:04"))
+	}
+	switch {
+	case n.WhyNot != "":
+		eprintf("It can't be blocked whole: %s.\n", termsafe.Line(n.WhyNot))
+	case !n.Whole:
+		eprintln("--whole blocks all of it, also the addresses that weren't seen yet.")
+	}
+}
+
+// putCheck says who on a block list still gets through: their addresses go
+// to w, or the evidence to --out's folder.
+func (c cli) putCheck(w io.Writer, b *engine.BlockCheck) error {
+	if c.format == "json" {
+		return blockJSON(w, b)
+	}
+	was := func(n int) string { return map[bool]string{true: "was", false: "were"}[n == 1] }
+	eprintf("Of the %s on the list, %s: %s still got through, %s %s stopped, %s %sn't seen.\n", humanAddresses(len(b.Addresses)), blockSpan(b.From, b.To),
+		humanInt(int64(b.Through)), humanInt(int64(b.Stopped)), was(b.Stopped), humanInt(int64(b.Unseen)), was(b.Unseen))
+	if b.Unread > 0 {
+		eprintf("%s on it look like addresses and can't be read as one.\n", plural(b.Unread, "word"))
+	}
+	var open []string
+	for _, a := range b.Addresses {
+		if a.State != engine.BlockOpen {
+			continue
+		}
+		if open = append(open, a.Address); len(open) > 20 {
+			continue
+		}
+		eprintf("  %s\n", termsafe.Line(a.Address))
+		for _, p := range a.Seen {
+			where := p.Table
+			if p.Where != "" {
+				where += ", " + p.Where
+			}
+			last := ""
+			if p.LastThrough != nil {
+				last = ", the last at " + p.LastThrough.UTC().Format("2006-01-02 15:04") + " UTC"
+			}
+			if p.Clients > 1 {
+				last += fmt.Sprintf(", from %s of the %s seen", humanInt(int64(p.Open)), humanAddresses(p.Clients))
+			}
+			eprintf("    %s: %s let in%s; %s stopped\n", termsafe.Line(where), humanInt(p.Through), last, humanInt(p.Stopped))
+			for _, y := range p.Why {
+				eprintf("      %s\n", termsafe.Line(y))
+			}
+		}
+	}
+	if n := len(open) - 20; n > 0 {
+		eprintf("  and %s more, listed in the evidence\n", humanInt(int64(n)))
+	}
+	if len(b.Fixes) > 0 {
+		eprintln("What to look at in AWS:")
+		for _, f := range b.Fixes {
+			eprintf("- %s\n", termsafe.Line(f))
+		}
+		eprintln("")
+	}
+	if c.replayOut == "" { // with it, putFiles does
+		for _, n := range b.Notes {
+			eprintf("- %s\n", termsafe.Line(n))
+		}
+	}
+	return c.putFiles(w, open, b.Files, nil, b.Notes, nil)
 }
 
 func (c cli) putUnblock(w io.Writer, u *engine.Unblock) error {
@@ -450,12 +592,15 @@ func (c cli) saveFiles(w io.Writer, files []engine.BlocklistFile) error {
 	return nil
 }
 
-// putRule prints a rule, or writes it to --out's folder.
-func (c cli) putRule(w io.Writer, f *engine.BlocklistFile) error {
+// putRule prints a rule, or writes it and the same for Terraform to --out's
+// folder.
+func (c cli) putRule(w io.Writer, f, tf *engine.BlocklistFile) error {
 	if c.replayOut != "" {
-		file := *f
-		file.What = "The rule, for the JSON editor of a web ACL's rules in the AWS console"
-		return c.saveFiles(w, []engine.BlocklistFile{file})
+		files := []engine.BlocklistFile{*f, *tf}
+		for i := range files {
+			files[i].What = strings.ToUpper(files[i].What[:1]) + files[i].What[1:]
+		}
+		return c.saveFiles(w, files)
 	}
 	text := []byte(strings.TrimRight(f.Text, "\n") + "\n")
 	if f, ok := w.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
@@ -604,7 +749,7 @@ func (c cli) blockBotRule(ctx context.Context, w io.Writer, e *engine.Engine, ta
 	if ja3 {
 		eprintln("- One is a JA3, from logs that have no JA4. A Chrome browser's JA3 is a new one for each connection, so a rule on it catches nobody twice.")
 	}
-	if err := c.putRule(w, r.File); err != nil {
+	if err := c.putRule(w, r.File, r.Terraform); err != nil {
 		return err
 	}
 	acls := ""
@@ -682,7 +827,7 @@ func (c cli) putRate(w io.Writer, r *engine.RateLimit) error {
 	if r.File == nil {
 		return errors.New("there is no rule for it: " + termsafe.Line(r.NoFile))
 	}
-	if err := c.putRule(w, r.File); err != nil {
+	if err := c.putRule(w, r.File, r.Terraform); err != nil {
 		return err
 	}
 	of := "of the " + r.WhereWhat + " " + blockWhere(r.Where)

@@ -2221,8 +2221,9 @@ It opens on the **Dashboard**, built for "what just happened?":
   [risk score](#risk-scores-and-repeat-offenders) from 0 to 100, highest first.
   These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client. **Block…** turns
-  them into files for an AWS WAF IP set, and **Unblock…** says who on a list you
-  have has gone quiet; see
+  them into files for an AWS WAF IP set, and **Check a block…** says who on a list
+  you have [still gets through](#checking-that-a-block-works), or
+  [has gone quiet](#taking-addresses-off-again); see
   [Blocking suspicious clients](#blocking-suspicious-clients). **Rate limit…**
   works out [a limit for a page](#a-rate-limit-for-one-page) that bots hammer.
   **Whois** on a row says who holds the address; see
@@ -3972,8 +3973,10 @@ passwords or probed, writes [one mail on all of
 them](#reporting-a-client-to-its-network) to whoever holds it.
 
 An office, a clinic or a mobile carrier can have many people behind one network,
-so a group isn't among the suspicious clients and the blocklist doesn't take it
-in. Look at it first. Bots spread over many networks that share a common
+so a group isn't among the suspicious clients and their blocklist doesn't take it
+in. Look at it first: **Block…** on a network says who else in it visits you, and
+makes files to [block all of it, or only those that
+acted](#blocking-a-network). Bots spread over many networks that share a common
 browser's user agent, and only read pages, can't be told from people here.
 
 In SQL, two functions do the grouping:
@@ -4040,7 +4043,8 @@ begin with (10 at most), whichever address they come from:
    else turned away, from how many addresses, and how many of those are on your
    allowlist or a known crawler's. A rule matches those too.
 2. In the AWS console, add a rule of your own to the web ACL with the JSON
-   editor, and paste it. local-athena never calls AWS. Put it before your other
+   editor, and paste it. local-athena never calls AWS. If you have the web ACL in
+   Terraform, **For Terraform** saves the same rule for its file. Put it before your other
    rules: one that lets a request in or stops it keeps those after it from
    counting it.
 3. It only **counts**. After a day or so, pick the rule by its name in *What COUNT
@@ -4123,7 +4127,8 @@ less than 10.
    for that one, [count by fingerprint](#counting-by-fingerprint), use the rule on its
    [fingerprint](#bots-that-change-address), or *Challenge*.
 2. In the AWS console, add a rule of your own to the web ACL with the JSON editor, and
-   paste it, before your other rules. local-athena never calls AWS.
+   paste it, before your other rules. local-athena never calls AWS. If you have the web
+   ACL in Terraform, **For Terraform** saves the same rule for its file.
 3. It only **counts**. After a few days, pick the rule by its name in *What COUNT rules
    would block* on the WAF board, and see who it would have turned away.
 4. If nobody you want is among them, change its action to *Block*, or, for a page
@@ -5115,7 +5120,9 @@ suspicious clients in the range and filters on show (all of them, up to
 10,000, not just the 15 the panel lists). **Block…** in
 [Reports sent](#reporting-a-client-to-its-network) makes the same from every address you
 reported that attacked again, whatever the range. [Port scanners](#port-scanners) have
-their own, addresses that went quiet [come off again](#taking-addresses-off-again), and
+their own, as has [a network](#blocking-a-network) whose addresses act together. Once a
+list is in AWS, **Check a block…** says [whether it works](#checking-that-a-block-works)
+and who on it [can come off again](#taking-addresses-off-again).
 [`local-athena block`](#block-lists-from-the-terminal) does it all without a browser.
 
 | File | What it is |
@@ -5123,6 +5130,7 @@ their own, addresses that went quiet [come off again](#taking-addresses-off-agai
 | `local-athena-suspects.csv` | The evidence: every suspicious client, why it was flagged, its requests, busiest minute, 4xx share, WAF blocks, when it was first and last seen, and whether it is on the blocklist. From Reports sent it is `local-athena-reported.csv`: each address, when and to whom you reported it, and what it did since |
 | `local-athena-blocklist-ipv4.json` (and `-ipv6`) | A new WAF IP set of the addresses, as `aws wafv2 create-ip-set` takes it |
 | `local-athena-blocklist.sh` | A script that adds the addresses to an IP set you have |
+| `local-athena-blocklist.tf` | The IP sets [for Terraform](#with-terraform), instead of the other two |
 
 local-athena never calls AWS: you look at the evidence, then run the
 commands yourself. To make a new IP set:
@@ -5132,8 +5140,12 @@ aws wafv2 create-ip-set --cli-input-json file://local-athena-blocklist-ipv4.json
 ```
 
 then add a rule to your web ACL that blocks requests from it (an IP set
-reference statement). The JSON is for load balancers (`REGIONAL`); for
-CloudFront, change `Scope` to `CLOUDFRONT` and add `--region us-east-1`.
+reference statement).
+
+AWS WAF keeps what is for CloudFront apart. From CloudFront's logs the files are for it
+(scope `CLOUDFRONT`, and the commands have `--region us-east-1`); from any others they are
+for load balancers, API Gateway and the like (`REGIONAL`). *The AWS WAF files are for*, in
+the dialog, switches between the two.
 
 To add the addresses to an IP set you already have:
 
@@ -5186,19 +5198,68 @@ the ports that are open, too.
 - Its rules go before yours, in numbers that are free: the lowest number decides.
 - An address of your own network isn't blocked: find out why it scans.
 
+`local-athena-blocklist.tf` has the rule group [for Terraform](#with-terraform).
+
 The scripts read what is there with the AWS CLI, show what they would change, and ask.
 They need `network-firewall:DescribeRuleGroup` and `UpdateRuleGroup`, or
 `ec2:DescribeNetworkAcls` and `CreateNetworkAclEntry`.
 
-#### Taking addresses off again
+#### Blocking a network
 
-An address can be somebody else's after a while, and a list has room for only so many.
-**Unblock…**, beside Block…, takes a block list you have in AWS, and says which
-addresses on it your logs haven't seen for 30 days, or as many as you say. local-athena
-doesn't ask AWS: give it what one of these prints, or just the addresses.
+**Block…** on a network in [Groups acting together](#groups-acting-together) looks for
+everybody from that network in **all of the logs**, not only the range on show. It lists
+those that acted together, or were suspicious alone, in the table and range on show, and
+the others: how often each came, how many of its requests were answered, and when it was
+first and last seen. Another table or an earlier day can have more on one of those. Then
+choose:
+
+- **only those that acted**, one address each. This is where it starts if anybody else
+  was seen: they can be people in the same office, clinic or mobile network.
+- **all of it**, such as `198.51.100.0/24`, also the addresses that weren't seen yet. This
+  is where it starts if nobody else was. It can't be picked with an address on your
+  [allowlist](#known-good-clients-allowlist) or a [known
+  crawler's](#fake-crawlers-and-cloud-addresses) in it, and it says which.
+
+`local-athena-network.csv` is the evidence, with everybody seen. Your logs only know who
+came while they were kept: a longer time says more of who else is there. The largest
+network it takes is a /16, or a /32 of IPv6.
+
+#### With Terraform
+
+If you have your web ACL or firewall in Terraform, don't use the scripts: Terraform doesn't
+know what they changed, and undoes it the next time it runs. `local-athena-blocklist.tf`
+has the same IP sets (and, for port scanners, the rule group) to put with your other files.
+Look at what it would do, then apply it as you do your own:
+
+```bash
+terraform plan
+```
+
+An IP set blocks nobody by itself. The file has the rule for your `aws_wafv2_web_acl` in a
+comment, or the reference for your `aws_networkfirewall_firewall_policy`; put it in with a
+priority of its own. The next list replaces the file, so to add to one you have, copy the
+addresses over. A network ACL's rules have no such file, as Terraform has them in more than
+one way: take the script's numbers for yours.
+
+[Bot rules](#bots-that-change-address) and [rate limits](#a-rate-limit-for-one-page) have
+**For Terraform** beside Download. That is a `rule` block to paste into your
+`aws_wafv2_web_acl`, and it only counts, as theirs does.
+
+#### Checking that a block works
+
+A block can be in AWS and stop nobody: its rule only counts, one before it lets people in,
+or the web ACL isn't in front of every load balancer. **Check a block…**, beside Block… and
+on the AWS WAF board, takes a block list you have in AWS and says who on it still got
+through, in the last 24 hours of the logs or another time you pick, and what let them in.
+local-athena doesn't ask AWS: give it what one of these prints, a Terraform file with the
+list, or just the addresses.
 
 ```bash
 aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL
+```
+
+```bash
+aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope CLOUDFRONT --region us-east-1
 ```
 
 ```bash
@@ -5209,8 +5270,43 @@ aws network-firewall describe-rule-group --type STATEFUL --rule-group-name local
 aws ec2 describe-network-acls --network-acl-ids NETWORK_ACL_ID
 ```
 
+Each address is one of three, for each log and load balancer (or web ACL) it was seen in:
+
+| | Means |
+|---|---|
+| **gets through** | its requests were let in, and nothing says the block started since |
+| **stopped** | all of them were turned away, or the last five or more were: it was added in between |
+| **not seen** | it isn't in the logs. A block that works can be why, if it is in front of what the logs are of |
+
+| What let it in | What to do |
+|---|---|
+| only counted by a rule | change the rule's action from *Count* to *Block*, or take away the override of a rule group's rule |
+| let in by a rule | that rule comes first: give the one that blocks a lower priority number |
+| no rule stopped or counted it | is a rule with this IP set in that web ACL, and does it look at the source address? |
+| no web ACL is in front of this load balancer | associate the web ACL with it |
+| AWS WAF let it in | the load balancer's log knows no more: load the WAF's logs too |
+
+- **AWS WAF's logs tell the most.** The load balancer's say whether a web ACL let a request
+  in, not which rule. CloudFront's and API Gateway's don't say what WAF did: a 403 of their
+  own counts as stopped, and any other answer as let in.
+- WAF can't be in front of a Classic or Network Load Balancer, or a bucket, so whoever is
+  in their logs got through.
+- For a firewall's or a network ACL's list it looks at VPC and Transit Gateway flow logs,
+  Network Firewall's, and the load balancers'. Give all that the AWS CLI prints, as that is
+  how it knows. In flow logs an address gets through a firewall if it was answered, as they
+  have what the firewall drops too.
+- A block takes a few minutes to start everywhere, so give it some, and check a time after.
+- `local-athena-block-check.csv` has all of it.
+
+#### Taking addresses off again
+
+An address can be somebody else's after a while, and a list has room for only so many. In
+the same dialog, **Look for them** says which addresses on the list your logs haven't seen
+for 30 days, or as many as you say.
+
 It makes `local-athena-unblock.csv`, with when each was last seen and where, and a
-script for the kind of list it is, which takes the quiet ones off and asks first.
+script for the kind of list it is, which takes the quiet ones off and asks first. A
+Terraform file comes back as `local-athena-unblock.tf`, without them.
 
 - It looks in **all of the logs**, not the range on show. They must go back as far as the
   days you ask about, or it says so rather than call somebody quiet.
@@ -5235,9 +5331,11 @@ local-athena block ./logs --out blocks/
 |---|---|---|
 | | an IP set of the suspicious clients | HTTP logs |
 | `--scanners` | the files for [port scanners](#port-scanners) | VPC, Transit Gateway or Network Firewall logs |
+| `--network 198.51.100.0/24` | the files for those of [a network](#blocking-a-network) that acted, and who else is in it; `--whole` blocks all of it | HTTP logs |
 | `--reported` | the files for the addresses you reported that attacked again | all of the logs |
 | `--bots` | a rule on the fingerprints that look like a bot's; `--fingerprint` names one yourself | AWS WAF's logs |
 | `--rate-limit /login` | a rule on how often one address may ask for the page (`auto` picks one), with `--requests`, `--window` and `--by fingerprint` to choose | ALB, CloudFront or AWS WAF logs |
+| `--check FILE` | who on a list you have in AWS [still gets through](#checking-that-a-block-works), and why; `-` reads the list from stdin | every log that tells |
 | `--unblock FILE` | who [went quiet](#taking-addresses-off-again), for `--days 30`; `-` reads the list from stdin | all of the logs |
 
 ```bash
@@ -5250,12 +5348,21 @@ local-athena block ./waf-logs --bots > rule.json
 
 ```bash
 aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL \
+  | local-athena block ./logs --check - --last 1h
+```
+
+```bash
+aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL \
   | local-athena block ./logs --unblock - --out blocks/
 ```
 
+With `--out` the files for [Terraform](#with-terraform) come too. `--scope cloudfront` or
+`--scope regional` says what the AWS WAF files are for, where the logs don't.
+
 The range is the last 24 hours of the logs unless `--last`, or `--from` and `--to`, say
 otherwise. What it would have done, what to know first and the commands to run go to
-stderr, so stdout has only the addresses, the rule or the names of the files;
+stderr, so stdout has only the addresses (for `--check`, those that get through), the rule
+or the names of the files;
 `--format json` has all of it. It changes nothing in AWS, and rules only count until you
 change them there. The evidence has paths in it as the logs do, so the files are yours
 alone to read, unless the folder is shared as below.
