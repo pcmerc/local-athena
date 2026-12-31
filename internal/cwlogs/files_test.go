@@ -289,6 +289,150 @@ func TestPullDeletedAtRandom(t *testing.T) {
 	}
 }
 
+// The same of the puller alone, which is quick enough for many runs: files
+// are lost, pulls fail part way and events come in late, and after each pull
+// that works every event is in the files once.
+func TestPullAtRandom(t *testing.T) {
+	seed := uint64(time.Now().UnixNano())
+	fake := &fakeLogs{groups: map[string]*fakeGroup{"/app": {}}}
+	clk := &clock{t: testNow}
+	c := openTest(t, fake, "cloudwatch:/app", t.TempDir(), clk, "")
+	g := c.Groups()[0]
+	end := time.Now().Add(2 * time.Second)
+	for run := uint64(0); run < 10 || time.Now().Before(end); run++ {
+		if err := os.RemoveAll(g.dir); err != nil {
+			t.Fatal(err)
+		}
+		pullAtRandom(t, c, fake, clk, seed+run)
+	}
+}
+
+func pullAtRandom(t *testing.T, c *Client, fake *fakeLogs, clk *clock, seed uint64) {
+	rnd := rand.New(rand.NewPCG(seed, 2))
+	g := c.Groups()[0]
+	fake.groups["/app"], fake.page = &fakeGroup{}, 1+rnd.IntN(4)
+	now := testNow.Add(time.Duration(rnd.IntN(60)) * time.Minute)
+	add := func(within int) {
+		fake.add("/app", now.Add(-time.Duration(rnd.IntN(within))*time.Second), fmt.Sprintf("event %d", len(fake.groups["/app"].events)+1))
+	}
+	pull := func() error {
+		clk.set(now)
+		_, err := c.Pull(context.Background(), engine.DateRange{}, true)
+		return err
+	}
+	// The first pull takes the last day alone; those after it carry on.
+	add(60)
+	if err := pull(); err != nil {
+		t.Fatal(err)
+	}
+	did := []string{"pulled at " + now.Format("15:04")}
+	for range 15 {
+		for range rnd.IntN(4) {
+			add(100) // late, for the pull before this one
+		}
+		// Often just after the hour, where what is lost and what is late
+		// meet; at times long after the last pull.
+		switch rnd.IntN(6) {
+		case 0, 1:
+			now = now.Add(time.Duration(1+rnd.IntN(2)) * time.Minute)
+		case 2, 3:
+			now = now.Add(time.Hour).Truncate(time.Hour).Add(time.Duration(rnd.IntN(2)) * time.Minute)
+		case 4:
+			now = now.Add(time.Duration(1+rnd.IntN(50)) * time.Minute)
+		case 5:
+			now = now.Add(time.Duration(1+rnd.IntN(30)) * time.Hour)
+		}
+		add(60)
+		switch rnd.IntN(4) {
+		case 0:
+			did = append(did, "a pull that fails at "+now.Format("15:04"))
+			fake.failAt = fake.calls + 1 + rnd.IntN(3)
+			pull()
+			fake.failAt = 0
+			now = now.Add(time.Duration(rnd.IntN(3)) * time.Minute)
+		case 1:
+			did = append(did, "a file is lost")
+			for _, names := range files(t, g.dir) {
+				if err := os.Remove(filepath.Join(g.dir, names[rnd.IntN(len(names))])); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		did = append(did, "pulled at "+now.Format("15:04"))
+		if err := pull(); err != nil {
+			t.Fatalf("seed %d: %v: %v", seed, did, err)
+		}
+		var got, want []string
+		for _, names := range files(t, g.dir) {
+			for _, name := range names {
+				for _, line := range strings.Split(strings.TrimSpace(gunzip(t, filepath.Join(g.dir, name))), "\n") {
+					var ev envelope
+					if err := json.Unmarshal([]byte(line), &ev); err != nil {
+						t.Fatal(err)
+					}
+					got = append(got, ev.Message)
+				}
+			}
+		}
+		for _, ev := range fake.groups["/app"].events {
+			want = append(want, ev.Msg)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("seed %d: %v: %d events, want %d", seed, did, len(got), len(want))
+		}
+	}
+}
+
+// An hour that has just ended is lost, and pulled again: what comes in late
+// at its end is still looked for by the pulls after that.
+func TestPullLostHourThenLate(t *testing.T) {
+	r := newReader(t)
+	first := testNow.Add(-24 * time.Hour) // testNow is on the hour
+	r.add(testNow.Add(-20 * time.Second))
+	r.clk.set(testNow.Add(time.Minute))
+	if _, err := r.c.Pull(context.Background(), engine.DateRange{}, true); err != nil {
+		t.Fatal(err)
+	}
+	g := r.c.Groups()[0]
+	for _, names := range files(t, g.dir) {
+		for _, name := range names {
+			if err := os.Remove(filepath.Join(g.dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r.check("the hour again", first)
+	r.add(testNow.Add(-31 * time.Second)) // late
+	r.add(testNow.Add(90 * time.Second))
+	r.clk.set(testNow.Add(2 * time.Minute))
+	r.check("and what was late", first)
+}
+
+// A pull that fails before it got anything changes nothing: the next one
+// still looks for what came in late, however long ago the last was.
+func TestPullFailsThenLate(t *testing.T) {
+	for _, off := range []time.Duration{time.Minute, 5 * time.Hour, 20 * time.Hour} {
+		r := newReader(t)
+		first := testNow.Add(-24 * time.Hour)
+		r.add(testNow.Add(-90 * time.Second))
+		r.check("the first", first)
+		r.add(testNow.Add(-80 * time.Second)) // late
+		r.clk.set(testNow.Add(off))
+		before := r.state()
+		r.fake.failAt = r.fake.calls + 1
+		if _, err := r.e.Load(context.Background()); err == nil {
+			t.Fatal("no error")
+		}
+		r.fake.failAt = 0
+		if got := r.state(); fmt.Sprint(got.Spans) != fmt.Sprint(before.Spans) {
+			t.Errorf("%s later, a pull that failed made %v of %v", off, got.Spans, before.Spans)
+		}
+		r.check(fmt.Sprintf("%s later", off), first)
+	}
+}
+
 func TestLose(t *testing.T) {
 	at := func(lo, hi, from int64, tail ...int64) span {
 		s := span{Lo: lo, Hi: hi, HiFrom: from}
