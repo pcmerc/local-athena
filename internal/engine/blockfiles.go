@@ -246,8 +246,6 @@ func firewallScript(intro string, addrs []string, off bool) string {
 fi
 `
 	}
-	quoted, _ := json.Marshal(firewallRule)
-	quotedRule := strings.ReplaceAll(string(quoted), `\u003e`, ">")
 	return `#!/bin/sh
 ` + intro + `
 #
@@ -299,9 +297,11 @@ if [ "$n" -eq 0 ]; then
 fi
 ` + empty + doing + `
 sed 's/^/  /' "` + change + `"
-` + shAsk("Update the rule group?") + `cat > "$dir/group.json" <<END
+` + shAsk("Update the rule group?") + `# The rule as JSON has it.
+quoted=$(printf '%s\n' "$rule" | sed 's/[\\"]/\\&/g')
+cat > "$dir/group.json" <<END
 {"RuleVariables": {"IPSets": {"` + firewallSet + `": {"Definition": $(` + shJSON + `)}}},
- "RulesSource": {"RulesString": ` + shHere(quotedRule) + `},
+ "RulesSource": {"RulesString": "$quoted"},
  "StatefulRuleOptions": {"RuleOrder": "$order"}}
 END
 set -- --update-token "$token" --rule-group-name "$name" --type STATEFUL --rule-group "file://$dir/group.json"
@@ -315,12 +315,6 @@ fi
 aws network-firewall update-rule-group "$@" >/dev/null || exit 1
 echo "Done: $name holds $(addresses "$after" "")."
 `
-}
-
-// shHere writes text for the inside of a here-document, where a dollar sign,
-// a backquote and a backslash would mean something.
-func shHere(s string) string {
-	return strings.NewReplacer(`\`, `\\`, "$", `\$`, "`", "\\`").Replace(s)
 }
 
 // aclAddScript denies addresses in a network ACL, ahead of what it allows:
