@@ -56,37 +56,47 @@ func parseEmail(spec, from string, getenv func(string) string) (Target, error) {
 	if len(to) > maxRecipients {
 		return Target{}, fmt.Errorf("--notify email%s: at most %d addresses (a mailing list can take the rest)", from, maxRecipients)
 	}
-	server := strings.TrimSpace(getenv(EnvSMTPHost))
-	if server == "" {
+	if strings.TrimSpace(getenv(EnvSMTPHost)) == "" {
 		return Target{}, fmt.Errorf("--notify email: set %s to your mail server, as smtp.example.com:587, and %s, %s and %s to sign in and send as",
 			EnvSMTPHost, EnvSMTPUser, EnvSMTPPassword, EnvSMTPFrom)
 	}
+	m, err := mailServer(getenv)
+	if err != nil {
+		return Target{}, fmt.Errorf("--notify email: %w", err)
+	}
+	m.to = to
+	label := "email to " + to[0].Address
+	if len(to) > 1 {
+		label += fmt.Sprintf(" and %d more", len(to)-1)
+	}
+	return Target{Kind: Email, mail: m, Label: label + " via " + m.host}, nil
+}
+
+// mailServer is the one set in the environment, and who its mail is from.
+func mailServer(getenv func(string) string) (*mailer, error) {
+	server := strings.TrimSpace(getenv(EnvSMTPHost))
 	host, port, err := net.SplitHostPort(server)
 	if err != nil {
 		host, port = server, "587"
 	}
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || !hostLike(host) {
-		return Target{}, fmt.Errorf("--notify email: %s must be the mail server's host name, with :port if it isn't 587 (465 for TLS from the start)", EnvSMTPHost)
+		return nil, fmt.Errorf("%s must be the mail server's host name, with :port if it isn't 587 (465 for TLS from the start)", EnvSMTPHost)
 	}
-	m := &mailer{host: host, port: port, user: strings.TrimSpace(getenv(EnvSMTPUser)), pass: getenv(EnvSMTPPassword), to: to}
+	m := &mailer{host: host, port: port, user: strings.TrimSpace(getenv(EnvSMTPUser)), pass: getenv(EnvSMTPPassword)}
 	switch {
 	case m.user != "" && m.pass == "":
-		return Target{}, fmt.Errorf("--notify email: %s is set, so set %s too", EnvSMTPUser, EnvSMTPPassword)
+		return nil, fmt.Errorf("%s is set, so set %s too", EnvSMTPUser, EnvSMTPPassword)
 	case m.user == "" && m.pass != "":
-		return Target{}, fmt.Errorf("--notify email: %s is set, so set %s too", EnvSMTPPassword, EnvSMTPUser)
+		return nil, fmt.Errorf("%s is set, so set %s too", EnvSMTPPassword, EnvSMTPUser)
 	}
 	sender := strings.TrimSpace(getenv(EnvSMTPFrom))
 	if sender == "" {
 		sender = m.user
 	}
 	if m.from, err = mail.ParseAddress(sender); err != nil {
-		return Target{}, fmt.Errorf("--notify email: set %s to the address the mail comes from", EnvSMTPFrom)
+		return nil, fmt.Errorf("set %s to the address the mail comes from", EnvSMTPFrom)
 	}
-	label := "email to " + to[0].Address
-	if len(to) > 1 {
-		label += fmt.Sprintf(" and %d more", len(to)-1)
-	}
-	return Target{Kind: Email, mail: m, Label: label + " via " + host}, nil
+	return m, nil
 }
 
 // hostLike is whether s is a host name or an IP address.
@@ -223,11 +233,14 @@ const (
 	mailBytesPerSecond = 100 << 10
 )
 
-// sendMail delivers m to t's addresses. Its errors name the server and
-// what it said, never the password.
+// sendMail delivers m to t's addresses.
 func (n *Notifier) sendMail(ctx context.Context, t Target, m Message) error {
-	mc := t.mail
-	dial := n.opts.Dial
+	return t.mail.send(ctx, n.opts.Dial, n.opts.RootCAs, m.mail(t.mail.from, t.mail.to))
+}
+
+// send hands body to the mail server, for mc's addresses. Its errors name
+// the server and what it said, never the password.
+func (mc *mailer) send(ctx context.Context, dial dialer, roots *x509.CertPool, body []byte) error {
 	if dial == nil {
 		dial = (&net.Dialer{Timeout: 15 * time.Second}).DialContext
 	}
@@ -239,12 +252,11 @@ func (n *Notifier) sendMail(ctx context.Context, t Target, m Message) error {
 		return errRetry{err: fmt.Errorf("could not reach %s: %v", mc.host, plainErr(err))}
 	}
 	defer conn.Close()
-	body := m.mail(mc.from, mc.to)
 	// A mail with files gets the time a slow line takes for them.
 	_ = conn.SetDeadline(time.Now().Add(mailTimeout + time.Duration(len(body)/mailBytesPerSecond)*time.Second))
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	cfg := &tls.Config{ServerName: mc.host, MinVersion: tls.VersionTLS12, RootCAs: n.opts.RootCAs}
+	cfg := &tls.Config{ServerName: mc.host, MinVersion: tls.VersionTLS12, RootCAs: roots}
 	if mc.port == "465" {
 		tc := tls.Client(conn, cfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
@@ -317,6 +329,9 @@ func (n *Notifier) deliverMail(ctx context.Context, t Target, m Message) error {
 // taken who it is from and to.
 type errBody struct{ error }
 
+// errSaid is what the server answered, rather than the connection failing.
+type errSaid struct{ error }
+
 func bodyErr(err error) error {
 	var re errRetry
 	if errors.As(err, &re) {
@@ -341,11 +356,11 @@ func mailErr(ctx context.Context, host string, err error) error {
 		said := printable(te.Msg, 200)
 		switch {
 		case te.Code == 535 || te.Code == 534:
-			return fmt.Errorf("%s refused the user name or password (%d %s)", host, te.Code, said)
+			return errSaid{fmt.Errorf("%s refused the user name or password (%d %s)", host, te.Code, said)}
 		case te.Code >= 400 && te.Code < 500:
-			return errRetry{err: fmt.Errorf("%s: %d %s", host, te.Code, said)}
+			return errRetry{err: errSaid{fmt.Errorf("%s: %d %s", host, te.Code, said)}}
 		}
-		return fmt.Errorf("%s refused the mail: %d %s", host, te.Code, said)
+		return errSaid{fmt.Errorf("%s refused the mail: %d %s", host, te.Code, said)}
 	case errors.As(err, &ce), errors.As(err, &ue), errors.As(err, &he):
 		return fmt.Errorf("%s: its certificate isn't trusted, so nothing was sent (%v)", host, plainErr(err))
 	}

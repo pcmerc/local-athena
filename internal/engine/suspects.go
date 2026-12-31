@@ -376,7 +376,7 @@ paces AS (
 		why: `,
          CASE WHEN guesses IS NOT NULL THEN format('logged in after {} failed logins', guesses) END,
          CASE WHEN walked IS NOT NULL THEN format('asked for {} different records, such as in {}, and opened {}', walked, walk_path, walk_opened) END,
-         CASE WHEN contains(more, 'data') THEN format('took {:.0f} MB, a busy client {}', mb, CASE WHEN busy_mb < 1 THEN 'under 1' ELSE format('{:.0f}', busy_mb) END) END,
+         CASE WHEN contains(more, 'data') THEN format('took {:.0f} MB, a busy client {}', mb, CASE WHEN busy_mb < 1 THEN 'under 1 MB' ELSE format('{:.0f} MB', busy_mb) END) END,
          CASE WHEN contains(more, 'files') THEN format('opened {} different files or pages, a busy client {}', files, busy_files) END,
          CASE WHEN paced IS NOT NULL THEN format('opened a new page every {:.0f} s for {:g} hours', pace_every, pace_hours) END`,
 		kinds: `,

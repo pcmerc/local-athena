@@ -22,6 +22,68 @@ are new. Paths and messages that may hold patient data or the like can be
 [kept out of sight](#hidden-paths) from the start, and it can
 [look for what to hide](#finding-what-to-hide).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
+  <img src="docs/images/dashboard-light.png" alt="The dashboard for a day of load balancer logs: requests, error rates, response times and clients at the top, an error budget, and charts with the deploys and changes marked on them">
+</picture>
+
+## What it looks like
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/explain.png"><img src="docs/images/explain.png" alt="Explain a spike: one of three targets was failing its health checks and had 72 of the 77 errors"></a><br>
+      <b><a href="#explain-a-spike">Explain a spike</a></b><br>
+      Drag across a bad stretch of a chart, and it says what stands out: here one failing target had 72 of the 77 errors.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/suspects.png"><img src="docs/images/suspects.png" alt="Suspicious clients: nine addresses, each with a risk score from 15 to 100 and the reasons for it"></a><br>
+      <b><a href="#risk-scores-and-repeat-offenders">Suspicious clients</a></b><br>
+      Scanners, guessed passwords, record walking and slow bots, each with a risk score and the reasons.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/client.png"><img src="docs/images/client.png" alt="The page of one client: a timeline across five logs, its TLS fingerprint and its GuardDuty findings"></a><br>
+      <b><a href="#everything-about-one-client">Everything about one client</a></b><br>
+      One address across every log you have: timeline, fingerprint, findings and requests.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/report.png"><img src="docs/images/report.png" alt="An abuse report about one address, ready to copy, save as a mail or send, with a note for the sender alone above it"></a><br>
+      <b><a href="#reporting-a-client-to-its-network">Report it to its network</a></b><br>
+      A letter to the network's abuse contact with the evidence. Nothing goes out until you say so.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/trace.png"><img src="docs/images/trace.png" alt="One failed request in the load balancer's log, the WAF's log and the application's own log, where a query timed out"></a><br>
+      <b><a href="#following-a-request-into-the-application-logs">Follow one request</a></b><br>
+      From the load balancer through the WAF to the line your application logged when it failed.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/findings.png"><img src="docs/images/findings.png" alt="The GuardDuty dashboard: 16 findings, 5 of them high or critical, on a timeline with the deploys and security group changes"></a><br>
+      <b><a href="#amazon-guardduty-findings">GuardDuty and Security Hub</a></b><br>
+      Findings on a timeline, next to deploys and security group changes from CloudTrail.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/digest.png"><img src="docs/images/digest.png" alt="The digest of one day: requests, errors and their cause, suspicious clients, logins that worked after many failed, and more"></a><br>
+      <b><a href="#a-digest-of-any-day">A digest of any day</a></b><br>
+      What a day's logs had to say, on one page, or sent to you every morning.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/sql.png"><img src="docs/images/sql.png" alt="The SQL editor with a query for errors per hour and its result as a line chart"></a><br>
+      <b><a href="#sql-dialect">SQL when you want it</a></b><br>
+      Panels open in the editor as queries, and results can be charts or CSV files.
+    </td>
+  </tr>
+</table>
+
+Click a picture to see it full size. They all show made-up logs, which you can
+[make yourself](#try-it-without-aws) with `--log-format all`; the network in the
+abuse report is made up too.
+
 ## Install
 
 With [Homebrew](https://brew.sh), on macOS or Linux:
@@ -1932,7 +1994,7 @@ docker compose up -d
 | `REPORTS` | a folder on your machine to keep those reports in, which the web UI lists and the messages link to |
 | `REPORTS_KEEP` | how long to keep each, such as `30d`; for good unless it is set |
 | `REPORTS_GROUP` | the group that folder is shared with, on Linux (below) |
-| `SMTP_HOST`, `SMTP_FROM`, `SMTP_USER`, `SMTP_PASSWORD` | the mail server for `email:`, the `LOCAL_ATHENA_SMTP_…` [variables](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook) |
+| `SMTP_HOST`, `SMTP_FROM`, `SMTP_USER`, `SMTP_PASSWORD` | the mail server for `email:` and for sending [abuse reports](#reporting-a-client-to-its-network), the `LOCAL_ATHENA_SMTP_…` [variables](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook) |
 | `FOLLOW`, `FOLLOW_EVERY` | looking for new logs: on with `ALERT`, `NOTIFY` or `DIGEST` unless `FOLLOW=false`, every minute unless `FOLLOW_EVERY` says otherwise |
 | `RESTART` | `unless-stopped` starts it again after a crash or a reboot (Compose's own setting; `no` by default) |
 
@@ -2155,6 +2217,7 @@ It opens on the **Dashboard**, built for "what just happened?":
   **Whois** on a row says who holds the address; see
   [Who holds an address (whois)](#who-holds-an-address-whois), and
   **AbuseIPDB**, with an API key, what people have reported of it.
+  **Report…** writes to [its network's abuse contact](#reporting-a-client-to-its-network).
   **Client** on a row shows everything every log says about the address;
   see [Everything about one client](#everything-about-one-client).
 - **Repeat offenders**: the clients that were flagged on earlier days too. See
@@ -4413,7 +4476,8 @@ addresses                       # public IP addresses, as labels
   work, by the label. Private addresses, such as your load balancers' targets',
   stay; `addresses all` labels those too.
 
-What an address is needed for stops working with it hidden: **whois**, countries
+What an address is needed for stops working with it hidden: **whois**, abuse
+reports, countries
 and networks, the crawler, cloud and known-bad lists (and the alerts that go by
 them), the blocklist, and addresses on the allowlist. The page leaves those out
 or says why. Text and field patterns don't have that cost.
@@ -4796,8 +4860,9 @@ report what the address did. From the terminal:
 local-athena whois 3.88.14.201 66.249.66.1     # the sample's fake and real Googlebot
 ```
 
-This and the [AbuseIPDB](#abuseipdb) button are the lookups that leave your machine, and only when you ask for
-it:
+This, which [**Report…**](#reporting-a-client-to-its-network) asks too, and the
+[AbuseIPDB](#abuseipdb) button are the lookups that leave your machine, and only
+when you ask for it:
 
 - The address, and nothing else, goes over HTTPS to the registry that
   IANA's list names for it ([RDAP](https://about.rdap.org), the successor
@@ -4812,6 +4877,102 @@ it:
 
 `--whois off` takes the buttons away. In [team mode](#team-mode) a
 teammate needs the `whois` right to look an address up.
+
+### Reporting a client to its network
+
+**Report…**, on the rows of Suspicious clients, on a client's page and in
+the Whois box, writes the email that tells a client's network what its address
+did to you. It looks up the abuse contact the internet registry has for the
+address, gathers the evidence from every log, and shows you the whole mail to
+read and change:
+
+```text
+Subject: Abuse report: web attacks and password guessing from 198.51.100.23, 2026-12-10
+
+The address 198.51.100.23, in your network EXAMPLE-HOSTING
+(198.51.100.0/24), attacked servers of ours. Please look into it and stop
+it.
+…
+  * 11 requests for files and pages that only somebody looking for a way in
+    asks for (2026-12-10 20:53:35 to 20:54:45)
+  * 40 failed logins (2026-12-10 20:55:06 to 20:59:39)
+…
+  2026-12-10 20:53:35  40301  GET /.env
+  2026-12-10 20:54:24  40308  GET /patients/{masked}/.env
+  2026-12-10 20:54:52  40312  GET /patients/{masked}   (SQL injection: union select)
+```
+
+It covers all of the logs, or the dashboard's range if you pick that. Then:
+
+- **Copy** it, or **Save as a mail**: an `.eml` file that opens in your own mail
+  program as a new message. Programs differ in how they open one; if yours shows
+  it as a mail that came in, use Copy.
+- **Send…** is there when a [mail server](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook)
+  is set for alerts (`LOCAL_ATHENA_SMTP_HOST`), for you, not your teammates. It
+  asks before it sends, sends one mail, only to an abuse contact the registry
+  itself gives for that address, with a copy to you, and at most 20 an hour.
+  Nothing is ever sent on its own.
+- **I sent it: note that** puts a note on the timeline, as Send… does by itself.
+  The next time you open a report on the address it says when it was reported.
+
+Say who it is from with `--abuse-contact`; answers go there:
+
+```bash
+local-athena ./logs --abuse-contact 'Example Security <security@example.com>'
+```
+
+**What is in it.** Only what the address did that nobody does by accident:
+attacks in the URL, probes for secrets and admin pages, 10 or more failed
+logins, failed sign-ins to the AWS console, scanning tools, a false crawler
+name, request smuggling, floods of 1,000 or more requests a minute, requests
+AWS WAF blocked, connections refused by your network, and password guessing or
+port scans that GuardDuty saw. An address with none of that gets no report, and
+the page says so.
+
+**What is not.** The mail goes to a company you don't know, and they often pass
+it on to their customer, who may be the attacker. So:
+
+- **Paths** show what scanners look for (`/.env`, `/wp-login.php`) and everyday
+  words (`/patients/`, `/api/login`). Every other part is `{masked}`: a name, a
+  record number, an ID, a file somebody uploaded. Query strings are left out; of
+  an attack it shows the piece that makes it one, such as `union select`, with
+  any word that isn't part of attacks left out.
+- **Whether anything worked** is never in it: no status codes, no "logged in". If
+  something did, a red box above the mail tells you, and only you.
+- **Your sites, servers, load balancers and AWS account numbers** aren't named.
+  Some abuse desks ask which site it was: **Name the sites it attacked** adds
+  the host names, masked as paths are in front of the domain
+  (`{masked}.shop.example.com`).
+
+Read it before it goes out all the same: what you add is not checked. With
+[addresses hidden](#hidden-text-and-addresses) there is nothing to report, as
+local-athena doesn't know the address.
+
+From the terminal, `local-athena abuse` prints the same mail, and what is for you
+alone beside it. It doesn't send:
+
+```bash
+local-athena abuse ./logs --client 198.51.100.23
+```
+
+```bash
+local-athena abuse ./logs --client 198.51.100.23 --from 2026-12-10T00:00Z --to 2026-12-11T00:00Z --out report.eml
+```
+
+With Docker Compose, put `ABUSE_CONTACT='Example Security <security@example.com>'`
+in `.env`, and for the terminal:
+
+```bash
+docker compose run --rm -T local-athena abuse --client 198.51.100.23 > report.txt
+```
+
+`--whois off` takes **Report…** away with the Whois buttons, and has the command
+leave out who to write to. In [team mode](#team-mode) it goes by the `whois`
+right; only you can use Send….
+
+An address changes hands, and may be a hacked machine or a whole office: the
+mail asks them to look into it, and blames nobody. Report soon; many networks
+keep their own records for a few days only.
 
 ### Blocking suspicious clients
 
@@ -5389,12 +5550,14 @@ these (`all`, the default, is the four; `view` is none):
 - **whois**: [look up](#who-holds-an-address-whois) who holds a client's
   address, which sends the address to its internet registry; and with an
   [AbuseIPDB](#abuseipdb) key what is reported of it, which sends it there.
-  Lookups by everyone share the limit of 20 a minute for each.
+  Lookups by everyone share the limit of 20 a minute for each. They can also
+  write an [abuse report](#reporting-a-client-to-its-network) on it, to send
+  from their own mail program.
 
 Someone added before a right existed keeps the rights they had, so people
 added before `whois` don't have it: `team rights NAME --can all` gives it.
 
-Some things are yours alone: reloading the logs, deleting a kept report, the [Ask box](#asking-claude-for-a-query),
+Some things are yours alone: reloading the logs, sending an abuse report, deleting a kept report, the [Ask box](#asking-claude-for-a-query),
 the team list and its log, and [`/metrics`](#prometheus-metrics). Your own
 link works only on `127.0.0.1`, and teammates' links only on the team
 address, so a link that leaks from one can't be used on the other.
@@ -6365,6 +6528,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--trap-paths` | | [paths nobody would open](#trap-paths), comma-separated, each exact or ending in `*` for the paths under it: whoever asks for one is a suspicious client, with a panel and the `traps` alert rule |
 | `--countries` | | the [countries you serve](#unexpected-countries), as two-letter codes (`US,CA`): requests and logins from others get a panel and the `countries` and `countries:logins` alert rules; needs `geoip download` |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
+| `--abuse-contact` | | who the [abuse reports](#reporting-a-client-to-its-network) you write on a client are from, and who is answered: `'Example Security <security@example.com>'` |
 | `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, what got through, record walking, bulk downloads, attack attempts, login abuse, the blocklist, their alerts, the digest) leave out; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to turn it off |
 | `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, [`files`](#the-names-of-files), [`names`](#peoples-names), `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |

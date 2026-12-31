@@ -2,6 +2,7 @@
 .github
 dist
 demo-logs
+docs
 local-athena
 *.duckdb
 *.duckdb.wal

@@ -39,6 +39,9 @@ type Event struct {
 	// Author is who added it: "" for whoever runs local-athena, or the
 	// name a teammate's link was made for.
 	Author string `json:"author,omitempty"`
+	// Reported is the address an abuse report was sent about, if this is
+	// the note of that (see abusemail).
+	Reported string `json:"reported,omitempty"`
 	// Edited is when it was last changed, if it was (RFC 3339, UTC).
 	Edited string `json:"edited,omitempty"`
 
@@ -253,7 +256,7 @@ func parseEvents(b []byte) (out []Event, bad int, err error) {
 			continue
 		}
 		x := newEvent(t, label, ev.ID, "")
-		x.Note, x.Author = note, cleanAuthor(ev.Author)
+		x.Note, x.Author, x.Reported = note, cleanAuthor(ev.Author), cleanReported(ev.Reported)
 		if ed, err := ParseEventTime(ev.Edited); err == nil {
 			x.Edited = ed.Format(time.RFC3339)
 		}
@@ -357,6 +360,8 @@ type EventInput struct {
 	Label  string
 	Note   string
 	Author string
+	// Reported is the address an abuse report was sent about.
+	Reported string
 }
 
 // clean checks and tidies what was written.
@@ -389,7 +394,7 @@ func (e *Engine) AddEvent(in EventInput) (Event, error) {
 		return Event{}, err
 	}
 	ev := newEvent(in.Time, in.Label, newEventID(), "")
-	ev.Note, ev.Author = in.Note, in.Author
+	ev.Note, ev.Author, ev.Reported = in.Note, in.Author, cleanReported(in.Reported)
 	err = e.editEvents(func(list []Event) ([]Event, error) {
 		if len(list) >= MaxEvents {
 			return nil, fmt.Errorf("there are %d events already; delete some first", MaxEvents)
@@ -424,7 +429,7 @@ func (e *Engine) EditEvent(id string, in EventInput) (Event, error) {
 				return list, nil
 			}
 			x := newEvent(in.Time, in.Label, ev.ID, "")
-			x.Note, x.Author = in.Note, ev.Author
+			x.Note, x.Author, x.Reported = in.Note, ev.Author, ev.Reported
 			x.Edited = time.Now().UTC().Format(time.RFC3339)
 			list[i], out = x, x
 			return list, nil

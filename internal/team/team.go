@@ -46,7 +46,8 @@ const (
 	Queries = "queries"
 	// Whois: look up who holds a client's address, which sends the
 	// address to its internet registry, and with an AbuseIPDB key what is
-	// reported of it, which sends it there.
+	// reported of it, which sends it there. Write an abuse report on it, too,
+	// which the owner alone can send.
 	Whois = "whois"
 )
 

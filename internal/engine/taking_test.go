@@ -112,7 +112,7 @@ func TestWalks(t *testing.T) {
 	got := rowsText(t, panel(t, e, takingHour, "suspects"), "client_ip", "why")
 	for _, w := range []string{
 		"203.0.113.70 | asked for 50 different records, such as in /patients/{n}, and opened 40",
-		"203.0.113.71 | asked for 120 different records, such as in /documents/{uuid}, and opened 120 · took 240 MB, a busy client 1",
+		"203.0.113.71 | asked for 120 different records, such as in /documents/{uuid}, and opened 120 · took 240 MB, a busy client 1 MB",
 		"203.0.113.72 | asked for 40 different records, such as in /report?patientId={n}, and opened 40",
 	} {
 		if !strings.Contains(got, w) {

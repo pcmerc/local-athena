@@ -95,6 +95,12 @@
 #
 #   ABUSEIPDB_API_KEY=…
 #
+# Who the abuse reports you write on a client are from, and who is answered
+# (see "Reporting a client to its network" in the README). With SMTP_HOST the
+# page can send them, once you say so. In .env:
+#
+#   ABUSE_CONTACT='Example Security <security@example.com>'
+#
 # What only you know of your site, for more of them (see "Trap paths" and
 # "Unexpected countries" in the README):
 #
@@ -180,6 +186,7 @@ services:
       LOCAL_ATHENA_SMTP_FROM: ${SMTP_FROM:-}
       LOCAL_ATHENA_SMTP_USER: ${SMTP_USER:-}
       LOCAL_ATHENA_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      LOCAL_ATHENA_ABUSE_CONTACT: ${ABUSE_CONTACT:-}
       LOCAL_ATHENA_TEAM: ${TEAM:+:8643}
       LOCAL_ATHENA_TEAM_URL: ${TEAM:+${TEAM_URL:?say where your team reaches it, such as https://192.168.1.20:8643/}}
       LOCAL_ATHENA_TEAM_CERT: ${TEAM_CERT:+/config/team.crt}

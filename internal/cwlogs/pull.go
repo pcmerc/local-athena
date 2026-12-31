@@ -502,25 +502,24 @@ func (r *run) cover(gp gap, cur int, hi int64, whole bool) int {
 	st := r.st
 	floor := r.windowFrom
 	var old [][2]int64
+	further := true
 	if cur >= 0 {
 		s := st.Spans[cur]
+		further = hi > s.Hi
 		old, floor, hi = s.Tail, max(floor, s.HiFrom), max(hi, s.Hi)
 	}
 	hiFrom := hi
-	if hi > r.now-maxLag.Milliseconds() {
+	switch {
+	case !further:
+		// It stopped before the span's end: the events that came in late
+		// there are still to be looked for, however long ago that was.
+		hiFrom = floor
+	case hi > r.now-maxLag.Milliseconds():
 		hiFrom = hi - overlap(st.LagMS)
 	}
 	hiFrom = min(max(hiFrom, floor), hi+1)
 	sort.Slice(r.window, func(i, j int) bool { return less(r.window[i], r.window[j]) })
-	tail := mergeTails(tailFrom(old, hiFrom), tailFrom(r.window, hiFrom))
-	if len(tail) > maxTail {
-		k := len(tail) - maxTail
-		for k > 0 && tail[k-1][0] == tail[k][0] {
-			k--
-		}
-		tail = tail[k:]
-		hiFrom = tail[0][0]
-	}
+	tail, hiFrom := shorten(mergeTails(tailFrom(old, hiFrom), tailFrom(r.window, hiFrom)), hiFrom)
 	if cur < 0 {
 		cur = st.insert(span{Lo: gp.lo, Hi: hi, HiFrom: hiFrom, Tail: tail})
 	} else {
@@ -530,10 +529,31 @@ func (r *run) cover(gp gap, cur int, hi int64, whole bool) int {
 	if whole && cur+1 < len(st.Spans) && st.Spans[cur+1].Lo == hi+1 {
 		next := st.Spans[cur+1]
 		s := &st.Spans[cur]
-		s.Hi, s.HiFrom, s.Tail = next.Hi, next.HiFrom, next.Tail
+		s.Hi = next.Hi
+		if next.HiFrom > next.Lo {
+			s.HiFrom, s.Tail = next.HiFrom, next.Tail
+		} else {
+			// It has all of its events in its tail, as an hour before it
+			// was lost, or it is short. What comes in late may be from just
+			// before it as well.
+			s.Tail, s.HiFrom = shorten(mergeTails(s.Tail, next.Tail), s.HiFrom)
+		}
 		st.Spans = append(st.Spans[:cur+1], st.Spans[cur+2:]...)
 	}
 	return cur
+}
+
+// shorten is a tail of at most maxTail events, the latest, and where it
+// starts from: from, or later if events were left out.
+func shorten(tail [][2]int64, from int64) ([][2]int64, int64) {
+	if len(tail) <= maxTail {
+		return tail, from
+	}
+	k := len(tail) - maxTail
+	for k > 0 && tail[k-1][0] == tail[k][0] {
+		k--
+	}
+	return tail[k:], tail[k][0]
 }
 
 func less(a, b [2]int64) bool { return a[0] < b[0] || a[0] == b[0] && a[1] < b[1] }
