@@ -103,9 +103,10 @@ func (r *rekeyRig) run(key string, add bool) {
 		enc, db, ext = &encryption{key: key}, r.db, ".sealed"
 	}
 	events := filepath.Join(r.o.cacheDir, "events")
-	eventsWere, silencesWere, closedWere := "", "", ""
+	eventsWere, silencesWere, closedWere, blockedWere := "", "", "", ""
 	if enc != nil {
 		eventsWere, silencesWere, closedWere = filepath.Join(events, "x.json"), filepath.Join(events, "x.silences.json"), filepath.Join(events, "x.closed.json")
+		blockedWere = filepath.Join(events, "x.blocklist.json")
 	}
 	ek, err := enc.sealer(eventsPurpose)
 	if err != nil {
@@ -117,7 +118,8 @@ func (r *rekeyRig) run(key string, add bool) {
 	}
 	e, err := engine.Open(engine.Options{Source: r.logs, Alerts: []engine.AlertRule{rule}, DBPath: db, EncryptionKey: key, ExtensionDir: r.o.extDir, FetchExtension: r.o.fetch,
 		EventsPath: filepath.Join(events, "x"+ext), SilencesPath: filepath.Join(events, "x.silences"+ext), ClosedPath: filepath.Join(events, "x.closed"+ext), EventsKey: ek,
-		EventsWere: eventsWere, SilencesWere: silencesWere, ClosedWere: closedWere})
+		EventsWere: eventsWere, SilencesWere: silencesWere, ClosedWere: closedWere,
+		BlockedPath: filepath.Join(events, "x.blocklist"+ext), BlockedWere: blockedWere})
 	if errors.Is(err, engine.ErrNoHTTPFS) {
 		t.Skipf("DuckDB's httpfs extension can't be had here: %v", err)
 	}
@@ -184,6 +186,9 @@ func (r *rekeyRig) run(key string, add bool) {
 		if _, err := e.CloseFinding(context.Background(), engine.ClosingInput{ID: "f1", Note: "quimby"}); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := e.KeepBlocklist(context.Background(), engine.BlockCheckRequest{List: "203.0.113.99"}); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := srv.Queries.Save("quimby", "SELECT 'quimby'", false); err != nil {
 			t.Fatal(err)
 		}
@@ -201,6 +206,9 @@ func (r *rekeyRig) run(key string, add bool) {
 	}
 	if c := e.Closings(); len(c) != 1 || c[0].ID != "f1" || c[0].Note != "quimby" {
 		t.Errorf("closed findings: %+v", c)
+	}
+	if k, err := e.KeptBlocklist(); err != nil || k == nil || k.Addresses != 1 {
+		t.Errorf("the block list: %+v %v", k, err)
 	}
 	if q, err := srv.Queries.Get("quimby"); err != nil || q.SQL != "SELECT 'quimby'\n" {
 		t.Errorf("the query: %+v %v", q, err)
@@ -237,7 +245,7 @@ func (r *rekeyRig) noPlainBut(but ...string) {
 				if err != nil {
 					return err
 				}
-				for _, s := range []string{"quimby", testCacheKey, testNewKey} {
+				for _, s := range []string{"quimby", "203.0.113.99", testCacheKey, testNewKey} {
 					if bytes.Contains(b, []byte(s)) || strings.Contains(p, s) {
 						r.t.Errorf("%s has %q in it", p, s)
 					}

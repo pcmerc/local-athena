@@ -14,13 +14,14 @@ import (
 )
 
 // A run with EventsKey takes over what runs without one kept in plain text
-// (Options.EventsWere, SilencesWere, ClosedWere): it is written to the sealed file, that
-// is read back, and only then does the plain one go. What can't be taken
+// (Options.EventsWere, SilencesWere, ClosedWere, BlockedWere): it is written
+// to the sealed file, that is read back, and only then does the plain one go. What can't be taken
 // over whole stays where it is, and the run says so.
 
 // TakenOver is what a run took over from the plain files of earlier ones.
 type TakenOver struct {
 	Events, Silences, Closed int
+	Blocked                  int // addresses on the block list that is kept
 	// Problem is why some of it stays in plain text, or "".
 	Problem string
 }
@@ -41,6 +42,7 @@ func (e *Engine) takePlain(now time.Time) {
 		{e.opts.EventsWere, e.opts.EventsPath, e.takeEvents, &e.taken.Events},
 		{e.opts.SilencesWere, e.opts.SilencesPath, func(p string) (int, error) { return e.takeSilences(p, now) }, &e.taken.Silences},
 		{e.opts.ClosedWere, e.opts.ClosedPath, e.takeClosings, &e.taken.Closed},
+		{e.opts.BlockedWere, e.opts.BlockedPath, e.takeBlocked, &e.taken.Blocked},
 	} {
 		if f.was == "" || f.path == "" {
 			continue

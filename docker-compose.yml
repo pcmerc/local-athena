@@ -57,7 +57,8 @@
 #                 exposed (a /.env or the like that was answered),
 #                 traps (with TRAP_PATHS), countries:logins (with COUNTRIES), repeat (a client flagged on
 #                 earlier days that is back), cameback (an address you reported to its network that attacks
-#                 again), cloudtrail newplaces (an account used from a country or network
+#                 again), blocklist (an address on your block list in AWS that still gets in; with BLOCKLIST,
+#                 or the list Check a block… on the dashboard keeps), cloudtrail newplaces (an account used from a country or network
 #                 it never was before; with a GeoIP database, below), guardduty findings (what Amazon GuardDuty found,
 #                 of medium severity and above, given its findings in S3), securityhub findings (the same for AWS
 #                 Security Hub: sensitive data in S3 files, vulnerabilities and failed checks too), vpc scans:inside
@@ -110,6 +111,9 @@
 #   COUNTRIES     the countries you serve, as two-letter codes: US,CA. Requests and logins from others get
 #                 a list of their own. Needs a GeoIP database in the "cache" volume:
 #                 docker compose run --rm local-athena geoip download
+#   BLOCKLIST     a file on this machine with a block list you have in AWS, for the blocklist alert and
+#                 the digest, which tell when an address on it still gets in. It is read again when it
+#                 changes (see "When a blocked address gets in" in the README)
 #
 # Shared with your team, over HTTPS, each with a link or a sign-in of their
 # own (see "Team mode" in the README):
@@ -156,6 +160,8 @@ services:
       # HIDE_PATHS and ROUTES; without them, this file stands in and is not read.
       - ${HIDE_PATHS:-./docker-compose.yml}:/config/hide-paths.txt:ro
       - ${ROUTES:-./docker-compose.yml}:/config/routes.txt:ro
+      # The BLOCKLIST file; without one, this file stands in and is not read.
+      - ${BLOCKLIST:-./docker-compose.yml}:/config/blocklist.txt:ro
       - cache:/cache
       # The REPORTS folder; without one, the cache stands in and nothing is put there.
       - ${REPORTS:-cache}:/reports
@@ -171,6 +177,7 @@ services:
       LOG_CACHE_KEY: ${LOG_CACHE_KEY:-}
       LOCAL_ATHENA_SINCE: ${SINCE:-}
       LOCAL_ATHENA_TRAP_PATHS: ${TRAP_PATHS:-}
+      LOCAL_ATHENA_BLOCKLIST: ${BLOCKLIST:+/config/blocklist.txt}
       LOCAL_ATHENA_COUNTRIES: ${COUNTRIES:-}
       LOCAL_ATHENA_FOLLOW: ${FOLLOW:-}
       LOCAL_ATHENA_FOLLOW_EVERY: ${FOLLOW_EVERY:-}

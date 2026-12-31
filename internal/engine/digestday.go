@@ -177,8 +177,11 @@ func (d *Digest) sections() []DigestSection {
 	for _, b := range d.Boards {
 		add(b.Table, b.lines(d.To.Location()))
 	}
-	if back := d.cameBackLines(); len(back) > 0 {
+	if back := foundLine(d.CameBack); len(back) > 0 {
 		out = append(out, DigestSection{Title: "Reported addresses", Lines: back})
+	}
+	if in := foundLine(d.GotIn); len(in) > 0 {
+		out = append(out, DigestSection{Title: "Blocked addresses", Lines: in})
 	}
 	if rest := d.rest(); len(rest) > 0 {
 		out = append(out, DigestSection{Title: "Objectives", Lines: rest})

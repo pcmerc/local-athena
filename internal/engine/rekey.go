@@ -38,7 +38,7 @@ type Rekeyer struct {
 // notesName is what a sealed file with EventsKey holds, as it is sealed for:
 // "" for events and notes.
 func notesName(file string) string {
-	for _, name := range []string{silencesName, closingsName} {
+	for _, name := range []string{silencesName, closingsName, blockedName} {
 		if strings.HasSuffix(file, "."+name+".sealed") {
 			return name
 		}
@@ -46,8 +46,8 @@ func notesName(file string) string {
 	return ""
 }
 
-// RekeyNotes gives the sealed file of events and notes, of silences or of
-// closed findings, called file in root the new key, and says which it had. One that isn't sealed at
+// RekeyNotes gives the sealed file of events and notes, of silences, of
+// closed findings or of a block list, called file in root the new key, and says which it had. One that isn't sealed at
 // all is damaged, and stays as it is. With look nothing is written. c is for
 // EventsKey's.
 func RekeyNotes(root *os.Root, file string, c *sealed.Change, look bool) (sealed.State, error) {

@@ -131,3 +131,46 @@ func TestUnsealNotes(t *testing.T) {
 	}
 	unseal("damaged", keys, false, "locked, none")
 }
+
+// Of two block lists the one that was kept last stays.
+func TestUnsealBlocklist(t *testing.T) {
+	keys, err := sealed.NewKeys([]string{testKey}, "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	early, late := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	list := func(addr string, at time.Time) *keptList {
+		l, err := parseBlocked(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return keepList(l, nil, at, at)
+	}
+	for _, c := range []struct {
+		what  string
+		plain *keptList
+		at    time.Time // of the encrypted one, of 203.0.113.1
+		want  string
+	}{
+		{"none there", nil, early, "203.0.113.1/32"},
+		{"an older one there", list("203.0.113.2", early), late, "203.0.113.1/32"},
+		{"a newer one there", list("203.0.113.2", late), early, "203.0.113.2/32"},
+	} {
+		dir := t.TempDir()
+		plain, enc := filepath.Join(dir, "x.blocklist.json"), filepath.Join(dir, "x.blocklist.sealed")
+		if c.plain != nil {
+			if err := saveBlocked(plain, c.plain, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := saveBlocked(enc, list("203.0.113.1", c.at), keys[0]); err != nil {
+			t.Fatal(err)
+		}
+		if u, err := UnsealNotes(enc, keys, false, late); err != nil || u.Done != 1 {
+			t.Errorf("%s: %+v, %v", c.what, u, err)
+		}
+		if l, err := readBlocked(plain, nil); err != nil || len(l.Addresses) != 1 || l.Addresses[0].Address != c.want || stampOf(enc) != nil {
+			t.Errorf("%s: %+v, %v", c.what, l, err)
+		}
+	}
+}

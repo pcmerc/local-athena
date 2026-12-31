@@ -34,6 +34,7 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 		defer cancel()
 	}
 	e.addCameBack(sctx, d)
+	e.addBlocked(sctx, d)
 	for _, t := range e.tablesNow() {
 		for i := range d.Tables {
 			if dt := &d.Tables[i]; dt.Table == t.name && dt.Requests > 0 && dt.Error == "" {
@@ -52,8 +53,9 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 // foundIn is what security's rules find in [from, to) of a table: as their
 // panels do for that day. The suspicious clients, CloudTrail's findings
 // and the known-bad addresses have lines of their own; what lacks a
-// setting or a list isn't looked for. Reported addresses that attacked again
-// are told of once for all the tables (addCameBack).
+// setting or a list isn't looked for. Reported addresses that attacked again,
+// and blocked ones that got in, are told of once for all the tables
+// (addCameBack, addBlocked).
 func (e *Engine) foundIn(ctx context.Context, t *tableSet, from, to time.Time) (out []DigestFound) {
 	for _, s := range securityRules {
 		r, err := ParseAlertRule(s)

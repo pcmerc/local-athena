@@ -161,7 +161,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if hint := boardRuleHint(s); hint != "" {
 			return AlertRule{}, fmt.Errorf("alert %q: %s", s, hint)
 		}
-		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, security (all the rules after it but newpaths, unhidden and anomaly), suspects, newpaths, walking, bulk, exposed, attacks, guessed, traps, steady, groups, smuggling, repeat, cameback, countries, unhidden or anomaly", s)
+		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, security (all the rules after it but newpaths, unhidden and anomaly), suspects, newpaths, walking, bulk, exposed, attacks, guessed, traps, steady, groups, smuggling, repeat, cameback, blocklist, countries, unhidden or anomaly", s)
 	}
 	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
 	v, err := strconv.ParseFloat(m[3], 64)
@@ -209,7 +209,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if hint := boardRuleHint(s); hint != "" {
 			return bad(hint)
 		}
-		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, security for all that tell of attackers and stolen data, suspects for new scanners, newpaths for new paths answered, walking for clients that open one record after another, bulk for ones that take far more than others, exposed for secret files and admin pages answered, attacks for attacks answered, guessed for logins that worked after many failed, traps for clients in a trap path, steady for ones that keep an even pace for hours, groups for ones acting together, smuggling for requests crafted to confuse a server, repeat for clients flagged on earlier days that are back, cameback for addresses you reported that attack again, countries for countries you don't serve, unhidden for what looks like personal data and isn't hidden, and anomaly for figures outside the normal range)")
+		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, security for all that tell of attackers and stolen data, suspects for new scanners, newpaths for new paths answered, walking for clients that open one record after another, bulk for ones that take far more than others, exposed for secret files and admin pages answered, attacks for attacks answered, guessed for logins that worked after many failed, traps for clients in a trap path, steady for ones that keep an even pace for hours, groups for ones acting together, smuggling for requests crafted to confuse a server, repeat for clients flagged on earlier days that are back, cameback for addresses you reported that attack again, blocklist for addresses on your block list that still get in, countries for countries you don't serve, unhidden for what looks like personal data and isn't hidden, and anomaly for figures outside the normal range)")
 	}
 	r.Threshold = v
 	if m[5] != "" {
@@ -567,7 +567,7 @@ func (r AlertRule) threshold() string {
 // the part of the logs it (or its objective) is for is, or where it fires
 // already, so that it can resolve.
 func (e *Engine) checkedOn(ctx context.Context, r AlertRule, t *tableSet) bool {
-	if e.ruleIn(ctx, r, t) {
+	if e.ruleIn(ctx, r, t) && (r.Metric != "blocklist" || e.blockedOn(r, t)) {
 		return true
 	}
 	e.alertMu.Lock()
@@ -588,6 +588,7 @@ func (e *Engine) checkAlerts(ctx context.Context, now time.Time) []AlertChange {
 	if len(e.opts.Alerts) == 0 {
 		return nil
 	}
+	e.refreshBlocked(now)
 	var tables []*tableSet
 	var names []string
 	for _, t := range e.tablesNow() {

@@ -15,11 +15,12 @@ import (
 	"github.com/pcmerc/local-athena/internal/sealed"
 )
 
-// UnsealNotes puts the sealed file of events and notes, of silences or of
-// closed findings, at path in plain text for good, if one of keys (EventsKey's) opens it: it is
-// written where a run without a key looks for it, read back, and the sealed one
-// is deleted. What such a run has there already is kept, next to it. With look
-// nothing is written.
+// UnsealNotes puts the sealed file of events and notes, of silences, of closed
+// findings or of the block list that is watched, at path in plain text for
+// good, if one of keys (EventsKey's) opens it: it is written where a run
+// without a key looks for it, read back, and the sealed one is deleted. What
+// such a run has there already is kept, next to it; of two block lists, the
+// one that was kept last. With look nothing is written.
 func UnsealNotes(path string, keys sealed.Keys, look bool, now time.Time) (u sealed.Unsealed, err error) {
 	name, most := notesName(path), int64(maxEventsFile)
 	switch name {
@@ -27,6 +28,8 @@ func UnsealNotes(path string, keys sealed.Keys, look bool, now time.Time) (u sea
 		most = maxSilencesFile
 	case closingsName:
 		most = maxClosingsFile
+	case blockedName:
+		most = maxBlockedFile
 	}
 	b, err := plainfile.ReadFile(path, most)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -71,6 +74,17 @@ func writeNotes(to string, plain []byte, name string, most int64, now time.Time)
 			func(p string, k *sealed.Key, _ time.Time) ([]Closing, int, error) { return readClosings(p, k) },
 			func(b []byte, _ time.Time) ([]Closing, int, error) { return parseClosings(b) },
 			addClosings, saveClosings, sameClosing)
+	case blockedName:
+		there, err := readBlocked(to, nil)
+		if err != nil {
+			return fmt.Errorf("%s is there already, and can't be read: %s", filepath.Base(to), withoutPath(err))
+		}
+		if was, err := parseKept(plain); err != nil {
+			return err
+		} else if there != nil && !was.kept.After(there.kept) {
+			return nil
+		}
+		return putNotes(to, plain, most)
 	}
 	return joinNotes(to, plain, now,
 		func(p string, k *sealed.Key, _ time.Time) ([]Event, int, error) { return readEvents(p, k) },

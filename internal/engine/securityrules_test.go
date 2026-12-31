@@ -79,9 +79,9 @@ func TestParseSecurity(t *testing.T) {
 }
 
 func TestExpandSecurity(t *testing.T) {
-	const http = "suspects, exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, repeat, cameback, countries, countries:logins"
+	const http = "suspects, exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, repeat, cameback, blocklist, countries, countries:logins"
 	const boards = "waf rotating, cloudtrail findings, cloudtrail newplaces, guardduty findings, securityhub findings, vpc scans, vpc knownbad>0, tgw scans, tgw knownbad>0, netfw scans, netfw knownbad>0, resolver tunnels, resolver knownbad>0"
-	all := Options{EventsPath: "events.json", TrapPaths: []string{"/old-admin/*"}, Countries: []string{"US"}, GeoIP: testGeoDB(t), IPRanges: badListsFixture(t, false)}
+	all := Options{EventsPath: "events.json", BlockedPath: "blocklist.json", TrapPaths: []string{"/old-admin/*"}, Countries: []string{"US"}, GeoIP: testGeoDB(t), IPRanges: badListsFixture(t, false)}
 	for _, c := range []struct {
 		rules []string
 		o     Options
@@ -92,15 +92,15 @@ func TestExpandSecurity(t *testing.T) {
 		{[]string{"security"}, all, http + ", " + boards, ""},
 		{[]string{"5xx>2%", "security", "stale>20m", "security"}, all, "5xx>2%, " + http + ", " + boards + ", stale>20m", ""},
 		{[]string{"-countries", "security", "-vpc", "-knownbad", "-netfw scans", "-suspects"}, all,
-			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, repeat, cameback, waf rotating, cloudtrail findings, cloudtrail newplaces, guardduty findings, securityhub findings, tgw scans, resolver tunnels", ""},
+			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, repeat, cameback, blocklist, waf rotating, cloudtrail findings, cloudtrail newplaces, guardduty findings, securityhub findings, tgw scans, resolver tunnels", ""},
 		// A rule given besides is used in place of its own.
 		{[]string{"security", "walking/6h", "vpc scans:inside", "cloudtrail newplaces:countries", "vpc knownbad>10", "countries:logins/6h", "-tgw", "-netfw", "-resolver"}, all,
-			"suspects, exposed, attacks, guessed, bulk, traps, steady, groups, smuggling, repeat, cameback, countries, waf rotating, cloudtrail findings, guardduty findings, securityhub findings, walking/6h, vpc scans:inside, cloudtrail newplaces:countries, vpc knownbad>10, countries:logins/6h", ""},
+			"suspects, exposed, attacks, guessed, bulk, traps, steady, groups, smuggling, repeat, cameback, blocklist, countries, waf rotating, cloudtrail findings, guardduty findings, securityhub findings, walking/6h, vpc scans:inside, cloudtrail newplaces:countries, vpc knownbad>10, countries:logins/6h", ""},
 		// One for a part of the logs isn't.
 		{[]string{"security", "vpc tag=web scans", "-tgw", "-netfw", "-resolver", "-cloudtrail"}, all, http + ", waf rotating, guardduty findings, securityhub findings, vpc scans, vpc knownbad>0, vpc tag=web scans", ""},
 		// Without the settings and lists some need.
 		{[]string{"security"}, Options{Lazy: true}, "suspects, exposed, attacks, guessed, walking, bulk, steady, groups, smuggling, waf rotating, cloudtrail findings, guardduty findings, securityhub findings, vpc scans, tgw scans, netfw scans, resolver tunnels",
-			"traps, repeat, cameback, countries, countries:logins, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0"},
+			"traps, repeat, cameback, blocklist, countries, countries:logins, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0"},
 	} {
 		o := c.o
 		out, left, err := expandSecurity(signRules(t, c.rules...), &o, nil)
@@ -134,7 +134,7 @@ func TestExpandSecurity(t *testing.T) {
 	for _, l := range left {
 		lt = append(lt, l.Rule.Text)
 	}
-	if got := strings.Join(lt, ", "); got != "cameback, countries, countries:logins, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0" {
+	if got := strings.Join(lt, ", "); got != "cameback, blocklist, countries, countries:logins, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0" {
 		t.Errorf("with hidden addresses it leaves out %s", got)
 	}
 }
@@ -147,9 +147,9 @@ func TestSecurityChecks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e := load(t, Options{Source: dir, EventsPath: filepath.Join(t.TempDir(), "events.json"), Alerts: signRules(t, "5xx>2%", "security", "-bulk", "waf blocked>10%")})
+	e := load(t, Options{Source: dir, EventsPath: filepath.Join(t.TempDir(), "events.json"), BlockedPath: filepath.Join(t.TempDir(), "blocklist.json"), Alerts: signRules(t, "5xx>2%", "security", "-bulk", "waf blocked>10%")})
 	on, left := e.Security()
-	if got := strings.Join(on, ", "); got != "suspects, exposed, attacks, guessed, walking, steady, groups, smuggling, repeat, cameback, vpc scans" {
+	if got := strings.Join(on, ", "); got != "suspects, exposed, attacks, guessed, walking, steady, groups, smuggling, repeat, cameback, blocklist, vpc scans" {
 		t.Errorf("it watches for %s", got)
 	}
 	// Only what the logs here could be watched for is worth a word.
@@ -188,10 +188,10 @@ func TestSecurityChecks(t *testing.T) {
 			failed[r.Rule] = r.Error
 		}
 	}
-	if _, ok := fired["walking"]; ok || len(res) != 12 || fired["exposed"] == 0 || fired["guessed"] == 0 {
+	if _, ok := fired["walking"]; ok || len(res) != 13 || fired["exposed"] == 0 || fired["guessed"] == 0 {
 		t.Errorf("fired %v", fired)
 	}
-	if len(failed) != 3 || failed["traps"] != ErrNoTraps.Error() || failed["countries"] == "" {
+	if len(failed) != 4 || !strings.HasPrefix(failed["blocklist"], "no block list is kept") || failed["traps"] != ErrNoTraps.Error() || failed["countries"] == "" {
 		t.Errorf("failed %v", failed)
 	}
 	if _, err := e.ParseBacktestRule("security,5xx>2%"); err == nil {
