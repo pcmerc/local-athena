@@ -221,9 +221,38 @@ func (e *Engine) loadUIEvents() {
 		return
 	}
 	var err error
+	e.uiEventsStamp = stampOf(e.opts.EventsPath)
 	if e.uiEvents, _, err = readEvents(e.opts.EventsPath, e.opts.EventsKey); err != nil {
 		e.uiEventsErr = fmt.Sprintf("can't read the saved events in %s: %v", e.opts.EventsPath, err)
 	}
+}
+
+// rereadUIEvents reads the events added in the UI again if another
+// local-athena changed them, such as the abuse command next to the web UI,
+// and says whether it did. evMu must be held.
+func (e *Engine) rereadUIEvents() (bool, error) {
+	if e.opts.EventsPath == "" || e.uiEventsErr != "" {
+		return false, nil
+	}
+	stamp := stampOf(e.opts.EventsPath)
+	if stamp == nil || sameStamp(e.uiEventsStamp, stamp) {
+		return false, nil
+	}
+	list, _, err := readEvents(e.opts.EventsPath, e.opts.EventsKey)
+	if err != nil {
+		return false, fmt.Errorf("can't read the saved events in %s: %w", e.opts.EventsPath, err)
+	}
+	e.uiEvents, e.uiEventsStamp = list, stamp
+	return true, nil
+}
+
+// saveUIEvents writes the events added in the UI. evMu must be held.
+func (e *Engine) saveUIEvents(list []Event) error {
+	if err := saveEvents(e.opts.EventsPath, list, e.opts.EventsKey); err != nil {
+		return err
+	}
+	e.uiEventsStamp = stampOf(e.opts.EventsPath)
+	return nil
 }
 
 // readEvents reads the events saved in the file at path, sealed with key
@@ -268,7 +297,8 @@ func parseEvents(b []byte) (out []Event, bad int, err error) {
 	return out, bad, nil
 }
 
-// loadFileEvents reads the --events files again, so new lines show up on
+// loadFileEvents reads the --events files again, and what another
+// local-athena added to the UI's own, so new lines show up on
 // the next load (and with --follow, the next check). A file with an error
 // keeps the events read from it before.
 func (e *Engine) loadFileEvents() {
@@ -294,7 +324,9 @@ func (e *Engine) loadFileEvents() {
 		all, problems = all[:maxFileEvents], append(problems, fmt.Sprintf("more than %d events in the events files; the rest are left out", maxFileEvents))
 	}
 	e.evMu.Lock()
-	changed := !sameEvents(prev, all)
+	// One that can't be read now is left as it was read before.
+	added, _ := e.rereadUIEvents()
+	changed := !sameEvents(prev, all) || added
 	e.fileEvents, e.fileEventsErr = all, strings.Join(problems, "; ")
 	e.evMu.Unlock()
 	if changed {
@@ -471,9 +503,14 @@ func (e *Engine) editEvents(fn func([]Event) ([]Event, error)) error {
 		e.evMu.Unlock()
 		return errors.New(e.uiEventsErr)
 	}
+	// Not over what another local-athena saved meanwhile.
+	if _, err := e.rereadUIEvents(); err != nil {
+		e.evMu.Unlock()
+		return err
+	}
 	list, err := fn(append([]Event(nil), e.uiEvents...))
 	if err == nil {
-		err = saveEvents(e.opts.EventsPath, list, e.opts.EventsKey)
+		err = e.saveUIEvents(list)
 	}
 	if err == nil {
 		e.uiEvents = list

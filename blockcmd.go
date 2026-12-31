@@ -1,0 +1,701 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/kept"
+	"github.com/pcmerc/local-athena/internal/termsafe"
+)
+
+const blockUsage = `Usage: local-athena block <folder | file | s3://bucket/prefix/ | cloudwatch:GROUP>... [flags]
+
+Makes what blocks the suspicious clients in the logs, as Block… in the web UI
+does: files for AWS WAF, AWS Network Firewall and network ACLs. It changes
+nothing in AWS: you look at the evidence, and run the commands it prints.
+
+One of these at a time:
+  (none)              the suspicious clients of HTTP logs: an AWS WAF IP set
+  --scanners          who scans for open ports in VPC, Transit Gateway or
+                      Network Firewall logs: a firewall rule group, and deny
+                      rules for a network ACL (the WAF never sees them)
+  --reported          the addresses you reported that attacked again since
+  --bots              a WAF rule on the TLS fingerprints of bots that change
+                      address, from the WAF's logs; --fingerprint picks which
+  --rate-limit PAGE   a WAF rule on how often one address may ask for a page,
+                      worked out from what normal ones do; auto picks the page
+                      that suspicious clients ask for most
+  --unblock FILE      which addresses on a block list you have in AWS weren't
+                      seen for 30 days (--days), and what takes them off. FILE
+                      is what the AWS CLI prints of it, or - for stdin:
+    aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL
+    aws network-firewall describe-rule-group --type STATEFUL --rule-group-name local-athena-blocklist
+    aws ec2 describe-network-acls --network-acl-ids ID
+
+The addresses, or the rule, go to stdout, and all else to stderr. --out names
+a folder for the files, with the evidence and the scripts, which show the
+change and ask before they make it; only you can read a new one, as the
+evidence has what the logs do, such as paths. The rules only count, and turn
+nobody away, until you change them in AWS.
+
+The range is the last 24 hours of the logs unless --last, or --from and --to,
+say otherwise, and --filter narrows it as the dashboard does. Whom the
+allowlist covers, known crawlers and your own addresses are left out.
+
+Examples:
+  local-athena block ./logs --out blocks/
+  local-athena block ./logs --last 7d --filter path=/login --out blocks/
+  local-athena block ./flow-logs --scanners --last 7d --out blocks/
+  local-athena block ./waf-logs --bots > rule.json
+  local-athena block ./logs --rate-limit /login --last 7d --out blocks/
+  aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL | local-athena block ./logs --unblock - --days 30 --out blocks/
+
+Flags:
+`
+
+// maxBlockListFile is the most of a block list that is read, as on the page.
+const maxBlockListFile = 1 << 20
+
+// blockFlags are the block command's own flags.
+func (c *cli) blockFlags(fs *flag.FlagSet) {
+	fs.BoolVar(&c.blockScanners, "scanners", false, "those who scan for open ports in VPC, Transit Gateway or Network Firewall logs, instead of the suspicious clients")
+	fs.BoolVar(&c.blockReported, "reported", false, "the addresses that were reported (local-athena abuse, or Report… on the page) and attacked again since")
+	fs.BoolVar(&c.blockBots, "bots", false, "a WAF rule that counts the requests with a bot's TLS fingerprint, from the WAF's logs")
+	fs.Var(&c.blockPrints, "fingerprint", "with --bots: this JA4 or JA3 `fingerprint`, instead of those that look like a bot; repeatable")
+	fs.StringVar(&c.ratePage, "rate-limit", "", "a WAF rule that counts who asks for this `page` too often, such as /login; auto for the one suspicious clients ask for most")
+	fs.Int64Var(&c.rateRequests, "requests", 0, "with --rate-limit: the most requests in the window (default: worked out from the logs)")
+	fs.StringVar(&c.rateWindow, "window", "", "with --rate-limit: how `long` it counts over, 1m, 2m, 5m or 10m (default 5m)")
+	fs.StringVar(&c.rateBy, "by", "", "with --rate-limit: count by address (the default) or, in the WAF's logs, by `what`: fingerprint")
+	fs.StringVar(&c.unblock, "unblock", "", "a `file` with a block list you have in AWS, or - for stdin: say who on it went quiet, and make what takes them off")
+	fs.IntVar(&c.unblockDays, "days", engine.UnblockDays, "with --unblock: how many `days` without a trace make an address quiet")
+	fs.StringVar(&c.replayFrom, "from", "", "the range's start, a UTC `time` such as 2026-12-10T14:00Z (with --to)")
+	fs.StringVar(&c.replayTo, "to", "", "the range's end, a UTC `time` (with --from)")
+	fs.StringVar(&c.replayLast, "last", "", "the range: this much up to the newest log line, such as 3h or 7d, or all (default 24h)")
+	fs.Var(&c.replayFilter, "filter", "narrow the range as the dashboard does, as `key=value`: path=/login, status=4xx, group, source…, by the names in the dashboard's address; repeatable")
+	fs.StringVar(&c.tablesOnly, "tables", "", "the `table` to make it from, when several can (default: the first of them)")
+	fs.StringVar(&c.replayOut, "out", "", "the `folder` to write the files in (default: print the addresses, or the rule)")
+}
+
+// What the block command makes.
+const (
+	blockSuspects = "suspicious clients"
+	blockScans    = "port scanners"
+	blockReported = "reported addresses"
+	blockBots     = "a rule on bots' fingerprints"
+	blockRate     = "a rate limit"
+	blockOff      = "what takes quiet ones off"
+)
+
+// blockWhat is which of them the flags ask for; the error is for several.
+func (c cli) blockWhat() (string, error) {
+	what, flags := blockSuspects, []string{}
+	for _, f := range []struct {
+		on         bool
+		flag, what string
+	}{{c.blockScanners, "--scanners", blockScans}, {c.blockReported, "--reported", blockReported}, {c.blockBots || len(c.blockPrints) > 0, "--bots", blockBots},
+		{c.ratePage != "", "--rate-limit", blockRate}, {c.unblock != "", "--unblock", blockOff}} {
+		if f.on {
+			what, flags = f.what, append(flags, f.flag)
+		}
+	}
+	if len(flags) > 1 {
+		return "", fmt.Errorf("%s make different things: give one at a time", strings.Join(flags, " and "))
+	}
+	return what, nil
+}
+
+// checkBlock vets the block command's flags, and reads the list --unblock
+// names, from in if that is stdin.
+func checkBlock(c *cli, in io.Reader) error {
+	switch {
+	case c.follow || c.execute != "" || c.repl:
+		return errors.New("block answers once and exits: leave out --follow, -e and --repl")
+	case len(c.alerts) > 0 || len(c.slos) > 0 || len(c.notify) > 0 || c.digest != "":
+		return errors.New("block doesn't watch anything: leave out --alert, --slo, --notify and --digest")
+	case c.format != "table" && c.format != "json":
+		return errors.New("--format is table (the default) or json for block")
+	case c.format == "json" && c.replayOut != "":
+		return errors.New("--format json prints everything, the files too: leave out --out")
+	case c.replayOut == "-":
+		return errors.New("--out: give a folder; without --out the addresses, or the rule, are printed")
+	}
+	if c.replayOut != "" {
+		if fi, err := os.Stat(c.replayOut); err == nil && !fi.IsDir() {
+			return fmt.Errorf("--out %s is a file: give a folder, as there are several to write", termsafe.Line(c.replayOut))
+		}
+	}
+	what, err := c.blockWhat()
+	if err != nil {
+		return err
+	}
+	if what != blockRate && (c.rateRequests != 0 || c.rateWindow != "" || c.rateBy != "") {
+		return errors.New("--requests, --window and --by are for --rate-limit")
+	}
+	if what != blockOff && c.unblockDays != engine.UnblockDays {
+		return errors.New("--days is for --unblock")
+	}
+	if len(c.reportTables()) > 1 {
+		return errors.New("--tables: a block list is made from one table: give one")
+	}
+	if (what == blockOff || what == blockReported) && (c.replayFrom != "" || c.replayTo != "" || c.replayLast != "" || len(c.replayFilter) > 0 || c.tablesOnly != "") {
+		return errors.New("--unblock and --reported look in all of the logs: leave out --from, --to, --last, --filter and --tables")
+	}
+	if what == blockRate {
+		if _, err := rateRequest(*c); err != nil {
+			return err
+		}
+	}
+	if what != blockOff {
+		_, err := blockRequest(*c)
+		return err
+	}
+	if c.unblockDays < 1 {
+		return errors.New("--days: give one or more")
+	}
+	c.unblockList, err = readBlockList(c.unblock, in)
+	return err
+}
+
+// readBlockList reads the block list in the file at path, or from in if that
+// is -.
+func readBlockList(path string, in io.Reader) (string, error) {
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return "", fmt.Errorf("--unblock: %w", err)
+		}
+		defer f.Close()
+		in = f
+	}
+	b, err := io.ReadAll(io.LimitReader(in, maxBlockListFile+1))
+	if err != nil {
+		return "", fmt.Errorf("--unblock: %w", err)
+	}
+	if len(b) > maxBlockListFile {
+		return "", errors.New("--unblock: that is over 1 MB, more than a block list")
+	}
+	if err := engine.CheckBlocked(string(b)); err != nil {
+		return "", fmt.Errorf("--unblock: %w", err)
+	}
+	return string(b), nil
+}
+
+// blockRequest is the range and filters the block command's flags ask for.
+func blockRequest(c cli) (req engine.DashboardRequest, err error) {
+	c.replayOut = "" // not a report's file
+	r, err := reportRequest(c)
+	if err != nil {
+		return req, err
+	}
+	req.From, req.To, req.Last = r.From, r.To, r.Last
+	return req, decodeFilters(r.Filter, &req.Filter)
+}
+
+// rateRequest is the limit they ask for.
+func rateRequest(c cli) (req engine.RateLimitRequest, err error) {
+	if req.DashboardRequest, err = blockRequest(c); err != nil {
+		return req, err
+	}
+	if !strings.EqualFold(c.ratePage, "auto") {
+		if req.Page = c.ratePage; !strings.HasPrefix(req.Page, "/") {
+			return req, fmt.Errorf("--rate-limit %s: give a page's path, such as /login, or auto", termsafe.Line(c.ratePage))
+		}
+	}
+	if c.rateWindow != "" {
+		d, err := parseAge(c.rateWindow)
+		if req.Window = int(d / time.Second); err != nil || !slices.Contains(engine.RateWindows, req.Window) {
+			return req, fmt.Errorf("--window %q: AWS WAF counts over 1m, 2m, 5m or 10m", c.rateWindow)
+		}
+	}
+	switch req.By = strings.ToLower(strings.TrimSpace(c.rateBy)); req.By {
+	case "", "address", "fingerprint":
+	default:
+		return req, errors.New("--by: give address or fingerprint")
+	}
+	if req.Limit = c.rateRequests; req.Limit < 0 {
+		return req, errors.New("--requests: give a number of requests")
+	}
+	return req, nil
+}
+
+// blockTable is the table to make what from: the one asked for, or the first
+// of those that can.
+func blockTable(e *engine.Engine, what string, c cli) (string, error) {
+	t := e.BlockTables()
+	can, from := t.Requests, "HTTP logs"
+	switch what {
+	case blockScans:
+		can, from = t.Flows, "VPC, Transit Gateway or Network Firewall logs"
+	case blockBots:
+		can, from = t.WAF, "AWS WAF's logs"
+	case blockRate:
+		can, from = t.Pages, "the logs of an ALB, of CloudFront or of AWS WAF"
+	}
+	if asked := c.reportTables(); len(asked) > 0 {
+		i := slices.IndexFunc(can, func(x string) bool { return strings.EqualFold(x, asked[0]) })
+		if i < 0 {
+			return "", fmt.Errorf("--tables %s: %s %s made from %s (here: %s)", termsafe.Line(asked[0]), what, isAre(what), from, orNone(can))
+		}
+		return can[i], nil
+	}
+	if len(can) == 0 {
+		hint := ""
+		if what == blockSuspects && len(t.Flows) > 0 {
+			hint = "; for the port scanners in " + t.Flows[0] + ": --scanners"
+		} else if what == blockSuspects && len(t.WAF) > 0 {
+			hint = "; for a rule from " + t.WAF[0] + ": --bots, or --rate-limit auto"
+		}
+		return "", fmt.Errorf("%s %s made from %s, and there are none here%s", what, isAre(what), from, hint)
+	}
+	if len(can) > 1 {
+		eprintf("From %s; --tables picks another: %s.\n", can[0], strings.Join(can[1:], ", "))
+	}
+	return can[0], nil
+}
+
+func isAre(what string) string {
+	if strings.HasPrefix(what, "a ") {
+		return "is"
+	}
+	return "are"
+}
+
+// runBlock writes a block list, a rule, or what takes addresses off a list:
+// the addresses or the rule to w, or the files to --out's folder and their
+// names to w; what to know and to do goes to stderr.
+func runBlock(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
+	what, err := c.blockWhat()
+	if err != nil {
+		return err
+	}
+	switch what {
+	case blockOff:
+		u, err := e.Unblock(ctx, engine.UnblockRequest{List: c.unblockList, Days: c.unblockDays})
+		if err != nil {
+			return err
+		}
+		return c.putUnblock(w, u)
+	case blockReported:
+		b, err := e.ReportedBlocklist(ctx)
+		if err != nil {
+			return err
+		}
+		return c.putBlocklist(w, b, what)
+	}
+	table, err := blockTable(e, what, c)
+	if err != nil {
+		return err
+	}
+	switch what {
+	case blockBots:
+		return c.blockBotRule(ctx, w, e, table)
+	case blockRate:
+		req, err := rateRequest(c)
+		if err != nil {
+			return err
+		}
+		req.Table = table
+		r, err := e.RateLimit(ctx, req)
+		if err != nil {
+			return err
+		}
+		return c.putRate(w, r)
+	}
+	req, err := blockRequest(c)
+	if err != nil {
+		return err
+	}
+	req.Table = table
+	b, err := e.Blocklist(ctx, req)
+	if err != nil {
+		return err
+	}
+	return c.putBlocklist(w, b, what)
+}
+
+func (c cli) putBlocklist(w io.Writer, b *engine.Blocklist, what string) error {
+	if c.format == "json" {
+		return blockJSON(w, b)
+	}
+	n := len(b.IPv4) + len(b.IPv6)
+	in := "that attacked again since"
+	if b.Table != "" {
+		in = "in " + termsafe.Line(b.Table) + ", " + blockSpan(b.From, b.To)
+	}
+	if b.Suspects == 0 {
+		eprintf("There are no %s %s: nobody to block.\n", what, in)
+		return nil
+	}
+	switch {
+	case b.Suspects == 1:
+		one := map[string]string{blockSuspects: "suspicious client", blockScans: "port scanner", blockReported: "reported address"}[what]
+		eprintf("There is one %s %s: it %s be blocked by address.\n", one, in, map[bool]string{true: "can", false: "can't"}[n == 1])
+	case n == b.Suspects:
+		eprintf("All %s %s %s can be blocked.\n", humanInt(int64(n)), what, in)
+	default:
+		eprintf("%s of the %s %s %s can be blocked.\n", humanInt(int64(n)), humanInt(int64(b.Suspects)), what, in)
+	}
+	if b.More {
+		eprintf("There were more than %s: the rest are left out, as an IP set holds at most that many. Narrow the range to see them.\n", humanInt(int64(b.Suspects)))
+	}
+	if k := len(b.Skipped); k > 0 {
+		eprintf("Left out: %s.\n", humanInt(int64(k)))
+		for _, s := range b.Skipped[:min(k, 5)] {
+			eprintf("  %s: %s\n", termsafe.Line(s.Client), termsafe.Line(s.Why))
+		}
+		if k > 5 {
+			eprintf("  and %s more, listed in the evidence\n", humanInt(int64(k-5)))
+		}
+	}
+	if n > 0 {
+		eprintln("These are leads, not verdicts: look at the evidence before you block anyone. Blocking a shared address (a company proxy, a NAT, a mobile carrier) blocks everyone behind it.")
+	}
+	return c.putFiles(w, slices.Concat(b.IPv4, b.IPv6), b.Files, b.Steps, b.Notes, engine.BlockFiles())
+}
+
+func (c cli) putUnblock(w io.Writer, u *engine.Unblock) error {
+	if c.format == "json" {
+		return blockJSON(w, u)
+	}
+	eprintf("%s of the %s on the list %s seen in the %s up to %s, and can come off.\n", humanInt(int64(u.Quiet)), humanAddresses(len(u.Addresses)),
+		map[bool]string{true: "wasn't", false: "weren't"}[u.Quiet == 1], plural(u.Days, "day"), blockMoment(u.Through))
+	if u.Unread > 0 {
+		eprintf("%s on it look like addresses and can't be read as one: they are left as they are.\n", plural(u.Unread, "word"))
+	}
+	var off []string
+	for _, a := range u.Addresses {
+		if a.Quiet {
+			off = append(off, a.Address)
+		}
+	}
+	if u.Quiet > 0 {
+		eprintln("Not seen isn't harmless: whoever it was can come back.")
+	}
+	return c.putFiles(w, off, u.Files, u.Steps, u.Notes, engine.UnblockFiles())
+}
+
+// putFiles prints lines, or writes files to --out's folder and prints their
+// names. all are the names of the kind of file this makes: those there that
+// weren't written now are from before, for other addresses.
+func (c cli) putFiles(w io.Writer, lines []string, files []engine.BlocklistFile, steps []engine.BlockStep, notes, all []string) error {
+	if c.replayOut == "" {
+		for _, l := range lines {
+			if _, err := fmt.Fprintln(w, termsafe.Line(l)); err != nil {
+				return err
+			}
+		}
+		var names []string
+		for _, f := range files {
+			names = append(names, f.Name)
+		}
+		eprintf("--out FOLDER writes the files: %s.\n", strings.Join(names, ", "))
+		return nil
+	}
+	if err := c.saveFiles(w, files); err != nil {
+		return err
+	}
+	var old []string
+	for _, name := range all {
+		if !slices.ContainsFunc(files, func(f engine.BlocklistFile) bool { return f.Name == name }) && isFile(filepath.Join(c.replayOut, name)) {
+			old = append(old, name)
+		}
+	}
+	if len(old) > 0 {
+		eprintf("note: from an earlier run, and not for these addresses: %s\n", strings.Join(old, ", "))
+	}
+	if len(steps) > 0 {
+		eprintf("\nNothing is changed in AWS yet. Look at the evidence, and then, in %s:\n", termsafe.Line(c.replayOut))
+		for _, s := range steps {
+			eprintf("  %s:\n", termsafe.Line(s.What))
+			for _, r := range s.Run {
+				eprintf("    %s\n", termsafe.Line(r))
+			}
+		}
+		eprintln("")
+	}
+	for _, n := range notes {
+		eprintf("- %s\n", termsafe.Line(n))
+	}
+	return nil
+}
+
+// saveFiles writes files to --out's folder, only for this user to read, and
+// their names to w.
+func (c cli) saveFiles(w io.Writer, files []engine.BlocklistFile) error {
+	if err := os.MkdirAll(c.replayOut, 0o700); err != nil {
+		return err
+	}
+	for _, f := range files {
+		name, err := kept.WriteFile(c.replayOut, f.Name, []byte(f.Text))
+		if err != nil {
+			return err
+		}
+		eprintf("%s:\n", termsafe.Line(f.What))
+		if _, err := fmt.Fprintln(w, termsafe.Line(name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// putRule prints a rule, or writes it to --out's folder.
+func (c cli) putRule(w io.Writer, f *engine.BlocklistFile) error {
+	if c.replayOut != "" {
+		file := *f
+		file.What = "The rule, for the JSON editor of a web ACL's rules in the AWS console"
+		return c.saveFiles(w, []engine.BlocklistFile{file})
+	}
+	text := []byte(strings.TrimRight(f.Text, "\n") + "\n")
+	if f, ok := w.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		text = termsafe.JSON(text)
+	}
+	_, err := w.Write(text)
+	return err
+}
+
+func blockJSON(w io.Writer, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	if f, ok := w.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		b = termsafe.JSON(b)
+	}
+	_, err = fmt.Fprintf(w, "%s\n", b)
+	return err
+}
+
+// blockSpan is a range as it is printed; from and to are RFC 3339.
+func blockSpan(from, to string) string {
+	return strings.TrimSuffix(blockMoment(from), " UTC") + " to " + blockMoment(to)
+}
+
+func blockMoment(s string) string {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return termsafe.Line(s)
+	}
+	return t.UTC().Format("2006-01-02 15:04 UTC")
+}
+
+func humanAddresses(n int) string {
+	if n == 1 {
+		return "1 address"
+	}
+	return humanInt(int64(n)) + " addresses"
+}
+
+func humanRequests(n int64) string {
+	if n == 1 {
+		return "1 request"
+	}
+	return humanInt(n) + " requests"
+}
+
+// blockWhere names web ACLs, or load balancers and distributions.
+func blockWhere(list []engine.BotRuleACL) string {
+	var out []string
+	for _, a := range list[:min(len(list), 3)] {
+		s := termsafe.Line(a.Name)
+		switch a.Region {
+		case "":
+		case "global":
+			s += " (CloudFront)"
+		default:
+			s += " (" + termsafe.Line(a.Region) + ")"
+		}
+		out = append(out, s)
+	}
+	s := strings.Join(out, ", ")
+	if n := len(list) - 3; n > 0 {
+		s += fmt.Sprintf(" and %d more", n)
+	}
+	return s
+}
+
+const (
+	blockKnown  = "%s on your allowlist, or of a known crawler, would be caught too, and a rule knows nothing of that list: put it after one that lets those in."
+	blockPaste  = "In the AWS console, open the web ACL %s, add a rule of your own to it with the JSON editor and paste the rule. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it."
+	blockLookAt = "After a few days, pick the rule %s on the dashboard of the WAF's logs, in What COUNT rules would block: those are the requests it would have turned away."
+)
+
+// blockSteps prints what to do with a rule.
+func blockSteps(steps ...string) {
+	eprintln("\nIt only counts, and nothing is changed in AWS yet:")
+	for i, s := range steps {
+		eprintf("%d. %s\n", i+1, s)
+	}
+}
+
+// blockBotRule writes the rule on the fingerprints of bots.
+func (c cli) blockBotRule(ctx context.Context, w io.Writer, e *engine.Engine, table string) error {
+	req := engine.BotRuleRequest{}
+	var err error
+	if req.DashboardRequest, err = blockRequest(c); err != nil {
+		return err
+	}
+	req.Table = table
+	if len(c.blockPrints) > 0 {
+		picked := []string{}
+		for _, p := range c.blockPrints {
+			if p = strings.TrimSpace(p); !slices.Contains(picked, p) {
+				picked = append(picked, p)
+			}
+		}
+		req.Fingerprints = &picked
+	}
+	r, err := e.BotRule(ctx, req)
+	if err != nil {
+		return err
+	}
+	if req.Fingerprints != nil {
+		for _, p := range *req.Fingerprints {
+			if !slices.ContainsFunc(r.Fingerprints, func(x engine.BotPrint) bool { return x.In && x.Fingerprint == p }) {
+				return fmt.Errorf("--fingerprint %s: no request in this range has it", termsafe.Line(p))
+			}
+		}
+	}
+	if c.format == "json" {
+		return blockJSON(w, r)
+	}
+	in := termsafe.Line(r.Table) + ", " + blockSpan(r.From, r.To)
+	if r.File == nil {
+		eprintf("No fingerprint in %s looks like a bot that changes address: --fingerprint makes a rule on one you name.\n", in)
+		return nil
+	}
+	eprintf("A rule on these TLS fingerprints would have caught, of the %s requests in %s, whatever the filters:\n", humanInt(r.Requests), in)
+	var people, known int64
+	ja3 := false
+	for _, p := range r.Fingerprints {
+		if !p.In {
+			continue
+		}
+		looks := p.LooksLike
+		if looks == "" {
+			looks = "doesn't look like a bot"
+			people++
+		}
+		known += p.Known
+		ja3 = ja3 || p.Kind == "JA3"
+		eprintf("  %s  %s; %s, %s let through, from %s\n", termsafe.Line(p.Fingerprint), termsafe.Line(looks), humanRequests(p.Requests), humanInt(p.Let), humanAddresses(int(p.Addresses)))
+	}
+	if r.More {
+		eprintln("More look like a bot than one rule takes: make a second one, with --fingerprint.")
+	}
+	eprintln("- Everybody with the same software has the same fingerprint, and a bot that drives a real Chrome has Chrome's: look at what the rule counted before you let it block.")
+	if people > 0 {
+		eprintln("- Those that don't look like a bot's: people, or programs you want, may well have them.")
+	}
+	if known > 0 {
+		eprintf("- "+blockKnown+"\n", humanAddresses(int(known)))
+	}
+	if ja3 {
+		eprintln("- One is a JA3, from logs that have no JA4. A Chrome browser's JA3 is a new one for each connection, so a rule on it catches nobody twice.")
+	}
+	if err := c.putRule(w, r.File); err != nil {
+		return err
+	}
+	acls := ""
+	if len(r.WebACLs) > 0 {
+		acls = "the requests came to, " + blockWhere(r.WebACLs)
+	}
+	blockSteps(fmt.Sprintf(blockPaste, acls), fmt.Sprintf(blockLookAt, termsafe.Line(r.Name)),
+		"If nobody you want is among them, change its action from Count to Block; or to Challenge, a check that people's browsers pass by themselves, for pages rather than an API's calls.")
+	return nil
+}
+
+// putRate writes the rule that limits how often a page is asked for.
+func (c cli) putRate(w io.Writer, r *engine.RateLimit) error {
+	if c.format == "json" {
+		return blockJSON(w, r)
+	}
+	in := termsafe.Line(r.Table) + ", " + blockSpan(r.From, r.To)
+	page := slices.IndexFunc(r.Pages, func(p engine.RatePage) bool { return p.Page == r.Page })
+	if page < 0 {
+		eprintf("No request in %s names both an address and a page: there is nothing to limit.\n", in)
+		return nil
+	}
+	prints, who := r.By == "fingerprint", "one address"
+	if prints {
+		who = "everybody with one " + r.Print + " fingerprint"
+	}
+	how := "as asked"
+	if r.Limit == r.Suggested {
+		how = "worked out from the logs"
+	} else if c.rateRequests == 0 {
+		how = "only a start, as nobody normal asked for this page"
+	}
+	eprintf("%s requests in %s from %s, %s, for %s (%s in %s):\n", humanInt(r.Limit), plural(r.Window/60, "minute"), who, how, termsafe.Line(r.Page), humanRequests(r.Pages[page].Requests), in)
+	apart := "far above the others"
+	if prints {
+		apart = "in a burst"
+	}
+	for _, g := range []struct {
+		name string
+		g    engine.RateGroup
+	}{{"suspicious", r.Flagged}, {apart, r.Apart}, {"known good", r.Known}, {"normal: all others", r.Normal}} {
+		if g.g.Addresses == 0 {
+			continue
+		}
+		busiest := ""
+		if !prints {
+			busiest = ", the busiest " + humanInt(g.g.Busiest) + " in that time"
+		}
+		eprintf("  %-21s %s, %s%s; it would have caught %s of them, %s\n", g.name, humanAddresses(int(g.g.Addresses)), humanRequests(g.g.Requests), busiest, humanInt(g.g.Over), humanRequests(g.g.OverRequests))
+	}
+	note := func(on bool, format string, a ...any) {
+		if on {
+			eprintf("- "+format+"\n", a...)
+		}
+	}
+	note(r.Stopped, "The WAF turned away every request for this page in this range: these figures aren't what visitors do when they are let in.")
+	few := r.Normal.Addresses < 50
+	if prints {
+		few = r.NormalPrints == 0
+	}
+	note(few, "Too few normal visitors asked for this page to say what is normal: take a longer range if there is one, such as --last 7d.")
+	note(!few && r.Hours < 24, "The logs here are of less than a day: a limit from a quiet time catches people at a busy one.")
+	note(!prints && r.Apart.Addresses > 0, "%s far above the others, and nothing else says it is a bot: that can be many people behind one address, such as an office.", humanAddresses(int(r.Apart.Addresses)))
+	note(prints && r.People > 0, "Going by what is usual, about %s of the requests in the bursts are visitors' with the same browser.", humanInt(r.People))
+	note(r.Known.Over > 0, blockKnown, humanAddresses(int(r.Known.Over)))
+	note(prints && r.NoPrint > 0, "%s had no fingerprint in the logs, as over plain HTTP: the rule doesn't count those.", humanRequests(r.NoPrint))
+	note(prints && r.Print == "JA3", "These logs have no JA4 fingerprints, only JA3, and Chrome's JA3 is different for each connection: a limit on it does nothing about a bot that drives Chrome.")
+	note(r.CDN >= 10, "%d%% of the requests came from CloudFront's own addresses, which many visitors share: use CloudFront's logs, and put the rule in the web ACL of the distribution.", r.CDN)
+	note(len(r.Where) > 1, "The figures are of several together, and a rule counts for the web ACL it is in: --filter group=NAME narrows them to one %s.", r.WhereWhat)
+	if prints {
+		note(true, "Many of your visitors share a fingerprint, and more visitors make more requests with it: work the limit out again as your traffic grows.")
+	} else {
+		note(true, "People in one office, or on one mobile network, share an address, and AWS counts roughly: look at what the rule counted before you let it block.")
+	}
+	if r.File == nil {
+		return errors.New("there is no rule for it: " + termsafe.Line(r.NoFile))
+	}
+	if err := c.putRule(w, r.File); err != nil {
+		return err
+	}
+	of := "of the " + r.WhereWhat + " " + blockWhere(r.Where)
+	if r.WhereWhat == "web ACL" {
+		of = "the requests came to, " + blockWhere(r.Where)
+	}
+	if len(r.Where) == 0 {
+		of = "in front of it"
+	}
+	last := "If nobody you want is among them, change its action from Count to Block; or to Challenge or CAPTCHA, which people get past, for pages rather than an API's calls."
+	if prints {
+		last = "If few that you want are among them, change its action from Count to Challenge or CAPTCHA, which people get past, for pages; to Block only for an API's calls, or a fingerprint that is all a bot's."
+	}
+	blockSteps(fmt.Sprintf(blockPaste, of), fmt.Sprintf(blockLookAt, termsafe.Line(r.Name)), last)
+	return nil
+}

@@ -89,6 +89,7 @@ Usage:
   local-athena digest <source> [--day DAY] [flags]    sum up a day of logs, against the day before, with what the security checks found
   local-athena findings [close | reopen] <source>...   list what GuardDuty and Security Hub found that is open; close all of a type or on a resource
   local-athena abuse <source> --client IP [flags]     write a report on a client to its network's abuse contact, for you to send
+  local-athena block <source> [flags]                 files that block suspicious clients, port scanners and bots with AWS WAF, Network Firewall and network ACLs
   local-athena trace <source> --id ID [flags]         follow one request through every log, printed or saved as a report
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
@@ -273,6 +274,7 @@ type cli struct {
 	compare   bool // the compare command: the logs before and after a moment, then exit
 	digestNow bool // the digest command: print the summary of a day, then exit
 	abuse     bool // the abuse command: write a report on an address, then exit
+	block     bool // the block command: make a block list or a rule for AWS, then exit
 	findings  bool // the findings command: list, close or reopen findings, then exit
 	exportTo  string
 	overwrite bool
@@ -284,7 +286,13 @@ type cli struct {
 	replayFilter                                                           listFlag
 	reportCompare, reportExplain, reportAs                                 string
 	traceID, traceTime, traceClient                                        string
-	abuseNetwork, abuseSent                                                bool
+	abuseNetwork, abuseSent, abuseList                                     bool
+	blockScanners, blockReported, blockBots                                bool
+	blockPrints                                                            listFlag
+	ratePage, rateWindow, rateBy                                           string
+	rateRequests                                                           int64
+	unblock, unblockList                                                   string // --unblock, and what is in that file
+	unblockDays                                                            int
 	compareAt, compareWindow, digestDay                                    string
 	findingsDo                                                             string // "" (list them), "close" or "reopen"
 	pick                                                                   engine.FindingPick
@@ -358,7 +366,7 @@ type cli struct {
 // command is whether this run is one of the commands that do one thing and
 // exit, rather than the web UI or the terminal.
 func (c cli) command() bool {
-	return c.check || c.backtest || c.export || c.suggest || c.hide || c.replay || c.cost || c.report || c.trace || c.compare || c.digestNow || c.findings || c.abuse
+	return c.check || c.backtest || c.export || c.suggest || c.hide || c.replay || c.cost || c.report || c.trace || c.compare || c.digestNow || c.findings || c.abuse || c.block
 }
 
 // once is whether this run only reads the logs: it can work beside another
@@ -401,7 +409,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins and guessed alert rules add them to /login, /signin, /session, /oauth/token and the like")
 	fs.StringVar(&c.trapPaths, "trap-paths", "", "`paths` that nothing links to and no person would open, comma-separated, each exact or ending in * for every path under it (/old-admin/*,/staff-only): whoever asks for one is a suspicious client from the first request, with a panel and the traps alert rule. Don't name one that is hidden (--hide-paths)")
 	fs.StringVar(&c.countries, "countries", "", "the `countries` you serve, comma-separated two-letter codes (US,CA): requests and logins from any other get a panel and the countries and countries:logins alert rules. Needs a GeoIP database (local-athena geoip download)")
-	fs.StringVar(&c.abuseKey, "abuseipdb-key", "", "where your AbuseIPDB API `key` comes from: env:NAME or a file holding it (never the key itself, which ps would show). With it, clients on AbuseIPDB's list of the most reported addresses are suspicious clients (the list is downloaded when the copy here is over 20 hours old, and compared with on this machine), and the AbuseIPDB buttons ask it about a client's address when you click one, sending that address (and nothing else) to it over HTTPS, at most 20 a minute, kept for a day under --cache-dir. A free key does: "+abuseipdb.Site)
+	fs.StringVar(&c.abuseKey, "abuseipdb-key", "", "where your AbuseIPDB API `key` comes from: env:NAME or a file holding it (never the key itself, which ps would show). With it, clients on AbuseIPDB's list of the most reported addresses are suspicious clients (the list is downloaded when the copy here is over 20 hours old, and compared with on this machine), and the AbuseIPDB buttons ask it about a client's address when you click one, sending that address (and nothing else) to it over HTTPS, at most 20 a minute, kept for a day under --cache-dir; Report… can publish a report on an address there too, once you say so. A free key does: "+abuseipdb.Site)
 	fs.StringVar(&c.whois, "whois", "on", "on: the web UI's Whois buttons look up who holds a client's address when you click one, sending that address (and nothing else) to its internet registry over HTTPS, at most 20 a minute, kept for a day under --cache-dir; off turns them off")
 	fs.StringVar(&c.abuseContact, "abuse-contact", "", "who the abuse reports on clients that you write (Report… in the web UI, local-athena abuse) are from, as `NAME` <ADDRESS>: 'Example Security <security@example.com>'. It signs them, and answers go there")
 	fs.StringVar(&c.queries, "queries", queries.DefaultDir(), "`folder` of saved queries, one .sql file each (say, one kept in git with your project); --encrypt-cache encrypts those in the default folder, not in one of your own; off to turn saving off")
@@ -605,6 +613,8 @@ func run(args []string) error {
 			return runMain(args[1:], "findings")
 		case "abuse":
 			return runMain(args[1:], "abuse")
+		case "block":
+			return runMain(args[1:], "block")
 		case "cache":
 			return runCache(args[1:])
 		case "notify-test":
@@ -645,9 +655,9 @@ func runOrTwo(args []string, mode string) error {
 }
 
 // runMain runs local-athena in mode: "" (the UI or the terminal), "check",
-// "backtest", "export", "routes", "hide", "replay", "cost", "report", "trace", "compare", "digest", "findings" or "abuse".
+// "backtest", "export", "routes", "hide", "replay", "cost", "report", "trace", "compare", "digest", "findings", "abuse" or "block".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", hide: mode == "hide", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", compare: mode == "compare", digestNow: mode == "digest", findings: mode == "findings", abuse: mode == "abuse"}
+	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", hide: mode == "hide", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", compare: mode == "compare", digestNow: mode == "digest", findings: mode == "findings", abuse: mode == "abuse", block: mode == "block"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -747,6 +757,14 @@ func runMain(args []string, mode string) error {
 			printFlags(fs)
 		}
 		c.abuseFlags(fs)
+	}
+	if c.block {
+		fs.Init("local-athena block", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), blockUsage)
+			printFlags(fs)
+		}
+		c.blockFlags(fs)
 	}
 	pos, err := parseArgs(fs, args)
 	if err != nil {
@@ -921,6 +939,10 @@ func runMain(args []string, mode string) error {
 		}
 	case c.abuse:
 		if err := checkAbuse(c); err != nil {
+			return err
+		}
+	case c.block:
+		if err := checkBlock(&c, os.Stdin); err != nil {
 			return err
 		}
 	case c.follow || len(c.alerts) > 0 || c.digest != "" || len(c.notify) > 0:
@@ -1299,18 +1321,19 @@ func runMain(args []string, mode string) error {
 		opts.EventsPath, opts.SilencesPath, opts.ClosedPath = notes+".sealed", notes+".silences.sealed", notes+".closed.sealed"
 		// A web UI may have the encrypted ones open next to a command.
 		opts.LeavePlain = c.once()
-	} else if c.findings && isFile(notes+".closed.sealed") {
+	} else if (c.findings || c.block && !c.blockReported && c.unblock == "") && isFile(notes+".closed.sealed") {
 		return errors.New("the findings closed in these logs are encrypted: add --encrypt-cache, as the web UI has it, or those closed there would count as open here. To have them in plain text for good: local-athena cache decrypt")
-	} else if c.abuse && isFile(notes+".sealed") {
+	} else if (c.abuse || c.blockReported) && isFile(notes+".sealed") {
 		// Both ask whether a client was reported before.
-		if c.abuseSent {
+		if c.abuseSent || c.blockReported {
 			return errors.New("the notes on the timeline, with the reports sent, are encrypted: add --encrypt-cache, as the web UI has it. To have them in plain text for good: local-athena cache decrypt")
 		}
 		eprintln("note: the notes on the timeline are encrypted, so this can't say whether the address was reported before: add --encrypt-cache for that")
+		opts.EventsRead = true // and one it sends isn't noted in plain text beside them
 	} else if !c.once() && (isFile(notes+".sealed") || isFile(notes+".silences.sealed") || isFile(notes+".closed.sealed")) {
 		eprintln("note: the events, notes, silences and closed findings added with --encrypt-cache are encrypted: this run, without it, doesn't have them. To have them in plain text for good: local-athena cache decrypt")
 	}
-	if c.report || c.abuse {
+	if c.report || c.abuse || c.blockReported {
 		opts.OnAlert = nil // the events here are in the report, or say what was reported
 	} else if c.check || c.backtest || c.digestNow {
 		// They say which addresses that were reported attacked again.
@@ -1366,6 +1389,11 @@ func runMain(args []string, mode string) error {
 	// The web UI and check take in what AbuseIPDB lists now; the other
 	// commands use the copy there is. Hidden addresses can't be looked up.
 	abuseKey := ""
+	if c.abuse && c.abuseList {
+		if abuseKey, err = c.abuseIPDBKey(os.Getenv); err != nil {
+			return err
+		}
+	}
 	if !c.once() || c.check {
 		if abuseKey, err = c.abuseIPDBKey(os.Getenv); err != nil {
 			return err
@@ -1512,7 +1540,10 @@ func runMain(args []string, mode string) error {
 		return runFindings(ctx, os.Stdout, e, c, c.askFinding())
 	}
 	if c.abuse {
-		return runAbuse(ctx, os.Stdout, e, c.whoisClient(enc != nil), c)
+		return runAbuse(ctx, os.Stdout, e, c.whoisClient(enc != nil), c.abuseIPDBClient(abuseKey, enc != nil), c.askAbuse(), c)
+	}
+	if c.block {
+		return runBlock(ctx, os.Stdout, e, c)
 	}
 	if c.backtest {
 		return runBacktest(ctx, os.Stdout, e, c)
@@ -1584,13 +1615,7 @@ func runMain(args []string, mode string) error {
 		// No reason not to start: alerts that need it say so themselves.
 		eprintf("note: abuse reports can't be sent from the web UI: %s\n", termsafe.Line(err.Error()))
 	}
-	if abuseKey != "" {
-		dir := abuseipdb.DefaultDir(c.cacheDir)
-		if enc != nil {
-			dir = "" // as whois's
-		}
-		srv.AbuseIPDB = abuseipdb.New(abuseipdb.Options{Key: abuseKey, Dir: dir, UserAgent: "local-athena/" + version})
-	}
+	srv.AbuseIPDB = c.abuseIPDBClient(abuseKey, enc != nil)
 	if c.ask {
 		a, err := ask.New(ask.Options{})
 		if err != nil {
@@ -3439,6 +3464,19 @@ func (c cli) abuseIPDBKey(getenv func(string) string) (string, error) {
 		return "", nil
 	}
 	return readAbuseIPDBKey(c.abuseKey, getenv)
+}
+
+// abuseIPDBClient asks AbuseIPDB, and reports to it; nil without a key. With
+// an encrypted cache, what it learns isn't kept, as with whois.
+func (c cli) abuseIPDBClient(key string, encrypted bool) *abuseipdb.Client {
+	if key == "" {
+		return nil
+	}
+	dir := abuseipdb.DefaultDir(c.cacheDir)
+	if encrypted {
+		dir = ""
+	}
+	return abuseipdb.New(abuseipdb.Options{Key: key, Dir: dir, UserAgent: "local-athena/" + version})
 }
 
 func readAbuseIPDBKey(spec string, getenv func(string) string) (string, error) {

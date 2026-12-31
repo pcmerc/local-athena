@@ -33,6 +33,8 @@ import (
 //     outside the range that the registry says is theirs;
 //   - as plain text, as it was shown, signed by whoever sends it;
 //   - so many an hour.
+//
+// The owner can have it reported to AbuseIPDB as well (see abuselist.go).
 
 const (
 	maxAbuseText    = 32 << 10 // bytes
@@ -324,6 +326,8 @@ func (s *Server) abuseDraft(r *http.Request) (any, error) {
 		// Reported are the reports on them that were noted.
 		Reported []sent `json:"reported"`
 		CanNote  bool   `json:"can_note"`
+		// AbuseIPDB is what this caller can have sent there.
+		AbuseIPDB *abuseListDraft `json:"abuseipdb,omitempty"`
 	}{Client: clients[0], Also: clients[1:], Notes: rep.Notes, Reported: []sent{},
 		CanNote: s.Engine.Info().Events.Editable && (c.Owner || c.Person.Has(team.Notes))}
 	var holder abusemail.Network
@@ -350,6 +354,9 @@ func (s *Server) abuseDraft(r *http.Request) (any, error) {
 		if out.CopyTo = out.From; s.AbuseContact != nil {
 			out.CopyTo = s.AbuseContact.Address
 		}
+	}
+	if c.Owner && s.AbuseIPDB != nil {
+		out.AbuseIPDB = s.abuseListDraft(rep.Evidence)
 	}
 	for _, e := range AbuseReportedOf(s.Engine, clients) {
 		out.Reported = append(out.Reported, sent{At: e.Time, By: e.Author, Label: e.Label})
@@ -604,6 +611,11 @@ func names(text, addr string) bool {
 // noteAbuse notes on the timeline that a report on clients was sent. All of
 // them are in its text, for whoever reads the events' file.
 func (s *Server) noteAbuse(r *http.Request, clients []string, to string) (engine.Event, error) {
+	return NoteAbuse(s.Engine, clients, to, callerOf(r).author())
+}
+
+// NoteAbuse is noteAbuse for any author, "" for whoever runs local-athena.
+func NoteAbuse(e *engine.Engine, clients []string, to, author string) (engine.Event, error) {
 	label, note := "Abuse report on "+clients[0], ""
 	if n := len(clients); n > 1 {
 		label += fmt.Sprintf(" and %d more", n-1)
@@ -614,5 +626,5 @@ func (s *Server) noteAbuse(r *http.Request, clients []string, to string) (engine
 	} else {
 		label += " sent"
 	}
-	return s.Engine.AddEvent(engine.EventInput{Time: time.Now(), Label: label, Note: note, Author: callerOf(r).author(), Reported: strings.Join(clients, " "), ReportedTo: to})
+	return e.AddEvent(engine.EventInput{Time: time.Now(), Label: label, Note: note, Author: author, Reported: strings.Join(clients, " "), ReportedTo: to})
 }

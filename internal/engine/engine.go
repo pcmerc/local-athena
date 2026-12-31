@@ -386,9 +386,10 @@ type Engine struct {
 	follow   *FollowStatus
 	wake     chan struct{} // Wake: check now
 
-	evMu          sync.RWMutex // guards the four below
+	evMu          sync.RWMutex // guards the five below
 	fileEvents    []Event
 	uiEvents      []Event
+	uiEventsStamp os.FileInfo // of the file they are in, when it was last read or written
 	fileEventsErr string
 	uiEventsErr   string
 	viewMu        sync.Mutex // one events view update at a time

@@ -2221,7 +2221,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   [risk score](#risk-scores-and-repeat-offenders) from 0 to 100, highest first.
   These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client. **Block…** turns
-  them into files for an AWS WAF IP set; see
+  them into files for an AWS WAF IP set, and **Unblock…** says who on a list you
+  have has gone quiet; see
   [Blocking suspicious clients](#blocking-suspicious-clients). **Rate limit…**
   works out [a limit for a page](#a-rate-limit-for-one-page) that bots hammer.
   **Whois** on a row says who holds the address; see
@@ -3733,7 +3734,8 @@ logs and Network Firewall logs, lists the addresses that were turned away from
 in the range on show, those on private addresses (`inside`) first. The rows have
 what they tried most and how many ports did take a connection from them
 (*open_ports*). Turned away is a rejected flow, one whose packets the transit
-gateway lost, or one the firewall blocked. Only connections they began count, told
+gateway lost, or one the firewall blocked. **Block…** on the panel makes files that
+[keep the scanners out](#port-scanners). Only connections they began count, told
 as [above](#your-servers-and-known-bad-addresses): the late answers to your own
 connections come in on many ports too. Nor is it a sweep when a server of yours
 isn't let out to the web (ports 80 and 443) and tries many addresses there, as
@@ -4817,7 +4819,8 @@ kept or shown on the page, and a redirect to anywhere isn't followed.
 With [Docker Compose](#docker-compose), put `ABUSEIPDB_API_KEY=…` in `.env`
 and leave out the flag.
 
-It does two things, and only the second sends an address:
+It does three things. The first sends no address, and the others only when you
+click:
 
 - **The list.** AbuseIPDB publishes the addresses reported most, each with a
   score from 0 to 100: how sure it is that the address is abusive. For a free
@@ -4837,6 +4840,8 @@ It does two things, and only the second sends an address:
   is used for. A suspicious client you asked about shows its score on the row
   from then on. That matters for the ones that are not on the list, which is
   only the top of what AbuseIPDB knows.
+- **Reporting to it**, so that others are warned: see
+  [below](#reporting-an-address-to-abuseipdb).
 
 As with whois, an address is sent only when you click, on its own, at most 20
 a minute; private, shared, documentation and other reserved addresses are never
@@ -4861,6 +4866,41 @@ list isn't fetched for you.
 A score is a lead, not proof: an address changes hands, or is a whole office's or
 mobile network's.
 
+#### Reporting an address to AbuseIPDB
+
+With a key, [**Report…**](#reporting-a-client-to-its-network) on a client can go to
+AbuseIPDB as well: open **Report it to AbuseIPDB too**, under the mail. It shows the
+report it would send, and asks once more before it does. **AbuseIPDB shows its reports
+to everybody**, so there is little in one:
+
+```text
+198.51.100.23  Brute-Force, Web App Attack; last at 2026-12-10 20:59 UTC
+11 requests for files and pages that only somebody looking for a way in asks for (2026-12-10 20:53:35 to 20:54:45). 40 failed logins (2026-12-10 20:55:06 to 20:59:39). Times are UTC.
+```
+
+- That is all: the address, AbuseIPDB's categories for what it did, how often it did
+  what, and when. There is never a path, a site, a user name, a request or anything
+  else from your logs, nor what you changed in the mail above it.
+- A report on several addresses is sent as one for each. AbuseIPDB takes one on the
+  same address every 15 minutes; one it didn't take is named, with why, and can be
+  sent again.
+- What was sent is noted on the timeline, so **Reports sent** has it, and says whether
+  the address came back.
+- Only you can publish, not your [team](#team-mode), as the reports are in your
+  account's name.
+
+From the terminal, which prints it and asks as well (`--yes` doesn't ask):
+
+```bash
+local-athena abuse ./logs --client 198.51.100.23 --abuseipdb --abuseipdb-key env:ABUSEIPDB_API_KEY
+```
+
+With Docker Compose the key is in `.env` already:
+
+```bash
+docker compose run --rm local-athena abuse --client 198.51.100.23 --abuseipdb
+```
+
 ### Who holds an address (whois)
 
 **Whois**, on the rows of Suspicious clients, Top clients, Login abuse and
@@ -4875,7 +4915,7 @@ local-athena whois 3.88.14.201 66.249.66.1     # the sample's fake and real Goog
 ```
 
 This, which [**Report…**](#reporting-a-client-to-its-network) asks too, and the
-[AbuseIPDB](#abuseipdb) button are the lookups that leave your machine, and only
+[AbuseIPDB](#abuseipdb) buttons are what sends an address off your machine, and only
 when you ask for it:
 
 - The address, and nothing else, goes over HTTPS to the registry that
@@ -4969,7 +5009,7 @@ each address came back.
 | Can't tell | has no logs after the report: load newer ones |
 
 **Report again…** writes a new mail on those that came back, about what they did
-since. **Block…** makes files to block all of them in AWS WAF, as
+since. **Block…** makes files to block all of them, as
 [on Suspicious clients](#blocking-suspicious-clients). The list is the notes on the
 timeline, so deleting a note there takes the report off it.
 
@@ -5026,7 +5066,7 @@ Read it before it goes out all the same: what you add is not checked. With
 local-athena doesn't know the address.
 
 From the terminal, `local-athena abuse` prints the same mail, and what is for you
-alone beside it. It doesn't send:
+alone beside it. It doesn't send the mail:
 
 ```bash
 local-athena abuse ./logs --client 198.51.100.23
@@ -5070,11 +5110,13 @@ keep their own records for a few days only.
 
 ### Blocking suspicious clients
 
-**Block…** on the Suspicious clients panel makes three files from the
+**Block…** on the Suspicious clients panel makes files from the
 suspicious clients in the range and filters on show (all of them, up to
 10,000, not just the 15 the panel lists). **Block…** in
 [Reports sent](#reporting-a-client-to-its-network) makes the same from every address you
-reported that attacked again, whatever the range:
+reported that attacked again, whatever the range. [Port scanners](#port-scanners) have
+their own, addresses that went quiet [come off again](#taking-addresses-off-again), and
+[`local-athena block`](#block-lists-from-the-terminal) does it all without a browser.
 
 | File | What it is |
 |---|---|
@@ -5117,6 +5159,128 @@ that changes address faster than you can list them, block its software instead:
 see [Bots that change address](#bots-that-change-address). For one that looks like
 people in everything but how often it asks for a page, there is
 [a rate limit](#a-rate-limit-for-one-page).
+
+#### Port scanners
+
+AWS WAF sees requests to a load balancer, never a port scan. **Block…** on
+[Port scans and sweeps](#port-scans), on the boards of VPC Flow Logs, Transit Gateway
+flow logs and Network Firewall logs, makes files for what does see it. So does the one
+in Reports sent, for the addresses that came back scanning:
+
+| File | What it is |
+|---|---|
+| `local-athena-scanners.csv` | The evidence: every address that scanned, what it tried, how many ports let it in, and whether it is on the blocklist |
+| `local-athena-firewall.json` | A new AWS Network Firewall rule group that drops all traffic from them, as `aws network-firewall create-rule-group` takes it. Then add it to your firewall's policy |
+| `local-athena-firewall.sh` | A script that adds them to that rule group once you have it |
+| `local-athena-acl.sh` | A script that denies them in a network ACL, for those without a firewall |
+
+Your security groups refuse most of what a scanner tries already. This keeps it from
+the ports that are open, too.
+
+- The rule group is for a policy with **strict rule order**. For one with action order,
+  change `STRICT_ORDER` in the JSON to `DEFAULT_ACTION_ORDER`.
+- A **network ACL takes 20 inbound rules** by default, those it has included, so only the
+  scanners turned away most fit. The script says how many it leaves out, and takes the
+  number after the ACL's ID if AWS raised your quota (to 40 at most):
+  `sh local-athena-acl.sh NETWORK_ACL_ID 40`.
+- Its rules go before yours, in numbers that are free: the lowest number decides.
+- An address of your own network isn't blocked: find out why it scans.
+
+The scripts read what is there with the AWS CLI, show what they would change, and ask.
+They need `network-firewall:DescribeRuleGroup` and `UpdateRuleGroup`, or
+`ec2:DescribeNetworkAcls` and `CreateNetworkAclEntry`.
+
+#### Taking addresses off again
+
+An address can be somebody else's after a while, and a list has room for only so many.
+**Unblock…**, beside Block…, takes a block list you have in AWS, and says which
+addresses on it your logs haven't seen for 30 days, or as many as you say. local-athena
+doesn't ask AWS: give it what one of these prints, or just the addresses.
+
+```bash
+aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL
+```
+
+```bash
+aws network-firewall describe-rule-group --type STATEFUL --rule-group-name local-athena-blocklist
+```
+
+```bash
+aws ec2 describe-network-acls --network-acl-ids NETWORK_ACL_ID
+```
+
+It makes `local-athena-unblock.csv`, with when each was last seen and where, and a
+script for the kind of list it is, which takes the quiet ones off and asks first.
+
+- It looks in **all of the logs**, not the range on show. They must go back as far as the
+  days you ask about, or it says so rather than call somebody quiet.
+- What is blocked is in the logs of **whatever blocks it**, and in none behind that. For
+  a web ACL on a load balancer, both the WAF's logs and the load balancer's show it; on
+  CloudFront, CloudFront's or the WAF's. For a firewall or a network ACL it takes VPC or
+  Transit Gateway flow logs, or Network Firewall's own.
+- Not seen isn't harmless: whoever it was can come back.
+- With [addresses hidden](#hidden-text-and-addresses) it can't tell, and says so.
+
+#### Block lists from the terminal
+
+`local-athena block` makes the same files, and the WAF rules for
+[bots](#bots-that-change-address) and [rate limits](#a-rate-limit-for-one-page). It
+prints the addresses, or the rule, or writes the files to a folder with `--out`:
+
+```bash
+local-athena block ./logs --out blocks/
+```
+
+| With | It makes | From |
+|---|---|---|
+| | an IP set of the suspicious clients | HTTP logs |
+| `--scanners` | the files for [port scanners](#port-scanners) | VPC, Transit Gateway or Network Firewall logs |
+| `--reported` | the files for the addresses you reported that attacked again | all of the logs |
+| `--bots` | a rule on the fingerprints that look like a bot's; `--fingerprint` names one yourself | AWS WAF's logs |
+| `--rate-limit /login` | a rule on how often one address may ask for the page (`auto` picks one), with `--requests`, `--window` and `--by fingerprint` to choose | ALB, CloudFront or AWS WAF logs |
+| `--unblock FILE` | who [went quiet](#taking-addresses-off-again), for `--days 30`; `-` reads the list from stdin | all of the logs |
+
+```bash
+local-athena block ./logs --last 7d --filter path=/login --out blocks/
+```
+
+```bash
+local-athena block ./waf-logs --bots > rule.json
+```
+
+```bash
+aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL \
+  | local-athena block ./logs --unblock - --out blocks/
+```
+
+The range is the last 24 hours of the logs unless `--last`, or `--from` and `--to`, say
+otherwise. What it would have done, what to know first and the commands to run go to
+stderr, so stdout has only the addresses, the rule or the names of the files;
+`--format json` has all of it. It changes nothing in AWS, and rules only count until you
+change them there. The evidence has paths in it as the logs do, so the files are yours
+alone to read, unless the folder is shared as below.
+
+With Docker, the addresses or the rule are easiest:
+
+```bash
+docker run --rm -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+  ghcr.io/pcmerc/local-athena block > addresses.txt
+```
+
+For the files, share a folder with the container's user:
+
+```bash
+mkdir -p blocks && chmod 2770 blocks
+docker run --rm -v "$PWD/logs:/data:ro" -v local-athena-cache:/cache \
+  -v "$PWD/blocks:/blocks" --group-add "$(id -g)" \
+  ghcr.io/pcmerc/local-athena block --out /blocks
+```
+
+And with Docker Compose:
+
+```bash
+docker compose run --rm -T local-athena block > addresses.txt
+```
 
 ### Known-good clients (allowlist)
 
@@ -5648,7 +5812,8 @@ these (`all`, the default, is the four; `view` is none):
   [AbuseIPDB](#abuseipdb) key what is reported of it, which sends it there.
   Lookups by everyone share the limit of 20 a minute for each. They can also
   write an [abuse report](#reporting-a-client-to-its-network) on it, to send
-  from their own mail program, and see the reports sent.
+  from their own mail program, and see the reports sent. They can't publish one
+  on AbuseIPDB.
 
 Someone added before a right existed keeps the rights they had, so people
 added before `whois` don't have it: `team rights NAME --can all` gives it.
@@ -6625,7 +6790,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--countries` | | the [countries you serve](#unexpected-countries), as two-letter codes (`US,CA`): requests and logins from others get a panel and the `countries` and `countries:logins` alert rules; needs `geoip download` |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--abuse-contact` | | who the [abuse reports](#reporting-a-client-to-its-network) you write on a client are from, and who is answered: `'Example Security <security@example.com>'` |
-| `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS |
+| `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS, and [reporting to it](#reporting-an-address-to-abuseipdb), which you confirm first |
 | `--allowlist` | `local-athena/allowlist.txt` in your config folder | a file of [known-good clients](#known-good-clients-allowlist), which the security views (suspicious clients, what got through, record walking, bulk downloads, attack attempts, login abuse, the blocklist, their alerts, the digest) leave out; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to turn it off |
 | `--hide-paths` | `local-athena/hide-paths.txt` in your config folder | a file of what to hide, a pattern a line: [request paths](#hidden-paths) such as `/patients/*`, or only their query strings (`/search?*`), and [text, fields and IP addresses](#hidden-text-and-addresses) (`text MRN-\d+`, `field dob`, [`files`](#the-names-of-files), [`names`](#peoples-names), `addresses`). They read as `{hidden}` before anything is stored, and the requests still count; `strict` in it shows only the paths `--routes` names, and [`strict messages`](#only-the-wording-of-messages) only the wording of messages; [`local-athena hide`](#finding-what-to-hide) drafts it; read again when it changes; the default file is encrypted with `--encrypt-cache` ([how to edit it](#editing-encrypted-settings)); `off` to hide nothing |
 | `--keep-downloads` | off | keep the logs downloaded from S3 and CloudWatch Logs though something is hidden, which they still have; otherwise they are [deleted once read](#downloads-with-something-hidden) |

@@ -78,8 +78,9 @@ type Server struct {
 	// Whois looks up who holds a client's address, on request; nil turns
 	// it off (--whois off).
 	Whois *whois.Client
-	// AbuseIPDB asks AbuseIPDB about a client's address, on request; nil
-	// without an API key for it (--abuseipdb-key).
+	// AbuseIPDB asks AbuseIPDB about a client's address, and sends the
+	// owner's reports to it, on request; nil without an API key for it
+	// (--abuseipdb-key).
 	AbuseIPDB *abuseipdb.Client
 	// Mailer sends the owner's abuse reports; nil without a mail server.
 	// AbuseContact is who they are from (--abuse-contact); nil if it isn't
@@ -87,6 +88,7 @@ type Server struct {
 	Mailer       *notify.Mailer
 	AbuseContact *mail.Address
 	abuseMail    abuseMail
+	abuseList    abuseList
 	// ParseKeep reads a --keep as the command line does (an age, a size,
 	// or both), for the owner's Preview a --keep; nil turns it off.
 	ParseKeep func(string) (age time.Duration, bytes int64, err error)
@@ -267,6 +269,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/panels", s.api(anyone, s.panels))
 	mux.HandleFunc("POST /api/cost", s.api(anyone, s.cost))
 	mux.HandleFunc("POST /api/blocklist", s.api(anyone, s.blocklist))
+	mux.HandleFunc("POST /api/unblock", s.api(anyone, s.unblock))
 	mux.HandleFunc("POST /api/botrule", s.api(anyone, s.botRule))
 	mux.HandleFunc("POST /api/ratelimit", s.api(anyone, s.rateLimit))
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
@@ -304,6 +307,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/abuse/note", s.api(canNotes, s.abuseNote))
 	// It goes out in the owner's name.
 	mux.HandleFunc("POST /api/abuse/send", s.api(ownerOnly, s.abuseSend))
+	mux.HandleFunc("POST /api/abuse/abuseipdb", s.api(ownerOnly, s.abuseListSend))
 	mux.HandleFunc("POST /api/curl", s.api(anyone, s.curl))
 	mux.HandleFunc("POST /api/redact", s.api(anyone, s.redact))
 	// A replay script holds a range's paths and user agents in bulk: as SQL
@@ -812,6 +816,29 @@ func (s *Server) blocklist(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return b, err
+}
+
+// unblock says which addresses of a block list went quiet, and makes the
+// files that take them off it: text for the page to save, as the
+// blocklist's.
+func (s *Server) unblock(r *http.Request) (any, error) {
+	var req engine.UnblockRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c := callerOf(r)
+	done, err := s.startQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), c)
+	defer cancel()
+	u, err := s.Engine.Unblock(ctx, req)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+		return nil, &apiError{http.StatusRequestTimeout, "looking for the addresses in all of the logs took too long", "timeout"}
+	}
+	return u, err
 }
 
 // botRule makes an AWS WAF rule that counts the requests with the TLS

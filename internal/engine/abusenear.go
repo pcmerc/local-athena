@@ -156,6 +156,8 @@ type AbuseAfter struct {
 	What     string     `json:"what,omitempty"`
 	Requests int64      `json:"requests,omitempty"`
 	Last     *time.Time `json:"last,omitempty"`
+	// Scanned: your firewall or security groups refused it since.
+	Scanned bool `json:"scanned,omitempty"`
 }
 
 // The states of AbuseAfter.
@@ -227,7 +229,7 @@ func (e *Engine) AbuseSentList(ctx context.Context) ([]AbuseSent, time.Time, err
 				if c.What, _, at = briefly(a.kinds); at.After(last) {
 					last = at
 				}
-				c.State = AbuseBack
+				c.State, c.Scanned = AbuseBack, a.kinds["refused"] != nil
 			} else if a.all > 0 {
 				c.State = AbuseSeen
 			}

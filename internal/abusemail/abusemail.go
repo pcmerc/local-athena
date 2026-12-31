@@ -305,16 +305,21 @@ func text(evs []*Evidence, n Network, from *mail.Address, most int) string {
 // kinds writes what an address did, a line or two for each kind.
 func (ev *Evidence) kinds(b *strings.Builder) {
 	for _, k := range ev.Kinds {
-		what := k.What
-		if k.Count == 1 {
-			what = one.Replace(what)
-		}
-		s := fmt.Sprintf("%s %s (%s)", thousands(k.Count), what, between(k.First, k.Last))
-		if k.Key == "finding" {
-			s = fmt.Sprintf("%s (%s)", k.What, between(k.First, k.Last))
-		}
-		b.WriteString(wrap(s, "  * ", "    ") + "\n")
+		b.WriteString(wrap(k.Say(), "  * ", "    ") + "\n")
 	}
+}
+
+// Say is what it did, how often and when (UTC): "3 failed logins (2026-12-10
+// 10:00:00 to 10:05:00)".
+func (k Kind) Say() string {
+	when := " (" + between(k.First, k.Last) + ")"
+	switch {
+	case k.Key == "finding":
+		return k.What + when
+	case k.Count == 1:
+		return "1 " + one.Replace(k.What) + when
+	}
+	return thousands(k.Count) + " " + k.What + when
 }
 
 // brief are the kinds in a few words, for one and for more.
