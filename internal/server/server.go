@@ -638,7 +638,7 @@ func (s *Server) ask(r *http.Request) (any, error) {
 			q.Focus = t.Name
 		}
 	}
-	fns := slices.Concat(info.SecurityFunctions, info.NetFunctions)
+	fns := slices.Concat(info.SecurityFunctions, info.NetFunctions, info.LogFunctions)
 	if info.GeoIP != nil {
 		fns = append(fns, info.GeoIP.Functions...)
 	}
@@ -1706,6 +1706,9 @@ func (s *Server) trace(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusRequestTimeout, "looking it up took too long", "timeout"}
 	}
 	if errors.Is(err, engine.ErrNotFound) {
+		if req.ID == "" || req.ID == "-" {
+			return nil, &apiError{http.StatusNotFound, "No request in these logs at that time by that client, and no log line that names it then.", "not_found"}
+		}
 		return nil, &apiError{http.StatusNotFound, "No request with that ID in these logs, and no log line that names it.", "not_found"}
 	}
 	return t, err

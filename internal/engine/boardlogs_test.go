@@ -338,6 +338,14 @@ func TestCloudWatchBoard(t *testing.T) {
 			t.Errorf("%+v: %s, want %s", c.f, got, c.want)
 		}
 	}
+	// Where nothing went wrong, the latest panel has all there is.
+	quiet, err := e.Dashboard(ctx, DashboardRequest{From: "2026-12-21T05:10:00Z", To: "2026-12-21T05:12:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := panelText(t, quiet, "requests", "kind,level"); got != "other|INFO\nother|<nil>" {
+		t.Errorf("latest of a quiet log:\n%s", got)
+	}
 	// There is no client to filter by.
 	for _, f := range []DashboardFilter{{ClientIP: "192.0.2.1"}, {Country: "US"}, {ASN: "AS1"}, {Listed: "tor"}} {
 		if _, err := e.Dashboard(ctx, DashboardRequest{Last: -1, Filter: f}); err == nil || !strings.Contains(err.Error(), "no client address") {

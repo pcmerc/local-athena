@@ -73,6 +73,10 @@ type Spec struct {
 // groupName is what CloudWatch takes as a log group's name.
 var groupName = regexp.MustCompile(`^[A-Za-z0-9._/#-]{1,512}$`)
 
+// groupARN is a log group's ARN, as the console shows it: with :* after the
+// name, and perhaps a stream's.
+var groupARN = regexp.MustCompile(`^arn:aws[a-z-]*:logs:([a-z0-9-]+):[0-9]*:log-group:([A-Za-z0-9._/#-]{1,512})(?::.*)?$`)
+
 // ParseSpec reads a cloudwatch: source.
 func ParseSpec(src string) (Spec, error) {
 	rest, ok := strings.CutPrefix(src, Scheme)
@@ -82,6 +86,9 @@ func ParseSpec(src string) (Spec, error) {
 	example := " (such as cloudwatch:/aws/lambda/checkout, or cloudwatch:/aws/lambda/* for every group under /aws/lambda/)"
 	if strings.HasPrefix(rest, "//") {
 		return Spec{}, fmt.Errorf("%q: write cloudwatch: and the log group's name%s", src, example)
+	}
+	if m := groupARN.FindStringSubmatch(rest); m != nil {
+		return Spec{}, fmt.Errorf("%q: give the log group's name, not its ARN: %s%s, with --region %s (or ?region=%[4]s after the name, when other sources are in another region)", src, Scheme, m[2], m[1])
 	}
 	var s Spec
 	s.Group, s.Prefix = strings.CutSuffix(rest, "*")

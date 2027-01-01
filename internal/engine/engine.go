@@ -610,6 +610,10 @@ func openEngine(opts Options) (*Engine, error) {
 		e.db.Close()
 		return nil, err
 	}
+	if err := e.registerLogFuncs(context.Background()); err != nil {
+		e.db.Close()
+		return nil, err
+	}
 	if err := e.registerAllow(context.Background()); err != nil {
 		e.db.Close()
 		return nil, err
@@ -939,6 +943,8 @@ type Info struct {
 	SecurityFunctions []SQLFunction `json:"security_functions"`
 	// NetFunctions: the SQL functions over the network an address is in.
 	NetFunctions []SQLFunction `json:"net_functions"`
+	// LogFunctions: those that read a line of an application's log.
+	LogFunctions []SQLFunction `json:"log_functions"`
 	Routes       RoutesInfo    `json:"routes"`
 	Follow       *FollowStatus `json:"follow,omitempty"` // nil unless following
 	Events       EventsInfo    `json:"events"`
@@ -980,6 +986,7 @@ func (e *Engine) Info() Info {
 		UserAgents:        uaInfo(),
 		SecurityFunctions: SecurityFunctions(),
 		NetFunctions:      NetFunctions,
+		LogFunctions:      LogFunctions,
 		Routes:            e.routesInfo(),
 		Source:            e.sourcesText(),
 		Sources:           e.SourceList(),

@@ -55,7 +55,8 @@ type ClientSource struct {
 	Agents   []ClientCount `json:"agents,omitempty"`
 	// Recent are its newest rows, newest first.
 	Recent *TracePart `json:"recent"`
-	// Traceable: its rows open in the trace view, by time and client.
+	// Traceable: its rows open in the trace view, by time and client; those
+	// of an application's log as the nearest request of the client.
 	Traceable bool `json:"traceable"`
 }
 
@@ -83,6 +84,10 @@ type ClientView struct {
 	// most rows; Searched,
 	// every log looked in.
 	Sources []ClientSource `json:"sources"`
+	// Users are those the applications' logs name at it, the last seen
+	// first, and MoreUsers how many more there are.
+	Users     []LogUser `json:"users,omitempty"`
+	MoreUsers int64     `json:"more_users,omitempty"`
 	// Findings: what GuardDuty and Security Hub found with it.
 	Findings []*ClientFindings `json:"findings,omitempty"`
 	// Prints are its TLS fingerprints and who else has them, from WAF logs.
@@ -338,7 +343,7 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 		t, p := f.t, f.p
 		cs := ClientSource{Table: t.name, Title: t.format.Title, Rows: f.rows,
 			First: FormatTime(f.first, "TIMESTAMP"), Last: FormatTime(f.last, "TIMESTAMP"),
-			Counts: make([]int64, nb), Traceable: t.format.Trace != nil}
+			Counts: make([]int64, nb), Traceable: t.format.Trace != nil || p.Text != "" && len(e.requestTables()) > 0}
 		for i, n := range f.as {
 			if n > 0 {
 				cs.As = append(cs.As, ClientCount{Value: p.Ways()[i].Name(), Count: n})
@@ -422,6 +427,11 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 		}
 		cs.Recent = &TracePart{Table: t.name, Title: t.format.Title, SQL: rq + ";", Result: res}
 		out.Sources = append(out.Sources, cs)
+		if p.Text != "" {
+			if out.Users, out.MoreUsers, err = e.clientUsers(ctx, t, addr, span); err != nil {
+				return nil, fail(err)
+			}
+		}
 		if hasFindings(t.format.Name) {
 			found, err := e.clientFindings(ctx, t, p, addr, span)
 			if err != nil {

@@ -187,8 +187,22 @@ func TestText(t *testing.T) {
 	}
 	// A logged message: as text, and what looks like a secret in it hidden.
 	if got, want := r.Value(Message, "login for bob@example.com from 198.51.100.7 failed: password=hunter2secret"),
-		"login for "+r.label("email", "email", "bob@example.com")+" from "+r.Value(Addr, "198.51.100.7")+" failed: password="; !strings.HasPrefix(got, want) || strings.Contains(got, "hunter2") {
+		"login for "+r.Value(Person, "bob@example.com")+" from "+r.Value(Addr, "198.51.100.7")+" failed: password="; !strings.HasPrefix(got, want) || strings.Contains(got, "hunter2") {
 		t.Errorf("Message: %q, want %q…", got, want)
+	}
+	// Whom a line names has one label in all of it, the one a column has.
+	dana, sam := r.Value(Person, "dana.reyes"), r.Value(Person, "sam")
+	for in, want := range map[string]string{
+		"User: dana.reyes\tIP Address: 198.51.100.7\tMozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36\tok": "User: " + dana + "\tIP Address: " + r.Value(Addr, "198.51.100.7") + "\t(redacted)\tok",
+		"user=dana.reyes opened dana.reyes's report":               "user=" + dana + " opened " + dana + "'s report",
+		`{"user":{"id":81,"name":"dana.reyes"},"to":"dana.reyes"}`: `{"user":{"id":` + r.Value(Person, "81") + `,"name":"` + dana + `"},"to":"` + dana + `"}`,
+		"user=sam: the same sample":                                "user=" + sam + ": the same sample",
+		"user={hidden} signed in":                                  "user={hidden} signed in",
+		"user agent Mozilla/5.0":                                   "user agent (redacted)",
+	} {
+		if got := r.Value(Message, in); got != want {
+			t.Errorf("Message %q = %q, want %q", in, got, want)
+		}
 	}
 	if got := r.Value(Message, "Task timed out after # seconds"); got != "Task timed out after # seconds" {
 		t.Errorf("a plain message: %q", got)

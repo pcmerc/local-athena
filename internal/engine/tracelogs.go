@@ -278,14 +278,20 @@ func (e *Engine) requestWith(ctx context.Context, ids []string, at time.Time) (*
 }
 
 // logsOnly is the trace of log lines no request is known for.
-func (e *Engine) logsOnly(ctx context.Context, t *tableSet, line *logLine, started time.Time) (*Trace, error) {
+func (e *Engine) logsOnly(ctx context.Context, t *tableSet, line *logLine, addr string, started time.Time) (*Trace, error) {
 	out := &Trace{
 		Table: t.name, Title: t.format.Title, ID: line.id, IDName: "request_id", XRayIDs: []string{},
-		Time: FormatTime(line.at, "TIMESTAMP"), Related: []*TracePart{}, WindowSeconds: int(traceWindow / time.Second),
+		Client: addr, Time: FormatTime(line.at, "TIMESTAMP"), Related: []*TracePart{}, WindowSeconds: int(traceWindow / time.Second),
 	}
 	var err error
 	if out.Logs, err = e.traceLogs(ctx, t, logIDs([]string{line.id, line.run}), line.at); err != nil {
 		return nil, err
+	}
+	if addr != "" {
+		e.whoIs(out)
+		if out.Address, err = e.addressLogs(ctx, t, addr, "", line.at); err != nil {
+			return nil, err
+		}
 	}
 	out.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	return out, nil

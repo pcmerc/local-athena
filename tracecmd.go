@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -30,12 +31,15 @@ const traceUsage = `Usage: local-athena trace <folder | file | s3://bucket/prefi
 Follows one request through the logs, as the web UI's Trace view does:
 the request itself, its entries in every other log (each load balancer it
 passed, WAF's decision on it), what the application logged about it in
-CloudWatch Logs, and the client's requests just before and after it.
+CloudWatch Logs, the users its logs name at the client's address, and the
+client's requests just before and after it.
 
 It goes by an ID: the trace ID a load balancer gives a request
 (Root=1-..., in the X-Amzn-Trace-Id header), or the request ID of
 CloudFront, S3, API Gateway, WAF or a Lambda function. For logs without
-IDs, give the request's time, as its log has it, and its client.
+IDs, give the request's time, as its log has it, and its client. A log
+line that names a client, such as a login, leads to its request the same
+way: give the line's time, the address in it and --tables cloudwatch_logs.
 
 The trace is printed. --format json prints it as JSON, and --as html or md
 saves it as the web UI's Report menu does: a page that needs no server and
@@ -198,6 +202,9 @@ func notTraced(req report.TraceRequest) error {
 		}
 		return fmt.Errorf("no request with that ID in %s, and no log line that names it", termsafe.Line(in))
 	}
+	if req.Table == "cloudwatch_logs" {
+		return fmt.Errorf("no line in %s at exactly that time names that address: give the time to the last digit the log has", termsafe.Line(in))
+	}
 	return fmt.Errorf("no request in %s at exactly that time by that client: give the time to the last digit its log has", termsafe.Line(in))
 }
 
@@ -239,11 +246,26 @@ func printTrace(w io.Writer, t *engine.Trace, width, limit int) error {
 		}
 		return nil
 	}
-	if t.Request == nil {
+	if t.Request == nil && t.Line != nil {
+		head("This log line names %s, which sent no request in the other logs here,", t.Client)
+		line("from %d minutes before it to %d hours after it.", t.WindowSeconds/60, t.Line.AfterHours)
+	} else if t.Request == nil {
 		head("These log lines name %s, but no request in the other logs here has an ID that is in them:", t.ID)
 		line("it was called another way, or by a request whose log isn't loaded.")
 	} else {
 		head("The request")
+		if l := t.Line; l != nil {
+			browser, others := "", " Where several people share the address, it can be someone else's."
+			if l.Browser {
+				browser, others = ", with the browser the line names", ""
+			}
+			side := "after"
+			if l.Seconds < 0 {
+				side = "before"
+			}
+			line("  Found from the log line of %s UTC: the request of its address nearest to it%s, %s %s it.%s",
+				l.Time, browser, time.Duration(math.Abs(l.Seconds)*float64(time.Second)).Round(time.Millisecond), side, others)
+		}
 		traceFields(&b, t.Request.Result)
 		if t.Curl != nil {
 			line("")
@@ -273,6 +295,11 @@ func printTrace(w io.Writer, t *engine.Trace, width, limit int) error {
 			}
 		}
 	}
+	if t.Address != nil {
+		if err := traceUsers(&b, t, width, limit); err != nil {
+			return err
+		}
+	}
 	if g := t.Logs; g != nil {
 		traceLines(&b, g, limit)
 	}
@@ -284,6 +311,44 @@ func printTrace(w io.Writer, t *engine.Trace, width, limit int) error {
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// traceUsers writes whom the applications' logs name at the client's address.
+func traceUsers(b *strings.Builder, t *engine.Trace, width, limit int) error {
+	line, head := traceLine(b)
+	a := t.Address
+	head("Who was at this address: %s", a.Table)
+	line("  %s", a.Says)
+	if len(a.Users) > 0 {
+		cols, types := []string{"user", "lines", "failed", "first", "last"}, []string{"VARCHAR", "BIGINT", "BIGINT", "VARCHAR", "VARCHAR"}
+		if t.Request != nil {
+			cols, types = append(cols, "browser"), append(types, "VARCHAR")
+		}
+		var rows [][]any
+		for _, u := range a.Users {
+			row := []any{u.Name, u.Lines, u.Failed, u.First, u.Last}
+			if t.Request != nil {
+				row = append(row, map[string]any{"same": "the request's", "other": "another"}[u.Browser])
+			}
+			rows = append(rows, row)
+		}
+		all := len(rows)
+		if limit > 0 && len(rows) > limit {
+			rows = rows[:limit]
+		}
+		if err := repl.WriteTable(b, cols, types, rows, width); err != nil {
+			return err
+		}
+		if int64(all)+a.More > int64(len(rows)) {
+			line("  (the first %d of %d)", len(rows), int64(all)+a.More)
+		}
+		line("  People share an address, so a name says who may have sent the request, not who did.")
+	}
+	if r := a.Lines.Result; len(r.Rows) > 0 {
+		line("  Lines that name the address, %d minutes either side: %s", a.WindowSeconds/60, plural(len(r.Rows), "line"))
+		logLines(b, r, []string{"time", "user", "log"}, limit)
+	}
+	return nil
 }
 
 // traceLine is how a trace's text is written: line writes one, head one that
@@ -363,6 +428,13 @@ func traceLines(b *strings.Builder, g *engine.TraceLogs, limit int) {
 		}
 		line("  %s: %s (request %s)", x.Function, facts, x.RequestID)
 	}
+	logLines(b, r, []string{"time", "level", "log"}, limit)
+}
+
+// logLines writes a log's lines, of at most limit rows (0: all), each with
+// what it has in cols before it.
+func logLines(b *strings.Builder, r *engine.Result, cols []string, limit int) {
+	line, _ := traceLine(b)
 	col := map[string]int{}
 	for i, c := range r.Columns {
 		col[c] = i
@@ -380,7 +452,7 @@ func traceLines(b *strings.Builder, g *engine.TraceLogs, limit int) {
 	}
 	wide := map[string]int{}
 	for _, row := range rows {
-		for _, c := range []string{"time", "level", "log"} {
+		for _, c := range cols {
 			wide[c] = max(wide[c], len(cell(row, c)))
 		}
 	}
@@ -392,7 +464,10 @@ func traceLines(b *strings.Builder, g *engine.TraceLogs, limit int) {
 		// A stack trace's lines go under the first.
 		for i, l := range strings.Split(msg, "\n") {
 			if i == 0 {
-				fmt.Fprintf(b, "  %-*s  %-*s  %-*s  %s\n", wide["time"], cell(row, "time"), wide["level"], cell(row, "level"), wide["log"], cell(row, "log"), termsafe.Line(l))
+				for _, c := range cols {
+					fmt.Fprintf(b, "  %-*s", wide[c], cell(row, c))
+				}
+				fmt.Fprintf(b, "  %s\n", termsafe.Line(l))
 			} else {
 				fmt.Fprintf(b, "      %s\n", termsafe.Line(l))
 			}

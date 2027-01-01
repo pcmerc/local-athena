@@ -177,6 +177,12 @@ name starts with `PREFIX` (quote it, so the shell leaves the `*` alone), and
 your AWS profile's. A name without the `*` that only starts some groups'
 names is refused, with the `*` form to use instead.
 
+Give the group's name, not its ARN: for
+`arn:aws:logs:us-west-2:123456789012:log-group:Prod_App_Logs:*` that is
+`cloudwatch:Prod_App_Logs` with `--region us-west-2`. Next to sources in other
+regions, the region goes behind the name, in quotes:
+`'cloudwatch:Prod_App_Logs?region=us-west-2'`.
+
 The events are pulled with the CloudWatch Logs API into `--cache-dir`
 (`cloudwatch/<account>/<region>/<group>/`, a gzip file per UTC hour) and
 imported from there like any folder of logs. local-athena keeps track of the
@@ -1325,7 +1331,8 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
 - Like alerts, it carries no log line whole: counts, names and addresses,
   with paths, callers and error messages in backticks (where Slack makes no
   links or mentions of them), cut short, and with what looks like a
-  password, key or token in a message hidden. In Docker, `LOCAL_ATHENA_DIGEST='09:00 Europe/Berlin'`.
+  password, key or token in a message hidden and `{user}` for the user it names.
+  In Docker, `LOCAL_ATHENA_DIGEST='09:00 Europe/Berlin'`.
 
 #### A digest of any day
 
@@ -1592,7 +1599,9 @@ COUNT rules would block*. The CloudWatch logs show a Lambda function that
 can't reach its database then, timing out or failing, and the service that
 calls it, and what the applications behind the load balancer and the API
 logged about the orders placed and the requests that failed, for a
-[trace](#following-a-request-into-the-application-logs) to follow. The CloudTrail logs hold a break-in on the last night: from 02:14
+[trace](#following-a-request-into-the-application-logs) to follow, and in
+`/app/portal` [who signed in from where](#who-was-at-the-address), with an office
+of five behind one address. The CloudTrail logs hold a break-in on the last night: from 02:14
 someone guesses a user's password, signs in without MFA, stops the trail,
 makes an administrator and opens SSH to everyone. The GuardDuty findings have
 AWS's word on that break-in, on 10.0.3.99 and on 198.51.100.66, among the port
@@ -2577,8 +2586,9 @@ share say *redacted* while it is on.
   e-mail addresses, AWS account IDs and access key IDs, the callers an
   alert or a chart's event names, the users a call changed, and client
   certificates' subjects.
-- **Logged messages** (CloudWatch) keep their words, with addresses and the
-  like as labels and what looks like a password, key or token hidden.
+- **Logged messages** (CloudWatch) keep their words, with addresses, the
+  [user a line names](#who-was-at-the-address) and the like as labels, and
+  browsers' user agents and what looks like a password, key or token left out.
 - **Query strings and user agents are left out**, and so are cookies,
   headers, WAF match details, CloudTrail's request parameters, the
   title, description and details of a GuardDuty or Security Hub finding, the note one
@@ -2944,12 +2954,15 @@ The **CloudWatch** board:
   one to see everything it logged, or **Trace** to see the
   [request it was for](#following-a-request-into-the-application-logs) too.
 - **Log groups**, **levels**, **log streams**, and the **latest errors and
-  warnings**, or every event of the level, message or request you pick.
-- These logs have no client address, so the client, country and network
-  filters aren't for them. Messages hold whatever your code writes:
-  [redaction](#redacted-copies) labels addresses, emails, ARNs
-  and keys in them, but can't know a name when it sees one, so read a
-  redacted download through before you share it.
+  warnings**, or every event of the level, message or request you pick. Where
+  there are no errors or warnings, as in a log of who signed in, it is the
+  **latest events** of any kind. One that names a client's address shows it, and
+  **Trace** [leads to what that address did next](#who-was-at-the-address).
+- These logs have no column for a client address, so the client, country and
+  network filters aren't for them. Messages hold whatever your code writes:
+  [redaction](#redacted-copies) labels addresses, emails, ARNs, keys and, where a
+  line says whose it is (`User: jane`), the user in them, but can't know a name
+  anywhere else, so read a redacted download through before you share it.
 
 <a id="before-and-after-on-the-boards"></a>**Before/after** in **Events** works on every board, and
 [from the command line](#before-and-after-from-the-command-line). A security group
@@ -3054,6 +3067,8 @@ and S3's requests are signed, so without credentials they get a 403.
   shows only the last part.
 - **What the application logged**: the lines about it in CloudWatch Logs, when
   they name it ([below](#following-a-request-into-the-application-logs)).
+- **Who was at this address**: the users the application's log names at the
+  client's address before the request ([below](#who-was-at-the-address)).
 - **This client around it**: the same client's requests 5 minutes either
   side, the traced one marked. Click any row to trace that request instead.
 
@@ -3087,7 +3102,8 @@ local-athena trace ./logs --id 1-67d2f1a3-4b1c0de25a7f3c9912ab34cd --redact --ou
 
 - **Which request**: `--id` takes what the box in the browser does. For logs
   without IDs, give `--time`, to the last digit the log has, and `--client`.
-  `--tables elb_logs` looks in that table alone.
+  `--tables elb_logs` looks in that table alone, and `--tables cloudwatch_logs`
+  starts from [a log line that names the client](#who-was-at-the-address).
 - **What comes out**: text, or `--format json` for the whole trace as JSON.
   `--as html` or `--as md` saves the report instead, in this folder or where
   `--out` says: a file, a folder (ending in `/`), or `-` for stdout. Only you can
@@ -3133,6 +3149,63 @@ Lines are found by the request's IDs, so something has to log one:
 - **CloudFront**: log the `X-Amz-Cf-Id` header. **Web servers and proxies**:
   log the `$request_id` or `X-Request-ID` they pass on.
 
+#### Who was at the address
+
+A load balancer and a firewall know the address a request came from, not who sent
+it. The application behind them often logs both, when someone signs in:
+
+```text
+2026-12-10T09:01:30.300Z  5608:36  User:emma.stone  IP Address: 198.51.100.24  Mozilla/5.0 (Windows NT 10.0; …
+```
+
+With such a log among the [CloudWatch sources](#straight-from-cloudwatch-logs),
+a trace has **Who was at this address**: the users its lines name at the client's
+address in the 12 hours before the request (and 5 minutes after it), with how many
+lines, how many of them tell of something that failed, and the last before the
+request. Nothing has to be set up, and no request ID has to be in those lines.
+
+```bash
+local-athena ./alb-logs ./waf-logs 'cloudwatch:Prod_App_Logs?region=us-west-2' --since 1d
+```
+
+**It says who may have sent the request, not who did.** An office, a clinic or a
+phone network puts many people behind one address, and an address passes from one
+to the next. So everyone named there is listed. When the line has the browser's user
+agent, those with the request's browser come first and are marked:
+
+![A trace's part on who was at the address: five users named there in the 12 hours before the request, one of them with the request's browser, and the log lines that name them](docs/images/logins.png)
+
+**From a login to what came after it.** **Trace** on a line that names an address,
+on the CloudWatch board and on the [client's page](#everything-about-one-client),
+finds the request of that address nearest to it, in any of the other logs: within 5
+minutes either side, or else the next one within 12 hours, with the line's browser
+first. What the address did around it is below it, as in any trace. In the terminal,
+give the line's time and its address:
+
+```bash
+local-athena trace ./logs 'cloudwatch:Prod_App_Logs?region=us-west-2' --tables cloudwatch_logs --time 2026-12-10T09:01:30.300 --client 198.51.100.24
+```
+
+**Which lines it reads.** Those that give both in one line:
+
+- **The user**, under a name for it: `User: jane`, `user=jane`, `User Name: Jane Roe`,
+  `"username": "jane"`, `"user": {"id": 7, "email": "…"}`, `remote_user=…`. Or in the
+  sentences logins are told in: `user jane logged in`, `signed in as jane`, `login
+  failed for jane`, sshd's `Accepted password for jane from …`.
+- **The address**, under `IP Address`, `client_ip`, `remote_addr`, `X-Forwarded-For`
+  and the like, after `from`, or otherwise the first public one in the line.
+
+To see what it makes of yours, or for questions of your own, SQL has the same as
+[`log_user(message)` and `log_ip(message)`](#users-in-log-lines).
+
+**Names are personal data.** A [redacted](#redacted-copies) trace has labels
+(`user-7f3a9c21`), the same for one person everywhere, and leaves the browser out of
+the lines. The [hide rules](#hidden-text-and-addresses) go for these lines as for any
+other: with `field user` the name is never stored, and the trace says only that
+someone was named there. Alerts, digests and [abuse
+reports](#reporting-a-client-to-its-network) never say who was at an address, and an
+error message that an alert or a digest quotes has `{user}` for the user it names.
+
 ### Everything about one client
 
 **Client** next to an address (in the Suspicious clients, Attack attempts
@@ -3166,6 +3239,10 @@ address behind it.
   It says when the address is one of your own servers, or one that a server of
   yours went to, so that the server is what to look at. The findings are the first
   of the logs below, each once.
+- **The users named at it**, where an application's log
+  [names them with their address](#who-was-at-the-address): how many lines each has,
+  how many of them tell of something that failed, and when they were first and last
+  there. **SQL** next to one finds all their lines, from any address.
 - **Each log's part**: how many entries, from when to when, and, for HTTP
   logs, its statuses, the paths it asked for most and its user agents.
   Then its newest 50 entries; pick a request to trace it, or **SQL**
@@ -6808,6 +6885,34 @@ WHERE request_id = '0b4c7a3e-1111-4a7b-9c1d-2e3f4a5b6c7d' ORDER BY time;
 
 The dashboard has a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs)
 for these logs: the most common errors, and how your Lambda functions do.
+
+<a id="users-in-log-lines"></a>Two functions read [who a line is
+about](#who-was-at-the-address):
+
+| Function | Returns |
+| --- | --- |
+| `log_user(message)` | the user it names, such as `jane` in `User: jane` or `user=jane`; `NULL` for none |
+| `log_ip(message)` | the address it gives for them, such as `203.0.113.7` in `IP Address: 203.0.113.7`; `NULL` for none |
+
+```sql
+-- who signed in from more than one address
+SELECT log_user(message) AS who, count(DISTINCT log_ip(message)) AS addresses, count(*) AS lines
+FROM cloudwatch_logs WHERE log_ip(message) IS NOT NULL
+GROUP BY 1 HAVING addresses > 1 ORDER BY addresses DESC;
+
+-- requests that failed, and who was last named at their address in the hour before
+WITH logins AS (
+  SELECT time, log_ip(message) AS ip, log_user(message) AS who FROM cloudwatch_logs
+  WHERE log_group = 'Prod_App_Logs' AND log_user(message) IS NOT NULL AND log_ip(message) IS NOT NULL
+)
+SELECT r.time, r.client_ip, r.request_url, r.elb_status_code, l.who
+FROM alb_logs r ASOF JOIN logins l ON r.client_ip = l.ip AND r.time >= l.time
+WHERE r.elb_status_code >= 500 AND r.time - l.time < INTERVAL 1 HOUR
+ORDER BY r.time DESC;
+```
+
+They read each line as the query runs, so over many millions of events give a
+time range or a log group.
 
 ### Amazon GuardDuty findings
 

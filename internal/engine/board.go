@@ -799,13 +799,14 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	prevWhere := strings.Join(append([]string{both}, sc.conds...), "\n  AND ")
 	// The latest panel shows what was turned away, unless an action is
 	// picked, or something as narrow: one call, message or request.
-	latest := ""
+	latest, cwFirst, cwOnly := "", "", ""
 	if f := req.Filter; f.Action == "" && f.Rcode == "" && f.Event == "" && f.Level == "" && f.Pattern == "" && f.Request == "" {
 		latest = "\n  AND " + boardLatest[b.kind]
+		cwFirst, cwOnly = "("+boardLatest["cloudwatch"]+") DESC, ", "\nQUALIFY kind <> 'other' OR NOT bool_or(kind <> 'other') OVER ()"
 	}
 	// Two passes, so a filter value (filled last) is never read as a
 	// placeholder.
-	fields := strings.NewReplacer("{counted}", wafCounted, "{started}", flowLogs["vpc"].started(), "{swept}", sweptSQL("r.src", "CAST(dstaddr AS VARCHAR)", "dstport"), "{many}", strconv.Itoa(scanMany), "{latest}", latest, "{path}", e.pathSQL(b.path), "{zone}", parentZone,
+	fields := strings.NewReplacer("{counted}", wafCounted, "{started}", flowLogs["vpc"].started(), "{swept}", sweptSQL("r.src", "CAST(dstaddr AS VARCHAR)", "dstport"), "{many}", strconv.Itoa(scanMany), "{latest}", latest, "{cw_first}", cwFirst, "{cw_only}", cwOnly, "{path}", e.pathSQL(b.path), "{zone}", parentZone,
 		"{outcome}", nlbOutcome, "{nlb_tls}", nlbTLS, "{alert_name}", nlbAlertName, "{bytes}", nlbBytes,
 		"{conn_outcome}", connOutcome, "{conn_error}", connError, "{conn_ms}", connMS,
 		"{trail_outcome}", trailOutcome, "{trail_root}", trailRoot, "{trail_signin}", trailSignIn, "{trail_nomfa}", trailNoMFA,

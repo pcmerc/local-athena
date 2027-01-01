@@ -34,6 +34,7 @@ import (
 	"strings"
 
 	"github.com/pcmerc/local-athena/internal/filenames"
+	"github.com/pcmerc/local-athena/internal/logwho"
 	"github.com/pcmerc/local-athena/internal/people"
 	"github.com/pcmerc/local-athena/internal/private"
 	"github.com/pcmerc/local-athena/internal/unescape"
@@ -200,7 +201,8 @@ const (
 	// a folder on this computer only its last name.
 	Source
 	// Message is a line an application logged: as Text, and what looks like
-	// a password, key or token in it is hidden.
+	// a password, key or token in it is hidden, and the user it names gets
+	// a label, as in a column of users; a browser's user agent is left out.
 	Message
 	// Keep keeps the value as it is.
 	Keep
@@ -306,7 +308,7 @@ func (r *Redactor) value(role Role, v string, s seen) string {
 	case Person:
 		return r.person(v, s)
 	case Message:
-		return r.text(urlsecrets.MaskText(v), s, "")
+		return r.text(browserRe.ReplaceAllString(logwho.Replace(urlsecrets.MaskText(v), func(name string) string { return r.person(name, s) }), Removed), s, "")
 	case Source:
 		parts := strings.Split(v, ", ")
 		for i, p := range parts {
@@ -531,6 +533,10 @@ func (r *Redactor) person(v string, s seen) string {
 	}
 	return r.label("user", "user", v)
 }
+
+// browserRe is a browser's user agent in a line, left out as a column of
+// them is: Mozilla/5.0 (…) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/….
+var browserRe = regexp.MustCompile(`Mozilla/\d+\.\d+(?: \([^()\n]{1,300}\)| [A-Za-z][\w.-]{0,40}/[\w.+-]{1,40})*`)
 
 // source redacts one source: a URL as any, a folder or file here as its
 // last name (the rest can name the user: /Users/alice/…).
