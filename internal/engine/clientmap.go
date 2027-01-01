@@ -485,8 +485,10 @@ func (m *mapLook) look(ctx context.Context, l MapLayer, addresses bool) error {
 			fmt.Fprintf(&cols, ", coalesce(%s FILTER (WHERE NOT cur), 0) AS %q", c.agg, c.name+"_before")
 		}
 	}
-	sql := "WITH " + s.ctes + "\nSELECT coalesce(" + s.country + ", '-') AS country, CAST(" + name + " AS VARCHAR) AS name" + cols.String() +
-		"\nFROM c\nGROUP BY 1\nORDER BY " + strconv.Quote(l.Measure) + " DESC, country\nLIMIT " + strconv.Itoa(mapCountries)
+	// Materialized, as counting different addresses reads the rows once more
+	// for each count, and would look up where each address is every time.
+	sql := "WITH " + s.ctes + ",\nplaced AS MATERIALIZED (\n  SELECT *, coalesce(" + s.country + ", '-') AS place\n  FROM c\n)\nSELECT place AS country, CAST(" + name + " AS VARCHAR) AS name" + cols.String() +
+		"\nFROM placed\nGROUP BY 1\nORDER BY " + strconv.Quote(l.Measure) + " DESC, country\nLIMIT " + strconv.Itoa(mapCountries)
 	res, err := m.e.Query(ctx, sql, mapCountries, "")
 	if err != nil {
 		return err
