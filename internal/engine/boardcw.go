@@ -244,11 +244,17 @@ GROUP BY log_stream
 ORDER BY errors DESC, events DESC, stream
 LIMIT 15`,
 
-	"requests": `SELECT time, {cw_kind} AS kind, level, log_group, request_id, left(message, 500) AS message
-FROM {t}
-WHERE {where}{latest}
-ORDER BY time DESC, event_id DESC
-LIMIT 50`,
+	// Errors and warnings, or in a log that has none, all there is. The
+	// address in a line leads to what it did in the other logs.
+	"requests": `SELECT time, kind, level, log_group, request_id, log_ip(message) AS client_ip, left(message, 500) AS message
+FROM (
+  SELECT time, {cw_kind} AS kind, level, log_group, request_id, left(message, 2000) AS message, event_id
+  FROM {t}
+  WHERE {where}
+  ORDER BY {cw_first}time DESC, event_id DESC
+  LIMIT 50
+){cw_only}
+ORDER BY time DESC, event_id DESC`,
 }
 
 func init() {

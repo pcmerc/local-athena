@@ -176,6 +176,15 @@ func redactTrace(rd *redact.Redactor, t *Trace) {
 		}
 		part(l.Lines)
 	}
+	if a := t.Address; a != nil {
+		a.Says, a.UsersSQL = "", ""
+		for i := range a.Users {
+			if !a.Users[i].Hidden {
+				text("user", &a.Users[i].Name)
+			}
+		}
+		part(a.Lines)
+	}
 	for i, v := range rd.Batch(items) {
 		put[i](v)
 	}

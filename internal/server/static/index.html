@@ -342,9 +342,10 @@
       <p>A trace shows the request with every field, the same request in every log that names it
         (each load balancer it passed, by its X-Ray trace ID, and the WAF's decision on it),
         what the application or Lambda function behind it wrote to CloudWatch Logs, when it logs the ID,
+        whom the application's logs name at the client's address, when they log both,
         and what the same client did in the minutes around it.</p>
       <p>It works from the other end too: a Lambda function's request ID, or <b>Trace</b> on the CloudWatch Logs dashboard,
-        finds the request it was for.</p>
+        finds the request it was for; for a line that only names an address, such as a login, the nearest request from there.</p>
     </div>
     <div class="trace-body" id="trace-body"></div>
   </div>

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pcmerc/local-athena/internal/logformat"
+	"github.com/pcmerc/local-athena/internal/logwho"
 	"github.com/pcmerc/local-athena/internal/urlsecrets"
 )
 
@@ -679,10 +680,19 @@ type newError struct {
 }
 
 // errorText is an error message as an alert or a digest shows it: what
-// looks like a password, key or token hidden, in a code span, cut short.
+// looks like a password, key or token hidden, the user it names left out, in
+// a code span, cut short.
 func errorText(pattern string) string {
-	return "`" + plainPath(urlsecrets.MaskText(pattern)) + "`"
+	return "`" + plainPath(logwho.Replace(urlsecrets.MaskText(pattern), func(name string) string {
+		if labelledUser.MatchString(name) { // a redacted digest's
+			return name
+		}
+		return "{user}"
+	})) + "`"
 }
+
+// labelledUser is a user as redaction writes one; numbers may be # already.
+var labelledUser = regexp.MustCompile(`^user-[0-9a-f#]{1,16}$`)
 
 func (n newError) String() string {
 	s := errorText(n.pattern) + " (" + commas(n.events)

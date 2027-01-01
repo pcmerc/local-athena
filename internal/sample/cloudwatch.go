@@ -14,7 +14,8 @@ import (
 )
 
 // CloudWatch Logs events, as a cloudwatch: source keeps them: two Lambda
-// functions and a service on ECS that logs JSON. On the incident, checkout
+// functions, a service on ECS that logs JSON, and a portal that logs who
+// signs in. On the incident, checkout
 // can't reach its database: it times out, or fails with an error, and the
 // service's own calls to it fail too.
 
@@ -62,6 +63,14 @@ func writeCloudWatch(dir string, r *rand.Rand, o Options, perFile int) ([]string
 			seq++
 			p := filepath.Join(dir, "cloudwatch", start.Format("2006/01/02"), logformat.ChunkName(start, "sample", seq, logformat.CloudWatch))
 			if err := writeCWFile(p, evs); err != nil {
+				return written, err
+			}
+			written = append(written, p)
+		}
+		if o.Scanners && d == o.Days-1 {
+			seq++
+			p, err := writeOfficeLogins(dir, day, seq)
+			if err != nil {
 				return written, err
 			}
 			written = append(written, p)
@@ -187,12 +196,14 @@ const apiGroup = "/aws/lambda/shop-api"
 // writeCWLinked writes what the applications logged about the orders
 // placed and the requests that failed: the Lambda function behind
 // the API (calls), whose request ID the API's log has, and the service
-// behind the load balancer (hits), by the X-Ray trace ID it was sent. ""
+// behind the load balancer (hits), by the X-Ray trace ID it was sent, and
+// who was signed in where some of those came from. ""
 // when there is nothing to write.
 func writeCWLinked(dir string, r *rand.Rand, start time.Time, i int, hits []albHit, calls []apiCall) (string, error) {
 	var evs []cwLine
 	pull := "app"
 	for _, h := range hits {
+		evs = append(evs, signedIn(h, start)...)
 		if h.took < 0 || h.verb != "POST" && h.status != "500" {
 			continue // it never reached the service, or says nothing
 		}

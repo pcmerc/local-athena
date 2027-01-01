@@ -80,7 +80,8 @@ type Trace struct {
 	Time      string `json:"time"` // as the result rows show it
 	// Request is the request itself, every column. nil when only log lines
 	// have the ID asked for, and no request is known by any ID in them:
-	// then Logs is all there is.
+	// then Logs is all there is; or when the trace began at a log line (Line)
+	// whose address sent no request near it, and there is only Address.
 	Request *TracePart `json:"request"`
 	// Related are the rows with the same ID, per table: the request in each
 	// load balancer it passed (by X-Ray root) and the WAF's decision on it.
@@ -91,6 +92,11 @@ type Trace struct {
 	// Logs is what the applications behind it logged about it, in
 	// CloudWatch Logs; nil when there are no such logs here.
 	Logs *TraceLogs `json:"logs"`
+	// Address is what they logged about its client's address around it, and
+	// whom they name there; nil when no line names the address.
+	Address *AddressLogs `json:"address,omitempty"`
+	// Line is the log line the request was found from, if it was.
+	Line *TraceLine `json:"line,omitempty"`
 	// Curl repeats the request with curl, where its log says how (nil if not).
 	Curl      *Curl   `json:"curl,omitempty"`
 	ElapsedMS float64 `json:"elapsed_ms"`
@@ -336,8 +342,16 @@ func (e *Engine) otherIDs(ctx context.Context, t *tableSet, where string) ([]str
 // Trace finds one request and the rows about it in every table, and what
 // was logged while it was handled. An ID only log lines have, as a Lambda
 // invocation's, finds those, and the request they were for.
+//
+// For a line of an application's log that has no ID, its time and the
+// address in it (Time and Client, with Table that log's) find the nearest
+// request the address sent.
 func (e *Engine) Trace(ctx context.Context, req TraceRequest) (*Trace, error) {
-	return e.trace(ctx, req, nil)
+	t, err := e.trace(ctx, req, nil)
+	if err == nil && t.Address != nil {
+		t.Address.Says = t.says()
+	}
+	return t, err
 }
 
 // RedactedTrace is Trace as a copy to share: every value redacted by its
@@ -352,6 +366,9 @@ func (e *Engine) RedactedTrace(ctx context.Context, req TraceRequest) (*Trace, e
 		return nil, err
 	}
 	redactTrace(rd, t)
+	if t.Address != nil {
+		t.Address.Says = t.says() // in labels
+	}
 	return t, nil
 }
 
@@ -365,14 +382,38 @@ func (e *Engine) trace(ctx context.Context, req TraceRequest, rd *redact.Redacto
 	inLogs := logs != nil && strings.EqualFold(req.Table, logs.name) // asked for a log line's
 	var f *found
 	var line *logLine
+	var from *TraceLine // the line a trace by time and address began at
 	err := ErrNotFound
 	if !inLogs {
 		f, err = e.findRequest(ctx, req)
+	} else if !usableID(req.ID) {
+		var at time.Time
+		var addr string
+		if from, at, addr, f, err = e.findByLine(ctx, logs, req); err == nil && f == nil {
+			return e.lineOnly(ctx, logs, from, at, addr, started)
+		}
 	}
 	if logs != nil && usableID(req.ID) && (inLogs || req.Table == "") &&
 		(errors.Is(err, ErrNotFound) || err != nil && len(e.requestTables()) == 0) {
-		if line, f, err = e.findInLogs(ctx, logs, req); err == nil && f == nil {
-			return e.logsOnly(ctx, logs, line, started)
+		line, f, err = e.findInLogs(ctx, logs, req)
+		addr := ""
+		if inLogs && f == nil && (err == nil || errors.Is(err, ErrNotFound)) {
+			// An ID of the application's own, which no other log has: then
+			// the line's address, if it gives one.
+			x, at, a, near, lerr := e.findByLine(ctx, logs, req)
+			switch {
+			case lerr == nil && near != nil:
+				from, f, err = x, near, nil
+			case lerr == nil && err != nil:
+				return e.lineOnly(ctx, logs, x, at, a, started)
+			case lerr == nil:
+				addr = a
+			case !errors.Is(lerr, ErrNotFound):
+				return nil, lerr
+			}
+		}
+		if err == nil && f == nil {
+			return e.logsOnly(ctx, logs, line, addr, started)
 		}
 	}
 	if err != nil {
@@ -383,21 +424,14 @@ func (e *Engine) trace(ctx context.Context, req TraceRequest, rd *redact.Redacto
 	out := &Trace{
 		Table: anchor.name, Title: anchor.format.Title, ID: aID.String, IDName: tr.IDName,
 		Client: aClient.String, Time: FormatTime(aTime, "TIMESTAMP"),
-		Related: []*TracePart{}, WindowSeconds: int(traceWindow / time.Second),
+		Related: []*TracePart{}, WindowSeconds: int(traceWindow / time.Second), Line: from,
 	}
-	if e.geoDB() != nil && out.Client != "" {
-		g := e.geoDB().Lookup(out.Client)
-		out.ClientGeo = &g
-	}
-	if r := e.ranges(); r != nil && out.Client != "" {
-		out.ClientCloud, out.ClientCrawler = r.Cloud(out.Client), r.Crawler(out.Client)
-		out.ClientBad, out.ClientTor = r.Bad(out.Client), r.Tor(out.Client)
-		if tr.UserAgent != "" && r.HasCrawlers() {
-			var ua sql.NullString
-			q := fmt.Sprintf("SELECT CAST(%s AS VARCHAR) FROM %s WHERE %s LIMIT 1", tr.UserAgent, anchor.name, strings.Join(f.pin(), " AND "))
-			if err := e.db.QueryRowContext(ctx, q).Scan(&ua); err == nil {
-				out.FakeBot = r.Fake(ua.String, out.Client)
-			}
+	e.whoIs(out)
+	agent := ""
+	if r := e.ranges(); out.Client != "" && (logs != nil || r != nil && r.HasCrawlers()) {
+		agent = e.agentOf(ctx, f)
+		if r != nil && r.HasCrawlers() && tr.UserAgent != "" {
+			out.FakeBot = r.Fake(agent, out.Client)
 		}
 	}
 	// Its other IDs are as good to find it by.
@@ -471,6 +505,11 @@ func (e *Engine) trace(ctx context.Context, req TraceRequest, rd *redact.Redacto
 		}
 		if out.Logs, err = e.traceLogs(ctx, logs, logIDs(look), aTime); err != nil {
 			return nil, err
+		}
+		if addr, ok := loggedAddr(out.Client); ok {
+			if out.Address, err = e.addressLogs(ctx, logs, addr, agent, aTime); err != nil {
+				return nil, err
+			}
 		}
 	}
 

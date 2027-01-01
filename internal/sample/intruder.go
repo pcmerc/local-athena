@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math/rand"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -96,10 +95,9 @@ func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 		case i >= opens:
 			n := i - opens
 			who, action, rule, ruleType = 510, "ALLOW", "Default_Action", "REGULAR"
-			agent := agents[n%5%3]
-			q = request{verb: "GET", path: senderPages[n%len(senderPages)], agent: agent, tls: agentTLS[agent]}
-			if n%5 > 2 { // two more Chromes, not updated yet
-				q.agent, q.tls = strings.Replace(agents[1], "126.0", []string{"124.0", "125.0"}[n%5-3], 1), agentTLS[agents[1]]
+			q = request{verb: "GET", path: senderPages[n%len(senderPages)], agent: officeAgent(n), tls: agentTLS[agents[1]]}
+			if n%5 <= 2 {
+				q.tls = agentTLS[q.agent]
 			}
 			if n%3 == 0 {
 				q.verb, q.path = "POST", "/api/login"

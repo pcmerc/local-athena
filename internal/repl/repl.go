@@ -310,6 +310,9 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 			}
 			fmt.Fprintf(r.out, "%s%s\t%s\n", f.Name, args, f.Doc)
 		}
+		for _, f := range info.LogFunctions {
+			fmt.Fprintf(r.out, "%s(message)\t%s\n", f.Name, f.Doc)
+		}
 		for _, f := range info.NetFunctions {
 			args := "(ip)"
 			if f.Name == "ip_in" {
@@ -513,7 +516,7 @@ func (r *REPL) completer(ctx context.Context) liner.WordCompleter {
 	}
 	info := r.Engine.Info()
 	words = append(words, info.Functions...)
-	for _, f := range slices.Concat(info.SecurityFunctions, info.NetFunctions) {
+	for _, f := range slices.Concat(info.SecurityFunctions, info.NetFunctions, info.LogFunctions) {
 		words = append(words, f.Name)
 	}
 	if info.GeoIP != nil {

@@ -726,6 +726,7 @@ func TestParseSpec(t *testing.T) {
 		{"cloudwatch:/a*b", "error"},
 		{"cloudwatch:/a b", "error"},
 		{"cloudwatch:/a?", "error"},
+		{"cloudwatch:arn:aws:logs:us-west-2:123456789012:log-group:/aws/lambda/checkout:*", "error"},
 	} {
 		s, err := ParseSpec(c.in)
 		got := s.Group
@@ -740,6 +741,12 @@ func TestParseSpec(t *testing.T) {
 		}
 		if err == nil && s.String() != c.in {
 			t.Errorf("%s: String %s", c.in, s.String())
+		}
+	}
+	// An ARN, as the console has it: the error says what to write.
+	for _, arn := range []string{"arn:aws:logs:us-west-2:123456789012:log-group:Shop_Logs:*", "arn:aws:logs:us-west-2:123456789012:log-group:Shop_Logs", "arn:aws-us-gov:logs:us-west-2:123456789012:log-group:Shop_Logs:log-stream:web-1"} {
+		if _, err := ParseSpec("cloudwatch:" + arn); err == nil || !strings.Contains(err.Error(), "cloudwatch:Shop_Logs, with --region us-west-2 ") {
+			t.Errorf("%s: %v", arn, err)
 		}
 	}
 	seen := map[string]string{}
