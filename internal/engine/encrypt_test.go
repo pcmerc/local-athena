@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,6 +51,50 @@ func withHTTPFS(t *testing.T, o Options) Options {
 	}
 	o.ExtensionDir = httpfsAt
 	return o
+}
+
+// TestInstallHTTPFSOnce: of several that start at once with nothing installed,
+// one installs the extension, and the others wait and load that.
+func TestInstallHTTPFSOnce(t *testing.T) {
+	from := withHTTPFS(t, Options{}).ExtensionDir
+	// Not t.TempDir, which fails the test when Windows keeps what is loaded.
+	tmp, err := os.MkdirTemp("", "local-athena-test-install-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmp)
+	dir := filepath.Join(tmp, "extensions")
+	var fetched atomic.Int32
+	fetch := func(_ context.Context, version, platform, name, dir string) (string, error) {
+		fetched.Add(1)
+		b, err := os.ReadFile(filepath.Join(from, version, platform, name+".duckdb_extension"))
+		if err != nil {
+			return "", err
+		}
+		tmp, err := os.MkdirTemp(dir, ".download-*")
+		if err != nil {
+			return "", err
+		}
+		time.Sleep(300 * time.Millisecond) // as a download takes
+		file := filepath.Join(tmp, name+".duckdb_extension")
+		return file, os.WriteFile(file, b, 0o600)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			e := &Engine{opts: Options{ExtensionDir: dir, EncryptionKey: testKey, FetchExtension: fetch}}
+			if err := e.prepareHTTPFS(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := fetched.Load(); n != 1 {
+		t.Errorf("fetched %d times", n)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".download-*")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
 }
 
 // noPlain fails if any file under dir holds marker.
