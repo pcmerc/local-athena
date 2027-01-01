@@ -36,6 +36,7 @@ type TableStats struct {
 	Title        string `json:"title"`
 	Dashboard    bool   `json:"dashboard"`
 	Traceable    bool   `json:"traceable"` // its requests, or the log lines about one, open in the trace view
+	Map          bool   `json:"map"`       // has clients, or others, with an address to put on a map
 	Files        int    `json:"files"`
 	Rows         int64  `json:"rows"`
 	UnparsedRows int64  `json:"unparsed_rows"`
@@ -389,7 +390,8 @@ func (e *Engine) Load(ctx context.Context) (LoadStats, error) {
 
 	for _, t := range tables {
 		ts := TableStats{Table: t.name, ErrorsTable: t.errors, Format: t.format.Name, Title: t.format.Title,
-			Dashboard: t.format.Dash != nil || boards[t.format.Name] != nil, Traceable: t.format.Trace != nil || t.format == logformat.CloudWatch, Files: len(groups[t.format])}
+			Dashboard: t.format.Dash != nil || boards[t.format.Name] != nil, Traceable: t.format.Trace != nil || t.format == logformat.CloudWatch,
+			Map: mapOf(t), Files: len(groups[t.format])}
 		var minT, maxT sql.NullTime
 		if err := e.db.QueryRowContext(ctx, fmt.Sprintf("SELECT count(*), min(time), max(time) FROM %s", t.name)).
 			Scan(&ts.Rows, &minT, &maxT); err != nil {

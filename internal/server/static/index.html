@@ -11,6 +11,9 @@
 <body>
 <svg class="sprite" aria-hidden="true">
   <symbol id="i-dash" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="9" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="5" rx="1.5"/><rect x="13.5" y="11.5" width="7" height="9" rx="1.5"/><rect x="3.5" y="15.5" width="7" height="5" rx="1.5"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.2-3.6-8.5s1.2-6.2 3.6-8.5z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5.5 12h13"/></symbol>
   <symbol id="i-trace" viewBox="0 0 24 24"><circle cx="5.5" cy="6" r="2.2"/><circle cx="18.5" cy="18" r="2.2"/><path d="M8 6h7.5a3 3 0 0 1 0 6h-7a3 3 0 0 0 0 6H16"/></symbol>
   <symbol id="i-client" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20c.8-4 3.8-6 7.5-6s6.7 2 7.5 6"/></symbol>
   <symbol id="i-digest" viewBox="0 0 24 24"><rect x="4.5" y="3.5" width="15" height="17" rx="2"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4"/></symbol>
@@ -52,6 +55,7 @@
   </div>
   <div class="views" role="group" aria-label="View">
     <button type="button" class="view-btn" data-view="dashboard"><svg class="i" aria-hidden="true"><use href="#i-dash"/></svg><span class="lbl">Dashboard</span></button>
+    <button type="button" class="view-btn" data-view="map" title="Where the clients and the attackers are, by country"><svg class="i" aria-hidden="true"><use href="#i-map"/></svg><span class="lbl">Map</span></button>
     <button type="button" class="view-btn" data-view="trace"><svg class="i" aria-hidden="true"><use href="#i-trace"/></svg><span class="lbl">Trace</span></button>
     <button type="button" class="view-btn" data-view="client" title="Everything the logs say about one address, or one user of an application"><svg class="i" aria-hidden="true"><use href="#i-client"/></svg><span class="lbl">Client</span></button>
     <button type="button" class="view-btn" data-view="digest" title="A day of the logs summed up in a few lines"><svg class="i" aria-hidden="true"><use href="#i-digest"/></svg><span class="lbl">Digest</span></button>
@@ -106,7 +110,7 @@
             </select></label>
           <span class="when hidden" id="dash-compare-from" data-label="Compare with the period starting at (UTC)"
             title="Compare with the period as long as this range starting at this time (UTC)"></span>
-          <label class="field" id="dash-side-wrap"
+          <label class="field" id="dash-side-wrap" data-only="dashboard"
             title="Draw a second line on the charts, dashed: the period the range is compared with, moved onto the same times, or another one over the same range and filters"><span>Side by side</span>
             <select id="dash-side" aria-label="Side by side"></select></label>
         </div>
@@ -119,7 +123,7 @@
         <option value="60">Every 1 min</option><option value="300">Every 5 min</option><option value="900">Every 15 min</option>
       </select></label>
     <button type="button" class="btn icon share" id="dash-link" aria-label="Copy link" title="Copy a link to this dashboard: the exact time range and filters on show"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><span class="lbl">Copy link</span></button>
-    <div class="report-wrap">
+    <div class="report-wrap" data-only="dashboard">
       <button type="button" class="btn share" id="dash-report" aria-haspopup="menu" aria-expanded="false" aria-controls="report-menu"
         title="Save the dashboard as on show (figures, charts, tables) for a postmortem or a ticket"><svg class="i" aria-hidden="true"><use href="#i-save"/></svg><span class="lbl">Report</span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></button>
       <div class="menu hidden" id="report-menu" role="menu" aria-label="Report">
@@ -130,7 +134,7 @@
           title="Labels in place of IP addresses, no query strings or user agents, paths as patterns, no SQL: for a ticket or someone outside">Redact <span class="pct">for sharing</span></button>
       </div>
     </div>
-    <div class="more-wrap events-wrap bt-wrap">
+    <div class="more-wrap events-wrap bt-wrap" data-only="dashboard">
       <button type="button" class="btn icon" id="more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="more-menu" aria-label="More" title="More: events, test an alert, load test"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
       <div class="menu hidden" id="more-menu" role="menu" aria-label="More">
         <button type="button" role="menuitem" tabindex="-1" id="dash-events" aria-expanded="false" aria-controls="events-pop"
@@ -270,14 +274,34 @@
 <div class="pages">
 <div class="dash hidden" id="view-dashboard">
   <div class="subbar">
-    <nav class="secs" id="dash-secs" aria-label="On this dashboard"></nav>
+    <nav class="secs" id="dash-secs" data-only="dashboard" aria-label="On this dashboard"></nav>
+    <div class="secs hidden" id="map-layers" data-only="map" role="group" aria-label="What the map shows"></div>
     <select id="dash-group" class="hidden" aria-label="Load balancer"></select>
     <select id="dash-source" class="hidden" aria-label="Source" title="Which source's logs to chart: the folders and S3 locations given"></select>
-    <span class="dash-status" id="dash-status"></span>
+    <span class="dash-status" id="dash-status" data-only="dashboard"></span>
+    <span class="dash-status hidden" id="map-status" data-only="map"></span>
   </div>
   <div class="chips dash-chips" id="dash-filters"></div>
   <div class="progress hidden" id="dash-progress"><div class="bar"></div></div>
-  <div class="dash-body" id="dash-body">
+  <div class="progress hidden" id="map-progress"><div class="bar"></div></div>
+  <div class="dash-body hidden" id="map-body" data-only="map">
+    <div class="error hidden" id="map-error" role="alert"></div>
+    <div class="panel-note map-note hidden" id="map-note" role="note"></div>
+    <div class="map-main hidden" id="map-main">
+      <section class="panel map-panel" aria-labelledby="map-title">
+        <div class="panel-head"><h3 id="map-title"></h3><span id="map-about"></span>
+          <span class="panel-tools map-tools"><button type="button" class="btn icon ghost" id="map-in" aria-label="Zoom in" title="Zoom in (or Ctrl/⌘ and scroll over the map)"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></button><button type="button" class="btn icon ghost" id="map-out" aria-label="Zoom out" title="Zoom out"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg></button><button type="button" class="btn ghost small" id="map-whole" title="Show the whole world">Whole world</button></span></div>
+        <div id="map-hint"></div>
+        <div class="map-box" id="map-box"></div>
+        <div class="map-legend" id="map-legend"></div>
+        <div class="map-news hidden" id="map-news"></div>
+        <div class="panel-credit" id="map-credit"></div>
+      </section>
+      <section class="panel map-list" id="map-list" aria-label="Countries"></section>
+    </div>
+    <div id="map-where" aria-live="polite"></div>
+  </div>
+  <div class="dash-body" id="dash-body" data-only="dashboard">
     <div class="error hidden" id="dash-error"></div>
     <section class="panel deploy-cmp hidden" id="deploy-cmp" role="region" aria-label="Before and after" aria-live="polite"></section>
     <section class="panel explain hidden" id="explain" role="region" aria-label="Explain a stretch of time" aria-live="polite"></section>
