@@ -174,7 +174,7 @@ func TestFindHide(t *testing.T) {
 	if r, err = e.FindHide(ctx, true); err != nil || r.Rows != 63 {
 		t.Errorf("every row: %+v, %v", r, err)
 	}
-	findTime = time.Nanosecond
+	findTime = 0 // over at once, also where the clock ticks coarsely
 	if r, err = e.FindHide(ctx, false); err != nil || len(r.Skipped) != 3 || r.Rows != 0 || len(r.Finds) != 0 {
 		t.Errorf("no time: %+v, %v", r, err)
 	}
