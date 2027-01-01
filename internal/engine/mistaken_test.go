@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pcmerc/local-athena/internal/redact"
 )
 
 // mistakenLogs are a WAF's logs of 15 December 2026, from 10:00: visitors a
@@ -147,5 +150,98 @@ func TestMistaken(t *testing.T) {
 	e = load(t, Options{Source: dir, Hide: hideFile(t, nil, "/files/*", "addresses"), HideKey: hideKeyFor("k")})
 	if got := mistakenRows(t, e, DashboardRequest{}); !strings.Contains(got, "|3|4|") || !strings.Contains(got, "/files/{hidden}") || strings.Contains(got, "Quimby") || strings.Contains(got, "203.0.113") {
 		t.Errorf("hidden: %s", got)
+	}
+}
+
+// The alert rule tells of a rule that turned several visitors away, or the
+// same one again and again, and not of one who was stopped once.
+func TestMistakenRule(t *testing.T) {
+	ctx := context.Background()
+	for s, want := range map[string]string{"WAF mistaken": "waf mistaken|6h0m0s", "waf mistaken / 24H": "waf mistaken/24h|24h0m0s", "waf group=shop mistaken": "waf group=shop mistaken|6h0m0s"} {
+		if r, err := ParseAlertRule(s); err != nil || r.Text+"|"+r.Window.String() != want {
+			t.Errorf("%s: %+v, %v", s, r, err)
+		}
+	}
+	if _, err := ParseAlertRule("vpc mistaken"); err == nil || !strings.Contains(err.Error(), "mistaken is for waf") {
+		t.Error(err)
+	}
+	find := func(e *Engine, rule, from, to string) string {
+		t.Helper()
+		r := mustRule(t, rule)
+		at := func(s string) time.Time {
+			x, err := time.Parse(time.RFC3339, "2026-12-15T"+s+"Z")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return x
+		}
+		list, err := caughtRules["mistaken"].find(e, ctx, r, e.tablesNow()[0], at(from), at(to))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, it := range list {
+			out = append(out, strings.ReplaceAll(it.key, "\n", "+")+": "+it.text)
+		}
+		return strings.Join(out, "\n")
+	}
+	dir := mistakenLogs(t)
+	e := load(t, Options{Source: dir})
+	const upload = "AWS-AWSManagedRulesCommonRuleSet+SizeRestrictions_BODY: `SizeRestrictions_BODY` of `AWS-AWSManagedRulesCommonRuleSet` (turned away 3 visitors 4 times, most at `/files/Zelda_Quimby/{n}`)"
+	if got := find(e, "waf mistaken", "10:00:00", "12:00:00"); got != upload {
+		t.Errorf("%s\nwant\n%s", got, upload)
+	}
+	// One for a part of the logs looks at that part alone.
+	if got := find(e, "waf group=shop mistaken", "10:00:00", "12:00:00"); got != upload {
+		t.Errorf("a part: %s", got)
+	}
+	if got := find(e, "waf group=blog mistaken", "10:00:00", "12:00:00"); got != "" {
+		t.Errorf("another part: %s", got)
+	}
+	// Two of them, in the first half minute.
+	if got := find(e, "waf mistaken", "10:00:00", "10:00:30"); got != "" {
+		t.Errorf("two visitors are enough: %s", got)
+	}
+	// What is hidden stays so.
+	e = load(t, Options{Source: dir, Hide: hideFile(t, nil, "/files/*", "addresses"), HideKey: hideKeyFor("k")})
+	if got := find(e, "waf mistaken", "10:00:00", "12:00:00"); !strings.Contains(got, "3 visitors 4 times, most at `/files/{hidden}`") || strings.Contains(got, "Quimby") {
+		t.Errorf("hidden: %s", got)
+	}
+}
+
+// Many people can be behind one address: what counts then is how often it
+// was turned away. The digest has the same line, and a redacted one no
+// file's name.
+func TestMistakenOften(t *testing.T) {
+	ctx := context.Background()
+	var lines []string
+	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	for i := range 40 {
+		at = at.Add(time.Minute)
+		uri, action, by := fmt.Sprintf("/pages/p%d", i%5), "ALLOW", "Default_Action"
+		if i%8 == 3 {
+			uri, action, by = "/reports/Zelda_Quimby_Report.pdf", "BLOCK", "no-large-body"
+		}
+		lines = append(lines, fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:us-east-1:111122223333:regional/webacl/shop/1","terminatingRuleId":%q,"terminatingRuleType":"REGULAR","action":%q,"httpSourceName":"ALB","httpSourceId":"x","ruleGroupList":[],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[],"httpRequest":{"clientIp":"203.0.113.7","country":"US","headers":[{"name":"User-Agent","value":%q}],"uri":%q,"args":"","httpVersion":"HTTP/2.0","httpMethod":"GET","requestId":"r%d"}}`,
+			at.UnixMilli(), by, action, uaEdge, uri, i))
+	}
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "111122223333_waflogs_us-east-1_shop_20261215T1000Z_1.log.gz"), lines...)
+	e := load(t, Options{Source: dir, Redactor: redact.New(bytes.Repeat([]byte{7}, 32))})
+	day := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	const line = "1 WAF rule that may block real visitors: `no-large-body` (turned away 1 visitor 5 times, most at `/reports/"
+	for _, redacted := range []bool{false, true} {
+		digest := e.Digest
+		if redacted {
+			digest = e.RedactedDigest
+		}
+		d, err := digest(ctx, day, day.AddDate(0, 0, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(d.Lines(), "\n")
+		if !strings.Contains(got, line) || strings.Contains(got, "Quimby") == redacted {
+			t.Errorf("redacted %v:\n%s", redacted, got)
+		}
 	}
 }

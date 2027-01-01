@@ -404,17 +404,19 @@ func (s *Server) abuseSent(r *http.Request) (any, error) {
 }
 
 // abuseBlocklist makes the files to block the reported addresses with that
-// attacked again. As with the suspicious clients', nothing here calls AWS.
+// attacked again. As with the suspicious clients', nothing here calls AWS
+// or anything else.
 func (s *Server) abuseBlocklist(r *http.Request) (any, error) {
 	var req struct {
-		Scope string `json:"scope"` // the IP sets', as engine.BlocklistRequest has it
+		For   string `json:"for"` // both as engine.BlocklistRequest has them
+		Scope string `json:"scope"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
 	var b *engine.Blocklist
 	err := s.abuseQuery(r, func(ctx context.Context) (err error) {
-		b, err = s.Engine.ReportedBlocklist(ctx, req.Scope)
+		b, err = s.Engine.ReportedBlocklist(ctx, req.For, req.Scope)
 		return err
 	})
 	if err != nil {

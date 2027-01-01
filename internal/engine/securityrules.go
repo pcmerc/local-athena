@@ -11,8 +11,9 @@ import (
 )
 
 // The security setting, --alert security: every rule that tells of an
-// attacker, a bot or stolen data, on whatever logs there are. A minus
-// leaves one out: security,-bulk. A rule given besides takes the place of
+// attacker, a bot or stolen data, or of visitors stopped by mistake where
+// one should be, on whatever logs there are. A minus leaves one out:
+// security,-bulk. A rule given besides takes the place of
 // its own: security,walking/6h.
 
 // securityRules are what it turns on. Rules with a number only the user can
@@ -20,7 +21,7 @@ import (
 // changes of one's own (newpaths) or one's own data (unhidden).
 var securityRules = []string{
 	"suspects", "exposed", "attacks", "guessed", "walking", "bulk", "traps", "steady", "groups", "smuggling", "repeat", "cameback", "blocklist", "countries", "countries:logins",
-	"waf rotating",
+	"waf rotating", "waf mistaken",
 	"cloudtrail findings", "cloudtrail newplaces", "guardduty findings", "securityhub findings",
 	"vpc scans", "vpc knownbad>0", "tgw scans", "tgw knownbad>0", "netfw scans", "netfw knownbad>0",
 	"resolver tunnels", "resolver knownbad>0",

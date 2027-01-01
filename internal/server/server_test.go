@@ -603,7 +603,13 @@ func TestBlocklistAPI(t *testing.T) {
 			t.Errorf("%s: %v", k, out[k])
 		}
 	}
-	for _, bad := range []string{`{"filter":{"ua_kind":"x"}}`, `{"last":-1,"scope":"global"}`, `{"last":-1,"network":"10.0.0.0/24"}`, `{"last":-1,"network":"hello"}`, `{"last":-1,"network":"192.88.7.0/24"}`, `{"table":"none","last":-1,"network":"203.0.113.0/24"}`} {
+	if out["for"] != "aws" {
+		t.Errorf("for %v", out["for"])
+	}
+	if code, out := do(t, ts, "POST", "/api/blocklist", s.Token, `{"last":-1,"for":"haproxy"}`); code != 200 || out["for"] != "haproxy" || out["scope"] != nil {
+		t.Errorf("for HAProxy: %d %v", code, out)
+	}
+	for _, bad := range []string{`{"filter":{"ua_kind":"x"}}`, `{"last":-1,"scope":"global"}`, `{"last":-1,"for":"iptables"}`, `{"last":-1,"network":"10.0.0.0/24"}`, `{"last":-1,"network":"hello"}`, `{"last":-1,"network":"192.88.7.0/24"}`, `{"table":"none","last":-1,"network":"203.0.113.0/24"}`} {
 		if code, out := do(t, ts, "POST", "/api/blocklist", s.Token, bad); code != 400 || out["error"] == "" {
 			t.Errorf("%s: %d %v", bad, code, out)
 		}

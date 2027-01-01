@@ -93,7 +93,7 @@ jobs:
           dist/local-athena.exe "$RUNNER_TEMP/demo" -e "SELECT count(*) FROM alb_logs" --format csv
           # Second run uses the cache: nothing new to import.
           dist/local-athena.exe "$RUNNER_TEMP/demo" -e "SELECT count(DISTINCT source_file) FROM alb_logs" --format csv
-      - run: go test -timeout 20m ./...
+      - run: scripts/test.sh
         env:
           CGO_ENABLED: "1"
 

@@ -469,7 +469,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `requests<100/10m` | fewer than 100 requests came in during the newest 10 minutes (or `requests>…` for a surge) |
 | `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
 | `logins>50/5m` | over 50 [logins failed](#attacks-logins-and-secrets-in-urls) (401, 403 or 429) in the newest 5 minutes, from anyone: password guessing or credential stuffing |
-| `security` | any of the rules below that tell of an attacker, a bot or stolen data does, on whatever logs you have: [all of them in one](#all-the-security-alerts-at-once) |
+| `security` | any of the rules below that tell of an attacker, a bot or stolen data does, or of a WAF rule that turns real visitors away, on whatever logs you have: [all of them in one](#all-the-security-alerts-at-once) |
 | `suspects` | a new scanner, prober, attacker, fake crawler or client on a [known-bad list](#known-bad-addresses-and-tor-exits) turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
 | `exposed` | [a file or page only scanners ask for](#what-got-through-and-who-takes-too-much) (`/.env`, `/.git/config`, `/wp-admin`…) is answered 2xx in the newest 15 minutes of logs |
 | `attacks` | an [attack](#attacks-logins-and-secrets-in-urls) in a URL or user agent is answered 2xx in the newest 15 minutes: it may have worked |
@@ -482,7 +482,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `smuggling` | a client sends requests an ALB marks as [crafted to confuse a server](#request-smuggling), in the newest 15 minutes of logs |
 | `repeat` | a client is flagged for something serious in the newest hour that was on [2 or more earlier days](#risk-scores-and-repeat-offenders) too |
 | `cameback` | an address you [reported to its network](#when-one-comes-back) attacks again, in the newest hour of any of the logs a report is made from |
-| `blocklist` | an address on a [block list you have in AWS](#when-a-blocked-address-gets-in) still gets in, in the newest hour of any of the logs that can tell |
+| `blocklist` | an address on a [block list you have](#when-a-blocked-address-gets-in) still gets in, in the newest hour of any of the logs that can tell |
 | `countries` | a country you [don't serve](#unexpected-countries) (`--countries`) is answered 2xx, in the newest hour |
 | `countries:logins` | someone logs in from a country you don't serve, in the newest hour |
 | `newpaths` | a path that no earlier log line went to is answered (2xx or 3xx from a target) in the newest 15 minutes of logs (`newpaths/1h` for an hour) |
@@ -624,7 +624,8 @@ To watch one load balancer or one source, see
 [Rules for a part of the logs](#rules-for-a-part-of-the-logs).
 
 <a id="all-the-security-alerts-at-once"></a>**All the security alerts at once.** `security` turns on every rule that
-tells of an attacker, a bot or stolen data, for the logs you have:
+tells of an attacker, a bot or stolen data, or of a WAF rule that turns real
+visitors away, for the logs you have:
 
 ```bash
 local-athena ./logs --follow --alert '5xx>2%,security'
@@ -635,7 +636,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 | HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins` |
 | Every log a [report](#reporting-a-client-to-its-network) is made from | `cameback` |
 | Every log that shows [whether a block works](#checking-that-a-block-works) | `blocklist` |
-| AWS WAF | `waf rotating` |
+| AWS WAF | `waf rotating`, `waf mistaken` |
 | CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
 | Amazon GuardDuty | `guardduty findings` |
 | AWS Security Hub | `securityhub findings` |
@@ -686,7 +687,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | `guardduty` | `findings` (each new one, of medium severity and above), `high` (high or critical), `medium` and `low` (how many there are of that severity) |
 | `securityhub` | `findings` (each new one worth telling of, as below), `high` (high or critical), `medium` and `low`, and, by kind, `threats`, `sensitive` (sensitive data in S3 files), `exposures`, `vulnerabilities` and `failed` (checks) |
 | `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events` |
-| `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `rotating` ([a bot that changes its address](#bots-that-change-address)), `requests` |
+| `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `rotating` ([a bot that changes its address](#bots-that-change-address)), `mistaken` ([a rule that turns away people who look like real visitors](#blocked-by-mistake)), `requests` |
 | `vpc` | `rejected`, `knownbad` (connections your side opened to a [known-bad address](#your-servers-and-known-bad-addresses)), `scans` ([somebody looks for open ports](#port-scans)) and `scans:inside` (a server of yours does), `flows` |
 | `tgw` | `lost` (flows that lost packets), `noroute` and `blackhole` (those lost for a route that is missing or leads nowhere), `knownbad`, `scans` and `scans:inside`, `flows` |
 | `netfw` | `alerts`, `blocked`, `knownbad`, `scans` and `scans:inside`, `events` |
@@ -748,9 +749,9 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 - All of these look back an hour (`cloudtrail findings/24h` for longer), and always
   to an hour before the last check, so a file that comes late, or a laptop
   that slept, doesn't hide one. So does `cloudtrail newplaces`.
-- `scans`, `tunnels`, `rotating` and `newplaces` need no threshold: each tells
-  once of an address, a domain, a bot, or somebody and the place they called
-  from, over the newest hour (`vpc scans/6h` for longer), and counts it as new
+- `scans`, `tunnels`, `rotating`, `mistaken` and `newplaces` need no threshold: each tells
+  once of an address, a domain, a bot, a WAF rule, or somebody and the place they called
+  from, over the newest hour (six for `mistaken`; `vpc scans/6h` for longer), and counts it as new
   again after a day without it. Your [allowlist](#known-good-clients-allowlist)
   covers addresses in `scans`, `rotating` and `newplaces`.
 - A rule for logs that aren't loaded isn't watched, and local-athena says
@@ -764,6 +765,7 @@ Alert guardduty findings: 1 new finding: high severity (`Backdoor:EC2/C&CActivit
 Alert cloudtrail newplaces: 1 new place an account is used from: `backup-job` of account 123456789012 (4 calls from Germany, `Example Hosting`, 203.0.113.80, with key `…MPLE`; 2 denied; before mostly US), in the newest 1 h of logs in cloudtrail_logs
 Alert vpc scans:inside: 1 new address of yours scanning: 10.0.3.99 (port scan: tried 59 ports on 3 addresses, 3 open), in the newest 1 h of logs in vpc_flow_logs
 Alert waf rotating: 1 new bot that changes address: `t13d1713h1_5b57614c22b0_eca864cca44a` (turned away or probing at 36 of 36 addresses, 288 requests let through, most for `/api/login`), in the newest 1 h of logs in waf_logs
+Alert waf mistaken: 1 new WAF rule that may block real visitors: `SizeRestrictions_BODY` of `AWS-AWSManagedRulesCommonRuleSet` (turned away 7 visitors 11 times, most at `/returns/photo`), in the newest 6 h of logs in waf_logs
 Alert resolver tunnels: 1 new domain that may carry data out: `example.net` (80 different names, 37 characters long on average, in 80 queries, most from 10.0.3.99), in the newest 1 h of logs in resolver_query_logs
 Alert netfw knownbad>0/24h: 10 events to known-bad addresses (of 3,000 events in the newest 24 h of logs, most from `10.0.3.41`) in network_firewall_logs
 ```
@@ -1289,7 +1291,8 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   couldn't look for.
 - After the tables, the addresses you [reported](#when-one-comes-back) that
   attacked again over the day: one line for all the logs together. Then one for those on the
-  [block list you gave it](#when-a-blocked-address-gets-in) that still got in.
+  [block list you gave it](#when-a-blocked-address-gets-in) that still got in, and one for
+  those on it that [went quiet](#taking-addresses-off-again), and can come off.
 - For each table with a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs):
   how many log lines, the figures its [alert rules](#alerts) know (what the
   WAF blocked, denied calls, errors…) against the day before, and what most
@@ -2271,7 +2274,8 @@ and **SQL** opens its query in the editor. On show are:
   [risk score](#risk-scores-and-repeat-offenders) from 0 to 100, highest first.
   These are leads to look at, not verdicts: an uptime checker
   polling a missing page looks like a failing client. **Block…** turns
-  them into files for an AWS WAF IP set, and **Check a block…** says who on a list
+  them into files for an AWS WAF IP set, or for nginx, HAProxy, Envoy, Traefik or
+  Cloudflare, and **Check a block…** says who on a list
   you have [still gets through](#checking-that-a-block-works), or
   [has gone quiet](#taking-addresses-off-again); see
   [Blocking suspicious clients](#blocking-suspicious-clients). **Rate limit…**
@@ -5177,11 +5181,16 @@ suspicious clients in the range and filters on show (all of them, up to
 10,000, not just the 15 the panel lists). **Block…** in
 [Reports sent](#reporting-a-client-to-its-network) makes the same from every address you
 reported that attacked again, whatever the range. [Port scanners](#port-scanners) have
-their own, as has [a network](#blocking-a-network) whose addresses act together. Once a
-list is in AWS, **Check a block…** says [whether it works](#checking-that-a-block-works),
+their own, as has [a network](#blocking-a-network) whose addresses act together. The files
+are for AWS WAF, or for
+[nginx, HAProxy, Envoy, Traefik or Cloudflare](#nginx-haproxy-envoy-traefik-and-cloudflare)
+where the logs are theirs: *Files for*, in the dialog, switches. Once a
+list is in place, **Check a block…** says [whether it works](#checking-that-a-block-works),
 can [keep an eye on it](#when-a-blocked-address-gets-in),
 and says who on it [can come off again](#taking-addresses-off-again).
 [`local-athena block`](#block-lists-from-the-terminal) does it all without a browser.
+
+For AWS WAF:
 
 | File | What it is |
 |---|---|
@@ -5190,7 +5199,7 @@ and says who on it [can come off again](#taking-addresses-off-again).
 | `local-athena-blocklist.sh` | A script that adds the addresses to an IP set you have |
 | `local-athena-blocklist.tf` | The IP sets [for Terraform](#with-terraform), instead of the other two |
 
-local-athena never calls AWS: you look at the evidence, then run the
+local-athena blocks nobody itself, in AWS or elsewhere: you look at the evidence, then run the
 commands yourself. To make a new IP set:
 
 ```bash
@@ -5229,6 +5238,41 @@ that changes address faster than you can list them, block its software instead:
 see [Bots that change address](#bots-that-change-address). For one that looks like
 people in everything but how often it asks for a page, there is
 [a rate limit](#a-rate-limit-for-one-page).
+
+#### nginx, HAProxy, Envoy, Traefik and Cloudflare
+
+From the logs of one of these, **Block…** makes a list for the same one. From any other HTTP
+log, such as that of a load balancer in front of your nginx, pick it under *Files for*. The
+dialog has the commands and the lines to put in your configuration:
+
+| For | File | How it gets there |
+|---|---|---|
+| nginx | `local-athena-blocklist-nginx.conf` | `deny` lines: copy it to `/etc/nginx/`, `include` it in the `http` block, and reload nginx |
+| HAProxy | `local-athena-blocklist-haproxy.lst` | one address a line: copy it to `/etc/haproxy/`, name it in an `http-request deny` line in each frontend, and reload HAProxy |
+| Envoy | `local-athena-blocklist-envoy.yaml` | an RBAC filter: name it once in `http_filters`. Later lists need no restart, if you **move** them into place: Envoy doesn't notice a file that was copied over |
+| Traefik | `local-athena-blocklist-traefik.yml` | a router that answers 403: put it in the folder that the file provider watches. For Traefik 2.11 and later, version 3 too |
+| Cloudflare | `local-athena-blocklist-cloudflare.csv` | upload it to an IP list on the dashboard, and block `(ip.src in $local_athena_blocklist)` in a custom rule |
+| | `local-athena-blocklist-cloudflare.json` | the same for Cloudflare's API, which adds it to a list you have |
+
+`local-athena-suspects.csv` comes with each, as the evidence. The next list replaces the file, so
+put those you want to keep in it too; Cloudflare's upload and API add to what is there.
+
+- **Behind a load balancer**, nginx and the others see that one's address, and block nobody,
+  until you tell them where the client's is. The dialog says how for each. Trust the header
+  only where nobody can get to them past the load balancer, or anyone can write what they like in it.
+  Traefik can't do it from a header: block in front of it instead.
+- **nginx** takes the `deny` lines from outside only where there are none inside: include the file as
+  well in each `server` or `location` with `allow` or `deny` lines of its own.
+- **Apache** writes the same logs as nginx, and needs the addresses as `Require not ip` lines.
+- **Cloudflare** stops what goes through it. If your servers answer others too, those on the
+  list can get to them that way.
+- **Check a block…** and [taking addresses off](#taking-addresses-off-again) read these files
+  too. Cloudflare's logs say what it did with a request. The others' don't say why somebody was
+  refused, so a 403 counts as stopped, unless the log has it from a server behind them.
+
+local-athena asks Cloudflare nothing, and needs no token. The commands for its API read yours from
+`CLOUDFLARE_API_TOKEN` in the terminal where you run them; it needs the permission *Account
+Filter Lists Edit*.
 
 #### Port scanners
 
@@ -5307,10 +5351,11 @@ one way: take the script's numbers for yours.
 
 A block can be in AWS and stop nobody: its rule only counts, one before it lets people in,
 or the web ACL isn't in front of every load balancer. **Check a block…**, beside Block… and
-on the AWS WAF board, takes a block list you have in AWS and says who on it still got
+on the AWS WAF board, takes a block list you have and says who on it still got
 through, in the last 24 hours of the logs or another time you pick, and what let them in.
-local-athena doesn't ask AWS: give it what one of these prints, a Terraform file with the
-list, or just the addresses.
+Give it the file you made here for
+[nginx and the like](#nginx-haproxy-envoy-traefik-and-cloudflare), a Terraform file with the list,
+just the addresses, or, as local-athena doesn't ask AWS, what one of these prints:
 
 ```bash
 aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL
@@ -5343,6 +5388,8 @@ Each address is one of three, for each log and load balancer (or web ACL) it was
 | no rule stopped or counted it | is a rule with this IP set in that web ACL, and does it look at the source address? |
 | no web ACL is in front of this load balancer | associate the web ACL with it |
 | AWS WAF let it in | the load balancer's log knows no more: load the WAF's logs too |
+| nginx, HAProxy, Envoy or Traefik answered it, or a server behind did | is the list in the configuration that is running, was it reloaded, and does it see the client's own address, not a load balancer's? |
+| it came past Cloudflare | your server took a request that didn't come from Cloudflare: let in only [Cloudflare's addresses](https://www.cloudflare.com/ips/) |
 
 - **AWS WAF's logs tell the most.** The load balancer's say whether a web ACL let a request
   in, not which rule. CloudFront's and API Gateway's don't say what WAF did: a 403 of their
@@ -5359,12 +5406,12 @@ Each address is one of three, for each log and load balancer (or web ACL) it was
 #### When a blocked address gets in
 
 A block that works today can stop working: somebody sets its rule to *Count* to try
-something, puts another rule first, or adds a load balancer with no web ACL. local-athena
-can keep your block list and tell you when somebody on it still gets in, by an
+something, puts another rule first, or adds a load balancer with no web ACL. Or a new nginx
+comes up without the file. local-athena can keep your block list and tell you when somebody on it still gets in, by an
 [alert](#alerts) and a line in the [daily digest](#daily-digest).
 
 After a check, **Watch this list** keeps the one you checked. Or name a file with it, which
-suits a server:
+suits a server. That can be the file nginx or another reads, or what the AWS CLI printed:
 
 ```bash
 aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL > blocklist.json
@@ -5427,6 +5474,17 @@ is for.
    scope-down statement.
 3. If you set it to *Count*, watch it in *What COUNT rules would block*.
 
+**To be told of it**, watch the [alert](#alerts) `waf mistaken`, which is in
+[`security`](#all-the-security-alerts-at-once) too:
+
+```bash
+local-athena ./waf-logs --follow --alert 'waf mistaken' --notify env:SLACK_HOOK
+```
+
+It tells of each rule once it turned away three or more such visitors, or five or more of
+their requests, in the newest 6 hours of logs, and again after a day without it. The
+[digest](#daily-digest) has the same for the whole day, with or without the alert.
+
 - It is a guess from how they behave. AWS WAF's logs don't have what was sent, so they can't
   tell you that an upload was harmless.
 - Rules that limit how often somebody asks, CAPTCHAs and challenges aren't counted: people
@@ -5443,7 +5501,15 @@ for 30 days, or as many as you say.
 
 It makes `local-athena-unblock.csv`, with when each was last seen and where, and a
 script for the kind of list it is, which takes the quiet ones off and asks first. A
-Terraform file comes back as `local-athena-unblock.tf`, without them.
+Terraform file comes back as `local-athena-unblock.tf`, without them, and so does
+[a file for nginx, HAProxy, Envoy or Traefik](#nginx-haproxy-envoy-traefik-and-cloudflare).
+Cloudflare takes addresses off by their IDs there, so give it what its API prints of the list; the
+dialog has the command.
+
+For the list that [is watched](#when-a-blocked-address-gets-in), the [digest](#daily-digest) does
+the looking: it names each address on the day it has been on the list for 30 days and
+no log has seen it for as long. That takes more than 30 days of logs, so `--keep 32d` or longer;
+with less it says nothing of them.
 
 - It looks in **all of the logs**, not the range on show. They must go back as far as the
   days you ask about, or it says so rather than call somebody quiet.
@@ -5466,17 +5532,25 @@ local-athena block ./logs --out blocks/
 
 | With | It makes | From |
 |---|---|---|
-| | an IP set of the suspicious clients | HTTP logs |
+| | an IP set of the suspicious clients, or a list for nginx and the like | HTTP logs |
 | `--scanners` | the files for [port scanners](#port-scanners) | VPC, Transit Gateway or Network Firewall logs |
 | `--network 198.51.100.0/24` | the files for those of [a network](#blocking-a-network) that acted, and who else is in it; `--whole` blocks all of it | HTTP logs |
 | `--reported` | the files for the addresses you reported that attacked again | all of the logs |
 | `--bots` | a rule on the fingerprints that look like a bot's; `--fingerprint` names one yourself | AWS WAF's logs |
 | `--rate-limit /login` | a rule on how often one address may ask for the page (`auto` picks one), with `--requests`, `--window` and `--by fingerprint` to choose | ALB, CloudFront or AWS WAF logs |
-| `--check FILE` | who on a list you have in AWS [still gets through](#checking-that-a-block-works), and why; `-` reads the list from stdin | every log that tells |
+| `--check FILE` | who on a list you have [still gets through](#checking-that-a-block-works), and why; `-` reads the list from stdin | every log that tells |
 | `--unblock FILE` | who [went quiet](#taking-addresses-off-again), for `--days 30`; `-` reads the list from stdin | all of the logs |
 
 ```bash
 local-athena block ./logs --last 7d --filter path=/login --out blocks/
+```
+
+```bash
+local-athena block ./alb-logs --for nginx --out blocks/
+```
+
+```bash
+local-athena block ./nginx-logs --check /etc/nginx/local-athena-blocklist-nginx.conf
 ```
 
 ```bash
@@ -5493,15 +5567,19 @@ aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL \
   | local-athena block ./logs --unblock - --out blocks/
 ```
 
-With `--out` the files for [Terraform](#with-terraform) come too. `--scope cloudfront` or
+`--for nginx`, `haproxy`, `envoy`, `traefik`, `cloudflare` or `aws` says
+[what blocks](#nginx-haproxy-envoy-traefik-and-cloudflare). Without it, the logs of the first five
+get a list for the same, and all others one for AWS.
+
+With `--out` the files for AWS come with those for [Terraform](#with-terraform). `--scope cloudfront` or
 `--scope regional` says what the AWS WAF files are for, where the logs don't.
 
 The range is the last 24 hours of the logs unless `--last`, or `--from` and `--to`, say
 otherwise. What it would have done, what to know first and the commands to run go to
 stderr, so stdout has only the addresses (for `--check`, those that get through), the rule
 or the names of the files;
-`--format json` has all of it. It changes nothing in AWS, and rules only count until you
-change them there. The evidence has paths in it as the logs do, so the files are yours
+`--format json` has all of it. It changes nothing, in AWS or elsewhere, and rules for AWS WAF
+only count until you change them there. The evidence has paths in it as the logs do, so the files are yours
 alone to read, unless the folder is shared as below.
 
 With Docker, the addresses or the rule are easiest:
@@ -7038,7 +7116,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits) and [servers of yours that connect to such addresses](#your-servers-and-known-bad-addresses); `off` to disable |
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` and `guessed` alert rules |
 | `--trap-paths` | | [paths nobody would open](#trap-paths), comma-separated, each exact or ending in `*` for the paths under it: whoever asks for one is a suspicious client, with a panel and the `traps` alert rule |
-| `--blocklist` | | a file with a [block list you have in AWS](#when-a-blocked-address-gets-in), for the `blocklist` alert rule and the digest: what the AWS CLI prints of it, a Terraform file, or just the addresses; read again when it changes. Without it, **Watch this list** on the page keeps one |
+| `--blocklist` | | a file with a [block list you have](#when-a-blocked-address-gets-in), in AWS or elsewhere, for the `blocklist` alert rule and the digest: what the AWS CLI or Cloudflare's API prints of it, a Terraform file, [nginx's or the like](#nginx-haproxy-envoy-traefik-and-cloudflare), or just the addresses; read again when it changes. Without it, **Watch this list** on the page keeps one |
 | `--countries` | | the [countries you serve](#unexpected-countries), as two-letter codes (`US,CA`): requests and logins from others get a panel and the `countries` and `countries:logins` alert rules; needs `geoip download` |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--abuse-contact` | | who the [abuse reports](#reporting-a-client-to-its-network) you write on a client are from, and who is answered: `'Example Security <security@example.com>'` |

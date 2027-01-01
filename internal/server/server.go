@@ -808,7 +808,8 @@ func (s *Server) dashboardStream(w http.ResponseWriter, r *http.Request) {
 
 // blocklist makes the files to block the dashboard's suspicious clients
 // with, or a network. They come back as text for the page to save: nothing
-// is sent to AWS, by this or anything else in local-athena.
+// is sent to AWS, a server or Cloudflare, by this or anything else in
+// local-athena.
 func (s *Server) blocklist(r *http.Request) (any, error) {
 	var req engine.BlocklistRequest
 	if err := decode(r, &req); err != nil {

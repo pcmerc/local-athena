@@ -28,7 +28,7 @@ func TestHCL(t *testing.T) {
 
 func TestTerraformFile(t *testing.T) {
 	words := blockWords{evidence: "local-athena-suspects.csv", who: "suspicious clients' addresses", from: "from alb_logs", desc: "Suspicious clients", warn: "they are\n# leads.", scope: wafCloudFront}
-	b := newBlocklist()
+	b := newBlocklist(blockAWS)
 	b.IPv4, b.IPv6 = []string{"203.0.113.50/32", "198.51.100.7/32"}, []string{"2001:db8::7/128"}
 	b.terraform(words)
 	want := `# Suspicious clients' addresses, for Terraform. Made by local-athena
@@ -111,7 +111,7 @@ resource "aws_wafv2_ip_set" "local_athena_blocklist_ipv6" {
 
 	// Scanners: the rule group, and nothing for the WAF where it can't see
 	// them.
-	b = newBlocklist()
+	b = newBlocklist(blockAWS)
 	b.IPv4, b.Scanners = []string{"203.0.113.9/32"}, []string{"203.0.113.9/32"}
 	words.scope = ""
 	b.terraform(words)
@@ -144,7 +144,7 @@ resource "aws_wafv2_ip_set" "local_athena_blocklist_ipv6" {
 		!strings.Contains(b.Files[0].Text, "#     resource_arn = aws_networkfirewall_rule_group.local_athena_blocklist.arn\n") {
 		t.Errorf("scanners: %+v", b.Files)
 	}
-	b = newBlocklist()
+	b = newBlocklist(blockAWS)
 	b.terraform(words)
 	if len(b.Files)+len(b.Steps)+len(b.Notes) != 0 {
 		t.Errorf("nobody: %+v", b)
@@ -304,7 +304,7 @@ func TestParseTerraform(t *testing.T) {
 	}
 
 	// Its own file, a rule group, and the addresses elsewhere in it.
-	b := newBlocklist()
+	b := newBlocklist(blockAWS)
 	b.Scanners = []string{"203.0.113.9/32"}
 	b.terraform(blockWords{who: "x", desc: "y"})
 	if l, err = parseBlocked(b.Files[0].Text); err != nil || l.kind != "firewall" || l.scope != "" || len(l.addrs) != 1 || l.unread != 0 {
@@ -385,7 +385,7 @@ func TestBlocklistScope(t *testing.T) {
 		t.Errorf("both: %s", got)
 	}
 	ask(both, "cloudfront_logs", "", wafCloudFront)
-	if _, err := both.ReportedBlocklist(ctx, "elsewhere"); err == nil {
+	if _, err := both.ReportedBlocklist(ctx, "", "elsewhere"); err == nil {
 		t.Error("an odd scope accepted")
 	}
 }

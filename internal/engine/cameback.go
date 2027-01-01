@@ -247,10 +247,13 @@ func foundLine(f *DigestFound) (out []string) {
 
 // ReportedBlocklist makes the files to block the addresses with that were
 // reported and attacked again since, those AbuseSentList says are back.
-// scope is the IP set's (BlocklistRequest).
-func (e *Engine) ReportedBlocklist(ctx context.Context, scope string) (*Blocklist, error) {
+// to is what the files are for, and scope the IP set's (BlocklistRequest).
+func (e *Engine) ReportedBlocklist(ctx context.Context, to, scope string) (*Blocklist, error) {
 	scope, err := wafScope(scope, scopeOf(e.tablesNow()...))
 	if err != nil {
+		return nil, err
+	}
+	if to, err = blockFor(to, forOf(e.tablesNow()...)); err != nil {
 		return nil, err
 	}
 	allow, err := e.blockAllow()
@@ -261,11 +264,11 @@ func (e *Engine) ReportedBlocklist(ctx context.Context, scope string) (*Blocklis
 	if err != nil {
 		return nil, err
 	}
-	b := newBlocklist()
+	b := newBlocklist(to)
 	if !through.IsZero() {
 		b.To = through.Format(time.RFC3339)
 	}
-	m := e.blockMaker(b, allow, ownRequests)
+	m := e.blockMaker(b, allow, ownOf(to))
 	if err := m.head("reported_at", "reported_to", "since_then", "requests_since", "last_seen"); err != nil {
 		return nil, err
 	}

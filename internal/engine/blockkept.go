@@ -127,7 +127,7 @@ func (opts *Options) blockedNeed(hide *hidepaths.Rules) error {
 
 // tellsBlocks says that a log can tell who got through a block of some kind.
 func tellsBlocks(t *tableSet) bool {
-	return blockEyeOf(t, "waf") != nil || blockEyeOf(t, "acl") != nil
+	return blockEyeOf(t, blockAny) != nil || blockEyeOf(t, "acl") != nil
 }
 
 // blockedOf is what the list is taken to be of, as a check takes it.
@@ -135,8 +135,8 @@ func (l *keptList) of(tables []*tableSet) string {
 	if l.Of != "" {
 		return l.Of
 	}
-	if slices.ContainsFunc(tables, func(t *tableSet) bool { return blockEyeOf(t, "waf") != nil }) {
-		return "waf"
+	if slices.ContainsFunc(tables, func(t *tableSet) bool { return blockEyeOf(t, blockAny) != nil }) {
+		return blockAny
 	}
 	return "acl"
 }
@@ -164,7 +164,7 @@ func parseKept(b []byte) (l *keptList, err error) {
 	if err := json.Unmarshal(b, l); err != nil {
 		return nil, err
 	}
-	if l.kept, err = time.Parse(time.RFC3339, l.Kept); err != nil || !slices.Contains([]string{"", "waf", "firewall", "acl"}, l.Of) || len(l.Addresses) > MaxBlocklist {
+	if l.kept, err = time.Parse(time.RFC3339, l.Kept); err != nil || !slices.Contains([]string{"", "waf", "firewall", "acl"}, l.Of) && blockNames[l.Of] == "" || len(l.Addresses) > MaxBlocklist {
 		return nil, errors.New("it isn't as local-athena writes it")
 	}
 	for i := range l.Addresses {

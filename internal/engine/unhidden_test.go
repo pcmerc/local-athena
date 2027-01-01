@@ -294,7 +294,7 @@ func TestUnhiddenAlertInParts(t *testing.T) {
 	if cs := e.checkAlerts(ctx, day); len(cs) != 1 || !cs[0].Firing {
 		t.Fatalf("whole: %+v", cs)
 	}
-	findTime = time.Nanosecond
+	findTime = 0 // over at once, also where the clock ticks coarsely
 	e.checkAlerts(ctx, day.Add(time.Minute))
 	if a := e.Alerts()[0]; a.Error != "" || !a.Firing || a.Detail != "1 kind of it in the newest 15 min of logs" {
 		t.Errorf("the same logs: %+v", a)

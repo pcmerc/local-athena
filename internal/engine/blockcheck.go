@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// Whether a block works: who on a block list in AWS still gets through, and
+// Whether a block works: who on a block list still gets through, and
 // what let them in. As with those that went quiet (unblock.go), whoever runs
 // this gives the list, and what the logs have of each address since the
 // block was added tells: a rule that only counts, one before it that lets
@@ -56,7 +56,8 @@ const (
 type BlockCheck struct {
 	From string `json:"from"`
 	To   string `json:"to"`
-	// Kind is what the list is of, if it says: waf, firewall or acl.
+	// Kind is what the list is of, if it says: waf, firewall or acl of
+	// AWS's, or one of BlockFors that isn't.
 	Kind string `json:"kind,omitempty"`
 	// Addresses are what is on it, those that get through first.
 	Addresses []CheckedAddress `json:"addresses"`
@@ -68,7 +69,7 @@ type BlockCheck struct {
 	// Logs are where they were looked for.
 	Logs  []UnblockLog    `json:"logs"`
 	Files []BlocklistFile `json:"files"`
-	// Fixes are what to look at in AWS, for what let them in.
+	// Fixes are what to look at, for what let them in.
 	Fixes []string `json:"fixes"`
 	Notes []string `json:"notes"`
 }
@@ -110,6 +111,9 @@ type blockEye struct {
 	// wafs: these are AWS WAF's own; guess: what it stopped is taken from
 	// the answer; conns: its rows are connections, not requests.
 	wafs, guess, conns bool
+	// own is the server whose own 403 is what it stopped, or that which is
+	// behind this log (blockproxy.go).
+	own string
 }
 
 // Reasons and what to look at that several logs share.
@@ -129,7 +133,7 @@ const (
 // one that can't.
 func blockEyeOf(t *tableSet, kind string) *blockEye {
 	name := strings.ToLower(t.format.Name)
-	network := kind == "firewall" || kind == "acl"
+	network := behindNetwork(kind)
 	row := func(who, part, in, how string) string {
 		return "SELECT CAST(" + who + " AS VARCHAR) AS who, time, coalesce(CAST(" + part + " AS VARCHAR), '') AS part, " + in + " AS got_in, " + how +
 			" AS how\n  FROM " + t.name + "\n  WHERE {range}"
@@ -142,6 +146,14 @@ func blockEyeOf(t *tableSet, kind string) *blockEye {
 		w := reached(who, part, why, fix)
 		w.conns = true
 		return w
+	}
+	// A list that doesn't say what it is for is one of what wrote the log,
+	// where that can block by itself, and else a web ACL's.
+	if kind == blockAny {
+		kind = cmp.Or(blockedBy(t), "waf")
+	}
+	if blockNames[kind] != "" {
+		return proxyEye(t, kind, row)
 	}
 	if c, ok := flowLogs[name]; ok {
 		if !network {
@@ -336,13 +348,14 @@ var (
 )
 
 // blockEyes are the tables with rows that tell who got through what a list
-// of kind is of. One that doesn't say what it is of is taken for a web ACL's
-// where there are requests, which are proof for the others too, and else for
-// a network ACL's: flows is then that logs of connections were left out.
+// of kind is of. One that doesn't say what it is of is taken for one on
+// requests (blockAny) where there are any, which are proof for the others too,
+// and else for a network ACL's: flows is then that logs of connections were
+// left out.
 func (e *Engine) blockEyes(ctx context.Context, kind string) (eyes []checkedEye, flows bool, err error) {
 	tables := e.tablesNow()
 	if kind == "" {
-		if eyes, _, err = e.blockEyes(ctx, "waf"); err == nil {
+		if eyes, _, err = e.blockEyes(ctx, blockAny); err == nil {
 			flows = slices.ContainsFunc(tables, func(t *tableSet) bool {
 				_, ok := flowLogs[strings.ToLower(t.format.Name)]
 				return ok
@@ -371,7 +384,13 @@ func (e *Engine) blockEyes(ctx context.Context, kind string) (eyes []checkedEye,
 		}
 	}
 	if len(eyes) == 0 {
-		return nil, false, map[bool]error{true: errNoRequests, false: errNoFlows}[kind == "waf"]
+		switch {
+		case behindNetwork(kind):
+			return nil, false, errNoFlows
+		case blockNames[kind] != "":
+			return nil, false, fmt.Errorf("there are no logs here that tell what %s answered, so whether it let somebody in can't be told: load its own, or those of the load balancer in front of it", blockNames[kind])
+		}
+		return nil, false, errNoRequests
 	}
 	return eyes, false, nil
 }
@@ -442,6 +461,9 @@ func (e *Engine) BlockCheck(ctx context.Context, req BlockCheckRequest) (*BlockC
 	eyes, flows, err := e.blockEyes(ctx, list.kind)
 	if err != nil {
 		return nil, fail(err)
+	}
+	if list.part {
+		b.Notes = append(b.Notes, notePart)
 	}
 	from, to, err := blockSpan(req, eyes)
 	if err != nil {
@@ -568,7 +590,7 @@ func (b *BlockCheck) settle() {
 	})
 }
 
-// advise says what to look at in AWS, and what these logs can't tell.
+// advise says what to look at, and what these logs can't tell.
 func (b *BlockCheck) advise(eyes []checkedEye, fixes map[string]string, flows bool) {
 	n := map[string]int{}
 	for _, a := range b.Addresses {
@@ -588,6 +610,11 @@ func (b *BlockCheck) advise(eyes []checkedEye, fixes map[string]string, flows bo
 	slices.SortStableFunc(b.Fixes, func(x, y string) int { return cmp.Compare(n[y], n[x]) })
 	if slices.ContainsFunc(eyes, func(x checkedEye) bool { return x.guess }) {
 		b.Notes = append(b.Notes, "CloudFront's and API Gateway's logs don't say what AWS WAF did: an answer of 403 of their own counts as stopped here, and any other as let in. AWS WAF's own logs tell for sure.")
+	}
+	for i, x := range eyes {
+		if x.own != "" && !slices.ContainsFunc(eyes[:i], func(y checkedEye) bool { return y.own == x.own }) {
+			b.Notes = append(b.Notes, "These logs don't say why "+x.own+" refused somebody: an answer of 403 counts as stopped here, and any other as let in. So a page that answers 403 by itself can look like a block.")
+		}
 	}
 	if b.Unseen > 0 {
 		b.Notes = append(b.Notes, "Not seen can be a block that works, in front of what these logs are of, or somebody who didn't try.")

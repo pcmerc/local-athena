@@ -84,7 +84,7 @@ func TestBlockCommand(t *testing.T) {
 	if out, said, err = run("--out", blocks, "--last", "all"); err != nil || out != filepath.Join(blocks, "local-athena-suspects.csv")+"\n"+filepath.Join(blocks, "local-athena-blocklist-ipv4.json")+"\n"+filepath.Join(blocks, "local-athena-blocklist.sh")+"\n"+filepath.Join(blocks, "local-athena-blocklist.tf")+"\n" {
 		t.Errorf("written: %v\n%s", err, out)
 	}
-	has("written", said, "Nothing is changed in AWS yet.", "    aws wafv2 create-ip-set --cli-input-json file://local-athena-blocklist-ipv4.json\n", "    sh local-athena-blocklist.sh IP_SET_NAME IP_SET_ID REGIONAL\n", "- The IP sets are for load balancers", "    terraform plan\n", "- With Terraform, use its file")
+	has("written", said, "Nothing is blocked or changed yet.", "    aws wafv2 create-ip-set --cli-input-json file://local-athena-blocklist-ipv4.json\n", "    sh local-athena-blocklist.sh IP_SET_NAME IP_SET_ID REGIONAL\n", "- The IP sets are for load balancers", "    terraform plan\n", "- With Terraform, use its file")
 	b, err := os.ReadFile(filepath.Join(blocks, "local-athena-blocklist-ipv4.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -151,13 +151,42 @@ func TestBlockCommand(t *testing.T) {
 		t.Errorf("a check: %v\n%s\n%s", err, out, said)
 	}
 	has("a check", said, "Of the 3 addresses on the list, 2026-12-14 10:00 to 2026-12-15 10:00 UTC: 1 still got through, 0 were stopped, 2 weren't seen.\n  203.0.113.60/32\n    alb_logs, app/lb-a/1: 4 let in, the last at 2026-12-15 10:00 UTC; 0 stopped\n",
-		"What to look at in AWS:\n- AWS WAF only stops what comes to something its web ACL is associated with", "--out FOLDER writes the files: local-athena-block-check.csv.")
+		"What to look at:\n- AWS WAF only stops what comes to something its web ACL is associated with", "--out FOLDER writes the files: local-athena-block-check.csv.")
 	if out, said, err = run("--check", set, "--last", "all", "--out", blocks); err != nil || out != filepath.Join(blocks, "local-athena-block-check.csv")+"\n" || !strings.Contains(said, ": 2 still got through, 0 were stopped, 1 wasn't seen.") || strings.Contains(said, "earlier run") {
 		t.Errorf("a check, written: %v\n%s\n%s", err, out, said)
 	}
 	var check engine.BlockCheck
 	if out, _, err = run("--check", set, "--from", "2026-12-10T00:00Z", "--to", "2026-12-14T00:00Z", "--format", "json"); err != nil || json.Unmarshal([]byte(out), &check) != nil || check.Unseen != 3 || check.From != "2026-12-10T00:00:00Z" {
 		t.Errorf("a check, json: %v\n%s", err, out)
+	}
+
+	// For what isn't AWS's: the list, and then the same file checked, and
+	// given back without who went quiet.
+	proxy := filepath.Join(t.TempDir(), "nginx")
+	ours := filepath.Join(proxy, "local-athena-blocklist-nginx.conf")
+	if out, said, err = run("--for", "nginx", "--last", "all", "--out", proxy); err != nil || out != filepath.Join(proxy, "local-athena-suspects.csv")+"\n"+ours+"\n" {
+		t.Errorf("for nginx: %v\n%s\n%s", err, out, said)
+	}
+	has("for nginx", said, "The block list for nginx, of 2 addresses:\n", "Nothing is blocked or changed yet.", "    include /etc/nginx/local-athena-blocklist-nginx.conf;\n", "    sudo nginx -t && sudo nginx -s reload\n", "- Behind a load balancer, nginx sees")
+	if strings.Contains(said, "aws ") {
+		t.Errorf("for nginx: AWS's steps\n%s", said)
+	}
+	if b, err = os.ReadFile(ours); err != nil || !strings.Contains(string(b), "\ndeny 203.0.113.60;\n") || !strings.Contains(string(b), "\ndeny 198.51.100.7;\n") {
+		t.Errorf("for nginx: %v\n%s", err, b)
+	}
+	if out, said, err = run("--check", ours); err != nil || out != "203.0.113.60/32\n" {
+		t.Errorf("nginx's, checked: %v\n%s\n%s", err, out, said)
+	}
+	has("nginx's, checked", said, "1 still got through", "a server behind this answered it, and not with 403", "What to look at:\n- nginx: is the file included")
+	if out, said, err = run("--unblock", ours, "--out", proxy); err != nil || !strings.Contains(out, "local-athena-unblock-nginx.conf\n") {
+		t.Errorf("nginx's, quiet: %v\n%s\n%s", err, out, said)
+	}
+	if b, err = os.ReadFile(filepath.Join(proxy, "local-athena-unblock-nginx.conf")); err != nil || !strings.Contains(string(b), "deny 203.0.113.60;") || strings.Contains(string(b), "198.51.100.7") {
+		t.Errorf("nginx's, quiet: %v\n%s", err, b)
+	}
+	list = engine.Blocklist{}
+	if out, _, err = run("--for", "Cloudflare", "--format", "json"); err != nil || json.Unmarshal([]byte(out), &list) != nil || list.For != "cloudflare" || list.Scope != "" || len(list.Files) != 3 {
+		t.Errorf("for Cloudflare: %v\n%s", err, out)
 	}
 
 	// A network: those that attacked in it, and who else is there.
@@ -242,6 +271,10 @@ func TestBlockCommand(t *testing.T) {
 		{[]string{"--network", "192.88.7.0/24"}, "nobody from 192.88.7.0/24"},
 		{[]string{"--whole"}, "--network"},
 		{[]string{"--scope", "global"}, "regional"},
+		{[]string{"--for", "iptables"}, "aws, nginx, haproxy, envoy, traefik, cloudflare"},
+		{[]string{"--for", "nginx", "--scanners"}, "--for is for lists of addresses that made requests"},
+		{[]string{"--for", "nginx", "--check", set}, "see it from the list"},
+		{[]string{"--for", "nginx", "--scope", "regional"}, "--scope is for AWS WAF's"},
 		{[]string{"--rate-limit", "/login", "--scope", "cloudfront"}, "--scope"},
 		{[]string{"--from", "2026-12-10T10:00Z"}, "go together"},
 		{[]string{"--filter", "nope=1"}, "is not a filter"},
