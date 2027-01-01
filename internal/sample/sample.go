@@ -237,7 +237,8 @@ type Options struct {
 	// data than the others. The scanning tool comes by on the days before
 	// too, for a minute. The network's logs get a server that was broken
 	// into, and CloudTrail's an access key used from elsewhere. Nginx's, the
-	// proxies' and Cloudflare's get the same clients as the ALB's.
+	// proxies' and Cloudflare's get the same clients as the ALB's. The
+	// application's say whose logins theirs were.
 	Scanners bool
 }
 
@@ -280,6 +281,7 @@ func Write(dir string, o Options) ([]string, error) {
 	// balancer and the API logged about some of the requests, by their IDs.
 	cwLink := slices.Contains(formats, "cloudwatch")
 	wr := rand.New(rand.NewSource(o.Seed + 7))
+	people := homes{}
 	perFile := max(1, o.Rows/(o.Days*o.FilesPerDay))
 	var written []string
 	for _, format := range formats {
@@ -404,7 +406,7 @@ func Write(dir string, o Options) ([]string, error) {
 					written = append(written, p)
 				}
 				if cwLink && len(hits)+len(calls) > 0 {
-					p, err := writeCWLinked(dir, wr, start, i, hits, calls)
+					p, err := writeCWLinked(dir, wr, start, i, hits, calls, people)
 					if err != nil {
 						return written, err
 					}

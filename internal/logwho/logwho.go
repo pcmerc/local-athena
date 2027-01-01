@@ -33,18 +33,14 @@ const before = `["']?(?:current|remote|auth|login|logged[ _-]?in)?[ _-]?$`
 type Span struct{ From, To int }
 
 var (
-	// A name's key: user, User Name, user_id, "userName", remote_user.
-	// Not user_agent, nor super-user. In two parts, as looking for one that
-	// starts anywhere takes long: what is before "user", at most keyBefore
-	// bytes, at the line's start or not, and what is from there on.
+	// What is before a name's key (see key), at most keyBefore bytes, at the
+	// line's start or not. Every line is read, which a pattern for it all
+	// takes many times as long for: so key, quoted and oneWord are by hand.
 	beforeRe = regexp.MustCompile(`(?i)[^a-z0-9_.-]` + before)
 	startRe  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-])` + before)
-	keyRe    = regexp.MustCompile(`^(?i:user(?:[ _-]?(name|id|email|login))?)["']?[ \t]*[:=][ \t]*`)
-	// A name after the key: in quotes; or words with capitals up to the
-	// end of their field, such as a tab; or one word.
-	quotedRe = regexp.MustCompile(`^(?:"([^"\\]{1,200})"|'([^'\\]{1,200})')`)
-	fullRe   = regexp.MustCompile(`^(\p{Lu}[\p{L}'’.-]*(?: \p{Lu}[\p{L}'’.-]*){1,3}) *(?:[\t,;|]|$)`)
-	wordRe   = regexp.MustCompile("^" + one)
+	// A name after the key that is words with capitals, up to the end of
+	// their field, such as a tab.
+	fullRe = regexp.MustCompile(`^(\p{Lu}[\p{L}'’.-]*(?: \p{Lu}[\p{L}'’.-]*){1,3}) *(?:[\t,;|]|$)`)
 	// What an object under the key has: {"id": 7, "email": "…"}.
 	insideRe = regexp.MustCompile(`(?i)"(user_?name|login|e_?mail|name|id)"\s*:\s*(?:"([^"\\]{1,200})"|([0-9]{1,20}))`)
 
@@ -84,13 +80,21 @@ func (x sentence) may(low string) bool {
 
 // lower is s with A to Z in lower case, and every byte where it was.
 func lower(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			b[i] = c + 'a' - 'A'
+	var b strings.Builder
+	b.Grow(len(s))
+	from := 0
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 'A' && c <= 'Z' {
+			b.WriteString(s[from:i])
+			b.WriteByte(c + 'a' - 'A')
+			from = i + 1
 		}
 	}
-	return string(b)
+	if from == 0 {
+		return s
+	}
+	b.WriteString(s[from:])
+	return b.String()
 }
 
 // Find is the name of whom a line is about; ok is false when it names
@@ -195,7 +199,7 @@ func find(line string) []ranked {
 		for to > from && strings.IndexByte(".:!?", line[to-1]) >= 0 {
 			to--
 		}
-		if !nobody[strings.ToLower(line[from:to])] {
+		if !nobody[lower(line[from:to])] {
 			out = append(out, ranked{Span{from, to}, rank})
 		}
 	}
@@ -208,17 +212,10 @@ func find(line string) []ranked {
 		}
 		i += from
 		from = i + len("user")
-		re, start := beforeRe, max(done, i-keyBefore)
-		if start == 0 {
-			re = startRe
-		}
-		if m := keyRe.FindStringSubmatchIndex(line[i:]); m != nil && re.MatchString(line[start:i]) {
+		if to, rank := key(low[i:]); to > 0 && starts(line, max(done, i-keyBefore), i) {
 			n++
-			at, rank := i+m[1], 0
+			at := i + to
 			from, done = at, at
-			if m[2] >= 0 && strings.EqualFold(line[i+m[2]:i+m[3]], "id") {
-				rank = 1
-			}
 			rest := line[at:]
 			if strings.HasPrefix(rest, `{"`) {
 				in := rest
@@ -238,16 +235,12 @@ func find(line string) []ranked {
 				}
 				continue
 			}
-			if x := quotedRe.FindStringSubmatchIndex(rest); x != nil {
-				g := 2
-				if x[g] < 0 {
-					g = 4
-				}
-				add(at+x[g], at+x[g+1], rank)
-			} else if x := fullRe.FindStringSubmatchIndex(rest); x != nil {
-				add(at, at+x[3], rank)
-			} else if x := wordRe.FindStringIndex(rest); x != nil {
-				add(at, at+x[1], rank)
+			if to := quoted(rest); to > 0 {
+				add(at+1, at+to, rank)
+			} else if to := full(rest); to > 0 {
+				add(at, at+to, rank)
+			} else if to := oneWord(rest); to > 0 {
+				add(at, at+to, rank)
 			}
 		}
 	}
@@ -277,6 +270,132 @@ var (
 	global6 = netip.MustParsePrefix("2000::/3")
 )
 
+// key is where the value of a name's key ends up to, when low, in lower case,
+// starts with one: user, user name, user_id, "username", userlogin, each with
+// a colon or = after it. rank is 1 for a number or ID. 0 for no such key, as
+// user_agent is none.
+func key(low string) (to, rank int) {
+	to = len("user")
+	rest := low[to:]
+	if rest != "" && (rest[0] == ' ' || rest[0] == '_' || rest[0] == '-') {
+		rest = rest[1:]
+	}
+	for _, w := range []string{"name", "id", "email", "login"} {
+		if strings.HasPrefix(rest, w) {
+			to = len(low) - len(rest) + len(w)
+			if w == "id" {
+				rank = 1
+			}
+			break
+		}
+	}
+	if to < len(low) && (low[to] == '"' || low[to] == '\'') {
+		to++
+	}
+	for to < len(low) && (low[to] == ' ' || low[to] == '\t') {
+		to++
+	}
+	if to == len(low) || low[to] != ':' && low[to] != '=' {
+		return 0, 0
+	}
+	for to++; to < len(low) && (low[to] == ' ' || low[to] == '\t'); to++ {
+	}
+	return to, rank
+}
+
+// starts tells whether a key can start at line[at:], by what is before it
+// from from on: nothing, no part of a word, or "remote_" and the like.
+// super-user isn't one.
+func starts(line string, from, at int) bool {
+	if at == 0 {
+		return true
+	}
+	if at > from {
+		if c := line[at-1]; c < utf8.RuneSelf && !alnum(c) && c != '.' && c != '-' {
+			return true
+		}
+	}
+	if from == 0 {
+		return startRe.MatchString(line[:at])
+	}
+	return beforeRe.MatchString(line[from:at])
+}
+
+// maxName is how many letters a name has at most.
+const maxName = 200
+
+// quoted is where the quote after a name is, when s starts with one in
+// quotes; 0 for none.
+func quoted(s string) int {
+	if s == "" || s[0] != '"' && s[0] != '\'' {
+		return 0
+	}
+	n := 0
+	for i, r := range s[1:] {
+		switch {
+		case r == rune(s[0]) && n > 0:
+			return i + 1
+		case r == rune(s[0]) || r == '\\' || n == maxName:
+			return 0
+		}
+		n++
+	}
+	return 0
+}
+
+// full is where a name of several words ends that s starts with; 0 for none.
+func full(s string) int {
+	if r, _ := utf8.DecodeRuneInString(s); !unicode.IsUpper(r) {
+		return 0
+	}
+	if m := fullRe.FindStringSubmatchIndex(s); m != nil {
+		return m[3]
+	}
+	return 0
+}
+
+// ends tells whether r is no part of a name that is one word.
+func ends(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\r', '\f', ',', ';', '|', '&', '"', '\'', '`', '(', ')', '[', ']', '<', '>', '=':
+		return true
+	}
+	return false
+}
+
+// oneWord is where a name that is one word ends that s starts with, as in
+// the pattern one; 0 for none.
+func oneWord(s string) int {
+	word := func(s string, most int) int {
+		n := 0
+		for i, r := range s {
+			if n == most || ends(r) {
+				return i
+			}
+			n++
+		}
+		return len(s)
+	}
+	to := word(s, maxName)
+	if to == 0 {
+		return 0
+	}
+	// An apostrophe with two letters after it is in the name.
+	q, size := utf8.DecodeRuneInString(s[to:])
+	if q != '\'' && q != '’' {
+		return to
+	}
+	at := to + size
+	for range 2 {
+		r, size := utf8.DecodeRuneInString(s[at:])
+		if !unicode.IsLetter(r) {
+			return to
+		}
+		at += size
+	}
+	return at + word(s[at:], maxName/2)
+}
+
 // Addr is the address a line gives for whom it is about, as logs of
 // requests write it: the one it calls an address ("IP Address: …", "from
 // …"), else the first public one, else the first. "" for none. Logs whose
@@ -285,8 +404,10 @@ func Addr(line string) string {
 	if len(line) > maxLine {
 		line = line[:maxLine]
 	}
-	if m := labelRe.FindString(line); m != "" {
-		return m
+	if strings.Contains(line, "ip-") {
+		if m := labelRe.FindString(line); m != "" {
+			return m
+		}
 	}
 	var public, first string
 	for from, to, n := 0, 0, 0; n < 200; n++ {

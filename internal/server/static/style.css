@@ -987,6 +987,7 @@ body.sso-page { display: block; overflow: auto; }
 }
 .dlg-cmds .btn { flex: none; margin-top: 10px; }
 .dlg-cmds pre.routes-draft { max-height: 50vh; overflow: auto; }
+.client-similar { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 16px 12px; }
 .client-print { margin: 6px 16px 12px; }
 .client-print a.btn { text-decoration: none; }
 .client-print p { margin: 4px 0; font-size: calc(14px * var(--ts)); line-height: 1.5; }
@@ -1164,6 +1165,7 @@ body.sso-page { display: block; overflow: auto; }
 .pal-3 { --p: light-dark(#d23b55, #f2687f); }
 .pal-4 { --p: light-dark(#3b82c4, #6fb0f0); }
 .pal-5 { --p: light-dark(#8c6d5a, #c49a80); }
+.pal-bad { --p: var(--danger); }
 .pal-rest { --p: light-dark(#a3abb9, #6f7789); }
 [class*="pal-"] { fill: var(--p); stroke: var(--p); background: var(--p) !important; }
 .slo.bad .slo-bar { background: var(--danger-soft); }
@@ -1186,7 +1188,7 @@ body.sso-page { display: block; overflow: auto; }
 .mini td.act, .mini th.act { width: 1%; text-align: right; padding-left: 4px; }
 .mini td.act { white-space: nowrap; }
 .mini .btn { font-family: var(--sans); font-weight: 550; }
-.mini td.act .btn { margin: -3px 0; }
+.mini td.act .btn { margin: -3px 0; vertical-align: middle; }
 .mini td.act .btn + .btn { margin-left: 4px; }
 .mini tr:not(:hover, :focus-within) td.act .btn { opacity: .7; }
 .mini.reports tr td.act .btn { opacity: 1; font-family: var(--sans); }

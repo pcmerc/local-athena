@@ -264,7 +264,7 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 		}
 		return err
 	}
-	// What the user asked about goes in as query parameters, never as SQL.
+	// What was asked about goes in as query parameters, never as SQL.
 	rangeCond := func(param func(string) string) string {
 		if from.IsZero() {
 			return ""

@@ -260,7 +260,7 @@ func TestTunnels(t *testing.T) {
 // leaves out does. On the sample logs, which have what each looks for.
 func TestBoardCaughtWindows(t *testing.T) {
 	ctx := context.Background()
-	for _, kind := range []string{"vpc", "resolver", "cloudtrail", "waf"} {
+	for _, kind := range []string{"vpc", "resolver", "cloudtrail", "waf", "cloudwatch"} {
 		dir := t.TempDir()
 		if _, err := sample.Write(dir, sample.Options{Days: 3, Rows: 3000, Seed: 3, Format: kind, Scanners: true}); err != nil {
 			t.Fatal(err)
@@ -303,9 +303,13 @@ func TestBoardCaughtWindows(t *testing.T) {
 	}
 	for name, c := range caughtRules {
 		for _, k := range c.kinds {
-			if boards[k] == nil || c.part == nil || c.windows == nil || c.list != nil || !slices.Contains(boardCaught(k), name) {
+			if boards[k] == nil || c.part == nil || c.windows == nil || !slices.Contains(boardCaught(k), name) {
 				t.Errorf("%s of %s: a part is missing", name, k)
 			}
+		}
+		// One that is for requests too has the same for those.
+		if len(c.kinds) > 0 && c.list != nil && (c.might == nil || !caughtRe.MatchString(name)) {
+			t.Errorf("%s of requests: a part is missing", name)
 		}
 	}
 }

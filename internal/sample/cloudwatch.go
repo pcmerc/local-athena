@@ -69,7 +69,7 @@ func writeCloudWatch(dir string, r *rand.Rand, o Options, perFile int) ([]string
 		}
 		if o.Scanners && d == o.Days-1 {
 			seq++
-			p, err := writeOfficeLogins(dir, day, seq)
+			p, err := writePortal(dir, day, seq, o.Seed)
 			if err != nil {
 				return written, err
 			}
@@ -199,11 +199,11 @@ const apiGroup = "/aws/lambda/shop-api"
 // behind the load balancer (hits), by the X-Ray trace ID it was sent, and
 // who was signed in where some of those came from. ""
 // when there is nothing to write.
-func writeCWLinked(dir string, r *rand.Rand, start time.Time, i int, hits []albHit, calls []apiCall) (string, error) {
+func writeCWLinked(dir string, r *rand.Rand, start time.Time, i int, hits []albHit, calls []apiCall, people homes) (string, error) {
 	var evs []cwLine
 	pull := "app"
 	for _, h := range hits {
-		evs = append(evs, signedIn(h, start)...)
+		evs = append(evs, signedIn(h, start, people)...)
 		if h.took < 0 || h.verb != "POST" && h.status != "500" {
 			continue // it never reached the service, or says nothing
 		}

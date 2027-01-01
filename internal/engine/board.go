@@ -797,6 +797,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 		both = fmt.Sprintf("(%s OR (time >= %s AND time < %s))", inRange, tsLiteral(cmpFrom), tsLiteral(cmpTo))
 	}
 	prevWhere := strings.Join(append([]string{both}, sc.conds...), "\n  AND ")
+	backWhere := strings.Join(append([]string{fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from.Add(-travelBack)), tsLiteral(to))}, sc.conds...), "\n  AND ")
 	// The latest panel shows what was turned away, unless an action is
 	// picked, or something as narrow: one call, message or request.
 	latest, cwFirst, cwOnly := "", "", ""
@@ -815,7 +816,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	// fillFor fills in the rows: the range's, or side by side's.
 	fillFor := func(where, shift string) *strings.Replacer {
 		return strings.NewReplacer(
-			"{t}", t, "{where}", where, "{prev_where}", prevWhere, "{in_range}", inRange, "{prev_range}", both,
+			"{t}", t, "{where}", where, "{where_back}", backWhere, "{prev_where}", prevWhere, "{in_range}", inRange, "{prev_range}", both,
 			"{cur}", "("+inRange+")",
 			"{interval}", fmt.Sprintf("INTERVAL '%d seconds'", bucket),
 			"{from}", tsLiteral(from), "{to}", tsLiteral(to),
@@ -855,6 +856,13 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	if b.kind == "cloudtrail" && e.placesNeed() == nil {
 		queries["new_places"] = q(e.newPlaces() + newPlacesOrder + "\nLIMIT 15")
+	}
+	if b.kind == "cloudwatch" {
+		queries["guessing"] = q(loginPanel(e.guessing(), guessingOrder))
+		queries[anyLogin] = q("SELECT 1 AS n FROM {t} WHERE {where} AND log_seen(message) IS NOT NULL LIMIT 1")
+		if e.placesNeed() == nil {
+			queries["travel"] = q(loginPanel(e.travel(travelSQL), travelOrder))
+		}
 	}
 	queries["groups"] = q(strings.ReplaceAll(`SELECT {group} AS grp, count(*) AS requests
 FROM {t}
@@ -954,6 +962,14 @@ LIMIT 50`, "{group}", b.group))
 		}
 	}
 	delete(d.Panels, "groups")
+	// Most applications' logs name no users: nothing about those then.
+	if p := d.Panels[anyLogin]; p != nil {
+		if len(p.Result.Rows) == 0 {
+			delete(d.Panels, "guessing")
+			delete(d.Panels, "travel")
+		}
+		delete(d.Panels, anyLogin)
+	}
 	// Most flow logs have neither tags nor next hops: no empty lists then.
 	for _, k := range boardOptional[b.kind] {
 		if p := d.Panels[k]; p != nil && len(p.Result.Rows) == 0 {

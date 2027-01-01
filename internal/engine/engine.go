@@ -1180,43 +1180,63 @@ func (e *Engine) query(ctx context.Context, query string, limit int, id string, 
 	}
 	res := &Result{QueryID: id, Limit: limit, Rows: [][]any{}}
 	started := time.Now()
-	err := e.run(ctx, query, id, selectOnly, func(rows *sql.Rows) error {
-		cols, err := rows.ColumnTypes()
-		if err != nil {
-			return err
-		}
-		res.Columns = make([]string, len(cols))
-		res.Types = make([]string, len(cols))
-		for i, c := range cols {
-			res.Columns[i] = c.Name()
-			res.Types[i] = c.DatabaseTypeName()
-		}
-		vals := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
-		for rows.Next() {
-			if len(res.Rows) == limit {
-				res.Truncated = true
-				break
-			}
-			if err := rows.Scan(ptrs...); err != nil {
-				return err
-			}
-			row := make([]any, len(cols))
-			for i, v := range vals {
-				row[i] = JSONValue(v, res.Types[i])
-			}
-			res.Rows = append(res.Rows, row)
-		}
-		return rows.Err()
-	})
+	err := e.run(ctx, query, id, selectOnly, res.read)
 	res.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	if err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// queryBound runs a query of local-athena's own, with what someone asked for
+// in args, and returns up to limit rows. SQL someone wrote goes to Query.
+func (e *Engine) queryBound(ctx context.Context, query string, limit int, args []any) (*Result, error) {
+	res := &Result{QueryID: NewQueryID(), Limit: limit, Rows: [][]any{}}
+	started := time.Now()
+	rows, err := e.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if err := res.read(rows); err != nil {
+		return nil, err
+	}
+	res.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
+	return res, nil
+}
+
+// read takes up to r.Limit rows.
+func (r *Result) read(rows *sql.Rows) error {
+	cols, err := rows.ColumnTypes()
+	if err != nil {
+		return err
+	}
+	r.Columns = make([]string, len(cols))
+	r.Types = make([]string, len(cols))
+	for i, c := range cols {
+		r.Columns[i] = c.Name()
+		r.Types[i] = c.DatabaseTypeName()
+	}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	for rows.Next() {
+		if len(r.Rows) == r.Limit {
+			r.Truncated = true
+			break
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return err
+		}
+		row := make([]any, len(cols))
+		for i, v := range vals {
+			row[i] = JSONValue(v, r.Types[i])
+		}
+		r.Rows = append(r.Rows, row)
+	}
+	return rows.Err()
 }
 
 // RowFunc receives each row; Header is called first. Row gets the raw

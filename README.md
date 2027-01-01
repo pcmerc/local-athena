@@ -646,6 +646,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 | Cloudflare | `mistaken` too |
 | AWS WAF | `waf rotating`, `waf mistaken` |
 | CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
+| CloudWatch Logs | `cloudwatch guessing`, `cloudwatch guessed`, `cloudwatch travel` |
 | Amazon GuardDuty | `guardduty findings` |
 | AWS Security Hub | `securityhub findings` |
 | VPC, Transit Gateway and Network Firewall | `vpc scans` and `vpc knownbad>0`, and the same for `tgw` and `netfw` |
@@ -657,7 +658,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 - **Change one** by giving it as well: `security,walking/6h,vpc scans:inside`
   uses those in place of its own `walking` and `vpc scans`.
 - Some need a setting or a list: `traps` your [`--trap-paths`](#trap-paths),
-  `countries` your [`--countries`](#unexpected-countries), `newplaces` a
+  `countries` your [`--countries`](#unexpected-countries), `newplaces` and `travel` a
   [GeoIP database](#where-clients-are-geoip), `knownbad` the
   [known-bad lists](#known-bad-addresses-and-tor-exits), `repeat` a record
   that `--lazy` doesn't keep, and `cameback` and `blocklist` addresses that aren't
@@ -694,7 +695,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | `cloudtrail` | `findings`, `newplaces` and `newplaces:countries` ([someone calls AWS from where they never did](#aws-accounts-used-from-a-new-place)), `denied`, `failed`, `changes`, `root` (calls by the root user), `signins` (failed console sign-ins), `calls` |
 | `guardduty` | `findings` (each new one, of medium severity and above), `high` (high or critical), `medium` and `low` (how many there are of that severity) |
 | `securityhub` | `findings` (each new one worth telling of, as below), `high` (high or critical), `medium` and `low`, and, by kind, `threats`, `sensitive` (sensitive data in S3 files), `exposures`, `vulnerabilities` and `failed` (checks) |
-| `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events` |
+| `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events`, and of [its users' logins](#logins-in-your-applications-log): `guessing` (many that failed), `guessed` (one that worked after them) and `travel` (one user in two distant places) |
 | `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `rotating` ([a bot that changes its address](#bots-that-change-address)), `mistaken` ([a rule that turns away people who look like real visitors](#blocked-by-mistake)), `requests` |
 | `vpc` | `rejected`, `knownbad` (connections your side opened to a [known-bad address](#your-servers-and-known-bad-addresses)), `scans` ([somebody looks for open ports](#port-scans)) and `scans:inside` (a server of yours does), `flows` |
 | `tgw` | `lost` (flows that lost packets), `noroute` and `blackhole` (those lost for a route that is missing or leads nowhere), `knownbad`, `scans` and `scans:inside`, `flows` |
@@ -757,11 +758,12 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 - All of these look back an hour (`cloudtrail findings/24h` for longer), and always
   to an hour before the last check, so a file that comes late, or a laptop
   that slept, doesn't hide one. So does `cloudtrail newplaces`.
-- `scans`, `tunnels`, `rotating`, `mistaken` and `newplaces` need no threshold: each tells
-  once of an address, a domain, a bot, a WAF rule, or somebody and the place they called
-  from, over the newest hour (six for `mistaken`; `vpc scans/6h` for longer), and counts it as new
-  again after a day without it. Your [allowlist](#known-good-clients-allowlist)
-  covers addresses in `scans`, `rotating` and `newplaces`.
+- `scans`, `tunnels`, `rotating`, `mistaken`, `newplaces`, `guessing`, `guessed` and `travel`
+  need no threshold: each tells once of an address, a domain, a bot, a WAF rule, a user, or
+  somebody and the place they called from, over the newest hour (six for `mistaken`;
+  `vpc scans/6h` for longer), and counts it as new again after a day without it. Your
+  [allowlist](#known-good-clients-allowlist) covers addresses in `scans`, `rotating`,
+  `newplaces`, `guessing`, `guessed` and `travel`.
 - A rule for logs that aren't loaded isn't watched, and local-athena says
   so at the start.
 - One function, load balancer or tag alone: see
@@ -771,6 +773,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 Alert cloudtrail findings: 1 new finding: logging or detection turned off (`StopLogging` on `main-trail` by `alice` from 203.0.113.50), in the newest 1 h of logs in cloudtrail_logs
 Alert guardduty findings: 1 new finding: high severity (`Backdoor:EC2/C&CActivity.B` on `i-0badc0ffee0000001` to 198.51.100.240, 21 times), in the newest 1 h of logs in guardduty_findings
 Alert cloudtrail newplaces: 1 new place an account is used from: `backup-job` of account 123456789012 (4 calls from Germany, `Example Hosting`, 203.0.113.80, with key `…MPLE`; 2 denied; before mostly US), in the newest 1 h of logs in cloudtrail_logs
+Alert cloudwatch guessed: 1 new login that worked after many failed: 192.0.2.44 (120 failed logins for 20 users, then got in as user-7f3a9c21), in the newest 1 h of logs in cloudwatch_logs
 Alert vpc scans:inside: 1 new address of yours scanning: 10.0.3.99 (port scan: tried 59 ports on 3 addresses, 3 open), in the newest 1 h of logs in vpc_flow_logs
 Alert waf rotating: 1 new bot that changes address: `t13d1713h1_5b57614c22b0_eca864cca44a` (turned away or probing at 36 of 36 addresses, 288 requests let through, most for `/api/login`), in the newest 1 h of logs in waf_logs
 Alert waf mistaken: 1 new WAF rule that may block real visitors: `SizeRestrictions_BODY` of `AWS-AWSManagedRulesCommonRuleSet` (turned away 7 visitors 11 times, most at `/returns/photo`), in the newest 6 h of logs in waf_logs
@@ -1601,7 +1604,11 @@ calls it, and what the applications behind the load balancer and the API
 logged about the orders placed and the requests that failed, for a
 [trace](#following-a-request-into-the-application-logs) to follow, and in
 `/app/portal` [who signed in from where](#who-was-at-the-address), with an office
-of five behind one address. The CloudTrail logs hold a break-in on the last night: from 02:14
+of five behind one address. On the last day it has [what the load balancer can't
+tell](#logins-in-your-applications-log) of the logins below: which users the one at 192.0.2.44
+tries from 08:00 to 10:00 and whose password works, that 40 addresses all try `priya.nair` at 13:00,
+one of them with success, and that `ana.lopez` is in from Virginia at 22:38 and from Frankfurt nine
+minutes later (with a [GeoIP database](#where-clients-are-geoip)). The CloudTrail logs hold a break-in on the last night: from 02:14
 someone guesses a user's password, signs in without MFA, stops the trail,
 makes an administrator and opens SSH to everyone. The GuardDuty findings have
 AWS's word on that break-in, on 10.0.3.99 and on 198.51.100.66, among the port
@@ -2949,6 +2956,8 @@ The **CloudWatch** board:
 - **Errors and warnings**, with numbers and IDs shown as `#` so the same
   message is one row, and how many there were in the period compared with:
   0 under `before` is a new one.
+- **Login attacks** and **Users in two distant places**, where the log names its users:
+  see [Logins in your application's log](#logins-in-your-applications-log).
 - **Lambda functions**: invocations, errors, timeouts, crashes, duration,
   cold starts, peak memory and GB-seconds. **Slowest invocations**: click
   one to see everything it logged, or **Trace** to see the
@@ -3203,8 +3212,11 @@ To see what it makes of yours, or for questions of your own, SQL has the same as
 the lines. The [hide rules](#hidden-text-and-addresses) go for these lines as for any
 other: with `field user` the name is never stored, and the trace says only that
 someone was named there. Alerts, digests and [abuse
-reports](#reporting-a-client-to-its-network) never say who was at an address, and an
+reports](#reporting-a-client-to-its-network) never give a name: where an
+[alert is about a user](#logins-in-your-applications-log) it has their label, and an
 error message that an alert or a digest quotes has `{user}` for the user it names.
+
+**User** next to a name opens [everything about them](#everything-about-one-user).
 
 ### Everything about one client
 
@@ -3242,7 +3254,8 @@ address behind it.
 - **The users named at it**, where an application's log
   [names them with their address](#who-was-at-the-address): how many lines each has,
   how many of them tell of something that failed, and when they were first and last
-  there. **SQL** next to one finds all their lines, from any address.
+  there. **User** next to one opens [all there is about them](#everything-about-one-user),
+  and **SQL** finds all their lines, from any address.
 - **Each log's part**: how many entries, from when to when, and, for HTTP
   logs, its statuses, the paths it asked for most and its user agents.
   Then its newest 50 entries; pick a request to trace it, or **SQL**
@@ -3258,6 +3271,44 @@ where it must stand as a whole address (`10.1.1.1` doesn't match
 `10.1.1.10`). The range on the dashboard is not applied: it is the whole
 of the logs. A view has a link of its own (`#client&ip=…`), redacted when
 **Redact** is on.
+
+### Everything about one user
+
+A client's page starts from an address. When you have a person instead, one who says
+they were signed out, or whose password may be known, type their name in the same
+view's box, as your application's log has it, or `user jane` into the search
+(`Ctrl/⌘+K`). **User** next to a name, in a trace, on a client's page and in the
+two panels [on logins](#logins-in-your-applications-log), does the same. It takes an
+application's log that [names its users with their addresses](#who-was-at-the-address).
+
+![A user's page: five logins worked and 45 failed, most of them in one hour and from 40 addresses the user was never in from, with each address and what it asked for](docs/images/user.png)
+
+- **Their logins**: how many worked and how many failed, and from how many addresses
+  they were never in from: somebody else's tries. With a [GeoIP
+  database](#where-clients-are-geoip), a warning when they were in from two places too
+  far apart for the time between.
+- **A timeline** of the lines that name them, those of failed logins in red, and of
+  what their addresses asked for.
+- **Every address they used**: where and whose it is, logins that worked and failed
+  there, when they were first and last there, how many other users were named there in
+  that time and how many of those failed to log in, and how many requests it made in the other logs, how
+  many were answered with an error and how many AWS WAF blocked. First come the
+  addresses they were in from, then those where every login failed. **Client** opens all
+  there is about one. Where the user got in, and everyone else who was tried there
+  failed, the number is red: that is what somebody who tries passwords looks like.
+- **The newest lines that name them**, and **the newest requests** of those addresses in
+  each log, each a click from its [trace](#trace-a-request).
+
+**Whose requests they are is a guess**, as in [a trace](#who-was-at-the-address): those
+an address made from a line that names the user until a line that names someone else,
+for 12 hours at most. A failed login says whom someone tried to be, not who was there,
+so it only counts where nobody was in.
+
+Names match whole, in small or capital letters. When nobody has the one you typed, the
+page lists users who have it in theirs. It is the whole of the logs, whatever range the
+dashboard shows. The page has a link of its own (`#user&name=…`), with a label for the name
+when **Redact** is on; the browser doesn't keep a name you looked up. In
+[team mode](#team-mode) everyone who can open a client's page can open a user's.
 
 ### Reports from the command line
 
@@ -3696,9 +3747,9 @@ the logs, a window at a time, end to end.
 With a GeoIP database, the dashboard adds **Countries** and **Networks**
 panels (click one to filter by it, `#dashboard&country=DE` or `asn=AS16509`
 in a link), Top clients shows each client's country and network, and a trace
-says where its client is. SQL gets four functions, which take an address as
+says where its client is. SQL gets functions which take an address as
 text (`1.2.3.4`, `1.2.3.4:443` or `[2001:db8::1]:443`) and return NULL for
-private and unknown ones:
+private and unknown ones, and one for how far apart two countries are:
 
 ```sql
 SELECT geo_country(client_ip) AS country, geo_org(client_ip) AS network, count(*)
@@ -3713,6 +3764,7 @@ GROUP BY ALL ORDER BY 3 DESC;
 | `geo_country_name(ip)` | country name, in English |
 | `geo_asn(ip)` | autonomous system number, such as `16509` |
 | `geo_org(ip)` | who runs the network, such as `Amazon.com, Inc.` |
+| `geo_km(a, b)` | of two country codes: how many km apart the countries are at the least, between large cities of theirs, such as `geo_km('US', 'DE')`; 0 for most neighbours |
 
 Lookups happen on your machine, in a database file: no address in your logs
 is sent anywhere. To get the free DB-IP Lite country and ASN databases:
@@ -4030,6 +4082,58 @@ FROM alb_logs
 WHERE kinds IS NOT NULL
 GROUP BY 1, 2 ORDER BY 3 DESC;
 ```
+
+### Logins in your application's log
+
+**Login abuse** above goes by requests: many answered 401 on a login page. A load balancer
+can't know whom a login was for, nor that it failed when the page answers 200 with "wrong
+password" on it. An application's log often says both. With one that [names its users and
+their addresses](#who-was-at-the-address) among the
+[CloudWatch sources](#straight-from-cloudwatch-logs), the **CloudWatch** board has two more panels:
+
+```bash
+local-athena 'cloudwatch:Prod_App_Logs?region=us-west-2' ./alb-logs --since 7d --follow \
+  --alert 'cloudwatch guessing,cloudwatch guessed,cloudwatch travel'
+```
+
+![Login attacks: one address that tried 20 users and got in as one of them, and one user tried from 41 addresses, one of which got in. Below it, a user in Germany nine minutes after the United States](docs/images/guessing.png)
+
+**Login attacks** lists who fails to log in 10 times or more within an hour, and more often
+than they get in:
+
+- **one address, several users**: someone goes through a list of names;
+- **one address, one user**: someone goes through a list of passwords, or an app has an
+  old one;
+- **one user, many addresses**: 5 or more try the same user, each too few times to notice;
+- **one user**: the log gives no address, only whom it was for.
+
+**Got in** is how many users someone got in as after that, and comes first in the list: at
+an address where logins had failed before, and not where that user was in already, so that
+somebody who gets their own password wrong isn't one. Change that password, end the
+sessions, and see what came next: **User** opens [everything about the
+user](#everything-about-one-user), **Client** everything about the address.
+
+**Users in two distant places** lists who was in from two countries in less time than an
+airliner takes (1,000 km an hour), within a day: a password someone else has too. It takes a
+[GeoIP database](#where-clients-are-geoip). The distance is the least there is between large
+cities of the two countries, so neighbours never count, and nor do two places in one country.
+A VPN does look like this: put its addresses on the
+[allowlist](#known-good-clients-allowlist).
+
+**Which lines count.** One that says a login worked or failed, in the words programs use for
+it: `Login failed`, `authentication failure`, `invalid password`, `LoginFailed`, `logged in`,
+`login succeeded`, `"event":"login","success":false` and so on. And one that only names a
+user at work, which tells that they are in, unless a failed login of theirs follows within 10
+seconds. SQL has the same as [`log_login(message)`](#users-in-log-lines), to see what it makes
+of yours.
+
+Three [alert rules](#alerts) tell of the same as it happens: `cloudwatch guessing` of each
+attacker, `cloudwatch guessed` of those who got in, and `cloudwatch travel` of each user in two
+places. `security` has all three, and the [daily digest](#daily-digest) has a line for each.
+**They never give a user's name**, as they go to chats and mailboxes: they have its label
+(`user-7f3a9c21`), which the **Client** view's box takes and looks up here, or just "a user"
+where there is no dashboard running. With [names hidden](#hidden-text-and-addresses) before
+they are stored, the addresses are still told of, but not the users.
 
 ### What got through, and who takes too much
 
@@ -6115,7 +6219,9 @@ measures something (not a status code or an id), and `line` draws up to four
 number columns along the first time column (without one, along the text
 column that tells rows apart best). The panel's menu switches
 between the three and its × unpins it; both rewrite that one line of the file.
-The placeholders are filled in before the query runs:
+The dashboard fills in the placeholders before it runs the query (the SQL editor
+doesn't: there, put a time in their place, such as
+`time >= (SELECT max(time) FROM alb_logs) - INTERVAL 1 DAY`):
 
 | Placeholder | Becomes |
 |---|---|
@@ -6886,19 +6992,26 @@ WHERE request_id = '0b4c7a3e-1111-4a7b-9c1d-2e3f4a5b6c7d' ORDER BY time;
 The dashboard has a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs)
 for these logs: the most common errors, and how your Lambda functions do.
 
-<a id="users-in-log-lines"></a>Two functions read [who a line is
-about](#who-was-at-the-address):
+<a id="users-in-log-lines"></a>Some functions read [who a line is
+about](#who-was-at-the-address), and [what it says of a login](#logins-in-your-applications-log):
 
 | Function | Returns |
 | --- | --- |
 | `log_user(message)` | the user it names, such as `jane` in `User: jane` or `user=jane`; `NULL` for none |
 | `log_ip(message)` | the address it gives for them, such as `203.0.113.7` in `IP Address: 203.0.113.7`; `NULL` for none |
+| `log_login(message)` | `failed` when it says that a login failed, `worked` when one worked, `active` when it only names a user at work; `NULL` for anything else |
+| `log_seen(message)` | the three above in one text, `failed`, address and user with `chr(31)` between them, which is quicker than all three; `NULL` when `log_login` is |
 
 ```sql
 -- who signed in from more than one address
 SELECT log_user(message) AS who, count(DISTINCT log_ip(message)) AS addresses, count(*) AS lines
 FROM cloudwatch_logs WHERE log_ip(message) IS NOT NULL
 GROUP BY 1 HAVING addresses > 1 ORDER BY addresses DESC;
+
+-- failed logins by user and hour
+SELECT time_bucket(INTERVAL 1 HOUR, time) AS hour, log_user(message) AS who, count(*) AS failed
+FROM cloudwatch_logs WHERE log_login(message) = 'failed'
+GROUP BY 1, 2 ORDER BY failed DESC;
 
 -- requests that failed, and who was last named at their address in the hour before
 WITH logins AS (

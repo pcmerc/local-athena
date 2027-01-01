@@ -104,7 +104,7 @@ func TestGeoIP(t *testing.T) {
 			if err != nil || tr.ClientGeo == nil || tr.ClientGeo.Country != "US" || tr.ClientGeo.ASN != 16509 {
 				t.Errorf("trace geo: %+v %v", tr, err)
 			}
-			if g := e.Info().GeoIP; g == nil || len(g.Files) != 2 || g.Attribution == "" || len(g.Functions) != 4 {
+			if g := e.Info().GeoIP; g == nil || len(g.Files) != 2 || g.Attribution == "" || len(g.Functions) != 5 {
 				t.Errorf("info: %+v", g)
 			}
 			if one(t, e, "SELECT count(*) FROM alb_logs")[0] != int64(10) {

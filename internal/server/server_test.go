@@ -1440,6 +1440,17 @@ func TestClientAPI(t *testing.T) {
 	}
 }
 
+func TestUserAPI(t *testing.T) {
+	// Logs of a load balancer alone name nobody.
+	s, ts := setup(t)
+	if code, out := do(t, ts, "POST", "/api/user", s.Token, `{"user":"jane"}`); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "name no users") {
+		t.Errorf("no application's log: %d %v", code, out)
+	}
+	if code, _ := do(t, ts, "POST", "/api/user", "", `{"user":"jane"}`); code != 403 {
+		t.Errorf("no token: %d", code)
+	}
+}
+
 func TestKeepPreviewAPI(t *testing.T) {
 	s, ts := setup(t)
 	if code, out := do(t, ts, "POST", "/api/keep/preview", s.Token, `{"keep":"1h"}`); code != 404 || out["kind"] != "keep_off" {

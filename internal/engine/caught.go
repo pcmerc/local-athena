@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,7 +57,7 @@ type caughtRule struct {
 	list func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error)
 	// kinds are the kinds of log it is for besides HTTP, or in its place
 	// (boardcaught.go): part is list for the rows a rule is for, and windows
-	// what might is.
+	// what might is. With both, each is for its own kind.
 	kinds   []string
 	part    func(e *Engine, ctx context.Context, t *tableSet, about DashboardFilter, from, to time.Time) ([]newItem, error)
 	windows func(b *btRun, ctx context.Context, about DashboardFilter, start time.Time, w time.Duration) (map[int64]bool, error)
@@ -85,10 +86,15 @@ type caughtRule struct {
 
 // find is what a rule finds in [from, to).
 func (c *caughtRule) find(e *Engine, ctx context.Context, r AlertRule, t *tableSet, from, to time.Time) ([]newItem, error) {
-	if c.part != nil {
+	if c.part != nil && (c.list == nil || r.Kind != "") {
 		return c.part(e, ctx, t, r.about(), from, to)
 	}
 	return c.list(e, ctx, t, from, to)
+}
+
+// ofBoard says whether t is a log of one of its kinds.
+func (c *caughtRule) ofBoard(t *tableSet) bool {
+	return slices.Contains(c.kinds, strings.ToLower(t.format.Name))
 }
 
 func (c *caughtRule) count(n int64) string {
@@ -201,7 +207,7 @@ func (r AlertRule) setting(opts *Options, hide *hidepaths.Rules) error {
 		return opts.blockedNeed(hide)
 	case "countries", "countries:logins":
 		return countriesNeed(opts.Countries, hide, opts.GeoIP)
-	case "newplaces", "newplaces:countries":
+	case "newplaces", "newplaces:countries", "travel":
 		if hide.Addresses() {
 			return errAddressesNoCountry
 		} else if opts.GeoIP == nil {
@@ -377,7 +383,7 @@ func (b *btRun) replayCaught(ctx context.Context, r AlertRule, res *Backtest) er
 // caughtWindows says which windows of w from start one of these rules may
 // find something in.
 func (b *btRun) caughtWindows(ctx context.Context, c *caughtRule, about DashboardFilter, start time.Time, w time.Duration) (map[int64]bool, error) {
-	if c.windows != nil {
+	if c.windows != nil && (c.might == nil || c.ofBoard(b.t)) {
 		return c.windows(b, ctx, about, start, w)
 	}
 	request, enough := c.might(b.e, b.t)
