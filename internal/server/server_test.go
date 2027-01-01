@@ -94,7 +94,7 @@ func TestIndexHasNoToken(t *testing.T) {
 			t.Errorf("%s = %q, want %q", h, got, want)
 		}
 	}
-	for _, p := range []string{"/app.js", "/style.css", "/favicon.svg"} {
+	for _, p := range []string{"/app.js", "/boot.js", "/style.css", "/favicon.svg"} {
 		r, _ := http.Get(ts.URL + p)
 		if r.StatusCode != 200 {
 			t.Fatalf("%s: %d", p, r.StatusCode)

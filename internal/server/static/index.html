@@ -5,59 +5,114 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>local-athena</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/boot.js"></script>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand"><img src="/favicon.svg" alt="" width="20" height="20"><span>local-athena</span></div>
-  <nav class="views" role="tablist" aria-label="View">
-    <button role="tab" class="view-btn" data-view="dashboard">Dashboard</button>
-    <button role="tab" class="view-btn" data-view="trace">Trace</button>
-    <button role="tab" class="view-btn" data-view="client">Client</button>
-    <button role="tab" class="view-btn" data-view="digest" title="A day of the logs summed up in a few lines">Digest</button>
-    <button role="tab" class="view-btn" data-view="sql">SQL</button>
-    <button role="tab" class="view-btn hidden" id="report-tab" data-view="report" title="The incident reports kept with alerts and the daily digest">Reports</button>
-  </nav>
-  <div class="source" id="source" title="">loading…</div>
-  <div class="top-right">
-  <div class="stats" id="stats"></div>
-  <div class="text-size">
-    <button class="btn ghost" id="text-size-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="text-size-menu"
-      aria-label="Text size" title="Text size (Ctrl+Alt+= larger, Ctrl+Alt+− smaller, Ctrl+Alt+0 default; ⌘ on a Mac)">Aa</button>
-    <div class="menu hidden" id="text-size-menu" role="menu" aria-label="Text size"></div>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-dash" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="9" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="5" rx="1.5"/><rect x="13.5" y="11.5" width="7" height="9" rx="1.5"/><rect x="3.5" y="15.5" width="7" height="5" rx="1.5"/></symbol>
+  <symbol id="i-trace" viewBox="0 0 24 24"><circle cx="5.5" cy="6" r="2.2"/><circle cx="18.5" cy="18" r="2.2"/><path d="M8 6h7.5a3 3 0 0 1 0 6h-7a3 3 0 0 0 0 6H16"/></symbol>
+  <symbol id="i-client" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20c.8-4 3.8-6 7.5-6s6.7 2 7.5 6"/></symbol>
+  <symbol id="i-digest" viewBox="0 0 24 24"><rect x="4.5" y="3.5" width="15" height="17" rx="2"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4"/></symbol>
+  <symbol id="i-sql" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12.5 17.5H19"/></symbol>
+  <symbol id="i-report" viewBox="0 0 24 24"><path d="M6 3.5h7.5L19 9v9.5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-14a1 1 0 0 1 1-1z"/><path d="M13.5 3.5V9H19M9 17v-3M12 17v-5M15 17v-2"/></symbol>
+  <symbol id="i-fold" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3.2-3.2a4 4 0 0 0-5.7-5.7L12 6.3"/><path d="M14 10a4 4 0 0 0-5.7 0l-3.2 3.2a4 4 0 0 0 5.7 5.7L12 17.7"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle class="fill" cx="5.5" cy="12" r="1.6"/><circle class="fill" cx="12" cy="12" r="1.6"/><circle class="fill" cx="18.5" cy="12" r="1.6"/></symbol>
+  <symbol id="i-reload" viewBox="0 0 24 24"><path d="M19.5 11.5a7.5 7.5 0 1 0-1.8 5.4M20 5.5v6h-6"/></symbol>
+  <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path class="fill" d="M12 4a8 8 0 0 1 0 16z"/></symbol>
+  <symbol id="i-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></symbol>
+  <symbol id="i-dark" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8v.1"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5"/></symbol>
+  <symbol id="i-team" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c.7-3.5 3.2-5.2 6.5-5.2s5.8 1.7 6.5 5.2M15.5 5.3a3.5 3.5 0 0 1 0 6.4M18 14.8c1.8.7 3 2.3 3.5 4.7"/></symbol>
+  <symbol id="i-hide" viewBox="0 0 24 24"><path d="M4 4l16 16M10.5 6.2A9.6 9.6 0 0 1 12 6c4.7 0 8 3.8 9 6a12.6 12.6 0 0 1-2.7 3.6M6.2 7.8A12.3 12.3 0 0 0 3 12c1 2.2 4.3 6 9 6a9 9 0 0 0 4-.9M9.9 10a3 3 0 0 0 4.1 4.2"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4M6 4.5h11l-2.5 4 2.5 4H6"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 17a8.5 8.5 0 1 1 16 0M12 15l4-5"/><circle class="fill" cx="12" cy="15.5" r="1.3"/></symbol>
+</svg>
+<nav class="nav" id="nav" aria-label="Views and logs">
+  <div class="nav-head">
+    <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span class="lbl">local-athena</span></div>
+    <button type="button" class="btn icon ghost" id="nav-fold" aria-controls="nav" aria-expanded="true" aria-label="Fold the menu" title="Fold the menu"><svg class="i" aria-hidden="true"><use href="#i-fold"/></svg></button>
   </div>
-  <div class="live-wrap">
-    <button type="button" class="live hidden" id="live" aria-expanded="false" aria-controls="alerts-pop"><i aria-hidden="true"></i><span id="live-text">Live</span></button>
-    <div class="pop right hidden" id="alerts-pop" role="dialog" aria-label="Alerts">
-      <div class="pop-title">Alerts now</div>
-      <ul class="events-list" id="alerts-now"></ul>
-      <div class="pop-title hidden" id="alerts-silences-title">Silences</div>
-      <ul class="events-list hidden" id="alerts-silences"></ul>
-      <div class="pop-title">Alerts so far <span class="muted" id="alerts-since"></span></div>
-      <ul class="events-list" id="alerts-history"></ul>
-      <div class="pop-note" id="alerts-note"></div>
+  <div class="views" role="group" aria-label="View">
+    <button type="button" class="view-btn" data-view="dashboard"><svg class="i" aria-hidden="true"><use href="#i-dash"/></svg><span class="lbl">Dashboard</span></button>
+    <button type="button" class="view-btn" data-view="trace"><svg class="i" aria-hidden="true"><use href="#i-trace"/></svg><span class="lbl">Trace</span></button>
+    <button type="button" class="view-btn" data-view="client"><svg class="i" aria-hidden="true"><use href="#i-client"/></svg><span class="lbl">Client</span></button>
+    <button type="button" class="view-btn" data-view="digest" title="A day of the logs summed up in a few lines"><svg class="i" aria-hidden="true"><use href="#i-digest"/></svg><span class="lbl">Digest</span></button>
+    <button type="button" class="view-btn" data-view="sql"><svg class="i" aria-hidden="true"><use href="#i-sql"/></svg><span class="lbl">SQL</span></button>
+    <button type="button" class="view-btn hidden" data-view="report" id="report-tab" title="The incident reports kept with alerts and the daily digest"><svg class="i" aria-hidden="true"><use href="#i-report"/></svg><span class="lbl">Reports</span></button>
+  </div>
+  <div class="nav-logs" id="nav-logs" role="group" aria-label="Logs"></div>
+  <div class="nav-foot">
+    <div class="source" id="source" title=""><bdi>loading…</bdi></div>
+    <div class="stats" id="stats"></div>
+    <span class="me hidden" id="me"></span>
+    <div class="nav-acts">
+      <button type="button" class="btn icon ghost" id="reload" title="Look for new log files and import them" aria-label="Reload logs"><svg class="i" aria-hidden="true"><use href="#i-reload"/></svg><span class="lbl">Reload logs</span></button>
+      <span class="spacer"></span>
+      <button type="button" class="btn icon ghost hidden" id="team-btn" aria-label="Team" title="Team: who this UI is shared with in team mode, their links, rights and the access log"><svg class="i" aria-hidden="true"><use href="#i-team"/></svg></button>
+      <button type="button" class="btn icon ghost" id="theme-btn" aria-label="Light or dark"></button>
+      <div class="text-size">
+        <button type="button" class="btn icon ghost" id="text-size-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="text-size-menu"
+          aria-label="Text size" title="Text size (Ctrl+Alt+= larger, Ctrl+Alt+− smaller, Ctrl+Alt+0 default; ⌘ on a Mac)">Aa</button>
+        <div class="menu up hidden" id="text-size-menu" role="menu" aria-label="Text size"></div>
+      </div>
     </div>
   </div>
-  <button class="btn ghost small hidden" id="notify-btn" title="Show a desktop notification when an alert starts">Notify me</button>
-  <button class="btn ghost small redact-btn hidden" id="redact-btn" aria-pressed="false"
-    title="Redact what you share: reports, CSV downloads, copied links and curl commands get labels such as client-7f3a9c21 in place of IP addresses (the same address, the same label), no query strings or user agents, and paths as patterns. The screen stays as it is.">Redact</button>
-  <button class="btn ghost small hidden" id="team-btn" title="Who this UI is shared with in team mode: their links, rights and the access log">Team</button>
-  <span class="me hidden" id="me"></span>
-  <button class="btn ghost" id="reload" title="Look for new log files and import them">Reload logs</button>
-  </div>
-</header>
-<div class="token-banner hidden" id="token-banner" role="alert">This page needs the link local-athena printed when it started, which ends in <code>#token=</code>. Open that link (local-athena makes a new one each time it starts, unless it runs with <code>--keep-token</code>).</div>
-<div class="conn-banner hidden" id="conn-banner" role="status"><span class="conn-msg"><span id="conn-text"></span><span id="conn-wait" aria-hidden="true"></span></span>
-  <button class="btn small" id="conn-retry" type="button">Try now</button></div>
-
-<div class="dash hidden" id="view-dashboard">
-  <div class="dash-bar">
-    <select id="dash-table" class="hidden" aria-label="Log table" title="Which logs to chart"></select>
-    <button class="btn ghost small" id="dash-back" disabled title="Back to the previous range and filters (Esc)">‹ Back</button>
-    <button class="btn ghost small share" id="dash-link" title="Copy a link to this dashboard: the exact time range and filters on show">Copy link</button>
+</nav>
+<div class="nav-shade" id="nav-shade"></div>
+<div class="stage">
+<header class="topbar">
+  <button type="button" class="btn icon ghost" id="nav-open" aria-controls="nav" aria-expanded="false" aria-label="Menu" title="Views and logs"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+  <div class="bar" data-bar="dashboard">
+    <button type="button" class="btn icon ghost" id="dash-back" disabled title="Back to the previous range and filters (Esc)" aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+    <div class="title-pick" id="title-pick"><h1 id="dash-title">Dashboard</h1><svg class="i" aria-hidden="true"><use href="#i-down"/></svg>
+      <select id="dash-table" class="hidden" aria-label="Log table" title="Which logs to chart"></select></div>
+    <span class="spacer"></span>
+    <div class="time-wrap">
+      <button type="button" class="btn time-btn" id="time-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="time-pop" title="The time range, and what to compare it with"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span id="time-what">Last 24 hours</span><span class="time-range" id="time-range"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></button>
+      <div class="pop right time-pop hidden" id="time-pop" role="dialog" aria-label="Time range">
+        <div class="presets" id="dash-presets" role="group" aria-label="Up to the newest log">
+          <button type="button" data-last="900">Last 15 minutes</button><button type="button" data-last="3600">Last hour</button><button type="button" data-last="21600">Last 6 hours</button><button type="button" data-last="86400">Last 24 hours</button><button type="button" data-last="604800">Last 7 days</button><button type="button" data-last="-1">All of the logs</button>
+        </div>
+        <div class="time-own">
+          <form id="time-form" class="time-form">
+            <div class="field"><span>From <span class="muted">(UTC)</span></span><span class="when" id="dash-from" data-label="From"></span></div>
+            <div class="field"><span>To <span class="muted">(UTC)</span></span><span class="when" id="dash-to" data-label="To"></span></div>
+            <div class="time-do"><button type="submit" class="btn small primary" id="time-apply">Apply</button><span class="time-err" id="time-err" role="alert"></span></div>
+          </form>
+          <label class="field" title="What the “vs” figures and What changed compare this range with: a period as long"><span>Compare with</span>
+            <select id="dash-compare" aria-label="Compare with">
+              <option value="previous">the period before</option>
+              <option value="day">a day earlier</option>
+              <option value="week">a week earlier</option>
+              <option value="custom">from a time…</option>
+            </select></label>
+          <span class="when hidden" id="dash-compare-from" data-label="Compare with the period starting at (UTC)"
+            title="Compare with the period as long as this range starting at this time (UTC)"></span>
+          <label class="field" id="dash-side-wrap"
+            title="Draw a second line on the charts, dashed: the period the range is compared with, moved onto the same times, or another one over the same range and filters"><span>Side by side</span>
+            <select id="dash-side" aria-label="Side by side"></select></label>
+        </div>
+      </div>
+    </div>
+    <label class="dash-auto hidden" id="dash-auto-wrap"
+      title="Auto-refresh: reload the dashboard when new logs come in, for a range that ends at the newest log (Last 15 minutes … All of the logs): as they arrive, or at most every 30 seconds to 15 minutes"><svg class="i" aria-hidden="true"><use href="#i-reload"/></svg>
+      <select id="dash-auto" aria-label="Auto-refresh">
+        <option value="-1">Off</option><option value="0">As logs arrive</option><option value="30">Every 30 s</option>
+        <option value="60">Every 1 min</option><option value="300">Every 5 min</option><option value="900">Every 15 min</option>
+      </select></label>
+    <button type="button" class="btn icon share" id="dash-link" aria-label="Copy link" title="Copy a link to this dashboard: the exact time range and filters on show"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><span class="lbl">Copy link</span></button>
     <div class="report-wrap">
-      <button class="btn ghost small share" id="dash-report" aria-haspopup="menu" aria-expanded="false" aria-controls="report-menu"
-        title="Save the dashboard as on show (figures, charts, tables) for a postmortem or a ticket">Report ▾</button>
+      <button type="button" class="btn share" id="dash-report" aria-haspopup="menu" aria-expanded="false" aria-controls="report-menu"
+        title="Save the dashboard as on show (figures, charts, tables) for a postmortem or a ticket"><svg class="i" aria-hidden="true"><use href="#i-save"/></svg><span class="lbl">Report</span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></button>
       <div class="menu hidden" id="report-menu" role="menu" aria-label="Report">
         <button type="button" role="menuitem" tabindex="-1" data-act="html">Download HTML <span class="pct">with charts</span></button>
         <button type="button" role="menuitem" tabindex="-1" data-act="md">Download Markdown</button>
@@ -66,10 +121,17 @@
           title="Labels in place of IP addresses, no query strings or user agents, paths as patterns, no SQL: for a ticket or someone outside">Redact <span class="pct">for sharing</span></button>
       </div>
     </div>
-    <div class="events-wrap">
-      <button class="btn ghost small" id="dash-events" aria-expanded="false" aria-controls="events-pop"
-        title="Moments marked on the charts: deploys, changes, pages. Shift+click a chart to mark one">Events</button>
-      <div class="pop hidden" id="events-pop" role="dialog" aria-label="Events on the charts">
+    <div class="more-wrap events-wrap bt-wrap">
+      <button type="button" class="btn icon" id="more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="more-menu" aria-label="More" title="More: events, test an alert, load test"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+      <div class="menu hidden" id="more-menu" role="menu" aria-label="More">
+        <button type="button" role="menuitem" tabindex="-1" id="dash-events" aria-expanded="false" aria-controls="events-pop"
+          title="Moments marked on the charts: deploys, changes, pages. Shift+click a chart to mark one"><svg class="i" aria-hidden="true"><use href="#i-flag"/></svg><span class="lbl">Events</span></button>
+        <button type="button" role="menuitem" tabindex="-1" id="dash-backtest" class="hidden" aria-expanded="false" aria-controls="bt-pop"
+          title="Replay an alert rule over these logs: when it would have fired, and for how long"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="lbl">Test an alert</span></button>
+        <button type="button" role="menuitem" tabindex="-1" id="dash-replay" class="hidden" aria-haspopup="dialog"
+          title="A k6 script that sends this range's requests again, at the same pace and mix, to a host you choose: local-athena sends nothing"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg><span class="lbl">Load test</span></button>
+      </div>
+      <div class="pop right hidden" id="events-pop" role="dialog" aria-label="Events on the charts">
         <div class="pop-title">Events in this range</div>
         <ul class="events-list" id="events-list"></ul>
         <label class="ev-deploys hidden" id="ev-deploys-wrap" title="New targets taking requests and old ones stopping, close together: usually a deploy or scaling">
@@ -79,7 +141,7 @@
         <label class="ev-deploys hidden" id="ev-health-wrap" title="When a target of these load balancers began to fail its health checks, three or more, from the health check logs (a new target still starting is left out)">
           <input type="checkbox" id="ev-health"> Mark failed health checks</label>
         <form class="events-form" id="events-form">
-          <label><span>Time <span class="muted">(UTC)</span></span><input type="datetime-local" id="ev-time" step="60" required></label>
+          <div class="field"><span>Time <span class="muted">(UTC)</span></span><span class="when" id="ev-time" data-label="Time" data-required></span></div>
           <label>What happened<input type="text" id="ev-label" maxlength="200" required autocomplete="off" placeholder="Deploy v1.4.2"></label>
           <label><span>Note <span class="muted">(optional: what you saw, what you tried)</span></span><textarea id="ev-note" rows="3" autocomplete="off" maxlength="4000"
             placeholder="5xx on /checkout from 14:02; rolled back at 14:09"></textarea></label>
@@ -88,11 +150,7 @@
         </form>
         <div class="pop-note" id="events-note"></div>
       </div>
-    </div>
-    <div class="bt-wrap hidden" id="bt-wrap">
-      <button class="btn ghost small" id="dash-backtest" aria-expanded="false" aria-controls="bt-pop"
-        title="Replay an alert rule over these logs: when it would have fired, and for how long">Test an alert</button>
-      <div class="pop bt-pop hidden" id="bt-pop" role="dialog" aria-label="Test an alert against the logs">
+      <div class="pop right bt-pop hidden" id="bt-pop" role="dialog" aria-label="Test an alert against the logs">
         <div class="pop-title">Test an alert against the logs</div>
         <form class="events-form" id="bt-form">
           <label><span>Rule <span class="muted" id="bt-takes">(as --alert or --slo takes it)</span></span>
@@ -109,42 +167,110 @@
         <div class="pop-note" id="bt-note"></div>
       </div>
     </div>
-    <button class="btn ghost small hidden" id="dash-replay" aria-haspopup="dialog"
-      title="A k6 script that sends this range's requests again, at the same pace and mix, to a host you choose: local-athena sends nothing">Load test</button>
-    <label class="dash-auto hidden" id="dash-auto-wrap"
-      title="Reload the dashboard when new logs come in, for a range that ends at the newest log (Last 15m … All): as they arrive, or at most every 30 seconds to 15 minutes">Auto-refresh
-      <select id="dash-auto" aria-label="Auto-refresh">
-        <option value="-1">Off</option><option value="0">As logs arrive</option><option value="30">Every 30 s</option>
-        <option value="60">Every 1 min</option><option value="300">Every 5 min</option><option value="900">Every 15 min</option>
-      </select></label>
-    <div class="seg" id="dash-presets" role="group" aria-label="Time range">
-      <button data-last="900">15m</button><button data-last="3600">1h</button><button data-last="21600">6h</button><button data-last="86400">24h</button><button data-last="604800">7d</button><button data-last="-1">All</button>
+  </div>
+  <div class="bar hidden" data-bar="trace">
+    <button type="button" class="btn icon ghost" id="trace-back" disabled title="Back to where you were (Esc)" aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+    <h1>Trace</h1>
+    <form class="trace-find" id="trace-form" role="search">
+      <input type="search" id="trace-id" maxlength="1024" spellcheck="false" autocomplete="off"
+        aria-label="Trace or request ID" placeholder="Trace ID (Root=1-…), or a CloudFront, S3, API Gateway, WAF, web server or Lambda request ID">
+      <button class="btn small" type="submit">Find</button>
+    </form>
+    <span class="spacer"></span>
+    <span class="dash-status" id="trace-status"></span>
+    <button type="button" class="btn icon share" id="trace-link" disabled aria-label="Copy link" title="Copy a link to this trace"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><span class="lbl">Copy link</span></button>
+    <div class="report-wrap">
+      <button type="button" class="btn share" id="trace-report" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="trace-report-menu"
+        title="Save this trace (the request, its entries in every log, what the application logged) for a ticket or a colleague"><svg class="i" aria-hidden="true"><use href="#i-save"/></svg><span class="lbl">Report</span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></button>
+      <div class="menu hidden" id="trace-report-menu" role="menu" aria-label="Report">
+        <button type="button" role="menuitem" tabindex="-1" data-act="html">Download HTML</button>
+        <button type="button" role="menuitem" tabindex="-1" data-act="md">Download Markdown</button>
+        <button type="button" role="menuitem" tabindex="-1" data-act="copy">Copy Markdown</button>
+        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-act="redact" class="redact-item hidden"
+          title="Labels in place of IP addresses, no query strings or user agents, paths as patterns, no SQL: for a ticket or someone outside">Redact <span class="pct">for sharing</span></button>
+      </div>
     </div>
-    <label class="dash-when">From <input type="datetime-local" id="dash-from" step="60"></label>
-    <label class="dash-when">to <input type="datetime-local" id="dash-to" step="60"> UTC</label>
-    <label class="dash-when" title="What the “vs” figures and What changed compare this range with: a period as long">vs
-      <select id="dash-compare" aria-label="Compare with">
-        <option value="previous">the period before</option>
-        <option value="day">a day earlier</option>
-        <option value="week">a week earlier</option>
-        <option value="custom">from a time…</option>
-      </select></label>
-    <input type="datetime-local" id="dash-compare-from" class="hidden" step="60" aria-label="Compare with the period starting at (UTC)"
-      title="Compare with the period as long as this range starting at this time (UTC)">
-    <label class="dash-when" id="dash-side-wrap"
-      title="Draw a second line on the charts, dashed: the period the range is compared with (vs), moved onto the same times, or another one over the same range and filters">side by side
-      <select id="dash-side" aria-label="Side by side"></select></label>
+  </div>
+  <div class="bar hidden" data-bar="client">
+    <button type="button" class="btn icon ghost" id="client-back" disabled title="Back to where you were (Esc)" aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+    <h1>Client</h1>
+    <form class="trace-find" id="client-form" role="search">
+      <input type="search" id="client-ip" maxlength="64" spellcheck="false" autocomplete="off"
+        aria-label="IP address" placeholder="An IP address: 203.0.113.7 or 2001:db8::1">
+      <button class="btn small" type="submit">Look up</button>
+    </form>
+    <span class="spacer"></span>
+    <span class="dash-status" id="client-status"></span>
+    <button type="button" class="btn icon share" id="client-link" disabled aria-label="Copy link" title="Copy a link to this client's page"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><span class="lbl">Copy link</span></button>
+  </div>
+  <div class="bar hidden" data-bar="digest">
+    <button type="button" class="btn icon ghost" id="digest-back" disabled title="Back to where you were (Esc)" aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+    <h1>Digest</h1>
+    <span class="digest-days">
+      <button type="button" class="btn icon" id="digest-prev" title="The day before" aria-label="The day before">‹</button>
+      <input type="date" id="digest-day" min="1970-01-01" aria-label="Day (UTC)" title="The day to sum up, in UTC">
+      <button type="button" class="btn icon" id="digest-next" title="The day after" aria-label="The day after">›</button>
+      <button type="button" class="btn" id="digest-last" aria-pressed="false" title="The last 24 hours of the logs">Last 24 hours</button>
+    </span>
+    <select id="digest-table" aria-label="Logs to sum up"><option value="">All logs</option></select>
+    <span class="spacer"></span>
+    <span class="dash-status" id="digest-status" role="status"></span>
+    <button type="button" class="btn icon" id="digest-link" aria-label="Copy link" title="Copy a link to this day's digest"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><span class="lbl">Copy link</span></button>
+    <button type="button" class="btn share" id="digest-copy" disabled title="Copy the digest as text"><svg class="i" aria-hidden="true"><use href="#i-digest"/></svg><span class="lbl">Copy digest</span></button>
+  </div>
+  <div class="bar hidden" data-bar="sql">
+    <h1>SQL</h1>
+    <span class="bar-note">Ctrl/⌘+Enter runs · Tab indents · Ctrl/⌘+/ comments</span>
+    <span class="spacer"></span>
+  </div>
+  <div class="bar hidden" data-bar="report">
+    <button type="button" class="btn icon ghost hidden" id="report-all" title="Every report that is kept" aria-label="All reports"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+    <h1>Reports</h1>
+    <input type="search" class="filter hidden" id="reports-filter" maxlength="200" spellcheck="false" autocomplete="off"
+      aria-label="Filter reports" placeholder="Filter by table, rule or date…">
+    <span class="report-name" id="report-name"></span>
+    <span class="spacer"></span>
+    <span class="dash-status" id="report-status"></span>
+    <button type="button" class="btn icon share" id="report-link" disabled aria-label="Copy link" title="Copy a link to this report"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><span class="lbl">Copy link</span></button>
+    <button type="button" class="btn" id="report-save" disabled title="Save this report as a file"><svg class="i" aria-hidden="true"><use href="#i-save"/></svg><span class="lbl">Download</span></button>
+    <button type="button" class="btn ghost hidden" id="report-delete" disabled title="Delete this report from the folder it is kept in">Delete…</button>
+  </div>
+  <div class="top-right">
+  <div class="live-wrap">
+    <button type="button" class="live hidden" id="live" aria-expanded="false" aria-controls="alerts-pop"><i aria-hidden="true"></i><span id="live-text">Live</span></button>
+    <div class="pop right hidden" id="alerts-pop" role="dialog" aria-label="Alerts">
+      <div class="pop-title">Alerts now</div>
+      <ul class="events-list" id="alerts-now"></ul>
+      <div class="pop-title hidden" id="alerts-silences-title">Silences</div>
+      <ul class="events-list hidden" id="alerts-silences"></ul>
+      <div class="pop-title">Alerts so far <span class="muted" id="alerts-since"></span></div>
+      <ul class="events-list" id="alerts-history"></ul>
+      <div class="pop-note" id="alerts-note"></div>
+    </div>
+  </div>
+  <button type="button" class="btn ghost hidden" id="notify-btn" title="Show a desktop notification when an alert starts"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="lbl">Notify me</span></button>
+  <button type="button" class="btn ghost redact-btn hidden" id="redact-btn" aria-pressed="false"
+    title="Redact what you share: reports, CSV downloads, copied links and curl commands get labels such as client-7f3a9c21 in place of IP addresses (the same address, the same label), no query strings or user agents, and paths as patterns. The screen stays as it is."><svg class="i" aria-hidden="true"><use href="#i-hide"/></svg><span class="lbl">Redact</span></button>
+  </div>
+</header>
+<div class="token-banner hidden" id="token-banner" role="alert">This page needs the link local-athena printed when it started, which ends in <code>#token=</code>. Open that link (local-athena makes a new one each time it starts, unless it runs with <code>--keep-token</code>).</div>
+<div class="conn-banner hidden" id="conn-banner" role="status"><span class="conn-msg"><span id="conn-text"></span><span id="conn-wait" aria-hidden="true"></span></span>
+  <button class="btn small" id="conn-retry" type="button">Try now</button></div>
+
+<div class="dash hidden" id="view-dashboard">
+  <div class="subbar">
+    <nav class="secs" id="dash-secs" aria-label="On this dashboard"></nav>
     <select id="dash-group" class="hidden" aria-label="Load balancer"></select>
     <select id="dash-source" class="hidden" aria-label="Source" title="Which source's logs to chart: the folders and S3 locations given"></select>
-    <div class="chips" id="dash-filters"></div>
-    <span class="spacer"></span>
     <span class="dash-status" id="dash-status"></span>
   </div>
+  <div class="chips dash-chips" id="dash-filters"></div>
   <div class="progress hidden" id="dash-progress"><div class="bar"></div></div>
-  <div class="dash-body">
+  <div class="dash-body" id="dash-body">
     <div class="error hidden" id="dash-error"></div>
     <section class="panel deploy-cmp hidden" id="deploy-cmp" role="region" aria-label="Before and after" aria-live="polite"></section>
     <section class="panel explain hidden" id="explain" role="region" aria-label="Explain a stretch of time" aria-live="polite"></section>
+    <section class="sec" data-sec="top" aria-label="Overview">
     <div class="kpis" id="dash-kpis"></div>
     <div class="slos hidden" id="dash-slos" role="group" aria-label="Objectives"></div>
     <div class="charts" id="dash-charts">
@@ -162,25 +288,19 @@
       <figure class="chart" id="chart-board-a"><figcaption><b id="board-a-title">Requests</b> <span id="board-a-sub"></span> <span class="legend" data-for="board-a"></span><span class="peak" id="board-peak"></span></figcaption><div class="plot"></div></figure>
       <figure class="chart" id="chart-board-b"><figcaption><b id="board-b-title">Block rate</b> <span class="legend" data-for="board-b"></span></figcaption><div class="plot"></div></figure>
     </div>
-    <div class="dash-panels cost hidden" id="dash-cost" role="region" aria-label="What the traffic cost on AWS"></div>
-    <div class="dash-panels custom hidden" id="dash-custom" role="region" aria-label="Pinned saved queries"></div>
-    <div class="dash-panels" id="dash-panels"></div>
+    </section>
+    <section class="sec hidden" data-sec="pinned" aria-label="Pinned">
+      <div class="dash-panels custom hidden" id="dash-custom" role="region" aria-label="Pinned saved queries"></div>
+    </section>
+    <div class="secs-body" id="dash-panels"></div>
+    <section class="sec hidden" data-sec="cost" aria-label="Cost">
+      <div class="dash-panels cost hidden" id="dash-cost" role="region" aria-label="What the traffic cost on AWS"></div>
+    </section>
   </div>
 </div>
 <div class="tip hidden" id="dash-tip" role="tooltip"></div>
 
 <div class="dash hidden" id="view-client">
-  <div class="dash-bar">
-    <button class="btn ghost small" id="client-back" disabled title="Back to where you were (Esc)">‹ Back</button>
-    <button class="btn ghost small share" id="client-link" disabled title="Copy a link to this client's page">Copy link</button>
-    <form class="trace-find" id="client-form" role="search">
-      <input type="search" id="client-ip" maxlength="64" spellcheck="false" autocomplete="off"
-        aria-label="IP address" placeholder="An IP address: 203.0.113.7 or 2001:db8::1">
-      <button class="btn small" type="submit">Look up</button>
-    </form>
-    <span class="spacer"></span>
-    <span class="dash-status" id="client-status"></span>
-  </div>
   <div class="progress hidden" id="client-progress"><div class="bar"></div></div>
   <div class="dash-body">
     <div class="error hidden" id="client-error"></div>
@@ -195,20 +315,6 @@
 </div>
 
 <div class="dash hidden" id="view-digest">
-  <div class="dash-bar">
-    <button class="btn ghost small" id="digest-back" disabled title="Back to where you were (Esc)">‹ Back</button>
-    <button class="btn ghost small" id="digest-link" title="Copy a link to this day's digest">Copy link</button>
-    <button class="btn ghost small share" id="digest-copy" disabled title="Copy the digest as text">Copy digest</button>
-    <span class="digest-days">
-      <button class="btn ghost small" id="digest-prev" title="The day before" aria-label="The day before">‹</button>
-      <input type="date" id="digest-day" min="1970-01-01" aria-label="Day (UTC)" title="The day to sum up, in UTC">
-      <button class="btn ghost small" id="digest-next" title="The day after" aria-label="The day after">›</button>
-      <button class="btn ghost small" id="digest-last" aria-pressed="false" title="The last 24 hours of the logs">Last 24 hours</button>
-    </span>
-    <select id="digest-table" aria-label="Logs to sum up"><option value="">All logs</option></select>
-    <span class="spacer"></span>
-    <span class="dash-status" id="digest-status" role="status"></span>
-  </div>
   <div class="progress hidden" id="digest-progress"><div class="bar"></div></div>
   <div class="dash-body">
     <div class="error hidden" id="digest-error"></div>
@@ -217,28 +323,6 @@
 </div>
 
 <div class="dash hidden" id="view-trace">
-  <div class="dash-bar">
-    <button class="btn ghost small" id="trace-back" disabled title="Back to where you were (Esc)">‹ Back</button>
-    <button class="btn ghost small share" id="trace-link" disabled title="Copy a link to this trace">Copy link</button>
-    <div class="report-wrap">
-      <button class="btn ghost small share" id="trace-report" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="trace-report-menu"
-        title="Save this trace (the request, its entries in every log, what the application logged) for a ticket or a colleague">Report ▾</button>
-      <div class="menu hidden" id="trace-report-menu" role="menu" aria-label="Report">
-        <button type="button" role="menuitem" tabindex="-1" data-act="html">Download HTML</button>
-        <button type="button" role="menuitem" tabindex="-1" data-act="md">Download Markdown</button>
-        <button type="button" role="menuitem" tabindex="-1" data-act="copy">Copy Markdown</button>
-        <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-act="redact" class="redact-item hidden"
-          title="Labels in place of IP addresses, no query strings or user agents, paths as patterns, no SQL: for a ticket or someone outside">Redact <span class="pct">for sharing</span></button>
-      </div>
-    </div>
-    <form class="trace-find" id="trace-form" role="search">
-      <input type="search" id="trace-id" maxlength="1024" spellcheck="false" autocomplete="off"
-        aria-label="Trace or request ID" placeholder="Trace ID (Root=1-…), or a CloudFront, S3, API Gateway, WAF, web server or Lambda request ID">
-      <button class="btn small" type="submit">Find</button>
-    </form>
-    <span class="spacer"></span>
-    <span class="dash-status" id="trace-status"></span>
-  </div>
   <div class="progress hidden" id="trace-progress"><div class="bar"></div></div>
   <div class="dash-body" id="trace-body-wrap">
     <div class="error hidden" id="trace-error"></div>
@@ -256,17 +340,6 @@
 </div>
 
 <div class="dash hidden" id="view-report">
-  <div class="dash-bar">
-    <button class="btn ghost small hidden" id="report-all" title="Every report that is kept">‹ All reports</button>
-    <button class="btn ghost small share" id="report-link" disabled title="Copy a link to this report">Copy link</button>
-    <button class="btn ghost small" id="report-save" disabled title="Save this report as a file">Download</button>
-    <button class="btn ghost small hidden" id="report-delete" disabled title="Delete this report from the folder it is kept in">Delete…</button>
-    <input type="search" class="filter hidden" id="reports-filter" maxlength="200" spellcheck="false" autocomplete="off"
-      aria-label="Filter reports" placeholder="Filter by table, rule or date…">
-    <span class="report-name" id="report-name"></span>
-    <span class="spacer"></span>
-    <span class="dash-status" id="report-status"></span>
-  </div>
   <div class="dash-body hidden" id="report-error-wrap"><div class="error" id="report-error"></div></div>
   <div class="dash-body hidden" id="reports-list"></div>
   <!-- No script in it, and no access to this page: the server says so too. -->
@@ -336,7 +409,6 @@
           <option value="100000">100,000 rows</option>
         </select>
       </label>
-      <span class="hint">Ctrl/⌘+Enter runs · Tab indents · Ctrl/⌘+/ comments</span>
       <span class="spacer"></span>
       <div class="seg" id="result-mode" role="group" aria-label="Show results as">
         <button data-mode="table" class="active">Table</button><button data-mode="chart" disabled title="Run a query that returns a number column to chart it">Chart</button>
@@ -360,6 +432,8 @@
       </div>
     </section>
   </main>
+</div>
+
 </div>
 
 <dialog class="dlg" id="block-dlg" aria-labelledby="block-title">

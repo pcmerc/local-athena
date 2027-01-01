@@ -37,7 +37,7 @@ are new. Paths and messages that may hold patient data or the like can be
       Drag across a bad stretch of a chart, and it says what stands out: here one failing target had 72 of the 77 errors.
     </td>
     <td width="50%" valign="top">
-      <a href="docs/images/suspects.png"><img src="docs/images/suspects.png" alt="Suspicious clients: nine addresses, each with a risk score from 15 to 100 and the reasons for it"></a><br>
+      <a href="docs/images/suspects.png"><img src="docs/images/suspects.png" alt="Suspicious clients: eight addresses, each with a risk score from 15 to 100 and the reasons for it"></a><br>
       <b><a href="#risk-scores-and-repeat-offenders">Suspicious clients</a></b><br>
       Scanners, guessed passwords, record walking and slow bots, each with a risk score and the reasons.
     </td>
@@ -389,8 +389,8 @@ local-athena s3://my-bucket/AWSLogs/123456789012/elasticloadbalancing/us-east-1/
   each time, up to 15 minutes. The terminal prints a line when new logs come
   in, and one when checks fail, not every minute.
 - The dashboard reloads itself when new logs come in, for a range that ends
-  at the newest log (*15m* to *All*). A fixed range (From … to) stays as it
-  is. The **Auto-refresh** menu sets how often: *As logs arrive* (the
+  at the newest log (*Last 15 minutes* to *All of the logs*). A fixed range (From … to) stays as it
+  is. The menu next to the time range sets how often: *As logs arrive* (the
   default), at most *Every 30 s*, *1 min*, *5 min* or *15 min* (for a busy
   feed, or a heavy dashboard), or *Off* to keep the dashboard still while you
   read it. The choice is kept in the browser. The dashboard also waits while
@@ -1125,9 +1125,9 @@ local-athena ./logs --follow --alert '5xx>2%' --notify env:SLACK_HOOK --alert-re
   **Download** saves the file, and its *Open in local-athena* goes on to the
   dashboard. With no address to link to, the message names the file instead
   (`Report: /srv/reports/incident-….html`).
-- **Reports**, at the top of the web UI, lists every report in the folder, for
-  when the message is long gone: when it was made, its table, its rule and the
-  time it covers. Sort by any of them, or type a table, a rule or a date in the
+- **Reports**, on the left of the web UI, lists every report in the folder, for
+  when the message is long gone: when it was made, its log, its rule and the
+  time it covers. Sort by any of them, or type a log, a rule or a date in the
   box. The reports of the daily digest have no rule, and a redacted one says
   `alert 2: p95`, as its name does. The list has an address of its own
   (`#reports`), and shows new reports as they come, the newest 1,000 of them.
@@ -2088,7 +2088,22 @@ the **Team** button on your own page, which stays on `localhost`.
 
 ## The browser UI
 
-It opens on the **Dashboard**, built for "what just happened?":
+**On the left** are the views (Dashboard, Trace, Client, Digest, SQL, and Reports
+when some are kept), and under them your logs by kind, with how many entries
+each holds: click one for its dashboard. The button at the top folds the list
+away to icons. At the foot are the source and its dates, **Reload logs**,
+light or dark, and the text size. In a narrow window the list opens from ☰.
+
+**On top** is what the view needs: for the dashboard the time range, **Copy
+link**, **Report**, and **⋯** for the rest (**Events**, **Test an alert**, **Load
+test**). **Redact** is at the right end.
+
+It opens on the **Dashboard**, built for "what just happened?". Its panels are in
+sections (Overview, Errors, Speed, Security, Clients and so on, as the kind of log
+has them). The row of names over them jumps to one, and says how many of the
+Security lists found something; click a section's heading to fold it away, which
+the browser remembers. **ⓘ** on a panel explains what it shows and how it counts,
+and **SQL** opens its query in the editor. On show are:
 
 - Six figures for the time range: requests, 5xx and 4xx rates (5xx split into
   the load balancer's own and the targets'), p95 and p99 target response
@@ -2099,14 +2114,14 @@ It opens on the **Dashboard**, built for "what just happened?":
   newest 5 minutes to 6 hours. Hover it for the numbers behind it. A
   [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) shows
   the objectives for its own logs.
-- **vs** next to the time range picks what those figures and **What changed**
+- **Compare with**, in the time range, picks what those figures and **What changed**
   compare against: the period just before (the default), the same hours **a
   day earlier** or **a week earlier**, which tells a normal Monday-morning
   peak from a real problem, or a period **from a time** you pick, as long as
   the range. The two never overlap: a day earlier can't be compared with a
   week-long range, so that falls back to the period just before and says so.
   Links and the incident report keep the choice.
-- **side by side**, next to it, puts a second, dashed line on the charts:
+- **Side by side**, under it, puts a second, dashed line on the charts:
   **the period compared with**, moved onto the same times, so this afternoon
   and the same hours yesterday (or last week) share one axis; or **another
   load balancer** (bucket, distribution, API, host; on the boards, web ACL,
@@ -2114,7 +2129,7 @@ It opens on the **Dashboard**, built for "what just happened?":
   chart gets the other's total, the error rate chart its 5xx rate and the
   response time chart its p95; on the boards of the other logs, the total
   and each line. Hovering a bucket shows both.
-  Pick the load balancer to look at in the picker beside it, and the one to
+  Pick the load balancer to look at above the panels, and the one to
   compare it with here: with **All load balancers** picked, it is all of
   them beside one. Links keep the choice (`side=compare` or
   `side=group:<name>`).
@@ -2203,7 +2218,8 @@ It opens on the **Dashboard**, built for "what just happened?":
   app's own [routes](#route-rules)), targets,
   clients and user agents (each with its kind, software and operating
   system). Click a row to filter the whole dashboard by it;
-  **Open in SQL** takes the panel's query to the editor.
+  **SQL** takes the panel's query to the editor. Headings say what a column
+  is (**Target 5xx**), and the query has its name in the logs.
 - **Kinds of client**: requests by browsers, phones and tablets, bots and
   scripts, with each kind's busiest software. Click one to see only that
   kind. See [Kinds of client](#kinds-of-client).
@@ -2302,7 +2318,7 @@ It opens on the **Dashboard**, built for "what just happened?":
 - **Events** mark moments on the charts (a deploy, a config change, when
   someone was paged) as dashed lines with their labels, and list them in a
   chart's tooltip. **Shift+click** a chart to mark that minute, or open
-  **Events** to add one at any time, or delete one.
+  **Events** in the **⋯** menu to add one at any time, or delete one.
   - **Timeline notes:** an event you add can carry a note of what you saw
     and what you tried, in as many lines as it takes (up to 4,000
     characters). **Edit** (or **Add note**) changes an event's time, label
@@ -2427,7 +2443,7 @@ It opens on the **Dashboard**, built for "what just happened?":
     new target that failed only while it was starting. **Checks** opens the
     target's own checks.
   - Click a row to filter the dashboard by it; the explanation follows the
-    filters. **Zoom in** shows only the stretch, **Open in SQL** takes the
+    filters. **Zoom in** shows only the stretch, **SQL** takes the
     query to the editor, and × closes it.
   - Links carry it (`xfrom=` and `xto=`), so it opens again after a reload
     or for whoever you send the link to. It closes when the range no longer
@@ -2469,7 +2485,7 @@ It opens on the **Dashboard**, built for "what just happened?":
     the other errors in the range have it. For a single one, it says what it
     was, less what most requests are. `Nothing in particular` means they
     look unrelated.
-- **Test an alert** replays a rule (as `--alert` or `--slo` takes it) over
+- **Test an alert**, in the **⋯** menu, replays a rule (as `--alert` or `--slo` takes it) over
   the range on show, or all the logs, as
   [`backtest`](#testing-a-rule-against-the-logs) does: when it would have
   fired, for how long, and how close it came if it never did. The rules you
@@ -2600,14 +2616,17 @@ every other dashboard's charts.
 
 Pick `waf_logs`, `vpc_flow_logs`, `tgw_flow_logs`, `network_firewall_logs`,
 `resolver_query_logs`, `nlb_logs`, `alb_connection_logs`,
-`alb_health_check_logs`, `cloudtrail_logs`, `guardduty_findings`, `securityhub_findings` or `cloudwatch_logs` at the top left for a board of what the WAF decided,
-what the network let through, what a transit gateway passed on or lost, what
-the firewall's rules caught, what your
-VPCs looked up in DNS, how a Network Load Balancer's TLS connections went,
-or an Application Load Balancer's, which of its targets were failing, who did what in your
-AWS account, what GuardDuty and Security Hub found in it, or what your applications and Lambda functions logged. The time range, **vs**,
-filters, links, events, CloudTrail changes and your pinned panels work as on
-the HTTP dashboard. Click a row in any panel to filter by it.
+`alb_health_check_logs`, `cloudtrail_logs`, `guardduty_findings`,
+`securityhub_findings` or `cloudwatch_logs` on the left, where they go by their
+own names (**AWS WAF**, **VPC flow logs** and so on), for a board of what the
+WAF decided, what the network let through, what a transit gateway passed on or
+lost, what the firewall's rules caught, what your VPCs looked up in DNS, how a
+Network Load Balancer's TLS connections went, or an Application Load
+Balancer's, which of its targets were failing, who did what in your AWS
+account, what GuardDuty and Security Hub found in it, or what your applications
+and Lambda functions logged. The time range, what it is compared with, filters,
+links, events, CloudTrail changes and your pinned panels work as on the HTTP
+dashboard. Click a row in any panel to filter by it.
 
 The **WAF** board:
 
@@ -3104,8 +3123,8 @@ while this run has the address behind it.
   of the logs below, each once.
 - **Each log's part**: how many entries, from when to when, and, for HTTP
   logs, its statuses, the paths it asked for most and its user agents.
-  Then its newest 50 entries; pick a request to trace it, or **Open in
-  SQL** for the query that finds them all.
+  Then its newest 50 entries; pick a request to trace it, or **SQL**
+  for the query that finds them all.
 
 It looks in every table: as the client of HTTP logs, either end of VPC
 Flow Logs, NLB and ALB connection logs, the target and the load balancer's
@@ -3221,7 +3240,7 @@ Worse after: more errors and 2 new error messages
 
 ### Replaying a range as a load test
 
-**Load test** on the dashboard bar (HTTP logs) writes a script for
+**Load test**, in the dashboard's **⋯** menu (HTTP logs), writes a script for
 [k6](https://k6.io) that sends the requests of the range on show, as
 filtered, again: the same paths and query strings, in the order they came,
 at the pace they came, with the user agents that sent them. You give the
@@ -4719,7 +4738,7 @@ field dob
 #text {name}
 ```
 
-**Hide…** at the top of the page does the same: **Look for personal data** lists
+**Hide…**, at the foot of the list on the left, does the same: **Look for personal data** lists
 what it found, with the likely ones ticked. **Preview** shows what a pattern would
 hide; **Hide the chosen** adds them together, so that the logs are read again once.
 
@@ -5805,7 +5824,7 @@ The placeholders are filled in before the query runs:
 
 The dashboard runs the first 12 pinned queries by name, three at a time.
 Each one shows up to 500 rows and has 30 seconds to finish. **Edit** opens the
-saved query; **Open in SQL** opens it as it ran, with the placeholders
+saved query; **SQL** opens it as it ran, with the placeholders
 filled in. Pinned panels are in the incident report too. Because the
 dashboard runs them on its own, often from files someone else wrote, a
 pinned query must be a single `SELECT` (`WITH`, `FROM …` and `VALUES` are
@@ -5823,9 +5842,10 @@ users can change, is refused: a query someone else put there would run as
 you. (Group write is fine when the group is your own.) For a team's
 queries, keep your own copy, such as a git checkout.
 
-**Aa** in the top bar sets the text size for the whole UI (90% to 150%;
-`Ctrl/⌘+Alt+=` and `Ctrl/⌘+Alt+−` step it, `Ctrl/⌘+Alt+0` resets it). The
-browser remembers the choice.
+**Aa**, at the foot of the list on the left, sets the text size for the whole UI
+(90% to 150%; `Ctrl/⌘+Alt+=` and `Ctrl/⌘+Alt+−` step it, `Ctrl/⌘+Alt+0` resets
+it). The button beside it picks light, dark, or whichever your system has. The
+browser remembers both.
 
 The server listens on `127.0.0.1` only, and every query needs a random
 token made on each run (or kept from run to run, with
@@ -5969,10 +5989,11 @@ address answers to its name, and the self-signed certificate is made for it.
 `https://THIS-COMPUTER:8643/#token=…`, and shows it once. Send it to them
 privately: it is how local-athena knows who they are. Only a SHA-256 hash
 of it is kept, so a lost link can't be shown again: make a new one with
-`team link NAME`, and the old one stops working. The **Team** button in the
-top bar does the same from the page: add people, change their rights, make
-a new link, revoke one, and read the access log. Changes reach a running
-local-athena at once, and a revoked link stops working at its next request.
+`team link NAME`, and the old one stops working. The **Team** button, at
+the foot of the list on the left, does the same from the page: add people,
+change their rights, make a new link, revoke one, and read the access log.
+Changes reach a running local-athena at once, and a revoked link stops working
+at its next request.
 
 ```bash
 local-athena team list                         # who, their rights, when last seen
@@ -6096,8 +6117,8 @@ How a sign-in is checked:
 A sign-in lasts twelve hours, or until local-athena stops. Sign-ins are kept
 in memory, as hashes. Each request checks the team list again, so revoking
 someone, or changing their address or rights, takes effect at their next
-request. **Sign out** in the top bar ends a sign-in. The access log gets
-every sign-in and every refusal, with its reason. Refusals count toward
+request. **Sign out**, at the foot of the list on the left, ends a sign-in. The
+access log gets every sign-in and every refusal, with its reason. Refusals count toward
 holding an address off, as bad links do.
 
 People with no address keep using links, so you can move the team over one
