@@ -399,7 +399,7 @@ func (x *rateCheckRun) clients(ctx context.Context) error {
   SELECT CAST({client} AS VARCHAR) AS client_ip, count(*) FILTER (WHERE {is_let} AND NOT {turned}) AS let,
          count(*) FILTER (WHERE {served} AND NOT {hit}) AS served, count(*) FILTER (WHERE NOT {hit}) AS others,
          count(DISTINCT {path}) FILTER (WHERE {served} AND NOT {hit}) AS pages,
-         count(DISTINCT {ua}) AS agents, mode(coalesce({ua}, '')) AS ua, bool_or(`+probeSQL+`) AS probed
+         count(DISTINCT {ua}) AS agents, mode(coalesce({ua}, '') ORDER BY coalesce({ua}, '')) AS ua, bool_or(`+probeSQL+`) AS probed
   FROM {t}
   WHERE {where} AND CAST({client} AS VARCHAR) IN (SELECT client_ip FROM hits)
   GROUP BY 1

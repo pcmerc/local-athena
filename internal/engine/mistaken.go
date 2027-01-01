@@ -175,7 +175,7 @@ func (e *Engine) mistakenSQL(l *mistakenLog) string {
   )
   GROUP BY client_ip, rule, path, in_name
 ), per AS MATERIALIZED (
-  SELECT client_ip, mode(coalesce(user_agent, '')) AS ua,
+  SELECT client_ip, mode(coalesce(user_agent, '') ORDER BY coalesce(user_agent, '')) AS ua,
          count(*) FILTER (WHERE {is_let}) AS let,
          count(DISTINCT {page}) FILTER (WHERE {is_let}) AS pages,
          max(time) FILTER (WHERE {is_let}) AS last_let,

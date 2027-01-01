@@ -151,3 +151,24 @@ func TestBoards(t *testing.T) {
 		t.Error("a blocklist from a board")
 	}
 }
+
+// TestBoardTies: a client with two browsers, each as often as the other, has
+// the same one on the board every time, not the one that was read first.
+func TestBoardTies(t *testing.T) {
+	a := wafReq{ip: "192.0.2.7", ua: uaSafari, path: "/a", do: "BLOCK"}
+	b := wafReq{ip: "192.0.2.7", ua: uaEdge, path: "/b", do: "BLOCK"}
+	for _, reqs := range [][]wafReq{{a, a, a, b, b, b}, {b, b, b, a, a, a}} {
+		e := open(t, Options{Source: wafLogsOf(t, reqs)})
+		if _, err := e.Load(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		d, err := e.Dashboard(context.Background(), DashboardRequest{Table: "waf_logs", Last: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, r := d.Panels["clients"].Result, d.Panels["rules"].Result
+		if ua, path, top := col(t, c, 0, "user_agent"), col(t, c, 0, "top_path"), col(t, r, 0, "top_path"); ua != uaSafari || path != "/a" || top != "/a" {
+			t.Errorf("%s first: %s, %s, and %s for the rule", reqs[0].path, ua, path, top)
+		}
+	}
+}
