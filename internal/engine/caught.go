@@ -27,6 +27,8 @@ import (
 //	steady       a client that keeps an even pace for hours (steady.go)
 //	groups       clients that do together what is too little alone (groups.go)
 //	smuggling    a client whose requests could smuggle another (smuggling.go)
+//	mistaken     a rule of Cloudflare's that turns real visitors away
+//	             (mistaken.go)
 //	repeat       a client flagged on earlier days that is back (offenders.go)
 //	cameback     an address you reported that attacked again (cameback.go)
 //	blocklist    an address on your block list that gets in (blockkept.go)
@@ -52,7 +54,7 @@ type caughtRule struct {
 	// idle says why it can't find anything in logs up to to, or "".
 	idle func(e *Engine, to time.Time) string
 	list func(e *Engine, ctx context.Context, t *tableSet, from, to time.Time) ([]newItem, error)
-	// kinds are the kinds of log it is for, when that isn't HTTP
+	// kinds are the kinds of log it is for besides HTTP, or in its place
 	// (boardcaught.go): part is list for the rows a rule is for, and windows
 	// what might is.
 	kinds   []string
@@ -223,7 +225,7 @@ const (
 	caughtLimit  = 1000 // how many one check reads
 )
 
-var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|repeat|cameback|blocklist|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|mistaken|repeat|cameback|blocklist|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func parseCaughtRule(s string) (AlertRule, bool, error) {
 	m := caughtRe.FindStringSubmatch(s)

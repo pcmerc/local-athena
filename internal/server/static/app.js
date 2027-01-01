@@ -2986,7 +2986,7 @@ format('{}: {}', a, b): text with values put in`;
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["security", "5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "repeat", "cameback", "blocklist", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "mistaken", "repeat", "cameback", "blocklist", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The logs security has rules for, besides HTTP ones.
   const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail", "guardduty", "securityhub"];
   // The logs an abuse report is made from, besides HTTP ones: cameback looks
@@ -4641,10 +4641,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       "Numbers and UUIDs in paths are grouped as {n} and {uuid}";
   }
   // A limit is worked out from the logs of what an AWS WAF web ACL goes in
-  // front of (openRate).
-  const canRate = () => ["alb", "cloudfront", "waf"].includes(String(dashData && dashData.format).toLowerCase());
+  // front of, or of what can limit by itself (openRate).
+  const canRate = () => ["alb", "cloudfront", "waf", "web", "haproxy", "envoy", "traefik", "cloudflare"].includes(String(dashData && dashData.format).toLowerCase());
   const CHECK = { text: "Check a block…", title: "Give a block list you have, in AWS, nginx, Cloudflare or elsewhere: who on it still gets through, and who hasn't been seen for a while and can come off", always: true, onclick: () => openCheck() };
-  const RATE = { text: "Rate limit…", title: "A limit that normal visitors to a page stay under, worked out from these logs, and the AWS WAF rule for it, which only counts at first: local-athena changes nothing in AWS", when: () => canRate(), onclick: () => openRate() };
+  const RATE = { text: "Rate limit…", title: "A limit that normal visitors to a page stay under, worked out from these logs, and the rule for it, for AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare: local-athena changes nothing itself", when: () => canRate(), onclick: () => openRate() };
   // On the fingerprints, one that counts by those.
   const RATE_PRINTS = { ...RATE, onclick: () => openRate(null, "", "fingerprint") };
   const PANELS = [
@@ -4702,6 +4702,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "smuggling", title: "Request smuggling", key: "client_ip", wide: true, blank: ["path"], wrap: "reasons",
       hint: () => "Requests the load balancer marked as crafted so that it and the server behind it could disagree on where they end: what is after the end one of them sees is then taken for the next visitor's request. What: smuggling, when the reason is about the request's length (Content-Length, Transfer-Encoding); malformed, for the other severe ones. Passed on: sent to a target. A load balancer in monitor mode passes on all of them, in defensive mode (the default) the ambiguous ones, and in strictest mode none. Reasons: AWS's names for what was wrong. Click one to see all it did." + knownOut(),
       empty: () => "The load balancer marked no request as crafted to confuse a server in this range." },
+    { id: "mistaken", title: "Visitors who may be blocked by mistake", key: "client_ip", wide: true, bar: "visitors", blank: ["rule_id"],
+      hint: () => "Cloudflare's rules that blocked some requests of visitors who otherwise do what real ones do: they opened several pages in a browser, or are an app that is hardly ever blocked, were let in at least twice as often as blocked, and asked for nothing a scanner or an attacker does. A report somebody uploads can look like an attack to a rule, or be larger than it lets in. Product: what of Cloudflare's the rule belongs to. Of all %: how much of what the rule blocked at those paths was theirs. Client: the one blocked most; click a row to see all it did. If they are real, in Cloudflare add an exception for that path to a managed rule, or make a custom rule's expression narrower. The logs don't hold what was sent, so look before you do. Rate limits and challenges aren't counted." + knownOut(),
+      empty: () => "No rule blocked anybody who otherwise looks like a real visitor in this range." },
     { id: "traps", title: "Trap paths", key: "client_ip", wide: true,
       hint: () => "Clients that asked for a path you set with --trap-paths, which nothing links to and no person would open: whoever does is looking around. Each is also a suspicious client from its first request. Answered: how many of the requests were given a 2xx. Click one to see all it did." + knownOut(),
       absent: () => dashData.traps && dashData.traps.hidden ? "Not looked for: " + dashData.traps.hidden + "." : "",
@@ -4835,7 +4838,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     http: [["top", "", ["changes", "new_paths"]],
       ["errors", "Errors", ["app_errors", "errors", "paths", "targets"]],
       ["speed", "Speed", ["slow_paths", "time_paths"]],
-      ["security", "Security", ["suspects", "offenders", "got_in", "attacks", "logins", "together", "walks", "bulk", "steady", "traps", "smuggling", "abroad", "listed", "url_secrets"]],
+      ["security", "Security", ["suspects", "offenders", "got_in", "attacks", "logins", "together", "walks", "bulk", "steady", "traps", "smuggling", "mistaken", "abroad", "listed", "url_secrets"]],
       ["clients", "Clients", ["clients", "ua_kinds", "user_agents", "countries", "networks"]],
       ["tls", "TLS", ["tls", "tls_policy", "tls_clients"]], REQUESTS],
     waf: [["rules", "Rules", ["rules", "count_rules", "mistaken", "labels"]], ["paths", "Paths", ["paths"]], ["clients", "Clients", ["clients", "fingerprints", "countries"]], REQUESTS],
@@ -7742,10 +7745,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // The files of a block list, or of one to take off, and what to run with
   // them.
   function stepsOf(b) {
-    const out = [el("ul", { class: "dlg-files" }, ...b.files.map((f) => el("li", {},
+    return [el("ul", { class: "dlg-files" }, ...b.files.map((f) => el("li", {},
       el("button", { class: "btn small", type: "button", text: "Download", title: `Save ${f.name}`, onclick: () => download(f.name, f.type, f.text) }),
-      el("span", {}, el("code", { text: f.name }), el("br"), el("span", { class: "what", text: f.what })))))];
-    if (b.steps.length) out.push(el("p", { text: "Then, where you saved them:" }), ...b.steps.flatMap((s) => [el("p", { class: "dlg-step", text: s.what + ":" }), cmdBox(s.run.join("\n"))]));
+      el("span", {}, el("code", { text: f.name }), el("br"), el("span", { class: "what", text: f.what }))))), ...thenOf(b, "Then, where you saved them:")];
+  }
+  function thenOf(b, first) {
+    const out = [];
+    if (b.steps.length) out.push(el("p", { text: first }), ...b.steps.flatMap((s) => [el("p", { class: "dlg-step", text: s.what + (s.run.length ? ":" : ".") }), ...(s.run.length ? [cmdBox(s.run.join("\n"))] : [])]));
     if (b.notes.length) out.push(el("ul", { class: "dlg-skipped" }, ...b.notes.map((text) => el("li", { text }))));
     return out;
   }
@@ -7983,15 +7989,17 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // ---------------------------------------------------------- rate limit
   // A limit on how often one address, or everybody with one TLS fingerprint,
   // may ask for a page: what the logs say normal ones do, what a limit would
-  // have done, and the AWS WAF rule for it, in Count mode. The server works
-  // it out and writes the rule; another page, window or limit asks it again.
+  // have done, and the rule for it, for AWS WAF or for what wrote the logs,
+  // which only counts where that can. The server works it out and writes the
+  // rule; another page, window or limit asks it again.
   const rateDlg = $("rate-dlg");
   let rateSeq = 0;
   $("rate-close").addEventListener("click", () => rateDlg.close());
   rateDlg.addEventListener("click", (e) => { if (e.target === rateDlg) rateDlg.close(); }); // the backdrop
-  const RATE_TURNED = "The WAF turned away every request for this page in this range: these figures aren't what visitors do when they are let in. Log the requests it lets through too, or use the load balancer's or CloudFront's logs.";
+  const rateTurned = (r) => r.where_what === "web ACL" ? "The WAF turned away every request for this page in this range: these figures aren't what visitors do when they are let in. Log the requests it lets through too, or use the load balancer's or CloudFront's logs." :
+    "Cloudflare turned away every request for this page in this range: these figures aren't what visitors do when they are let in.";
   const RATE_SHORT = "The logs here are of less than a day: a limit from a quiet time catches people at a busy one. Pick a range with your busiest hours in it.";
-  const RATE_WINDOWS = { 60: "1 minute", 120: "2 minutes", 300: "5 minutes", 600: "10 minutes" };
+  const RATE_WINDOWS = { 10: "10 seconds", 60: "1 minute", 120: "2 minutes", 300: "5 minutes", 600: "10 minutes" };
 
   async function openRate(ask, focus, by) {
     const body = $("rate-body"), seq = ++rateSeq, d = dashData, filter = d.filter || dash.filter;
@@ -8031,18 +8039,23 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const pick = el("select", { id: "rate-page" }, ...r.pages.map((p) => el("option", { value: p.page,
       text: `${p.page}${p.login ? " (login)" : ""} – ${plural(p.requests, "request", "requests")}${p.flagged_requests ? `, ${fmtInt(p.flagged_requests)} from suspicious clients` : ""}` })));
     const win = el("select", { id: "rate-window" }, ...r.windows.map((w) => el("option", { value: String(w), text: RATE_WINDOWS[w] })));
-    const most = el("input", { id: "rate-limit", type: "number", min: "10", max: "2000000000", step: "1", value: String(r.limit) });
+    const aws = r.for === "aws", most = el("input", { id: "rate-limit", type: "number", min: aws ? "10" : "1", max: "2000000000", step: "1", value: String(r.limit) });
     pick.value = r.page;
     win.value = String(r.window);
     const by = el("select", { id: "rate-by" }, el("option", { value: "address", text: "address" }), el("option", { value: "fingerprint", text: "TLS fingerprint" }));
     by.value = r.by;
-    pick.addEventListener("change", () => openRate({ page: pick.value, window: r.window, by: r.by }, "rate-page"));
-    by.addEventListener("change", () => openRate({ page: r.page, window: r.window, by: by.value }, "rate-by"));
-    win.addEventListener("change", () => openRate({ page: r.page, window: +win.value, by: r.by }, "rate-window"));
-    most.addEventListener("change", () => openRate({ page: r.page, window: r.window, limit: Math.trunc(+most.value) || 0, by: r.by }, "rate-limit"));
-    out.push(el("div", { class: "rate-form" }, el("label", {}, "Page", pick), ...(r.bys.length > 1 ? [el("label", {}, "Count by", by)] : []), el("label", {}, "In any", win), el("label", {}, prints ? "Requests from one fingerprint" : "Requests from one address", most),
+    const to = el("select", { id: "rate-for" }, ...Object.entries(BLOCK_FOR).map(([value, text]) => el("option", { value, text: value === "aws" ? "AWS WAF" : text })));
+    to.value = r.for;
+    const again = (change, focus) => openRate({ page: r.page, window: r.window, by: r.by, for: r.for, ...change }, focus);
+    pick.addEventListener("change", () => again({ page: pick.value }, "rate-page"));
+    // What it counts over, and by, is asked anew where the other has no such.
+    to.addEventListener("change", () => again({ for: to.value, by: "", window: to.value === "cloudflare" || r.for === "cloudflare" || r.window < 60 ? 0 : r.window }, "rate-for"));
+    by.addEventListener("change", () => again({ by: by.value }, "rate-by"));
+    win.addEventListener("change", () => again({ window: +win.value }, "rate-window"));
+    most.addEventListener("change", () => again({ limit: Math.trunc(+most.value) || 0 }, "rate-limit"));
+    out.push(el("div", { class: "rate-form" }, el("label", {}, "Page", pick), el("label", {}, "Limit in", to), ...(r.bys.length > 1 ? [el("label", {}, "Count by", by)] : []), el("label", {}, "In any", win), el("label", {}, prints ? "Requests from one fingerprint" : "Requests from one address", most),
       ...(r.suggested && r.suggested !== r.limit ? [el("button", { class: "btn ghost small", type: "button", text: `Back to ${fmtInt(r.suggested)}`, title: "The limit worked out from the logs",
-        onclick: () => openRate({ page: r.page, window: r.window, by: r.by }, "rate-limit") })] : [])));
+        onclick: () => again({}, "rate-limit") })] : [])));
     if (prints) {
       if (r.print) out.push(...ratePrints(r, span));
       rateRule(r, out);
@@ -8055,7 +8068,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (normal.addresses) {
       say.push(`Of ${plural(normal.addresses, "normal address", "normal addresses")}, the busiest asked for the page ${plural(normal.busiest, "time", "times")} in ${span}` +
         (normal.addresses >= 1000 ? `, and all but one in a thousand ${fmtInt(normal.usual)} at most.` : ".") +
-        (r.limit !== r.suggested ? "" : r.limit === 10 ? " So 10, the lowest limit AWS takes, leaves room above them." : ` So ${limit}: twice what is usual or more, and room above the busiest.`));
+        (r.limit !== r.suggested ? "" : r.limit === 10 ? (aws ? " So 10, the lowest limit AWS takes, leaves room above them." : " So 10, which leaves room above them.") : ` So ${limit}: twice what is usual or more, and room above the busiest.`));
     }
     if (!bad) say.push("No suspicious client asked for this page in this range, and no address stands apart from the others.");
     else if (over) {
@@ -8064,7 +8077,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     } else {
       const busiest = Math.max(flagged.busiest, apart.busiest);
       say.push(`${it} would have caught ${bad === 1 ? "not even the one address that isn't normal: it" : `none of the ${fmtInt(bad)} addresses that aren't normal: the busiest`} asked for the page ${plural(busiest, "time", "times")} in ${span}.` +
-        (busiest <= Math.max(20, r.suggested) ? " A limit for each address does little about a bot that goes slowly or uses many addresses: " + (r.bys.length > 1 ? "count by TLS fingerprint instead, or put a Challenge on the page." : "a limit or a rule on its TLS fingerprint (from the WAF's logs), or a Challenge on the page, does more.") : ""));
+        (busiest <= Math.max(20, r.suggested) ? " A limit for each address does little about a bot that goes slowly or uses many addresses: " + (r.bys.length > 1 ? "count by TLS fingerprint instead, or put a Challenge on the page." : aws ? "a limit or a rule on its TLS fingerprint (from the WAF's logs), or a Challenge on the page, does more." : "a check that people's browsers pass, such as a CAPTCHA, does more.") : ""));
       if (normal.over) say.push(`It would have caught ${plural(normal.over, "normal address", "normal addresses")}.`);
     }
     out.push(el("p", { class: "rate-sum", id: "rate-sum", text: say.join(" ") }));
@@ -8086,15 +8099,16 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     out.push(el("div", { class: "mini-wrap" }, top));
 
     const warn = [];
-    if (r.only_turned_away) warn.push(RATE_TURNED);
+    if (r.only_turned_away) warn.push(rateTurned(r));
     if (!normal.addresses) warn.push(`Nobody normal asked for this page in this range, so nothing says what is normal${r.suggested ? "" : ": 100 is only a start"}. Pick a longer range.`);
     else if (normal.addresses < 50) warn.push(`Only ${plural(normal.addresses, "normal address", "normal addresses")} asked for this page in this range: too few to say what is normal. Pick a longer range.`);
     if (r.hours < 24) warn.push(RATE_SHORT);
     if (apart.addresses) warn.push(`${plural(apart.addresses, "address is", "addresses are")} far above the others, and nothing else says ${apart.addresses === 1 ? "it is a bot" : "they are bots"}: ${apart.addresses === 1 ? "it" : "each"} can be many people behind one address, such as an office. Look at ${apart.addresses === 1 ? "it" : "them"} before you block.`);
     if (known.over) warn.push(`${plural(known.over, "address", "addresses")} on your allowlist, or of a known crawler, ${known.over === 1 ? "goes" : "go"} over it too, and a rule knows nothing of that list: put it after one that lets ${known.over === 1 ? "that" : "those"} in.`);
     if (r.cdn_percent >= 10) warn.push(`${r.cdn_percent}% of the requests came to the load balancer from CloudFront's own addresses, which many visitors share: a limit there catches everyone behind one. Use CloudFront's logs, and put the rule in the web ACL of the distribution.`);
-    if (r.where.length > 1) warn.push(`The figures are of ${plural(r.where.length, r.where_what, r.where_what === "web ACL" ? "web ACLs" : r.where_what + "s")} together, and a rule counts for the web ACL it is in: filter by one ${r.where_what} to see its own.`);
-    warn.push("People in one office, or on one mobile network, share an address, and AWS counts roughly and can take a minute to act: look at what the rule counted before you let it block. local-athena changes nothing in AWS: you add the rule.");
+    if (aws && r.where.length > 1) warn.push(`The figures are of ${plural(r.where.length, r.where_what, r.where_what === "web ACL" ? "web ACLs" : r.where_what + "s")} together, and a rule counts for the web ACL it is in: filter by one ${r.where_what} to see its own.`);
+    warn.push(aws ? "People in one office, or on one mobile network, share an address, and AWS counts roughly and can take a minute to act: look at what the rule counted before you let it block. local-athena changes nothing in AWS: you add the rule." :
+      `People in one office, or on one mobile network, share an address${r.only_counts ? ": look at what the limit counted before you let it turn anybody away" : `, and ${r.counter} turns away from the start: look at the addresses above first`}. local-athena changes nothing itself: you put it in.`);
     out.push(...warn.map((text) => el("div", { class: "dlg-warn", text })));
     rateRule(r, out);
   }
@@ -8141,7 +8155,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     out.push(el("div", { class: "mini-wrap" }, top));
 
     const warn = [];
-    if (r.only_turned_away) warn.push(RATE_TURNED);
+    if (r.only_turned_away) warn.push(rateTurned(r));
     if (!r.normal_prints) warn.push(`Nobody normal asked for this page in this range, so nothing says what is normal${r.suggested ? "" : ": 100 is only a start"}. Pick a longer range.`);
     if (r.hours < 24) warn.push(RATE_SHORT);
     if (known.over_requests) warn.push(`${plural(known.over, "address", "addresses")} on your allowlist, or of a known crawler, ${known.over === 1 ? "goes" : "go"} over it too, and a rule knows nothing of that list: put it after one that lets ${known.over === 1 ? "that" : "those"} in.`);
@@ -8157,18 +8171,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function rateRule(r, out) {
     if (r.no_file) out.push(el("p", { text: r.no_file }));
     if (r.file) {
-      const copy = el("button", { class: "btn small", text: "Copy", title: "Copy the rule" });
+      const aws = r.for === "aws", copy = el("button", { class: "btn small", text: "Copy", title: "Copy the rule" });
       copy.addEventListener("click", async () => {
         try { await navigator.clipboard.writeText(r.file.text); flash(copy, "Copied"); } catch { flash(copy, "Copy failed"); }
       });
+      const save = (f, text) => el("button", { class: "btn ghost small", text, title: `Save ${f.name}: ${f.what}`, onclick: () => download(f.name, f.type, f.text) });
+      out.push(el("div", { class: "dlg-cmds" }, el("pre", { class: "bot-rule", tabindex: "0", text: r.file.text }), el("div", { class: "bot-save" }, copy, save(r.file, "Download"), ...(aws ? [save(r.terraform, "For Terraform")] : []))));
+      if (!aws) {
+        out.push(...thenOf(r, `${r.only_counts ? "It only counts at first. Where" : "Where"} you saved ${r.file.name}:`));
+        $("rate-body").replaceChildren(...out);
+        return;
+      }
       const names = r.where.map((a) => `${a.name}${a.region ? ` (${a.region === "global" ? "CloudFront" : a.region})` : ""}`);
       const where = names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${fmtInt(names.length - 3)} more` : "");
-      const waf = r.where_what === "web ACL";
-      out.push(el("div", { class: "dlg-cmds" }, el("pre", { class: "bot-rule", tabindex: "0", text: r.file.text }), el("div", { class: "bot-save" }, copy,
-        el("button", { class: "btn ghost small", text: "Download", title: `Save ${r.file.name}`, onclick: () => download(r.file.name, r.file.type, r.file.text) }),
-        el("button", { class: "btn ghost small", text: "For Terraform", title: `Save ${r.terraform.name}: ${r.terraform.what}`, onclick: () => download(r.terraform.name, r.terraform.type, r.terraform.text) }))),
+      // The groups of AWS's logs are what has a web ACL; of others', not.
+      const waf = r.where_what === "web ACL", behind = r.where_what === "host" || r.where_what === "frontend";
+      out.push(
       el("ol", { class: "bot-steps" },
-        el("li", {}, `In the AWS console, open the web ACL ${waf ? (where ? `the requests came to, ${where},` : "") : `of the ${r.where_what} ${where}`} and add a rule of your own to it with the JSON editor: paste this. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it.`),
+        el("li", {}, `In the AWS console, open the web ACL ${waf ? (where ? `the requests came to, ${where},` : "") : behind ? "in front of it," : `of the ${r.where_what} ${where}`} and add a rule of your own to it with the JSON editor: paste this. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it.`),
         el("li", {}, "After a few days, pick the rule ", el("code", { text: r.name }), `${waf ? " on this board" : " on the board of the WAF's logs, if you read those"}, in What COUNT rules would block: those are the requests it would have turned away. CloudWatch has a metric of that name too.`),
         el("li", {}, (r.by === "fingerprint" ? "If few that you want are among them, change its action in the console from Count to Challenge or CAPTCHA, which people get past, for pages; to Block only for an API's calls, or a fingerprint that is all a bot's." : "If nobody you want is among them, change its action in the console from Count to Block; or to Challenge or CAPTCHA, which people get past, for pages rather than an API's calls."))));
     }
@@ -9282,7 +9302,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     d.sources.forEach((s, k) => {
       const as = (s.as || []).length ? " · as " + s.as.map((a) => `${a.value} ${fmtInt(a.count)}`).join(", ") : "";
       const panel = tracePanel(s.title, `${s.table} · ${fmtInt(s.rows)} ${s.rows === 1 ? "entry" : "entries"} · ${s.first} to ${s.last} UTC${as}`, s.recent.sql);
-      panel.querySelector("h3").prepend(el("i", { class: "swatch pal-" + (k % PALETTE), "aria-hidden": "true" }));
+      panel.querySelector("h3").prepend(el("i", { class: "swatch " + clientColor(d, k), "aria-hidden": "true" }));
       const mix = [["Statuses", s.statuses], ["Paths", s.paths], ["User agents", s.agents]].filter(([, l]) => l && l.length);
       if (mix.length) {
         const dl = el("dl", { class: "record client-mix" });
@@ -9360,6 +9380,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     table.append(body);
     return el("div", { class: "mini-wrap" }, table);
   }
+  // clientColor is the class of the colour of a client's k-th log. With more
+  // logs than colours the last ones share the gray, so that no two others look alike.
+  function clientColor(d, k) {
+    return d.sources.length > PALETTE && k >= PALETTE - 1 ? "pal-rest" : "pal-" + k;
+  }
   // clientTimeline draws each log's entries a bucket, stacked, as bars.
   function clientTimeline(d, width) {
     // As wide as it is shown, so that its letters are as large as the others.
@@ -9382,7 +9407,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         if (!v) return;
         const h = ((H - B - T) * v) / max;
         y -= h;
-        const r = svgEl("rect", { x: (L + i * bw + 0.5).toFixed(1), y: y.toFixed(1), width: Math.max(1, bw - 1).toFixed(1), height: Math.max(1, h).toFixed(1), class: "pal-" + (k % PALETTE) });
+        const r = svgEl("rect", { x: (L + i * bw + 0.5).toFixed(1), y: y.toFixed(1), width: Math.max(1, bw - 1).toFixed(1), height: Math.max(1, h).toFixed(1), class: clientColor(d, k) });
         const tip = svgEl("title");
         tip.textContent = `${fmtWhen(parseTs(d.buckets[i]))} UTC · ${logName(s.table)}: ${fmtInt(v)}`;
         r.append(tip);
@@ -9399,8 +9424,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       t.textContent = d.bucket_seconds >= 86400 ? dayStr(at) : fmtWhen(at, i === 0 || d.bucket_seconds >= 3600);
       svg.append(t);
     }
-    const legend = el("div", { class: "legend client-legend" }, ...d.sources.map((s, k) =>
-      el("span", {}, el("i", { class: "swatch pal-" + (k % PALETTE), "aria-hidden": "true" }), `${logName(s.table)} ${fmtInt(s.rows)}`)));
+    const keys = new Map();
+    d.sources.forEach((s, k) => { const c = clientColor(d, k); keys.set(c, [...(keys.get(c) || []), `${logName(s.table)} ${fmtInt(s.rows)}`]); });
+    const legend = el("div", { class: "legend client-legend" }, ...[...keys].map(([c, logs]) =>
+      el("span", {}, el("i", { class: "swatch " + c, "aria-hidden": "true" }), logs.join(", "))));
     return el("div", { class: "client-chart" }, svg, legend);
   }
   $("client-form").addEventListener("submit", (e) => {

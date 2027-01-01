@@ -44,7 +44,7 @@ are new. Paths and messages that may hold patient data or the like can be
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/images/client.png"><img src="docs/images/client.png" alt="The page of one client: a timeline across five logs, its TLS fingerprint and its GuardDuty findings"></a><br>
+      <a href="docs/images/client.png"><img src="docs/images/client.png" alt="The page of one client: a timeline across ten logs, its TLS fingerprint and its GuardDuty findings"></a><br>
       <b><a href="#everything-about-one-client">Everything about one client</a></b><br>
       One address across every log you have: timeline, fingerprint, findings and requests.
     </td>
@@ -469,7 +469,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `requests<100/10m` | fewer than 100 requests came in during the newest 10 minutes (or `requests>…` for a surge) |
 | `stale>20m` | no new log entry for 20 minutes: traffic stopped, or the logs did |
 | `logins>50/5m` | over 50 [logins failed](#attacks-logins-and-secrets-in-urls) (401, 403 or 429) in the newest 5 minutes, from anyone: password guessing or credential stuffing |
-| `security` | any of the rules below that tell of an attacker, a bot or stolen data does, or of a WAF rule that turns real visitors away, on whatever logs you have: [all of them in one](#all-the-security-alerts-at-once) |
+| `security` | any of the rules below that tell of an attacker, a bot or stolen data does, or of a rule of AWS WAF or Cloudflare that turns real visitors away, on whatever logs you have: [all of them in one](#all-the-security-alerts-at-once) |
 | `suspects` | a new scanner, prober, attacker, fake crawler or client on a [known-bad list](#known-bad-addresses-and-tor-exits) turns up in the newest 15 minutes of logs (`suspects/1h` for an hour) |
 | `exposed` | [a file or page only scanners ask for](#what-got-through-and-who-takes-too-much) (`/.env`, `/.git/config`, `/wp-admin`…) is answered 2xx in the newest 15 minutes of logs |
 | `attacks` | an [attack](#attacks-logins-and-secrets-in-urls) in a URL or user agent is answered 2xx in the newest 15 minutes: it may have worked |
@@ -480,6 +480,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `steady` | a client opens page after page [at an even pace for hours](#slow-steady-bots), in the newest 6 hours (`steady/3h` at the least) |
 | `groups` | clients in one network, or with one user agent, [do together](#groups-acting-together) what is too little to flag of one, in the newest 6 hours |
 | `smuggling` | a client sends requests an ALB marks as [crafted to confuse a server](#request-smuggling), in the newest 15 minutes of logs |
+| `mistaken` | a rule of Cloudflare's [turns away people who look like real visitors](#blocked-by-mistake), in the newest 6 hours (`waf mistaken` for AWS WAF's) |
 | `repeat` | a client is flagged for something serious in the newest hour that was on [2 or more earlier days](#risk-scores-and-repeat-offenders) too |
 | `cameback` | an address you [reported to its network](#when-one-comes-back) attacks again, in the newest hour of any of the logs a report is made from |
 | `blocklist` | an address on a [block list you have](#when-a-blocked-address-gets-in) still gets in, in the newest hour of any of the logs that can tell |
@@ -545,8 +546,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
 - `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`,
-  `groups`, `smuggling`, `repeat`, `cameback`, `blocklist` and `countries` work the same way: each tells
-  once of a client (or a path, a group, a country), names the first three, and
+  `groups`, `smuggling`, `mistaken`, `repeat`, `cameback`, `blocklist` and `countries` work the same way: each tells
+  once of a client (or a path, a group, a rule, a country), names the first three, and
   counts it as new again after a day without it. Give another window after a
   slash (`walking/6h`, `exposed/1h`). A scanner is news every day; these say
   that something was given out, or that it is after you:
@@ -624,8 +625,8 @@ To watch one load balancer or one source, see
 [Rules for a part of the logs](#rules-for-a-part-of-the-logs).
 
 <a id="all-the-security-alerts-at-once"></a>**All the security alerts at once.** `security` turns on every rule that
-tells of an attacker, a bot or stolen data, or of a WAF rule that turns real
-visitors away, for the logs you have:
+tells of an attacker, a bot or stolen data, or of a rule of AWS WAF or Cloudflare that
+turns real visitors away, for the logs you have:
 
 ```bash
 local-athena ./logs --follow --alert '5xx>2%,security'
@@ -636,6 +637,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 | HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins` |
 | Every log a [report](#reporting-a-client-to-its-network) is made from | `cameback` |
 | Every log that shows [whether a block works](#checking-that-a-block-works) | `blocklist` |
+| Cloudflare | `mistaken` too |
 | AWS WAF | `waf rotating`, `waf mistaken` |
 | CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
 | Amazon GuardDuty | `guardduty findings` |
@@ -1604,7 +1606,10 @@ and Log4Shell by hand, one SQL injection answered 200 and one 500. At 13:00
 40 addresses sharing one browser's user agent try three passwords each on
 `/api/login` (credential stuffing; one gets in), and through the day an
 app sends its token in the URL, a report link carries an AWS key, and
-password-reset links carry email addresses. A deploy replaces the targets every day at 13:55
+password-reset links carry email addresses. The logs of nginx, HAProxy, Envoy, Traefik and
+Cloudflare have the same clients, so that **Block…** and **Rate limit…** can be tried on each,
+and Cloudflare's also have a few people whose photo of what they return its managed rules
+[block by mistake](#blocked-by-mistake) at 17:05. A deploy replaces the targets every day at 13:55
 UTC; on the last day, one of the new ones fails from 14:05.
 
 ## Docker
@@ -2301,6 +2306,8 @@ and **SQL** opens its query in the editor. On show are:
 - **Request smuggling**, for ALB logs: requests crafted so that the load
   balancer and the server behind it read them differently. See
   [Request smuggling](#request-smuggling).
+- **Visitors who may be blocked by mistake**, for Cloudflare's logs: its rules that turn away
+  people who do nothing wrong. See [When a rule turns away real visitors](#blocked-by-mistake).
 - **Trap paths** and **Unexpected countries**, once you say which
   [paths nobody would open](#trap-paths) and which
   [countries you serve](#unexpected-countries).
@@ -4142,7 +4149,8 @@ Some bots can't be told from people by who they say they are: they drive a real
 browser, from many or from new addresses. What gives them away is how often they
 ask for one page, such as a login or a search. **Rate limit…**, on **Suspicious
 clients**, **Login abuse**, the paths and the **TLS fingerprints**, works out from your
-logs a limit that normal visitors stay under, and writes the AWS WAF rule for it:
+logs a limit that normal visitors stay under, and writes the rule for it: for AWS WAF, as
+here, or for [nginx, HAProxy, Envoy, Traefik or Cloudflare](#rate-limits-beyond-aws):
 
 ```json
 {
@@ -4169,8 +4177,8 @@ logs a limit that normal visitors stay under, and writes the AWS WAF rule for it
 ```
 
 It opens on the page a limit does something for, or on the one the dashboard is
-filtered to. Pick another page, count over 1, 2, 5 or 10 minutes, or try a limit of
-your own: the figures are what it would have done to the requests in the range.
+filtered to. Pick another page, count over 1, 2, 5 or 10 minutes (or 10 seconds, but not for
+AWS), or try a limit of your own: the figures are what it would have done to the requests in the range.
 
 | Addresses that are | Who |
 |---|---|
@@ -4195,9 +4203,9 @@ less than 10.
 4. If nobody you want is among them, change its action to *Block*, or, for a page
    rather than an API, to *Challenge* or *CAPTCHA*, which people get past.
 
-- It works from the logs of an ALB, of CloudFront (the standard ones) or of AWS WAF:
-  those are what a web ACL goes in front of, with each address and every request. Pick a
-  range with your busiest hours in it, a week if you can.
+- It works from the logs of an ALB, of CloudFront (the standard ones), of AWS WAF, and of nginx,
+  Apache, HAProxy, Envoy, Traefik and Cloudflare: they have each address and every request.
+  Pick a range with your busiest hours in it, a week if you can.
 - WAF logs that keep only what was turned away say nothing of normal visitors. It says
   so; use the load balancer's logs instead.
 - Of the dashboard's filters, only the load balancer (or web ACL, or distribution) and the
@@ -4211,6 +4219,43 @@ less than 10.
 - A page with something that varies in its path, `/orders/{n}` or a
   [route](#route-rules) of yours, gets a pattern: `^/orders/[0-9]+$`. The rule names the
   page as the logs do, also while **Redact** is on, as it has to match it.
+
+#### Rate limits beyond AWS
+
+From the logs of nginx, HAProxy, Envoy, Traefik or Cloudflare, **Rate limit…** writes one for
+the same. **Limit in** picks another, such as nginx from the logs of the load balancer in front of it. The
+page shows the file, and the lines to put in your configuration next to it; for nginx:
+
+```nginx
+map $uri $local_athena_rate_login {
+    default "";
+    "~^/login$" $binary_remote_addr;
+}
+limit_req_zone $local_athena_rate_login zone=local-athena-rate-login:10m rate=2r/m;
+```
+
+| For | What you get | At first |
+|---|---|---|
+| nginx | a file for `/etc/nginx/conf.d/`, and the `limit_req` lines for your `server` | only counts (`limit_req_dry_run`), in nginx's error log |
+| HAProxy | a `stick-table`, and the lines for your `frontend` | only counts: each request over the limit has the limit's name in HAProxy's log |
+| Envoy 1.34 or newer | an HTTP filter in a file that Envoy takes in without a restart | only counts, in Envoy's statistics |
+| Traefik | a middleware for its file provider, and the router that uses it | **turns away at once**: Traefik has no way to only count |
+| Cloudflare | a rate limiting rule, for the dashboard or the API | **acts at once**, with a Managed Challenge, which people's browsers pass; just counting takes an Enterprise plan |
+
+Each comes with its steps: where it goes, how to check it before it is live, how to see whom it
+would have turned away after a few days, and the line that makes it do so. local-athena changes
+none of them itself.
+
+- **Behind a load balancer or a CDN**, every request can seem to come from the one in front, and
+  the limit would be for everybody together. Each says how to have it count the client's address,
+  and if the logs show that it is so here, with how much of them.
+- Several nginx (or HAProxy, Envoy, Traefik) next to each other count each for itself, and
+  Cloudflare counts in each of its data centers by itself.
+- How long Cloudflare may count goes by your plan: 10 seconds on Free, which only blocks, up to
+  a minute on Pro and 10 minutes on Business. A page with something that varies in its path needs a Business
+  plan, or the simpler expression it gives.
+- Apache has no such limit of its own, so from its logs make one for what is in front of it.
+- A page whose path is written with codes (`%20`) gets no file, as these programs see it another way.
 
 #### Counting by fingerprint
 
@@ -5451,8 +5496,9 @@ to read it (`chmod 644`), as the container runs as another user.
 A rule meant for attacks can stop somebody who does nothing wrong: a report they upload is larger
 than a managed rule lets in, or has text in it that looks like an attack. They see an
 error and may never tell you. **Visitors who may be blocked by mistake**, on the
-[AWS WAF board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs), lists the rules that did
-so, with how many visitors, what they were after, and one of them to look at.
+[AWS WAF board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) and on the dashboard
+of Cloudflare's logs, lists the rules that did so, with how many visitors, what they were after, and one
+of them to look at.
 
 A visitor counts as real if all of this is so, over the whole range:
 
@@ -5468,14 +5514,17 @@ hardly anybody else there. Low, it mostly stops others, and these may be what it
 is for.
 
 1. Click the rule to see the requests it blocked, and the address to see what else that
-   visitor did.
+   visitor did. For Cloudflare, a click shows that visitor's requests.
 2. If they are real, change that one rule and not its whole group: in the AWS console, set
    it to *Count* in the rule group's rule overrides, or keep the path out of the group with a
    scope-down statement.
 3. If you set it to *Count*, watch it in *What COUNT rules would block*.
 
-**To be told of it**, watch the [alert](#alerts) `waf mistaken`, which is in
-[`security`](#all-the-security-alerts-at-once) too:
+For Cloudflare, `product` is what of its the rule belongs to. In its dashboard, add an exception for that
+path if that is the managed rules, or make the expression narrower if it is a rule of your own.
+
+**To be told of it**, watch the [alert](#alerts) `waf mistaken`, or for Cloudflare's logs `mistaken`. Both are
+in [`security`](#all-the-security-alerts-at-once) too:
 
 ```bash
 local-athena ./waf-logs --follow --alert 'waf mistaken' --notify env:SLACK_HOOK
@@ -5485,12 +5534,14 @@ It tells of each rule once it turned away three or more such visitors, or five o
 their requests, in the newest 6 hours of logs, and again after a day without it. The
 [digest](#daily-digest) has the same for the whole day, with or without the alert.
 
-- It is a guess from how they behave. AWS WAF's logs don't have what was sent, so they can't
-  tell you that an upload was harmless.
+- It is a guess from how they behave. Neither AWS WAF's logs nor Cloudflare's have what was sent, so
+  they can't tell you that an upload was harmless.
 - Rules that limit how often somebody asks, CAPTCHAs and challenges aren't counted: people
   who meet one can go on in a moment.
-- It needs WAF logs that keep allowed requests too. With only the blocked ones there is nothing
+- It needs logs that keep allowed requests too. With only the blocked ones there is nothing
   to tell a real visitor by, and the list stays empty.
+- Cloudflare's logs need the `Security…` fields in your Logpush job: `SecurityAction`, `SecurityRuleID`,
+  `SecurityRuleDescription`, `SecurityRuleIDs` and `SecuritySources`.
 - With [addresses hidden](#hidden-text-and-addresses) it goes by their labels, and works all the same.
 
 #### Taking addresses off again
@@ -5537,7 +5588,7 @@ local-athena block ./logs --out blocks/
 | `--network 198.51.100.0/24` | the files for those of [a network](#blocking-a-network) that acted, and who else is in it; `--whole` blocks all of it | HTTP logs |
 | `--reported` | the files for the addresses you reported that attacked again | all of the logs |
 | `--bots` | a rule on the fingerprints that look like a bot's; `--fingerprint` names one yourself | AWS WAF's logs |
-| `--rate-limit /login` | a rule on how often one address may ask for the page (`auto` picks one), with `--requests`, `--window` and `--by fingerprint` to choose | ALB, CloudFront or AWS WAF logs |
+| `--rate-limit /login` | a rule on how often one address may ask for the page (`auto` picks one), with `--requests`, `--window` and `--by fingerprint` to choose, for AWS WAF or [what else limits](#rate-limits-beyond-aws) | ALB, CloudFront, AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare logs |
 | `--check FILE` | who on a list you have [still gets through](#checking-that-a-block-works), and why; `-` reads the list from stdin | every log that tells |
 | `--unblock FILE` | who [went quiet](#taking-addresses-off-again), for `--days 30`; `-` reads the list from stdin | all of the logs |
 
@@ -5547,6 +5598,10 @@ local-athena block ./logs --last 7d --filter path=/login --out blocks/
 
 ```bash
 local-athena block ./alb-logs --for nginx --out blocks/
+```
+
+```bash
+local-athena block ./nginx-logs --rate-limit auto --window 1m --out blocks/
 ```
 
 ```bash
@@ -5568,8 +5623,8 @@ aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL \
 ```
 
 `--for nginx`, `haproxy`, `envoy`, `traefik`, `cloudflare` or `aws` says
-[what blocks](#nginx-haproxy-envoy-traefik-and-cloudflare). Without it, the logs of the first five
-get a list for the same, and all others one for AWS.
+[what blocks](#nginx-haproxy-envoy-traefik-and-cloudflare), or limits. Without it, the logs of the first five
+get a list or a limit for the same, and all others one for AWS.
 
 With `--out` the files for AWS come with those for [Terraform](#with-terraform). `--scope cloudfront` or
 `--scope regional` says what the AWS WAF files are for, where the logs don't.
@@ -5579,7 +5634,7 @@ otherwise. What it would have done, what to know first and the commands to run g
 stderr, so stdout has only the addresses (for `--check`, those that get through), the rule
 or the names of the files;
 `--format json` has all of it. It changes nothing, in AWS or elsewhere, and rules for AWS WAF
-only count until you change them there. The evidence has paths in it as the logs do, so the files are yours
+only count until you change them there; so do rate limits, but for Traefik's and Cloudflare's. The evidence has paths in it as the logs do, so the files are yours
 alone to read, unless the folder is shared as below.
 
 With Docker, the addresses or the rule are easiest:

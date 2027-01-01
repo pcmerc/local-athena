@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -37,10 +38,19 @@ func TestHideStrictMessages(t *testing.T) {
 	if !strings.Contains(plain, who) {
 		t.Fatal("the marker isn't in the logs")
 	}
-	for _, s := range []string{who, "MRN-4711", " 4711", ":4711", "1971-03-11"} {
+	for _, s := range []string{who, "1971-03-11"} {
 		if strings.Contains(text, s) {
 			t.Errorf("%s: %.300s", s, lineWith(text, s))
 		}
+	}
+	// The number as it is written above: clients' ports and request IDs can
+	// have its digits in them.
+	number := regexp.MustCompile(`.{0,60}(MRN-|[ :])4711\b.{0,60}`)
+	if got := number.FindAllString(plain, -1); len(got) < 3 {
+		t.Fatalf("the number isn't in the logs: %q", got)
+	}
+	if got := number.FindString(text); got != "" {
+		t.Errorf("4711: %s", got)
 	}
 	for _, s := range []string{"no record of {hidden}", "a line of {hidden}", "Task timed out after {hidden} seconds", "is not authorized to perform this operation"} {
 		if !strings.Contains(text, s) {

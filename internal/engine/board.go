@@ -847,7 +847,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	if b.kind == "waf" {
 		queries["fingerprints"] = q(e.fingerprintsPanel())
-		queries["mistaken"] = q(e.mistakenPanel())
+		queries["mistaken"] = q(e.mistakenPanel(mistakenBy["waf"]))
 	}
 	if hasFindings(b.kind) {
 		queries["clients"] = q(e.guardSeen(src["clients"], inRange))

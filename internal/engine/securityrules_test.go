@@ -79,7 +79,7 @@ func TestParseSecurity(t *testing.T) {
 }
 
 func TestExpandSecurity(t *testing.T) {
-	const http = "suspects, exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, repeat, cameback, blocklist, countries, countries:logins"
+	const http = "suspects, exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, repeat, cameback, blocklist, countries, countries:logins"
 	const boards = "waf rotating, waf mistaken, cloudtrail findings, cloudtrail newplaces, guardduty findings, securityhub findings, vpc scans, vpc knownbad>0, tgw scans, tgw knownbad>0, netfw scans, netfw knownbad>0, resolver tunnels, resolver knownbad>0"
 	all := Options{EventsPath: "events.json", BlockedPath: "blocklist.json", TrapPaths: []string{"/old-admin/*"}, Countries: []string{"US"}, GeoIP: testGeoDB(t), IPRanges: badListsFixture(t, false)}
 	for _, c := range []struct {
@@ -92,14 +92,14 @@ func TestExpandSecurity(t *testing.T) {
 		{[]string{"security"}, all, http + ", " + boards, ""},
 		{[]string{"5xx>2%", "security", "stale>20m", "security"}, all, "5xx>2%, " + http + ", " + boards + ", stale>20m", ""},
 		{[]string{"-countries", "security", "-vpc", "-knownbad", "-netfw scans", "-suspects"}, all,
-			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, repeat, cameback, blocklist, waf rotating, waf mistaken, cloudtrail findings, cloudtrail newplaces, guardduty findings, securityhub findings, tgw scans, resolver tunnels", ""},
+			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, repeat, cameback, blocklist, waf rotating, waf mistaken, cloudtrail findings, cloudtrail newplaces, guardduty findings, securityhub findings, tgw scans, resolver tunnels", ""},
 		// A rule given besides is used in place of its own.
 		{[]string{"security", "walking/6h", "vpc scans:inside", "cloudtrail newplaces:countries", "vpc knownbad>10", "countries:logins/6h", "-tgw", "-netfw", "-resolver"}, all,
-			"suspects, exposed, attacks, guessed, bulk, traps, steady, groups, smuggling, repeat, cameback, blocklist, countries, waf rotating, waf mistaken, cloudtrail findings, guardduty findings, securityhub findings, walking/6h, vpc scans:inside, cloudtrail newplaces:countries, vpc knownbad>10, countries:logins/6h", ""},
+			"suspects, exposed, attacks, guessed, bulk, traps, steady, groups, smuggling, mistaken, repeat, cameback, blocklist, countries, waf rotating, waf mistaken, cloudtrail findings, guardduty findings, securityhub findings, walking/6h, vpc scans:inside, cloudtrail newplaces:countries, vpc knownbad>10, countries:logins/6h", ""},
 		// One for a part of the logs isn't.
 		{[]string{"security", "vpc tag=web scans", "-tgw", "-netfw", "-resolver", "-cloudtrail"}, all, http + ", waf rotating, waf mistaken, guardduty findings, securityhub findings, vpc scans, vpc knownbad>0, vpc tag=web scans", ""},
 		// Without the settings and lists some need.
-		{[]string{"security"}, Options{Lazy: true}, "suspects, exposed, attacks, guessed, walking, bulk, steady, groups, smuggling, waf rotating, waf mistaken, cloudtrail findings, guardduty findings, securityhub findings, vpc scans, tgw scans, netfw scans, resolver tunnels",
+		{[]string{"security"}, Options{Lazy: true}, "suspects, exposed, attacks, guessed, walking, bulk, steady, groups, smuggling, mistaken, waf rotating, waf mistaken, cloudtrail findings, guardduty findings, securityhub findings, vpc scans, tgw scans, netfw scans, resolver tunnels",
 			"traps, repeat, cameback, blocklist, countries, countries:logins, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0"},
 	} {
 		o := c.o

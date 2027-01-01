@@ -80,7 +80,7 @@ func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 			who, action, rule, ruleType = 500+n, "ALLOW", "Default_Action", "REGULAR"
 			q = request{verb: "GET", path: senderPages[k%len(senderPages)], agent: agents[n%2]}
 			if k == senderFirst || k == senderFirst+1 && n%2 == 0 {
-				q.verb, q.path = "POST", "/returns/photo"
+				q.verb, q.path = "POST", senderPhoto
 				action, rule, ruleType = "BLOCK", "AWS-AWSManagedRulesCommonRuleSet", "MANAGED_RULE_GROUP"
 				labels = `,"labels":[{"name":"awswaf:managed:aws:core-rule-set:SizeRestrictions_Body"}]`
 				groups = `{"ruleGroupId":"AWS#AWSManagedRulesCommonRuleSet","terminatingRule":{"ruleId":"SizeRestrictions_BODY","action":"BLOCK"},"nonTerminatingMatchingRules":[],"excludedRules":null}`
@@ -94,9 +94,14 @@ func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 			who, action, rule, ruleType = 100+n%readerIPs, "ALLOW", "Default_Action", "REGULAR"
 			q = request{verb: "GET", path: fmt.Sprintf("/api/search?q=shoes&page=%d", n+1), agent: []string{agents[1], agents[0], firefoxAgent}[n%3], tls: readerTLS}
 		}
-		q.client = fmt.Sprintf("198.%d.%d.%d", 18+who/256, who%256, 1+who*37%250)
+		q.client = manyIP(who)
 		return wafJSON(r, at[i], q, countries[who%len(countries)], action, rule, ruleType, labels, groups, fmt.Sprintf("1-%08x-%024x", at[i].Unix(), r.Uint64()))
 	}
+}
+
+// manyIP is the address of one of many, by number.
+func manyIP(who int) string {
+	return fmt.Sprintf("198.%d.%d.%d", 18+who/256, who%256, 1+who*37%250)
 }
 
 // intruders are the formats that have it, and the lines: when each is of,
