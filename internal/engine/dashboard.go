@@ -857,7 +857,7 @@ type PanelUpdate struct {
 // listPanels are the dashboard's lists, in the order the page shows them.
 // A stream sends them after the figures and charts.
 var listPanels = []string{"changes", "app_errors", "errors", "paths", "targets", "slow_paths", "time_paths", "new_paths",
-	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "offenders", "got_in", "smuggling", "traps", "together", "walks", "bulk", "steady", "abroad", "attacks", "logins", "url_secrets",
+	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "offenders", "got_in", "smuggling", "traps", "together", "walks", "bulk", "steady", "abroad", "attacks", "logins", "mistaken", "url_secrets",
 	"tls", "tls_policy", "tls_clients", "requests"}
 
 // listWorkers: how many lists a stream runs at once. Each query uses every
@@ -1300,6 +1300,9 @@ LIMIT 10`)
 	queries["got_in"] = q(gotInSQL(spec, e.loginSQL(tbl), taking))
 	if smuggleSQL(spec) != "" {
 		queries["smuggling"] = q(smugglingSQL(spec, taking) + top(smugglingOrder, takingLimit))
+	}
+	if l := mistakenLogOf(tbl); l != nil {
+		queries["mistaken"] = q(e.mistakenPanel(l))
 	}
 	queries["walks"] = q(walksSQL(taking) + top(walksOrder, takingLimit))
 	queries["bulk"] = q(bulkSQL(taking) + top(bulkOrder, takingLimit))

@@ -39,9 +39,10 @@ One of these at a time:
   --reported          the addresses you reported that attacked again since
   --bots              a WAF rule on the TLS fingerprints of bots that change
                       address, from the WAF's logs; --fingerprint picks which
-  --rate-limit PAGE   a WAF rule on how often one address may ask for a page,
-                      worked out from what normal ones do; auto picks the page
-                      that suspicious clients ask for most
+  --rate-limit PAGE   a limit on how often one address may ask for a page,
+                      worked out from what normal ones do, for AWS WAF or what
+                      --for says; auto picks the page that suspicious clients
+                      ask for most
   --check FILE        whether a block list you have works: who on it still gets
                       through, and what let them in
   --unblock FILE      which addresses on it weren't seen for 30 days (--days),
@@ -62,10 +63,11 @@ or - for stdin:
 The addresses, or the rule, go to stdout, and all else to stderr. --out names
 a folder for the files, with the evidence and the scripts, which show the
 change and ask before they make it; only you can read a new one, as the
-evidence has what the logs do, such as paths. The rules only count, and turn
-nobody away, until you change them in AWS. What is for AWS comes for Terraform
-too, for those who have their web ACL or firewall in it: use that instead of
-the scripts.
+evidence has what the logs do, such as paths. Rules only count, and turn
+nobody away, until you change them, but for a rate limit in Traefik, which
+can't only count, and in Cloudflare, where it takes an Enterprise plan. What is
+for AWS comes for Terraform too, for those who have their web ACL or firewall
+in it: use that instead of the scripts.
 The files for AWS WAF are for CloudFront where the logs are its, and for load
 balancers where not, unless --scope says.
 
@@ -82,6 +84,7 @@ Examples:
   local-athena block ./flow-logs --scanners --last 7d --out blocks/
   local-athena block ./waf-logs --bots > rule.json
   local-athena block ./logs --rate-limit /login --last 7d --out blocks/
+  local-athena block ./nginx-logs --rate-limit auto --window 1m --out blocks/
   aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL | local-athena block ./logs --check - --last 1h
   aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL | local-athena block ./logs --unblock - --days 30 --out blocks/
 
@@ -97,9 +100,9 @@ func (c *cli) blockFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.blockReported, "reported", false, "the addresses that were reported (local-athena abuse, or Report… on the page) and attacked again since")
 	fs.BoolVar(&c.blockBots, "bots", false, "a WAF rule that counts the requests with a bot's TLS fingerprint, from the WAF's logs")
 	fs.Var(&c.blockPrints, "fingerprint", "with --bots: this JA4 or JA3 `fingerprint`, instead of those that look like a bot; repeatable")
-	fs.StringVar(&c.ratePage, "rate-limit", "", "a WAF rule that counts who asks for this `page` too often, such as /login; auto for the one suspicious clients ask for most")
+	fs.StringVar(&c.ratePage, "rate-limit", "", "a limit on how often one address may ask for this `page`, such as /login; auto for the one suspicious clients ask for most")
 	fs.Int64Var(&c.rateRequests, "requests", 0, "with --rate-limit: the most requests in the window (default: worked out from the logs)")
-	fs.StringVar(&c.rateWindow, "window", "", "with --rate-limit: how `long` it counts over, 1m, 2m, 5m or 10m (default 5m)")
+	fs.StringVar(&c.rateWindow, "window", "", "with --rate-limit: how `long` it counts over, 1m, 2m, 5m or 10m, or 10s for what isn't AWS's (default 5m; for Cloudflare 1m)")
 	fs.StringVar(&c.rateBy, "by", "", "with --rate-limit: count by address (the default) or, in the WAF's logs, by `what`: fingerprint")
 	fs.StringVar(&c.blockNet, "network", "", "those in this `network`, such as 198.51.100.0/24, that acted together, and who else in it visits")
 	fs.BoolVar(&c.blockWhole, "whole", false, "with --network: block all of it")
@@ -187,8 +190,8 @@ func checkBlock(c *cli, in io.Reader) error {
 		switch {
 		case !slices.Contains(engine.BlockFors, c.blockFor):
 			return fmt.Errorf("--for %q: give one of %s", c.blockFor, strings.Join(engine.BlockFors, ", "))
-		case what != blockSuspects && what != blockNet && what != blockReported:
-			return errors.New("--for is for lists of addresses that made requests: the suspicious clients, --network and --reported; the others are for AWS, and --check and --unblock see it from the list")
+		case what != blockSuspects && what != blockNet && what != blockReported && what != blockRate:
+			return errors.New("--for is for a rate limit and lists of addresses that made requests: the suspicious clients, --network and --reported; the others are for AWS, and --check and --unblock see it from the list")
 		case c.blockScope != "" && c.blockFor != "aws":
 			return errors.New("--scope is for AWS WAF's IP sets: leave it out, or --for")
 		}
@@ -271,8 +274,11 @@ func rateRequest(c cli) (req engine.RateLimitRequest, err error) {
 	}
 	if c.rateWindow != "" {
 		d, err := parseAge(c.rateWindow)
-		if req.Window = int(d / time.Second); err != nil || !slices.Contains(engine.RateWindows, req.Window) {
-			return req, fmt.Errorf("--window %q: AWS WAF counts over 1m, 2m, 5m or 10m", c.rateWindow)
+		if req.Window = int(d / time.Second); err != nil || !slices.Contains(engine.RateWindowsOf(c.blockFor), req.Window) {
+			if c.blockFor == "aws" {
+				return req, fmt.Errorf("--window %q: AWS WAF counts over 1m, 2m, 5m or 10m", c.rateWindow)
+			}
+			return req, fmt.Errorf("--window %q: a limit counts over 1m, 2m, 5m or 10m, or over 10s for what isn't AWS's", c.rateWindow)
 		}
 	}
 	switch req.By = strings.ToLower(strings.TrimSpace(c.rateBy)); req.By {
@@ -280,6 +286,7 @@ func rateRequest(c cli) (req engine.RateLimitRequest, err error) {
 	default:
 		return req, errors.New("--by: give address or fingerprint")
 	}
+	req.For = c.blockFor
 	if req.Limit = c.rateRequests; req.Limit < 0 {
 		return req, errors.New("--requests: give a number of requests")
 	}
@@ -297,7 +304,7 @@ func blockTable(e *engine.Engine, what string, c cli) (string, error) {
 	case blockBots:
 		can, from = t.WAF, "AWS WAF's logs"
 	case blockRate:
-		can, from = t.Pages, "the logs of an ALB, of CloudFront or of AWS WAF"
+		can, from = t.Pages, "the logs of an ALB, CloudFront, AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare"
 	}
 	if asked := c.reportTables(); len(asked) > 0 {
 		i := slices.IndexFunc(can, func(x string) bool { return strings.EqualFold(x, asked[0]) })
@@ -586,10 +593,21 @@ func (c cli) putFiles(w io.Writer, lines []string, files []engine.BlocklistFile,
 	if len(old) > 0 {
 		eprintf("note: from an earlier run, and not for these addresses: %s\n", strings.Join(old, ", "))
 	}
+	putSteps("Nothing is blocked or changed yet. Look at the evidence, and then, in "+termsafe.Line(c.replayOut)+":", steps, notes)
+	return nil
+}
+
+// putSteps prints what to do with files, after what it says first, and what to
+// know about them.
+func putSteps(first string, steps []engine.BlockStep, notes []string) {
 	if len(steps) > 0 {
-		eprintf("\nNothing is blocked or changed yet. Look at the evidence, and then, in %s:\n", termsafe.Line(c.replayOut))
+		eprintf("\n%s\n", first)
 		for _, s := range steps {
-			eprintf("  %s:\n", termsafe.Line(s.What))
+			end := ":"
+			if len(s.Run) == 0 {
+				end = "."
+			}
+			eprintf("  %s%s\n", termsafe.Line(s.What), end)
 			for _, r := range s.Run {
 				eprintf("    %s\n", termsafe.Line(r))
 			}
@@ -599,7 +617,6 @@ func (c cli) putFiles(w io.Writer, lines []string, files []engine.BlocklistFile,
 	for _, n := range notes {
 		eprintf("- %s\n", termsafe.Line(n))
 	}
-	return nil
 }
 
 // saveFiles writes files to --out's folder, only for this user to read, and
@@ -621,11 +638,14 @@ func (c cli) saveFiles(w io.Writer, files []engine.BlocklistFile) error {
 	return nil
 }
 
-// putRule prints a rule, or writes it and the same for Terraform to --out's
-// folder.
+// putRule prints a rule, or writes it, and the same for Terraform if it is for
+// AWS, to --out's folder.
 func (c cli) putRule(w io.Writer, f, tf *engine.BlocklistFile) error {
 	if c.replayOut != "" {
-		files := []engine.BlocklistFile{*f, *tf}
+		files := []engine.BlocklistFile{*f}
+		if tf != nil {
+			files = append(files, *tf)
+		}
 		for i := range files {
 			files[i].What = strings.ToUpper(files[i].What[:1]) + files[i].What[1:]
 		}
@@ -811,7 +831,11 @@ func (c cli) putRate(w io.Writer, r *engine.RateLimit) error {
 	} else if c.rateRequests == 0 {
 		how = "only a start, as nobody normal asked for this page"
 	}
-	eprintf("%s requests in %s from %s, %s, for %s (%s in %s):\n", humanInt(r.Limit), plural(r.Window/60, "minute"), who, how, termsafe.Line(r.Page), humanRequests(r.Pages[page].Requests), in)
+	span := plural(r.Window/60, "minute")
+	if r.Window%60 != 0 {
+		span = plural(r.Window, "second")
+	}
+	eprintf("%s in %s from %s, %s, for %s (%s in %s):\n", humanRequests(r.Limit), span, who, how, termsafe.Line(r.Page), humanRequests(r.Pages[page].Requests), in)
 	apart := "far above the others"
 	if prints {
 		apart = "in a burst"
@@ -834,7 +858,8 @@ func (c cli) putRate(w io.Writer, r *engine.RateLimit) error {
 			eprintf("- "+format+"\n", a...)
 		}
 	}
-	note(r.Stopped, "The WAF turned away every request for this page in this range: these figures aren't what visitors do when they are let in.")
+	aws := r.For == "aws"
+	note(r.Stopped, map[bool]string{true: "Cloudflare", false: "The WAF"}[r.WhereWhat == "host"]+" turned away every request for this page in this range: these figures aren't what visitors do when they are let in.")
 	few := r.Normal.Addresses < 50
 	if prints {
 		few = r.NormalPrints == 0
@@ -847,11 +872,13 @@ func (c cli) putRate(w io.Writer, r *engine.RateLimit) error {
 	note(prints && r.NoPrint > 0, "%s had no fingerprint in the logs, as over plain HTTP: the rule doesn't count those.", humanRequests(r.NoPrint))
 	note(prints && r.Print == "JA3", "These logs have no JA4 fingerprints, only JA3, and Chrome's JA3 is different for each connection: a limit on it does nothing about a bot that drives Chrome.")
 	note(r.CDN >= 10, "%d%% of the requests came from CloudFront's own addresses, which many visitors share: use CloudFront's logs, and put the rule in the web ACL of the distribution.", r.CDN)
-	note(len(r.Where) > 1, "The figures are of several together, and a rule counts for the web ACL it is in: --filter group=NAME narrows them to one %s.", r.WhereWhat)
+	note(aws && len(r.Where) > 1, "The figures are of several together, and a rule counts for the web ACL it is in: --filter group=NAME narrows them to one %s.", r.WhereWhat)
 	if prints {
 		note(true, "Many of your visitors share a fingerprint, and more visitors make more requests with it: work the limit out again as your traffic grows.")
-	} else {
+	} else if aws {
 		note(true, "People in one office, or on one mobile network, share an address, and AWS counts roughly: look at what the rule counted before you let it block.")
+	} else {
+		note(true, "People in one office, or on one mobile network, share an address.")
 	}
 	if r.File == nil {
 		return errors.New("there is no rule for it: " + termsafe.Line(r.NoFile))
@@ -859,12 +886,20 @@ func (c cli) putRate(w io.Writer, r *engine.RateLimit) error {
 	if err := c.putRule(w, r.File, r.Terraform); err != nil {
 		return err
 	}
-	of := "of the " + r.WhereWhat + " " + blockWhere(r.Where)
-	if r.WhereWhat == "web ACL" {
-		of = "the requests came to, " + blockWhere(r.Where)
+	if !aws {
+		how := "It only counts at first, and nothing is changed yet"
+		if !r.Counts {
+			how = "Nothing is changed yet. " + r.Counter + " doesn't only count: it turns away from the start"
+		}
+		putSteps(how+". In the folder with the file:", r.Steps, r.Notes)
+		return nil
 	}
-	if len(r.Where) == 0 {
+	of := "of the " + r.WhereWhat + " " + blockWhere(r.Where)
+	switch {
+	case len(r.Where) == 0 || r.WhereWhat == "host" || r.WhereWhat == "frontend":
 		of = "in front of it"
+	case r.WhereWhat == "web ACL":
+		of = "the requests came to, " + blockWhere(r.Where)
 	}
 	last := "If nobody you want is among them, change its action from Count to Block; or to Challenge or CAPTCHA, which people get past, for pages rather than an API's calls."
 	if prints {

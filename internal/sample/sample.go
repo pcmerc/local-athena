@@ -236,7 +236,8 @@ type Options struct {
 	// a burst, and clients that walk through the orders or take far more
 	// data than the others. The scanning tool comes by on the days before
 	// too, for a minute. The network's logs get a server that was broken
-	// into, and CloudTrail's an access key used from elsewhere.
+	// into, and CloudTrail's an access key used from elsewhere. Nginx's, the
+	// proxies' and Cloudflare's get the same clients as the ALB's.
 	Scanners bool
 }
 
@@ -427,6 +428,13 @@ func Write(dir string, o Options) ([]string, error) {
 				}
 				written = append(written, p)
 			}
+			if o.Scanners && visitors[format] != nil {
+				p, err := writeVisitors(dir, format, rand.New(rand.NewSource(o.Seed+200+int64(d))), day, o.FilesPerDay, d == o.Days-1)
+				if err != nil {
+					return written, err
+				}
+				written = append(written, p)
+			}
 			if o.Scanners && d == o.Days-1 {
 				p, err := writeIntruder(dir, format, rand.New(rand.NewSource(o.Seed+8)), day, o.FilesPerDay)
 				if err != nil {
@@ -528,18 +536,26 @@ type req struct {
 // writeEarlier writes what the scanner asked for on a day before the last:
 // it comes back every day.
 func writeEarlier(dir string, r *rand.Rand, day time.Time, files int) (string, error) {
-	var reqs []req
+	return writeReqs(dir, r, day, files, earlier(r, day))
+}
+
+func earlier(r *rand.Rand, day time.Time) (reqs []req) {
 	for i := range 6 {
 		reqs = append(reqs, req{at: day.Add(scannerAt + time.Duration(r.Intn(3600)+i*9)*time.Second), client: scannerIP, verb: "GET",
 			path: probes[(i+day.Day())%len(probes)], agent: scannerUA, status: "404"})
 	}
-	return writeReqs(dir, r, day, files, reqs)
+	return reqs
 }
 
 // writeScanners writes the suspicious clients' requests as one more ALB log
 // file for day.
 func writeScanners(dir string, r *rand.Rand, day time.Time, files int) (string, error) {
-	var reqs []req
+	return writeReqs(dir, r, day, files, suspicious(r, day))
+}
+
+// suspicious are the requests of the clients Write adds with Scanners, and of
+// some more that come with them.
+func suspicious(r *rand.Rand, day time.Time) (reqs []req) {
 	for i := 0; i < 3*len(probes); i++ { // three passes over the probes, in three minutes
 		status := "404"
 		if r.Intn(5) == 0 {
@@ -637,7 +653,7 @@ func writeScanners(dir string, r *rand.Rand, day time.Time, files int) (string, 
 	}
 	// Odd in a way that harms nobody: some software sends no better.
 	reqs = append(reqs, req{at: day.Add(14 * time.Hour), client: "10.0.5.21", verb: "GET", path: "/products", agent: "curl/8.7.1", status: "200", class: "Acceptable", reason: "GetHeadZeroContentLength"})
-	return writeReqs(dir, r, day, files, reqs)
+	return reqs
 }
 
 // writeReqs writes requests as one more ALB log file for day.

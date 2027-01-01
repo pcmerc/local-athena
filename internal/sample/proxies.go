@@ -17,7 +17,7 @@ func init() {
 	layouts["haproxy"] = layout{gzip: true,
 		// rsyslog's file, rotated hourly.
 		path: func(r *rand.Rand, day, start time.Time, i int) string {
-			return filepath.Join("haproxy", fmt.Sprintf("lb-%d", 1+i%2), "haproxy.log-"+start.Format("2006010215")+".gz")
+			return filepath.Join("haproxy", fmt.Sprintf("lb-%d", 1+i%2), "haproxy.log-"+hourly(start)+".gz")
 		},
 		line: haproxyLine,
 	}
@@ -30,7 +30,7 @@ func init() {
 	}
 	layouts["traefik"] = layout{gzip: true,
 		path: func(r *rand.Rand, day, start time.Time, i int) string {
-			return filepath.Join("traefik", "access.log-"+start.Format("2006010215")+".gz")
+			return filepath.Join("traefik", "access.log-"+hourly(start)+".gz")
 		},
 		line: traefikLine,
 	}
@@ -51,7 +51,10 @@ func jsonString(s string) string {
 // haproxyLine: on the incident the failing server refuses connections
 // (HAProxy's own 503 after its retries, SC) or times out (504, sH).
 func haproxyLine(r *rand.Rand, ts time.Time, incident bool) string {
-	q := newRequest(r, ts, incident)
+	return haproxyEntry(r, newRequest(r, ts, incident))
+}
+
+func haproxyEntry(r *rand.Rand, q request) string {
 	tr, tw, tc, tres, server, term, status := r.Intn(3), 0, 1+r.Intn(2), 0, "web-"+q.target[strings.LastIndex(q.target, ".")+1:], "----", q.status
 	retries := 0
 	switch {
@@ -72,13 +75,19 @@ func haproxyLine(r *rand.Rand, ts time.Time, incident bool) string {
 	return fmt.Sprintf(`%s lb-1 haproxy[812]: %s:%d [%s] https-in~ shop/%s %d/%d/%d/%d/%d %d %d - - %s %d/%d/%d/%d/%d 0/0 {shop.example.com|%s} "%s %s HTTP/1.1" 0/0/0/0/0 shop.example.com/%s/%s`,
 		q.ts.UTC().Format(time.Stamp), q.client, 1024+r.Intn(64512), q.ts.UTC().Format("02/Jan/2006:15:04:05.000"), server,
 		tr, tw, tc, tres, ta, status, q.bytes, term, 40+r.Intn(20), 40+r.Intn(20), 30+r.Intn(10), 10+r.Intn(5), retries,
-		q.agent, q.verb, q.path, proto, cipher)
+		haproxyHeader.Replace(q.agent), q.verb, q.path, proto, cipher)
 }
+
+// haproxyHeader writes what parts the headers in HAProxy's log as it does.
+var haproxyHeader = strings.NewReplacer("{", "#7B", "|", "#7C", "}", "#7D")
 
 // envoyLine: Istio's text format behind Kubernetes' CRI prefix. On the
 // incident the failing pod resets connections (UF) or times out (UT).
 func envoyLine(r *rand.Rand, ts time.Time, incident bool) string {
-	q := newRequest(r, ts, incident)
+	return envoyEntry(r, newRequest(r, ts, incident))
+}
+
+func envoyEntry(r *rand.Rand, q request) string {
 	flags, details, uhost, ust, duration := "-", "via_upstream", q.target+":8080", "-", 1
 	failure := "-"
 	switch {
@@ -102,7 +111,10 @@ func envoyLine(r *rand.Rand, ts time.Time, incident bool) string {
 // traefikLine: Traefik's JSON with the user agent kept. On the incident
 // the failing server's 502s and 504s are Traefik's own.
 func traefikLine(r *rand.Rand, ts time.Time, incident bool) string {
-	q := newRequest(r, ts, incident)
+	return traefikEntry(r, newRequest(r, ts, incident))
+}
+
+func traefikEntry(r *rand.Rand, q request) string {
 	origin, originNS, duration := fmt.Sprintf(`"OriginStatus":%d,`, q.backend), int64(q.latency*1e9), int64(q.latency*1e9)+300000
 	switch {
 	case q.backend != 0:
@@ -124,16 +136,29 @@ func traefikLine(r *rand.Rand, ts time.Time, incident bool) string {
 		start.Format(time.RFC3339Nano), jsonString(q.agent), q.ts.UTC().Format(time.RFC3339))
 }
 
-var colos = []string{"IAD", "FRA", "NRT", "SJC", "LHR"}
+var (
+	colos = []string{"IAD", "FRA", "NRT", "SJC", "LHR"}
+	asns  = []int{7922, 3320, 16509, 4134}
+)
+
+// A cfRule is a rule of Cloudflare's that turned a request away.
+type cfRule struct{ id, name, source string }
 
 // cloudflareLine: a Logpush http_requests entry. Static files are mostly
 // cache hits; on the incident the failing origin refuses connections
 // (Cloudflare's 521) or doesn't answer in 100 seconds (524).
 func cloudflareLine(r *rand.Rand, ts time.Time, incident bool) string {
-	q := newRequest(r, ts, incident)
+	return cloudflareEntry(r, newRequest(r, ts, incident))
+}
+
+func cloudflareEntry(r *rand.Rand, q request) string {
 	cache, originStatus, originMS, edgeMS := "dynamic", q.backend, int(q.latency*1000), int(q.latency*1000)+8
-	action := "unknown"
+	action, sec := "unknown", ""
 	switch {
+	case q.rule != nil:
+		q.status, cache, originStatus, originMS, edgeMS, action = 403, "unknown", 0, 0, 1, "block"
+		sec = fmt.Sprintf(`"SecurityActions":["block"],"SecurityRuleDescription":"%s","SecurityRuleID":"%s","SecurityRuleIDs":["%s"],"SecuritySources":["%s"],`, q.rule.name, q.rule.id, q.rule.id, q.rule.source)
+	case q.visitor:
 	case q.backend == 0 && q.status == 504: // Cloudflare's 100 seconds ran out
 		q.status, originStatus, originMS, edgeMS = 524, 0, 100000, 100005
 	case q.backend == 0 && q.status == 502: // the origin refused the connection
@@ -145,14 +170,23 @@ func cloudflareLine(r *rand.Rand, ts time.Time, incident bool) string {
 	}
 	cipher, proto := tlsFor(q.client)
 	start := q.ts.UTC().Add(-time.Duration(edgeMS) * time.Millisecond)
-	uri := q.path
+	asn, country, uri := 0, "", q.path
+	if q.visitor { // who comes from one place each
+		n := 0
+		for _, c := range []byte(q.client) {
+			n += int(c)
+		}
+		asn, country = asns[n%len(asns)], countries[n%len(countries)]
+	} else {
+		asn, country = pick(r, asns), pick(r, countries)
+	}
 	p, _, _ := strings.Cut(uri, "?")
 	origin := `"OriginIP":"",`
 	if originStatus != 0 || q.status == 521 || q.status == 524 {
 		origin = fmt.Sprintf(`"OriginIP":"%s",`, "198.51.100."+q.target[strings.LastIndex(q.target, ".")+1:])
 	}
-	return fmt.Sprintf(`{"CacheCacheStatus":"%s","ClientASN":%d,"ClientCountry":"%s","ClientDeviceType":"desktop","ClientIP":"%s","ClientRequestHost":"shop.example.com","ClientRequestMethod":"%s","ClientRequestPath":%s,"ClientRequestProtocol":"HTTP/2","ClientRequestScheme":"https","ClientRequestURI":%s,"ClientRequestUserAgent":%s,"ClientSSLCipher":"%s","ClientSSLProtocol":"%s","EdgeColoCode":"%s","EdgeEndTimestamp":"%s","EdgeResponseBodyBytes":%d,"EdgeResponseBytes":%d,"EdgeResponseStatus":%d,"EdgeStartTimestamp":"%s","EdgeTimeToFirstByteMs":%d,%s"OriginResponseDurationMs":%d,"OriginResponseStatus":%d,"RayID":"%016x","SecurityAction":"%s","ZoneName":"example.com"}`,
-		cache, pick(r, []int{7922, 3320, 16509, 4134}), strings.ToLower(pick(r, countries)), q.client, q.verb, jsonString(p), jsonString(uri), jsonString(q.agent),
+	return fmt.Sprintf(`{"CacheCacheStatus":"%s","ClientASN":%d,"ClientCountry":"%s","ClientDeviceType":"desktop","ClientIP":"%s","ClientRequestHost":"shop.example.com","ClientRequestMethod":"%s","ClientRequestPath":%s,"ClientRequestProtocol":"HTTP/2","ClientRequestScheme":"https","ClientRequestURI":%s,"ClientRequestUserAgent":%s,"ClientSSLCipher":"%s","ClientSSLProtocol":"%s","EdgeColoCode":"%s","EdgeEndTimestamp":"%s","EdgeResponseBodyBytes":%d,"EdgeResponseBytes":%d,"EdgeResponseStatus":%d,"EdgeStartTimestamp":"%s","EdgeTimeToFirstByteMs":%d,%s"OriginResponseDurationMs":%d,"OriginResponseStatus":%d,"RayID":"%016x","SecurityAction":"%s",%s"ZoneName":"example.com"}`,
+		cache, asn, strings.ToLower(country), q.client, q.verb, jsonString(p), jsonString(uri), jsonString(q.agent),
 		cipher, proto, pick(r, colos), q.ts.UTC().Format("2006-01-02T15:04:05.000Z"), q.bytes, q.bytes+350, q.status,
-		start.Format("2006-01-02T15:04:05.000Z"), max(1, edgeMS-1), origin, originMS, originStatus, r.Uint64()>>1, action)
+		start.Format("2006-01-02T15:04:05.000Z"), max(1, edgeMS-1), origin, originMS, originStatus, r.Uint64()>>1, action, sec)
 }

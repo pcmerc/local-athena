@@ -21,7 +21,8 @@ import (
 //	                a domain whose names look like data sent out in them
 //	cloudtrail newplaces (newplaces.go)
 //	waf rotating    a bot that changes address (fingerprints.go)
-//	waf mistaken    a WAF rule that turns real visitors away (mistaken.go)
+//	waf mistaken    a WAF rule that turns real visitors away (mistaken.go);
+//	                of Cloudflare's logs, which are HTTP ones, just mistaken
 
 // boardCaughtRe is one of these rules, after its kind.
 var boardCaughtRe = regexp.MustCompile(`(?i)^\s*(scans(?::inside)?|tunnels|newplaces(?::countries)?|rotating|mistaken)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)

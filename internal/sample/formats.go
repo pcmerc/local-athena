@@ -33,6 +33,8 @@ type request struct {
 	bytes    int
 	incident bool
 	tls      tlsPrint // its own, where it isn't its user agent's
+	visitor  bool     // one of those Write adds (visitors.go)
+	rule     *cfRule  // of Cloudflare's, that turned it away
 }
 
 // newRequest draws a request the way line does for ALB: on the last day's
@@ -276,7 +278,7 @@ func init() {
 	layouts["web"] = layout{gzip: true,
 		// nginx on two hosts, rotated by logrotate with dateext.
 		path: func(r *rand.Rand, day, start time.Time, i int) string {
-			return filepath.Join("nginx", fmt.Sprintf("web-%d", 1+i%2), "access.log-"+start.Format("2006010215")+".gz")
+			return filepath.Join("nginx", fmt.Sprintf("web-%d", 1+i%2), "access.log-"+hourly(start)+".gz")
 		},
 		line: webLine,
 	}
@@ -290,11 +292,23 @@ func init() {
 	}
 }
 
+// hourly is a rotated file's date: one that starts within an hour says so, and
+// doesn't take the name of another.
+func hourly(start time.Time) string {
+	if !start.Equal(start.Truncate(time.Hour)) {
+		return start.Format("200601021504")
+	}
+	return start.Format("2006010215")
+}
+
 // webLine is nginx's combined format with the timings people add to it:
 // rt=$request_time urt=$upstream_response_time us=$upstream_status
 // ua=$upstream_addr, behind Debian's vhost:port.
 func webLine(r *rand.Rand, ts time.Time, incident bool) string {
-	q := newRequest(r, ts, incident)
+	return webEntry(r, newRequest(r, ts, incident))
+}
+
+func webEntry(_ *rand.Rand, q request) string {
 	rt, urt, us, ua := 0.0, "-", "-", "-"
 	switch {
 	case q.backend != 0:
@@ -308,7 +322,7 @@ func webLine(r *rand.Rand, ts time.Time, incident bool) string {
 		rt = 0
 	}
 	ref := "-"
-	if strings.HasPrefix(q.agent, "Mozilla") {
+	if strings.HasPrefix(q.agent, "Mozilla") && !q.visitor {
 		ref = "https://shop.example.com/"
 	}
 	return fmt.Sprintf(`shop.example.com:443 %s - - [%s] "%s %s HTTP/1.1" %d %d "%s" "%s" rt=%.3f urt="%s" us="%s" ua="%s"`,

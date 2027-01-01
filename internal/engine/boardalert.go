@@ -358,7 +358,7 @@ func boardRuleHint(s string) string {
 
 // watches says whether a rule is checked on a table: a rule with a kind on
 // that kind's, a cost rule on those with a cost estimate, an unhidden one on
-// all that have text in them, a smuggling one on those that say, a cameback one
+// all that have text in them, a smuggling or mistaken one on those that say, a cameback one
 // on all that an abuse report is made from, a blocklist one on all that can
 // tell who got through a block, and the rest on HTTP logs.
 func (r AlertRule) watches(t *tableSet) bool {
@@ -371,6 +371,8 @@ func (r AlertRule) watches(t *tableSet) bool {
 		return len(findCalls(t.format)) > 0
 	case r.Metric == "smuggling":
 		return smuggleSQL(t.format.Dash) != ""
+	case r.Metric == "mistaken":
+		return t.format.Dash != nil && mistakenLogOf(t) != nil
 	case r.Metric == "cameback":
 		return abuseKindOf(t) != ""
 	case r.Metric == "blocklist":
@@ -1037,6 +1039,9 @@ func noBacktestTable(rules []AlertRule, tables []*tableSet, table string) error 
 	for _, r := range rules {
 		if r.Metric == "smuggling" {
 			return backtestTableError("smuggling is tested on ALB access logs, the only ones that say how each request was written")
+		}
+		if r.Metric == "mistaken" {
+			return backtestTableError("mistaken is tested on Cloudflare's logs, the only ones of a web server or proxy that say which rule turned a request away; for AWS WAF's: waf mistaken")
 		}
 	}
 	for _, t := range tables {

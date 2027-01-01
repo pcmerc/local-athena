@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,11 +17,12 @@ import (
 
 // A rate limit for one page, such as a login or a search that bots hammer:
 // from how often each address asked for it in the logs, a limit the normal
-// ones stay under, and the AWS WAF rule for it. It is for the bots that a
-// rule on a fingerprint can't tell from people, as they drive a real
-// browser. With AWS WAF's own logs it can count by fingerprint too
-// (rateprint.go). The rule only counts, as a bot's does (botrule.go):
-// local-athena writes the text and changes nothing in AWS.
+// ones stay under, and the rule for it, for AWS WAF or for what wrote the logs
+// (rateproxy.go). It is for the bots that a rule on a fingerprint can't tell
+// from people, as they drive a real browser. With AWS WAF's own logs it can
+// count by fingerprint too (rateprint.go). AWS's rule only counts, as a bot's
+// does (botrule.go): local-athena writes the text and changes nothing in AWS,
+// or anywhere else.
 
 const (
 	rateWindow    = 300 // seconds, AWS's default
@@ -49,6 +51,9 @@ type RateLimitRequest struct {
 	Limit  int64  `json:"limit"`
 	// By is what to count by, one of RateLimit's Bys: "", the address.
 	By string `json:"by"`
+	// For is what the rule is for, one of BlockFors: "", what wrote the logs
+	// if it is one of those, and else AWS.
+	For string `json:"for"`
 }
 
 // RateLimit is the limit, what it would have done, and the rule.
@@ -100,8 +105,11 @@ type RateLimit struct {
 	Where     []BotRuleACL `json:"where"`
 	WhereWhat string       `json:"where_what"`
 	// CDN is the percent of the requests that came through CloudFront's
-	// addresses, where the logs are a load balancer's and those are known.
-	CDN int `json:"cdn_percent"`
+	// addresses, where the logs are a load balancer's and those are known;
+	// Private, of those from private addresses, such as a load balancer's in
+	// front of it, where what wrote the logs isn't AWS's.
+	CDN     int `json:"cdn_percent"`
+	Private int `json:"private_percent"`
 	// Stopped: the logs have only requests that were turned away.
 	Stopped bool `json:"only_turned_away"`
 	// Hours is how long the logs of the range are.
@@ -113,6 +121,15 @@ type RateLimit struct {
 	NoFile string         `json:"no_file,omitempty"`
 	// Terraform is the same rule for a web ACL that Terraform has.
 	Terraform *BlocklistFile `json:"terraform"`
+	// For is what the rule is for, one of BlockFors, and Counter how that is
+	// called. Counts: it only counts at first. Steps are what to do with it,
+	// and Notes what to know first: AWS's are on the page.
+	For     string      `json:"for"`
+	Counter string      `json:"counter"`
+	Counts  bool        `json:"only_counts"`
+	Steps   []BlockStep `json:"steps"`
+	Notes   []string    `json:"notes"`
+	own     bool        // the logs are those of what it is for
 }
 
 // RatePage is a page a limit can be for, as the dashboard groups paths.
@@ -150,17 +167,15 @@ type RateClient struct {
 	OverRequests int64  `json:"over_requests"`
 }
 
-// rateKinds are the logs of what an AWS WAF web ACL can be in front of, with
-// the client's address and every request in them.
-var rateKinds = map[string]string{"alb": "load balancer", "cloudfront": "distribution", "waf": "web ACL"}
+// rateKinds are the logs of what an AWS WAF web ACL can be in front of, or of
+// what can limit by itself, with the client's address and every request in
+// them: what their groups are.
+var rateKinds = map[string]string{"alb": "load balancer", "cloudfront": "distribution", "waf": "web ACL",
+	"web": "host", "haproxy": "frontend", "envoy": "host", "traefik": "host", "cloudflare": "host"}
 
 // RateLimit works out a rate limit for a page.
 func (e *Engine) RateLimit(ctx context.Context, req RateLimitRequest) (*RateLimit, error) {
 	switch {
-	case req.Window != 0 && !slices.Contains(RateWindows, req.Window):
-		return nil, errors.New("AWS WAF counts over 60, 120, 300 or 600 seconds: pick one of those")
-	case req.Limit != 0 && (req.Limit < rateLeast || req.Limit > rateMost):
-		return nil, fmt.Errorf("AWS WAF takes a limit of %d requests to %s", rateLeast, commas(rateMost))
 	case len(req.Page) > 4096:
 		return nil, errors.New("that page's path is too long")
 	case req.By != "" && req.By != rateByAddress && req.By != rateByPrint:
@@ -173,21 +188,44 @@ func (e *Engine) RateLimit(ctx context.Context, req RateLimitRequest) (*RateLimi
 	kind := strings.ToLower(sc.tbl.format.Name)
 	what, ok := rateKinds[kind]
 	if !ok {
-		return nil, errors.New("a rate limit is worked out from the logs of an ALB, of CloudFront or of AWS WAF, which name each address and have every request: pick one of those tables")
+		return nil, errors.New("a rate limit is worked out from the logs of an ALB, CloudFront, AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare, which name each address and have every request: pick one of those tables")
 	}
-	if req.By == rateByPrint && kind != "waf" {
+	to, err := blockFor(req.For, forOf(sc.tbl))
+	if err != nil {
+		return nil, err
+	}
+	least := int64(1)
+	if to == blockAWS {
+		least = rateLeast
+	}
+	windows := RateWindowsOf(to)
+	switch {
+	case req.Window != 0 && !slices.Contains(windows, req.Window):
+		var all []string
+		for _, w := range windows {
+			all = append(all, strconv.Itoa(w))
+		}
+		return nil, fmt.Errorf("a limit for %s counts over %s or %s seconds: pick one of those", rateBy(to), strings.Join(all[:len(all)-1], ", "), all[len(all)-1])
+	case req.Limit != 0 && (req.Limit < least || req.Limit > rateMost):
+		return nil, fmt.Errorf("%s takes a limit of %d requests to %s", rateBy(to), least, commas(rateMost))
+	case req.By == rateByPrint && kind != "waf":
 		return nil, errors.New("only AWS WAF's logs have the TLS fingerprints to count by: pick the WAF table")
+	case req.By == rateByPrint && to != blockAWS:
+		return nil, fmt.Errorf("a limit for %s counts by address: only AWS WAF's can count by TLS fingerprint", rateBy(to))
 	}
 	// Whose requests are known good can't be told with it unreadable.
 	if _, err := e.allowList(); err != nil {
 		return nil, fmt.Errorf("the allowlist has a problem, so what the limit would do to its addresses can't be told; fix it first: %w", err)
 	}
-	r := &RateLimit{Table: sc.tbl.name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339), Pages: []RatePage{}, Windows: RateWindows,
-		Window: req.Window, By: rateByAddress, Bys: []string{rateByAddress}, Top: []RateClient{}, Where: []BotRuleACL{}, WhereWhat: what}
+	r := &RateLimit{Table: sc.tbl.name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339), Pages: []RatePage{}, Windows: windows,
+		Window: req.Window, By: rateByAddress, Bys: []string{rateByAddress}, Top: []RateClient{}, Where: []BotRuleACL{}, WhereWhat: what,
+		For: to, Counter: rateBy(to), Counts: true, Steps: []BlockStep{}, Notes: []string{}, own: blockedBy(sc.tbl) == to}
 	if r.Window == 0 {
-		r.Window = rateWindow
+		if r.Window = rateWindow; to == blockCloudflare {
+			r.Window = rateCloudflare
+		}
 	}
-	if kind == "waf" {
+	if kind == "waf" && to == blockAWS {
 		r.Bys = append(r.Bys, rateByPrint)
 	}
 	if req.By != "" {
@@ -490,6 +528,9 @@ func (x *rateRun) finish(ctx context.Context, suggested int64, reach func(ctx co
 	}
 	routes := x.e.opts.Routes
 	m, why := rateMatch(r.Page, routes != nil && slices.Contains(routes.Patterns(), r.Page))
+	if odd := strings.ContainsAny(ratePart.ReplaceAllString(pathOnly(r.Page), ""), "\"<>\\^`{|}"); why == "" && (m.plain || odd) && r.For != blockAWS {
+		why = "This page's path is written with codes (%20 for a space), with characters a URL can't have as they are, or with dots or slashes too many, and what counts sees it another way: write a limit for it by hand."
+	}
 	if why != "" {
 		r.NoFile = why
 		// What it would have done to the page, as the dashboard has it.
@@ -498,7 +539,11 @@ func (x *rateRun) finish(ctx context.Context, suggested int64, reach func(ctx co
 	if err := reach(ctx, m.sql); err != nil || why != "" {
 		return err
 	}
-	r.Name = rateNames + rateSlug(pathOnly(r.Page)) + map[string]string{rateByPrint: "-tls"}[r.By] + "-" + x.sc.to.Add(-time.Second).UTC().Format(time.DateOnly)
+	r.Name = rateNames + rateSlug(pathOnly(r.Page))
+	if r.For != blockAWS {
+		return proxyRate(r, m)
+	}
+	r.Name += map[string]string{rateByPrint: "-tls"}[r.By] + "-" + x.sc.to.Add(-time.Second).UTC().Format(time.DateOnly)
 	var err error
 	r.File, r.Terraform, err = rateRuleFiles(r, m)
 	return err
@@ -511,6 +556,10 @@ func (x *rateRun) reach(ctx context.Context, match string) error {
 	cloud := "false"
 	if x.kind == "alb" && x.e.clouds() {
 		cloud = "contains(coalesce(ip_cloud(client_ip), ''), 'CloudFront')"
+	}
+	private := "false"
+	if _, aws := map[string]bool{"alb": true, "cloudfront": true, "waf": true}[x.kind]; !aws {
+		private = "(" + insideSQL("client_ip") + " OR starts_with(client_ip, '127.') OR client_ip = '::1')"
 	}
 	err := x.rows(ctx, `WITH `+rateFlagged+`,
 r AS (
@@ -527,11 +576,11 @@ per AS (
 `+x.rateKindsSQL()+`
 SELECT '' AS client_ip, kind, count(*) AS addresses, CAST(sum(requests) AS BIGINT) AS requests, CAST(max(peak) AS BIGINT) AS busiest,
        CAST(quantile_disc(peak, 0.999) AS BIGINT) AS usual, CAST(sum(over) AS BIGINT) AS over_requests, count(*) FILTER (WHERE over > 0) AS over,
-       CAST(coalesce(sum(requests) FILTER (WHERE `+cloud+`), 0) AS BIGINT) AS cdn
+       CAST(coalesce(sum(requests) FILTER (WHERE `+cloud+`), 0) AS BIGINT) AS cdn, CAST(coalesce(sum(requests) FILTER (WHERE `+private+`), 0) AS BIGINT) AS private
 FROM classed
 GROUP BY kind
 UNION ALL
-(SELECT client_ip, kind, 1, CAST(requests AS BIGINT), CAST(peak AS BIGINT), 0, CAST(over AS BIGINT), 0, 0
+(SELECT client_ip, kind, 1, CAST(requests AS BIGINT), CAST(peak AS BIGINT), 0, CAST(over AS BIGINT), 0, 0, 0
 FROM classed
 ORDER BY peak DESC, requests DESC, client_ip
 LIMIT `+strconv.Itoa(rateTop)+`)`, func(text func(string) string, num func(string) int64) {
@@ -541,6 +590,7 @@ LIMIT `+strconv.Itoa(rateTop)+`)`, func(text func(string) string, num func(strin
 			return
 		}
 		r.CDN += int(num("cdn")) // of the requests: a percent below
+		r.Private += int(num("private"))
 		*map[string]*RateGroup{"flagged": &r.Flagged, "known good": &r.Known, "apart": &r.Apart, "": &r.Normal}[kind] = RateGroup{Addresses: num("addresses"), Requests: num("requests"),
 			Busiest: num("busiest"), Usual: num("usual"), Over: num("over"), OverRequests: num("over_requests")}
 	}, x.flaggedList())
@@ -557,7 +607,7 @@ LIMIT `+strconv.Itoa(rateTop)+`)`, func(text func(string) string, num func(strin
 		return strings.Compare(a.Client, b.Client)
 	})
 	if all := r.Flagged.Requests + r.Known.Requests + r.Apart.Requests + r.Normal.Requests; all > 0 {
-		r.CDN = int(100 * int64(r.CDN) / all)
+		r.CDN, r.Private = int(100*int64(r.CDN)/all), int(100*int64(r.Private)/all)
 	}
 	return x.where(ctx, match)
 }
@@ -567,8 +617,11 @@ LIMIT `+strconv.Itoa(rateTop)+`)`, func(text func(string) string, num func(strin
 func (x *rateRun) where(ctx context.Context, match string) error {
 	r := x.r
 	allowed, region := "1", "''"
-	if x.kind == "waf" {
+	switch x.kind {
+	case "waf":
 		allowed, region = "count(*) FILTER (WHERE action = 'ALLOW')", "coalesce("+wafRegion+", '')"
+	case blockCloudflare:
+		allowed = "count(*) FILTER (WHERE " + cloudflareLet + ")"
 	}
 	let := int64(0)
 	err := x.rows(ctx, `SELECT coalesce(CAST({group} AS VARCHAR), '') AS name, `+region+` AS region, count(*) AS n, `+allowed+` AS let
@@ -629,7 +682,7 @@ func rateMatch(page string, route bool) (rateMatched, string) {
 	page = pathOnly(page)
 	for _, c := range []byte(page) {
 		if c < 0x21 || c > 0x7e {
-			return rateMatched{}, "This page's path has characters in it that a rule can't be written with here: write one in the AWS console by hand."
+			return rateMatched{}, "This page's path has characters in it that a rule can't be written with here: write one by hand."
 		}
 	}
 	m := rateMatched{plain: strings.Contains(page, "%") || strings.Contains(page, "//") || strings.Contains(page+"/", "/./") || strings.Contains(page+"/", "/../")}
@@ -693,11 +746,12 @@ func pathOnly(page string) string {
 
 var rateNot = regexp.MustCompile(`[^a-z0-9]+`)
 
-// rateSlug is a page's path as part of a rule's name.
+// rateSlug is a page's path as part of a rule's name. Of a long one it is how
+// it starts, and something of its own: two limits can't have the same name.
 func rateSlug(page string) string {
 	s := strings.Trim(rateNot.ReplaceAllString(strings.ToLower(page), "-"), "-")
 	if len(s) > 60 {
-		s = strings.Trim(s[:60], "-")
+		s = strings.Trim(s[:50], "-") + fmt.Sprintf("-%x", sha256.Sum256([]byte(page)))[:9]
 	}
 	if s == "" {
 		return "home"

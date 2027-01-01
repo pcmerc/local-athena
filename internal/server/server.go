@@ -929,8 +929,8 @@ func (s *Server) botRule(r *http.Request) (any, error) {
 	return b, err
 }
 
-// rateLimit works out a rate limit for a page, and writes the AWS WAF rule
-// for it; it changes nothing in AWS.
+// rateLimit works out a rate limit for a page, and writes the rule for it, for
+// AWS WAF or what wrote the logs; it changes nothing there.
 func (s *Server) rateLimit(r *http.Request) (any, error) {
 	var req engine.RateLimitRequest
 	if err := decode(r, &req); err != nil {

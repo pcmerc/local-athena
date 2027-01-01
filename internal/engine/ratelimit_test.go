@@ -342,10 +342,14 @@ func TestRateMatch(t *testing.T) {
 			t.Errorf("niceLimit(%d) = %d, want %d", n, got, want)
 		}
 	}
-	for page, want := range map[string]string{"/": "home", "/API/Items/{n}": "api-items-n", "/ü": "home", "/" + strings.Repeat("ab-", 40): strings.Trim(strings.Repeat("ab-", 20), "-")} {
+	for page, want := range map[string]string{"/": "home", "/API/Items/{n}": "api-items-n", "/ü": "home"} {
 		if got := rateSlug(page); got != want {
 			t.Errorf("rateSlug(%s) = %s, want %s", page, got, want)
 		}
+	}
+	name := "/" + strings.Repeat("ab-", 40)
+	if a, b := rateSlug(name), rateSlug(name+"c"); a == b || len(a) > 60 || !strings.HasPrefix(a, strings.Repeat("ab-", 16)) {
+		t.Errorf("long names: %s, %s", a, b)
 	}
 }
 
@@ -376,11 +380,7 @@ func TestRateLimitRefused(t *testing.T) {
 	if err := ask(); err == nil || !strings.Contains(err.Error(), "allowlist has a problem") {
 		t.Errorf("a broken allowlist: %v", err)
 	}
-	web := t.TempDir()
-	if err := os.WriteFile(filepath.Join(web, "access.log"), []byte(`192.0.2.1 - - [15/Dec/2026:10:00:00 +0000] "GET / HTTP/1.1" 200 5 "-" "x"`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e = load(t, Options{Source: web})
+	e = nlbBoardFixture(t)
 	if r, err := e.RateLimit(context.Background(), RateLimitRequest{DashboardRequest: DashboardRequest{Last: -1}}); err == nil || !strings.Contains(err.Error(), "ALB") {
 		t.Errorf("%+v %v", r, err)
 	}

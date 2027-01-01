@@ -127,6 +127,19 @@ func TestBlockCommand(t *testing.T) {
 		t.Errorf("a limit, written: %v\n%s\n%s", err, out, said)
 	}
 	has("a limit, written", said, "The rule, for the JSON editor", "The same rule for Terraform, to paste into your aws_wafv2_web_acl:\n")
+	// The same for what isn't AWS's: the file, and what to do with it.
+	if out, said, err = run("--rate-limit", "/login", "--for", "nginx", "--window", "10s", "--out", blocks); err != nil || out != filepath.Join(blocks, "local-athena-rate-login-nginx.conf")+"\n" {
+		t.Errorf("a limit for nginx: %v\n%s\n%s", err, out, said)
+	}
+	has("a limit for nginx", said, "10 requests in 10 seconds from one address, worked out from the logs, for /login (", "It only counts at first, and nothing is changed yet. In the folder with the file:\n",
+		"    limit_req zone=local-athena-rate-login burst=9 nodelay;\n    limit_req_status 429;\n    limit_req_dry_run on;\n", "- These logs aren't nginx's own.")
+	if strings.Contains(said, "AWS") {
+		t.Errorf("a limit for nginx: AWS's words\n%s", said)
+	}
+	if out, said, err = run("--rate-limit", "/login", "--for", "Traefik"); err != nil || !strings.Contains(out, "\n      rateLimit:\n") {
+		t.Errorf("a limit for Traefik: %v\n%s", err, out)
+	}
+	has("a limit for Traefik", said, "Nothing is changed yet. Traefik doesn't only count: it turns away from the start.")
 
 	// For CloudFront's web ACL.
 	if out, _, err = run("--scope", "cloudfront", "--format", "json"); err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Scope != "CLOUDFRONT" || !strings.Contains(out, "create-ip-set --region us-east-1") {
@@ -251,6 +264,9 @@ func TestBlockCommand(t *testing.T) {
 		{[]string{"--rate-limit", "login"}, "such as /login, or auto"},
 		{[]string{"--rate-limit", "/login", "--window", "3m"}, "--window"},
 		{[]string{"--rate-limit", "/login", "--requests", "5"}, "limit of 10"},
+		{[]string{"--rate-limit", "/login", "--for", "aws", "--window", "10s"}, "AWS WAF counts over"},
+		{[]string{"--rate-limit", "/login", "--window", "10s"}, "AWS WAF counts over 60, 120"},
+		{[]string{"--rate-limit", "/login", "--for", "nginx", "--by", "fingerprint"}, "pick the WAF table"},
 		{[]string{"--rate-limit", "/login", "--by", "country"}, "--by"},
 		{[]string{"--rate-limit", "/login", "--by", "fingerprint"}, "pick the WAF table"},
 		{[]string{"--requests", "50"}, "--rate-limit"},
@@ -272,7 +288,7 @@ func TestBlockCommand(t *testing.T) {
 		{[]string{"--whole"}, "--network"},
 		{[]string{"--scope", "global"}, "regional"},
 		{[]string{"--for", "iptables"}, "aws, nginx, haproxy, envoy, traefik, cloudflare"},
-		{[]string{"--for", "nginx", "--scanners"}, "--for is for lists of addresses that made requests"},
+		{[]string{"--for", "nginx", "--scanners"}, "--for is for a rate limit and lists of addresses that made requests"},
 		{[]string{"--for", "nginx", "--check", set}, "see it from the list"},
 		{[]string{"--for", "nginx", "--scope", "regional"}, "--scope is for AWS WAF's"},
 		{[]string{"--rate-limit", "/login", "--scope", "cloudfront"}, "--scope"},

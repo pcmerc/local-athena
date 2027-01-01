@@ -70,7 +70,7 @@ func blockFor(asked, auto string) (string, error) {
 		return auto, nil
 	}
 	if !slices.Contains(BlockFors, s) {
-		return "", errors.New("block lists are made for " + strings.Join(BlockFors[:len(BlockFors)-1], ", ") + " or " + BlockFors[len(BlockFors)-1])
+		return "", errors.New("the files are made for " + strings.Join(BlockFors[:len(BlockFors)-1], ", ") + " or " + BlockFors[len(BlockFors)-1])
 	}
 	return s, nil
 }
@@ -277,15 +277,15 @@ type cloudflareItem struct {
 
 const cloudflareItems = "https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/rules/lists/LIST_ID/items"
 
-// cloudflareCall is a call of the API on a list's items. The token stays out
-// of the command line, where others on the computer could read it: printf is
-// the shell's own.
-func cloudflareCall(method, file string) []string {
+// cloudflareCall is a call of the API, with data, as curl takes it, if there
+// is any: @ and a file's name. The token stays out of the command line, where
+// others on the computer could read it: printf is the shell's own.
+func cloudflareCall(method, url, data string) []string {
 	body := ""
-	if file != "" {
-		body = " -H 'Content-Type: application/json' --data-binary @" + file
+	if data != "" {
+		body = " -H 'Content-Type: application/json' --data-binary " + data
 	}
-	return []string{`printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" | \`, "  curl -sS -X " + method + " -H @-" + body + " \\", "  " + cloudflareItems}
+	return []string{`printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" | \`, "  curl -sS -X " + method + " -H @-" + body + " \\", "  " + url}
 }
 
 // cloudflare makes the lists that Cloudflare takes: CSV in the dashboard, and
@@ -313,7 +313,7 @@ func (b *Blocklist) cloudflare(w blockWords, addrs []string, what string) error 
 	b.Steps = append(b.Steps,
 		BlockStep{"In Cloudflare's dashboard, under your account's Configurations, Lists, make an IP list with this name, or open the one you have, and upload " + cloudflareCSV + " to it", []string{cloudflareList}},
 		BlockStep{"In each site's Security rules, a custom rule with this expression, and the action Block", []string{"(ip.src in $" + cloudflareList + ")"}},
-		BlockStep{"Or add them by the API to a list you have, with a token in CLOUDFLARE_API_TOKEN that has the permission Account Filter Lists Edit", cloudflareCall("POST", cloudflareJSON)})
+		BlockStep{"Or add them by the API to a list you have, with a token in CLOUDFLARE_API_TOKEN that has the permission Account Filter Lists Edit", cloudflareCall("POST", cloudflareItems, "@"+cloudflareJSON)})
 	b.Notes = append(b.Notes,
 		"How many lists an account can have, and how many addresses in all, goes by its plan: Cloudflare says so when one is full.",
 		"Cloudflare only stops what goes through it: if your servers take requests from others than Cloudflare, those on the list can get to them that way.")
@@ -508,11 +508,11 @@ func (u *Unblock) cloudflareOff(list *blockedList, off map[netip.Prefix]bool) er
 			return err
 		}
 		u.Files = append(u.Files, BlocklistFile{Name: unblockCloudflare, Type: "application/json", What: "What tells Cloudflare's API to delete " + counted(int64(n), "address that went quiet", "addresses that went quiet"), Text: string(j) + "\n"})
-		u.Steps = append(u.Steps, BlockStep{"To take them off, with the account's and the list's ID, and a token in CLOUDFLARE_API_TOKEN that has the permission Account Filter Lists Edit", cloudflareCall("DELETE", unblockCloudflare)})
+		u.Steps = append(u.Steps, BlockStep{"To take them off, with the account's and the list's ID, and a token in CLOUDFLARE_API_TOKEN that has the permission Account Filter Lists Edit", cloudflareCall("DELETE", cloudflareItems, "@"+unblockCloudflare)})
 	}
 	if len(body.Items) < len(off) {
 		u.Notes = append(u.Notes, "To delete several from a list at once, Cloudflare's API asks for their IDs, which this list doesn't have: give it as the API prints it, or take those the evidence names off in the dashboard.")
-		u.Steps = append(u.Steps, BlockStep{"How to get the list with the IDs, with a token that may read it", cloudflareCall("GET", "")})
+		u.Steps = append(u.Steps, BlockStep{"How to get the list with the IDs, with a token that may read it", cloudflareCall("GET", cloudflareItems, "")})
 	}
 	return nil
 }
@@ -530,6 +530,10 @@ var proxyFix = map[string]string{
 
 const fixPastCloudflare = "Cloudflare only stops what goes through it: is the site's DNS record proxied, and do your servers take requests from Cloudflare's addresses only?"
 
+// cloudflareLet is SQL, over Cloudflare's logs, for a request none of its
+// rules stopped.
+const cloudflareLet = "coalesce(security_action NOT IN ('block', 'challenge', 'jschallenge', 'managedChallenge', 'connectionClose'), true)"
+
 // proxyEye is how a log tells who got through a list for one of these. Its
 // own says so; that of something else does only if it was asked before or
 // after it, which for Cloudflare, in front of everything, is always after.
@@ -546,7 +550,7 @@ func proxyEye(t *tableSet, kind string, row func(who, part, in, how string) stri
 	up := cmp.Or(d.Upstream, "CAST(NULL AS INTEGER)")
 	switch {
 	case kind == blockCloudflare && own:
-		return says(row(d.Client, d.Group, "coalesce(security_action NOT IN ('block', 'challenge', 'jschallenge', 'managedChallenge', 'connectionClose'), true)", "''"), "no rule of Cloudflare stopped it", proxyFix[kind])
+		return says(row(d.Client, d.Group, cloudflareLet, "''"), "no rule of Cloudflare stopped it", proxyFix[kind])
 	case kind == blockCloudflare:
 		return says(row(d.Client, d.Group, "true", "''"), "its requests get here past Cloudflare", fixPastCloudflare)
 	case own:
