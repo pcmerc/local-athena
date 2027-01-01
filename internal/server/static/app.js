@@ -2695,9 +2695,10 @@ format('{}: {}', a, b): text with values put in`;
     view === "report" ? (reportReq || reportLinked ? "#report=" + reportReq : "#reports") : dashLink(dash, linkMarks);
   const writeLink = () => showLink(viewLink());
   // A link pasted into the address bar of an open page.
-  window.addEventListener("hashchange", () => {
+  window.addEventListener("hashchange", (e) => {
     if (here()) return; // one of the page's own: below
-    const link = readLink(location.hash);
+    // As the event has it: the page may have written its own since.
+    const link = readLink(new URL(e.newURL).hash);
     if (!link) return writeLink();
     openLink(link);
   });
@@ -9347,7 +9348,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
   // clientTimeline draws each log's entries a bucket, stacked, as bars.
   function clientTimeline(d, width) {
-    const W = Math.max(480, (width || 960) - 66), H = 150, L = 44, B = 20, T = 6;
+    // As wide as it is shown, so that its letters are as large as the others.
+    const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
+    const W = Math.max(240, (width || 960) - 34), H = 150 * ts, L = 44 * ts, B = 20 * ts, T = 6;
     const n = d.buckets.length;
     const tot = d.buckets.map((_, i) => d.sources.reduce((a, s) => a + s.counts[i], 0));
     const max = Math.max(1, ...tot);
@@ -9355,7 +9358,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       "aria-label": `Entries a ${fmtBucketShort(d.bucket_seconds)}, from ${d.first} to ${d.last} UTC` });
     const bw = (W - L) / n;
     svg.append(svgEl("line", { x1: L, x2: W, y1: H - B, y2: H - B, class: "axis" }));
-    const yl = svgEl("text", { x: L - 6, y: T + 10, "text-anchor": "end", class: "tick" });
+    const yl = svgEl("text", { x: L - 6, y: T + 10 * ts, "text-anchor": "end", class: "tick" });
     yl.textContent = fmtCompact(max);
     svg.append(yl);
     for (let i = 0; i < n; i++) {
@@ -9372,10 +9375,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         svg.append(r);
       });
     }
-    // A few time labels along the bottom.
-    const every = Math.max(1, Math.ceil(n / 6));
+    // A few time labels along the bottom, as many as have room.
+    const room = 92 * ts, every = Math.max(1, Math.ceil(n / Math.min(6, Math.max(1, Math.floor((W - L) / room)))));
     for (let i = 0; i < n; i += every) {
-      const t = svgEl("text", { x: (L + i * bw).toFixed(1), y: H - 5, class: "tick" });
+      const x = L + i * bw;
+      if (i && x + room > W + 12 * ts) break;
+      const t = svgEl("text", { x: x.toFixed(1), y: H - 5 * ts, class: "tick" });
       const at = parseTs(d.buckets[i]);
       t.textContent = d.bucket_seconds >= 86400 ? dayStr(at) : fmtWhen(at, i === 0 || d.bucket_seconds >= 3600);
       svg.append(t);
@@ -9978,8 +9983,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       for (const fig of document.querySelectorAll("#view-dashboard figure.chart")) {
         const sec = fig.closest(".sec"), cap = fig.querySelector("figcaption");
         if (!fig.id || !sec || fig.closest(".hidden") || !cap) continue;
-        const label = [...cap.childNodes].filter((n) => !n.classList || !n.classList.contains("legend") && !n.classList.contains("peak")).map((n) => n.textContent).join("").trim().replace(/\s+/g, " ");
-        if (label) add("This page", label, bare(() => landOn(fig, true)), { note: "Chart", keys: CHART_WORDS[fig.id] || "", icon: "chart" });
+        const said = (ns) => ns.map((n) => n.textContent).join("").trim().replace(/\s+/g, " "), b = cap.querySelector("b");
+        const more = said([...cap.childNodes].filter((n) => n !== b && (!n.classList || !n.classList.contains("legend") && !n.classList.contains("peak"))));
+        if (b && said([b])) add("This page", said([b]) + (more ? " · " + more : ""), bare(() => landOn(fig, true)), { note: "Chart", keys: CHART_WORDS[fig.id] || "", icon: "chart" });
       }
       for (const [id, card] of shownCards) {
         const title = card.querySelector("h3").textContent, sec = card.closest(".sec"), hint = card.querySelector(".panel-hint");
