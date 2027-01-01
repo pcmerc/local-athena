@@ -75,7 +75,19 @@ are new. Paths and messages that may hold patient data or the like can be
     <td width="50%" valign="top">
       <a href="docs/images/sql.png"><img src="docs/images/sql.png" alt="The SQL editor with a query for errors per hour and its result as a line chart"></a><br>
       <b><a href="#sql-dialect">SQL when you want it</a></b><br>
-      Panels open in the editor as queries, and results can be charts or CSV files.
+      Panels open in the editor as queries, it suggests tables, columns and functions as you type, and results can be charts or CSV files.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/side.png"><img src="docs/images/side.png" alt="The dashboard with one suspicious client marked in its list, and all the logs say of it in a panel at the side: a timeline, its TLS fingerprint and its findings"></a><br>
+      <b><a href="#the-browser-ui">Details at the side</a></b><br>
+      A client or a request opens beside the list it is in, so you keep your place.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/search.png"><img src="docs/images/search.png" alt="The search with errors typed in it: a section, panels and charts of this dashboard, and panels of other logs"></a><br>
+      <b><a href="#the-browser-ui">Find anything</a></b><br>
+      <code>Ctrl/⌘+K</code> goes to any log, panel, time range, saved query, address or request.
     </td>
   </tr>
 </table>
@@ -2088,6 +2100,21 @@ the **Team** button on your own page, which stays on `localhost`.
 
 ## The browser UI
 
+**`Ctrl/⌘+K`**, or **Search** at the top left, goes anywhere by some of its
+name: a log, a panel or chart (of this dashboard or another log's), a time range,
+a saved query or an example, and what the buttons do, such as saving a report or
+dark colors. Type an IP address for [all your logs say of
+it](#everything-about-one-client), a request's ID to [trace it](#trace-a-request), or
+a day (`2026-12-15`) for its digest. It looks through what the page has already:
+what you type is neither sent nor kept until you open an address, an ID or a day.
+
+**A client or a request you click** opens at the side, over the page you were on,
+which stays as it was. Another one, on the page or in the panel, takes its place;
+**←** or the browser's Back goes to the one before, and `Esc` or **✕** closes it. The
+panel has the same [trace](#trace-a-request) or [client page](#everything-about-one-client)
+as the views of those names, with a link to copy and, for a trace, its report;
+**⤢** opens it as a page of its own. In a narrow window it takes the whole width.
+
 **On the left** are the views (Dashboard, Trace, Client, Digest, SQL, and Reports
 when some are kept), and under them your logs by kind, with how many entries
 each holds: click one for its dashboard. The button at the top folds the list
@@ -3019,8 +3046,9 @@ Paste an ID into the box to find a request directly: an ALB trace ID (`Root=1-�
 a CloudFront, S3, API Gateway or WAF request ID, or a Lambda function's. A WAF
 request ID finds the load balancer's entry when there is one, and the WAF's
 own (a blocked request never reached the load balancer) when there isn't.
-**Back** (or `Esc`) and the browser's Back button return to where you were,
-and a trace has a link of its own (`#trace&id=…`) to copy.
+A request you click on a dashboard opens [at the side](#the-browser-ui); there and
+in this view it has a link of its own (`#trace&id=…`) to copy. The browser's Back
+button returns to where you were.
 
 **Report** saves the trace for someone who has neither the logs nor
 local-athena: a page that needs no server and no network to open (HTML), or
@@ -3092,10 +3120,11 @@ Lines are found by the request's IDs, so something has to log one:
 ### Everything about one client
 
 **Client** next to an address (in the Suspicious clients, Attack attempts
-and Login abuse panels, and on a traced request) opens the **Client** view:
-every log that names the address, on one timeline. Or type an address in
-its box; a redacted label from a shared link (`client-7f3a9c21`) works too,
-while this run has the address behind it.
+and Login abuse panels, and on a traced request) opens what every log says of
+it [at the side](#the-browser-ui), on one timeline. Or type an address in the
+**Client** view's box, or into the search (`Ctrl/⌘+K`); a redacted label from a
+shared link (`client-7f3a9c21`) works in the view too, while this run has the
+address behind it.
 
 - **What it is**, from the databases on this machine: where it is
   ([GeoIP](#where-clients-are-geoip)), whose cloud or crawler it is from
@@ -3135,7 +3164,7 @@ CloudWatch Logs events with no columns of their own, the message text,
 where it must stand as a whole address (`10.1.1.1` doesn't match
 `10.1.1.10`). The range on the dashboard is not applied: it is the whole
 of the logs. A view has a link of its own (`#client&ip=…`), redacted when
-**Redact** is on; **Back** (or `Esc`) returns to where you were.
+**Redact** is on.
 
 ### Reports from the command line
 
@@ -5645,6 +5674,11 @@ The **SQL** view:
 
 - SQL editor with highlighting, tabs that survive a page reload, and
   `Ctrl/⌘+Enter` to run (it runs the selection if there is one).
+- Suggestions as you type: tables after `FROM` and `JOIN`, the columns of the
+  tables the query names (after `a.`, those of `a` alone, and the columns of a
+  `WITH` or a subquery too), and functions with what they do. `Tab` or `Enter`
+  puts one in, `↑` and `↓` pick another, `Esc` closes the list, and `Ctrl+Space`
+  asks for it anywhere. They come from the list of tables the page has.
 - Tables sidebar: every column with its type and meaning. Click a column to
   insert it, or *preview* to see the first rows.
 - Sample queries for each kind of log: requests per day, status codes, top

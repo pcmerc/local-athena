@@ -406,6 +406,7 @@
     if (view === "dashboard" && !dashCtrl) loadDashboard(true);
     else if (view === "trace" && traceReq && !traceCtrl) loadTrace();
     else if (view === "digest" && !digestCtrl) loadDigest();
+    if (peek && !peek.data && !peek.ctrl) loadPeek();
     schedulePoll();
   }
   $("conn-retry").addEventListener("click", () => { if (conn.down) nextProbe(true); });
@@ -1088,6 +1089,422 @@
     if (end < 0) end = v.length;
     return { start, end, lines: v.slice(start, end).split("\n") };
   }
+
+  // -------------------------------------------------------- suggestions
+  // What is being typed, finished: tables after FROM and JOIN, the columns
+  // of the tables the statement names (after "a.", only those of a), and
+  // functions and SQL's own words. It comes from the list of tables the page
+  // has: nothing typed goes anywhere until the query is run.
+  const SQL_FUNCTIONS = `count(*): how many rows, or with a column how many have a value
+count_if(condition): how many rows it is true for
+sum(x): the total
+avg(x): the average
+min(x): the smallest
+max(x): the largest
+median(x): the middle value
+quantile_cont(x, 0.95): a percentile, here the 95th
+approx_quantile(x, 0.95): a percentile, estimated: quicker on many rows
+approx_count_distinct(x): about how many different values
+arg_max(x, by): x in the row where by is largest
+arg_min(x, by): x in the row where by is smallest
+any_value(x): one of the values
+first(x): the first value
+last(x): the last value
+mode(x): the most common value
+stddev(x): the standard deviation
+bool_or(condition): whether it is true in any row
+bool_and(condition): whether it is true in every row
+string_agg(x, ', '): the values joined as text
+list(x): the values as a list
+histogram(x): how often each value comes up
+date_trunc('hour', time): the start of the hour (minute, day, week, month) it is in
+time_bucket(INTERVAL '5 minutes', time): the start of the 5 minutes it is in
+date_diff('second', a, b): how long from a to b
+date_part('hour', time): a part of it, as a number
+strftime(time, '%H:%M'): a time as text
+strptime(text, '%Y-%m-%d'): text read as a time
+epoch(time): seconds since 1970
+to_timestamp(seconds): a time from seconds since 1970
+now(): the time now
+dayname(time): Monday, Tuesday and so on
+hour(time): the hour, 0 to 23
+regexp_matches(text, 'pattern'): whether some of it matches
+regexp_extract(text, 'pattern', 1): the part that matches the first group
+regexp_replace(text, 'pattern', 'new', 'g'): each match replaced
+contains(text, 'part'): whether it has the part in it
+starts_with(text, 'start'): whether it starts so
+ends_with(text, 'end'): whether it ends so
+lower(text): in small letters
+upper(text): in capitals
+trim(text): without the spaces around it
+length(text): how many characters
+left(text, 10): its first characters
+right(text, 10): its last characters
+substr(text, 1, 10): some of its characters
+replace(text, 'old', 'new'): with each old one replaced
+split_part(text, '/', 2): the 2nd piece between slashes
+string_split(text, ','): the pieces as a list
+concat(a, b): joined as text
+concat_ws(' ', a, b): joined as text, with a space between
+url_decode(text): %20 and the like read
+coalesce(a, b): the first that has a value
+nullif(a, b): no value where a is b
+greatest(a, b): the larger
+least(a, b): the smaller
+round(x, 2): rounded to 2 decimals
+floor(x): rounded down
+ceil(x): rounded up
+abs(x): without its sign
+row_number() OVER (): the row's number, for a window
+rank() OVER (): its place, with ties, for a window
+dense_rank() OVER (): its place, no gaps after ties, for a window
+lag(x) OVER (): x in the row before, for a window
+lead(x) OVER (): x in the row after, for a window
+first_value(x) OVER (): x in the window's first row
+last_value(x) OVER (): x in the window's last row
+unnest(list): a row for each of a list's items
+range(1, 10): the numbers from 1 to 9
+generate_series(1, 10): the numbers from 1 to 10
+list_contains(list, x): whether x is in it
+json_extract_string(json, '$.key'): a value in JSON, as text
+json_extract(json, '$.key'): a value in JSON
+typeof(x): its type
+format('{}: {}', a, b): text with values put in`;
+  const SQL_TYPES = "VARCHAR BIGINT INTEGER DOUBLE BOOLEAN TIMESTAMP DATE TIME INTERVAL DECIMAL JSON".split(" ");
+  // Words that stand where a value does; after any other word of SQL's own a
+  // value is still to come.
+  const SQL_VALUES = new Set("end null true false asc desc first last all".split(" "));
+  // Not column names, though they follow FROM: EXTRACT(hour FROM time).
+  const SQL_FROM = new Set(["from", "join", "into", "describe", "summarize"]);
+  const SQL_TOK = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'?|"(?:[^"]|"")*"?|[A-Za-z_][A-Za-z0-9_$]*|\d[\w.]*|::|\S/g;
+  // sqlTokens is src in pieces: { k: "w" (a word), "q" ("quoted"), "s" (text),
+  // "c" (a comment), "n" (a number) or the sign itself, t: the piece, lower
+  // case for a word, name: what a word or quoted name says, a, b: where }.
+  function sqlTokens(src) {
+    return [...src.matchAll(SQL_TOK)].map((m) => {
+      const t = m[0], c = t[0], a = m.index, b = a + t.length;
+      if (t.startsWith("--") || t.startsWith("/*")) return { k: "c", t, a, b };
+      if (c === "'") return { k: "s", t, a, b };
+      if (c === '"') return { k: "q", t, name: t.slice(1, t.length > 1 && t.endsWith('"') ? -1 : undefined).replace(/""/g, '"'), a, b };
+      if (/[A-Za-z_]/.test(c)) return { k: "w", t: t.toLowerCase(), name: t, a, b };
+      return /\d/.test(c) ? { k: "n", t, a, b } : { k: t, t, a, b };
+    });
+  }
+  const isName = (t) => !!t && (t.k === "q" || t.k === "w" && !KW.has(t.t));
+  const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
+  // closeParen is where the parenthesis at i ends, or where the pieces do.
+  function closeParen(toks, i) {
+    let deep = 0;
+    for (; i < toks.length; i++) {
+      if (toks[i].k === "(") deep++;
+      else if (toks[i].k === ")" && !--deep) return i;
+    }
+    return toks.length;
+  }
+  const isQuery = (toks, i) => toks[i].k === "(" && !!toks[i + 1] && ["select", "from", "with"].includes(toks[i + 1].t);
+  // sqlScope is what a statement's pieces name: with: [{ name, cols }], what
+  // WITH defines, and from: [{ name, alias, cols }], what FROM and JOIN read,
+  // each with its columns as far as they can be told.
+  function sqlScope(toks, outer = []) {
+    const made = [...outer], from = [];
+    const colsOf = (name) => {
+      const w = made.findLast((x) => sameName(x.name, name));
+      if (w) return w.cols;
+      const t = schema.find((x) => sameName(x.name, name));
+      return t ? t.columns.map((c) => ({ name: c.name, type: c.type, doc: c.doc, of: t.name })) : [];
+    };
+    for (let i = 0; i < toks.length; i++) {
+      // name AS (SELECT …), after WITH or a comma.
+      if (isName(toks[i]) && toks[i + 1] && toks[i + 1].t === "as") {
+        let j = i + 2;
+        while (toks[j] && (toks[j].t === "not" || toks[j].t === "materialized")) j++;
+        if (toks[j] && isQuery(toks, j)) {
+          const end = closeParen(toks, j);
+          made.push({ name: toks[i].name, at: toks[i].a, cols: selected(toks.slice(j + 1, end), made) });
+          i = end;
+          continue;
+        }
+      }
+      if (isQuery(toks, i)) { i = closeParen(toks, i); continue; } // its own affair
+      if (toks[i].t !== "from" && toks[i].t !== "join") continue;
+      for (let j = i + 1; toks[j]; j++) {
+        const x = { name: "", alias: "", cols: [] };
+        if (toks[j].k === "(") {
+          const end = closeParen(toks, j);
+          x.cols = selected(toks.slice(j + 1, end), made);
+          j = end + 1;
+        } else if (isName(toks[j])) {
+          while (toks[j + 1] && toks[j + 1].k === "." && isName(toks[j + 2])) j += 2;
+          x.name = toks[j].name;
+          x.cols = colsOf(x.name);
+          j = toks[j + 1] && toks[j + 1].k === "(" ? closeParen(toks, j + 1) + 1 : j + 1;
+        } else break;
+        if (toks[j] && toks[j].t === "as") j++;
+        if (isName(toks[j])) x.alias = toks[j++].name;
+        if (x.name || x.alias || x.cols.length) from.push(x);
+        i = j - 1;
+        if (!toks[j] || toks[j].k !== ",") break;
+      }
+    }
+    return { with: made.slice(outer.length), from };
+  }
+  // scopeAt is that of the query at is in: in one in parentheses, its own,
+  // with what WITH defines outside it, and up: what that one reads.
+  function scopeAt(toks, at, outer = [], up = []) {
+    const scope = sqlScope(toks, outer), made = [...outer, ...scope.with];
+    for (let i = 0; i < toks.length; i++) {
+      if (!isQuery(toks, i)) continue;
+      const end = closeParen(toks, i);
+      if (toks[i].b <= at && (!toks[end] || at <= toks[end].a)) return scopeAt(toks.slice(i + 1, end), at, made.filter((w) => !w.at || w.at < at), [...up, ...scope.from]);
+      i = end;
+    }
+    return { with: made, from: scope.from, up };
+  }
+  // selected is the columns a query in parentheses gives.
+  function selected(toks, outer) {
+    const s = toks.findIndex((t) => t.t === "select"), scope = sqlScope(toks, outer);
+    const all = () => scope.from.flatMap((x) => x.cols);
+    if (s < 0) return all(); // FROM alone
+    const out = [];
+    let deep = 0, item = [];
+    const end = () => {
+      const last = item[item.length - 1];
+      if (last && last.k === "*") {
+        const a = item.length === 3 && isName(item[0]) && scope.from.find((x) => sameName(x.alias || x.name, item[0].name));
+        out.push(...(a ? a.cols : all()));
+      } else if (isName(last)) {
+        const was = item.length < 4 && all().find((c) => sameName(c.name, last.name));
+        out.push(was && !item.some((t) => t.t === "as") ? was : { name: last.name, type: "", doc: "Named in this query" });
+      }
+      item = [];
+    };
+    for (const t of toks.slice(s + 1)) {
+      if (t.k === "(") deep++;
+      else if (t.k === ")") deep--;
+      if (!deep && (t.t === "from" || t.t === "union" || t.t === "where")) break;
+      if (!deep && t.k === ",") end();
+      else if (t.t !== "distinct" && t.t !== "all") item.push(t);
+    }
+    end();
+    return out;
+  }
+  // matchName is how well name goes with what was typed, p, 0 the best: as
+  // a whole, its start, the start of one of its words, their first letters
+  // (tsc: target_status_code), or anywhere in it; -1 for not at all.
+  function matchName(name, p) {
+    const n = name.toLowerCase();
+    if (!p || n === p) return 0;
+    if (n.startsWith(p)) return 1;
+    if (n.includes("_" + p)) return 2;
+    if (p.length > 1 && n.split("_").map((x) => x[0] || "").join("").startsWith(p)) return 2.5;
+    return p.length > 1 && n.includes(p) ? 3 : -1;
+  }
+  let sqlFunctions = null;
+  // functionList is those above and the ones local-athena adds.
+  function functionList() {
+    if (sqlFunctions) return sqlFunctions;
+    const out = SQL_FUNCTIONS.split("\n").map((l) => {
+      const m = /^(\w+)(\([^)]*\)(?: OVER \(\))?): (.*)$/.exec(l);
+      return { name: m[1], args: m[2], doc: m[3] };
+    });
+    const own = [["routes", "(path)"], ["user_agents", "(user_agent)"], ["ip_ranges", "(ip)"], ["geoip", "(ip)"]].flatMap(([k, args]) => ((info && info[k] && info[k].functions) || []).map((f) => [f, args]));
+    for (const f of (info && info.security_functions) || []) own.push([f, "(url)"]);
+    for (const f of (info && info.net_functions) || []) own.push([f, "(ip)"]);
+    for (const [f, args] of own) {
+      const m = /^\w+(\([^)]*\)): /.exec(f.doc || "");
+      if (!out.some((x) => x.name === f.name)) out.push({ name: f.name, args: m ? m[1] : args, doc: m ? f.doc.slice(m[0].length) : f.doc || "" });
+    }
+    for (const name of (info && info.functions) || []) if (!out.some((x) => x.name === name)) out.push({ name, args: "(…)", doc: "As in Athena and Presto" });
+    if (info) sqlFunctions = out;
+    return out;
+  }
+  // suggest is what can go at at in src: { from, to, list: [{ name, kind,
+  // put, back, side, doc }] }, or null for nothing. asked: Ctrl+Space, which
+  // lists everything that fits.
+  function suggest(src, at, asked) {
+    const every = sqlTokens(src);
+    const on = every.find((t) => t.a < at && at <= t.b);
+    if (on && (on.k === "c" && (at < on.b || !on.t.endsWith("*/")) || on.k === "s" && (at < on.b || on.t.length < 2 || !on.t.endsWith("'")) || on.k === "n" || on.k === "q")) return null;
+    const word = on && on.k === "w" ? on : null;
+    if (word && at < word.b && !asked) return null;
+    if (!word && !asked && !(on && on.k === ".")) return null;
+    const p = word ? src.slice(word.a, at) : "", low = p.toLowerCase();
+    // The statement the caret is in.
+    const toks = every.filter((t) => t.k !== "c");
+    const start = toks.findLastIndex((t) => t.k === ";" && t.b <= at) + 1, stop = toks.findIndex((t) => t.k === ";" && t.a >= at);
+    const stmt = toks.slice(start, stop < 0 ? undefined : stop);
+    const before = stmt.filter((t) => t.b <= (word ? word.a : at)), prev = before[before.length - 1], prev2 = before[before.length - 2];
+    const scope = scopeAt(stmt.filter((t) => t !== word), word ? word.a : at);
+    const out = [];
+    const add = (kind, name, weight, more = {}) => {
+      const m = matchName(name, low);
+      if (m >= 0) out.push({ kind, name, put: name, side: "", doc: "", rank: m + weight, ...more });
+    };
+    const column = (c, weight) => add("column", c.name, weight, { put: sqlIdent(c.name), side: c.type || "", doc: [c.of, c.doc].filter(Boolean).join(": ") });
+    const table = (weight) => {
+      for (const w of scope.with) add("table", w.name, weight, { put: sqlIdent(w.name), side: "WITH", doc: "Defined in this query" });
+      for (const t of schema) add("table", t.name, weight + 0.1, { put: sqlIdent(t.name), side: t.kind || "", doc: LOG_NAMES[t.name] || "" });
+    };
+    const words = (list, weight) => {
+      if (low.length < 2 && !asked) return;
+      const small = p && p === low;
+      let i = 0; // the commonest are first in KW
+      for (const w of list) { i++; if (!low || w.startsWith(low)) add("word", w, weight, { put: small ? w : w.toUpperCase(), rank: weight + (w === low ? 0 : 1) + i / 1e3 }); }
+    };
+    // "a.": only a's columns.
+    if (prev && prev.k === ".") {
+      const x = isName(prev2) && [...scope.from, ...scope.up].find((f) => sameName(f.alias || f.name, prev2.name) || sameName(f.name, prev2.name));
+      if (!x) return null;
+      for (const c of x.cols) column(c, 0);
+    } else if (prev && (prev.k === "::" || prev.t === "as" && castOpen(before))) {
+      for (const t of SQL_TYPES) add("type", t, 0);
+    } else if (prev && prev.t === "as") {
+      return null; // a new name
+    } else if (prev && (SQL_FROM.has(prev.t) && !extracting(before) || prev.k === "," && inFrom(before))) {
+      table(0);
+    } else if (prev && (isName(prev) || ["s", "n", ")"].includes(prev.k) || SQL_VALUES.has(prev.t) || prev.k === "*" && (!prev2 || prev2.t === "select" || [",", "."].includes(prev2.k)))) {
+      words(KW, 0); // after a value comes a word
+    } else {
+      const first = !prev;
+      const names = scope.from.length ? scope.from.flatMap((x) => x.cols) : schema.flatMap((t) => t.columns.map((c) => ({ name: c.name, type: c.type, doc: c.doc, of: t.name })));
+      if (!first) {
+        // A name several tables have is there once, and says which they are.
+        const seen = new Map();
+        for (const c of names) { const k = c.name.toLowerCase(), x = seen.get(k); if (x) { if (c.of && !x.of.includes(c.of)) x.of.push(c.of); } else seen.set(k, { ...c, of: c.of ? [c.of] : [] }); }
+        for (const c of seen.values()) column({ ...c, of: c.of.length > 3 ? `${c.of.slice(0, 2).join(", ")} and ${c.of.length - 2} more` : c.of.join(", ") }, scope.from.length ? 0 : 0.2);
+        stmt.forEach((t, i) => { if (isName(t) && t !== word && i && stmt[i - 1].t === "as" && !seen.has(t.name.toLowerCase())) { seen.set(t.name.toLowerCase(), t); add("column", t.name, 0, { put: sqlIdent(t.name), doc: "Named in this query" }); } });
+        for (const c of scope.up.flatMap((x) => x.cols)) if (!seen.has(c.name.toLowerCase())) { seen.set(c.name.toLowerCase(), c); column(c, 0.3); }
+        for (const x of [...scope.from, ...scope.up]) if (x.alias || x.name) add("table", x.alias || x.name, 0.6, { put: sqlIdent(x.alias || x.name), side: x.alias ? "alias" : "", doc: x.alias ? x.name : "" });
+        if (low.length > 1 || asked) for (const f of functionList()) add("function", f.name, 0.4, { put: f.name + (f.args === "()" || f.args.startsWith("() ") ? f.args : "()"), back: f.args.startsWith("()") ? (f.args === "()" ? 0 : 1) : 1, side: f.args, doc: f.doc });
+      }
+      words(KW, first ? 0 : 0.5);
+    }
+    const list = out.sort((a, b) => a.rank - b.rank || a.name.length - b.name.length || (a.name < b.name ? -1 : 1)).slice(0, 80);
+    // Done already: there is nothing to finish.
+    const called = src[at] === "(";
+    if (!list.length || list.length === 1 && list[0].name.toLowerCase() === low && !asked && (called || list[0].kind !== "function")) return null;
+    return { from: word ? word.a : at, to: at, typed: low, list, called };
+  }
+  // castOpen: the pieces end in CAST(x AS; extracting: in EXTRACT(x FROM.
+  function opener(toks) {
+    let deep = 0;
+    for (let i = toks.length - 1; i > 0; i--) {
+      if (toks[i].k === ")") deep++;
+      else if (toks[i].k === "(" && deep-- === 0) return toks[i - 1].t;
+    }
+    return "";
+  }
+  const castOpen = (toks) => ["cast", "try_cast"].includes(opener(toks));
+  const extracting = (toks) => ["extract", "trim", "substring", "overlay"].includes(opener(toks));
+  // inFrom: the pieces end in FROM a, or FROM a, b x,
+  function inFrom(toks) {
+    let i = toks.length - 1;
+    while (i >= 0 && (isName(toks[i]) || [",", "."].includes(toks[i].k) || toks[i].t === "as")) i--;
+    return i >= 0 && toks[i].t === "from";
+  }
+
+  const sugBox = $("suggest"), sugList = $("suggest-list");
+  let sug = null; // what suggest gave, and at: the one picked
+  let sugQuiet = false; // while one is put in
+  function closeSuggest() {
+    if (!sug) return;
+    sug = null;
+    sugBox.classList.add("hidden");
+    sugList.replaceChildren();
+    ed.removeAttribute("aria-activedescendant");
+    ed.removeAttribute("aria-controls");
+  }
+  function openSuggest(asked) {
+    const s = ed.selectionStart === ed.selectionEnd ? suggest(ed.value, ed.selectionStart, asked) : null;
+    if (!s) return closeSuggest();
+    sug = { ...s, at: 0 };
+    sugList.replaceChildren(...s.list.map((x, i) => {
+      const li = el("div", { class: "sug", role: "option", id: "sug-" + i, "aria-selected": "false" },
+        el("span", { class: "sug-kind k-" + x.kind, "aria-hidden": "true", text: { column: "C", table: "T", function: "ƒ", word: "W", type: "T" }[x.kind] }), el("span", { class: "sug-name", text: x.name }), el("span", { class: "sug-side", text: x.side }));
+      li.addEventListener("pointerdown", (e) => e.preventDefault()); // the editor keeps the keys
+      li.addEventListener("click", () => { pickSuggest(i); takeSuggest(); });
+      return li;
+    }));
+    sugBox.classList.remove("hidden");
+    ed.setAttribute("aria-controls", "suggest-list");
+    pickSuggest(0);
+    placeSuggest();
+  }
+  function pickSuggest(i) {
+    const old = sugList.children[sug.at], now = sugList.children[i], x = sug.list[i];
+    old.setAttribute("aria-selected", "false");
+    sug.at = i;
+    now.setAttribute("aria-selected", "true");
+    now.scrollIntoView({ block: "nearest" });
+    ed.setAttribute("aria-activedescendant", now.id);
+    const what = { column: "column", table: "table", function: "function", word: "SQL", type: "type" }[x.kind];
+    $("suggest-doc").replaceChildren(el("b", { text: what }), x.doc ? " " + x.doc : "");
+  }
+  // placeSuggest puts the list under the word, or over it where there is no
+  // room. Where the word is, the coloured copy under the editor says.
+  function placeSuggest(scrolled) {
+    if (!sug) return;
+    const walk = document.createTreeWalker(hl, NodeFilter.SHOW_TEXT), r = document.createRange();
+    let left = sug.from, n;
+    while ((n = walk.nextNode()) && left >= n.data.length) left -= n.data.length;
+    if (!n) return closeSuggest();
+    r.setStart(n, left);
+    r.setEnd(n, left + 1);
+    const w = r.getBoundingClientRect(), box = ed.getBoundingClientRect();
+    // Scrolled away; but what is typed out of sight is scrolled to next.
+    if (scrolled && (w.bottom < box.top || w.top > box.bottom || w.left > box.right)) return closeSuggest();
+    sugBox.style.left = sugBox.style.top = "0px";
+    const o = sugBox.getBoundingClientRect(), under = innerHeight - w.bottom - 8, over = w.top - 8;
+    const x = Math.max(8, Math.min(Math.max(w.left, box.left) - 8, innerWidth - o.width - 8)), y = w.bottom > box.bottom ? Math.max(8, box.bottom - 30 - o.height) : o.height <= under || under >= over ? w.bottom + 4 : Math.max(8, w.top - 4 - o.height);
+    sugBox.style.left = x - o.left + "px";
+    sugBox.style.top = y - o.top + "px";
+  }
+  function takeSuggest() {
+    const { from, to, list, at, called } = sug, x = list[at];
+    closeSuggest();
+    const put = called && x.kind === "function" ? x.put.replace(/\(.*$/, "") : x.put, back = called ? 0 : x.back || 0;
+    sugQuiet = true;
+    ed.focus();
+    ed.setSelectionRange(from, to);
+    // As typing does it, so that Ctrl/⌘+Z takes it back.
+    if (!document.execCommand("insertText", false, put)) replaceRange(from, to, put);
+    if (back) ed.setSelectionRange(from + put.length - back, from + put.length - back);
+    sugQuiet = false;
+  }
+  ed.addEventListener("input", (e) => {
+    if (sugQuiet || e.isComposing || !e.inputType) return; // not typed: put there by the page
+    if (e.inputType === "insertText" || e.inputType === "insertCompositionText" || sug && e.inputType.startsWith("delete")) openSuggest(false);
+    else closeSuggest();
+  });
+  ed.addEventListener("scroll", () => placeSuggest(true));
+  ed.addEventListener("blur", closeSuggest);
+  ed.addEventListener("pointerdown", closeSuggest);
+  window.addEventListener("resize", closeSuggest);
+  // Keys while the list is open. Enter takes the one picked, but where the
+  // word is whole as it is, it starts a new line; Tab always takes it.
+  ed.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && !e.altKey && !e.metaKey && e.code === "Space") { e.preventDefault(); e.stopImmediatePropagation(); return openSuggest(true); }
+    if (!sug || e.isComposing) return;
+    const n = sug.list.length;
+    if (e.ctrlKey || e.metaKey || e.altKey) { if (!["Control", "Meta", "Alt"].includes(e.key)) closeSuggest(); return; }
+    switch (e.key) {
+      case "ArrowDown": pickSuggest((sug.at + 1) % n); break;
+      case "ArrowUp": pickSuggest((sug.at + n - 1) % n); break;
+      case "PageDown": pickSuggest(Math.min(n - 1, sug.at + 8)); break;
+      case "PageUp": pickSuggest(Math.max(0, sug.at - 8)); break;
+      case "Tab": if (e.shiftKey) return closeSuggest(); takeSuggest(); break;
+      case "Enter":
+        if (e.shiftKey || !sug.at && sug.typed && sug.list.some((x) => x.name.toLowerCase() === sug.typed)) return closeSuggest();
+        takeSuggest();
+        break;
+      case "Escape": closeSuggest(); break;
+      case "ArrowLeft": case "ArrowRight": case "Home": case "End": return closeSuggest();
+      default: return;
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  });
+
   ed.addEventListener("keydown", (e) => {
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key === "Enter") { e.preventDefault(); runQuery(); return; }
@@ -2205,9 +2622,10 @@
   // tab of the browser.
   const links = new Map(SEALED ? Object.entries(store.get("links", {})) : []);
   const here = () => (SEALED && history.state && typeof history.state.at === "string" ? history.state.at : "");
-  const LINKS_KEPT = 100;
+  const LINKS_KEPT = 200;
   // showLink puts h in the address bar: as a new entry of the browser's
   // history, which gets state, or else in place of the one there.
+  const linkKey = () => "v" + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
   function showLink(h, state) {
     if (!SEALED) {
       if (state) history.pushState(state, "", h);
@@ -2218,7 +2636,7 @@
     const m = /^#([a-z]+)/.exec(h), bare = "#" + (m[1] === "report" ? "reports" : m[1]);
     let at = state ? "" : here();
     if (at && links.get(at) === h && location.hash === bare) return;
-    at = at || "v" + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+    at = at || linkKey();
     links.delete(at);
     links.set(at, h);
     while (links.size > LINKS_KEPT) links.delete(links.keys().next().value);
@@ -2273,24 +2691,24 @@
   const saveDash = () => { store.set("dash", dash); writeLink(); };
   // writeLink puts the current view in the address bar, without adding to
   // the browser's history (Back in the dashboard steps through that).
-  function writeLink() {
-    const h = view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : view === "client" ? clientLink(clientReq) : view === "digest" ? digestLink(digestReq) :
-      view === "report" ? (reportReq || reportLinked ? "#report=" + reportReq : "#reports") : dashLink(dash, linkMarks);
-    showLink(h);
-  }
+  const viewLink = () => view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : view === "client" ? clientLink(clientReq) : view === "digest" ? digestLink(digestReq) :
+    view === "report" ? (reportReq || reportLinked ? "#report=" + reportReq : "#reports") : dashLink(dash, linkMarks);
+  const writeLink = () => showLink(viewLink());
   // A link pasted into the address bar of an open page.
-  window.addEventListener("hashchange", () => {
+  window.addEventListener("hashchange", (e) => {
     if (here()) return; // one of the page's own: below
-    const link = readLink(location.hash);
+    // As the event has it: the page may have written its own since.
+    const link = readLink(new URL(e.newURL).hash);
     if (!link) return writeLink();
     openLink(link);
   });
   // Back and Forward, where the bar doesn't say all.
   window.addEventListener("popstate", () => {
-    if (!here()) return;
+    if (!here()) return syncPeek(); // hashchange does the rest
     const link = readLink(links.get(here()));
-    if (link) openLink(link);
-    else setView((readLink(location.hash) || { view }).view);
+    if (link) return openLink(link);
+    setView((readLink(location.hash) || { view }).view, true);
+    syncPeek();
   });
   function openLink(link) {
     if (link.marks && JSON.stringify(link.marks) !== JSON.stringify(linkMarks)) {
@@ -2319,7 +2737,8 @@
       reportStale = true;
       keepReport();
     }
-    setView(link.view);
+    setView(link.view, true);
+    syncPeek();
   }
   // Copy link: the exact time range on show, so the link shows the same
   // minutes later on and to someone with more recent logs.
@@ -3299,6 +3718,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // for the source, which every table has).
   // pickTable shows another log's dashboard, over the same time, from its top.
   function pickTable(table) {
+    dropPeek(); // it is about what the other log said
     $("dash-body").scrollTop = 0;
     goneTo = "";
     setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare,
@@ -3317,9 +3737,6 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   $("dash-compare-from").addEventListener("change", (e) => {
     const v = $("dash-compare-from").value;
     if (v) setDash({ ...dash, compare: v + ":00.000Z" });
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && view === "dashboard" && dashHistory.length) $("dash-back").click();
   });
 
   // quiet: an auto-refresh, which leaves the status line as it is.
@@ -3344,6 +3761,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           d.panel_errors = {};
           $("dash-error").classList.add("hidden");
           renderDashboard();
+          arrive();
         } else if (m.panel && d) {
           if (m.error) d.panel_errors[m.panel] = m.error;
           else d.panels[m.panel] = { sql: m.sql, result: m.result, approx: !!m.approx, note: m.note };
@@ -3360,6 +3778,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       });
       if (ctrl !== dashCtrl) return;
       if (!d || !done) throw new Error("The dashboard stopped before it finished loading. Try again.");
+      arrive(true);
       // The range as the dashboard settled it, so new logs in between leave
       // the panels on the same minutes as the charts.
       loadCustomPanels({ table: d.table, from: d.from, to: d.to, filter: d.filter || dash.filter });
@@ -4517,7 +4936,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     tighten(list);
   }
   // The other views' tables, as they are filled and as the window changes.
-  for (const id of ["trace-body", "client-body", "digest-body"]) {
+  for (const id of ["trace-body", "client-body", "digest-body", "peek-body"]) {
     let width = 0;
     const again = () => { width = $(id).clientWidth; if (width) tighten($(id)); };
     new MutationObserver(again).observe($(id), { childList: true });
@@ -4537,6 +4956,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const old = shownCards.get(id);
     if (old) {
       const sec = old.closest(".sec"), card = p && panelCard(p);
+      if (card && old.classList.contains("arrived")) card.classList.add("arrived");
       if (card) { old.replaceWith(card); shownCards.set(id, card); } else { old.remove(); shownCards.delete(id); }
       arrange(sec);
       // Once for all the panels that come together.
@@ -4579,6 +4999,41 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const to = sec.dataset.sec === "top" ? 0 : body.scrollTop + sec.getBoundingClientRect().top - body.getBoundingClientRect().top - 12;
     body.scrollTo({ top: to, behavior: calm ? "auto" : "smooth" });
     markSec();
+  }
+  // goPanel goes to a panel, of the log shown or of another's (table): as
+  // soon as the dashboard has it, and again when what comes in above it is
+  // all there, unless somebody has moved on.
+  let going = null;
+  for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) document.addEventListener(type, () => { going = null; }, { passive: true, capture: true });
+  function goPanel(id, table) {
+    if (table && ((dashData && !dash.table ? dashData.table : dash.table) !== table)) pickTable(table);
+    setView("dashboard");
+    going = { id, table: table || (dashData && dashData.table) };
+    if (!dashCtrl) arrive(true);
+  }
+  function arrive(last) {
+    if (!going || view !== "dashboard" || !dashData || going.table && dashData.table !== going.table) return;
+    const card = shownCards.get(going.id), first = !going.been;
+    going.been = true;
+    if (last) going = null;
+    if (!card) return;
+    landOn(card, first);
+  }
+  let landTimer = 0;
+  // landOn scrolls to a panel or chart, and marks it for a moment.
+  function landOn(card, mark) {
+    const sec = card.closest(".sec"), body = $("dash-body");
+    if (sec.unfold) sec.unfold();
+    goneTo = sec.dataset.sec;
+    body.scrollTop += card.getBoundingClientRect().top - body.getBoundingClientRect().top - 60;
+    markSec();
+    card.tabIndex = -1;
+    card.focus({ preventScroll: true });
+    if (!mark) return;
+    clearTimeout(landTimer);
+    for (const x of document.querySelectorAll(".arrived")) x.classList.remove("arrived");
+    card.classList.add("arrived");
+    landTimer = setTimeout(() => card.classList.remove("arrived"), 1800);
   }
   // markSec marks the section being read in that list.
   function markSec() {
@@ -4707,7 +5162,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const active = !p.trace && dash.filter[key] === String(value);
       const doc = tips && tips[String(value)] ? `${value}: ${tips[String(value)]}. ` : "";
       const open = p.open && p.open(res, r);
-      const tr = p.trace ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r)) }) :
+      const tr = p.trace ? el("tr", { title: "Trace this request", onclick: (e) => openTrace(requestOf(res, r), e.currentTarget) }) :
         open ? el("tr", { title: open.title, onclick: open.go }) :
         p.static || p.open || (value == null && !p.rowKey) ? el("tr", { class: "static" }) :
         el("tr", { class: active ? "active" : "", title: doc + (active ? "Already filtered by this" : `Filter by ${filterLabel(key).toLowerCase()} ${value === "" ? "(empty)" : value}`),
@@ -8252,18 +8707,32 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function traceButton(res, r) {
     const t = requestOf(res, r);
     return t.id ? el("button", { type: "button", class: "btn ghost tiny", text: "Trace", title: "Everything logged for this request, and the request itself in the other logs",
-      onclick: (e) => { e.stopPropagation(); openTrace(t); } }) : null;
+      onclick: (e) => { e.stopPropagation(); openTrace(t, e.currentTarget); } }) : null;
   }
 
-  // openTrace shows the trace of t. push: a new browser history entry, so
-  // Back returns to where you were.
-  function openTrace(t, push = true) {
+  // openTrace shows the trace of t in the panel at the side; from: what was
+  // clicked. openTracePage shows it as a page of its own, a new entry of the
+  // browser's history, so Back returns to where you were; data: its answer,
+  // when it is there already.
+  function openTrace(t, from) {
+    t = cleanTrace(t);
+    if (t) openPeek("trace", t, from);
+  }
+  function openTracePage(t, data) {
     t = cleanTrace(t);
     if (!t) return;
+    hidePeek();
     traceReq = t;
     store.set("trace", t);
-    traceStale = true;
-    if (push) showLink(traceLink(t), { la: 1 });
+    traceStale = !data;
+    showLink(traceLink(t), { la: 1 });
+    if (data) {
+      if (traceCtrl) traceCtrl.abort();
+      traceData = data;
+      $("trace-id").value = t.id !== "-" ? t.id : "";
+      $("trace-error").classList.add("hidden");
+      renderTrace();
+    }
     setView("trace");
   }
 
@@ -8347,8 +8816,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   // traceRows is a part's rows as a table: the traced request marked, the
   // others a click away from their own trace.
-  function traceRows(part, client) {
-    const d = traceData, res = part.result;
+  function traceRows(d, part, client) {
+    const res = part.result;
     const numeric = res.types.map((t) => NUMERIC.test(t));
     const table = el("table", { class: "mini" });
     table.append(el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", ...colHead(c, docOf(part.table, c)) })))));
@@ -8356,7 +8825,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     for (const r of res.rows) {
       const req = requestOf(res, r, part.table, client);
       const tr = el("tr", isTraced(d, res, r, part.table) ? { class: "anchor", title: "The request traced here" } :
-        { title: "Trace this request", onclick: () => openTrace(req) });
+        { title: "Trace this request", onclick: (e) => openTrace(req, e.currentTarget) });
       r.forEach((v, i) => {
         const t = cellText(v);
         const td = el("td", { class: (numeric[i] ? "n" : t && t.length > 22 ? "long" : "") + (v == null ? " null" : ""), text: t == null ? NONE : t });
@@ -8458,13 +8927,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return logPanel(tracePanel("What the application logged", g.sub, g.sql), g, "… (cut: open it in SQL for the rest)");
   }
 
+  const traceSays = (d) => `${d.title} · ${d.time} UTC · ${fmtMs(d.elapsed_ms)}`;
   function renderTrace() {
-    const d = traceData;
-    const box = $("trace-body");
-    box.replaceChildren();
     $("trace-intro").classList.add("hidden");
-    $("trace-status").textContent = `${d.title} · ${d.time} UTC · ${fmtMs(d.elapsed_ms)}`;
-
+    $("trace-status").textContent = traceSays(traceData);
+    fillTrace($("trace-body"), traceData);
+  }
+  // fillTrace puts the trace d in box: the page's, or the side panel's.
+  function fillTrace(box, d) {
+    box.replaceChildren();
     if (!d.request) {
       box.append(el("div", { class: "panel" }, el("p", { class: "panel-hint", text: NO_REQUEST(d) })));
       if (d.logs) box.append(traceLogLines(d));
@@ -8506,7 +8977,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const part = el("div", { class: "trace-part" }, el("h4", {}, p.title,
           el("span", { class: "trace-sub", text: partSub(p) }),
           sqlButton(p.sql, p.table, "Open this query in the SQL editor")));
-        part.append(traceRows(p, ""));
+        part.append(traceRows(d, p, ""));
         rel.append(part);
       }
     }
@@ -8516,7 +8987,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // The client, a few minutes either side.
     if (d.nearby) {
       const near = tracePanel("This client around it", nearbySub(d), d.nearby.sql);
-      near.append(traceRows(d.nearby, d.client));
+      near.append(traceRows(d, d.nearby, d.client));
       box.append(near);
     }
   }
@@ -8530,13 +9001,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       $("trace-error").classList.remove("hidden");
       return;
     }
-    openTrace({ id });
+    openTracePage({ id });
   });
-  $("trace-back").addEventListener("click", () => { if (history.state && history.state.la) history.back(); });
+  // goBack leaves a page for where you were, with the panel at its side.
+  const goBack = () => { if (history.state && history.state.la) history.go(-1 - (peek && peekOf(history.state) ? peek.depth : 0)); };
+  $("trace-back").addEventListener("click", goBack);
   // The request a trace is about, as a link or the curl call names it.
   const traceOf = (d) => ({ table: d.table, id: d.id_name ? d.id : "", time: d.time, client: d.client });
-  $("trace-link").addEventListener("click", async () => {
-    const d = traceData;
+  $("trace-link").addEventListener("click", () => copyTraceLink($("trace-link"), traceData));
+  async function copyTraceLink(btn, d) {
     if (!d) return;
     const t = traceOf(d);
     if (redactOn) {
@@ -8546,31 +9019,31 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         if (t.id && t.id !== "-") t.client = "";
         else if (t.client) t.client = (await redactItems([{ filter: "client_ip", value: t.client }]))[0];
       } catch {
-        return flash($("trace-link"), "Not redacted: not copied");
+        return flash(btn, "Not redacted: not copied");
       }
     }
     const url = location.origin + location.pathname + traceLink(t);
     try {
       await navigator.clipboard.writeText(url);
-      flash($("trace-link"), "Link copied");
+      flash(btn, "Link copied");
     } catch {
       window.prompt("Copy this link:", url);
     }
-  });
+  }
 
   // Report: the trace on show as a page or Markdown, to hand to someone, as
   // the dashboard's is. Redacted, it is made of a copy the server redacted
   // (its log lines, curl command and all), never of what is on the screen.
-  reportMenu($("trace-report"), $("trace-report-menu"), async () => {
-    if (!traceData || traceCtrl) return "Still looking";
-    let d = traceData, source = info ? info.source : "";
+  reportMenu($("trace-report"), $("trace-report-menu"), () => (!traceData || traceCtrl ? "Still looking" : makeTraceReport(traceData, traceReq)));
+  async function makeTraceReport(d, req) {
+    let source = info ? info.source : "";
     const redacted = redactOn;
     if (redacted) {
-      [d, [source]] = await Promise.all([api("/api/trace", { ...traceReq, redact: true }), redactItems([{ col: "source_file", value: source }])]);
+      [d, [source]] = await Promise.all([api("/api/trace", { ...req, redact: true }), redactItems([{ col: "source_file", value: source }])]);
     }
     const r = traceReport(d, source, redacted);
     return { name: r.name, html: () => traceHTML(r), md: () => traceMarkdown(r) };
-  });
+  }
   // traceReport is everything both kinds of report show, as plain strings.
   function traceReport(d, source, redacted) {
     const list = (p, title, sub) => ({
@@ -8683,9 +9156,6 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
     return out.join("\n");
   }
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && view === "trace" && !$("trace-back").disabled && e.target !== $("trace-id")) $("trace-back").click();
-  });
 
   // -------------------------------------------------------------- client
   // Everything the logs say about one address: each log that names it, on
@@ -8693,16 +9163,31 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   let clientData = null, clientCtrl = null, clientStale = true;
   function clientButton(ip, cls = "btn ghost tiny") {
     return el("button", { type: "button", class: cls, text: "Client", title: `Everything the logs say about ${ip}, from every source`,
-      onclick: (e) => { e.stopPropagation(); openClient(ip); } });
+      onclick: (e) => { e.stopPropagation(); openClient(ip, e.currentTarget); } });
   }
-  function openClient(ip, push = true) {
+  // openClient and openClientPage: as openTrace and openTracePage.
+  function openClient(ip, from) {
+    ip = cleanClient(String(ip));
+    if (ip) openPeek("client", ip, from);
+  }
+  function openClientPage(ip, data) {
     ip = cleanClient(String(ip));
     if (!ip) return;
+    hidePeek();
     clientReq = ip;
     store.set("client", ip);
-    clientStale = true;
-    if (push) showLink(clientLink(ip), { la: 1 });
+    clientStale = !data;
+    showLink(clientLink(ip), { la: 1 });
     setView("client");
+    if (data) {
+      // Once it is on show: the timeline is as wide as the page.
+      if (clientCtrl) clientCtrl.abort();
+      clientData = data;
+      $("client-ip").value = ip;
+      $("client-error").classList.add("hidden");
+      renderClient();
+      renderClientControls();
+    }
   }
   function renderClientControls() {
     $("client-back").disabled = !(history.state && history.state.la);
@@ -8747,19 +9232,25 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
   }
   const counts = (list) => (list || []).map((c) => `${c.value === "" ? "(empty)" : c.value} ${fmtInt(c.count)}`).join(" · ");
-  function renderClient() {
-    const d = clientData, box = $("client-body");
-    box.replaceChildren();
-    $("client-intro").classList.add("hidden");
+  const clientSays = (d) => {
     const total = d.sources.reduce((n, s) => n + s.rows, 0);
-    $("client-status").textContent = `${fmtInt(total)} ${total === 1 ? "entry" : "entries"} in ${d.sources.length} of ${d.searched.length} logs · ${fmtMs(d.elapsed_ms)}`;
-
+    return `${fmtInt(total)} ${total === 1 ? "entry" : "entries"} in ${d.sources.length} of ${d.searched.length} logs · ${fmtMs(d.elapsed_ms)}`;
+  };
+  function renderClient() {
+    $("client-intro").classList.add("hidden");
+    $("client-status").textContent = clientSays(clientData);
+    fillClient($("client-body"), clientData);
+  }
+  // fillClient puts what the logs say of a client, d, in box: the page's, or
+  // the side panel's.
+  function fillClient(box, d) {
+    box.replaceChildren();
     // What the address is.
     const who = [d.geo ? geoText(d.geo) : "", d.cloud, d.crawler && `a ${d.crawler} crawler address`, d.tor && "a Tor exit"].filter(Boolean).join(" · ");
     const head = tracePanel(`Client ${d.client}`, who);
     head.querySelector(".panel-head").append(...lookupButtons(d.client, "btn ghost small"), ...reportButtons(d.client, "btn ghost small"));
     if (d.bad) head.append(el("p", { class: "trace-warn", role: "note", text: `On a known-bad list: ${d.bad}.` }));
-    for (const f of d.findings || []) head.append(clientFindings(f));
+    for (const f of d.findings || []) head.append(clientFindings(d, f));
     if (d.allowlisted) head.append(el("p", { class: "panel-hint", text: `On the allowlist (line ${d.allowlisted})${d.allow_some ? ", for some of its requests" : ""}: the security panels leave it out.` }));
     head.append(el("p", { class: "panel-hint", text: d.sources.length ?
       `First seen ${d.first} UTC, last ${d.last} UTC, in ${d.sources.map((s) => logName(s.table)).join(", ")}.` :
@@ -8769,7 +9260,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
     // One timeline: each log a colour, stacked.
     const tl = tracePanel("Timeline", `${fmtBucket(d.bucket_seconds)} bars, UTC`);
-    tl.append(clientTimeline(d));
+    tl.append(clientTimeline(d, box.clientWidth));
     box.append(tl);
     if ((d.fingerprints || []).length) box.append(clientPrints(d));
 
@@ -8787,13 +9278,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const n = s.recent.result.rows.length;
       panel.append(el("div", { class: "panel-hint", text: n < s.rows ? `The newest ${fmtInt(n)}, newest first.` : "Newest first." +
         (s.traceable ? " Pick one to trace it." : "") }));
-      panel.append(clientRows(s));
+      panel.append(clientRows(d, s));
       box.append(panel);
     });
   }
   // clientFindings is what GuardDuty, or Security Hub, found with the address
   // in it, in a sentence or two: the rows are the first of the logs below.
-  function clientFindings(f) {
+  function clientFindings(d, f) {
     const all = f.count === f.samples, closed = f.count === f.closed, serious = ["critical", "high", "medium"].includes(f.level) && !all && !closed && !f.victim;
     const says = [`${f.by}: ${plural(f.count, "finding names", "findings name")} this address, ${f.count === 1 ? "of" : "the worst of"} ${f.level} severity: ${f.type}${f.title ? ` (${f.title.replace(/\.$/, "")})` : ""}. Last seen ${f.last} UTC.`];
     if (closed) says.push(f.count === 1 ? "It is closed." : "All are closed.");
@@ -8802,7 +9293,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     else if (f.own) says.push("It is your own server's: look at the server.");
     else if (f.victim) says.push("One of your own servers went to it, so the server is what to look at, not this address.");
     return el("p", serious ? { class: "trace-warn", role: "note" } : { class: "panel-hint" }, says.join(" ") + " ",
-      el("a", { class: "btn ghost tiny", href: dashLink({ table: f.table, last: 0, from: f.from, to: f.to, filter: f.own ? {} : { client_ip: clientData.client } }), text: "On the dashboard", title: `The findings on ${f.by}'s dashboard` }));
+      el("a", { class: "btn ghost tiny", href: dashLink({ table: f.table, last: 0, from: f.from, to: f.to, filter: f.own ? {} : { client_ip: d.client } }), text: "On the dashboard", title: `The findings on ${f.by}'s dashboard` }));
   }
   // clientPrints is the address's TLS fingerprints, and who else has them:
   // named when they look like one bot at many addresses, or are few.
@@ -8836,14 +9327,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return panel;
   }
   // clientRows is a log's newest rows; a request opens its trace.
-  function clientRows(s) {
+  function clientRows(d, s) {
     const res = s.recent.result;
     const numeric = res.types.map((t) => NUMERIC.test(t));
     const table = el("table", { class: "mini" });
     table.append(el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", ...colHead(c, docOf(s.table, c)) })))));
     const body = el("tbody");
     for (const r of res.rows) {
-      const tr = s.traceable ? el("tr", { title: "Trace this request", onclick: () => openTrace(requestOf(res, r, s.table, clientData.client)) }) : el("tr");
+      const tr = s.traceable ? el("tr", { title: "Trace this request", onclick: (e) => openTrace(requestOf(res, r, s.table, d.client), e.currentTarget) }) : el("tr");
       r.forEach((v, i) => {
         const t = cellText(v);
         const td = el("td", { class: (numeric[i] ? "n" : t && t.length > 22 ? "long" : "") + (v == null ? " null" : ""), text: t == null ? NONE : t });
@@ -8856,8 +9347,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return el("div", { class: "mini-wrap" }, table);
   }
   // clientTimeline draws each log's entries a bucket, stacked, as bars.
-  function clientTimeline(d) {
-    const W = Math.max(480, ($("client-body").clientWidth || 960) - 66), H = 150, L = 44, B = 20, T = 6;
+  function clientTimeline(d, width) {
+    // As wide as it is shown, so that its letters are as large as the others.
+    const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
+    const W = Math.max(240, (width || 960) - 34), H = 150 * ts, L = 44 * ts, B = 20 * ts, T = 6;
     const n = d.buckets.length;
     const tot = d.buckets.map((_, i) => d.sources.reduce((a, s) => a + s.counts[i], 0));
     const max = Math.max(1, ...tot);
@@ -8865,7 +9358,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       "aria-label": `Entries a ${fmtBucketShort(d.bucket_seconds)}, from ${d.first} to ${d.last} UTC` });
     const bw = (W - L) / n;
     svg.append(svgEl("line", { x1: L, x2: W, y1: H - B, y2: H - B, class: "axis" }));
-    const yl = svgEl("text", { x: L - 6, y: T + 10, "text-anchor": "end", class: "tick" });
+    const yl = svgEl("text", { x: L - 6, y: T + 10 * ts, "text-anchor": "end", class: "tick" });
     yl.textContent = fmtCompact(max);
     svg.append(yl);
     for (let i = 0; i < n; i++) {
@@ -8882,10 +9375,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         svg.append(r);
       });
     }
-    // A few time labels along the bottom.
-    const every = Math.max(1, Math.ceil(n / 6));
+    // A few time labels along the bottom, as many as have room.
+    const room = 92 * ts, every = Math.max(1, Math.ceil(n / Math.min(6, Math.max(1, Math.floor((W - L) / room)))));
     for (let i = 0; i < n; i += every) {
-      const t = svgEl("text", { x: (L + i * bw).toFixed(1), y: H - 5, class: "tick" });
+      const x = L + i * bw;
+      if (i && x + room > W + 12 * ts) break;
+      const t = svgEl("text", { x: x.toFixed(1), y: H - 5 * ts, class: "tick" });
       const at = parseTs(d.buckets[i]);
       t.textContent = d.bucket_seconds >= 86400 ? dayStr(at) : fmtWhen(at, i === 0 || d.bucket_seconds >= 3600);
       svg.append(t);
@@ -8902,31 +9397,167 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       $("client-error").classList.remove("hidden");
       return;
     }
-    openClient(ip);
+    openClientPage(ip);
   });
-  $("client-back").addEventListener("click", () => { if (history.state && history.state.la) history.back(); });
-  $("client-link").addEventListener("click", async () => {
-    const d = clientData;
+  $("client-back").addEventListener("click", goBack);
+  $("client-link").addEventListener("click", () => copyClientLink($("client-link"), clientData));
+  async function copyClientLink(btn, d) {
     if (!d) return;
     let ip = d.client;
     if (redactOn) {
       try {
         ip = (await redactItems([{ filter: "client_ip", value: ip }]))[0];
       } catch {
-        return flash($("client-link"), "Not redacted: not copied");
+        return flash(btn, "Not redacted: not copied");
       }
     }
     const url = location.origin + location.pathname + clientLink(ip);
     try {
       await navigator.clipboard.writeText(url);
-      flash($("client-link"), "Link copied");
+      flash(btn, "Link copied");
     } catch {
       window.prompt("Copy this link:", url);
     }
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && view === "client" && !$("client-back").disabled && e.target !== $("client-ip")) $("client-back").click();
-  });
+  }
+
+  // ---------------------------------------------------- the side panel
+  // A client or a request picked anywhere opens in a panel at the side, over
+  // the page it was picked on, which stays as it is; the next one picked,
+  // there or on the page, takes its place. Each is an entry of the browser's
+  // history, so Back goes to the one before and then closes it, and a reload
+  // shows it again; the address bar stays the page's.
+  //
+  // peek: { kind: "trace" or "client", req, link, data, ctrl, depth: how many
+  // entries it has added, base: the page's link when it opened, from: what
+  // was clicked }.
+  let peek = null;
+  const peekBox = $("peek"), peekBody = $("peek-body");
+  // An entry's state has peek: { h: its link, n: depth, b: base }. With
+  // SEALED h and b are names in links, as an entry's own link is.
+  const peekLink = (x) => (typeof x === "string" ? (SEALED ? links.get(x) || "" : x) : "");
+  function peekOf(state) {
+    const p = state && state.peek;
+    if (!p || typeof p !== "object") return null;
+    const link = readLink(peekLink(p.h)), kind = link && link.view, req = kind === "trace" ? link.trace : kind === "client" ? link.client : null;
+    return req ? { kind, req, link: peekLink(p.h), depth: Number.isInteger(p.n) && p.n > 0 ? p.n : 1, base: peekLink(p.b) } : null;
+  }
+  function openPeek(kind, req, from) {
+    const link = kind === "trace" ? traceLink(req) : clientLink(req);
+    if (peek && peek.link === link) return peekBox.focus();
+    const was = peek && peekOf(history.state) ? history.state.peek : null, base = viewLink();
+    let h = link, b = was ? was.b : base;
+    if (SEALED) {
+      links.set(h = linkKey(), link);
+      if (!was) b = here();
+    }
+    showLink(base, { ...(history.state && history.state.la ? { la: 1 } : {}), peek: { h, n: was ? was.n + 1 : 1, b } });
+    // One picked in the panel itself is still about the row on the page.
+    showPeek({ kind, req, link, depth: was ? was.n + 1 : 1, base: peekLink(b), from: from && !peekBox.contains(from) ? from : peek && peek.from });
+  }
+  // syncPeek has the panel as the browser's history has it.
+  function syncPeek(quiet) {
+    const p = peekOf(history.state);
+    if (!p) return hidePeek(true);
+    if (peek && peek.link === p.link) { Object.assign(peek, { depth: p.depth, base: p.base }); return renderPeekBar(); }
+    showPeek({ ...p, from: peek && peek.from }, quiet);
+  }
+  function showPeek(p, quiet) {
+    if (peek && peek.ctrl) peek.ctrl.abort();
+    peek = p;
+    peekBody.replaceChildren();
+    $("peek-title").textContent = p.kind === "trace" ? "Request" : "Client";
+    $("peek-what").textContent = p.kind === "client" ? p.req : p.req.id && p.req.id !== "-" ? p.req.id : p.req.time;
+    $("peek-what").title = $("peek-what").textContent;
+    peekBox.classList.remove("hidden");
+    $("peek-scroll").scrollTop = 0;
+    // The row it is about is marked, on the page behind.
+    markPeeked();
+    const row = p.from && p.from.closest("tr");
+    if (row) row.classList.add("peeked");
+    coverPeek();
+    if (!quiet) peekBox.focus({ preventScroll: true });
+    loadPeek();
+  }
+  const markPeeked = () => document.querySelectorAll("tr.peeked").forEach((x) => x.classList.remove("peeked"));
+  async function loadPeek() {
+    const p = peek, ctrl = p.ctrl = new AbortController();
+    $("peek-error").classList.add("hidden");
+    $("peek-status").textContent = p.kind === "trace" ? "Looking…" : "Looking in every log…";
+    $("peek-progress").classList.remove("hidden");
+    $("peek-progress").classList.add("indeterminate");
+    renderPeekBar();
+    try {
+      const d = await (p.kind === "trace" ? api("/api/trace", p.req, ctrl.signal) : api("/api/client", { client: p.req }, ctrl.signal));
+      if (p !== peek || ctrl !== p.ctrl) return;
+      p.data = d;
+      $("peek-status").textContent = p.kind === "trace" ? traceSays(d) : clientSays(d);
+      (p.kind === "trace" ? fillTrace : fillClient)(peekBody, d);
+    } catch (e) {
+      if (p !== peek || ctrl !== p.ctrl || e.name === "AbortError" || e.kind === "cancelled") return;
+      p.data = null;
+      peekBody.replaceChildren();
+      $("peek-status").textContent = "";
+      $("peek-error").textContent = visible(e.message);
+      $("peek-error").classList.remove("hidden");
+    } finally {
+      if (p === peek && ctrl === p.ctrl) {
+        p.ctrl = null;
+        $("peek-progress").classList.add("hidden");
+        renderPeekBar();
+      }
+    }
+  }
+  function renderPeekBar() {
+    if (!peek) return;
+    $("peek-back").classList.toggle("hidden", !(peek.depth > 1 && peekOf(history.state)));
+    $("peek-link").disabled = $("peek-report").disabled = !peek.data;
+    $("peek-report-wrap").classList.toggle("hidden", peek.kind !== "trace");
+  }
+  // coverPeek takes what the panel lies over whole, as on a phone, out of
+  // reach of the keyboard and of screen readers.
+  function coverPeek() {
+    const pages = peekBox.parentElement, stage = pages.parentElement, over = peekBox.offsetParent;
+    const whole = !!peek && !!over && peekBox.offsetWidth >= over.clientWidth - 40;
+    for (const x of pages.children) if (x !== peekBox) x.inert = whole;
+    for (const x of stage.children) if (x !== pages) x.inert = whole && over === stage;
+  }
+  // hidePeek takes it off the page; focus: back to what was clicked.
+  function hidePeek(focus) {
+    if (!peek) return;
+    if (peek.ctrl) peek.ctrl.abort();
+    const { from } = peek, inside = peekBox.contains(document.activeElement);
+    peek = null;
+    peekBox.classList.add("hidden");
+    peekBody.replaceChildren();
+    $("peek-what").textContent = $("peek-what").title = $("peek-status").textContent = "";
+    markPeeked();
+    coverPeek();
+    if (!focus || !inside || !from || !from.isConnected || from.closest(".hidden")) return;
+    if (from.localName === "tr") from.tabIndex = -1; // or it can't have the keys
+    from.focus({ preventScroll: true });
+  }
+  // closePeek closes it for good: the browser's history is back where it was
+  // opened, unless the page has changed since, which Back then undoes.
+  function closePeek() {
+    if (!peek) return;
+    const known = peekOf(history.state), { depth, base } = peek;
+    hidePeek(true);
+    if (!known) return;
+    if (base && viewLink() === base) history.go(-depth); else dropPeek();
+  }
+  // dropPeek takes it out of the entry of the browser's history that is on.
+  function dropPeek() {
+    hidePeek();
+    if (!history.state || !history.state.peek) return;
+    const { peek: _, ...rest } = history.state;
+    history.replaceState(rest, "");
+  }
+  $("peek-close").addEventListener("click", closePeek);
+  $("peek-back").addEventListener("click", () => history.back());
+  $("peek-full").addEventListener("click", () => { const { kind, req, data } = peek; (kind === "trace" ? openTracePage : openClientPage)(req, data); });
+  $("peek-link").addEventListener("click", () => (peek.kind === "trace" ? copyTraceLink : copyClientLink)($("peek-link"), peek.data));
+  reportMenu($("peek-report"), $("peek-report-menu"), () => (!peek || !peek.data || peek.ctrl ? "Still looking" : makeTraceReport(peek.data, peek.req)));
+  new ResizeObserver(coverPeek).observe(peekBox);
 
   // -------------------------------------------------------------- digest
   // A day of the logs summed up in a few lines, as the daily digest is, for
@@ -9006,7 +9637,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const looksV6 = (s) => s.includes("::") || s.split(":").length === 8;
   function digestLine(text) {
     return quoted(text).flatMap((part) => typeof part !== "string" ? [part] : part.split(DIGEST_CLIENT).map((s, i) =>
-      i % 2 && (!s.includes(":") || looksV6(s)) ? el("button", { type: "button", class: "digest-ip", text: s, title: "Everything the logs say about it", onclick: () => openClient(s) }) : s));
+      i % 2 && (!s.includes(":") || looksV6(s)) ? el("button", { type: "button", class: "digest-ip", text: s, title: "Everything the logs say about it", onclick: (e) => openClient(s, e.currentTarget) }) : s));
   }
   function renderDigest() {
     const d = digestData, box = $("digest-body");
@@ -9042,8 +9673,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (!digestData || digestData.redacted !== redactOn) return flash($("digest-copy"), "Not copied");
     copyText($("digest-copy"), digestData.text, "Copy the digest:");
   });
+  // Escape closes the side panel, or else goes back; in a box to type in it
+  // is the box's, and over a dialog the dialog's.
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && view === "digest" && !$("digest-back").disabled && e.target !== $("digest-day")) $("digest-back").click();
+    if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+    if (peek) { e.preventDefault(); return closePeek(); }
+    const typing = { trace: "trace-id", client: "client-ip", digest: "digest-day" }[view], b = $(view === "dashboard" ? "dash-back" : view + "-back");
+    if (b && !b.disabled && !(typing && e.target === $(typing))) b.click();
   });
 
   // -------------------------------------------------------- kept reports
@@ -9283,10 +9919,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   let view = startLink ? startLink.view : here() && readLink(location.hash) ? readLink(location.hash).view : store.get("view", "dashboard");
   if (view === "report" && reportOver) view = "dashboard";
   if (startLink) store.set("view", view); // for after signing in, which loads the page again
-  function setView(v) {
+  // keep: the side panel is as the browser's history says, not closed here.
+  function setView(v, keep) {
     if (!["dashboard", "trace", "client", "digest", "sql", "report"].includes(v) || v === "report" && !reportReq && !reportLinked && !(info && info.reports)) v = "dashboard";
     if ((v === "dashboard" || v === "digest") && noDashboard) v = noTrace ? "sql" : "trace";
     if (v === "trace" && noTrace) v = "sql";
+    if (v !== view && !keep) dropPeek();
     view = v;
     store.set("view", v);
     writeLink();
@@ -9314,7 +9952,200 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     else if (v === "dashboard" && dashData) renderCharts();
     if (v === "sql") { refresh(); ed.focus(); }
   }
-  document.querySelectorAll(".view-btn").forEach((b) => b.addEventListener("click", () => { drawer(false); setView(b.dataset.view); }));
+  document.querySelectorAll(".view-btn").forEach((b) => b.addEventListener("click", () => { drawer(false); dropPeek(); setView(b.dataset.view); }));
+
+  // ------------------------------------------------------------- search
+  // Ctrl/⌘+K: any log, panel, address, saved query or action, by typing some
+  // of its name. It looks through what the page has already; what is typed
+  // isn't sent or kept, until an address or an ID in it is opened.
+  const findDlg = $("find-dlg"), findBox = $("find-q"), findList = $("find-list");
+  const MAC = /Mac|iPhone|iPad/.test(navigator.platform || "");
+  $("find-key").textContent = MAC ? "⌘K" : "Ctrl K";
+  let found = [], foundAt = 0, findFrom = [];
+  // The boards of logs that aren't on show, by their kind, and the panels
+  // every web log's dashboard has, for those that are.
+  const TABLE_BOARD = { alb_connection_logs: "alb-conn", alb_health_check_logs: "alb-health", nlb_logs: "nlb", vpc_flow_logs: "vpc", tgw_flow_logs: "tgw", waf_logs: "waf", network_firewall_logs: "netfw",
+    resolver_query_logs: "resolver", cloudtrail_logs: "cloudtrail", guardduty_findings: "guardduty", securityhub_findings: "securityhub", cloudwatch_logs: "cloudwatch" };
+  const EVERY_WEB_LOG = new Set(["changes", "errors", "paths", "slow_paths", "new_paths", "suspects", "offenders", "got_in", "attacks", "logins", "together", "walks", "bulk", "steady", "url_secrets", "clients", "ua_kinds", "user_agents"]);
+  // Other words for the charts.
+  const CHART_WORDS = { "chart-requests": "traffic volume count", "chart-errors": "errors 5xx 4xx failures", "chart-latency": "latency speed slow seconds p50 p95 p99", "chart-latheat": "latency heatmap slow speed",
+    "chart-heat": "heatmap errors targets", "chart-phases": "latency speed processing" };
+  const usable = (b) => !!b && !b.disabled && !b.classList.contains("hidden");
+  // findItems is all there is to go to now: { group, label, note: what it is
+  // or where, keys: other words for it, also: what it says of itself, icon,
+  // run }.
+  function findItems() {
+    const out = [], add = (group, label, run, more = {}) => out.push({ group, label, run, note: "", keys: "", icon: "", ...more });
+    const click = (id) => () => $(id).click(), bare = (go) => () => { dropPeek(); go(); }, dashed = view === "dashboard" && !!dashData;
+    const table = dashed ? dashData.table : "";
+    if (dashed) {
+      for (const sec of dashSecs()) if (!sec.classList.contains("hidden") && sec.getAttribute("aria-label")) add("This page", sec.getAttribute("aria-label"), bare(() => goSec(sec)), { note: "Section", icon: "down" });
+      for (const fig of document.querySelectorAll("#view-dashboard figure.chart")) {
+        const sec = fig.closest(".sec"), cap = fig.querySelector("figcaption");
+        if (!fig.id || !sec || fig.closest(".hidden") || !cap) continue;
+        const said = (ns) => ns.map((n) => n.textContent).join("").trim().replace(/\s+/g, " "), b = cap.querySelector("b");
+        const more = said([...cap.childNodes].filter((n) => n !== b && (!n.classList || !n.classList.contains("legend") && !n.classList.contains("peak"))));
+        if (b && said([b])) add("This page", said([b]) + (more ? " · " + more : ""), bare(() => landOn(fig, true)), { note: "Chart", keys: CHART_WORDS[fig.id] || "", icon: "chart" });
+      }
+      for (const [id, card] of shownCards) {
+        const title = card.querySelector("h3").textContent, sec = card.closest(".sec"), hint = card.querySelector(".panel-hint");
+        add("This page", title, bare(() => goPanel(id)), { note: card.classList.contains("none") ? "Nothing found" : sec.dataset.sec === "top" ? "Panel" : sec.getAttribute("aria-label"), keys: id.replaceAll("_", " "), also: hint ? hint.textContent : "", icon: "panel" });
+        for (const b of card.querySelectorAll('.panel-tools > .btn:not([aria-label="Open in SQL"])')) add("Actions", b.textContent, () => b.click(), { note: title, keys: b.title, icon: "more" });
+      }
+    }
+    const bar = { dashboard: "dash", trace: "trace", client: "client" }[view];
+    for (const b of document.querySelectorAll(".view-btn")) if (usable(b)) add("Views", b.textContent.trim(), () => b.click(), { keys: b.title, icon: b.querySelector("use").getAttribute("href").slice(3) });
+    for (const t of logTables()) add("Logs", logName(t.table), () => openLogs(t), { note: `${fmtCompact(t.rows)} rows`, keys: `${t.table} ${t.title}`, icon: t.dashboard ? "dash" : "table" });
+    for (const t of logTables()) {
+      if (!t.dashboard || t.table === table) continue;
+      const kind = TABLE_BOARD[t.table];
+      for (const p of kind ? BOARD_PANELS[kind] || [] : PANELS) {
+        if (typeof p.title !== "string" || !kind && !EVERY_WEB_LOG.has(p.id)) continue;
+        add("Panels of other logs", p.title, bare(() => goPanel(p.id, t.table)), { note: logName(t.table), keys: `${t.table} ${p.id.replaceAll("_", " ")}`, also: typeof p.hint === "string" ? p.hint : "", icon: "panel", later: true });
+      }
+    }
+    if (can("sql")) {
+      for (const t of schema) add("Tables in SQL", t.name, () => { setView("sql"); previewTable(t.name); }, { note: "First rows", keys: logName(t.name), icon: "sql", later: true });
+      for (const q of (info && info.samples) || []) add("Queries", q.name, () => { setView("sql"); openSql(q.sql, q.name); }, { note: "Example", keys: q.description || "", icon: "code", later: true });
+    }
+    for (const q of saved.enabled ? saved.queries : []) add("Queries", q.name, () => { setView("sql"); openSaved(q.name); }, { note: "Saved", keys: q.description || "", icon: "code" });
+    if (!noDashboard) for (const b of document.querySelectorAll("#dash-presets button")) add("Actions", b.textContent, () => { setView("dashboard"); b.click(); }, { note: "Time range", keys: "time range newest logs", icon: "clock", later: true });
+    const act = (label, id, more) => { if (usable($(id))) add("Actions", label, click(id), more); };
+    if (peek) {
+      act("Copy a link to the one in the side panel", "peek-link", { icon: "link", keys: "share" });
+      act("Open the side panel as a page", "peek-full", { icon: "full", keys: "full expand" });
+    }
+    if (bar) act("Copy a link to this page", bar + "-link", { icon: "link", keys: "share" });
+    if (bar && usable($(bar + "-report"))) {
+      const menu = $(bar === "dash" ? "report-menu" : bar + "-report-menu"), what = bar === "dash" ? "dashboard" : "trace";
+      for (const [do_, label] of [["html", `Save this ${what} as an HTML report`], ["md", `Save this ${what} as a Markdown report`], ["copy", `Copy this ${what} as Markdown`]]) {
+        add("Actions", label, () => menu.querySelector(`[data-act="${do_}"]`).click(), { icon: "save", keys: "incident report download export share", later: do_ !== "html" });
+      }
+    }
+    act(redactOn ? "Stop redacting what you share" : "Redact what you share", "redact-btn", { icon: "hide", keys: "redact anonymize hide addresses privacy" });
+    if (dashed) {
+      act("Events on the charts", "dash-events", { icon: "flag", keys: "marks deploys notes" });
+      act("Test an alert", "dash-backtest", { icon: "bell", keys: "rule backtest" });
+      act("Load test", "dash-replay", { icon: "gauge", keys: "k6 vegeta replay" });
+    }
+    act("Look for new log files", "reload", { icon: "reload", keys: "reload logs refresh import" });
+    act("What to hide", "hide-btn", { icon: "hide", keys: "hide patterns patient data paths names" });
+    act("How much to keep", "keep-btn", { icon: "clock", keys: "keep size age delete old" });
+    act("Team", "team-btn", { icon: "team", keys: "people links rights access log" });
+    if (can("sql")) add("Actions", "New query", () => { setView("sql"); newTab(); }, { icon: "sql", keys: "sql tab" });
+    const theme = store.get("theme", "auto");
+    for (const [id, label] of [["light", "Light colors"], ["dark", "Dark colors"], ["auto", "Colors as your system"]]) if (id !== theme) add("Actions", label, () => showTheme(id), { icon: id, keys: "theme mode colours", later: true });
+    if (textSize !== TEXT_SIZES[TEXT_SIZES.length - 1].id) add("Actions", "Larger text", () => stepTextSize(1), { icon: "", keys: "text size font zoom bigger", later: true });
+    if (textSize !== TEXT_SIZES[0].id) add("Actions", "Smaller text", () => stepTextSize(-1), { icon: "", keys: "text size font zoom", later: true });
+    return out;
+  }
+  // typedItems is what the text itself can be: an address, a request's ID, a
+  // day.
+  const V4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/, V6 = /^(?=.*::|(?:[^:]+:){7}[^:]+$)[0-9a-f:]{2,39}$/i, ID = /^(?=[^\s]*\d)[A-Za-z0-9=_+/;:.-]{16,1024}$/;
+  function typedItems(text) {
+    const t = text.trim(), out = [], add = (label, note, icon, run) => out.push({ group: "Go to", label, note, icon, run });
+    const ip = t.replace(/^\[(.*)\]$/, "$1");
+    if (V4.test(ip) || V6.test(ip)) add(ip, "Everything the logs say about this address", "client", () => openClient(ip));
+    else if (/^\d{4}-\d\d-\d\d$/.test(t) && !noDashboard && cleanDigest({ day: t }).day && dayOver(t)) add(t, "The digest of that day", "digest", () => openDigest({ day: t }));
+    else if (!noTrace && ID.test(t) && !t.startsWith("/") && cleanTrace({ id: t })) add(t, "Trace the request with this ID", "trace", () => openTrace({ id: t }));
+    return out;
+  }
+  // fits is how well an item goes with the words typed, the less the
+  // better; null for not at all. Every word has to be in it, and for a panel
+  // of another log one in the panel's own name.
+  function fits(item, words) {
+    const label = item.label.toLowerCase(), keys = `${item.note} ${item.keys}`.toLowerCase(), also = (item.also || "").toLowerCase();
+    const starts = (text, w) => { for (let i = text.indexOf(w); i >= 0; i = text.indexOf(w, i + 1)) if (!i || !/[a-z0-9]/.test(text[i - 1])) return true; return false; };
+    const rank = (w) => (label.startsWith(w) ? 0 : starts(label, w) ? 1 : starts(keys, w) ? 2 : label.includes(w) ? 2.5 : w.length > 2 && keys.includes(w) ? 3 : w.length > 2 && starts(also, w) ? 4 : -1);
+    let sum = 0, own = item.group !== "Panels of other logs";
+    for (const w of words) {
+      let n = rank(w);
+      // One for many, and the other way round: countries, country.
+      if (n < 0 && w.length > 4) n = rank(w.replace(/(?:ies|es|[yes])$/, ""));
+      if (n < 0) return null;
+      if (n < 2 || n === 2.5) own = true;
+      sum += n;
+    }
+    if (!own) return null;
+    return sum / words.length + (label === words.join(" ") ? -1 : 0) + (item.later ? 0.4 : 0);
+  }
+  function renderFound() {
+    const text = findBox.value, words = text.toLowerCase().split(/\s+/).filter(Boolean), groups = new Map();
+    const put = (item, rank) => { const g = groups.get(item.group) || { items: [], best: 9 }; groups.set(item.group, g); g.items.push({ item, rank }); g.best = Math.min(g.best, rank); };
+    for (const x of typedItems(text)) put(x, -9);
+    for (const x of findFrom) {
+      if (!words.length) { if (!x.later && !(x.group === "This page" && x.note !== "Section") && !(x.group === "Actions" && x.icon === "more")) put(x, 0); continue; }
+      const rank = fits(x, words);
+      if (rank != null) put(x, rank);
+    }
+    found = [];
+    const show = [...groups].sort((a, b) => a[1].best - b[1].best).map(([name, g], k) => {
+      const head = el("div", { class: "find-group", id: "find-g" + k, role: "presentation", text: name });
+      const items = g.items.sort((a, b) => a.rank - b.rank).slice(0, words.length ? 7 : 40).map(({ item }) => {
+        const i = found.push(item) - 1;
+        const o = el("div", { class: "find-item", role: "option", id: "find-" + i, "aria-selected": "false" }, item.icon ? icon(item.icon) : el("span", { class: "i", "aria-hidden": "true" }), el("span", { class: "find-label", text: item.label }), el("span", { class: "find-note", text: item.note }));
+        o.addEventListener("click", () => openFound(i));
+        o.addEventListener("pointermove", () => { if (foundAt !== i) markFound(i, true); });
+        return o;
+      });
+      return el("div", { role: "group", "aria-labelledby": head.id }, head, ...items);
+    });
+    findList.replaceChildren(...show);
+    if (!found.length) findList.append(el("div", { class: "find-none", text: "Nothing goes by that name. An IP address or a request's ID can be looked up here too." }));
+    $("find-say").textContent = words.length ? plural(found.length, "result", "results") : "";
+    findBox.removeAttribute("aria-activedescendant");
+    foundAt = 0;
+    findList.scrollTop = 0;
+    if (found.length) markFound(0);
+  }
+  function markFound(i, still) {
+    const old = $("find-" + foundAt), now = $("find-" + i);
+    if (old) old.setAttribute("aria-selected", "false");
+    foundAt = i;
+    now.setAttribute("aria-selected", "true");
+    findBox.setAttribute("aria-activedescendant", now.id);
+    if (still) return;
+    if (!i) findList.scrollTop = 0; else now.scrollIntoView({ block: "nearest" });
+  }
+  function openFound(i) {
+    const item = found[i];
+    if (!item) return;
+    findDlg.close();
+    drawer(false);
+    item.run();
+  }
+  function openFind() {
+    if (findDlg.open || document.querySelector("dialog[open]")) return;
+    findFrom = findItems();
+    findBox.value = "";
+    findDlg.showModal();
+    renderFound();
+    findBox.focus();
+  }
+  // What was typed goes as it closes.
+  findDlg.addEventListener("close", () => { findBox.value = ""; found = []; findFrom = []; findList.replaceChildren(); $("find-say").textContent = ""; });
+  findDlg.addEventListener("pointerdown", (e) => { if (e.target === findDlg) findDlg.close(); });
+  $("find-btn").addEventListener("click", openFind);
+  findBox.addEventListener("input", renderFound);
+  findDlg.addEventListener("keydown", (e) => {
+    const n = found.length;
+    if (e.isComposing || !n) return;
+    switch (e.key) {
+      case "ArrowDown": markFound((foundAt + 1) % n); break;
+      case "ArrowUp": markFound((foundAt + n - 1) % n); break;
+      case "PageDown": markFound(Math.min(n - 1, foundAt + 8)); break;
+      case "PageUp": markFound(Math.max(0, foundAt - 8)); break;
+      case "Enter": openFound(foundAt); break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+  // ⌘K on a Mac, where Ctrl+K in a box cuts to the end of the line.
+  document.addEventListener("keydown", (e) => {
+    if (e.key.toLowerCase() !== "k" || !(MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
+    e.preventDefault();
+    if (findDlg.open) findDlg.close(); else openFind();
+  });
 
   // ----------------------------------------------------------------- go
   (async () => {
@@ -9339,6 +10170,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     renderHistory();
     saveTabs();
     setView(view);
+    syncPeek(true);
     loadSaved();
   })();
 })();
