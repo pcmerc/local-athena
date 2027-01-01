@@ -23,9 +23,10 @@ import (
 //	waf rotating    a bot that changes address (fingerprints.go)
 //	waf mistaken    a WAF rule that turns real visitors away (mistaken.go);
 //	                of Cloudflare's logs, which are HTTP ones, just mistaken
+//	cloudwatch guessing, guessed and travel (userlogins.go)
 
 // boardCaughtRe is one of these rules, after its kind.
-var boardCaughtRe = regexp.MustCompile(`(?i)^\s*(scans(?::inside)?|tunnels|newplaces(?::countries)?|rotating|mistaken)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var boardCaughtRe = regexp.MustCompile(`(?i)^\s*(scans(?::inside)?|tunnels|newplaces(?::countries)?|rotating|mistaken|guessing|guessed|travel)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func init() {
 	flows := []string{"vpc", "tgw", "netfw"}
@@ -108,7 +109,7 @@ func (e *Engine) boardRows(ctx context.Context, t *tableSet, about DashboardFilt
 	if err != nil {
 		return err
 	}
-	return e.eachRow(ctx, boardFill(t, from, to, and).Replace(q), slices.Repeat(args, strings.Count(q, "{where}")), row)
+	return e.eachRow(ctx, boardFill(t, from, to, and).Replace(q), slices.Repeat(args, strings.Count(q, "{where}")+strings.Count(q, "{where_back}")), row)
 }
 
 // eachRow runs q and hands each row over by its columns' names.
@@ -147,7 +148,8 @@ func (e *Engine) eachRow(ctx context.Context, q string, args []any, row func(tex
 
 func boardFill(t *tableSet, from, to time.Time, and string) *strings.Replacer {
 	return strings.NewReplacer("{t}", t.name, "{from}", tsLiteral(from), "{to}", tsLiteral(to),
-		"{where}", fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))+and)
+		"{where}", fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from), tsLiteral(to))+and,
+		"{where_back}", fmt.Sprintf("time >= %s AND time < %s", tsLiteral(from.Add(-travelBack)), tsLiteral(to))+and)
 }
 
 // boardWindows says which windows of w from start one of these rules may

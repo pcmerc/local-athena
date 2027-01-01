@@ -14,13 +14,14 @@ import (
 )
 
 // GeoFunctions are the SQL functions over a GeoIP database, with what they
-// return. They take an IP address as text (a port or brackets are fine) and
-// return NULL when the database does not know it.
+// return. They take an IP address as text (a port or brackets are fine), all
+// but geo_km, and return NULL when the database does not know it.
 var GeoFunctions = []SQLFunction{
 	{"geo_country", "ISO country code, such as US"},
 	{"geo_country_name", "country name, in English"},
 	{"geo_asn", "autonomous system number, such as 16509"},
 	{"geo_org", "who runs the network, such as Amazon.com, Inc."},
+	{"geo_km", "how many km apart two countries are at the least, by their codes: geo_km('US', 'JP'); 0 for most neighbours"},
 }
 
 // SQLFunction is one of the SQL functions local-athena adds, and what it returns.
@@ -81,7 +82,13 @@ func (e *Engine) registerGeo(ctx context.Context) error {
 			return int64(i.ASN)
 		}},
 	}
+	if err := duckdb.RegisterScalarUDF(c, "geo_km", kmFunc{}); err != nil {
+		return fmt.Errorf("geo_km: %w", err)
+	}
 	for _, g := range GeoFunctions {
+		if fns[g.Name] == nil {
+			continue // geo_km, which takes countries
+		}
 		if err := duckdb.RegisterScalarUDF(c, g.Name, fns[g.Name]); err != nil {
 			return fmt.Errorf("%s: %w", g.Name, err)
 		}

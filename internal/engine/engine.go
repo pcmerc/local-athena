@@ -1063,7 +1063,7 @@ var ErrNotSelect = errors.New("only one SELECT statement runs here (WITH … SEL
 // selectOnly it first checks that sql is read-only SQL (readOnly: one
 // SELECT statement, calling only safe functions), and runs nothing
 // otherwise.
-func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn func(*sql.Rows) error) error {
+func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn func(*sql.Rows) error, args ...any) error {
 	query = CleanSQL(query)
 	if query == "" {
 		return errors.New("query is empty")
@@ -1104,7 +1104,7 @@ func (e *Engine) run(ctx context.Context, query, id string, selectOnly bool, fn 
 
 	e.queriesRun.Add(1)
 	defer func() { e.queryNanos.Add(int64(time.Since(rq.started))) }()
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := conn.QueryContext(ctx, query, args...)
 	if err == nil {
 		err = fn(rows)
 		if cerr := rows.Close(); err == nil {
@@ -1171,7 +1171,7 @@ func (e *Engine) Query(ctx context.Context, query string, limit int, id string) 
 	return e.query(ctx, query, limit, id, false)
 }
 
-func (e *Engine) query(ctx context.Context, query string, limit int, id string, selectOnly bool) (*Result, error) {
+func (e *Engine) query(ctx context.Context, query string, limit int, id string, selectOnly bool, args ...any) (*Result, error) {
 	if id == "" {
 		id = NewQueryID()
 	}
@@ -1211,7 +1211,7 @@ func (e *Engine) query(ctx context.Context, query string, limit int, id string, 
 			res.Rows = append(res.Rows, row)
 		}
 		return rows.Err()
-	})
+	}, args...)
 	res.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	if err != nil {
 		return nil, err

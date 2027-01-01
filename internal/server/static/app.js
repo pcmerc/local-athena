@@ -855,7 +855,7 @@
     }
     const said = info.log_functions;
     if (Array.isArray(said) && said.length) {
-      const g = el("div", { class: "geo-note" }, "Whom a line of an application's log is about: ");
+      const g = el("div", { class: "geo-note" }, "Whom a line of an application's log is about, and what it says of a login: ");
       said.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + "(message)", title: f.doc })); });
       g.append(".");
       fns.append(g);
@@ -868,7 +868,7 @@
     }
     if (info.geoip) {
       const g = el("div", { class: "geo-note" }, "Client locations, looked up on this machine: ");
-      info.geoip.functions.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + "(ip)", title: f.doc })); });
+      info.geoip.functions.forEach((f, i) => { if (i) g.append(", "); g.append(el("code", { text: f.name + (f.name === "geo_km" ? "(country, country)" : "(ip)"), title: f.doc })); });
       g.append(` (${info.geoip.files.map((f) => f.name).join(", ")}).`);
       if (info.geoip.attribution) g.append(" " + info.geoip.attribution + ".");
       fns.append(g);
@@ -1319,7 +1319,7 @@ format('{}: {}', a, b): text with values put in`;
     for (const f of (info && info.net_functions) || []) own.push([f, "(ip)"]);
     for (const f of (info && info.log_functions) || []) own.push([f, "(message)"]);
     for (const [f, args] of own) {
-      const m = /^\w+(\([^)]*\)): /.exec(f.doc || "");
+      const m = f.name === "geo_km" ? ["", "(country, country)"] : /^\w+(\([^)]*\)): /.exec(f.doc || "");
       if (!out.some((x) => x.name === f.name)) out.push({ name: f.name, args: m ? m[1] : args, doc: m ? f.doc.slice(m[0].length) : f.doc || "" });
     }
     for (const name of (info && info.functions) || []) if (!out.some((x) => x.name === name)) out.push({ name, args: "(…)", doc: "As in Athena and Presto" });
@@ -2570,6 +2570,7 @@ format('{}: {}', a, b): text with values put in`;
     const get = (k) => { const v = p.get(k); return v != null && v.length <= LINK_MAX ? v : ""; };
     if (p.has("trace")) return { view: "trace", trace: cleanTrace({ table: get("table"), id: get("id"), time: get("time"), client: get("client") }) };
     if (p.has("client")) return { view: "client", client: cleanClient(get("ip")) };
+    if (p.has("user")) return { view: "client", client: cleanUser(get("name")) };
     if (p.has("digest")) return { view: "digest", digest: cleanDigest({ day: get("day"), table: get("table"), tz: cleanZone(get("tz")) || (get("day") ? "UTC" : "") }) };
     if (p.has("report")) return { view: "report", report: cleanReport(get("report")) };
     if (p.has("reports")) return { view: "report", report: "", list: true };
@@ -2608,7 +2609,14 @@ format('{}: {}', a, b): text with values put in`;
   // An address for the client page, as typed or from a link: the server
   // reads it again. A redacted link's label (client-…, ip-…) passes too.
   const cleanClient = (v) => typeof v === "string" && v.trim().length <= 64 && /^[0-9A-Za-z.:[\]%-]+$/.test(v.trim()) ? v.trim() : "";
-  const clientLink = (c) => "#client" + (c ? "&ip=" + linkEnc(c) : "");
+  const clientLink = (c) => isUser(c) ? "#user&name=" + linkEnc(userOf(c)) : "#client" + (c ? "&ip=" + linkEnc(c) : "");
+  // A user of an application has the client page too: as user:NAME where an
+  // address is an address. The name is as typed, or a redacted link's label.
+  const isUser = (c) => typeof c === "string" && c.startsWith("user:"), userOf = (c) => c.slice(5);
+  const cleanUser = (v) => typeof v === "string" && v.trim() && v.trim().length <= 256 && !/[\u0000-\u001f\u007f-\u009f]/.test(v) ? "user:" + v.trim() : "";
+  const cleanWho = (v) => isUser(v) ? cleanUser(userOf(v)) : cleanClient(v);
+  // Whoever is looked up stays in the browser's storage, but not a name.
+  const keepWho = (c) => store.set("client", isUser(c) ? "" : c);
   // The time zone a day is in: the browser's own, or any that a browser
   // knows by the name; "" for one it doesn't.
   function cleanZone(z) {
@@ -2742,7 +2750,7 @@ format('{}: {}', a, b): text with values put in`;
     }
     if (link.view === "client" && link.client !== clientReq) {
       clientReq = link.client;
-      if (clientReq) store.set("client", clientReq);
+      if (clientReq) keepWho(clientReq);
       clientStale = true;
     }
     if (link.view === "digest" && digestLink(link.digest) !== digestLink(digestReq)) {
@@ -3028,7 +3036,7 @@ format('{}: {}', a, b): text with values put in`;
     cloudtrail: ["cloudtrail findings", "cloudtrail newplaces", "cloudtrail newplaces:countries", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
     guardduty: ["guardduty findings", "guardduty high>0", "guardduty medium>5/24h", "guardduty findings/24h", "guardduty low>50/24h"],
     securityhub: ["securityhub findings", "securityhub sensitive>0/24h", "securityhub threats>0", "securityhub vulnerabilities>20/24h", "securityhub failed>10/24h", "securityhub findings/24h"],
-    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
+    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch guessing", "cloudwatch guessed", "cloudwatch travel", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
   };
   // A rule or an objective can be for what the filters keep to, if they are
   // of these (internal/engine/slopart.go); btPart is that, or "", with what
@@ -4873,7 +4881,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ["calls", "Calls", ["actors", "events", "services", "sources", "regions", "countries"]], ["requests", "Latest", ["requests"]]],
     guardduty: [["findings", "Findings", ["findings", "closed", "types", "levels"]], ["who", "Who and what", ["clients", "resources", "actors", "services", "regions"]], ["requests", "Latest", ["requests"]]],
     securityhub: [["findings", "Findings", ["findings", "closed", "sensitive", "vulns", "types", "kinds", "products", "levels"]], ["who", "Who and what", ["resources", "clients", "services", "regions"]], ["requests", "Latest", ["requests"]]],
-    cloudwatch: [["errors", "Errors", ["errors"]], ["lambda", "Lambda", ["functions", "slowest"]], ["groups", "Log groups", ["log_groups", "levels", "streams"]], ["requests", "Latest", ["requests"]]],
+    cloudwatch: [["errors", "Errors", ["errors"]], ["security", "Security", ["guessing", "travel"]], ["lambda", "Lambda", ["functions", "slowest"]], ["groups", "Log groups", ["log_groups", "levels", "streams"]], ["requests", "Latest", ["requests"]]],
   };
   const folded = new Set([].concat(store.get("folded", [])).filter((x) => typeof x === "string"));
   // secHead is a section's heading, which folds it.
@@ -5195,6 +5203,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const td = el("td", { class: (numeric[i] ? "n" : t.length > 22 ? "long" : "") + (v == null ? " null" : "") + (p.wrap === res.columns[i] ? " wrap" : ""), text: t !== "" ? t : res.columns[i] === "looks_like" ? NONE : "(empty)" });
         if (at) td.title = v + " UTC";
         if (res.columns[i] === "risk" && v != null) td.replaceChildren(riskTag(Number(v)));
+        if (p.bad && p.bad(res.columns[i], v)) td.classList.add("bad");
         if (i === reqCol && maxReq) { td.classList.add("bar-cell"); td.style.setProperty("--w", ((100 * Number(v)) / maxReq).toFixed(1) + "%"); }
         if (t.length > 60) td.title = visible(t);
         const sub = i === keyCol && subIdx >= 0 && r[subIdx] != null ? (p.subText ? p.subText(String(r[subIdx])) : String(r[subIdx])) : "";
@@ -5214,7 +5223,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (whoisCol) {
         // CloudTrail names an AWS service where it made the call: no address.
         const ip = p.ip ? String(p.ip(res, r) || "") : key === "client_ip" && value != null && value !== "" && !/\.amazonaws\.com$|^AWS Internal$/.test(value) ? String(value) : "";
-        tr.append(el("td", { class: "act" }, ...(ip ? [clientButton(ip), ...lookupButtons(ip), ...(p.id === "suspects" ? reportButtons(ip) : groupNet(p, res, r) ? reportButtons(ip, undefined, undefined, { network: groupNet(p, res, r) }) : [])] : [])));
+        tr.append(el("td", { class: "act" }, ...(p.users ? p.users(res, r).map((u) => userButton(u)) : []), ...(ip ? [clientButton(ip), ...lookupButtons(ip), ...(p.id === "suspects" ? reportButtons(ip) : groupNet(p, res, r) ? reportButtons(ip, undefined, undefined, { network: groupNet(p, res, r) }) : [])] : [])));
       }
       if (p.mark) p.mark(tr, res, r);
       body.append(tr);
@@ -5984,6 +5993,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "errors", title: "Errors and warnings", key: "pattern", wide: true, bar: "events", wrap: "pattern",
         hint: "What events say, with # for numbers and IDs, so the same message is one row. Before: how many there were in the period compared with, so 0 is new. Click one to see only its events.",
         empty: () => "No errors or warnings in this range." },
+      { id: "guessing", title: "Login attacks", key: "client_ip", valueCol: "client_ip", static: true, wide: true, bar: "failed", users: usersOf("username", "got_in_as"), bad: (c, v) => c === "got_in" && num(v) > 0, blank: ["username", "users", "got_in_as"],
+        hint: "Many failed logins in the application's log: 10 or more within an hour from one address, or for one user from 5 addresses or more (or none that the log gives), and more than worked there. Got in: how many users someone got in as after that, the top of the list: at an address where logins had failed before, and where that user hadn't been in already. Look at those first: change the password and end the sessions. Client is where they got in, or else where the most logins failed. People who mistype are in here too if they do it 10 times. Times are UTC.",
+        empty: () => "Nobody failed to log in 10 times or more in an hour, more often than they got in." },
+      { id: "travel", title: "Users in two distant places", key: "client_ip", valueCol: "client_ip", static: true, wide: true, bar: "times", users: usersOf("username"), blank: ["network"],
+        hint: () => geoHint("Users who were in from two countries in less time than a plane takes: a password someone else has too, or a VPN. Km apart is the least there is between large cities of the two, and neighbours never count. Country is the unusual one, Usual where most of what they did was. Put a VPN's addresses on the allowlist and they don't count. Times are UTC"),
+        empty: () => "No user was in two places too far apart for the time between." },
       { id: "functions", title: "Lambda functions", key: "function", wide: true, bar: "invocations",
         hint: "Those with the most timeouts and crashes first. Average (ms): how long invocations took. GB-seconds: what Lambda bills by. Peak memory near 100% means the function needs more. Click one to see only its events.",
         empty: () => "No Lambda function's logs in this range." },
@@ -9043,15 +9058,17 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       users: n ? { cols, right: cols.map((c) => c === "lines" || c === "failed"), rows: a.users.map((u) => ({ cells: cols.map((c) => cell[c](u)), name: u.hidden ? "" : u.name })) } : null,
       lines: lines ? { title: "Lines that name the address", part: a.lines, sub: `${minutes} minutes either side · ${fmtInt(lines)} ${lines === 1 ? "line" : "lines"}${a.lines.result.truncated || lines >= 200 ? " (the first " + fmtInt(lines) + ")" : ""}` } : null };
   }
+  // rowSize is a button made as small as the others of a table's row.
+  const rowSize = (b) => { b.classList.replace("small", "tiny"); return b; };
   // userLines opens every line that names a user, at any address, in SQL.
-  const userLines = (table, name) => sqlButton(`SELECT time, log_ip(message) AS client_ip, log_group, message\nFROM ${table}\nWHERE lower(log_user(message)) = '${name.toLowerCase().replaceAll("'", "''")}'\nORDER BY time DESC\nLIMIT 500;`,
-    "Lines that name " + name, "Every line that names this user, at any address, in the SQL editor");
+  const userLines = (table, name) => rowSize(sqlButton(`SELECT time, log_ip(message) AS client_ip, log_group, message\nFROM ${table}\nWHERE lower(log_user(message)) = '${name.toLowerCase().replaceAll("'", "''")}'\nORDER BY time DESC\nLIMIT 500;`,
+    "Lines that name " + name, "Every line that names this user, at any address, in the SQL editor"));
   // usersTable is a table of users; name of a row: to open their lines.
   function usersTable(t, table) {
     return el("div", { class: "mini-wrap" }, el("table", { class: "mini" },
       el("thead", {}, el("tr", {}, ...t.cols.map((c, i) => el("th", { class: t.right[i] ? "n" : "", ...colHead(c, USER_COLS[c]) })), ...(table ? [el("th", { class: "act", "aria-label": "Actions" })] : []))),
       el("tbody", {}, ...t.rows.map((x) => el("tr", {}, ...x.cells.map((v, i) => el("td", { class: (t.right[i] ? "n" : v && v.length > 30 ? "long" : "") + (v == null ? " null" : ""), text: v == null ? NONE : v })),
-        ...(table ? [el("td", { class: "act" }, ...(x.name ? [userLines(table, x.name)] : []))] : []))))));
+        ...(table ? [el("td", { class: "act" }, ...(x.name ? [userButton(x.name), userLines(table, x.name)] : []))] : []))))));
   }
   const USER_COLS = { user: "Whom a log line names", when: "How long before the request they were last named, or after it first", browser: "Whether a line has the request's user agent", lines: "Lines that name them at this address",
     failed: "Those of the lines that tell of something that failed, such as a wrong password", first: "The first of the lines, UTC", last: "The last of them, UTC" };
@@ -9401,23 +9418,37 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   // -------------------------------------------------------------- client
   // Everything the logs say about one address: each log that names it, on
-  // one timeline, with its newest entries.
+  // one timeline, with its newest entries. Or about one user of an
+  // application: where its log names them, and what those addresses did.
   let clientData = null, clientCtrl = null, clientStale = true;
   function clientButton(ip, cls = "btn ghost tiny") {
     return el("button", { type: "button", class: cls, text: "Client", title: `Everything the logs say about ${ip}, from every source`,
       onclick: (e) => { e.stopPropagation(); openClient(ip, e.currentTarget); } });
   }
+  function userButton(name, cls = "btn ghost tiny") {
+    return el("button", { type: "button", class: cls, text: "User", title: `Everything the logs say about ${name}: each address they used, their logins, and what those addresses did`,
+      onclick: (e) => { e.stopPropagation(); openClient("user:" + name, e.currentTarget); } });
+  }
+  // usersOf is the users a row of a panel names in the columns cols, once each.
+  function usersOf(...cols) {
+    return (res, r) => {
+      const names = cols.map((c) => r[res.columns.indexOf(c)]).filter((v) => v != null && v !== "" && !String(v).includes("{hidden}")).map(String);
+      return names.filter((n, i) => names.findIndex((x) => x.toLowerCase() === n.toLowerCase()) === i);
+    };
+  }
+  const logUsers = () => logTables().some((t) => isLog(t.table));
+  const askWho = (c, signal) => isUser(c) ? api("/api/user", { user: userOf(c) }, signal) : api("/api/client", { client: c }, signal);
   // openClient and openClientPage: as openTrace and openTracePage.
   function openClient(ip, from) {
-    ip = cleanClient(String(ip));
+    ip = cleanWho(String(ip));
     if (ip) openPeek("client", ip, from);
   }
   function openClientPage(ip, data) {
-    ip = cleanClient(String(ip));
+    ip = cleanWho(String(ip));
     if (!ip) return;
     hidePeek();
     clientReq = ip;
-    store.set("client", ip);
+    keepWho(ip);
     clientStale = !data;
     showLink(clientLink(ip), { la: 1 });
     setView("client");
@@ -9425,11 +9456,21 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       // Once it is on show: the timeline is as wide as the page.
       if (clientCtrl) clientCtrl.abort();
       clientData = data;
-      $("client-ip").value = ip;
+      nameClient();
       $("client-error").classList.add("hidden");
       renderClient();
       renderClientControls();
     }
+  }
+  // nameClient has the page's bar say whom it is about.
+  function nameClient() {
+    const user = isUser(clientReq);
+    $("client-ip").value = user ? userOf(clientReq) : clientReq || "";
+    $("client-title").textContent = user ? "User" : "Client";
+    const both = logUsers();
+    $("client-ip").placeholder = both ? "An IP address, or a user's name" : "An IP address: 203.0.113.7 or 2001:db8::1";
+    $("client-ip").setAttribute("aria-label", both ? "IP address or user" : "IP address");
+    $("client-users").classList.toggle("hidden", !both);
   }
   function renderClientControls() {
     $("client-back").disabled = !(history.state && history.state.la);
@@ -9438,7 +9479,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   async function loadClient() {
     clientStale = false;
     if (clientCtrl) clientCtrl.abort();
-    $("client-ip").value = clientReq || "";
+    nameClient();
     $("client-error").classList.add("hidden");
     renderClientControls();
     if (!clientReq) {
@@ -9453,7 +9494,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("client-progress").classList.add("indeterminate");
     $("client-status").textContent = "Looking in every log…";
     try {
-      const d = await api("/api/client", { client: clientReq }, ctrl.signal);
+      const d = await askWho(clientReq, ctrl.signal);
       if (ctrl !== clientCtrl) return;
       clientData = d;
       renderClient();
@@ -9476,7 +9517,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const counts = (list) => (list || []).map((c) => `${c.value === "" ? "(empty)" : c.value} ${fmtInt(c.count)}`).join(" · ");
   const clientSays = (d) => {
     const total = d.sources.reduce((n, s) => n + s.rows, 0);
-    return `${fmtInt(total)} ${total === 1 ? "entry" : "entries"} in ${d.sources.length} of ${d.searched.length} logs · ${fmtMs(d.elapsed_ms)}`;
+    return `${fmtInt(total)} ${total === 1 ? "entry" : "entries"} in ${d.sources.length} of ${plural(d.searched.length, "log", "logs")} · ${fmtMs(d.elapsed_ms)}`;
   };
   function renderClient() {
     $("client-intro").classList.add("hidden");
@@ -9487,6 +9528,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // the side panel's.
   function fillClient(box, d) {
     box.replaceChildren();
+    if (d.user) return fillUser(box, d);
     // What the address is.
     const who = [d.geo ? geoText(d.geo) : "", d.cloud, d.crawler && `a ${d.crawler} crawler address`, d.tor && "a Tor exit"].filter(Boolean).join(" · ");
     const head = tracePanel(`Client ${d.client}`, who);
@@ -9507,25 +9549,82 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if ((d.users || []).length) box.append(clientUsers(d));
     if ((d.fingerprints || []).length) box.append(clientPrints(d));
 
-    // Each log: what it says, and its newest entries.
-    d.sources.forEach((s, k) => {
-      const as = (s.as || []).length ? " · as " + s.as.map((a) => `${a.value} ${fmtInt(a.count)}`).join(", ") : "";
-      const panel = tracePanel(s.title, `${s.table} · ${fmtInt(s.rows)} ${s.rows === 1 ? "entry" : "entries"} · ${s.first} to ${s.last} UTC${as}`, s.recent.sql);
-      panel.querySelector("h3").prepend(el("i", { class: "swatch " + clientColor(d, k), "aria-hidden": "true" }));
-      const mix = [["Statuses", s.statuses], ["Paths", s.paths], ["User agents", s.agents]].filter(([, l]) => l && l.length);
-      if (mix.length) {
-        const dl = el("dl", { class: "record client-mix" });
-        for (const [k2, l] of mix) dl.append(el("div", { class: "kv" }, el("dt", { text: k2 }), el("dd", { text: counts(l) })));
-        panel.append(dl);
-      }
-      const n = s.recent.result.rows.length;
-      panel.append(el("div", { class: "panel-hint", text: (n < s.rows ? `The newest ${fmtInt(n)}, newest first.` : "Newest first.") +
-        (!s.traceable ? "" : isLog(s.table) ? " Pick one to see the request it is about, or the nearest one." : " Pick one to trace it.") }));
-      panel.append(clientRows(d, s));
-      box.append(panel);
-    });
+    d.sources.forEach((s, k) => box.append(clientLog(d, s, k)));
+  }
+  // clientLog is one log: what it says, and its newest entries.
+  function clientLog(d, s, k) {
+    const as = (s.as || []).length ? " · as " + s.as.map((a) => `${a.value} ${fmtInt(a.count)}`).join(", ") : "";
+    const panel = tracePanel(s.title, `${s.table} · ${fmtInt(s.rows)} ${s.rows === 1 ? "entry" : "entries"} · ${s.first} to ${s.last} UTC${as}`, s.recent.sql);
+    panel.querySelector("h3").prepend(el("i", { class: "swatch " + clientColor(d, k), "aria-hidden": "true" }));
+    const mix = [["Statuses", s.statuses], ["Paths", s.paths], ["User agents", s.agents]].filter(([, l]) => l && l.length);
+    if (mix.length) {
+      const dl = el("dl", { class: "record client-mix" });
+      for (const [k2, l] of mix) dl.append(el("div", { class: "kv" }, el("dt", { text: k2 }), el("dd", { text: counts(l) })));
+      panel.append(dl);
+    }
+    const n = s.recent.result.rows.length;
+    panel.append(el("div", { class: "panel-hint", text: (n < s.rows ? `The newest ${fmtInt(n)}, newest first.` : "Newest first.") +
+      (!s.traceable ? "" : isLog(s.table) ? " Pick one to see the request it is about, or the nearest one." : " Pick one to trace it.") }));
+    panel.append(clientRows(d, s));
+    return panel;
   }
   const isLog = (table) => table === "cloudwatch_logs";
+  // fillUser puts what the logs say of a user, d, in box.
+  function fillUser(box, d) {
+    const n = d.addresses.length + (d.more_addresses || 0), shown = d.addresses.length, head = tracePanel(`User ${d.user}`, d.sources.length ? `named at ${plural(n, "address", "addresses")}` : "");
+    for (const t of d.travel || []) head.append(el("p", { class: "trace-warn", role: "note", text: travelSays(t) }));
+    if (!d.sources.length) {
+      head.append(el("p", { class: "panel-hint", text: `No line of the application's log names a user ${d.user}.` + ((d.similar || []).length ? " These have it in their names:" : " The name has to be as the log has it, in small or capital letters.") }));
+      if ((d.similar || []).length) head.append(el("p", { class: "client-similar" }, ...d.similar.map((u) => el("button", { type: "button", class: "btn small", text: u, onclick: (e) => openClient("user:" + u, e.currentTarget) }))));
+      box.append(head);
+      return;
+    }
+    const out = d.addresses.filter((a) => !a.in), tried = out.reduce((n, a) => n + a.failed, 0);
+    head.append(el("p", { class: "trace-says", text: `${d.worked ? `${plural(d.worked, "login", "logins")} worked` : "No line says that a login of theirs worked"}, ${d.failed ? `and ${fmtInt(d.failed)} failed` : "and none failed"}` +
+      (!tried ? "." : d.worked || out.length < shown ? `, ${d.more_addresses ? `at least ${fmtInt(tried)}` : tried === d.failed ? "all" : fmtInt(tried)} of them from ${plural(out.length, "address", "addresses")} they were never in from.` : ". They may never have been in at all: someone may only have tried their name.") }));
+    head.append(el("p", { class: "panel-hint", text: `First seen ${d.first} UTC, last ${d.last} UTC.` }));
+    box.append(head);
+
+    // Lines of logins that failed stand out from the log's others.
+    const [log, ...rest] = d.sources, bad = d.failed_counts.reduce((a, c) => a + c, 0);
+    const tl = tracePanel("Timeline", `${fmtBucket(d.bucket_seconds)} bars, UTC`);
+    tl.append(clientTimeline(!bad ? d : { ...d, sources: [{ ...log, rows: log.rows - bad, counts: log.counts.map((c, i) => c - d.failed_counts[i]) }, ...rest], failed: { rows: bad, counts: d.failed_counts } }, box.clientWidth));
+    box.append(tl, userAddresses(d));
+    d.sources.forEach((s, k) => box.append(clientLog(d, s, k)));
+  }
+  const travelSays = (t) => `In ${placeName(t.country)} (${t.client}${t.network ? ", " + t.network : ""}) and ${placeName(t.usual)} (${t.usual_client}) within ${t.minutes_apart < 1 ? "a minute" : t.minutes_apart < 120 ? plural(t.minutes_apart, "minute", "minutes") : plural(Math.round(t.minutes_apart / 60), "hour", "hours")}, ` +
+    `at least ${fmtInt(t.km_apart)} km apart, ${t.times > 1 ? `${fmtInt(t.times)} times, last at` : "at"} ${t.last} UTC. Someone else may have their password, or one of the two is a VPN's.`;
+  // placeName is a country by its name, where the browser knows it.
+  let placeNames = null;
+  function placeName(code) {
+    try { placeNames = placeNames || new Intl.DisplayNames(["en"], { type: "region" }); return placeNames.of(code) || code; } catch { return code; }
+  }
+  // userAddresses is every address a user was named at, and what it did.
+  function userAddresses(d) {
+    const more = d.more_addresses || 0, shown = d.addresses.length, asked = d.sources.length > 1 || d.addresses.some((a) => a.requests);
+    const panel = tracePanel("Addresses", `${plural(shown + more, "address", "addresses")}${more ? `, ${fmtInt(shown)} of them here` : ""}`);
+    if (!shown) {
+      panel.append(el("p", { class: "panel-hint", text: "The lines that name this user give no address, so the other logs can't be searched for what they did." }));
+      return panel;
+    }
+    panel.append(el("div", { class: "panel-hint", text: "Where the application's log names them: first those they were in from, then those where every login failed, the last seen first. " +
+      "Requests are those the address made from a line that names them until one that names someone else, for 12 hours at most. People can share an address, so a request here may still be someone else's." +
+      (d.requests_from ? ` Others were named in between so often that only requests from ${d.requests_from} UTC on are counted.` : "") }));
+    const info = (a) => [a.geo ? geoText(a.geo) : "", a.cloud, a.crawler && `a ${a.crawler} crawler address`, a.tor && "a Tor exit", a.bad && `on ${a.bad}`].filter(Boolean).join(" · ");
+    const what = d.addresses.some(info), blocked = d.addresses.some((a) => a.blocked);
+    const cols = [["client_ip"], ...(what ? [["what_it_is", "", "From the databases on this computer"]] : []),
+      ["worked", "n", "Logins that worked", "Logins worked"], ["failed", "n", "Logins that failed: several lines within a second are one", "Logins failed"],
+      ...(asked ? [["requests", "n", "What the address asked for while they were who was named there, in all the logs: a request that is in several counts in each, but once for AWS WAF and a load balancer"], ["errors", "n", "Those answered with an error, 4xx or 5xx"]] : []),
+      ...(blocked ? [["blocked", "n", "Those AWS WAF blocked"]] : []), ["first_seen"], ["last_seen"], ["lines", "n", "Lines of the log that name them at this address"], ["others", "n", "Other users named at this address in that time", "Other users"],
+      ...(d.addresses.some((a) => a.others_failed) ? [["others_failed", "n", "Those of them whose logins failed here. Where that is all of them, and this user got in, it may be someone who tries passwords", "Theirs failed"]] : [])];
+    const times = { first_seen: "first", last_seen: "last" };
+    const cell = (a, c) => c === "client_ip" ? a.client : c === "what_it_is" ? info(a) || NONE : times[c] ? shortTime(a[times[c]]) || a[times[c]] : fmtInt(a[c]);
+    panel.append(el("div", { class: "mini-wrap" }, el("table", { class: "mini" },
+      el("thead", {}, el("tr", {}, ...cols.map(([c, cls, doc, text]) => el("th", { class: cls || "", ...(text ? { text, title: doc } : colHead(c, doc)) })), el("th", { class: "act", "aria-label": "Actions" }))),
+      el("tbody", {}, ...d.addresses.map((a) => el("tr", {}, ...cols.map(([c, cls]) => el("td", { class: (cls || (c === "what_it_is" ? "long" : "")) + (c === "failed" && a.failed && !a.in || c === "others_failed" && a.in && a.others && a.others_failed === a.others || c === "blocked" && a.blocked ? " bad" : ""), text: cell(a, c), ...(times[c] ? { title: a[times[c]] + " UTC" } : {}) })),
+        el("td", { class: "act" }, clientButton(a.client), ...lookupButtons(a.client))))))));
+    return panel;
+  }
   // clientUsers is whom the applications' logs name at the address.
   function clientUsers(d) {
     const n = d.users.length + (d.more_users || 0), s = d.sources.find((x) => isLog(x.table)), table = s ? s.table : "cloudwatch_logs";
@@ -9604,6 +9703,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // clientColor is the class of the colour of a client's k-th log. With more
   // logs than colours the last ones share the gray, so that no two others look alike.
   function clientColor(d, k) {
+    // Not the red beside a user's failed logins, which are another.
+    if (d.user) return d.sources.length > PALETTE - 1 && k >= PALETTE - 2 ? "pal-rest" : "pal-" + (k < 3 ? k : k + 1);
     return d.sources.length > PALETTE && k >= PALETTE - 1 ? "pal-rest" : "pal-" + k;
   }
   // clientTimeline draws each log's entries a bucket, stacked, as bars.
@@ -9612,7 +9713,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const ts = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ts")) || 1;
     const W = Math.max(240, (width || 960) - 34), H = 150 * ts, L = 44 * ts, B = 20 * ts, T = 6;
     const n = d.buckets.length;
-    const tot = d.buckets.map((_, i) => d.sources.reduce((a, s) => a + s.counts[i], 0));
+    // parts are the logs, and of a user's the lines of logins that failed.
+    const parts = d.sources.map((s, k) => ({ name: logName(s.table), rows: s.rows, counts: s.counts, color: clientColor(d, k) }));
+    if (d.failed && d.failed.counts) parts.unshift({ name: "Lines of failed logins", ...d.failed, color: "pal-bad" });
+    const tot = d.buckets.map((_, i) => parts.reduce((a, s) => a + s.counts[i], 0));
     const max = Math.max(1, ...tot);
     const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "client-tl", role: "img",
       "aria-label": `Entries a ${fmtBucketShort(d.bucket_seconds)}, from ${d.first} to ${d.last} UTC` });
@@ -9623,14 +9727,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     svg.append(yl);
     for (let i = 0; i < n; i++) {
       let y = H - B;
-      d.sources.forEach((s, k) => {
+      parts.forEach((s) => {
         const v = s.counts[i];
         if (!v) return;
         const h = ((H - B - T) * v) / max;
         y -= h;
-        const r = svgEl("rect", { x: (L + i * bw + 0.5).toFixed(1), y: y.toFixed(1), width: Math.max(1, bw - 1).toFixed(1), height: Math.max(1, h).toFixed(1), class: clientColor(d, k) });
+        const r = svgEl("rect", { x: (L + i * bw + 0.5).toFixed(1), y: y.toFixed(1), width: Math.max(1, bw - 1).toFixed(1), height: Math.max(1, h).toFixed(1), class: s.color });
         const tip = svgEl("title");
-        tip.textContent = `${fmtWhen(parseTs(d.buckets[i]))} UTC · ${logName(s.table)}: ${fmtInt(v)}`;
+        tip.textContent = `${fmtWhen(parseTs(d.buckets[i]))} UTC · ${s.name}: ${fmtInt(v)}`;
         r.append(tip);
         svg.append(r);
       });
@@ -9646,34 +9750,40 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       svg.append(t);
     }
     const keys = new Map();
-    d.sources.forEach((s, k) => { const c = clientColor(d, k); keys.set(c, [...(keys.get(c) || []), `${logName(s.table)} ${fmtInt(s.rows)}`]); });
+    for (const s of parts) keys.set(s.color, [...(keys.get(s.color) || []), `${s.name} ${fmtInt(s.rows)}`]);
     const legend = el("div", { class: "legend client-legend" }, ...[...keys].map(([c, logs]) =>
       el("span", {}, el("i", { class: "swatch " + c, "aria-hidden": "true" }), logs.join(", "))));
     return el("div", { class: "client-chart" }, svg, legend);
   }
   $("client-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const ip = cleanClient($("client-ip").value);
+    const typed = $("client-ip").value.trim(), ip = logUsers() && !likeAddress(typed) ? cleanUser(typed) : cleanClient(typed);
     if (!ip) {
-      $("client-error").textContent = "That doesn't look like an IP address.";
+      $("client-error").textContent = logUsers() ? "Type an IP address, or a user's name." : "That doesn't look like an IP address.";
       $("client-error").classList.remove("hidden");
       return;
     }
     openClientPage(ip);
   });
+  // likeAddress is whether what was typed can be an address, in brackets or
+  // with a port, or the label of one: anything else is a user's name.
+  function likeAddress(v) {
+    const bare = v.replace(/^\[(.*)\](:\d+)?$/, "$1").replace(/%[\w.-]+$/, "");
+    return V4.test(bare.replace(/:\d+$/, "")) || V6.test(bare) || /^(client|ip)-[0-9a-f]{8,}$/.test(v) || /^[\d.:/]+$/.test(v) && /[.:]/.test(v);
+  }
   $("client-back").addEventListener("click", goBack);
   $("client-link").addEventListener("click", () => copyClientLink($("client-link"), clientData));
   async function copyClientLink(btn, d) {
     if (!d) return;
-    let ip = d.client;
+    let ip = d.user || d.client;
     if (redactOn) {
       try {
-        ip = (await redactItems([{ filter: "client_ip", value: ip }]))[0];
+        ip = (await redactItems([{ filter: d.user ? "actor" : "client_ip", value: ip }]))[0];
       } catch {
         return flash(btn, "Not redacted: not copied");
       }
     }
-    const url = location.origin + location.pathname + clientLink(ip);
+    const url = location.origin + location.pathname + clientLink(d.user ? "user:" + ip : ip);
     try {
       await navigator.clipboard.writeText(url);
       flash(btn, "Link copied");
@@ -9727,8 +9837,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (peek && peek.ctrl) peek.ctrl.abort();
     peek = p;
     peekBody.replaceChildren();
-    $("peek-title").textContent = p.kind === "trace" ? "Request" : "Client";
-    $("peek-what").textContent = p.kind === "client" ? p.req : p.req.id && p.req.id !== "-" ? p.req.id : p.req.time;
+    $("peek-title").textContent = p.kind === "trace" ? "Request" : isUser(p.req) ? "User" : "Client";
+    $("peek-what").textContent = p.kind === "client" ? (isUser(p.req) ? userOf(p.req) : p.req) : p.req.id && p.req.id !== "-" ? p.req.id : p.req.time;
     $("peek-what").title = $("peek-what").textContent;
     peekBox.classList.remove("hidden");
     $("peek-scroll").scrollTop = 0;
@@ -9749,7 +9859,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("peek-progress").classList.add("indeterminate");
     renderPeekBar();
     try {
-      const d = await (p.kind === "trace" ? api("/api/trace", p.req, ctrl.signal) : api("/api/client", { client: p.req }, ctrl.signal));
+      const d = await (p.kind === "trace" ? api("/api/trace", p.req, ctrl.signal) : askWho(p.req, ctrl.signal));
       if (p !== peek || ctrl !== p.ctrl) return;
       p.data = d;
       $("peek-status").textContent = p.kind === "trace" ? traceSays(d) : clientSays(d);
@@ -10335,6 +10445,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const t = text.trim(), out = [], add = (label, note, icon, run) => out.push({ group: "Go to", label, note, icon, run });
     const ip = t.replace(/^\[(.*)\]$/, "$1");
     if (V4.test(ip) || V6.test(ip)) add(ip, "Everything the logs say about this address", "client", () => openClient(ip));
+    else if (logUsers() && /^user[: ]\s*\S|^[^\s@/]+@[^\s@/]+$/i.test(t)) add(t.replace(/^user[: ]\s*/i, ""), "Everything the logs say about this user", "client", () => openClient("user:" + t.replace(/^user[: ]\s*/i, "")));
     else if (/^\d{4}-\d\d-\d\d$/.test(t) && !noDashboard && cleanDigest({ day: t }).day && dayOver(t, digestReq.tz)) add(t, "The digest of that day", "digest", () => openDigest({ day: t, tz: digestReq.tz }));
     else if (!noTrace && ID.test(t) && !t.startsWith("/") && cleanTrace({ id: t })) add(t, "Trace the request with this ID", "trace", () => openTrace({ id: t }));
     return out;

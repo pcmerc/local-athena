@@ -331,7 +331,11 @@ func (r *REPL) dot(ctx context.Context, line string) error {
 		}
 		if info.GeoIP != nil {
 			for _, f := range info.GeoIP.Functions {
-				fmt.Fprintf(r.out, "%s(ip)\t%s\n", f.Name, f.Doc)
+				args := "(ip)"
+				if f.Name == "geo_km" {
+					args = "(country, country)"
+				}
+				fmt.Fprintf(r.out, "%s%s\t%s\n", f.Name, args, f.Doc)
 			}
 			if info.GeoIP.Attribution != "" {
 				fmt.Fprintln(r.Err, info.GeoIP.Attribution)

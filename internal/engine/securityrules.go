@@ -25,6 +25,7 @@ var securityRules = []string{
 	"cloudtrail findings", "cloudtrail newplaces", "guardduty findings", "securityhub findings",
 	"vpc scans", "vpc knownbad>0", "tgw scans", "tgw knownbad>0", "netfw scans", "netfw knownbad>0",
 	"resolver tunnels", "resolver knownbad>0",
+	"cloudwatch guessing", "cloudwatch guessed", "cloudwatch travel",
 }
 
 var (

@@ -53,7 +53,7 @@
   <div class="views" role="group" aria-label="View">
     <button type="button" class="view-btn" data-view="dashboard"><svg class="i" aria-hidden="true"><use href="#i-dash"/></svg><span class="lbl">Dashboard</span></button>
     <button type="button" class="view-btn" data-view="trace"><svg class="i" aria-hidden="true"><use href="#i-trace"/></svg><span class="lbl">Trace</span></button>
-    <button type="button" class="view-btn" data-view="client"><svg class="i" aria-hidden="true"><use href="#i-client"/></svg><span class="lbl">Client</span></button>
+    <button type="button" class="view-btn" data-view="client" title="Everything the logs say about one address, or one user of an application"><svg class="i" aria-hidden="true"><use href="#i-client"/></svg><span class="lbl">Client</span></button>
     <button type="button" class="view-btn" data-view="digest" title="A day of the logs summed up in a few lines"><svg class="i" aria-hidden="true"><use href="#i-digest"/></svg><span class="lbl">Digest</span></button>
     <button type="button" class="view-btn" data-view="sql"><svg class="i" aria-hidden="true"><use href="#i-sql"/></svg><span class="lbl">SQL</span></button>
     <button type="button" class="view-btn hidden" data-view="report" id="report-tab" title="The incident reports kept with alerts and the daily digest"><svg class="i" aria-hidden="true"><use href="#i-report"/></svg><span class="lbl">Reports</span></button>
@@ -202,9 +202,9 @@
   </div>
   <div class="bar hidden" data-bar="client">
     <button type="button" class="btn icon ghost" id="client-back" disabled title="Back to where you were (Esc)" aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
-    <h1>Client</h1>
+    <h1 id="client-title">Client</h1>
     <form class="trace-find" id="client-form" role="search">
-      <input type="search" id="client-ip" maxlength="64" spellcheck="false" autocomplete="off"
+      <input type="search" id="client-ip" maxlength="256" spellcheck="false" autocomplete="off"
         aria-label="IP address" placeholder="An IP address: 203.0.113.7 or 2001:db8::1">
       <button class="btn small" type="submit">Look up</button>
     </form>
@@ -320,6 +320,8 @@
       <p>Open it with <b>Client</b> by an address on the <b>Dashboard</b> or in a trace, or type one above.
         Load balancer, CloudFront, S3, web server and API Gateway logs name it as the client; VPC flow and Network Firewall
         logs as either end; Resolver and CloudTrail logs as the source; GuardDuty and Security Hub findings as either end; CloudWatch messages where they mention it.</p>
+      <p class="hidden" id="client-users">Or type a <b>user's name</b>, as your application's log has it: every address they used, when, which logins failed,
+        and what those addresses did in the other logs.</p>
     </div>
     <div class="trace-body" id="client-body"></div>
   </div>

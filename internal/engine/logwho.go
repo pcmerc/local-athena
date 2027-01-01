@@ -28,6 +28,8 @@ import (
 var LogFunctions = []SQLFunction{
 	{"log_user", "the user a log line names, such as jane in \"User: jane\" or user=jane; NULL for none"},
 	{"log_ip", "the address a log line gives for whom it is about, such as 203.0.113.7 in \"IP Address: 203.0.113.7\"; NULL for none"},
+	{"log_login", "what a log line tells of a login: failed, worked, or active for one that only names a user as at work; NULL for none of them"},
+	{"log_seen", "what log_login, log_ip and log_user say of a log line, in one text with chr(31) between them; quicker than all three"},
 }
 
 const (
@@ -105,6 +107,17 @@ func (logFunc) Config() duckdb.ScalarFuncConfig {
 	return duckdb.ScalarFuncConfig{InputTypeInfos: []duckdb.TypeInfo{t}, ResultTypeInfo: t}
 }
 
+// onceFunc is one that DuckDB calls once for each line. For others it puts
+// the call in place of its result wherever a query uses that, as quick ones
+// don't mind, and so reads a line again for each condition on it.
+type onceFunc struct{ logFunc }
+
+func (f onceFunc) Config() duckdb.ScalarFuncConfig {
+	c := f.logFunc.Config()
+	c.Volatile = true
+	return c
+}
+
 func (f logFunc) Executor() duckdb.ScalarFuncExecutor {
 	return duckdb.ScalarFuncExecutor{RowExecutor: func(v []driver.Value) (any, error) {
 		s, _ := v[0].(string)
@@ -119,7 +132,8 @@ func (e *Engine) registerLogFuncs(ctx context.Context) error {
 		return err
 	}
 	defer c.Close()
-	fns := map[string]logFunc{"log_user": func(s string) string { who, _ := logwho.Find(s); return who }, "log_ip": logwho.Addr}
+	fns := map[string]duckdb.ScalarFunc{"log_user": logFunc(func(s string) string { who, _ := logwho.Find(s); return who }), "log_ip": logFunc(logwho.Addr),
+		"log_login": logFunc(logwho.Login), "log_seen": onceFunc{logwho.Seen}}
 	for _, f := range LogFunctions {
 		if err := duckdb.RegisterScalarUDF(c, f.Name, fns[f.Name]); err != nil {
 			return fmt.Errorf("%s: %w", f.Name, err)

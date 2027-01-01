@@ -302,6 +302,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/routes/suggest", s.api(anyone, s.suggestRoutes))
 	mux.HandleFunc("POST /api/trace", s.api(anyone, s.trace))
 	mux.HandleFunc("POST /api/client", s.api(anyone, s.client))
+	mux.HandleFunc("POST /api/user", s.api(anyone, s.user))
 	mux.HandleFunc("POST /api/digest", s.api(anyone, s.digest))
 	mux.HandleFunc("POST /api/whois", s.api(canWhois, s.whoisLookup))
 	mux.HandleFunc("POST /api/abuseipdb", s.api(canWhois, s.abuseLookup))
@@ -1731,6 +1732,27 @@ func (s *Server) client(r *http.Request) (any, error) {
 	ctx, cancel := teamContext(r.Context(), c)
 	defer cancel()
 	out, err := s.Engine.ClientView(ctx, req)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+		return nil, &apiError{http.StatusRequestTimeout, "looking it up took too long: give a shorter range", "timeout"}
+	}
+	return out, err
+}
+
+// user is everything the logs say about one user of an application.
+func (s *Server) user(r *http.Request) (any, error) {
+	var req engine.UserRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c := callerOf(r)
+	done, err := s.startQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), c)
+	defer cancel()
+	out, err := s.Engine.UserView(ctx, req)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
 		return nil, &apiError{http.StatusRequestTimeout, "looking it up took too long: give a shorter range", "timeout"}
 	}
