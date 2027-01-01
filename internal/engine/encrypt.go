@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/duckdb/duckdb-go/v2"
 
 	"github.com/pcmerc/local-athena/internal/alb"
+	"github.com/pcmerc/local-athena/internal/filelock"
 )
 
 // An encrypted cache (Options.EncryptionKey) is DuckDB's own encryption:
@@ -71,6 +73,33 @@ func (e *Engine) prepareHTTPFS(ctx context.Context) error {
 	if _, err := db.ExecContext(ctx, "SET autoinstall_known_extensions = false"); err != nil {
 		return err
 	}
+	if _, err := db.ExecContext(ctx, "LOAD httpfs"); err == nil {
+		return nil
+	}
+	dir := e.opts.ExtensionDir
+	if dir == "" {
+		return e.installHTTPFS(ctx, db)
+	}
+	// Two that start at once would both install it, and Windows doesn't let
+	// the second replace what the first has loaded. So it waits, and then
+	// finds it there.
+	err = filelock.Hold(filepath.Join(dir, installLock), installWait, func() error { return e.installHTTPFS(ctx, db) })
+	if errors.Is(err, filelock.ErrHeld) {
+		return fmt.Errorf("%w: another local-athena has been installing it in %s for minutes", ErrNoHTTPFS, dir)
+	}
+	return err
+}
+
+// installLock is the file in ExtensionDir that whoever installs there has
+// locked, for less than installWait: a download is given up before that.
+const (
+	installLock = ".installing"
+	installWait = 6 * time.Minute
+)
+
+// installHTTPFS downloads httpfs and installs it with db, unless it is there
+// by now.
+func (e *Engine) installHTTPFS(ctx context.Context, db *sql.DB) error {
 	_, loadErr := db.ExecContext(ctx, "LOAD httpfs")
 	if loadErr == nil {
 		return nil

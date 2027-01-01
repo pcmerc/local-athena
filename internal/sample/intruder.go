@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -23,9 +24,10 @@ const (
 // each until it is blocked, one that reads the search from many more, a
 // request or two each, as three different browsers, and one that does so
 // for ten minutes with a real Chrome, so that nothing but how much is asked
-// for tells it from people. And a few people a rule is wrong about: they look
-// around, and the photo they send of what they return is larger than it lets
-// in.
+// for tells it from people. An office whose people all start work at nine, and
+// share an address, so that the limit for a login turns some of them away. And
+// a few people a rule is wrong about: they look around, and the photo they send
+// of what they return is larger than it lets in.
 const (
 	rotatorAt    = 2*time.Hour + 20*time.Minute
 	rotatorIPs   = 36
@@ -36,6 +38,9 @@ const (
 	driverAt     = 15*time.Hour + 25*time.Minute
 	driverIPs    = 230
 	driverAsks   = 460
+	officeAt     = 9*time.Hour + 1*time.Minute
+	officeAsks   = 72
+	officeStop   = 36 // from there on, every second login is over the limit
 	senderAt     = 17*time.Hour + 5*time.Minute
 	senderIPs    = 7
 	senderAsks   = 12 // of each, of which
@@ -53,7 +58,8 @@ var senderPages = []string{"/", "/account/orders", "/returns", "/returns/new", "
 func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 	const each = rotatorLet + rotatorStop
 	const reads, drives = rotatorIPs * each, rotatorIPs*each + readerIPs*3/2 // where theirs start
-	const sends = drives + driverAsks
+	const opens = drives + driverAsks
+	const sends = opens + officeAsks
 	at := make([]time.Time, sends+senderIPs*senderAsks)
 	for i := range at {
 		switch {
@@ -61,8 +67,10 @@ func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 			at[i] = day.Add(rotatorAt + time.Duration(i)*5*time.Second)
 		case i < drives:
 			at[i] = day.Add(readerAt + time.Duration(i-reads)*20*time.Second)
-		case i < sends:
+		case i < opens:
 			at[i] = day.Add(driverAt + time.Duration(i-drives)*10*time.Minute/driverAsks)
+		case i < sends:
+			at[i] = day.Add(officeAt + time.Duration(i-opens)*1250*time.Millisecond)
 		default:
 			at[i] = day.Add(senderAt + time.Duration(i-sends)*13*time.Second)
 		}
@@ -84,6 +92,20 @@ func wafIntruders(r *rand.Rand, day time.Time) ([]time.Time, func(int) string) {
 				action, rule, ruleType = "BLOCK", "AWS-AWSManagedRulesCommonRuleSet", "MANAGED_RULE_GROUP"
 				labels = `,"labels":[{"name":"awswaf:managed:aws:core-rule-set:SizeRestrictions_Body"}]`
 				groups = `{"ruleGroupId":"AWS#AWSManagedRulesCommonRuleSet","terminatingRule":{"ruleId":"SizeRestrictions_BODY","action":"BLOCK"},"nonTerminatingMatchingRules":[],"excludedRules":null}`
+			}
+		case i >= opens:
+			n := i - opens
+			who, action, rule, ruleType = 510, "ALLOW", "Default_Action", "REGULAR"
+			agent := agents[n%5%3]
+			q = request{verb: "GET", path: senderPages[n%len(senderPages)], agent: agent, tls: agentTLS[agent]}
+			if n%5 > 2 { // two more Chromes, not updated yet
+				q.agent, q.tls = strings.Replace(agents[1], "126.0", []string{"124.0", "125.0"}[n%5-3], 1), agentTLS[agents[1]]
+			}
+			if n%3 == 0 {
+				q.verb, q.path = "POST", "/api/login"
+				if n >= officeStop && n%2 == 0 {
+					action, rule, ruleType = "BLOCK", "RateLimitLogin", "RATE_BASED"
+				}
 			}
 		case i >= drives:
 			n := i - drives

@@ -1361,13 +1361,16 @@ local-athena digest s3://my-bucket/AWSLogs/... --since 3d --day 'yesterday Europ
 local-athena digest ./logs --day yesterday --redact
 ```
 
-**In the browser**, the **Digest** tab has the same thing: pick a day (in UTC),
+**In the browser**, the **Digest** tab has the same thing: pick a day,
 step to the one before or after, or read the last 24 hours of the logs; the
-picker beside it has one kind of log at a time. A day has to be over, as half of
+picker beside it has one kind of log at a time. A day is from midnight to midnight
+**in your time zone**, as your browser has it, so your evening is in the day you
+had it; pick UTC next to the day for the other. A day has to be over, as half of
 one would look like a drop next to the day before. Click an address for
 [everything the logs say about it](#everything-about-one-client), or a table's
 name for its dashboard on that day. **Copy digest** copies the text, for a chat or
-a ticket, and **Copy link** a link to that day. While **Redact** is on, the page
+a ticket, and **Copy link** a link to that day, which names its time zone, so that it is the same
+day for whoever opens it. While **Redact** is on, the page
 shows the redacted digest, and so that is what you copy.
 
 #### Checking from a script
@@ -1609,7 +1612,8 @@ app sends its token in the URL, a report link carries an AWS key, and
 password-reset links carry email addresses. The logs of nginx, HAProxy, Envoy, Traefik and
 Cloudflare have the same clients, so that **Block…** and **Rate limit…** can be tried on each,
 and Cloudflare's also have a few people whose photo of what they return its managed rules
-[block by mistake](#blocked-by-mistake) at 17:05. A deploy replaces the targets every day at 13:55
+[block by mistake](#blocked-by-mistake) at 17:05. The WAF's have those too, and an office that
+its [limit for the login](#checking-that-a-rate-limit-works) turns away with the bots at 09:01. A deploy replaces the targets every day at 13:55
 UTC; on the last day, one of the new ones fails from 14:05.
 
 ## Docker
@@ -2284,7 +2288,8 @@ and **SQL** opens its query in the editor. On show are:
   you have [still gets through](#checking-that-a-block-works), or
   [has gone quiet](#taking-addresses-off-again); see
   [Blocking suspicious clients](#blocking-suspicious-clients). **Rate limit…**
-  works out [a limit for a page](#a-rate-limit-for-one-page) that bots hammer.
+  works out [a limit for a page](#a-rate-limit-for-one-page) that bots hammer, and says
+  [whom one in place turned away](#checking-that-a-rate-limit-works).
   **Whois** on a row says who holds the address; see
   [Who holds an address (whois)](#who-holds-an-address-whois), and
   **AbuseIPDB**, with an API key, what people have reported of it.
@@ -4297,6 +4302,53 @@ catches it at any pace. And:
   for requests over TLS. Others aren't counted, and it says how many there were.
 - It takes more of a web ACL's capacity: 32 units, and those of the page's match.
 
+#### Checking that a rate limit works
+
+A limit that stops a bot can stop an office too: everybody in it has one address, and
+at nine they all log in. Traefik's and Cloudflare's act at once, so look soon after you put
+one in. **Rate limit…** has **Check one in place** at the top: whom the limits turned away in this
+range, or would have if they only count, and **what each address looks like by what else it did**.
+
+| It looks | When |
+|---|---|
+| like a real visitor | it opened several pages in a browser and was given more than it was refused, or it is hardly ever turned away; and it did nothing a scanner or an attacker does |
+| known good | it is on your [allowlist](#known-good-clients-allowlist), or a [known crawler's](#fake-crawlers-and-cloud-addresses) |
+| suspicious | it would be in **Suspicious clients** without what the limit turned away, it is on a [known-bad list](#known-bad-addresses-and-tor-exits), it sent an attack or looked for what only scanners do, or it was given nothing it asked for |
+| unclear | it did too little else to say |
+
+That it was turned away counts for nothing in this, or everybody who was would look bad.
+The visitors come first; click an address for [all it did](#everything-about-one-client). Then it says what to
+look at:
+
+- **A higher limit** that would have let those visitors through, and how many of the others it would
+  still have stopped. **Work out a limit** goes on with that one, to its rule.
+- **An address that several people share**, by how many browsers it has: what counts by more than
+  the address, such as a session cookie, does better there than a higher limit.
+- **A known good address**: how to leave it out of the limit, in what you have.
+- **Who should have been turned away and wasn't**, when a page and its limit are given: over
+  twice the limit, since it first turned somebody away. Then there may be a way to the page
+  that the limit isn't in front of.
+- **Mostly private addresses, or CloudFront's own**: the limit counts the proxy in front, and takes
+  everybody behind it for one.
+
+```bash
+local-athena block ./nginx-logs --check-limit /login --requests 20 --window 1m --last 7d
+```
+
+`--check-limit all` is for every page, and `--out` writes all the addresses to a CSV file. What a
+log can tell:
+
+| Logs | Turned away is | One that only counts |
+|---|---|---|
+| AWS WAF | a block, CAPTCHA or challenge by a rate-based rule, by its name, with its limit | yes |
+| Cloudflare | the same, by a rate limiting rule or a 429 | yes, its *Log* action |
+| HAProxy | a 429: HAProxy answers 403 unless `deny_status 429` is set | yes, if **Rate limit…** wrote it |
+| Envoy | a 429, or the flag `RL` | no: in Envoy's statistics |
+| nginx, Apache | a 429: nginx answers 503 unless `limit_req_status 429` is set | no: in nginx's error log |
+| Traefik, an ALB, CloudFront | a 429; AWS WAF in front of the last two answers 403, so use its own logs | no |
+
+What an address looks like is a guess: look at one before you let it past.
+
 ### Trap paths
 
 Name a few paths that nothing on your site links to and nobody would open, such as
@@ -5537,7 +5589,8 @@ their requests, in the newest 6 hours of logs, and again after a day without it.
 - It is a guess from how they behave. Neither AWS WAF's logs nor Cloudflare's have what was sent, so
   they can't tell you that an upload was harmless.
 - Rules that limit how often somebody asks, CAPTCHAs and challenges aren't counted: people
-  who meet one can go on in a moment.
+  who meet one can go on in a moment. Whom a limit turned away is in
+  [its own check](#checking-that-a-rate-limit-works).
 - It needs logs that keep allowed requests too. With only the blocked ones there is nothing
   to tell a real visitor by, and the list stays empty.
 - Cloudflare's logs need the `Security…` fields in your Logpush job: `SecurityAction`, `SecurityRuleID`,
@@ -5589,6 +5642,7 @@ local-athena block ./logs --out blocks/
 | `--reported` | the files for the addresses you reported that attacked again | all of the logs |
 | `--bots` | a rule on the fingerprints that look like a bot's; `--fingerprint` names one yourself | AWS WAF's logs |
 | `--rate-limit /login` | a rule on how often one address may ask for the page (`auto` picks one), with `--requests`, `--window` and `--by fingerprint` to choose, for AWS WAF or [what else limits](#rate-limits-beyond-aws) | ALB, CloudFront, AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare logs |
+| `--check-limit /login` | whom a rate limit that is in place [turned away](#checking-that-a-rate-limit-works), and who of them looks like a real visitor (`all` for every page); with the limit's `--requests` and `--window`, also whom it missed | the same |
 | `--check FILE` | who on a list you have [still gets through](#checking-that-a-block-works), and why; `-` reads the list from stdin | every log that tells |
 | `--unblock FILE` | who [went quiet](#taking-addresses-off-again), for `--days 30`; `-` reads the list from stdin | all of the logs |
 
@@ -5602,6 +5656,10 @@ local-athena block ./alb-logs --for nginx --out blocks/
 
 ```bash
 local-athena block ./nginx-logs --rate-limit auto --window 1m --out blocks/
+```
+
+```bash
+local-athena block ./nginx-logs --check-limit /login --last 7d
 ```
 
 ```bash
@@ -5631,7 +5689,7 @@ With `--out` the files for AWS come with those for [Terraform](#with-terraform).
 
 The range is the last 24 hours of the logs unless `--last`, or `--from` and `--to`, say
 otherwise. What it would have done, what to know first and the commands to run go to
-stderr, so stdout has only the addresses (for `--check`, those that get through), the rule
+stderr, so stdout has only the addresses (for `--check`, those that get through; for `--check-limit`, those it shouldn't have turned away), the rule
 or the names of the files;
 `--format json` has all of it. It changes nothing, in AWS or elsewhere, and rules for AWS WAF
 only count until you change them there; so do rate limits, but for Traefik's and Cloudflare's. The evidence has paths in it as the logs do, so the files are yours

@@ -1002,6 +1002,12 @@ body.sso-page { display: block; overflow: auto; }
   font: calc(13.5px * var(--ts)) var(--mono); min-width: 0; width: 100%; height: calc(32px * var(--ts)); }
 .rate-form input { width: calc(9em * var(--ts)); }
 .rate-sum { font-weight: 600; }
+.rate-modes { width: fit-content; margin: 2px 16px 8px; }
+#seen-fixes + .mini-wrap, #seen-fixes + p + .mini-wrap { margin-top: 12px; }
+.seen-list { max-height: 46vh; overflow: auto; }
+.rate-modes button { padding: 5px 14px; font-size: calc(14px * var(--ts)); }
+.rate-modes button:focus-visible { outline-offset: -2px; }
+.rate-form .wide { width: calc(11em * var(--ts)); }
 #rate-body.loading { opacity: .55; transition: opacity .2s; }
 #rate-body .digest-ip { white-space: nowrap; }
 .bot-steps li { margin: 4px 0; }

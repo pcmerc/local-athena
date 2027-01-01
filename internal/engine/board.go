@@ -426,7 +426,7 @@ ORDER BY bucket`,
        count(*) AS requests,
        round(100.0 * count(*) / sum(count(*)) OVER (), 1) AS "share %",
        count(DISTINCT client_ip) AS clients,
-       mode({path}) AS top_path,
+       mode({path} ORDER BY {path}) AS top_path,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
 WHERE {where}
@@ -455,7 +455,7 @@ SELECT rule, coalesce(string_agg(DISTINCT NULLIF(rule_group, ''), ', '), '') AS 
        count(*) AS requests,
        count(*) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS let_through,
        count(DISTINCT client_ip) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS clients,
-       mode(path) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS top_path
+       mode(path ORDER BY path) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS top_path
 FROM m
 WHERE rule_action = 'COUNT'
 GROUP BY rule
@@ -465,7 +465,7 @@ LIMIT 15`,
 	"paths": `SELECT {path} AS path, count(*) AS requests,
        count(*) FILTER (WHERE action = 'BLOCK') AS blocked,
        round(100.0 * count(*) FILTER (WHERE action = 'BLOCK') / count(*), 1) AS "blocked %",
-       mode(terminatingruleid) FILTER (WHERE action <> 'ALLOW') AS top_rule
+       mode(terminatingruleid ORDER BY terminatingruleid) FILTER (WHERE action <> 'ALLOW') AS top_rule
 FROM {t}
 WHERE {where}
 GROUP BY 1
@@ -474,9 +474,9 @@ LIMIT 15`,
 
 	"clients": `SELECT client_ip, any_value(country) AS country, count(*) AS requests,
        count(*) FILTER (WHERE action = 'BLOCK') AS blocked,
-       mode(terminatingruleid) FILTER (WHERE action <> 'ALLOW') AS top_rule,
-       mode({path}) AS top_path,
-       mode(user_agent) AS user_agent
+       mode(terminatingruleid ORDER BY terminatingruleid) FILTER (WHERE action <> 'ALLOW') AS top_rule,
+       mode({path} ORDER BY {path}) AS top_path,
+       mode(user_agent ORDER BY user_agent) AS user_agent
 FROM {t}
 WHERE {where}
 GROUP BY 1

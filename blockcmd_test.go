@@ -270,6 +270,13 @@ func TestBlockCommand(t *testing.T) {
 		{[]string{"--rate-limit", "/login", "--by", "country"}, "--by"},
 		{[]string{"--rate-limit", "/login", "--by", "fingerprint"}, "pick the WAF table"},
 		{[]string{"--requests", "50"}, "--rate-limit"},
+		{[]string{"--check-limit", "login"}, "such as /login, or all"},
+		{[]string{"--check-limit", "/login", "--window", "2d"}, "up to 1d"},
+		{[]string{"--check-limit", "/login", "--requests", "5"}, "with its --window"},
+		{[]string{"--check-limit", "all", "--requests", "5", "--window", "1m"}, "give both, and the page"},
+		{[]string{"--check-limit", "/login", "--by", "address"}, "--by"},
+		{[]string{"--check-limit", "/login", "--rate-limit", "/login"}, "--rate-limit and --check-limit make different things"},
+		{[]string{"--check-limit", "/login", "--for", "nginx"}, "--check-limit from the logs"},
 		{[]string{"--days", "10"}, "--unblock"},
 		{[]string{"--unblock", set, "--days", "0"}, "--days"},
 		{[]string{"--unblock", set, "--days", "60"}, "go back 40 days"},
@@ -304,6 +311,71 @@ func TestBlockCommand(t *testing.T) {
 		if out, _, err := run(c.args...); err == nil || !strings.Contains(err.Error(), c.want) || out != "" {
 			t.Errorf("%v: %v, want %q\n%s", c.args, err, c.want, out)
 		}
+	}
+}
+
+// Whom a rate limit turned away: those it shouldn't have alone on stdout, and
+// all of them in the file.
+func TestBlockCheckLimit(t *testing.T) {
+	logs, cache, blocks := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "blocks")
+	var lines []string
+	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	add := func(ip, ua, path string, status int) {
+		at = at.Add(time.Second)
+		lines = append(lines, fmt.Sprintf(`%s - - [%s] "GET %s HTTP/1.1" %d 153 "-" "%s"`, ip, at.Format("02/Jan/2006:15:04:05 -0700"), path, status, ua))
+	}
+	const firefox = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0"
+	for range 4 {
+		for _, p := range []string{"/", "/boots", "/cart"} {
+			add("203.0.113.5", firefox, p, 200)
+		}
+		add("203.0.113.5", firefox, "/login", 200)
+	}
+	add("203.0.113.5", firefox, "/login", 429)
+	add("203.0.113.5", firefox, "/files/Zelda_Quimby.pdf", 200)
+	for range 40 {
+		add("198.51.100.9", "curl/8.5.0\x1b[31m", "/login", 429)
+	}
+	if err := os.WriteFile(filepath.Join(logs, "access.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (out, said string) {
+		t.Helper()
+		said = stderrOf(t, func() {
+			var err error
+			if out, err = stdout(t, func() error { return runMain(append([]string{logs, "--cache-dir", cache}, args...), "block") }); err != nil {
+				t.Errorf("%v: %v", args, err)
+			}
+		})
+		if strings.Contains(out+said, "\x1b") {
+			t.Errorf("%v: an escape from the logs is printed", args)
+		}
+		return out, said
+	}
+	out, said := run("--check-limit", "/login", "--requests", "4", "--window", "1m")
+	if out != "203.0.113.5\n" {
+		t.Errorf("printed: %q", out)
+	}
+	for _, want := range []string{"web_logs, 2026-12-15 10:00 to 2026-12-15 10:00 UTC: 41 requests of 2 addresses were turned away at /login. One of them looks like a real visitor.\n",
+		"Looks like a real visitor: 1 address, 1 request\n  203.0.113.5      1 of its requests, 17 let in; a browser that was given 17 answers on 5 pages\n",
+		"Suspicious: 1 address, 40 requests\n  198.51.100.9     40 of its requests, 0 let in; was given nothing it asked for, and went on\n",
+		"What to look at:\n- A limit of 10 requests in 1 minute would have let that visitor through, and still stopped 1 of the 1 that don't look like one.\n", "--out FOLDER writes the files: local-athena-rate-check.csv."} {
+		if !strings.Contains(said, want) {
+			t.Errorf("no %q in\n%s", want, said)
+		}
+	}
+	if out, said = run("--check-limit", "all", "--out", blocks); out != filepath.Join(blocks, "local-athena-rate-check.csv")+"\n" || !strings.Contains(said, "  at /login: 41 requests, of 2 addresses\n") || !strings.Contains(said, "- While nginx only counts") {
+		t.Errorf("written: %s\n%s", out, said)
+	}
+	if b, err := os.ReadFile(filepath.Join(blocks, "local-athena-rate-check.csv")); err != nil || !strings.HasPrefix(string(b), "address,looks_like,why,") || strings.Count(string(b), "\n") != 3 {
+		t.Errorf("the file: %v\n%s", err, b)
+	}
+	if out, said = run("--check-limit", "/cart", "--out", blocks); out != "" || !strings.Contains(said, "No rate limit turned anybody away at /cart in this range. The busiest address asked for it 4 times in 5 minutes.\n- nginx answers 503") {
+		t.Errorf("none: %s\n%s", out, said)
+	}
+	var c engine.RateCheck
+	if out, _ = run("--check-limit", "ALL", "--format", "json"); json.Unmarshal([]byte(out), &c) != nil || c.Turned != 41 || c.Visitors.Addresses != 1 {
+		t.Errorf("json: %s", out)
 	}
 }
 

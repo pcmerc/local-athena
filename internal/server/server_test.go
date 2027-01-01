@@ -658,6 +658,40 @@ func TestRateLimitAPI(t *testing.T) {
 	}
 }
 
+func TestRateCheckAPI(t *testing.T) {
+	_, plain := setup(t)
+	if code, _ := do(t, plain, "POST", "/api/ratecheck", "", `{}`); code != 403 {
+		t.Fatalf("no token: %d", code)
+	}
+	dir := t.TempDir()
+	var lines strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&lines, "198.51.100.9 - - [15/Dec/2026:10:00:%02d +0000] \"GET /login HTTP/1.1\" %d 153 \"-\" \"curl/8.5.0\"\n", i, map[bool]int{true: 200, false: 429}[i < 5])
+	}
+	if err := os.WriteFile(filepath.Join(dir, "access.log"), []byte(lines.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Open(engine.Options{Source: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := New(e)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { ts.Close(); e.Close() })
+	code, out := do(t, ts, "POST", "/api/ratecheck", s.Token, `{"last":-1,"page":"/login","window":60,"limit":5}`)
+	if code != 200 || fmt.Sprint(out["turned_away"]) != "25" || fmt.Sprint(out["addresses"]) != "1" || out["page"] != "/login" || len(out["files"].([]any)) != 1 || len(out["clients"].([]any)) != 1 {
+		t.Errorf("%d %v", code, out)
+	}
+	for _, body := range []string{`{"last":-1,"window":-1}`, `{"last":-1,"window":100000}`, `{"last":-1,"limit":-1}`, `{"last":-1,"limit":"x"}`, `{"last":-1,"table":"nope"}`, `{"last":-1,"page":"` + strings.Repeat("x", 5000) + `"}`} {
+		if code, out := do(t, ts, "POST", "/api/ratecheck", s.Token, body); code != 400 {
+			t.Errorf("%.60s: %d %v", body, code, out)
+		}
+	}
+}
+
 func TestRateLimitByFingerprintAPI(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 3000, FilesPerDay: 2, Format: "waf", Scanners: true}); err != nil {
@@ -791,7 +825,17 @@ func TestDigestAPI(t *testing.T) {
 		if secs, _ = out["sections"].([]any); code != 200 || len(secs) != 1 || out["from"] != day+"T00:00:00Z" || len(out["tables"].([]any)) != 2 {
 			t.Errorf("a day: %d %v", code, out)
 		}
-		for _, body := range []string{`{"day":"2199-01-01"}`, `{"day":"x"}`, `{"table":"nosuch"}`, `{"table":"waf_logs; DROP TABLE waf_logs"}`, `{"day":7}`} {
+		// The same day as it is in Tokyo, nine hours ahead all year; and the
+		// last 24 hours, told in its time.
+		code, out = do(t, ts, "POST", "/api/digest", s.Token, fmt.Sprintf(`{"day":%q,"tz":"Asia/Tokyo","table":"waf_logs"}`, day))
+		at, _ := time.Parse(time.DateOnly, day)
+		if at = at.Add(-9 * time.Hour); code != 200 || out["from"] != at.Format(time.RFC3339) || out["to"] != at.AddDate(0, 0, 1).Format(time.RFC3339) || !strings.HasSuffix(out["title"].(string), " 00:00 JST") {
+			t.Errorf("a day in Tokyo: %d %v", code, out)
+		}
+		if code, out = do(t, ts, "POST", "/api/digest", s.Token, `{"tz":"Asia/Tokyo","table":"waf_logs"}`); code != 200 || !strings.HasSuffix(out["title"].(string), " JST") || strings.HasPrefix(out["from"].(string), at.Format("2006-01-02T15")) {
+			t.Errorf("the last day in Tokyo's time: %d %v", code, out)
+		}
+		for _, body := range []string{`{"tz":"Mars/Base"}`, `{"tz":"../../etc/passwd"}`, `{"tz":"/etc/localtime"}`, `{"day":"2026-12-15","tz":"Asia/Tokyo UTC"}`, `{"day":"2026-12-15 UTC UTC"}`, `{"day":"2199-01-01"}`, `{"day":"x"}`, `{"table":"nosuch"}`, `{"table":"waf_logs; DROP TABLE waf_logs"}`, `{"day":7}`} {
 			if code, out := do(t, ts, "POST", "/api/digest", s.Token, body); code != 400 || out["text"] != nil {
 				t.Errorf("%s: %d %v", body, code, out)
 			}
