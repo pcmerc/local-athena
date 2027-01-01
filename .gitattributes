@@ -1,3 +1,6 @@
 # Bundled third-party rules, kept byte for byte on every OS: the tests check
 # their SHA-256, and a CRLF checkout on Windows would change it.
 internal/useragent/regexes.yaml -text
+
+# Git Bash on Windows runs these as they are.
+*.sh text eol=lf
