@@ -43,6 +43,9 @@ One of these at a time:
                       worked out from what normal ones do, for AWS WAF or what
                       --for says; auto picks the page that suspicious clients
                       ask for most
+  --check-limit PAGE  whether a rate limit you have works: whom it turned away
+                      (or would have, if it only counts), and who of them
+                      looks like a real visitor; all is for every page
   --check FILE        whether a block list you have works: who on it still gets
                       through, and what let them in
   --unblock FILE      which addresses on it weren't seen for 30 days (--days),
@@ -85,6 +88,7 @@ Examples:
   local-athena block ./waf-logs --bots > rule.json
   local-athena block ./logs --rate-limit /login --last 7d --out blocks/
   local-athena block ./nginx-logs --rate-limit auto --window 1m --out blocks/
+  local-athena block ./nginx-logs --check-limit /login --last 7d
   aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL | local-athena block ./logs --check - --last 1h
   aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL | local-athena block ./logs --unblock - --days 30 --out blocks/
 
@@ -101,8 +105,9 @@ func (c *cli) blockFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.blockBots, "bots", false, "a WAF rule that counts the requests with a bot's TLS fingerprint, from the WAF's logs")
 	fs.Var(&c.blockPrints, "fingerprint", "with --bots: this JA4 or JA3 `fingerprint`, instead of those that look like a bot; repeatable")
 	fs.StringVar(&c.ratePage, "rate-limit", "", "a limit on how often one address may ask for this `page`, such as /login; auto for the one suspicious clients ask for most")
-	fs.Int64Var(&c.rateRequests, "requests", 0, "with --rate-limit: the most requests in the window (default: worked out from the logs)")
-	fs.StringVar(&c.rateWindow, "window", "", "with --rate-limit: how `long` it counts over, 1m, 2m, 5m or 10m, or 10s for what isn't AWS's (default 5m; for Cloudflare 1m)")
+	fs.StringVar(&c.rateCheck, "check-limit", "", "say whom a rate limit that is in place turned away at this `page`, and who of them looks like a real visitor; all for every page")
+	fs.Int64Var(&c.rateRequests, "requests", 0, "with --rate-limit: the most requests in the window (default: worked out from the logs); with --check-limit: those the limit takes")
+	fs.StringVar(&c.rateWindow, "window", "", "with --rate-limit: how `long` it counts over, 1m, 2m, 5m or 10m, or 10s for what isn't AWS's (default 5m; for Cloudflare 1m); with --check-limit: how long the limit does, 10s to 1d")
 	fs.StringVar(&c.rateBy, "by", "", "with --rate-limit: count by address (the default) or, in the WAF's logs, by `what`: fingerprint")
 	fs.StringVar(&c.blockNet, "network", "", "those in this `network`, such as 198.51.100.0/24, that acted together, and who else in it visits")
 	fs.BoolVar(&c.blockWhole, "whole", false, "with --network: block all of it")
@@ -128,6 +133,7 @@ const (
 	blockRate     = "a rate limit"
 	blockOff      = "what takes quiet ones off"
 	blockChecked  = "a check of a block"
+	blockLimited  = "a check of a rate limit"
 	blockNet      = "clients acting together"
 )
 
@@ -138,7 +144,7 @@ func (c cli) blockWhat() (string, error) {
 		on         bool
 		flag, what string
 	}{{c.blockScanners, "--scanners", blockScans}, {c.blockReported, "--reported", blockReported}, {c.blockBots || len(c.blockPrints) > 0, "--bots", blockBots},
-		{c.ratePage != "", "--rate-limit", blockRate}, {c.unblock != "", "--unblock", blockOff},
+		{c.ratePage != "", "--rate-limit", blockRate}, {c.rateCheck != "", "--check-limit", blockLimited}, {c.unblock != "", "--unblock", blockOff},
 		{c.checkList != "", "--check", blockChecked}, {c.blockNet != "", "--network", blockNet}} {
 		if f.on {
 			what, flags = f.what, append(flags, f.flag)
@@ -174,8 +180,8 @@ func checkBlock(c *cli, in io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if what != blockRate && (c.rateRequests != 0 || c.rateWindow != "" || c.rateBy != "") {
-		return errors.New("--requests, --window and --by are for --rate-limit")
+	if what != blockRate && (c.rateBy != "" || what != blockLimited && (c.rateRequests != 0 || c.rateWindow != "")) {
+		return errors.New("--requests, --window and --by are for --rate-limit, and the first two for --check-limit")
 	}
 	if what != blockOff && c.unblockDays != engine.UnblockDays {
 		return errors.New("--days is for --unblock")
@@ -191,7 +197,7 @@ func checkBlock(c *cli, in io.Reader) error {
 		case !slices.Contains(engine.BlockFors, c.blockFor):
 			return fmt.Errorf("--for %q: give one of %s", c.blockFor, strings.Join(engine.BlockFors, ", "))
 		case what != blockSuspects && what != blockNet && what != blockReported && what != blockRate:
-			return errors.New("--for is for a rate limit and lists of addresses that made requests: the suspicious clients, --network and --reported; the others are for AWS, and --check and --unblock see it from the list")
+			return errors.New("--for is for a rate limit and lists of addresses that made requests: the suspicious clients, --network and --reported; the others are for AWS, --check and --unblock see it from the list, and --check-limit from the logs")
 		case c.blockScope != "" && c.blockFor != "aws":
 			return errors.New("--scope is for AWS WAF's IP sets: leave it out, or --for")
 		}
@@ -205,10 +211,14 @@ func checkBlock(c *cli, in io.Reader) error {
 	if (what == blockOff || what == blockReported) && (c.replayFrom != "" || c.replayTo != "" || c.replayLast != "" || len(c.replayFilter) > 0 || c.tablesOnly != "") {
 		return errors.New("--unblock and --reported look in all of the logs: leave out --from, --to, --last, --filter and --tables")
 	}
-	if what == blockRate {
-		if _, err := rateRequest(*c); err != nil {
-			return err
-		}
+	switch what {
+	case blockRate:
+		_, err = rateRequest(*c)
+	case blockLimited:
+		_, err = rateCheckRequest(*c)
+	}
+	if err != nil {
+		return err
 	}
 	if what != blockOff {
 		if _, err := blockRequest(*c); err != nil {
@@ -293,6 +303,31 @@ func rateRequest(c cli) (req engine.RateLimitRequest, err error) {
 	return req, nil
 }
 
+// rateCheckRequest is the limit in place that they ask about.
+func rateCheckRequest(c cli) (req engine.RateCheckRequest, err error) {
+	if req.DashboardRequest, err = blockRequest(c); err != nil {
+		return req, err
+	}
+	if !strings.EqualFold(c.rateCheck, "all") {
+		if req.Page = c.rateCheck; !strings.HasPrefix(req.Page, "/") {
+			return req, fmt.Errorf("--check-limit %s: give a page's path, such as /login, or all", termsafe.Line(c.rateCheck))
+		}
+	}
+	if c.rateWindow != "" {
+		d, err := parseAge(c.rateWindow)
+		if req.Window = int(d / time.Second); err != nil || req.Window < 1 || d > 24*time.Hour {
+			return req, fmt.Errorf("--window %q: give how long the limit counts over, such as 1m, up to 1d", c.rateWindow)
+		}
+	}
+	if req.Limit = c.rateRequests; req.Limit < 0 {
+		return req, errors.New("--requests: give a number of requests")
+	}
+	if req.Limit > 0 && (req.Page == "" || req.Window == 0) {
+		return req, errors.New("--requests says what the limit of one page is, with its --window: give both, and the page")
+	}
+	return req, nil
+}
+
 // blockTable is the table to make what from: the one asked for, or the first
 // of those that can.
 func blockTable(e *engine.Engine, what string, c cli) (string, error) {
@@ -303,7 +338,7 @@ func blockTable(e *engine.Engine, what string, c cli) (string, error) {
 		can, from = t.Flows, "VPC, Transit Gateway or Network Firewall logs"
 	case blockBots:
 		can, from = t.WAF, "AWS WAF's logs"
-	case blockRate:
+	case blockRate, blockLimited:
 		can, from = t.Pages, "the logs of an ALB, CloudFront, AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare"
 	}
 	if asked := c.reportTables(); len(asked) > 0 {
@@ -393,6 +428,17 @@ func runBlock(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 			return err
 		}
 		return c.putRate(w, r)
+	case blockLimited:
+		req, err := rateCheckRequest(c)
+		if err != nil {
+			return err
+		}
+		req.Table = table
+		r, err := e.RateCheck(ctx, req)
+		if err != nil {
+			return err
+		}
+		return c.putRateCheck(w, r)
 	}
 	req, err := blockRequest(c)
 	if err != nil {
@@ -562,6 +608,81 @@ func (c cli) putUnblock(w io.Writer, u *engine.Unblock) error {
 		eprintln("Not seen isn't harmless: whoever it was can come back.")
 	}
 	return c.putFiles(w, off, u.Files, u.Steps, u.Notes, engine.UnblockFiles())
+}
+
+// putRateCheck says whom a rate limit turned away: the addresses of those it
+// shouldn't have go to w, or the evidence to --out's folder.
+func (c cli) putRateCheck(w io.Writer, r *engine.RateCheck) error {
+	if c.format == "json" {
+		return blockJSON(w, r)
+	}
+	eprintf("%s, %s: %s\n", termsafe.Line(r.Table), blockSpan(r.From, r.To), termsafe.Line(r.Says))
+	for _, l := range r.Limits {
+		if l.Name == "" {
+			continue
+		}
+		is := ""
+		if l.Limit > 0 && l.Window > 0 {
+			is = fmt.Sprintf(" (%s in %s)", humanRequests(l.Limit), rateSpan(l.Window))
+		}
+		eprintf("  by %s%s: %s turned away, %s only counted, of %s\n", termsafe.Line(l.Name), is, humanInt(l.Turned), humanInt(l.Counted), humanAddresses(int(l.Addresses)))
+	}
+	if r.Page == "" {
+		for _, p := range r.Pages[:min(len(r.Pages), 10)] {
+			eprintf("  at %s: %s, of %s\n", termsafe.Line(p.Page), humanRequests(p.Turned+p.Counted), humanAddresses(int(p.Addresses)))
+		}
+	}
+	var wrong []string
+	for _, k := range []struct {
+		kind, name string
+		k          engine.RateKind
+		show       int
+	}{{engine.RateVisitor, "Looks like a real visitor", r.Visitors, 20}, {engine.RateGood, "Known to be good", r.Good, 10}, {engine.RateUnclear, "Can't be told", r.Unclear, 5}, {engine.RateSuspect, "Suspicious", r.Suspicious, 5}} {
+		if k.k.Addresses == 0 {
+			continue
+		}
+		eprintf("%s: %s, %s\n", k.name, humanAddresses(k.k.Addresses), humanRequests(k.k.Requests))
+		n := 0
+		for _, a := range r.Clients {
+			if a.Kind != k.kind {
+				continue
+			}
+			if k.kind == engine.RateVisitor || k.kind == engine.RateGood {
+				wrong = append(wrong, a.Client)
+			}
+			if n++; n > k.show {
+				continue
+			}
+			eprintf("  %-15s  %s of its requests, %s let in; %s\n", termsafe.Line(a.Client), humanInt(a.Turned+a.Counted), humanInt(a.Let), termsafe.Line(a.Why))
+		}
+		if more := k.k.Addresses - k.show; more > 0 {
+			eprintf("  and %s more, listed in the evidence\n", humanInt(int64(more)))
+		}
+	}
+	if len(r.Fixes) > 0 {
+		eprintln("What to look at:")
+		for _, f := range r.Fixes {
+			eprintf("- %s\n", termsafe.Line(f))
+		}
+		eprintln("")
+	}
+	if c.replayOut == "" || len(r.Files) == 0 { // with it, putFiles does
+		for _, n := range r.Notes {
+			eprintf("- %s\n", termsafe.Line(n))
+		}
+	}
+	if len(r.Files) == 0 {
+		return nil
+	}
+	return c.putFiles(w, wrong, r.Files, nil, r.Notes, nil)
+}
+
+// rateSpan is a limit's window in words.
+func rateSpan(seconds int) string {
+	if seconds%60 != 0 {
+		return plural(seconds, "second")
+	}
+	return plural(seconds/60, "minute")
 }
 
 // putFiles prints lines, or writes files to --out's folder and prints their
@@ -831,11 +952,7 @@ func (c cli) putRate(w io.Writer, r *engine.RateLimit) error {
 	} else if c.rateRequests == 0 {
 		how = "only a start, as nobody normal asked for this page"
 	}
-	span := plural(r.Window/60, "minute")
-	if r.Window%60 != 0 {
-		span = plural(r.Window, "second")
-	}
-	eprintf("%s in %s from %s, %s, for %s (%s in %s):\n", humanRequests(r.Limit), span, who, how, termsafe.Line(r.Page), humanRequests(r.Pages[page].Requests), in)
+	eprintf("%s in %s from %s, %s, for %s (%s in %s):\n", humanRequests(r.Limit), rateSpan(r.Window), who, how, termsafe.Line(r.Page), humanRequests(r.Pages[page].Requests), in)
 	apart := "far above the others"
 	if prints {
 		apart = "in a burst"

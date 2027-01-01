@@ -165,6 +165,7 @@ func cloudflareEntry(r *rand.Rand, q request) string {
 		q.status, originStatus, originMS, edgeMS = 521, 0, 0, 40
 	case q.backend == 0: // a rate limiting rule
 		q.status, cache, originStatus, originMS, edgeMS, action = 429, "unknown", 0, 0, 1, "block"
+		sec = `"SecurityActions":["block"],"SecurityRuleDescription":"Everything, per address","SecurityRuleID":"5d2c8a7be01f4c3f9b6e7a0d1c4f8e93","SecurityRuleIDs":["5d2c8a7be01f4c3f9b6e7a0d1c4f8e93"],"SecuritySources":["rateLimit"],`
 	case q.status < 500 && (strings.HasPrefix(q.path, "/static") || r.Float64() < 0.3):
 		cache, originStatus, originMS, edgeMS = "hit", 0, 0, 2
 	}

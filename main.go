@@ -290,7 +290,7 @@ type cli struct {
 	abuseNetwork, abuseSent, abuseList                                     bool
 	blockScanners, blockReported, blockBots                                bool
 	blockPrints                                                            listFlag
-	ratePage, rateWindow, rateBy                                           string
+	ratePage, rateWindow, rateBy, rateCheck                                string
 	rateRequests                                                           int64
 	unblock, checkList, blockList                                          string // --unblock or --check, and what is in that file
 	blockNet, blockFor, blockScope                                         string // --network, --for, --scope

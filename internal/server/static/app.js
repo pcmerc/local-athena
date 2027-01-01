@@ -2562,7 +2562,7 @@ format('{}: {}', a, b): text with values put in`;
     const get = (k) => { const v = p.get(k); return v != null && v.length <= LINK_MAX ? v : ""; };
     if (p.has("trace")) return { view: "trace", trace: cleanTrace({ table: get("table"), id: get("id"), time: get("time"), client: get("client") }) };
     if (p.has("client")) return { view: "client", client: cleanClient(get("ip")) };
-    if (p.has("digest")) return { view: "digest", digest: cleanDigest({ day: get("day"), table: get("table") }) };
+    if (p.has("digest")) return { view: "digest", digest: cleanDigest({ day: get("day"), table: get("table"), tz: cleanZone(get("tz")) || (get("day") ? "UTC" : "") }) };
     if (p.has("report")) return { view: "report", report: cleanReport(get("report")) };
     if (p.has("reports")) return { view: "report", report: "", list: true };
     if (!p.has("dashboard")) return null;
@@ -2601,13 +2601,24 @@ format('{}: {}', a, b): text with values put in`;
   // reads it again. A redacted link's label (client-…, ip-…) passes too.
   const cleanClient = (v) => typeof v === "string" && v.trim().length <= 64 && /^[0-9A-Za-z.:[\]%-]+$/.test(v.trim()) ? v.trim() : "";
   const clientLink = (c) => "#client" + (c ? "&ip=" + linkEnc(c) : "");
-  // A digest to show: { day, table }, "" for the last 24 hours of the logs
-  // and for all of them.
+  // The time zone a day is in: the browser's own, or any that a browser
+  // knows by the name; "" for one it doesn't.
+  function cleanZone(z) {
+    if (typeof z !== "string" || z.length > 64 || !/^[A-Za-z][\w+-]*(\/[\w+-]+){0,2}$/.test(z)) return "";
+    try { new Intl.DateTimeFormat("en", { timeZone: z }); } catch { return ""; }
+    return /^(Etc\/)?(UTC|UCT|GMT|Greenwich|Universal|Zulu|GMT[+-]?0)$/i.test(z) ? "UTC" : z;
+  }
+  const ownZone = () => {
+    try { return cleanZone(Intl.DateTimeFormat().resolvedOptions().timeZone) || "UTC"; } catch { return "UTC"; }
+  };
+  // A digest to show: { day, table, tz }, "" for the last 24 hours of the
+  // logs and for all of them.
   function cleanDigest(o) {
     const day = o && typeof o.day === "string" && /^\d{4}-\d\d-\d\d$/.test(o.day) && !isNaN(Date.parse(o.day)) ? o.day : "";
-    return { day, table: o && typeof o.table === "string" && /^\w{1,128}$/.test(o.table) ? o.table : "" };
+    return { day, table: o && typeof o.table === "string" && /^\w{1,128}$/.test(o.table) ? o.table : "", tz: (o && cleanZone(o.tz)) || ownZone() };
   }
-  const digestLink = (d) => "#digest" + (d.day ? "&day=" + d.day : "") + (d.table ? "&table=" + linkEnc(d.table) : "");
+  // A link's day is the same one for everybody: it names the time zone, or is UTC's.
+  const digestLink = (d) => "#digest" + (d.day ? "&day=" + d.day : "") + (d.tz !== (d.day ? "UTC" : ownZone()) ? "&tz=" + linkEnc(d.tz) : "") + (d.table ? "&table=" + linkEnc(d.table) : "");
   // A kept report's name, as the messages of alerts link to it.
   const cleanReport = (v) => typeof v === "string" && /^incident-[A-Za-z0-9][A-Za-z0-9._-]{0,220}\.(html|md)$/.test(v) ? v : "";
   function traceLink(t) {
@@ -4703,7 +4714,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       hint: () => "Requests the load balancer marked as crafted so that it and the server behind it could disagree on where they end: what is after the end one of them sees is then taken for the next visitor's request. What: smuggling, when the reason is about the request's length (Content-Length, Transfer-Encoding); malformed, for the other severe ones. Passed on: sent to a target. A load balancer in monitor mode passes on all of them, in defensive mode (the default) the ambiguous ones, and in strictest mode none. Reasons: AWS's names for what was wrong. Click one to see all it did." + knownOut(),
       empty: () => "The load balancer marked no request as crafted to confuse a server in this range." },
     { id: "mistaken", title: "Visitors who may be blocked by mistake", key: "client_ip", wide: true, bar: "visitors", blank: ["rule_id"],
-      hint: () => "Cloudflare's rules that blocked some requests of visitors who otherwise do what real ones do: they opened several pages in a browser, or are an app that is hardly ever blocked, were let in at least twice as often as blocked, and asked for nothing a scanner or an attacker does. A report somebody uploads can look like an attack to a rule, or be larger than it lets in. Product: what of Cloudflare's the rule belongs to. Of all %: how much of what the rule blocked at those paths was theirs. Client: the one blocked most; click a row to see all it did. If they are real, in Cloudflare add an exception for that path to a managed rule, or make a custom rule's expression narrower. The logs don't hold what was sent, so look before you do. Rate limits and challenges aren't counted." + knownOut(),
+      hint: () => "Cloudflare's rules that blocked some requests of visitors who otherwise do what real ones do: they opened several pages in a browser, or are an app that is hardly ever blocked, were let in at least twice as often as blocked, and asked for nothing a scanner or an attacker does. A report somebody uploads can look like an attack to a rule, or be larger than it lets in. Product: what of Cloudflare's the rule belongs to. Of all %: how much of what the rule blocked at those paths was theirs. Client: the one blocked most; click a row to see all it did. If they are real, in Cloudflare add an exception for that path to a managed rule, or make a custom rule's expression narrower. The logs don't hold what was sent, so look before you do. Challenges aren't counted, nor are rate limits: Rate limit…, Check one in place tells of those." + knownOut(),
       empty: () => "No rule blocked anybody who otherwise looks like a real visitor in this range." },
     { id: "traps", title: "Trap paths", key: "client_ip", wide: true,
       hint: () => "Clients that asked for a path you set with --trap-paths, which nothing links to and no person would open: whoever does is looking around. Each is also a suspicious client from its first request. Answered: how many of the requests were given a 2xx. Click one to see all it did." + knownOut(),
@@ -5739,7 +5750,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "Rules in COUNT mode (in the web ACL or a rule group) and the requests they matched. Let through: requests nothing else stopped, which the rule would block if you set it to Block. Click one to see those requests.",
         empty: () => "No request matched a rule in COUNT mode in this range." },
       { id: "mistaken", title: "Visitors who may be blocked by mistake", key: "rule", wide: true, bar: "visitors", blank: ["in_group"], ip: (res, r) => r[res.columns.indexOf("client_ip")],
-        hint: "Rules that blocked some requests of visitors who otherwise do what real ones do: they opened several pages in a browser, or are an app that is hardly ever blocked, were let in at least twice as often as blocked, and asked for nothing a scanner or an attacker does. A report somebody uploads can look like an attack to a rule, or be larger than it lets in. Rule in group: the one inside a rule group. Of all %: how much of what the rule blocked at those paths was theirs. Client: the one blocked most. Click a rule to see what it blocked. If they are real, in AWS set that rule to Count, or leave the path out of it with a scope-down statement. The logs don't hold what was sent, so look before you do. Rate limits and challenges aren't counted.",
+        hint: "Rules that blocked some requests of visitors who otherwise do what real ones do: they opened several pages in a browser, or are an app that is hardly ever blocked, were let in at least twice as often as blocked, and asked for nothing a scanner or an attacker does. A report somebody uploads can look like an attack to a rule, or be larger than it lets in. Rule in group: the one inside a rule group. Of all %: how much of what the rule blocked at those paths was theirs. Client: the one blocked most. Click a rule to see what it blocked. If they are real, in AWS set that rule to Count, or leave the path out of it with a scope-down statement. The logs don't hold what was sent, so look before you do. Challenges aren't counted, nor are rate limits: Rate limit…, Check one in place tells of those.",
         empty: () => "No rule blocked anybody who otherwise looks like a real visitor in this range." },
       { id: "paths", title: "Paths", key: "path", action: RATE, hint: () => "The paths blocked most. " + pathsHint() },
       { id: "countries", title: "Countries", key: "country", hint: "Where the requests came from, as the WAF saw it" },
@@ -7991,11 +8002,24 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // may ask for a page: what the logs say normal ones do, what a limit would
   // have done, and the rule for it, for AWS WAF or for what wrote the logs,
   // which only counts where that can. The server works it out and writes the
-  // rule; another page, window or limit asks it again.
+  // rule; another page, window or limit asks it again. Once one is in place,
+  // the other half of the dialog says whom it turned away (checkRate).
   const rateDlg = $("rate-dlg");
   let rateSeq = 0;
   $("rate-close").addEventListener("click", () => rateDlg.close());
   rateDlg.addEventListener("click", (e) => { if (e.target === rateDlg) rateDlg.close(); }); // the backdrop
+  // What was asked of each half last, for the other to go on with, and what
+  // a limit can count over: one in place may do so over something else.
+  let rateAsked = {}, rateSpans = [];
+  const rateMode = (see) => {
+    $("rate-title").textContent = see ? "Whom a rate limit turned away" : "A rate limit for a page";
+    for (const [id, on] of [["rate-make", !see], ["rate-see", see]]) {
+      $(id).setAttribute("aria-pressed", String(on));
+      $(id).classList.toggle("active", on);
+    }
+  };
+  $("rate-make").addEventListener("click", () => openRate(rateAsked.page ? { page: rateAsked.page, window: rateSpans.includes(rateAsked.window) ? rateAsked.window : 0 } : null));
+  $("rate-see").addEventListener("click", () => checkRate({ page: rateAsked.page || "" }));
   const rateTurned = (r) => r.where_what === "web ACL" ? "The WAF turned away every request for this page in this range: these figures aren't what visitors do when they are let in. Log the requests it lets through too, or use the load balancer's or CloudFront's logs." :
     "Cloudflare turned away every request for this page in this range: these figures aren't what visitors do when they are let in.";
   const RATE_SHORT = "The logs here are of less than a day: a limit from a quiet time catches people at a busy one. Pick a range with your busiest hours in it.";
@@ -8003,7 +8027,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   async function openRate(ask, focus, by) {
     const body = $("rate-body"), seq = ++rateSeq, d = dashData, filter = d.filter || dash.filter;
-    if (!ask) body.replaceChildren(el("p", { class: "muted", text: "Counting how often each address asks for a page…" }));
+    rateMode(false);
+    if (!ask || !$("rate-for")) body.replaceChildren(el("p", { class: "muted", text: "Counting how often each address asks for a page…" }));
     body.classList.toggle("loading", !!ask);
     if (!rateDlg.open) rateDlg.showModal();
     let r;
@@ -8022,6 +8047,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
     if (seq !== rateSeq) return;
     body.classList.remove("loading");
+    rateAsked = { page: r.page, window: r.window };
+    rateSpans = r.windows;
     renderRate(r);
     const box = focus && $(focus);
     if (box) box.focus();
@@ -8113,6 +8140,94 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     rateRule(r, out);
   }
 
+  // Whom the limits in place turned away at a page, or at every page, by what
+  // each of them looks like, those who shouldn't have been first. ask is the
+  // page and, if they know, the limit there: then who should have been turned
+  // away and wasn't is told too.
+  async function checkRate(ask, focus) {
+    const body = $("rate-body"), seq = ++rateSeq, d = dashData, filter = d.filter || dash.filter, again = !!$("seen-page");
+    rateMode(true);
+    if (!again) body.replaceChildren(el("p", { class: "muted", text: "Looking at whom a limit turned away, and what else they did…" }));
+    body.classList.toggle("loading", again);
+    if (!rateDlg.open) rateDlg.showModal();
+    let c;
+    try {
+      c = await api("/api/ratecheck", { table: d.table, from: d.from, to: d.to, filter: { group: filter.group || "", source: filter.source || "" }, ...ask });
+    } catch (e) {
+      if (seq !== rateSeq) return;
+      body.classList.remove("loading");
+      const old = body.querySelector(".panel-error");
+      if (old) old.remove();
+      const why = el("p", { class: "panel-error", role: "alert", text: sentence(e.message) });
+      if (again) body.querySelector(".rate-form").after(why);
+      else body.replaceChildren(why);
+      return;
+    }
+    if (seq !== rateSeq) return;
+    body.classList.remove("loading");
+    rateAsked = { page: c.page, window: c.window };
+    renderRateCheck(c, ask);
+    const box = focus && $(focus);
+    if (box) box.focus();
+  }
+
+  function renderRateCheck(c, ask) {
+    const span = (s) => RATE_WINDOWS[s] || plural(s % 60 ? s : s / 60, ...(s % 60 ? ["second", "seconds"] : ["minute", "minutes"]));
+    const reqs = (n) => plural(n, "request", "requests"), n = (text, title) => el("th", { class: "n", text, ...(title && { title }) }), num = (v) => el("td", { class: "n", text: fmtInt(v) });
+    const out = [el("p", { text: `Whom the rate limits in place turned away in ${c.table}, ${rangeText(parseTs(c.from), parseTs(c.to))}. An office of people behind one address goes over a limit as a bot does: what else each address did tells them apart. Of the filters, only those on the source and on what the requests came to count here.` })];
+
+    const pages = c.pages.map((p) => [p.page, `${p.page} – ${reqs(p.turned_away + p.only_counted)}`]);
+    if (c.page && !pages.some(([p]) => p === c.page)) pages.unshift([c.page, `${c.page} – none`]);
+    const pick = el("select", { id: "seen-page" }, el("option", { value: "", text: "every page" }), ...pages.map(([value, text]) => el("option", { value, text })));
+    const windows = [...new Set([...Object.keys(RATE_WINDOWS).map(Number), 3600, c.window])].sort((a, b) => a - b);
+    const win = el("select", { id: "seen-window" }, ...windows.map((w) => el("option", { value: String(w), text: w === 3600 ? "1 hour" : span(w) })));
+    const most = el("input", { id: "seen-limit", class: "wide", type: "number", min: "1", max: "2000000000", step: "1", placeholder: "if you know it", value: c.limit ? String(c.limit) : "" });
+    pick.value = c.page;
+    win.value = String(c.window);
+    // Another page has another limit.
+    pick.addEventListener("change", () => checkRate({ page: pick.value, window: ask.window || 0 }, "seen-page"));
+    const given = (focus) => checkRate({ page: c.page, window: +win.value, limit: Math.max(0, Math.trunc(+most.value)) || 0 }, focus);
+    win.addEventListener("change", () => given("seen-window"));
+    most.addEventListener("change", () => given("seen-limit"));
+    out.push(el("div", { class: "rate-form" }, el("label", {}, "Turned away at", pick), ...(c.page ? [el("label", { title: "With it, who should have been turned away and wasn't is told too" }, "The limit there", most)] : []), el("label", {}, "In any", win)));
+    out.push(el("p", { class: "rate-sum" + (c.visitors.addresses || c.missed ? " bad" : ""), id: "seen-says", role: "status", text: c.says }));
+
+    const kinds = [["visitor", "a real visitor", c.visitors, "Opened several pages in a browser, or is hardly ever turned away, and did nothing a scanner or an attacker does"],
+      ["known good", "known good", c.known_good, "On your allowlist, or a known crawler's"],
+      ["unclear", "can't be told", c.unclear, "Did too little else to say"],
+      ["suspicious", "suspicious", c.suspicious, "Would be in Suspicious clients without what the limit turned away, or was given nothing it asked for"]];
+    if (c.clients.length) {
+      const called = c.only_counted && !c.turned_away ? "Requests counted" : c.only_counted ? "Requests turned away or counted" : "Requests turned away";
+      const sums = el("table", { class: "mini", id: "seen-kinds" });
+      sums.append(el("thead", {}, el("tr", {}, el("th", { text: "Addresses that look" }), n("Addresses"), n(called))),
+        el("tbody", {}, ...kinds.filter(([, , k]) => k.addresses).map(([, text, k, title]) => el("tr", {}, el("td", { text, title }), num(k.addresses), num(k.requests)))));
+      out.push(el("div", { class: "mini-wrap" }, sums));
+    }
+    if (c.fixes.length) out.push(el("p", { text: "What to look at:" }), el("ul", { class: "dlg-skipped", id: "seen-fixes" }, ...c.fixes.map((text) => el("li", { text }))));
+    if (c.higher && rateSpans.includes(c.window) && (c.still_over || !(c.unclear.addresses + c.suspicious.addresses))) out.push(el("p", {}, el("button", { type: "button", class: "btn small", text: `Work out a limit of ${fmtInt(c.higher)}`, title: "Who that would have caught, and the rule for it",
+      onclick: () => openRate({ page: c.page, window: c.window, limit: c.higher }) })));
+    if (c.clients.length) {
+      const named = c.limits.filter((l) => l.name);
+      if (named.length) {
+        const by = el("table", { class: "mini", id: "seen-limits" });
+        by.append(el("thead", {}, el("tr", {}, el("th", { text: "By the limit" }), el("th", { text: "It takes" }), n("Turned away"), n("Only counted"), n("Addresses"))),
+          el("tbody", {}, ...named.map((l) => el("tr", {}, el("td", { class: "wrap", text: visible(l.name) }), el("td", { text: l.limit && l.window ? `${fmtInt(l.limit)} in ${span(l.window)}` : "–" }), num(l.turned_away), num(l.only_counted), num(l.addresses)))));
+        out.push(el("div", { class: "mini-wrap" }, by));
+      }
+      const says = Object.fromEntries(kinds.map(([kind, text]) => [kind, text])), both = !!(c.turned_away && c.only_counted);
+      const list = el("table", { class: "mini", id: "seen-top" });
+      list.append(el("thead", {}, el("tr", {}, el("th", { text: "Address" }), el("th", { text: "Looks" }), el("th", { text: "Why: apart from that, it" }), n(c.turned_away ? "Turned away" : "Counted"), ...(both ? [n("Only counted")] : []), n("Let in"),
+        n(`Busiest, in ${span(c.window)}`, "The most it asked for the page in any stretch of that length"), ...(c.page ? [] : [el("th", { text: "Mostly at" })]), el("th", { text: "Last (UTC)" }))),
+        el("tbody", {}, ...c.clients.map((a) => el("tr", {}, el("td", {}, el("button", { type: "button", class: "digest-ip", text: a.client, title: "Everything the logs say about it", onclick: () => { rateDlg.close(); openClient(a.client); } })),
+          el("td", { class: a.kind === "visitor" ? "bad" : "", text: says[a.kind] }), el("td", { class: "wrap" }, visible(a.why), ...(a.software ? [el("div", { class: "muted", text: visible(a.software) })] : [])), num(c.turned_away ? a.turned_away : a.only_counted), ...(both ? [num(a.only_counted)] : []), num(a.let_in), num(a.busiest),
+          ...(c.page ? [] : [el("td", { class: "wrap", text: visible(a.page) })]), el("td", { text: isoMin(new Date(a.last)) })))));
+      out.push(el("div", { class: "mini-wrap seen-list", tabindex: "0", role: "region", "aria-label": "The addresses turned away" }, list));
+      if (c.addresses > c.clients.length) out.push(el("p", { class: "muted", text: `These are the first ${fmtInt(c.clients.length)} of ${fmtInt(c.addresses)}${c.more ? "." : ": all of them are in the CSV."}` }));
+    }
+    out.push(...stepsOf({ files: c.files, steps: [], notes: c.notes }));
+    $("rate-body").replaceChildren(...out);
+  }
+
   const inWords = (a) => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
 
   // What a limit that counts by fingerprint comes to: whose requests it would
@@ -8178,7 +8293,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const save = (f, text) => el("button", { class: "btn ghost small", text, title: `Save ${f.name}: ${f.what}`, onclick: () => download(f.name, f.type, f.text) });
       out.push(el("div", { class: "dlg-cmds" }, el("pre", { class: "bot-rule", tabindex: "0", text: r.file.text }), el("div", { class: "bot-save" }, copy, save(r.file, "Download"), ...(aws ? [save(r.terraform, "For Terraform")] : []))));
       if (!aws) {
-        out.push(...thenOf(r, `${r.only_counts ? "It only counts at first. Where" : "Where"} you saved ${r.file.name}:`));
+        out.push(...thenOf(r, `${r.only_counts ? "It only counts at first. Where" : "Where"} you saved ${r.file.name}:`), el("p", { text: "Once it turns somebody away, Check one in place, above, says whether any of them looks like a real visitor." }));
         $("rate-body").replaceChildren(...out);
         return;
       }
@@ -8189,7 +8304,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       out.push(
       el("ol", { class: "bot-steps" },
         el("li", {}, `In the AWS console, open the web ACL ${waf ? (where ? `the requests came to, ${where},` : "") : behind ? "in front of it," : `of the ${r.where_what} ${where}`} and add a rule of your own to it with the JSON editor: paste this. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it.`),
-        el("li", {}, "After a few days, pick the rule ", el("code", { text: r.name }), `${waf ? " on this board" : " on the board of the WAF's logs, if you read those"}, in What COUNT rules would block: those are the requests it would have turned away. CloudWatch has a metric of that name too.`),
+        el("li", {}, "After a few days, pick the rule ", el("code", { text: r.name }), `${waf ? " on this board" : " on the board of the WAF's logs, if you read those"}, in What COUNT rules would block: those are the requests it would have turned away. ${waf ? "Check one in place, above, says whether any of them looks like a real visitor's. " : ""}CloudWatch has a metric of that name too.`),
         el("li", {}, (r.by === "fingerprint" ? "If few that you want are among them, change its action in the console from Count to Challenge or CAPTCHA, which people get past, for pages; to Block only for an API's calls, or a fingerprint that is all a bot's." : "If nobody you want is among them, change its action in the console from Count to Block; or to Challenge or CAPTCHA, which people get past, for pages rather than an API's calls."))));
     }
     $("rate-body").replaceChildren(...out);
@@ -9606,14 +9721,30 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // the one that is copied.
   let digestData = null, digestCtrl = null, digestStale = true;
   const DAY_MS = 86400e3;
-  const dayOver = (day) => Date.parse(day) + DAY_MS <= Date.now();
+  // Days of a time zone: how far its clocks are ahead of UTC's then, the day
+  // there, and when one starts, which near a change of the clocks takes a
+  // second look.
+  function zoneAhead(ms, tz) {
+    if (tz === "UTC") return 0;
+    const p = {};
+    for (const { type, value } of new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(ms)) p[type] = +value;
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
+  }
+  const dayIn = (ms, tz) => isoDay(new Date(ms + zoneAhead(ms, tz)));
+  const dayBy = (day, by) => isoDay(new Date(Date.parse(day) + by * DAY_MS));
+  const dayStart = (day, tz) => {
+    const at = Date.parse(day);
+    return at - zoneAhead(at - zoneAhead(at, tz), tz);
+  };
+  const dayOver = (day, tz) => dayStart(dayBy(day, 1), tz) <= Date.now();
   // The day before (by -1) or after the one shown. From the last 24 hours
-  // back is the day the logs end on, or if it isn't over the one before.
+  // back is the day the logs end on, or the one before if they end before its
+  // last hour: half a day looks like a drop.
   function digestStep(by) {
-    if (digestReq.day) return isoDay(new Date(Date.parse(digestReq.day) + by * DAY_MS));
+    if (digestReq.day) return dayBy(digestReq.day, by);
     if (by > 0) return "";
-    const end = digestData ? isoDay(new Date(digestData.to)) : isoDay(new Date());
-    return dayOver(end) ? end : isoDay(new Date(Date.parse(end) - DAY_MS));
+    const to = digestData ? Date.parse(digestData.to) : Date.now(), end = dayIn(to, digestReq.tz);
+    return dayOver(end, digestReq.tz) && to >= dayStart(dayBy(end, 1), digestReq.tz) - 3600e3 ? end : dayBy(end, -1);
   }
   function openDigest(req, push = true) {
     digestReq = cleanDigest(req);
@@ -9630,9 +9761,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("digest-back").disabled = !(history.state && history.state.la);
     $("digest-copy").disabled = !digestData;
     $("digest-day").value = digestReq.day;
-    $("digest-day").max = isoDay(new Date(Date.now() - DAY_MS));
+    $("digest-day").max = dayBy(dayIn(Date.now(), digestReq.tz), -1);
     const next = digestStep(1);
-    $("digest-next").disabled = !next || !dayOver(next);
+    $("digest-next").disabled = !next || !dayOver(next, digestReq.tz);
+    // Its own, UTC, and the one a link brought.
+    const zone = $("digest-zone"), zones = [...new Set([ownZone(), "UTC", digestReq.tz])];
+    zone.replaceChildren(...zones.map((z) => el("option", { value: z, text: z.replace(/_/g, " ") + (z === ownZone() && z !== "UTC" ? " (yours)" : "") })));
+    zone.value = digestReq.tz;
+    zone.classList.toggle("hidden", zones.length < 2);
+    $("digest-day").setAttribute("aria-label", zones.length < 2 ? "Day (UTC)" : "Day");
     $("digest-last").setAttribute("aria-pressed", String(!digestReq.day));
     $("digest-last").classList.toggle("on", !digestReq.day);
     const sel = $("digest-table"), names = digestData ? digestData.tables : [...sel.options].map((o) => o.value).filter(Boolean);
@@ -9703,6 +9840,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   $("digest-next").addEventListener("click", () => openDigest({ ...digestReq, day: digestStep(1) }));
   $("digest-last").addEventListener("click", () => openDigest({ ...digestReq, day: "" }));
   $("digest-table").addEventListener("change", () => openDigest({ ...digestReq, table: $("digest-table").value }));
+  // The same date there, or the one before while that isn't over there yet.
+  $("digest-zone").addEventListener("change", () => {
+    const tz = $("digest-zone").value, day = digestReq.day;
+    openDigest({ ...digestReq, tz, day: day && !dayOver(day, tz) ? dayBy(day, -1) : day });
+  });
   // While a year is being typed the box has a date all along: 0002-12-15.
   $("digest-day").addEventListener("change", () => {
     const day = $("digest-day").value;
@@ -10087,7 +10229,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const t = text.trim(), out = [], add = (label, note, icon, run) => out.push({ group: "Go to", label, note, icon, run });
     const ip = t.replace(/^\[(.*)\]$/, "$1");
     if (V4.test(ip) || V6.test(ip)) add(ip, "Everything the logs say about this address", "client", () => openClient(ip));
-    else if (/^\d{4}-\d\d-\d\d$/.test(t) && !noDashboard && cleanDigest({ day: t }).day && dayOver(t)) add(t, "The digest of that day", "digest", () => openDigest({ day: t }));
+    else if (/^\d{4}-\d\d-\d\d$/.test(t) && !noDashboard && cleanDigest({ day: t }).day && dayOver(t, digestReq.tz)) add(t, "The digest of that day", "digest", () => openDigest({ day: t, tz: digestReq.tz }));
     else if (!noTrace && ID.test(t) && !t.startsWith("/") && cleanTrace({ id: t })) add(t, "Trace the request with this ID", "trace", () => openTrace({ id: t }));
     return out;
   }

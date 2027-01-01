@@ -277,6 +277,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/blocklist/forget", s.api(ownerOnly, s.blockForget))
 	mux.HandleFunc("POST /api/botrule", s.api(anyone, s.botRule))
 	mux.HandleFunc("POST /api/ratelimit", s.api(anyone, s.rateLimit))
+	mux.HandleFunc("POST /api/ratecheck", s.api(anyone, s.rateCheck))
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
 	mux.HandleFunc("POST /api/allowlist/review", s.api(ownerOnly, s.allowlistReview))
 	mux.HandleFunc("POST /api/allowlist/remove", s.api(ownerOnly, s.allowlistRemove))
@@ -952,6 +953,31 @@ func (s *Server) rateLimit(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
 	}
 	return l, err
+}
+
+// rateCheck says whom the rate limits in place turned away, and who of them
+// looks like a real visitor.
+func (s *Server) rateCheck(r *http.Request) (any, error) {
+	var req engine.RateCheckRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	caller := callerOf(r)
+	done, err := s.startQuery(caller)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), caller)
+	defer cancel()
+	c, err := s.Engine.RateCheck(ctx, req)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+		return nil, &apiError{http.StatusRequestTimeout, "checking the limit took too long: pick a shorter range", "timeout"}
+	}
+	if errors.Is(err, engine.ErrNoDashboard) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	return c, err
 }
 
 // allowFile is the known-good clients' file (--allowlist), nil when it

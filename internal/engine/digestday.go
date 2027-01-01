@@ -71,7 +71,7 @@ func TimeZone(z string) (*time.Location, error) {
 
 // DigestNow is the digest of [from, to) of tables, made on demand: it says
 // nothing of alerts, as nothing watched for any. The zero times are the last
-// 24 hours of those logs. With redacted, it has labels in place of who it
+// 24 hours of those logs, told in to's time zone. With redacted, it has labels in place of who it
 // names. What a stopped one had by then isn't the day's, so it is an error.
 func (e *Engine) DigestNow(ctx context.Context, from, to time.Time, redacted bool, tables ...string) (*Digest, error) {
 	digest := e.Digest
@@ -89,7 +89,7 @@ func (e *Engine) DigestNow(ctx context.Context, from, to time.Time, redacted boo
 		if newest.IsZero() {
 			return nil, ErrNoEntries
 		}
-		to = newest.Add(time.Microsecond) // the newest one too
+		to = newest.Add(time.Microsecond).In(to.Location()) // the newest one too
 		from = to.Add(-24 * time.Hour)
 	}
 	d, err := digest(ctx, from, to, tables...)
@@ -107,6 +107,9 @@ func (e *Engine) DigestNow(ctx context.Context, from, to time.Time, redacted boo
 type DigestRequest struct {
 	// Day is as ParseDay reads it; "" for the last 24 hours of the logs.
 	Day string `json:"day"`
+	// Zone is the time zone the day, if it names none itself, and the times
+	// told are in, such as Europe/Berlin; "" for UTC.
+	Zone string `json:"tz"`
 	// Table is the one to sum up; "" for every one.
 	Table  string `json:"table"`
 	Redact bool   `json:"redact"`
@@ -139,9 +142,23 @@ type DigestSection struct {
 
 // DigestPage makes the digest req asks for.
 func (e *Engine) DigestPage(ctx context.Context, req DigestRequest, now time.Time) (*DigestPage, error) {
-	from, to, err := ParseDay(req.Day, now)
+	zone := time.UTC
+	if req.Zone != "" {
+		var err error
+		if zone, err = TimeZone(req.Zone); err != nil {
+			return nil, err
+		}
+	}
+	day := strings.TrimSpace(req.Day)
+	if day != "" && req.Zone != "" && !strings.ContainsAny(day, " \t") {
+		day += " " + req.Zone
+	}
+	from, to, err := ParseDay(day, now)
 	if err != nil {
 		return nil, err
+	}
+	if to.IsZero() {
+		to = to.In(zone)
 	}
 	have := e.DigestTables()
 	tables := have

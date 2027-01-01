@@ -261,7 +261,7 @@ type rateRun struct {
 
 func (e *Engine) rateLimit(ctx context.Context, x *rateRun) (err error) {
 	x.about = DashboardFilter{Group: x.sc.filter.Group, Source: x.sc.filter.Source}
-	if x.flagged, err = x.suspects(ctx); err != nil {
+	if x.flagged, err = x.suspects(ctx, ""); err != nil {
 		return err
 	}
 	if err := x.pages(ctx); err != nil {
@@ -299,20 +299,28 @@ func (x *rateRun) rows(ctx context.Context, q string, row func(text func(col str
 
 // suspects are the clients that are flagged, and why: the suspicious
 // clients of HTTP logs; in the WAF's, those with a bot's fingerprint, those
-// it turns away and those that look for files that aren't there.
-func (x *rateRun) suspects(ctx context.Context) (map[string]string, error) {
+// it turns away and those that look for files that aren't there. They go by
+// all requests, or all but those that but, SQL over the logs, is true for.
+func (x *rateRun) suspects(ctx context.Context, but string) (map[string]string, error) {
 	out := map[string]string{}
 	add := func(client, why string) {
 		if client != "" && client != "-" && !strings.Contains(client, "\n") {
 			out[client] = why
 		}
 	}
+	where := "{where}"
+	if but != "" {
+		where = "({where} AND NOT (" + but + "))"
+	}
 	if x.sc.spec == nil {
-		return out, x.wafSuspects(ctx, add)
+		return out, x.wafSuspects(ctx, where, add)
 	}
 	o := x.e.suspectOpts(false, MaxBlocklist)
 	o.taking(x.e, x.sc.tbl)
-	return out, x.rows(ctx, suspectsSQL(o), func(text func(string) string, _ func(string) int64) {
+	if but != "" { // the limit may be AWS WAF's
+		o.waf = ""
+	}
+	return out, x.rows(ctx, strings.ReplaceAll(suspectsSQL(o), "{where}", where), func(text func(string) string, _ func(string) int64) {
 		// One that was only busy may be an office of people behind one
 		// address: how busy is what is judged here.
 		if why := text("why"); !onlyBusy.MatchString(why) {
@@ -329,7 +337,7 @@ const (
 	rateProbes      = minProbes
 )
 
-func (x *rateRun) wafSuspects(ctx context.Context, add func(client, why string)) error {
+func (x *rateRun) wafSuspects(ctx context.Context, where string, add func(client, why string)) error {
 	e := x.e
 	looks := map[string]string{}
 	err := e.boardRows(ctx, x.sc.tbl, x.about, x.sc.from, x.sc.to, "SELECT * FROM ("+strings.ReplaceAll(fingerprintsSQL(e.fingerprinted(), false), "{path}", e.pathSQL(x.sc.board.path))+"\n)"+fingerprintsOrder,
@@ -345,7 +353,7 @@ func (x *rateRun) wafSuspects(ctx context.Context, add func(client, why string))
 	for fp := range looks {
 		prints = append(prints, fp)
 	}
-	return x.rows(ctx, strings.NewReplacer("{fp}", wafFingerprint, "{probe}", wafProbe, "{turned}", strconv.Itoa(rateTurned),
+	return x.rows(ctx, strings.NewReplacer("{where}", where, "{fp}", wafFingerprint, "{probe}", wafProbe, "{turned}", strconv.Itoa(rateTurned),
 		"{share}", strconv.FormatFloat(rateTurnedShare, 'g', -1, 64), "{probes}", strconv.Itoa(rateProbes)).Replace(`SELECT client_ip, fp, n, turned, probes
 FROM (
   SELECT CAST({client} AS VARCHAR) AS client_ip, count(*) AS n,

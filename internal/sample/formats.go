@@ -451,8 +451,12 @@ func wafJSON(r *rand.Rand, ts time.Time, q request, country, action, rule, ruleT
 	if tls.ja4 != "" {
 		prints = fmt.Sprintf(`,"ja3Fingerprint":"%s","ja4Fingerprint":"%s"`, tls.ja3, tls.ja4)
 	}
-	return fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d","terminatingRuleId":"%s","terminatingRuleType":"%s","action":"%s","terminatingRuleMatchDetails":[],"httpSourceName":"ALB","httpSourceId":"%s-%s","ruleGroupList":[%s],"rateBasedRuleList":[],"nonTerminatingMatchingRules":[],"requestHeadersInserted":null,"responseCodeSent":null,"httpRequest":{"clientIp":"%s","country":"%s","headers":[{"name":"Host","value":"shop.example.com"},{"name":"User-Agent","value":"%s"}],"uri":"%s","args":"%s","httpVersion":"HTTP/1.1","httpMethod":"%s","requestId":"%s"}%s%s}`,
-		ts.UnixMilli(), region, account, webACL, rule, ruleType, action, account, lb, groups, q.client, country, q.agent, uri, args, q.verb,
+	rates := "" // the rate-based rules that did something about it
+	if ruleType == "RATE_BASED" {
+		rates = fmt.Sprintf(`{"rateBasedRuleId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d/%s","rateBasedRuleName":"%s","limitKey":"IP","maxRateAllowed":10,"evaluationWindowSec":"60","limitValue":"%s"}`, region, account, webACL, rule, rule, q.client)
+	}
+	return fmt.Sprintf(`{"timestamp":%d,"formatVersion":1,"webaclId":"arn:aws:wafv2:%s:%s:regional/webacl/%s/1a2b3c4d","terminatingRuleId":"%s","terminatingRuleType":"%s","action":"%s","terminatingRuleMatchDetails":[],"httpSourceName":"ALB","httpSourceId":"%s-%s","ruleGroupList":[%s],"rateBasedRuleList":[%s],"nonTerminatingMatchingRules":[],"requestHeadersInserted":null,"responseCodeSent":null,"httpRequest":{"clientIp":"%s","country":"%s","headers":[{"name":"Host","value":"shop.example.com"},{"name":"User-Agent","value":"%s"}],"uri":"%s","args":"%s","httpVersion":"HTTP/1.1","httpMethod":"%s","requestId":"%s"}%s%s}`,
+		ts.UnixMilli(), region, account, webACL, rule, ruleType, action, account, lb, groups, rates, q.client, country, q.agent, uri, args, q.verb,
 		requestID, labels, prints)
 }
 
