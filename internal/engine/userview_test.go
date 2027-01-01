@@ -149,6 +149,28 @@ func TestUserView(t *testing.T) {
 	}
 }
 
+// A name with a quote in it is found, and the SQL shown for it runs.
+func TestUserViewQuote(t *testing.T) {
+	l := &loginLines{t: t}
+	l.worked(0, "o'brien", "203.0.113.7")
+	l.failed(time.Minute, "O'Brien", "203.0.113.7")
+	l.worked(30*time.Second, "obrien", "203.0.113.7")
+	dir := t.TempDir()
+	l.write(dir, "20261210T10_p1_000001")
+	e := load(t, Options{Source: dir})
+	v, err := e.UserView(context.Background(), UserRequest{User: "O'BRIEN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.ToLower(userViewText(v)), "o'brien 1 failed 1 worked, 0 more\n203.0.113.7 10:00:00-10:01:00 3 lines 1/1, 1 others (0 failed), 0 requests 0 errors 0 blocked\ncloudwatch_logs 3=3 rows 3"; got != want {
+		t.Errorf("%s\nwant\n%s", got, want)
+	}
+	s := v.Sources[0].Recent
+	if r := query(t, e, s.SQL); fmt.Sprint(r.Rows) != fmt.Sprint(s.Result.Rows) || fmt.Sprint(r.Columns, r.Types) != fmt.Sprint(s.Result.Columns, s.Result.Types) {
+		t.Errorf("its SQL has %v %v, and the page %v %v", r.Columns, r.Rows, s.Result.Columns, s.Result.Rows)
+	}
+}
+
 // Who was in two places is told of on their page too.
 func TestUserViewTravel(t *testing.T) {
 	e := load(t, Options{Source: travelLogins(t), GeoIP: placesGeo(t)})

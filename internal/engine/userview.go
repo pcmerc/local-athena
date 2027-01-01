@@ -158,6 +158,9 @@ func (e *Engine) UserView(ctx context.Context, req UserRequest) (*UserView, erro
 		if err != nil && ctx.Err() != nil {
 			return ErrCancelled
 		}
+		if err != nil && e.opts.Lazy {
+			return e.hideError(err) // it can quote a line of a file
+		}
 		return err
 	}
 	if e.opts.Redactor != nil && redact.PersonRe.MatchString(name) {
@@ -600,7 +603,7 @@ func (u *userLook) logSource(ctx context.Context, n int64, first, last time.Time
 	newest := func(named string) string {
 		return "SELECT time, client_ip, login, log, level, message, log_group, log_stream\nFROM (\n  " + named + "\n)\nORDER BY time DESC\nLIMIT " + fmt.Sprint(clientRecent)
 	}
-	res, err := u.e.query(ctx, newest(named), clientRecent, "", false, args...)
+	res, err := u.e.queryBound(ctx, newest(named), clientRecent, args)
 	if err != nil {
 		return err
 	}
