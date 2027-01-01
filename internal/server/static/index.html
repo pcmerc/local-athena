@@ -18,8 +18,14 @@
   <symbol id="i-report" viewBox="0 0 24 24"><path d="M6 3.5h7.5L19 9v9.5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-14a1 1 0 0 1 1-1z"/><path d="M13.5 3.5V9H19M9 17v-3M12 17v-5M15 17v-2"/></symbol>
   <symbol id="i-fold" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/></symbol>
   <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20.5 20.5"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5L13 11M10 19.5H4.5V14M4.5 19.5L11 13"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 9.5h16"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 10h16M4 14.5h16M10 10v9"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 19.5h16M7.5 15.5v-4M12 15.5v-9M16.5 15.5V9"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3.2-3.2a4 4 0 0 0-5.7-5.7L12 6.3"/><path d="M14 10a4 4 0 0 0-5.7 0l-3.2 3.2a4 4 0 0 0 5.7 5.7L12 17.7"/></symbol>
   <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></symbol>
@@ -40,6 +46,9 @@
   <div class="nav-head">
     <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span class="lbl">local-athena</span></div>
     <button type="button" class="btn icon ghost" id="nav-fold" aria-controls="nav" aria-expanded="true" aria-label="Fold the menu" title="Fold the menu"><svg class="i" aria-hidden="true"><use href="#i-fold"/></svg></button>
+  </div>
+  <div class="nav-find">
+    <button type="button" class="find-btn" id="find-btn" aria-haspopup="dialog" aria-label="Search" title="Go to any log, panel, address, saved query or action"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span class="lbl">Search</span><kbd class="lbl" id="find-key">Ctrl K</kbd></button>
   </div>
   <div class="views" role="group" aria-label="View">
     <button type="button" class="view-btn" data-view="dashboard"><svg class="i" aria-hidden="true"><use href="#i-dash"/></svg><span class="lbl">Dashboard</span></button>
@@ -220,7 +229,7 @@
   </div>
   <div class="bar hidden" data-bar="sql">
     <h1>SQL</h1>
-    <span class="bar-note">Ctrl/⌘+Enter runs · Tab indents · Ctrl/⌘+/ comments</span>
+    <span class="bar-note">Ctrl/⌘+Enter runs · Ctrl+Space suggests · Tab indents · Ctrl/⌘+/ comments</span>
     <span class="spacer"></span>
   </div>
   <div class="bar hidden" data-bar="report">
@@ -257,6 +266,7 @@
 <div class="conn-banner hidden" id="conn-banner" role="status"><span class="conn-msg"><span id="conn-text"></span><span id="conn-wait" aria-hidden="true"></span></span>
   <button class="btn small" id="conn-retry" type="button">Try now</button></div>
 
+<div class="pages">
 <div class="dash hidden" id="view-dashboard">
   <div class="subbar">
     <nav class="secs" id="dash-secs" aria-label="On this dashboard"></nav>
@@ -387,8 +397,12 @@
       <div class="gutter" id="gutter" aria-hidden="true"></div>
       <div class="editor">
         <pre class="highlight" id="highlight" aria-hidden="true"></pre>
-        <textarea id="sql" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="SQL query"></textarea>
+        <textarea id="sql" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="SQL query" aria-autocomplete="list" aria-haspopup="listbox"></textarea>
       </div>
+    </div>
+    <div class="suggest hidden" id="suggest">
+      <div class="suggest-list" id="suggest-list" role="listbox" aria-label="Suggestions"></div>
+      <div class="suggest-doc" id="suggest-doc"></div>
     </div>
     <div class="toolbar">
       <button class="btn primary" id="run" title="Run (Ctrl/⌘+Enter). Runs the selection if there is one.">Run</button>
@@ -434,7 +448,44 @@
   </main>
 </div>
 
+<!-- A client or a request, over the page it was picked on. -->
+<aside class="peek hidden" id="peek" tabindex="-1" aria-labelledby="peek-title peek-what">
+  <div class="peek-head">
+    <button type="button" class="btn icon ghost hidden" id="peek-back" title="Back to the one before" aria-label="Back to the one before"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+    <h2><span id="peek-title"></span> <span class="peek-what" id="peek-what"></span></h2>
+    <button type="button" class="btn icon ghost share" id="peek-link" disabled aria-label="Copy link" title="Copy a link to this"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg></button>
+    <div class="report-wrap" id="peek-report-wrap">
+      <button type="button" class="btn icon ghost share" id="peek-report" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="peek-report-menu"
+        aria-label="Report" title="Save this trace (the request, its entries in every log, what the application logged) for a ticket or a colleague"><svg class="i" aria-hidden="true"><use href="#i-save"/></svg></button>
+      <div class="menu hidden" id="peek-report-menu" role="menu" aria-label="Report">
+          <button type="button" role="menuitem" tabindex="-1" data-act="html">Download HTML</button>
+          <button type="button" role="menuitem" tabindex="-1" data-act="md">Download Markdown</button>
+          <button type="button" role="menuitem" tabindex="-1" data-act="copy">Copy Markdown</button>
+          <button type="button" role="menuitemcheckbox" aria-checked="false" tabindex="-1" data-act="redact" class="redact-item hidden"
+            title="Labels in place of IP addresses, no query strings or user agents, paths as patterns, no SQL: for a ticket or someone outside">Redact <span class="pct">for sharing</span></button>
+        </div>
+    </div>
+    <button type="button" class="btn icon ghost" id="peek-full" aria-label="Open as a page" title="Open as a page of its own"><svg class="i" aria-hidden="true"><use href="#i-full"/></svg></button>
+    <button type="button" class="btn icon ghost" id="peek-close" aria-label="Close" title="Close (Esc)"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </div>
+  <div class="progress hidden" id="peek-progress"><div class="bar"></div></div>
+  <div class="dash-body" id="peek-scroll">
+    <div class="peek-status" id="peek-status" role="status"></div>
+    <div class="error hidden" id="peek-error" role="alert"></div>
+    <div class="trace-body" id="peek-body"></div>
+  </div>
+</aside>
 </div>
+
+</div>
+
+<dialog class="dlg find-dlg" id="find-dlg" aria-label="Search">
+  <div class="find-box"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+    <input type="text" id="find-q" maxlength="1024" spellcheck="false" autocomplete="off" autocapitalize="off" role="combobox" aria-expanded="true" aria-controls="find-list" aria-autocomplete="list"
+      aria-label="Go to a log, a panel, an address, a request ID, a query or an action" placeholder="A log, panel, address, request ID or action"></div>
+  <div class="find-list" id="find-list" role="listbox" aria-label="Results"></div>
+  <div class="find-foot"><span><kbd>↑</kbd> <kbd>↓</kbd> to choose</span><span><kbd>Enter</kbd> to open</span><span><kbd>Esc</kbd> to close</span><span class="find-say" id="find-say" role="status"></span></div>
+</dialog>
 
 <dialog class="dlg" id="block-dlg" aria-labelledby="block-title">
   <div class="dlg-head"><h2 id="block-title">Block the suspicious clients</h2>
