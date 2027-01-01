@@ -32,6 +32,9 @@ type Digest struct {
 	// GotIn: the addresses on the block list that is kept that still got in,
 	// to any of these tables (blockkept.go).
 	GotIn *DigestFound `json:"got_in,omitempty"`
+	// Quiet: the addresses on it that none of the logs has seen for 30 days
+	// (quiet.go).
+	Quiet *DigestQuiet `json:"quiet,omitempty"`
 	// Redacted: labels stand in for who it names (digestredact.go).
 	Redacted bool `json:"redacted,omitempty"`
 	// unwatched: see Unwatched.
@@ -299,7 +302,7 @@ func (d *Digest) Lines() []string {
 	for _, b := range d.Boards {
 		out = append(out, b.lines(d.To.Location())...)
 	}
-	return slices.Concat(out, foundLine(d.CameBack), foundLine(d.GotIn), d.rest())
+	return slices.Concat(out, foundLine(d.CameBack), foundLine(d.GotIn), d.Quiet.lines(), d.rest())
 }
 
 // head is what a digest is of, and from when.

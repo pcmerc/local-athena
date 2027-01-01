@@ -47,6 +47,7 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 			}
 		}
 	}
+	e.addQuiet(sctx, d)
 	return ctx.Err()
 }
 

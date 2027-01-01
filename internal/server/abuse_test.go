@@ -488,6 +488,10 @@ func TestAbuseNetwork(t *testing.T) {
 	if code != 200 || fmt.Sprint(out["ipv4"], out["suspects"]) != "[3.88.14.202/32] 1" || !strings.Contains(files, "local-athena-reported.csv") || !strings.Contains(files, "local-athena-blocklist.sh") || strings.Contains(files, "Quimby") {
 		t.Errorf("blocklist: %d %v", code, out)
 	}
+	code, out = post("blocklist", `{"for":"traefik"}`)
+	if files = fmt.Sprint(out["files"]); code != 200 || !strings.Contains(files, "ClientIP(`3.88.14.202`)") || strings.Contains(files, "local-athena-blocklist.sh") || strings.Contains(files, "Quimby") {
+		t.Errorf("blocklist for Traefik: %d %v", code, out)
+	}
 	if hits.Load() != 1 {
 		t.Errorf("%d lookups: the others of a network aren't asked about", hits.Load())
 	}

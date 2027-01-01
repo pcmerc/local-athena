@@ -180,7 +180,7 @@ func (d *Digest) sections() []DigestSection {
 	if back := foundLine(d.CameBack); len(back) > 0 {
 		out = append(out, DigestSection{Title: "Reported addresses", Lines: back})
 	}
-	if in := foundLine(d.GotIn); len(in) > 0 {
+	if in := append(foundLine(d.GotIn), d.Quiet.lines()...); len(in) > 0 {
 		out = append(out, DigestSection{Title: "Blocked addresses", Lines: in})
 	}
 	if rest := d.rest(); len(rest) > 0 {

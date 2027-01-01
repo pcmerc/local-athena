@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -61,7 +60,8 @@ type Unblock struct {
 	// Through up to when there are logs.
 	Since   string `json:"since"`
 	Through string `json:"through"`
-	// Kind is what the list is of, if it says: waf, firewall or acl.
+	// Kind is what the list is of, if it says: waf, firewall or acl, or one
+	// of BlockFors that isn't AWS's.
 	Kind string `json:"kind,omitempty"`
 	// Addresses are what is on it, those that are quiet first, and Quiet
 	// how many of them are.
@@ -98,13 +98,19 @@ type UnblockLog struct {
 }
 
 var (
-	errNoList        = errors.New("give the block list: what aws wafv2 get-ip-set prints, or its addresses")
+	errNoList        = errors.New("give the block list: what aws wafv2 get-ip-set prints, the file made here for nginx or the like, or its addresses")
 	errUnblockHidden = errors.New("the addresses in these logs are hidden (--hide-paths), so whether one was seen can't be told")
 )
 
 // UnblockFiles are the names of the scripts that take addresses off a list.
 func UnblockFiles() []string {
-	return []string{unblockWAFFile, unblockFirewallFile, unblockACLFile, unblockTerraform}
+	names := []string{unblockWAFFile, unblockFirewallFile, unblockACLFile, unblockTerraform}
+	for _, to := range BlockFors {
+		if name := unblockFiles[to]; name != "" {
+			names = append(names, name)
+		}
+	}
+	return append(names, unblockCloudflare)
 }
 
 // CheckBlocked says what is wrong with a block list, before any logs are
@@ -116,13 +122,18 @@ func CheckBlocked(list string) error {
 
 // A blockedList is a block list as it was given.
 type blockedList struct {
-	kind   string         // what it is of, if it says: waf, firewall or acl
+	kind   string         // what it is of, if it says (BlockCheck.Kind)
 	addrs  []netip.Prefix // its addresses and networks, each once
 	unread int            // how much of it looks like an address and isn't one
 	// name, id and scope are the IP set's, for the commands on it: "" for
 	// what the list doesn't say, or what isn't written as AWS writes it.
 	name, id, scope string
 	tf              *tfList // if it is a Terraform file
+	text            string  // all of it
+	// ids are the items' of a list of Cloudflare's, and part is that it goes
+	// on after what was given.
+	ids  map[netip.Prefix]string
+	part bool
 }
 
 var (
@@ -178,7 +189,7 @@ func looksLike(s string) bool { return strings.Count(s, ".") == 3 || strings.Cou
 
 // parseBlocked reads a block list.
 func parseBlocked(s string) (*blockedList, error) {
-	l := &blockedList{}
+	l := &blockedList{text: s}
 	seen := map[netip.Prefix]bool{}
 	add := func(s string) bool {
 		p, ok := blockedPrefix(s)
@@ -203,10 +214,14 @@ func parseBlocked(s string) (*blockedList, error) {
 	if j := strings.TrimSpace(s); strings.HasPrefix(j, "{") || strings.HasPrefix(j, "[") {
 		var v any
 		if err := json.Unmarshal([]byte(j), &v); err != nil {
-			return nil, errors.New("that isn't all of what the AWS CLI printed: it is JSON that ends too early, or has something else in it")
+			return nil, errors.New("that isn't all of what was printed of the list: it is JSON that ends too early, or has something else in it")
 		}
 		if m, ok := v.(map[string]any); ok {
 			l.about(m)
+		}
+		items, more := parseCloudflare(v)
+		if items != nil {
+			l.kind, l.part, l.ids = blockCloudflare, more, map[netip.Prefix]string{}
 		}
 		var walk func(v any)
 		walk = func(v any) {
@@ -222,6 +237,13 @@ func parseBlocked(s string) (*blockedList, error) {
 			case map[string]any:
 				// A network ACL's rules that let somebody in, or are for the way out.
 				if v["RuleAction"] == "allow" || v["Egress"] == true {
+					return
+				}
+				if ip, ok := v["ip"].(string); ok && items != nil { // not what its comment says
+					walk(ip)
+					if p, ok := blockedPrefix(ip); ok && items[ip] != "" {
+						l.ids[p] = items[ip]
+					}
 					return
 				}
 				for _, x := range v {
@@ -241,6 +263,13 @@ func parseBlocked(s string) (*blockedList, error) {
 			l.tf, l.unread = nil, 0
 			words(s)
 		}
+	} else if kind, addrs := parseProxy(s); kind != "" {
+		l.kind = kind
+		for _, w := range addrs {
+			if !add(w) && looksLike(w) {
+				l.unread++
+			}
+		}
 	} else {
 		words(s)
 	}
@@ -248,7 +277,7 @@ func parseBlocked(s string) (*blockedList, error) {
 	case len(l.addrs) == 0:
 		return nil, errNoList
 	case len(l.addrs) > MaxBlocklist:
-		return nil, fmt.Errorf("the list has more than %s addresses, as many as an IP set takes: give it in parts", commas(MaxBlocklist))
+		return nil, fmt.Errorf("the list has more than %s addresses, as many as one holds here: give it in parts", commas(MaxBlocklist))
 	}
 	return l, nil
 }
@@ -295,17 +324,18 @@ func (s blockedSet) each(client string, f func(i int)) {
 // seenSQL is SQL for the addresses a log saw and when it last did, and what
 // it can tell of blocks: requests, network, or "" for one that has too few
 // addresses to say that another wasn't there. No SQL for a log with none.
-func (e *Engine) seenSQL(t *tableSet) (q, sees string) {
+// and narrows it, by time.
+func (e *Engine) seenSQL(t *tableSet, and string) (q, sees string) {
 	name := strings.ToLower(t.format.Name)
 	last := func(col string) string {
-		return "SELECT CAST(" + col + " AS VARCHAR) AS who, max(time) FROM " + t.name + " WHERE " + col + " IS NOT NULL GROUP BY 1"
+		return "SELECT CAST(" + col + " AS VARCHAR) AS who, max(time) FROM " + t.name + " WHERE " + col + " IS NOT NULL" + and + " GROUP BY 1"
 	}
 	if c, ok := flowLogs[name]; ok {
 		return last(c.src), "network"
 	}
 	switch {
 	case hasFindings(t.format.Name):
-		return "SELECT who, max(at) FROM (SELECT unnest(remote_ips) AS who, coalesce(last_seen, time) AS at FROM " + t.name + ") WHERE who IS NOT NULL GROUP BY 1", ""
+		return "SELECT who, max(time) FROM (SELECT unnest(remote_ips) AS who, coalesce(last_seen, time) AS time FROM " + t.name + ") WHERE who IS NOT NULL" + and + " GROUP BY 1", ""
 	case name == "cloudtrail":
 		return last("sourceipaddress"), ""
 	case t.format.Trace != nil && t.format.Trace.Client != "":
@@ -344,56 +374,23 @@ func (e *Engine) Unblock(ctx context.Context, req UnblockRequest) (*Unblock, err
 		return err
 	}
 
-	set := newBlockedSet(list.addrs)
-	var through time.Time
-	for _, t := range e.tablesNow() {
-		q, sees := e.seenSQL(t)
-		if q == "" {
-			continue
+	if u.Logs, err = e.lastSeen(ctx, newBlockedSet(list.addrs), time.Time{}, time.Time{}, func(i int, at time.Time, table string) {
+		if a := &u.Addresses[i]; a.Last == nil || at.After(*a.Last) {
+			a.Last, a.Table = &at, table
 		}
-		if err := e.eachWho(ctx, q, func(rows *sql.Rows) error {
-			var who string
-			var last sql.NullTime
-			if err := rows.Scan(&who, &last); err != nil || !last.Valid {
-				return err
-			}
-			set.each(who, func(i int) {
-				if a := &u.Addresses[i]; a.Last == nil || last.Time.After(*a.Last) {
-					at := last.Time.UTC()
-					a.Last, a.Table = &at, t.name
-				}
-			})
-			return nil
-		}); err != nil {
-			return nil, fail(err)
-		}
-		if sees == "" {
-			continue
-		}
-		var from, to sql.NullTime
-		if err := e.db.QueryRowContext(ctx, "SELECT min(time), max(time) FROM "+t.name).Scan(&from, &to); err != nil {
-			return nil, fail(err)
-		}
-		if from.Valid && to.Valid {
-			u.Logs = append(u.Logs, UnblockLog{Table: t.name, From: from.Time.UTC(), To: to.Time.UTC(), sees: sees})
-			if to.Time.After(through) {
-				through = to.Time.UTC()
-			}
-		}
+	}); err != nil {
+		return nil, fail(err)
 	}
 	if len(u.Logs) == 0 {
 		return nil, errors.New("there are no logs of requests or connections here, so whether an address was seen can't be told")
 	}
+	var through time.Time
+	for _, l := range u.Logs {
+		through = later(through, l.To)
+	}
 	since := through.AddDate(0, 0, -req.Days)
 	u.Since, u.Through = since.Format(time.RFC3339), through.Format(time.RFC3339)
-	var anyFar, netFar bool
-	for i := range u.Logs {
-		l := &u.Logs[i]
-		// One that ended before says nothing of the days since.
-		l.Far = !l.From.After(since) && through.Sub(l.To) < 24*time.Hour
-		anyFar = anyFar || l.Far
-		netFar = netFar || l.Far && l.sees == "network"
-	}
+	anyFar, netFar := farBack(u.Logs, since, through)
 	if err := u.tooShort(anyFar, netFar, through); err != nil {
 		return nil, err
 	}
@@ -410,7 +407,12 @@ func (e *Engine) Unblock(ctx context.Context, req UnblockRequest) (*Unblock, err
 		}
 		return x.Last.Compare(*y.Last)
 	})
-	return u, u.files(list, cmp.Or(list.scope, scopeOf(e.tablesNow()...)), netFar, through)
+	// Just addresses are what HAProxy reads, and an IP set's as well.
+	kind := list.kind
+	if to := forOf(e.tablesNow()...); kind == "" && (to == blockHAProxy || to == blockCloudflare) {
+		kind = to
+	}
+	return u, u.files(list, kind, cmp.Or(list.scope, scopeOf(e.tablesNow()...)), netFar, through)
 }
 
 const blockedUnseen = "What a firewall or a network ACL drops never reaches a load balancer, so only VPC flow logs, Transit Gateway flow logs or Network Firewall's own logs can say that it stopped trying"
@@ -418,7 +420,7 @@ const blockedUnseen = "What a firewall or a network ACL drops never reaches a lo
 // tooShort is an error if the logs can't say of anybody that they were quiet
 // for so long.
 func (u *Unblock) tooShort(anyFar, netFar bool, through time.Time) error {
-	network := u.Kind == "firewall" || u.Kind == "acl"
+	network := behindNetwork(u.Kind)
 	if anyFar && !network || netFar {
 		return nil
 	}
@@ -437,9 +439,9 @@ func (u *Unblock) tooShort(anyFar, netFar bool, through time.Time) error {
 	return fmt.Errorf("the logs that would show them go back %s, so nobody can be said to have been quiet for %d: load older ones too, or give fewer days", counted(int64(days), "day", "days"), u.Days)
 }
 
-// files makes the evidence, and what takes the quiet ones off each kind of
-// list that the logs can tell of.
-func (u *Unblock) files(list *blockedList, scope string, netFar bool, through time.Time) error {
+// files makes the evidence, and what takes the quiet ones off a list of kind,
+// or off each kind of AWS's that the logs can tell of.
+func (u *Unblock) files(list *blockedList, kind, scope string, netFar bool, through time.Time) error {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
 	_ = w.Write([]string{"address", "take_off", "last_seen", "seen_in"})
@@ -473,7 +475,14 @@ func (u *Unblock) files(list *blockedList, scope string, netFar bool, through ti
 			u.Notes = append(u.Notes, fmt.Sprintf("%s is only from %s to %s: what it saw counts, but it can't say that somebody was quiet for %d days.", l.Table, l.From.Format(time.DateOnly), l.To.Format(time.DateOnly), u.Days))
 		}
 	}
-	u.Notes = append(u.Notes, "Only what these logs could see counts. For a web ACL on CloudFront that is CloudFront's logs or the WAF's own, as what it blocks never reaches the load balancer.")
+	where := "For a web ACL on CloudFront that is CloudFront's logs or the WAF's own, as what it blocks never reaches the load balancer."
+	if name := blockNames[kind]; name != "" {
+		where = "What " + name + " refuses is in its own logs, and in those of what is in front of it, and never gets to what is behind it."
+	}
+	u.Notes = append(u.Notes, "Only what these logs could see counts. "+where)
+	if list.part {
+		u.Notes = append(u.Notes, notePart)
+	}
 	if len(all) == 0 {
 		return nil
 	}
@@ -491,6 +500,13 @@ func (u *Unblock) files(list *blockedList, scope string, netFar bool, through ti
 			u.Notes = append(u.Notes, fmt.Sprintf("Of the quiet ones, %d %s in the file in some other way than as an address of its own in a list: take them out by hand.", len(off)-n, map[bool]string{true: "is", false: "are"}[len(off)-n == 1]))
 		}
 		return nil
+	}
+	if blockNames[kind] != "" {
+		off := map[netip.Prefix]bool{}
+		for _, a := range all {
+			off[netip.MustParsePrefix(a)] = true
+		}
+		return u.proxyOff(list, kind, off)
 	}
 	intro := func(to string) string {
 		return fmt.Sprintf(`# Takes addresses off %s that weren't seen for %d days

@@ -1,8 +1,11 @@
 package engine
 
 import (
+	"context"
+	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Visitors a WAF may turn away by mistake: a rule stopped some of what they
@@ -32,12 +35,65 @@ const (
 	mistakenShare = .05 // ...at most this share was stopped
 )
 
+// Somebody is stopped by mistake every day, so the alert and the digest tell
+// of a rule only when it turned away, in the time they look at:
+const (
+	mistakenRule  = 6 * time.Hour // the alert's window, unless it says another
+	mistakenMany  = 3             // this many visitors, or
+	mistakenOften = 5             // this many of their requests: many people can share an address
+)
+
 // wafURL is SQL for what a request asked for, with its query.
 const wafURL = "(coalesce(uri, '') || coalesce('?' || args, ''))"
 
-// mistakenPanel is the panel's query, with the board's placeholders: each
-// rule that stopped such visitors, and where it did most of them.
-func (e *Engine) mistakenPanel() string {
+func init() {
+	caughtRules["mistaken"] = &caughtRule{kinds: []string{"waf"}, window: mistakenRule, one: "WAF rule that may block real visitors", many: "WAF rules that may block real visitors", who: "WAF rule",
+		found: "that may block real visitors", none: "no WAF rule turned away many who look like real visitors",
+		part: (*Engine).mistakenIn,
+		windows: func(b *btRun, ctx context.Context, about DashboardFilter, start time.Time, w time.Duration) (map[int64]bool, error) {
+			return b.boardWindows(ctx, about, start, w, fmt.Sprintf(`WITH stops AS (
+  SELECT {k} AS k, client_ip, terminatingruleid AS rule, count(*) AS n
+  FROM {t}
+  WHERE {where} AND action = 'BLOCK' AND coalesce(terminatingruletype, '') <> 'RATE_BASED'
+  GROUP BY ALL
+), let AS (
+  SELECT {k} AS k, client_ip
+  FROM {t}
+  WHERE time >= {from} AND time < {to} AND action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE') AND client_ip IN (SELECT client_ip FROM stops)
+  GROUP BY ALL
+  HAVING count(*) >= %d
+)
+SELECT DISTINCT k
+FROM (SELECT k, rule, count(*) AS visitors, sum(n) AS n FROM stops JOIN let USING (k, client_ip) GROUP BY ALL)
+WHERE visitors >= %d OR n >= %d`, mistakenLet, mistakenMany, mistakenOften), strings.NewReplacer())
+		}}
+}
+
+// mistakenIn lists the rules that turned away enough such visitors in [from,
+// to): each rule of a group on its own, as that is what can be changed.
+func (e *Engine) mistakenIn(ctx context.Context, t *tableSet, about DashboardFilter, from, to time.Time) (out []newItem, err error) {
+	q := fmt.Sprintf("SELECT * FROM (\n%s\n)\nWHERE visitors >= %d OR turned_away >= %d%s\nLIMIT %d",
+		strings.NewReplacer("{path}", e.pathSQL(boards["waf"].path), "{in_range}", "time >= {from} AND time < {to}").Replace(e.mistakenSQL()), mistakenMany, mistakenOften, mistakenOrder, caughtLimit)
+	err = e.boardRows(ctx, t, about, from, to, q, func(text func(string) string, num func(string) int64) {
+		rule, in := text("rule"), text("in_group")
+		name := "`" + plainPath(rule) + "`"
+		if in != "" {
+			name = "`" + plainPath(in) + "` of " + name
+		}
+		out = append(out, newItem{key: rule + "\n" + in, text: fmt.Sprintf("%s (turned away %s %s, most at `%s`)",
+			name, plural(num("visitors"), "visitor"), counted(num("turned_away"), "time", "times"), plainPath(text("top_path")))})
+	})
+	return out, err
+}
+
+const mistakenOrder = "\nORDER BY visitors DESC, turned_away DESC, rule, in_group"
+
+// mistakenPanel is the panel's query, with the board's placeholders.
+func (e *Engine) mistakenPanel() string { return e.mistakenSQL() + mistakenOrder + "\nLIMIT 15" }
+
+// mistakenSQL lists each rule that stopped such visitors, and where it did
+// most of them.
+func (e *Engine) mistakenSQL() string {
 	clean := ""
 	if e.knownBad() {
 		clean += " AND ip_known_bad(client_ip) IS NULL"
@@ -101,7 +157,5 @@ SELECT rule, in_group, count(*) AS visitors, CAST(sum(who.n) AS BIGINT) AS turne
        any_value(paths) AS paths, any_value(top_path) AS top_path, CAST(sum(let) AS BIGINT) AS let_through,
        coalesce(mode(software ORDER BY software), '') AS software, arg_max(client_ip, (who.n, client_ip)) AS client_ip, strftime(max(last), '%b %d %H:%M') AS last_seen
 FROM who JOIN spots USING (rule, in_group)
-GROUP BY rule, in_group
-ORDER BY visitors DESC, turned_away DESC, rule, in_group
-LIMIT 15`)
+GROUP BY rule, in_group`)
 }

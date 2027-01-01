@@ -29,6 +29,10 @@ const IPSetName = "local-athena-blocklist"
 // a dashboard's range and filters, or a network.
 type BlocklistRequest struct {
 	DashboardRequest
+	// For is what the files are for, one of BlockFors; "" is as the logs
+	// are: those of nginx, HAProxy, Envoy, Traefik and Cloudflare get files
+	// for the same, and all others, and several together, for AWS.
+	For string `json:"for"`
 	// Scope is what an IP set is for: regional (load balancers, API Gateway
 	// and the like) or cloudfront; "" is as the logs are.
 	Scope string `json:"scope"`
@@ -56,6 +60,8 @@ type Blocklist struct {
 	// Scanners are those that get files for the network too, as they were
 	// turned away there: a WAF sees no port scan.
 	Scanners []string `json:"scanners"`
+	// For is what the files are for, one of BlockFors.
+	For string `json:"for"`
 	// Scope is the one of the IP set files, REGIONAL or CLOUDFRONT; "" where
 	// there are none.
 	Scope string `json:"scope,omitempty"`
@@ -145,7 +151,13 @@ func (e *Engine) BlockTables() (b BlockTables) {
 // BlockFiles are the names of a blocklist's files that have its addresses
 // in them, whichever of them one makes.
 func BlockFiles() []string {
-	return []string{IPSetName + "-ipv4.json", IPSetName + "-ipv6.json", wafScriptFile, firewallJSONFile, firewallScriptFile, aclScriptFile, terraformFile}
+	names := []string{IPSetName + "-ipv4.json", IPSetName + "-ipv6.json", wafScriptFile, firewallJSONFile, firewallScriptFile, aclScriptFile, terraformFile}
+	for _, to := range BlockFors {
+		if name := proxyFiles[to]; name != "" {
+			names = append(names, name)
+		}
+	}
+	return append(names, cloudflareCSV, cloudflareJSON)
 }
 
 // What a private address is told by the list it is left off.
@@ -193,11 +205,18 @@ func (e *Engine) Blocklist(ctx context.Context, req BlocklistRequest) (*Blocklis
 	if err != nil {
 		return nil, err
 	}
+	to, err := blockFor(req.For, forOf(sc.tbl))
+	if err != nil {
+		return nil, err
+	}
 	if req.Network != "" {
-		return e.blockNetwork(ctx, sc, req, scope)
+		return e.blockNetwork(ctx, sc, req, to, scope)
 	}
 	if sc.spec == nil {
 		if _, ok := flowLogs[strings.ToLower(sc.tbl.format.Name)]; ok {
+			if to != blockAWS {
+				return nil, fmt.Errorf("who scans for open ports makes no requests, so %s never sees them: those files are for AWS Network Firewall and network ACLs", blockNames[to])
+			}
 			return e.scanBlocklist(ctx, sc)
 		}
 		return nil, errors.New("the blocklist is made from HTTP logs' suspicious clients, or from who scans in VPC, Transit Gateway or Network Firewall logs: pick one of those tables")
@@ -210,7 +229,7 @@ func (e *Engine) Blocklist(ctx context.Context, req BlocklistRequest) (*Blocklis
 	if err != nil {
 		return nil, err
 	}
-	b := newBlocklist()
+	b := newBlocklist(to)
 	b.Table, b.From, b.To = sc.tbl.name, sc.from.Format(time.RFC3339), sc.to.Format(time.RFC3339)
 	rows := res.Rows
 	if len(rows) > MaxBlocklist {
@@ -218,7 +237,7 @@ func (e *Engine) Blocklist(ctx context.Context, req BlocklistRequest) (*Blocklis
 	}
 	b.Suspects = len(rows)
 
-	m := e.blockMaker(b, allow, ownRequests)
+	m := e.blockMaker(b, allow, ownOf(to))
 	if err := m.head(res.Columns...); err != nil {
 		return nil, err
 	}
@@ -281,7 +300,7 @@ func (e *Engine) scanBlocklist(ctx context.Context, sc *dashScope) (*Blocklist, 
 	if err != nil {
 		return nil, err
 	}
-	b := newBlocklist()
+	b := newBlocklist(blockAWS)
 	b.Table, b.From, b.To = sc.tbl.name, sc.from.Format(time.RFC3339), sc.to.Format(time.RFC3339)
 	m := e.blockMaker(b, allow, ownScans)
 	if err := m.head(scanCols...); err != nil {
@@ -332,8 +351,8 @@ func blockRange(table string, from, to time.Time) string {
 
 func blockTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04Z") }
 
-func newBlocklist() *Blocklist {
-	return &Blocklist{IPv4: []string{}, IPv6: []string{}, Scanners: []string{}, Skipped: []SkippedClient{}, Steps: []BlockStep{}, Notes: []string{}}
+func newBlocklist(to string) *Blocklist {
+	return &Blocklist{For: to, IPv4: []string{}, IPv6: []string{}, Scanners: []string{}, Skipped: []SkippedClient{}, Steps: []BlockStep{}, Notes: []string{}}
 }
 
 // blockAllow is the allowlist for a blocklist. A known-good address must
@@ -438,6 +457,9 @@ func (m *blockMaker) files(w blockWords) error {
 		return err
 	}
 	b.Files = append(b.Files, BlocklistFile{Name: w.evidence, Type: "text/csv", What: w.what, Text: m.buf.String()})
+	if b.For != blockAWS {
+		return b.proxyList(w)
+	}
 	if w.scope != "" {
 		if err := b.wafFiles(w); err != nil {
 			return err

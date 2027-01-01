@@ -207,7 +207,7 @@ func TestScanBlocklist(t *testing.T) {
 	// One that was reported and scanned since gets both kinds of files.
 	e = load(t, Options{Source: dir, EventsPath: filepath.Join(t.TempDir(), "events.json")})
 	reportOn(t, e, ownBadAt.Add(-time.Hour), "203.0.113.9 10.0.3.99")
-	b, err = e.ReportedBlocklist(ctx, "")
+	b, err = e.ReportedBlocklist(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,11 +23,13 @@ import (
 const blockUsage = `Usage: local-athena block <folder | file | s3://bucket/prefix/ | cloudwatch:GROUP>... [flags]
 
 Makes what blocks the suspicious clients in the logs, as Block… in the web UI
-does: files for AWS WAF, AWS Network Firewall and network ACLs. It changes
-nothing in AWS: you look at the evidence, and run the commands it prints.
+does: files for AWS WAF, AWS Network Firewall and network ACLs, or for nginx,
+HAProxy, Envoy, Traefik or Cloudflare. It changes nothing itself: you look at
+the evidence, and run the commands it prints.
 
 One of these at a time:
-  (none)              the suspicious clients of HTTP logs: an AWS WAF IP set
+  (none)              the suspicious clients of HTTP logs: an AWS WAF IP set,
+                      or what --for says
   --scanners          who scans for open ports in VPC, Transit Gateway or
                       Network Firewall logs: a firewall rule group, and deny
                       rules for a network ACL (the WAF never sees them)
@@ -40,13 +42,18 @@ One of these at a time:
   --rate-limit PAGE   a WAF rule on how often one address may ask for a page,
                       worked out from what normal ones do; auto picks the page
                       that suspicious clients ask for most
-  --check FILE        whether a block list you have in AWS works: who on it still
-                      gets through, and what let them in
+  --check FILE        whether a block list you have works: who on it still gets
+                      through, and what let them in
   --unblock FILE      which addresses on it weren't seen for 30 days (--days),
                       and what takes them off
 
-FILE is what the AWS CLI prints of the list, a Terraform file with it, just
-the addresses, or - for stdin:
+--for says what blocks: aws, nginx, haproxy, envoy, traefik or cloudflare. It
+goes by itself for the logs of those five, which get files for the same, and
+is aws for all others, such as a load balancer's in front of your nginx.
+
+FILE is the list made here for nginx and the like, what the AWS CLI or
+Cloudflare's API prints of it, a Terraform file with it, just the addresses,
+or - for stdin:
     aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL
     aws wafv2 get-ip-set --name NAME --id ID --scope CLOUDFRONT --region us-east-1
     aws network-firewall describe-rule-group --type STATEFUL --rule-group-name local-athena-blocklist
@@ -56,8 +63,9 @@ The addresses, or the rule, go to stdout, and all else to stderr. --out names
 a folder for the files, with the evidence and the scripts, which show the
 change and ask before they make it; only you can read a new one, as the
 evidence has what the logs do, such as paths. The rules only count, and turn
-nobody away, until you change them in AWS. Each comes for Terraform too, for
-those who have their web ACL or firewall in it: use that instead of the scripts.
+nobody away, until you change them in AWS. What is for AWS comes for Terraform
+too, for those who have their web ACL or firewall in it: use that instead of
+the scripts.
 The files for AWS WAF are for CloudFront where the logs are its, and for load
 balancers where not, unless --scope says.
 
@@ -69,6 +77,8 @@ Examples:
   local-athena block ./logs --out blocks/
   local-athena block ./logs --last 7d --filter path=/login --out blocks/
   local-athena block ./logs --network 198.51.100.0/24 --out blocks/
+  local-athena block ./alb-logs --for nginx --out blocks/
+  local-athena block ./nginx-logs --check /etc/nginx/local-athena-blocklist-nginx.conf
   local-athena block ./flow-logs --scanners --last 7d --out blocks/
   local-athena block ./waf-logs --bots > rule.json
   local-athena block ./logs --rate-limit /login --last 7d --out blocks/
@@ -93,9 +103,10 @@ func (c *cli) blockFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.rateBy, "by", "", "with --rate-limit: count by address (the default) or, in the WAF's logs, by `what`: fingerprint")
 	fs.StringVar(&c.blockNet, "network", "", "those in this `network`, such as 198.51.100.0/24, that acted together, and who else in it visits")
 	fs.BoolVar(&c.blockWhole, "whole", false, "with --network: block all of it")
+	fs.StringVar(&c.blockFor, "for", "", "`what` blocks: "+strings.Join(engine.BlockFors, ", ")+" (default: what wrote the logs, if it is one of these, or aws)")
 	fs.StringVar(&c.blockScope, "scope", "", "`what` the AWS WAF files are for: regional (load balancers, API Gateway and the like) or cloudfront (default: as the logs are)")
-	fs.StringVar(&c.checkList, "check", "", "a `file` with a block list you have in AWS, or - for stdin: say who on it still gets through, and why")
-	fs.StringVar(&c.unblock, "unblock", "", "a `file` with a block list you have in AWS, or - for stdin: say who on it went quiet, and make what takes them off")
+	fs.StringVar(&c.checkList, "check", "", "a `file` with a block list you have, in AWS or elsewhere, or - for stdin: say who on it still gets through, and why")
+	fs.StringVar(&c.unblock, "unblock", "", "a `file` with a block list you have, in AWS or elsewhere, or - for stdin: say who on it went quiet, and make what takes them off")
 	fs.IntVar(&c.unblockDays, "days", engine.UnblockDays, "with --unblock: how many `days` without a trace make an address quiet")
 	fs.StringVar(&c.replayFrom, "from", "", "the range's start, a UTC `time` such as 2026-12-10T14:00Z (with --to)")
 	fs.StringVar(&c.replayTo, "to", "", "the range's end, a UTC `time` (with --from)")
@@ -171,6 +182,16 @@ func checkBlock(c *cli, in io.Reader) error {
 	}
 	if c.blockWhole && what != blockNet {
 		return errors.New("--whole is for --network")
+	}
+	if c.blockFor = strings.ToLower(strings.TrimSpace(c.blockFor)); c.blockFor != "" {
+		switch {
+		case !slices.Contains(engine.BlockFors, c.blockFor):
+			return fmt.Errorf("--for %q: give one of %s", c.blockFor, strings.Join(engine.BlockFors, ", "))
+		case what != blockSuspects && what != blockNet && what != blockReported:
+			return errors.New("--for is for lists of addresses that made requests: the suspicious clients, --network and --reported; the others are for AWS, and --check and --unblock see it from the list")
+		case c.blockScope != "" && c.blockFor != "aws":
+			return errors.New("--scope is for AWS WAF's IP sets: leave it out, or --for")
+		}
 	}
 	if c.blockScope != "" && what != blockSuspects && what != blockNet && what != blockReported {
 		return errors.New("--scope is for the addresses of an AWS WAF IP set: the suspicious clients, --network and --reported")
@@ -307,6 +328,14 @@ func isAre(what string) string {
 	return "are"
 }
 
+// awsToo is what the files are for: --scope alone asks for AWS's.
+func (c cli) awsToo() string {
+	if c.blockScope != "" {
+		return "aws"
+	}
+	return c.blockFor
+}
+
 // runBlock writes a block list, a rule, or what takes addresses off a list:
 // the addresses or the rule to w, or the files to --out's folder and their
 // names to w; what to know and to do goes to stderr.
@@ -333,7 +362,7 @@ func runBlock(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 		}
 		return c.putCheck(w, b)
 	case blockReported:
-		b, err := e.ReportedBlocklist(ctx, c.blockScope)
+		b, err := e.ReportedBlocklist(ctx, c.awsToo(), c.blockScope)
 		if err != nil {
 			return err
 		}
@@ -363,7 +392,7 @@ func runBlock(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 		return err
 	}
 	req.Table = table
-	ask := engine.BlocklistRequest{DashboardRequest: req, Scope: c.blockScope, Network: c.blockNet}
+	ask := engine.BlocklistRequest{DashboardRequest: req, For: c.awsToo(), Scope: c.blockScope, Network: c.blockNet}
 	if c.blockNet != "" {
 		ask.Whole = &c.blockWhole
 	}
@@ -404,7 +433,7 @@ func (c cli) putBlocklist(w io.Writer, b *engine.Blocklist, what string) error {
 		eprintf("%s of the %s %s %s can be blocked.\n", humanInt(int64(n)), humanInt(int64(b.Suspects)), what, in)
 	}
 	if b.More {
-		eprintf("There were more than %s: the rest are left out, as an IP set holds at most that many. Narrow the range to see them.\n", humanInt(int64(b.Suspects)))
+		eprintf("There were more than %s: the rest are left out, as a block list holds at most that many. Narrow the range to see them.\n", humanInt(int64(b.Suspects)))
 	}
 	if k := len(b.Skipped); k > 0 {
 		eprintf("Left out: %s.\n", humanInt(int64(k)))
@@ -493,7 +522,7 @@ func (c cli) putCheck(w io.Writer, b *engine.BlockCheck) error {
 		eprintf("  and %s more, listed in the evidence\n", humanInt(int64(n)))
 	}
 	if len(b.Fixes) > 0 {
-		eprintln("What to look at in AWS:")
+		eprintln("What to look at:")
 		for _, f := range b.Fixes {
 			eprintf("- %s\n", termsafe.Line(f))
 		}
@@ -558,7 +587,7 @@ func (c cli) putFiles(w io.Writer, lines []string, files []engine.BlocklistFile,
 		eprintf("note: from an earlier run, and not for these addresses: %s\n", strings.Join(old, ", "))
 	}
 	if len(steps) > 0 {
-		eprintf("\nNothing is changed in AWS yet. Look at the evidence, and then, in %s:\n", termsafe.Line(c.replayOut))
+		eprintf("\nNothing is blocked or changed yet. Look at the evidence, and then, in %s:\n", termsafe.Line(c.replayOut))
 		for _, s := range steps {
 			eprintf("  %s:\n", termsafe.Line(s.What))
 			for _, r := range s.Run {

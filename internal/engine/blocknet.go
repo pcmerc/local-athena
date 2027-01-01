@@ -83,7 +83,7 @@ func networkToBlock(s string) (netip.Prefix, error) {
 
 // blockNetwork makes the files to block a network with, or those in it that
 // acted together, and says who else there is.
-func (e *Engine) blockNetwork(ctx context.Context, sc *dashScope, req BlocklistRequest, scope string) (*Blocklist, error) {
+func (e *Engine) blockNetwork(ctx context.Context, sc *dashScope, req BlocklistRequest, to, scope string) (*Blocklist, error) {
 	if sc.spec == nil {
 		return nil, errors.New("a network is blocked for what its addresses did in HTTP logs: pick one of those tables")
 	}
@@ -160,9 +160,9 @@ func (e *Engine) blockNetwork(ctx context.Context, sc *dashScope, req BlocklistR
 	})
 	n.Clients = append(n.Clients, all[:min(len(all), maxNetworkClients)]...)
 
-	b := newBlocklist()
+	b := newBlocklist(to)
 	b.Table, b.From, b.To, b.Network, b.Suspects = sc.tbl.name, sc.from.Format(time.RFC3339), sc.to.Format(time.RFC3339), n, n.Acting
-	m := e.blockMaker(b, allow, ownRequests)
+	m := e.blockMaker(b, allow, ownOf(to))
 	n.WhyNot = e.knownIn(network, all, m)
 	n.Whole = n.WhyNot == "" && (req.Whole == nil && n.Others == 0 || req.Whole != nil && *req.Whole)
 	if req.Whole != nil && *req.Whole && n.WhyNot != "" {
@@ -182,7 +182,7 @@ func (e *Engine) blockNetwork(ctx context.Context, sc *dashScope, req BlocklistR
 			err = m.write(append([]string{network.String(), "yes"}, row...))
 		case c.What != "" && len(b.IPv4)+len(b.IPv6) == MaxBlocklist:
 			b.More = true
-			err = m.write(append([]string{"", "no: more than an IP set holds"}, row...))
+			err = m.write(append([]string{"", "no: more than a block list holds"}, row...))
 		case c.What != "":
 			_, err = m.add(c.Client, true, row...)
 		default:

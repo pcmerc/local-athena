@@ -52,18 +52,20 @@
 #   ALERT         rules to watch, separated by commas: 5xx>2%, /checkout p95>500ms, waf blocked>10%,
 #                 cloudwatch function=checkout errors>5% (one function, load balancer, …), unhidden (what
 #                 looks like a patient's name or number and isn't hidden), security (every rule that tells of
-#                 an attacker, a bot or stolen data, for the logs there are; security,-bulk leaves one out).
+#                 an attacker, a bot or stolen data, or of a WAF rule that turns real visitors away, for the
+#                 logs there are; security,-bulk leaves one out).
 #                 One by one those are walking (a client that opens one patient or document after another),
 #                 exposed (a /.env or the like that was answered),
 #                 traps (with TRAP_PATHS), countries:logins (with COUNTRIES), repeat (a client flagged on
 #                 earlier days that is back), cameback (an address you reported to its network that attacks
-#                 again), blocklist (an address on your block list in AWS that still gets in; with BLOCKLIST,
+#                 again), blocklist (an address on your block list that still gets in; with BLOCKLIST,
 #                 or the list Check a block… on the dashboard keeps), cloudtrail newplaces (an account used from a country or network
 #                 it never was before; with a GeoIP database, below), guardduty findings (what Amazon GuardDuty found,
 #                 of medium severity and above, given its findings in S3), securityhub findings (the same for AWS
 #                 Security Hub: sensitive data in S3 files, vulnerabilities and failed checks too), vpc scans:inside
 #                 (a server of yours that looks for open ports), resolver tunnels (data sent out in DNS lookups), waf rotating
-#                 (a bot that changes its address), and more
+#                 (a bot that changes its address), waf mistaken (a WAF rule that turned away people who look like
+#                 real visitors), and more
 #   SLO           objectives, the same way: availability=99.9%, /checkout latency=p95<500ms, nlb availability=99.9%,
 #                 cloudwatch function=checkout availability=99% (one function, load balancer, …)
 #   NOTIFY        where to send them, one or several with a space between: a Slack, Teams or Discord
@@ -111,9 +113,10 @@
 #   COUNTRIES     the countries you serve, as two-letter codes: US,CA. Requests and logins from others get
 #                 a list of their own. Needs a GeoIP database in the "cache" volume:
 #                 docker compose run --rm local-athena geoip download
-#   BLOCKLIST     a file on this machine with a block list you have in AWS, for the blocklist alert and
-#                 the digest, which tell when an address on it still gets in. It is read again when it
-#                 changes (see "When a blocked address gets in" in the README)
+#   BLOCKLIST     a file on this machine with a block list you have, in AWS or elsewhere, for the
+#                 blocklist alert and the digest, which tell when an address on it still gets in; the
+#                 digest also says which can come off. It is read again when it changes (see "When a
+#                 blocked address gets in" in the README)
 #
 # Shared with your team, over HTTPS, each with a link or a sign-in of their
 # own (see "Team mode" in the README):

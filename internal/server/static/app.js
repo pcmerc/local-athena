@@ -2998,7 +2998,7 @@ format('{}: {}', a, b): text with values put in`;
   const allRules = (kind) => [...(SECURITY_KINDS.includes(kind) ? ["security"] : []), ...(REPORT_KINDS.includes(kind) ? ["cameback"] : []), ...(BLOCK_KINDS.includes(kind) ? ["blocklist"] : []), "unhidden"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
-    waf: ["waf blocked>10%", "waf anomaly", "waf rotating", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
+    waf: ["waf blocked>10%", "waf anomaly", "waf rotating", "waf mistaken", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
     vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "vpc scans", "vpc scans:inside", "vpc knownbad>0", "cost>2/h", "vpc stale>1h"],
     tgw: ["tgw lost>1%", "tgw anomaly", "tgw blackhole>0", "tgw noroute>10/1h", "tgw scans", "tgw scans:inside", "tgw knownbad>0", "tgw stale>1h", "tgw availability=99.9%"],
     netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw scans", "netfw scans:inside", "netfw knownbad>0", "netfw stale>1h"],
@@ -4643,7 +4643,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // A limit is worked out from the logs of what an AWS WAF web ACL goes in
   // front of (openRate).
   const canRate = () => ["alb", "cloudfront", "waf"].includes(String(dashData && dashData.format).toLowerCase());
-  const CHECK = { text: "Check a block…", title: "Give a block list you have in AWS: who on it still gets through, and who hasn't been seen for a while and can come off", always: true, onclick: () => openCheck() };
+  const CHECK = { text: "Check a block…", title: "Give a block list you have, in AWS, nginx, Cloudflare or elsewhere: who on it still gets through, and who hasn't been seen for a while and can come off", always: true, onclick: () => openCheck() };
   const RATE = { text: "Rate limit…", title: "A limit that normal visitors to a page stay under, worked out from these logs, and the AWS WAF rule for it, which only counts at first: local-athena changes nothing in AWS", when: () => canRate(), onclick: () => openRate() };
   // On the fingerprints, one that counts by those.
   const RATE_PRINTS = { ...RATE, onclick: () => openRate(null, "", "fingerprint") };
@@ -4684,7 +4684,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "user_agents", title: "Top user agents", key: "user_agent", wide: true,
       hint: "What each user agent says it is: kind, software and operating system. Click a row to see only that user agent." },
     { id: "suspects", title: "Suspicious clients", key: "client_ip", wide: true, wrap: "why",
-      action: [RATE, { text: "Block…", title: "Files to block these clients with an AWS WAF IP set, and the evidence: local-athena changes nothing in AWS", onclick: () => openBlocklist() }, CHECK,
+      action: [RATE, { text: "Block…", title: "Files to block these clients with AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare, and the evidence: local-athena blocks nobody itself", onclick: () => openBlocklist() }, CHECK,
         { text: "Reports sent", title: "The abuse reports that were sent, and what each address did since", always: true, when: () => can("whois"), onclick: () => openSent() }],
       hint: () => "Clients that probed for secrets or admin pages (/.env, /.git/, /wp-login.php, …), used a scanning tool's user agent, got mostly 4xx answers, sent a burst far above the usual client's, were blocked by the WAF, sent requests that could smuggle another past the load balancer, logged in after many failed logins, opened record after record, took far more than the others" + (dashData.traps ? ", asked for a trap path" : "") + " or kept an even pace for hours (see the lists below)" +
         (listKinds().has("bad") ? ", and clients on a known-bad list" + (hasList("abuseipdb") ? ", such as AbuseIPDB's of the addresses people reported most" : "") : "") + (dashData.guardduty ? ", and addresses GuardDuty or Security Hub names in a finding of the 30 days up to the range's last" : "") + riskHint + ". Click one to filter by it." +
@@ -7152,7 +7152,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const about = new Set(d.reports.flatMap((r) => r.clients.map((c) => c.client)));
     const out = [el("p", { text: `${plural(d.reports.length, "report", "reports")} on ${plural(about.size, "address", "addresses")}: ` +
       (came.size ? `${fmtInt(came.size)} came back.` : "none came back.") + (d.through ? ` The logs here go up to ${isoMin(new Date(d.through))} UTC.` : "") })];
-    if (came.size) out.push(el("p", {}, el("button", { class: "btn small", type: "button", text: "Block…", title: "Files to block those that came back with, in AWS WAF: you look at them and run them yourself",
+    if (came.size) out.push(el("p", {}, el("button", { class: "btn small", type: "button", text: "Block…", title: "Files to block those that came back with: you look at them, and put them in place yourself",
       onclick: () => { sentDlg.close(); openReportedBlock(); } })));
     for (const r of d.reports) {
       const back = r.clients.filter((c) => c.state === "back").map((c) => c.client).filter((c) => !isLabel(c));
@@ -7665,7 +7665,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const v = (c) => r[res.columns.indexOf(c)];
     if (v("filter_key") !== "client_ip") return null;
     const network = String(v("value"));
-    const b = el("button", { class: "btn ghost tiny", type: "button", text: "Block…", title: `Who else in ${network} visits, and files to block it, or only those that acted together: local-athena changes nothing in AWS` });
+    const b = el("button", { class: "btn ghost tiny", type: "button", text: "Block…", title: `Who else in ${network} visits, and files to block it, or only those that acted together: local-athena blocks nobody itself` });
     b.addEventListener("click", (e) => { e.stopPropagation(); openNetworkBlock(network); });
     return b;
   }
@@ -7702,11 +7702,20 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ];
   }
 
-  // What an IP set is for: AWS WAF has those of CloudFront apart.
+  // What the files are for, and of AWS's, what an IP set is for: AWS WAF has
+  // those of CloudFront apart.
+  const BLOCK_FOR = { aws: "AWS", nginx: "nginx", haproxy: "HAProxy", envoy: "Envoy", traefik: "Traefik", cloudflare: "Cloudflare" };
+  const stillWhole = (b) => (b.network ? { whole: b.network.whole } : {});
+  function forPick(b, again) {
+    const s = el("select", { id: "block-for" }, ...Object.entries(BLOCK_FOR).map(([value, text]) => el("option", { value, text })));
+    s.value = b.for;
+    s.addEventListener("change", () => again({ for: s.value, ...stillWhole(b) }, "block-for"));
+    return el("p", { class: "dlg-scope" }, el("label", { for: "block-for", text: "Files for " }), s);
+  }
   function scopePick(b, again) {
     const s = el("select", { id: "block-scope" }, el("option", { value: "regional", text: "load balancers, API Gateway and the like (REGIONAL)" }), el("option", { value: "cloudfront", text: "CloudFront (CLOUDFRONT)" }));
     s.value = b.scope.toLowerCase();
-    s.addEventListener("change", () => again({ scope: s.value, ...(b.network ? { whole: b.network.whole } : {}) }, "block-scope"));
+    s.addEventListener("change", () => again({ scope: s.value, ...stillWhole(b) }, "block-scope"));
     return el("p", { class: "dlg-scope" }, el("label", { for: "block-scope", text: "The AWS WAF files are for " }), s);
   }
 
@@ -7717,13 +7726,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const out = [...first, el("p", { text: (b.network && b.network.whole ? `One network${from}.` : n ? `${fmtInt(n)} ${n === 1 ? "address" : "addresses"} (${versions}) ${from}.` : none) +
       // The reported ones: those that scanned get files for the network too.
       (!b.table && b.scanners.length ? ` ${b.scanners.length === n ? "All" : fmtInt(b.scanners.length)} of them came back scanning for open ports, which AWS WAF never sees: the files for Network Firewall and network ACLs are for ${b.scanners.length === 1 ? "that one" : "those"}.` : "") })];
-    if (b.more) out.push(el("p", { text: b.network ? "An IP set holds no more than that: the rest are left out." : `There were more than ${fmtInt(b.suspects)}: the rest are left out, as an IP set holds at most that many. Narrow the range or the filters to see them.` }));
+    if (b.more) out.push(el("p", { text: b.network ? "A block list holds no more than that: the rest are left out." : `There were more than ${fmtInt(b.suspects)}: the rest are left out, as a block list holds at most that many. Narrow the range or the filters to see them.` }));
     if (b.skipped.length) {
       out.push(el("p", { text: `Left out: ${fmtInt(b.skipped.length)}.` }),
         el("ul", { class: "dlg-skipped" }, ...b.skipped.slice(0, 5).map((x) => el("li", {}, el("code", { text: visible(x.client) }), " " + x.why)),
           ...(b.skipped.length > 5 ? [el("li", { text: `and ${fmtInt(b.skipped.length - 5)} more, listed in the CSV` })] : [])));
     }
-    out.push(el("div", { class: "dlg-warn", text: "These are leads, not verdicts: look at the evidence before you block anyone. Blocking a shared address (a company proxy, a NAT, a mobile carrier) blocks everyone behind it. local-athena changes nothing in AWS: you run the commands." }));
+    out.push(el("div", { class: "dlg-warn", text: "These are leads, not verdicts: look at the evidence before you block anyone. Blocking a shared address (a company proxy, a NAT, a mobile carrier) blocks everyone behind it. local-athena blocks nobody itself: you run the commands." }));
+    if (b.scope || b.for !== "aws") out.push(forPick(b, again)); // not for who scans: only AWS's see those
     if (b.scope) out.push(scopePick(b, again));
     out.push(...stepsOf(b));
     body.replaceChildren(...out);
@@ -7747,9 +7757,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return el("div", { class: "dlg-cmds" }, el("pre", { text }), copy);
   }
 
-  // A block list that is in AWS already: who on it still gets through, and
+  // A block list that is in use already: who on it still gets through, and
   // who the logs haven't seen for some days, and can come off. The list is
-  // what AWS prints of it, pasted or from a file, as nothing here asks AWS.
+  // what was made here or what AWS prints of it, pasted or from a file, as
+  // nothing here asks AWS or anything else.
   const checkDlg = $("check-dlg");
   $("check-close").addEventListener("click", () => checkDlg.close());
   let checkSeq = 0;
@@ -7757,11 +7768,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ["AWS WAF, an IP set for CloudFront", "aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope CLOUDFRONT --region us-east-1"]];
   const FLOW_LISTS = [["AWS Network Firewall, the rule group", "aws network-firewall describe-rule-group --type STATEFUL --rule-group-name local-athena-blocklist"],
     ["A network ACL", "aws ec2 describe-network-acls --network-acl-ids NETWORK_ACL_ID"]];
+  const CLOUDFLARE_LIST = ["Cloudflare, with a token that may read the account's filter lists",
+    "printf 'Authorization: Bearer %s\\n' \"$CLOUDFLARE_API_TOKEN\" | \\\n  curl -sS -H @- \\\n  https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/rules/lists/LIST_ID/items"];
   // openCheck asks for a list, or checks the one that is kept for the alert
   // at once.
   async function openCheck(kept) {
-    const list = el("textarea", { id: "check-list", rows: "7", spellcheck: "false", autocomplete: "off", placeholder: "What the command printed, a Terraform file, or just the addresses" });
-    const file = el("input", { type: "file", accept: ".json,.txt,.csv,.tf", "aria-label": "A file with the list" });
+    const list = el("textarea", { id: "check-list", rows: "7", spellcheck: "false", autocomplete: "off", placeholder: "The file made here, what the command printed, a Terraform file, or just the addresses" });
+    const file = el("input", { type: "file", accept: ".json,.txt,.csv,.tf,.conf,.lst,.list,.acl,.yml,.yaml", "aria-label": "A file with the list" });
     const last = el("select", { id: "check-last" }, ...[["3600", "the last hour"], ["86400", "the last 24 hours"], ["604800", "the last 7 days"], ["2592000", "the last 30 days"], ["-1", "all of the logs"]].map(([value, text]) => el("option", { value, text })));
     last.value = "86400";
     const days = el("input", { type: "number", id: "unblock-days", min: "1", max: "3650", value: "30" });
@@ -7778,10 +7791,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       list.value = await f.text();
       out.replaceChildren();
     });
-    const lists = /^cloudfront/i.test(String(dashData && dashData.format)) ? [WAF_LISTS[1], WAF_LISTS[0], ...FLOW_LISTS] : [...WAF_LISTS, ...FLOW_LISTS];
+    const wrote = String(dashData && dashData.format).toLowerCase();
+    const lists = wrote === "cloudflare" ? [CLOUDFLARE_LIST, ...WAF_LISTS, ...FLOW_LISTS] : [...(wrote.startsWith("cloudfront") ? [WAF_LISTS[1], WAF_LISTS[0]] : WAF_LISTS), ...FLOW_LISTS, CLOUDFLARE_LIST];
     const form = el("form", { class: "unblock-form" },
-      el("p", {}, "Give a block list you have in AWS. These logs then tell who on it still gets through, or who they haven't seen for a while: an address can be somebody else's by then, and come off."),
-      el("details", {}, el("summary", { text: "How to get the list" }), ...lists.flatMap(([what, cmd]) => [el("p", { class: "dlg-step", text: what + ":" }), cmdBox(cmd)])),
+      el("p", {}, "Give a block list you have. These logs then tell who on it still gets through, or who they haven't seen for a while: an address can be somebody else's by then, and come off."),
+      el("details", {}, el("summary", { text: "How to get the list" }), el("p", { class: "dlg-step", text: "For nginx, HAProxy, Envoy or Traefik, give the file with the addresses, such as the one Block… made." }), ...lists.flatMap(([what, cmd]) => [el("p", { class: "dlg-step", text: what + ":" }), cmdBox(cmd)])),
       el("label", { for: "check-list", text: "The block list" }), list,
       el("div", { class: "unblock-row" }, el("span", { class: "muted", text: "or a file:" }), file),
       el("div", { class: "unblock-row" }, el("label", { for: "check-last", text: "Who still got through in" }), last, goCheck),
@@ -7864,7 +7878,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("thead", {}, el("tr", {}, ...["Address", "", "Let in", "Stopped", "Last (UTC)", "In", "Why it got through"].map((text, i) => el("th", { class: i === 2 || i === 3 ? "n" : "", text })))),
       el("tbody", {}, ...rows))));
     if (all > shown.length) out.push(el("p", { class: "muted", text: `These are the first ${fmtInt(shown.length)}: all of them are in the CSV.` }));
-    if (c.fixes.length) out.push(el("p", { text: "What to look at in AWS:" }), el("ul", { class: "dlg-skipped" }, ...c.fixes.map((text) => el("li", { text }))));
+    if (c.fixes.length) out.push(el("p", { text: "What to look at:" }), el("ul", { class: "dlg-skipped" }, ...c.fixes.map((text) => el("li", { text }))));
     out.push(...stepsOf({ files: c.files, steps: [], notes: c.notes }));
     return out;
   }
@@ -7881,7 +7895,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("tbody", {}, ...shown.map((a) => el("tr", {}, el("td", { class: "ip", text: a.address }), el("td", { text: a.last ? isoMin(new Date(a.last)) : "never" }), el("td", { text: a.table || "" }),
         el("td", { text: a.quiet ? "comes off" : "stays" })))))));
     if (all > shown.length) out.push(el("p", { class: "muted", text: `These are the first ${fmtInt(shown.length)}: all of them are in the CSV.` }));
-    if (u.quiet) out.push(el("div", { class: "dlg-warn", text: "Not seen isn't harmless: whoever it was can come back. local-athena changes nothing in AWS: you run the commands." }));
+    if (u.quiet) out.push(el("div", { class: "dlg-warn", text: "Not seen isn't harmless: whoever it was can come back. local-athena changes no list itself: you run the commands." }));
     out.push(...stepsOf(u));
     return out;
   }

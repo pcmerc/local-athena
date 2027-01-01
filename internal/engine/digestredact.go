@@ -98,6 +98,10 @@ func (d *Digest) redact(rd *redact.Redactor) {
 			*f = &x[0]
 		}
 	}
+	if d.Quiet != nil {
+		each(d.Quiet.Top)
+		d.Quiet.Error = rd.Text(d.Quiet.Error)
+	}
 	for i := range d.SLOs {
 		redactSLO(rd, &d.SLOs[i].SLO)
 	}
