@@ -31,6 +31,13 @@ are new. Paths and messages that may hold patient data or the like can be
 
 <table>
   <tr>
+    <td colspan="2" valign="top">
+      <a href="docs/images/map.png"><img src="docs/images/map.png" alt="A map of the world with each country shaded by its requests, five countries outlined as well up on the day before, and the same figures in a table beside it"></a><br>
+      <b><a href="#the-map">Where they come from</a></b><br>
+      Clients, errors, failed logins or attacks by country, with an outline around what is new or well up. Click a country for its addresses.
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <a href="docs/images/explain.png"><img src="docs/images/explain.png" alt="Explain a spike: one of three targets was failing its health checks and had 72 of the 77 errors"></a><br>
       <b><a href="#explain-a-spike">Explain a spike</a></b><br>
@@ -94,7 +101,7 @@ are new. Paths and messages that may hold patient data or the like can be
 
 Click a picture to see it full size. They all show made-up logs, which you can
 [make yourself](#try-it-without-aws) with `--log-format all`; the network in the
-abuse report is made up too.
+abuse report is made up too, and so is which country an address is in.
 
 ## Install
 
@@ -2143,7 +2150,7 @@ panel has the same [trace](#trace-a-request) or [client page](#everything-about-
 as the views of those names, with a link to copy and, for a trace, its report;
 **⤢** opens it as a page of its own. In a narrow window it takes the whole width.
 
-**On the left** are the views (Dashboard, Trace, Client, Digest, SQL, and Reports
+**On the left** are the views (Dashboard, [Map](#the-map), Trace, Client, Digest, SQL, and Reports
 when some are kept), and under them your logs by kind, with how many entries
 each holds: click one for its dashboard. The button at the top folds the list
 away to icons. At the foot are the source and its dates, **Reload logs**,
@@ -3782,6 +3789,59 @@ To use other `.mmdb` files instead, such as MaxMind GeoLite2 (free with an
 account) or IPinfo Lite, pass them, or the folder they're in, with
 `--geoip`. Several files work as one: a country database and an ASN
 database together give both. `--geoip off` turns GeoIP off.
+
+### The map
+
+**Map**, under Dashboard, shades each country by how much came from there, for
+any log that has addresses of clients. It has the dashboard's log, time range and
+filters, and changing them on one changes them on the other. It takes the
+country database of [the last section](#where-clients-are-geoip) (`local-athena
+geoip download`, once).
+
+The row of names over it picks what the shading shows:
+
+| | |
+|---|---|
+| **Requests**, **Clients**, **Server errors**, **Client errors** | the traffic of the log on show; the boards of other logs have theirs, such as flows and rejected flows, or users |
+| **Suspicious clients** | those of the [panel of that name](#risk-scores-and-repeat-offenders) |
+| **Attack attempts** | requests with an [attack](#attacks-logins-and-secrets-in-urls) in the URL or the user agent |
+| **Failed logins** | logins that failed in [your application's log](#logins-in-your-applications-log) |
+| **Blocked by the WAF** | requests AWS WAF turned away |
+
+The last four say more than the first: a map of all traffic mostly shows where
+your customers are. **Failed logins** and **Blocked by the WAF** are there from any
+log, over the same time, when you have those logs too; the filters are about the
+log on show, so those two aren't narrowed by them.
+
+![The map of failed logins: Brazil is picked, and its addresses are listed under the map, each with Known good and Report buttons](docs/images/map-attacks.png)
+
+- **Click a country**, on the map or in the table beside it, and its addresses are
+  listed underneath, the most active first, with a link to [all your logs say of
+  each](#everything-about-one-client). It is the filter **Country** on the dashboard
+  too: **On the dashboard** goes there with it. Click it again to take it back.
+- **An outline** marks what changed on the period the dashboard [compares
+  with](#the-browser-ui): a solid one is a country that is new, a dashed one is *well
+  up*, with at least twice as many as then. A country counts when it has at least 10
+  more than before (3 for clients and users, one for suspicious clients), and when
+  your traffic grew everywhere, it has to have grown twice as much as the other
+  countries did. The names are under the map, and
+  the table has the change for each country. If the logs begin in the middle of
+  that earlier period, nothing is marked, and it says so.
+- **Zoom** with **+** and **−**, or with `Ctrl/⌘` and the wheel over the map (a pinch on a
+  trackpad), and drag to move it. Small countries such as Singapore have a dot.
+- **Map** on the dashboard's **Countries** panel leads here, and a link
+  (`#map&country=BR&layer=logins`) opens it as it was.
+
+**Nothing leaves your machine for it**: the outlines come with local-athena, and the
+country of an address is looked up in the database file on it. GeoIP is mostly
+right about the country, and says where a network is: with a VPN, a proxy or a cloud
+in between, that isn't where the person is. There are no cities on the map,
+because GeoIP is often wrong about those. The borders are those of the country codes
+GeoIP data goes by (ISO 3166), no opinion on them.
+
+Attackers in the [sample logs](#try-it-without-aws) have addresses set aside for
+documentation, which are in no country, so they are all under *Private or unknown*;
+**Blocked by the WAF** has countries, as WAF's log names one itself.
 
 ### Fake crawlers and cloud addresses
 
@@ -7443,7 +7503,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--slo` | | an objective, e.g. `availability=99.9%`, `latency=p95<500ms/7d` for another kind of log, `nlb availability=99.9%`, or for [a part of one](#objectives-for-a-part-of-the-logs), `cloudwatch function=checkout availability=99%`: error budget on the dashboard, burn-rate alerts with `--follow`, `check` and `backtest` (see [Objectives](#objectives-and-error-budgets)); repeatable or comma-separated |
 | `--notify` | | with `--alert` or `--digest`, also send alerts here: a Slack, Teams or Discord webhook, JSON to any other HTTPS URL, `pagerduty:KEY`, `opsgenie:KEY`, or `email:ADDRESS`; `env:NAME` reads the URL or key from a variable (see [Sending alerts](#sending-alerts-slack-teams-discord-pagerduty-opsgenie-email-or-a-webhook)); repeatable |
 | `--follow`, `--follow-every` | off, `1m` | keep checking for new logs and import them (web UI only; see [Following new logs](#following-new-logs)); an `s3://` source's `?queue=` has them fetched as they land |
-| `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions and panels; `off` to disable |
+| `--geoip` | `--cache-dir/geoip`, if `geoip download` filled it | `.mmdb` files or folders, comma-separated, for the geo functions, the panels and [the map](#the-map); `off` to disable |
 | `--ipranges` | `--cache-dir/ipranges`, if `ipranges download` filled it | a folder of IP range lists, for spotting fake crawlers, labelling cloud addresses and Tor exits and flagging [known-bad clients](#known-bad-addresses-and-tor-exits) and [servers of yours that connect to such addresses](#your-servers-and-known-bad-addresses); `off` to disable |
 | `--login-paths` | | more paths logins are sent to, comma-separated, each exact or ending in `*` for the paths under it, for the [login abuse](#attacks-logins-and-secrets-in-urls) panel and the `logins` and `guessed` alert rules |
 | `--trap-paths` | | [paths nobody would open](#trap-paths), comma-separated, each exact or ending in `*` for the paths under it: whoever asks for one is a suspicious client, with a panel and the `traps` alert rule |
@@ -8013,7 +8073,8 @@ the embedded UI in `static/`), `internal/repl`, `internal/sample`,
 (User-Agent parsing with ua-parser's bundled rules), `internal/report` (the
 `report` command: the UI's own script, run without a browser on the small
 stand-in for one in `dom.js`, so a page change that uses something new of the
-browser's may need it there too; its tests say so).
+browser's may need it there too; its tests say so). `scripts/worldmap` makes the
+outlines on [the map](#the-map) from Natural Earth's.
 
 ### Releases
 
@@ -8083,6 +8144,7 @@ What it's built from keeps its own license:
 | ua-parser's rules, bundled in `internal/useragent` | Apache License 2.0 (`LICENSE-uap-core`) |
 | DuckDB and the Go modules it links (see `go.mod`) | MIT, BSD, ISC or Apache License 2.0, each its own |
 | The US Census Bureau's lists of names of 1990, part of `internal/people` | in the public domain |
+| The outlines of the countries on the map, from [Natural Earth](https://www.naturalearthdata.com) | in the public domain |
 | DB-IP's geolocation data, which `geoip download` fetches (not bundled) | CC BY 4.0 |
 
 All of these can be combined with GPLv3.

@@ -1275,6 +1275,75 @@ h3 > .swatch { margin-right: 6px; vertical-align: baseline; }
 .client-mix { columns: 1; }
 .client-mix .kv { grid-template-columns: calc(110px * var(--ts)) minmax(0, 1fr); }
 
+/* ------------------------------------------------------------------ map
+   Shades of one colour, more of it standing out more from the page: darker
+   in light colours and lighter in dark ones. Traffic is in the page's own
+   colour, and what went wrong and attacks in that of the errors. */
+.dash { --mq0: light-dark(#eceef3, #262b36); --mq-line: light-dark(#ffffff, #171a21);
+  --mq1: light-dark(#d3cdf8, #3b3670); --mq2: light-dark(#aea5f0, #544b9c); --mq3: light-dark(#877ae4, #7468ca); --mq4: light-dark(#5f50cb, #9d93f2); --mq5: light-dark(#392d92, #d0cbff); }
+.dash, .tip {
+  --bq1: light-dark(#f9d2d9, #58293a); --bq2: light-dark(#f0a3b1, #843b52); --bq3: light-dark(#de7086, #b4506b); --bq4: light-dark(#bd3a56, #e57790); --bq5: light-dark(#821a32, #ffbcc8); }
+.tip { --mq1: light-dark(#d3cdf8, #3b3670); --mq2: light-dark(#aea5f0, #544b9c); --mq3: light-dark(#877ae4, #7468ca); --mq4: light-dark(#5f50cb, #9d93f2); --mq5: light-dark(#392d92, #d0cbff); }
+#view-dashboard.on-map #dash-progress, #view-dashboard:not(.on-map) #map-progress { display: none; }
+#map-layers { margin-left: -10px; }
+.secs button:disabled { opacity: .5; cursor: default; }
+.secs button.apart { margin-left: 13px; position: relative; }
+.secs button.apart::before { content: ""; position: absolute; left: -7px; top: 9px; bottom: 9px; border-left: 1px solid var(--border-2); }
+#map-body.loading .map-main { opacity: .55; }
+.map-note { margin: 0; padding: 12px 16px; font-size: calc(14px * var(--ts)); line-height: 1.5; max-width: 90ch; }
+.map-note code { font-family: var(--mono); font-size: .93em; }
+.map-main { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(calc(300px * var(--ts)), 1fr); gap: var(--gap); }
+.map-tools { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+.map-tools .btn:disabled { opacity: .4; }
+.map-box { padding: 8px 16px 0; }
+.world { display: block; width: 100%; height: auto; aspect-ratio: 10000 / 4335; touch-action: pan-y; }
+.world.zoomed { cursor: grab; touch-action: none; }
+.world.dragged, .world.dragged * { cursor: grabbing !important; }
+.world .land { fill: var(--mq0); fill-rule: evenodd; stroke: var(--mq-line); stroke-width: .6px; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.world .dot { stroke: var(--mq-line); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.world .q { cursor: pointer; }
+.world .q1 { fill: var(--mq1); } .world .q2 { fill: var(--mq2); } .world .q3 { fill: var(--mq3); } .world .q4 { fill: var(--mq4); } .world .q5 { fill: var(--mq5); }
+.world.bad .q1 { fill: var(--bq1); } .world.bad .q2 { fill: var(--bq2); } .world.bad .q3 { fill: var(--bq3); } .world.bad .q4 { fill: var(--bq4); } .world.bad .q5 { fill: var(--bq5); }
+.world .q:hover { stroke: var(--text); stroke-width: 1.2px; }
+.world .marks { fill: none; stroke-linejoin: round; pointer-events: none; }
+.world .marks path { vector-effect: non-scaling-stroke; }
+.world .edge { stroke: var(--panel); stroke-width: 3.6px; }
+.world .line { stroke: var(--text); stroke-width: 1.4px; }
+.world .line.up { stroke-dasharray: 3 2; }
+.world .edge.picked { stroke-width: 5px; } .world .line.picked { stroke-width: 2.4px; }
+.world .dot:is(.new, .up, .picked) { stroke: var(--text); stroke-width: 1.4px; }
+.world .dot.up { stroke-dasharray: 3 2; } .world .dot.picked { stroke-width: 2.4px; stroke-dasharray: none; }
+.world.has-pick :is(.land, .dot):not(.picked), .world.has-pick .marks :not(.picked) { opacity: .5; }
+.mq { background: var(--mq0); }
+.mq1 { background: var(--mq1) !important; } .mq2 { background: var(--mq2) !important; } .mq3 { background: var(--mq3) !important; } .mq4 { background: var(--mq4) !important; } .mq5 { background: var(--mq5) !important; }
+.mq1.bad { background: var(--bq1) !important; } .mq2.bad { background: var(--bq2) !important; } .mq3.bad { background: var(--bq3) !important; } .mq4.bad { background: var(--bq4) !important; } .mq5.bad { background: var(--bq5) !important; }
+.tip i.blank { visibility: hidden; }
+.map-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 10px 16px 0; color: var(--muted); font-size: calc(12.5px * var(--ts)); }
+.map-legend .lg i { width: 14px; height: 11px; }
+.map-legend .mark { background: none; border: 1.6px solid var(--text); }
+.map-legend .mark.up { border-style: dashed; }
+.map-legend .lg:has(.mark.new) { margin-left: 8px; }
+.map-unit { font-weight: 600; }
+.map-news { padding: 10px 16px 0; font-size: calc(13.5px * var(--ts)); line-height: 1.6; }
+.map-news p { margin: 0; }
+.map-panel .panel-credit { padding-top: 10px; margin-top: auto; }
+.linkish { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+.linkish:hover { text-decoration: underline; }
+/* The table is as high as the map, and scrolls. */
+.map-list .panel-head .panel-tools { margin-left: auto; }
+.map-count { margin-left: 7px; color: var(--muted); font-size: calc(13px * var(--ts)); }
+.map-list .mini-wrap { flex: 1 1 0; min-height: calc(240px * var(--ts)); overflow: auto; }
+.map-list .mini th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.map-list .mini tbody tr.active td { cursor: pointer; }
+.map-list .mini tbody tr.active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.map-list .name-btn { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-family: var(--sans); font-size: calc(13px * var(--ts)); text-align: left; cursor: pointer; white-space: normal; }
+.map-list .mini :is(th, td) { padding-left: 6px; padding-right: 6px; }
+.map-list .mini :is(th, td):first-child { width: 46%; padding-left: 16px; }
+.map-list .mini :is(th, td):last-child { padding-right: 16px; }
+.map-list td.muted { color: var(--muted); }
+.map-tag { display: inline-block; padding: 0 6px; border-radius: 4px; border: 1.5px solid var(--text); color: var(--text); font-weight: 600; line-height: 1.35; }
+.map-tag.up { border-style: dashed; }
+
 /* ----------------------------------------------------------- on a phone
    Last, so that it wins. The title keeps the first row, with what is always
    there; the rest of the view's controls go under it. */
@@ -1298,6 +1367,9 @@ h3 > .swatch { margin-right: 6px; vertical-align: baseline; }
   .panel-head h3 { max-width: calc(100% - 40px); }
   .panel-tools { flex-wrap: wrap; }
   .mini-wrap.tight td.act:last-child { position: static; box-shadow: none; }
+  .map-main { grid-template-columns: minmax(0, 1fr); }
+  .map-list .mini-wrap { flex: none; max-height: calc(420px * var(--ts)); min-height: 0; }
+  .map-box { padding: 8px 8px 0; }
 }
 /* The list of tables over the editor, not beside it. */
 @container page (width <= 46em) {

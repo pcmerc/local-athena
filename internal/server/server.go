@@ -257,6 +257,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("GET /boot.js", s.asset("static/boot.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /style.css", s.asset("static/style.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /favicon.svg", s.asset("static/favicon.svg", "image/svg+xml"))
+	mux.HandleFunc("GET /world.json", s.asset("static/world.json", "application/json"))
 	mux.HandleFunc("GET /api/info", s.api(anyone, s.info))
 	mux.HandleFunc("GET /api/page-key", s.api(anyone, s.pageKey))
 	mux.HandleFunc("GET /api/schema", s.api(anyone, s.schema))
@@ -303,6 +304,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/trace", s.api(anyone, s.trace))
 	mux.HandleFunc("POST /api/client", s.api(anyone, s.client))
 	mux.HandleFunc("POST /api/user", s.api(anyone, s.user))
+	mux.HandleFunc("POST /api/map", s.api(anyone, s.clientMap))
 	mux.HandleFunc("POST /api/digest", s.api(anyone, s.digest))
 	mux.HandleFunc("POST /api/whois", s.api(canWhois, s.whoisLookup))
 	mux.HandleFunc("POST /api/abuseipdb", s.api(canWhois, s.abuseLookup))
@@ -1755,6 +1757,30 @@ func (s *Server) user(r *http.Request) (any, error) {
 	out, err := s.Engine.UserView(ctx, req)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
 		return nil, &apiError{http.StatusRequestTimeout, "looking it up took too long: give a shorter range", "timeout"}
+	}
+	return out, err
+}
+
+// clientMap is where the clients of a log are, by country.
+func (s *Server) clientMap(r *http.Request) (any, error) {
+	var req engine.MapRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c := callerOf(r)
+	done, err := s.startQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), c)
+	defer cancel()
+	out, err := s.Engine.ClientMap(ctx, req)
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil:
+		return nil, &apiError{http.StatusRequestTimeout, "drawing the map took too long: pick a shorter range", "timeout"}
+	case errors.Is(err, engine.ErrNoMap), errors.Is(err, engine.ErrNoDashboard):
+		return nil, &apiError{http.StatusBadRequest, engine.ErrNoMap.Error(), "no_map"}
 	}
 	return out, err
 }

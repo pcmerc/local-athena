@@ -1440,6 +1440,52 @@ func TestClientAPI(t *testing.T) {
 	}
 }
 
+func TestMapAPI(t *testing.T) {
+	// Without a GeoIP database the map says what it takes.
+	s, ts := setup(t)
+	code, out := do(t, ts, "POST", "/api/map", s.Token, `{"table":"alb_logs","last":86400,"layer":"clients"}`)
+	if code != 200 || out["table"] != "alb_logs" || out["countries"] != nil {
+		t.Fatalf("%d %v", code, out)
+	}
+	l := out["layers"].([]any)[0].(map[string]any)
+	if l["need"] != "geoip" || !strings.Contains(fmt.Sprint(l["missing"]), "geoip download") {
+		t.Errorf("layer: %v", l)
+	}
+	if code, out := do(t, ts, "POST", "/api/map", s.Token, `{"filter":{"country":"x' OR 1=1"}}`); code != 400 {
+		t.Errorf("bad country: %d %v", code, out)
+	}
+	if code, _ := do(t, ts, "POST", "/api/map", "", `{}`); code != 403 {
+		t.Errorf("no token: %d", code)
+	}
+	// The outlines are the same for everyone, and say nothing of the logs.
+	res, err := http.Get(ts.URL + "/world.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var world struct {
+		W, H int
+		Land map[string]struct {
+			D string
+			P [2]int
+		}
+	}
+	if err := json.NewDecoder(res.Body).Decode(&world); err != nil || world.W == 0 || world.H == 0 || res.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("world.json: %v, %d by %d, %s", err, world.W, world.H, res.Header.Get("Content-Type"))
+	}
+	path := regexp.MustCompile(`^[mlz0-9 -]*$`)
+	for _, c := range []string{"US", "DE", "BR", "SG", "GF", "TW", "XK", "HK", "GI"} {
+		if _, ok := world.Land[c]; !ok {
+			t.Errorf("the map has no %s", c)
+		}
+	}
+	for c, l := range world.Land {
+		if !path.MatchString(l.D) || l.P[0] < 0 || l.P[0] > world.W || l.P[1] < 0 || l.P[1] > world.H {
+			t.Errorf("%s: at %v, %.60s", c, l.P, l.D)
+		}
+	}
+}
+
 func TestUserAPI(t *testing.T) {
 	// Logs of a load balancer alone name nobody.
 	s, ts := setup(t)

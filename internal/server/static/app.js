@@ -404,6 +404,7 @@
     traceStale = true;
     digestStale = true;
     if (view === "dashboard" && !dashCtrl) loadDashboard(true);
+    else if (view === "map" && !mapCtrl) loadMap(true);
     else if (view === "trace" && traceReq && !traceCtrl) loadTrace();
     else if (view === "digest" && !digestCtrl) loadDigest();
     if (peek && !peek.data && !peek.ctrl) loadPeek();
@@ -504,12 +505,12 @@
   // A dashboard link with its filters and events' labels redacted. A
   // client's, target's or user agent's label opens the same dashboard here,
   // where the key is.
-  async function redactedLink(s, marks) {
+  async function redactedLink(s, marks, layer = null) {
     const keys = LINK_FILTERS.filter((k) => s.filter[k]);
     const vals = await redactItems([...keys.map((k) => ({ filter: k, value: String(s.filter[k]) })), ...marks.map((m) => ({ value: m.label }))]);
     const filter = {};
     keys.forEach((k, i) => (filter[k] = vals[i]));
-    return dashLink({ ...s, filter }, marks.map((m, i) => ({ ...m, label: cap(vals[keys.length + i], 200) })));
+    return dashLink({ ...s, filter }, marks.map((m, i) => ({ ...m, label: cap(vals[keys.length + i], 200) })), layer);
   }
   // redactAs marks a chart's text as standing for value, of a column like
   // col, cut to max characters: a redacted copy redacts the whole value,
@@ -700,11 +701,11 @@
   }
   // renderTitle says whose dashboard is on show, on top and on the left.
   function renderTitle() {
-    const table = dash.table || (dashData && dashData.table) || "", t = logTables().find((x) => x.table === table);
-    $("dash-title").textContent = table ? logName(table) : "Dashboard";
+    const table = view === "map" && mapData && mapData.note ? mapData.table : dash.table || (onShow() && onShow().table) || "", t = logTables().find((x) => x.table === table);
+    $("dash-title").textContent = table ? logName(table) : view === "map" ? "Map" : "Dashboard";
     $("title-pick").title = t ? `${t.title} (${table})` : table;
     for (const b of $("nav-logs").querySelectorAll(".log-btn")) {
-      const on = view === "dashboard" && b.dataset.table === table;
+      const on = (view === "dashboard" || view === "map") && b.dataset.table === table;
       b.classList.toggle("active", on);
       if (on) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
     }
@@ -783,7 +784,11 @@
     tb.title = noTrace ? "Traces follow requests (ALB, Classic ELB, CloudFront, S3 access, Nginx/Apache, API Gateway, VPC Lattice, HAProxy, Envoy, Traefik, Cloudflare and WAF logs) and the CloudWatch Logs lines about them. These logs are for SQL." : "";
     const gb = document.querySelector('.view-btn[data-view="digest"]');
     gb.disabled = noDashboard;
-    if ((noDashboard && (view === "dashboard" || view === "digest")) || (noTrace && view === "trace")) setView(view);
+    noMap = tables.length > 0 && !tables.some((t) => t.map);
+    const mb = document.querySelector('.view-btn[data-view="map"]');
+    mb.disabled = noMap;
+    mb.title = noMap ? "None of these logs has addresses of clients to put on a map" : "Where the clients and the attackers are, by country";
+    if ((noDashboard && (view === "dashboard" || view === "digest")) || (noTrace && view === "trace") || (noMap && view === "map")) setView(view);
     add("rows", fmtInt(s.rows), "",
       tables.map((t) => `${t.table}: ${fmtInt(t.rows)} rows from ${fmtInt(t.files)} files (${t.title})`).join("\n"));
     add("files", fmtInt(s.files));
@@ -2145,6 +2150,7 @@ format('{}: {}', a, b): text with values put in`;
       await Promise.all([loadInfo(), loadSchema()]);
       dashStale = true;
       if (view === "dashboard") loadDashboard();
+      else if (view === "map") loadMap();
       flash(b, s.files_loaded_now ? `+${fmtInt(s.files_loaded_now)} files` : "No new files");
     } catch (e) {
       alert("Reload failed:\n" + e.message);
@@ -2430,16 +2436,16 @@ format('{}: {}', a, b): text with values put in`;
   function catchUpDashboard() {
     clearTimeout(autoTimer);
     autoTimer = null;
-    const every = autoEvery();
-    if (!dashStale || view !== "dashboard" || every < 0 || !followsNewest() || dashCtrl || dashBusy()) return;
+    const every = autoEvery(), onMap = view === "map";
+    if (!(onMap ? mapGen !== dataGen : dashStale && view === "dashboard") || every < 0 || !followsNewest() || (onMap ? mapCtrl : dashCtrl) || dashBusy()) return;
     // At most every so often: wait out the rest of the time since the last
     // load, then look again.
-    const wait = every * 1000 - (Date.now() - lastDashLoad);
+    const wait = every * 1000 - (Date.now() - (onMap ? lastMapLoad : lastDashLoad));
     if (every > 0 && wait > 0) {
       autoTimer = setTimeout(catchUpDashboard, wait + 50);
       return;
     }
-    loadDashboard(true);
+    if (onMap) loadMap(true); else loadDashboard(true);
   }
 
   // ----------------------------------------------------------- dashboard
@@ -2467,7 +2473,7 @@ format('{}: {}', a, b): text with values put in`;
   // The dashboard's words for the table on show (a load balancer, a bucket, ...).
   const DEFAULT_LABELS = { group: "Load balancer", group_all: "All load balancers", target: "Target", targets: "Targets",
     targets_hint: "", own_5xx: "", latency: "target time", latency_chart: "Target response time" };
-  const L = () => (dashData && dashData.labels) || DEFAULT_LABELS;
+  const L = () => (onShow() && onShow().labels) || DEFAULT_LABELS;
   const FILTER_LABELS = { path: "Path", client_ip: "Client", user_agent: "User agent", ua_kind: "Kind of client", status: "Status", country: "Country", asn: "Network", listed: "Listed as", tls: "TLS", source: "Source", latency: "Response time",
     action: "Action", rule: "Rule", label: "Label", host: "Host", dest: "Destination", port: "Port", protocol: "Protocol", interface: "Interface",
     domain: "Domain", rcode: "Response code", qtype: "Record type", listener: "Listener",
@@ -2480,7 +2486,7 @@ format('{}: {}', a, b): text with values put in`;
   const BOARD_FILTER_LABELS = { vpc: { label: "Pod label" }, "alb-conn": { actor: "Client certificate", port: "Listener port" }, "alb-health": { error: "Reason" }, tgw: { error: "Reason" },
     guardduty: { event: "Finding type", service: "Resource type", level: "Severity", action: "Activity" },
     securityhub: { event: "Finding type", service: "Resource type", level: "Severity", kind: "Kind of finding" } };
-  const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : (dashData && BOARD_FILTER_LABELS[dashData.kind] || {})[k] || FILTER_LABELS[k] || k;
+  const filterLabel = (k) => k === "group" ? L().group : k === "target" ? L().target : (onShow() && BOARD_FILTER_LABELS[onShow().kind] || {})[k] || FILTER_LABELS[k] || k;
   // A filter's value for people: a response-time range reads as times.
   const filterValue = (k, v) => {
     if (k === "listed") return LISTED_NAMES[String(v).toLowerCase()] || v;
@@ -2533,8 +2539,9 @@ format('{}: {}', a, b): text with values put in`;
   };
   // marks: events to show on the charts, [{time: Date, label}], as
   // mark=<time>~<label> (at most LINK_MARKS of them).
-  function dashLink(s, marks = []) {
-    const parts = ["dashboard"];
+  // layer: a link to the map, by what it shows ("" for the log's first).
+  function dashLink(s, marks = [], layer = null) {
+    const parts = [layer == null ? "dashboard" : "map"];
     if (s.table) parts.push("table=" + linkEnc(s.table));
     if (s.last) parts.push("last=" + s.last);
     else if (s.from && s.to) parts.push("from=" + linkTime(s.from), "to=" + linkTime(s.to));
@@ -2543,10 +2550,13 @@ format('{}: {}', a, b): text with values put in`;
     if (s.side) parts.push("side=" + linkEnc(s.side));
     if (s.deploy) parts.push("deploy=" + linkTime(s.deploy), ...(s.dwin ? ["dwin=" + s.dwin] : []));
     if (s.xfrom && s.xto) parts.push("xfrom=" + linkTime(s.xfrom), "xto=" + linkTime(s.xto));
+    if (layer) parts.push("layer=" + layer);
     for (const m of marks.slice(-LINK_MARKS)) parts.push("mark=" + linkEnc(linkTime(m.time) + "~" + m.label));
     return "#" + parts.join("&");
   }
   const LINK_MARKS = 20;
+  // What the map shows, by the engine's name for it.
+  const cleanLayer = (v) => typeof v === "string" && /^[a-z0-9_]{1,24}$/.test(v) ? v : "";
   // An event's label as one line of plain text, as the server keeps them:
   // no control or bidi characters, at most 200 characters.
   const cleanLabel = (s) => String(s).replace(/[\p{Cc}\p{Zl}\p{Zp}\u200e\u200f\u202a-\u202e\u2066-\u2069\s]+/gu, " ").trim();
@@ -2574,7 +2584,7 @@ format('{}: {}', a, b): text with values put in`;
     if (p.has("digest")) return { view: "digest", digest: cleanDigest({ day: get("day"), table: get("table"), tz: cleanZone(get("tz")) || (get("day") ? "UTC" : "") }) };
     if (p.has("report")) return { view: "report", report: cleanReport(get("report")) };
     if (p.has("reports")) return { view: "report", report: "", list: true };
-    if (!p.has("dashboard")) return null;
+    if (!p.has("dashboard") && !p.has("map")) return null;
     const s = { ...DASH_DEFAULT, filter: {} };
     s.table = get("table");
     const last = get("last");
@@ -2592,7 +2602,7 @@ format('{}: {}', a, b): text with values put in`;
     s.deploy = cleanDeploy(get("deploy"));
     s.dwin = s.deploy ? cleanDwin(get("dwin")) : 0;
     [s.xfrom, s.xto] = cleanStretch(get("xfrom"), get("xto"));
-    return { view: "dashboard", dash: s, marks: readMarks(p) };
+    return p.has("map") ? { view: "map", dash: s, layer: cleanLayer(get("layer")) } : { view: "dashboard", dash: s, marks: readMarks(p) };
   }
 
   // A request to trace: { table, id, time, client }. Links and stored state
@@ -2708,9 +2718,15 @@ format('{}: {}', a, b): text with values put in`;
   // Events that came in a link and are not saved here: shown on the charts
   // (greyed) and kept in the address bar until saved.
   let linkMarks = startLink && startLink.marks ? startLink.marks : [];
-  let noDashboard = false;
+  let noDashboard = false, noMap = false;
   let dashHistory = [];
   let dashData = null;
+  // The map has the dashboard's range and filters, and its own answer.
+  // mapKeys are what that was asked with, as it was and as it came out;
+  // mapPeople is whose addresses it lists, and by what.
+  let mapLayer = startLink && startLink.view === "map" ? startLink.layer : cleanLayer(store.get("mapLayer", ""));
+  let mapData = null, mapKeys = [], mapPeople = "", mapCtrl = null, mapGen = -1, lastMapLoad = 0;
+  const onShow = () => (view === "map" ? mapData : dashData);
   let dashCtrl = null;
   let dashStale = true;
   let hoverI = -1;
@@ -2719,7 +2735,7 @@ format('{}: {}', a, b): text with values put in`;
   // writeLink puts the current view in the address bar, without adding to
   // the browser's history (Back in the dashboard steps through that).
   const viewLink = () => view === "sql" ? "#sql" : view === "trace" ? traceLink(traceReq) : view === "client" ? clientLink(clientReq) : view === "digest" ? digestLink(digestReq) :
-    view === "report" ? (reportReq || reportLinked ? "#report=" + reportReq : "#reports") : dashLink(dash, linkMarks);
+    view === "report" ? (reportReq || reportLinked ? "#report=" + reportReq : "#reports") : view === "map" ? dashLink(dash, [], mapLayer) : dashLink(dash, linkMarks);
   const writeLink = () => showLink(viewLink());
   // A link pasted into the address bar of an open page.
   window.addEventListener("hashchange", (e) => {
@@ -2742,7 +2758,8 @@ format('{}: {}', a, b): text with values put in`;
       linkMarks = link.marks;
       if (dashData && view === "dashboard") { renderCharts(); renderEvents(); }
     }
-    if (link.dash && JSON.stringify(link.dash) !== JSON.stringify(dash) && !noDashboard) setDash(link.dash);
+    if (link.view === "map" && link.layer !== mapLayer) { mapLayer = link.layer; store.set("mapLayer", mapLayer); }
+    if (link.dash && JSON.stringify(link.dash) !== JSON.stringify(dash) && !noDashboard) setDash(link.dash, link.view);
     if (link.view === "trace" && JSON.stringify(link.trace) !== JSON.stringify(traceReq)) {
       traceReq = link.trace;
       if (traceReq) store.set("trace", traceReq);
@@ -2770,12 +2787,12 @@ format('{}: {}', a, b): text with values put in`;
   // Copy link: the exact time range on show, so the link shows the same
   // minutes later on and to someone with more recent logs.
   $("dash-link").addEventListener("click", async () => {
-    const d = dashData && !dashCtrl ? dashData : null;
-    const s = d ? { ...dash, table: d.table, last: 0, from: parseTs(d.from).toISOString(), to: parseTs(d.to).toISOString() } : dash;
-    const marks = d ? currentMarks().filter((m) => !m.detected) : linkMarks;
+    const onMap = view === "map", d = (onMap ? mapCtrl : dashCtrl) ? null : onShow();
+    const s = d ? { ...(onMap ? mapDash() : dash), table: d.table, last: 0, from: parseTs(d.from).toISOString(), to: parseTs(d.to).toISOString() } : dash;
+    const marks = onMap ? [] : d ? currentMarks().filter((m) => !m.detected) : linkMarks, layer = onMap ? mapLayer : null;
     let url;
     try {
-      url = location.origin + location.pathname + (redactOn ? await redactedLink(s, marks) : dashLink(s, marks));
+      url = location.origin + location.pathname + (redactOn ? await redactedLink(s, marks, layer) : dashLink(s, marks, layer));
     } catch (err) {
       return flash($("dash-link"), "Not redacted: not copied");
     }
@@ -3659,12 +3676,25 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return "`" + t.replace(/(\\*)\|/g, (_, run) => run + (run.length % 2 ? "\\\\|" : "\\|")) + "`";
   };
 
-  function setDash(next) {
+  // to: the view that shows it, the dashboard or the map.
+  function setDash(next, to = view) {
     dashHistory.push(JSON.parse(JSON.stringify(dash)));
     if (dashHistory.length > 50) dashHistory.shift();
     dash = Object.assign({}, DASH_DEFAULT, next);
     saveDash();
-    loadDashboard();
+    loadShown(to);
+  }
+  // reloadShown is for after something they both go by has changed: what the
+  // allowlist covers, say.
+  function reloadShown() {
+    mapGen = -1;
+    if (view === "map") { dashStale = true; loadMap(true); } else loadDashboard(true);
+  }
+  function loadShown(to = view) {
+    if (to !== "map") return loadDashboard();
+    dashStale = true;
+    if (dashCtrl) dashCtrl.abort(); // of another range by now
+    loadMap();
   }
   function zoomTo(from, to) {
     setDash({ ...dash, last: 0, from: from.toISOString(), to: to.toISOString() });
@@ -3677,7 +3707,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (!dashHistory.length) return;
     dash = dashHistory.pop();
     saveDash();
-    loadDashboard();
+    loadShown();
   });
   $("dash-presets").addEventListener("click", (e) => {
     const b = e.target.closest("button");
@@ -3756,7 +3786,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const v = e.target.value;
     if (v !== "custom") return setDash({ ...dash, compare: v === "previous" ? "" : v });
     // Start from the period shown now, for the person to move.
-    const start = dashData ? parseTs(dashData.compare_from) : new Date(Date.now() - 86400000);
+    const start = onShow() ? parseTs(onShow().compare_from) : new Date(Date.now() - 86400000);
     $("dash-compare-from").classList.remove("hidden");
     setDash({ ...dash, compare: new Date(Math.floor(start / 60000) * 60000).toISOString() });
     $("dash-compare-from").focus();
@@ -3831,8 +3861,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   function renderDashControls() {
     $("dash-back").disabled = !dashHistory.length;
-    const d = dashData;
-    const httpDash = !!d && (!d.kind || d.kind === "http");
+    const d = onShow();
+    const httpDash = !!dashData && (!dashData.kind || dashData.kind === "http");
     btBtn.classList.toggle("hidden", !httpDash && !btBoard());
     $("dash-replay").classList.toggle("hidden", !httpDash || !can("sql"));
     if (!httpDash && !btBoard()) closeBT(false);
@@ -3911,10 +3941,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // How the figures name the period they are compared with.
   function compareName(d = dashData, long = false) {
     const c = d ? d.compare : "previous";
-    if (c === "day") return long ? `the same ${spanOf()} a day earlier` : "vs a day earlier";
-    if (c === "week") return long ? `the same ${spanOf()} a week earlier` : "vs a week earlier";
-    if (c === "custom") return long ? `the ${spanOf()} from ${fmtWhen(parseTs(d.compare_from), true)} UTC` : `vs ${fmtWhen(parseTs(d.compare_from), true)}`;
-    return long ? `the previous ${spanOf()}` : "vs before";
+    if (c === "day") return long ? `the same ${spanOf(d)} a day earlier` : "vs a day earlier";
+    if (c === "week") return long ? `the same ${spanOf(d)} a week earlier` : "vs a week earlier";
+    if (c === "custom") return long ? `the ${spanOf(d)} from ${fmtWhen(parseTs(d.compare_from), true)} UTC` : `vs ${fmtWhen(parseTs(d.compare_from), true)}`;
+    return long ? `the previous ${spanOf(d)}` : "vs before";
   }
 
   function renderDashboard() {
@@ -4854,7 +4884,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     g.asn && `AS${g.asn}${g.org ? " " + g.org : ""}`].filter(Boolean).join(" · ") || "location unknown";
 
   // "30 min", "day", "3 days": the range's length, after "the previous".
-  const spanOf = () => fmtSpan((parseTs(dashData.to) - parseTs(dashData.from)) / 1000).replace(/^1 day$/, "day");
+  const spanOf = (d = dashData) => fmtSpan((parseTs(d.to) - parseTs(d.from)) / 1000).replace(/^1 day$/, "day");
 
   // A dashboard's panels go in sections, to jump to and to fold: each is an
   // id, a name and the panels in it, in order. "top" has no heading: it goes
@@ -4966,7 +4996,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     tighten(list);
   }
   // The other views' tables, as they are filled and as the window changes.
-  for (const id of ["trace-body", "client-body", "digest-body", "peek-body"]) {
+  for (const id of ["trace-body", "client-body", "digest-body", "peek-body", "map-list", "map-where"]) {
     let width = 0;
     const again = () => { width = $(id).clientWidth; if (width) tighten($(id)); };
     new MutationObserver(again).observe($(id), { childList: true });
@@ -5116,15 +5146,15 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     onclick: () => { setView("sql"); openSql(sql, name, true); } }, icon("code"), "SQL");
   // panelCard is p's card: its rows, why it failed, or that it is on its
   // way. null: the dashboard has no such panel.
-  function panelCard(p) {
-    const panel = dashData.panels[p.id];
+  function panelCard(p, data = dashData) {
+    const panel = data.panels[p.id];
     const title = typeof p.title === "function" ? p.title() : p.title;
     const about = infoFor(p.id, title, withNote((typeof p.hint === "function" ? p.hint() : p.hint) || "", panel && panel.approx && LIST_APPROX_NOTE) || "");
     const cls = p.trace || p.wide || p.latest ? "panel wide" : "panel";
-    const failed = dashData.panel_errors && dashData.panel_errors[p.id];
+    const failed = data.panel_errors && data.panel_errors[p.id];
     const head = (...tools) => el("div", { class: "panel-head" }, el("h3", { text: title }), about.button, ...tools);
     if (!panel) {
-      if (failed == null && !(dashData.pending || []).includes(p.id)) {
+      if (failed == null && !(data.pending || []).includes(p.id)) {
         // absent: why a panel the engine left out isn't there, if it says.
         const why = p.absent && p.absent();
         return why ? el("section", { class: cls + " none", "data-panel": p.id }, head(el("div", { class: "panel-empty", text: why })), about.hint) : null;
@@ -5133,7 +5163,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         failed == null ? el("div", { class: "panel-empty", text: "Loading…" }) : el("div", { class: "panel-error", role: "alert", text: "This list failed: " + sentence(failed) }));
     }
     const res = panel.result;
-    const acts = [p.action || []].flat().filter((a) => (res.rows.length || a.always) && (!a.when || a.when())).map((a) =>
+    const acts = [p.id === "countries" && !noMap ? MAP_IT : [], p.action || []].flat().filter((a) => (res.rows.length || a.always) && (!a.when || a.when())).map((a) =>
       el("button", { type: "button", class: "btn ghost small", text: a.text, title: a.title, onclick: a.onclick }));
     const tools = el("span", { class: "panel-tools" }, ...acts, sqlButton(panel.sql, title, "Open this panel's query in the SQL editor"));
     const note = p.note && p.note();
@@ -5223,7 +5253,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (whoisCol) {
         // CloudTrail names an AWS service where it made the call: no address.
         const ip = p.ip ? String(p.ip(res, r) || "") : key === "client_ip" && value != null && value !== "" && !/\.amazonaws\.com$|^AWS Internal$/.test(value) ? String(value) : "";
-        tr.append(el("td", { class: "act" }, ...(p.users ? p.users(res, r).map((u) => userButton(u)) : []), ...(ip ? [clientButton(ip), ...lookupButtons(ip), ...(p.id === "suspects" ? reportButtons(ip) : groupNet(p, res, r) ? reportButtons(ip, undefined, undefined, { network: groupNet(p, res, r) }) : [])] : [])));
+        tr.append(el("td", { class: "act" }, ...(p.users ? p.users(res, r).map((u) => userButton(u)) : []), ...(ip ? [clientButton(ip), ...lookupButtons(ip), ...(p.id === "suspects" || p.report ? reportButtons(ip) : groupNet(p, res, r) ? reportButtons(ip, undefined, undefined, { network: groupNet(p, res, r) }) : [])] : [])));
       }
       if (p.mark) p.mark(tr, res, r);
       body.append(tr);
@@ -7024,7 +7054,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       return true;
     };
     const kind = opts.range ? opts.kind || "range" : "all";
-    const shown = dashData && dashData.from && dashData.to ? { from: dashData.from, to: dashData.to } : kind === "range" ? opts.range : null;
+    const on = onShow(), shown = on && on.from && on.to ? { from: on.from, to: on.to } : kind === "range" ? opts.range : null;
     const last = kind === "since" ? opts.range.from : r.reported.length ? r.reported[0].at : "";
     const ranges = { all: null, range: shown, since: last && (kind === "since" ? opts.range : { from: last, to: new Date().toISOString() }) };
     const when = el("select", { "aria-label": "Which of the logs" }, el("option", { value: "all", text: "All of the logs" }),
@@ -7382,7 +7412,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         add.remove();
         why.disabled = days.disabled = true;
         done.textContent = "Close";
-        loadDashboard(true);
+        reloadShown();
       } catch (err) {
         status.className = "panel-error";
         status.textContent = sentence(err.message);
@@ -7514,7 +7544,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       try {
         await api("/api/findings/close", { ...c.body, note: note.value, keep: keep.checked });
         findingDlg.close();
-        loadDashboard(true);
+        reloadShown();
       } catch (err) {
         status.className = "panel-error";
         status.textContent = sentence(err.message);
@@ -7553,7 +7583,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           return;
         }
         await api("/api/findings/reopen", { id });
-        loadDashboard(true);
+        reloadShown();
       } catch (err) {
         b.disabled = false;
         b.textContent = "Couldn't: try again";
@@ -7577,7 +7607,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       try {
         await api("/api/findings/reopen", which.pick().body);
         findingDlg.close();
-        loadDashboard(true);
+        reloadShown();
       } catch (err) {
         status.className = "panel-error";
         status.textContent = sentence(err.message);
@@ -7627,7 +7657,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         status.textContent = `Removing line ${x.line}…`;
         try {
           await api("/api/allowlist/remove", { line: x.line, text: x.text });
-          loadDashboard(true);
+          reloadShown();
           await openAllowReview();
           $("allow-body").querySelector('[role="status"]').textContent = `Line ${x.line} is a comment now: ${x.text}`;
         } catch (e) {
@@ -9931,6 +9961,406 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   reportMenu($("peek-report"), $("peek-report-menu"), () => (!peek || !peek.data || peek.ctrl ? "Still looking" : makeTraceReport(peek.data, peek.req)));
   new ResizeObserver(coverPeek).observe(peekBox);
 
+  // ----------------------------------------------------------------- map
+  // Where the clients are, or the attackers: each country shaded by how much
+  // there is of it, over the dashboard's range and filters, which the two
+  // share. The outlines come with local-athena and GeoIP is looked up by it,
+  // so nobody is asked about anyone. A country's addresses are listed under
+  // the map; the table beside it says the same as the map, to read or to go
+  // through with the keyboard.
+  const MAP_IT = { text: "Map", title: "These on a map of the world", onclick: () => { mapLayer = ""; setView("map"); } };
+  let world = null; // what draws it, once it was asked for
+  // Logs by the names the page has for them, in what the engine says.
+  const logsNamed = (s) => s.replace(/\b[a-z0-9]+(?:_[a-z0-9]+)+\b/g, (t) => logName(t));
+  const mapOn = () => mapData.layers.find((l) => l.id === mapData.layer) || {};
+  // mapDash is the dashboard the map is of: dash, or where that is of a log
+  // without clients the one the engine took, whose filters are others.
+  const mapDash = () => (mapData && mapData.note ? { ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare, table: mapData.table,
+    filter: dash.filter.country ? { country: dash.filter.country } : {} } : dash);
+  const mapPicked = () => String(dash.filter.country || "").toUpperCase();
+
+  const mapAsk = (s) => ({ table: s.table, last: s.last, from: s.from, to: s.to, filter: { ...s.filter, country: "" }, compare: s.compare });
+  // quiet: an auto-refresh, which leaves the status line as it is.
+  async function loadMap(quiet = false) {
+    const ask = mapAsk(dash), key = JSON.stringify(ask), picked = mapPicked();
+    const kept = mapData && mapGen === dataGen && mapKeys.includes(key) ? mapData : null;
+    const layer = kept && (kept.layers.find((l) => l.id === mapLayer && !l.missing) || kept.layers[0]);
+    const whole = !kept || layer.source !== mapOn().source;
+    const people = picked && !(layer && layer.missing) ? picked + " " + (layer ? layer.id : "") : "";
+    const now = JSON.stringify([key, mapLayer, picked]);
+    if (mapCtrl && !mapCtrl.signal.aborted && mapCtrl.ask === now && mapCtrl.gen === dataGen) return; // on its way
+    if (mapCtrl) mapCtrl.abort();
+    mapCtrl = null;
+    if (kept && !whole) {
+      kept.layer = layer.id;
+      if (!picked) { kept.addresses = null; mapPeople = ""; }
+      if (!picked || people === mapPeople) return renderMap();
+      kept.addresses = null;
+    }
+    lastMapLoad = Date.now();
+    const ctrl = (mapCtrl = new AbortController());
+    Object.assign(ctrl, { ask: now, gen: dataGen });
+    $("map-progress").classList.remove("hidden");
+    $("map-progress").classList.add("indeterminate");
+    if (whole) {
+      if (!quiet) $("map-status").textContent = "Loading…";
+      $("map-body").classList.toggle("loading", !quiet);
+      renderDashControls();
+    } else renderMap();
+    let d, failed;
+    try {
+      // The same minutes as the map has, when it is there already.
+      d = await api("/api/map", { ...ask, ...(whole ? {} : { last: 0, from: kept.from, to: kept.to, compare: "" }), layer: whole ? mapLayer : layer.id, addresses: !whole, filter: { ...ask.filter, country: picked } }, ctrl.signal);
+    } catch (e) { failed = e; }
+    const mine = ctrl === mapCtrl;
+    if (mine || !mapCtrl) { // or left, with nothing else on its way
+      $("map-progress").classList.add("hidden");
+      $("map-body").classList.remove("loading");
+    }
+    if (!mine) return;
+    mapCtrl = null;
+    if (failed) return mapFailed(failed, whole);
+    if (whole) {
+      mapData = d;
+      mapGen = ctrl.gen;
+      mapKeys = [key, JSON.stringify({ ...ask, table: d.table, filter: d.note ? { country: "" } : ask.filter })];
+    } else {
+      kept.addresses = d.addresses;
+      kept.more_addresses = d.more_addresses;
+    }
+    mapPeople = picked ? picked + " " + mapData.layer : "";
+    $("map-error").classList.add("hidden");
+    if (!world && mapData.countries) await loadWorld().catch(() => {});
+    renderMap();
+  }
+  function mapFailed(e, whole) {
+    if (e.name === "AbortError" || e.kind === "cancelled") return;
+    if (dash.table && /the map has no/.test(e.message)) { // a table from another source
+      dash = { ...DASH_DEFAULT, last: dash.last };
+      saveDash();
+      return loadMap();
+    }
+    mapPeople = "";
+    $("map-error").textContent = fullSentence(e.message);
+    $("map-error").classList.remove("hidden");
+    if (!whole) return renderMap();
+    mapData = null;
+    $("map-status").textContent = "";
+    $("map-main").classList.add("hidden");
+    $("map-where").replaceChildren();
+  }
+
+  function showLayer(id) {
+    mapLayer = id;
+    store.set("mapLayer", id);
+    writeLink();
+    loadMap();
+  }
+  // pickCountry lists a country's addresses, and is the filter of that name
+  // on the dashboard; of the one picked, it takes that back.
+  function pickCountry(code) {
+    const s = mapDash(), { country, ...filter } = s.filter;
+    if (mapPicked() !== code) filter.country = code;
+    setDash({ ...s, table: mapData.table, filter });
+  }
+
+  let regionNames;
+  // countryName is a country's, by its two letters.
+  function countryName(code, other) {
+    if (code === "-") return "Private or unknown";
+    if (regionNames === undefined) { try { regionNames = new Intl.DisplayNames(["en"], { type: "region" }); } catch { regionNames = null; } }
+    let name = "";
+    try { name = regionNames ? regionNames.of(code) : ""; } catch { /* no country's letters */ }
+    return name && name !== code ? name : other || code;
+  }
+  // mapRows are the countries the map shades, the most first.
+  function mapRows() {
+    if (!mapData || !mapData.countries) return [];
+    const m = mapOn().measure, picked = mapPicked();
+    return rowsOf(mapData.countries.result).map((r) => ({ code: r.country, name: countryName(r.country, r.name), n: num(r[m]) || 0, was: num(r[m + "_before"]), clients: num(r.clients),
+      change: (mapData.changes[r.country] || {})[m] || "", picked: r.country === picked, r })).filter((x) => x.n > 0 || x.picked)
+      .sort((a, b) => b.n - a.n || (a.name < b.name ? -1 : 1));
+  }
+  // mapSteps are where the shades begin, at most five: by 1, 2 and 5 times
+  // ten when the figures are far apart, as they mostly are, and evenly when
+  // they aren't.
+  function mapSteps(values) {
+    const lo = Math.min(...values), hi = Math.max(...values), out = [];
+    if (!values.length) return out;
+    if (hi - lo < 5) { for (let v = lo; v <= hi; v++) out.push(v); return out; }
+    const nice = (v) => { const p = 10 ** Math.floor(Math.log10(v)), f = v / p; return Math.round((f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p); };
+    if (hi / lo >= 12) {
+      out.push(lo);
+      for (let i = 1; i < 5; i++) { const v = nice(lo * (hi / lo) ** (i / 5)); if (v > out[out.length - 1] && v <= hi) out.push(v); }
+      return out;
+    }
+    let step = Math.max(1, nice((hi - lo) / 5));
+    while (Math.floor(hi / step) - Math.floor(lo / step) > 4) step = nice(step * 2);
+    for (let v = Math.floor(lo / step) * step; v <= hi; v += step) out.push(Math.max(v, 1));
+    return out;
+  }
+  // shadeOf is the shade of a figure, 1 to 5: the most is always the darkest.
+  const shadeOf = (v, steps) => 5 - (steps.length - 1 - steps.findLastIndex((s) => v >= s));
+  const MAP_TIMES = 2; // well up: this many times as much, as the engine has it
+  const timesUp = (x) => { const t = x.n / x.was; return `${t < 10 ? t.toFixed(1).replace(/\.0$/, "") : fmtInt(Math.round(t))}×`; };
+
+  function renderMap() {
+    const d = mapData;
+    if (!d || view !== "map") return;
+    renderDashControls();
+    const on = mapOn(), rows = mapRows(), bar = $("map-layers"), focused = bar.contains(document.activeElement) && document.activeElement.dataset.layer;
+    bar.replaceChildren(...d.layers.map((l, i) => {
+      const shown = l.id === d.layer && !l.missing, apart = i && l.attack && !d.layers[i - 1].attack;
+      const b = el("button", { type: "button", class: (shown ? "active" : "") + (apart ? " apart" : ""), "data-layer": l.id, "aria-pressed": String(shown), text: l.name, onclick: () => showLayer(l.id),
+        title: l.missing ? fullSentence(logsNamed(l.missing)) : l.other ? `From ${logName(l.table)}, over the same time. The filters are about ${logName(d.table)}, and aren't used for it.` : `From ${logName(l.table)}` });
+      b.disabled = !!l.missing;
+      return b;
+    }));
+    if (focused) { const b = bar.querySelector(`[data-layer="${focused}"]`); if (b) b.focus(); }
+    $("map-status").textContent = $("map-status").title = on.missing ? "" : logsNamed(d.compare_note || "");
+
+    // What it takes, when it can't be shown.
+    const note = $("map-note");
+    note.replaceChildren(...(on.missing ? on.need === "geoip" ? ["The map takes GeoIP data, which says which country an address is in. Run ", el("code", { text: "local-athena geoip download" }),
+      " once, then start local-athena again. The data is kept on this computer, and addresses are looked up in it here: none is sent anywhere."] : [fullSentence(logsNamed(on.missing))] : d.note ? [logsNamed(d.note)] :
+      on.other && Object.entries(mapDash().filter).some(([k, v]) => v && k !== "country" && k !== "source") ? [`This is from ${logName(on.table)}. The filters are about ${logName(d.table)}, and aren't used for it.`] : []));
+    note.classList.toggle("hidden", !note.firstChild);
+    $("map-main").classList.toggle("hidden", !!on.missing);
+    if (on.missing) return $("map-where").replaceChildren();
+
+    const title = on.name, about = infoFor("map", title, mapHint(on));
+    $("map-title").textContent = title;
+    $("map-about").replaceChildren(about.button);
+    $("map-hint").replaceChildren(about.hint);
+    $("map-credit").textContent = [d.attribution, "Outlines: Natural Earth"].filter(Boolean).join(" · ");
+    const steps = mapSteps(rows.filter((x) => x.code !== "-" && x.n > 0).map((x) => x.n));
+    renderWorld(rows, steps, on);
+    renderNews(rows);
+    renderCountries(rows, on);
+    renderWhere(rows, on);
+  }
+  const MAP_BAD = new Set(["5xx", "4xx", "bad"]);
+  const mapHue = (on) => (on.attack || MAP_BAD.has(on.id) ? " bad" : "");
+  function mapHint(on) {
+    const allow = info && info.allowlist ? " The clients your allowlist covers don't count." : "";
+    const what = {
+      suspects: "Clients that look like scanners or attackers, as Suspicious clients on the dashboard finds them." + allow,
+      attacks: "Requests with an attack in the URL or the user agent, as Attack attempts on the dashboard finds them: most of it is scanners that try every address there is." + allow,
+      logins: `Logins that failed, where ${logName(on.table)} names the address: what it names as the user doesn't have to exist.` + allow,
+      waf: "Requests AWS WAF turned away, by the country WAF gives the client.",
+      users: "Users your application's log names together with an address, without the logins that failed.",
+    }[on.id] || `Where the ${on.unit} came from.`;
+    return `${what} Click a country for its addresses${on.other ? "" : ", which filters the dashboard too"}; drag to move a map zoomed in on. An outline marks a country that is new, with none in ${compareName(mapData, true)}, or has far more than then: ${MAP_TIMES} times as many or more` +
+      (on.source === "traffic" ? ", beyond how much the other countries grew" : "") + ". Small changes aren't marked. An address says where a network is, which for a VPN or a cloud isn't where the person is.";
+  }
+
+  // loadWorld has the outlines of the countries, once, and draws them.
+  async function loadWorld() {
+    const res = await fetch("/world.json");
+    if (!res.ok) throw new Error("no outlines");
+    const w = await res.json(), svg = svgEl("svg", { class: "world", role: "img" }), lands = svgEl("g"), marks = svgEl("g", { class: "marks" }), dots = svgEl("g");
+    const out = { svg, marks, dots, w: w.w, h: w.h, at: { x: 0, y: 0, k: 1 }, land: new Map(), dot: new Map() };
+    for (const [code, l] of Object.entries(w.land)) {
+      if (l.d) {
+        const p = svgEl("path", { d: l.d, class: "land", ...(code ? { "data-code": code } : {}) });
+        lands.append(p);
+        if (code) out.land.set(code, p);
+      }
+      if (l.small || !l.d) out.dot.set(code, svgEl("circle", { cx: l.p[0], cy: l.p[1], "data-code": code }));
+    }
+    svg.append(lands, marks, dots);
+    $("map-box").replaceChildren(svg);
+    world = out;
+    readMap(svg);
+  }
+  // frame shows the part of the world that is zoomed in on. The dots of the
+  // small countries stay as large on the screen.
+  function frame() {
+    if (!world) return;
+    const { svg, at, w, h } = world, vw = w / at.k, vh = h / at.k;
+    at.x = Math.min(Math.max(at.x, 0), w - vw);
+    at.y = Math.min(Math.max(at.y, 0), h - vh);
+    svg.setAttribute("viewBox", `${at.x.toFixed(1)} ${at.y.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}`);
+    svg.classList.toggle("zoomed", at.k > 1);
+    const r = (4.5 * vw) / Math.max(1, svg.clientWidth || 800);
+    for (const c of world.dots.children) c.setAttribute("r", (r * (c.classList.contains("picked") ? 1.4 : 1)).toFixed(1));
+    $("map-out").disabled = $("map-whole").disabled = at.k <= 1;
+    $("map-in").disabled = at.k >= 24;
+  }
+  // zoomWorld keeps the point at (px, py) of the picture, as parts of its
+  // size, where it is.
+  function zoomWorld(by, px = 0.5, py = 0.5) {
+    if (!world) return;
+    const { at, w, h } = world, k = Math.min(24, Math.max(1, at.k * by));
+    at.x += (w / at.k - w / k) * px;
+    at.y += (h / at.k - h / k) * py;
+    at.k = k;
+    hideTip();
+    frame();
+  }
+  $("map-in").addEventListener("click", () => zoomWorld(2));
+  $("map-out").addEventListener("click", () => zoomWorld(0.5));
+  $("map-whole").addEventListener("click", () => zoomWorld(0));
+  new ResizeObserver(frame).observe($("map-box"));
+  // readMap: pointing at a country says its figures, a click picks it, and
+  // a drag moves the map, if it is zoomed in on.
+  function readMap(svg) {
+    let drag = null;
+    const codeAt = (e) => (e.target.getAttribute && e.target.getAttribute("data-code")) || "";
+    svg.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      drag = { x: e.clientX, y: e.clientY, far: false, code: codeAt(e) };
+      hideTip();
+    });
+    svg.addEventListener("pointermove", (e) => {
+      if (drag && world.at.k > 1) {
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y, unit = world.w / world.at.k / Math.max(1, svg.clientWidth);
+        if (!drag.far && Math.hypot(dx, dy) < 5) return;
+        if (!drag.far) { drag.far = true; svg.setPointerCapture(e.pointerId); svg.classList.add("dragged"); }
+        world.at.x -= dx * unit;
+        world.at.y -= dy * unit;
+        [drag.x, drag.y] = [e.clientX, e.clientY];
+        return frame();
+      }
+      const code = e.pointerType === "touch" ? "" : codeAt(e);
+      if (code) tipCountry(e, code); else hideTip();
+    });
+    const end = () => { drag = null; svg.classList.remove("dragged"); };
+    svg.addEventListener("pointerup", (e) => {
+      const d = drag;
+      end();
+      if (d && !d.far && d.code && d.code === codeAt(e) && mapRows().some((x) => x.code === d.code)) { hideTip(); pickCountry(d.code); }
+    });
+    svg.addEventListener("pointercancel", end);
+    svg.addEventListener("pointerleave", () => { hideTip(); if (drag && !drag.far) end(); });
+    // As a pinch on a trackpad comes too; the wheel alone scrolls the page.
+    svg.addEventListener("wheel", (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const r = svg.getBoundingClientRect();
+      zoomWorld(Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.012), (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+    }, { passive: false });
+  }
+  function tipCountry(ev, code) {
+    const on = mapOn(), x = mapRows().find((r) => r.code === code), head = el("div", { class: "th", text: countryName(code) });
+    if (!x || !x.n) return showTip(ev, head, el("div", { class: "tip-sub", text: `No ${on.unit}` }));
+    const unit = on.unit.replace(/^[a-z]/, (c) => c.toUpperCase());
+    showTip(ev, head, tipRow("mq mq" + shadeOf(x.n, world.steps) + mapHue(on), unit, fmtInt(x.n)),
+      ...(x.was != null && !mapData.uncompared ? [tipRow("blank", compareName(mapData).replace(/^vs /, "").replace(/^[a-z]/, (c) => c.toUpperCase()), fmtInt(x.was) + (x.change ? x.change === "new" ? " · new" : " · " + timesUp(x) : ""))] : []),
+      ...(x.clients != null && on.measure !== "clients" && on.measure !== "suspects" ? [tipRow("blank", "Addresses", fmtInt(x.clients))] : []),
+      el("div", { class: "tip-sub", text: x.picked ? "Click to close its addresses" : "Click for its addresses" }));
+  }
+
+  // renderWorld shades the countries and says in the legend what by.
+  function renderWorld(rows, steps, on) {
+    const legend = $("map-legend");
+    legend.replaceChildren();
+    if (!world) {
+      $("map-box").replaceChildren(el("div", { class: "panel-empty", text: "The outlines of the countries didn't load. The table has all of it." }));
+      return;
+    }
+    if (!world.svg.isConnected) $("map-box").replaceChildren(world.svg);
+    const { svg, land, dot, marks, dots } = world, hue = mapHue(on), seen = new Map(rows.filter((x) => x.n > 0).map((x) => [x.code, x])), picked = mapPicked();
+    world.steps = steps;
+    svg.setAttribute("class", "world" + hue + (picked && (land.has(picked) || dot.has(picked)) ? " has-pick" : ""));
+    const top = rows.filter((x) => x.code !== "-" && x.n > 0).slice(0, 3).map((x) => `${x.name} ${fmtInt(x.n)}`).join(", ");
+    svg.setAttribute("aria-label", `Map of the world: ${on.name.replace(/^[A-Z](?![A-Z])/, (c) => c.toLowerCase())} by country${top ? ". The most: " + top : ""}. The table beside it has the same figures.`);
+    const cls = (x, code) => (x ? ` q q${shadeOf(x.n, steps)}${x.change ? " " + x.change : ""}` : "") + (code === picked ? " picked" : "");
+    for (const [code, p] of land) p.setAttribute("class", "land" + cls(seen.get(code), code));
+    // An outline is drawn over all the land, with an edge that sets it off
+    // from a dark shade, and that of the one picked last.
+    const around = [...seen.values()].filter((x) => x.change && x.code !== picked).map((x) => [x.code, x.change]);
+    marks.replaceChildren(...(picked ? [...around, [picked, "picked"]] : around).filter(([code]) => land.has(code)).flatMap(([code, c]) => ["edge", "line"].map((k) => svgEl("path", { d: land.get(code).getAttribute("d"), class: `${k} ${c}` }))));
+    dots.replaceChildren();
+    for (const x of [...seen.values()].reverse()) {
+      const c = dot.get(x.code);
+      if (c) { c.setAttribute("class", "dot" + cls(x, x.code)); dots.append(c); }
+    }
+    frame();
+    const swatch = (c, text, title = "") => el("span", { class: "lg", title }, el("i", { class: c }), text);
+    const n = (v) => (v >= 1e4 ? fmtCompact(v) : fmtInt(v));
+    legend.append(el("span", { class: "map-unit", text: on.unit.replace(/^[a-z]/, (c) => c.toUpperCase()) }), swatch("mq mq0", "none"),
+      ...steps.map((s, i) => { const to = steps[i + 1]; return swatch(`mq mq${5 - (steps.length - 1 - i)}${hue}`, to == null ? (i || Math.max(...rows.map((x) => x.n)) > s ? `${n(s)} or more` : n(s)) : to - 1 > s ? `${n(s)}–${n(to - 1)}` : n(s)); }));
+    if (!mapData.uncompared && rows.some((x) => x.was != null)) {
+      legend.append(swatch("mark new", "new", `None in ${compareName(mapData, true)}`), swatch("mark up", "well up", `At least ${MAP_TIMES} times as many as in ${compareName(mapData, true)}`));
+    }
+  }
+
+  // renderNews names the countries that are new or well up.
+  function renderNews(rows) {
+    const box = $("map-news"), MANY = 6;
+    box.replaceChildren();
+    const list = (name, xs, say) => {
+      if (!xs.length) return;
+      box.append(el("p", {}, el("b", { text: name + ": " }), ...xs.slice(0, MANY).flatMap((x, i) => [i ? ", " : "", el("button", { type: "button", class: "linkish", text: x.name, title: x.picked ? "Close its addresses" : "Its addresses", onclick: () => pickCountry(x.code) }), " " + say(x)]),
+        xs.length > MANY ? ` and ${xs.length - MANY} more` : ""));
+    };
+    list("New", rows.filter((x) => x.change === "new"), (x) => `(${fmtInt(x.n)})`);
+    list("Well up", rows.filter((x) => x.change === "up"), (x) => `(${timesUp(x)}, ${fmtInt(x.was)} → ${fmtInt(x.n)})`);
+    if (!box.firstChild && rows.length) box.append(el("p", { class: "muted", text: logsNamed(mapData.uncompared || "") || `No country is new or well up on ${compareName(mapData, true)}.` }));
+    box.classList.toggle("hidden", !box.firstChild);
+  }
+
+  // renderCountries is the table of them.
+  function renderCountries(rows, on) {
+    const box = $("map-list"), old = box.querySelector(".mini-wrap"), top = old ? old.scrollTop : 0, had = box.contains(document.activeElement) && document.activeElement.dataset.code;
+    box.replaceChildren(el("div", { class: "panel-head" }, el("h3", { text: "Countries" }), el("span", { class: "map-count", text: fmtInt(rows.filter((x) => x.code !== "-" && x.n > 0).length) }),
+      el("span", { class: "panel-tools" }, sqlButton(mapData.countries.sql, `${on.name} by country`, "Open this table's query in the SQL editor"))));
+    if (!rows.some((x) => x.n > 0)) { box.append(el("div", { class: "panel-empty", text: `No ${on.unit} in this range.` })); return; }
+    const compared = !mapData.uncompared && rows.some((x) => x.was != null), people = on.measure !== "clients" && on.measure !== "suspects" && rows.some((x) => x.clients != null), most = Math.max(...rows.map((x) => x.n));
+    const head = el("tr", {}, el("th", { ...colHead("country") }), el("th", { class: "n", ...colHead(on.measure) }), ...(people ? [el("th", { class: "n", text: "Addresses", title: "Different addresses" })] : []),
+      ...(compared ? [el("th", { class: "n", text: "Change", title: "Compared with " + compareName(mapData, true) })] : []));
+    const body = el("tbody");
+    for (const x of rows) {
+      const count = el("td", { class: "n bar-cell", text: fmtInt(x.n) });
+      count.style.setProperty("--w", ((100 * x.n) / most).toFixed(1) + "%");
+      body.append(el("tr", { class: x.picked ? "active picked" : "", title: x.picked ? "Close its addresses" : `The addresses ${x.code === "-" ? "no country is known for" : "in " + x.name}`, onclick: () => pickCountry(x.code) },
+        el("td", {}, el("button", { type: "button", class: "name-btn", "data-code": x.code, "aria-pressed": String(x.picked), text: x.name })), count, ...(people ? [el("td", { class: "n", text: x.clients == null ? NONE : fmtInt(x.clients) })] : []),
+        ...(compared ? [changeCell(x)] : [])));
+    }
+    const wrap = el("div", { class: "mini-wrap" }, el("table", { class: "mini" }, el("thead", {}, head), body));
+    box.append(wrap);
+    wrap.scrollTop = top;
+    if (had) { const b = body.querySelector(`[data-code="${had}"]`); if (b) b.focus({ preventScroll: true }); }
+  }
+  function changeCell(x) {
+    const title = x.was == null ? "" : `${fmtInt(x.was)} in ${compareName(mapData, true)}`;
+    if (x.change) return el("td", { class: "n", title }, el("span", { class: "map-tag " + x.change, text: x.change === "new" ? "new" : timesUp(x) }));
+    const by = x.was ? (100 * (x.n - x.was)) / x.was : null;
+    return el("td", { class: "n muted", title, text: x.was == null ? NONE : by == null ? "from 0" : Math.abs(by) < 0.5 ? "same" : by >= 1000 ? timesUp(x) : `${by > 0 ? "+" : "−"}${Math.abs(by).toFixed(0)}%` });
+  }
+
+  // renderWhere lists the addresses of the country picked, in a panel as the
+  // dashboard's are.
+  function renderWhere(rows, on) {
+    const box = $("map-where"), code = mapPicked(), d = mapData;
+    if (!code) return box.replaceChildren(rows.some((x) => x.n > 0) ? el("p", { class: "chart-hint", text: "Click a country, on the map or in the table, for its addresses." }) : "");
+    const name = countryName(code), ipOf = (res, r) => r[res.columns.indexOf("client_ip")];
+    const p = {
+      id: "map_addresses", title: code === "-" ? "Private or unknown addresses" : `Addresses in ${name}`, wide: true, wrap: "why", report: on.attack,
+      bar: d.addresses && d.addresses.result.columns.includes(on.measure) ? on.measure : on.source === "traffic" && d.addresses ? d.addresses.result.columns[1] : on.id === "suspects" ? "requests" : on.measure,
+      hint: `Who the ${on.unit} came from, the most first. Click one for everything the logs say about it.`,
+      ip: ipOf, blank: ["network", "cloud", "listed", "why"], mark: markAbuse,
+      open: (res, r) => ({ title: "Everything the logs say about it", go: (e) => openClient(String(ipOf(res, r)), e.currentTarget) }),
+      rowAct: { on: () => on.attack && canAllow(), button: (res, r) => allowButton(res, r) },
+      action: [{ text: "On the dashboard", title: `${logName(on.table)} from there, on the dashboard`, onclick: () => mapToDash(on, code) }, { text: "Close", always: true, title: "Close this list, and take the country out of the filters", onclick: () => pickCountry(code) }],
+      empty: () => (rows.some((x) => x.code === code && x.n > 0) ? "Nothing in this range." : `No ${on.unit} from there in this range.`),
+    };
+    const data = { panels: {}, pending: [], panel_errors: {} };
+    if (d.addresses) data.panels[p.id] = { ...d.addresses, note: d.more_addresses ? `The first ${fmtInt(d.addresses.result.rows.length)} of ${fmtInt(d.addresses.result.rows.length + d.more_addresses)} addresses.` : "" };
+    else if (mapCtrl) data.pending.push(p.id);
+    else return box.replaceChildren();
+    box.replaceChildren(panelCard(p, data));
+  }
+  // mapToDash goes on with a country on the dashboard of what it was picked
+  // for: where its attacks are listed, say.
+  function mapToDash(on, code) {
+    if (on.id === "suspects" || on.id === "attacks") return goPanel(on.id);
+    if (on.id === "logins") return goPanel("guessing", on.table);
+    if (on.other) setDash({ ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare, table: on.table, filter: { ...(dash.filter.source ? { source: dash.filter.source } : {}), country: code } }, "dashboard");
+    setView("dashboard");
+  }
+
   // -------------------------------------------------------------- digest
   // A day of the logs summed up in a few lines, as the daily digest is, for
   // any day. With Redact on it is the redacted one that is shown, and so
@@ -10077,7 +10507,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
     if (peek) { e.preventDefault(); return closePeek(); }
-    const typing = { trace: "trace-id", client: "client-ip", digest: "digest-day" }[view], b = $(view === "dashboard" ? "dash-back" : view + "-back");
+    const typing = { trace: "trace-id", client: "client-ip", digest: "digest-day" }[view], b = $(view === "dashboard" || view === "map" ? "dash-back" : view + "-back");
     if (b && !b.disabled && !(typing && e.target === $(typing))) b.click();
   });
 
@@ -10320,10 +10750,18 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   if (startLink) store.set("view", view); // for after signing in, which loads the page again
   // keep: the side panel is as the browser's history says, not closed here.
   function setView(v, keep) {
-    if (!["dashboard", "trace", "client", "digest", "sql", "report"].includes(v) || v === "report" && !reportReq && !reportLinked && !(info && info.reports)) v = "dashboard";
+    if (!["dashboard", "map", "trace", "client", "digest", "sql", "report"].includes(v) || v === "map" && noMap || v === "report" && !reportReq && !reportLinked && !(info && info.reports)) v = "dashboard";
     if ((v === "dashboard" || v === "digest") && noDashboard) v = noTrace ? "sql" : "trace";
     if (v === "trace" && noTrace) v = "sql";
     if (v !== view && !keep) dropPeek();
+    if (view === "map" && v !== "map" && mapCtrl) mapCtrl.abort();
+    // A country isn't among what the dashboard of an application's log is filtered by.
+    if (v === "dashboard" && dash.filter.country && mapData && mapData.kind === "cloudwatch" && (dash.table || mapData.table) === mapData.table) {
+      const { country: _, ...filter } = dash.filter;
+      dash = { ...dash, filter };
+      store.set("dash", dash);
+      dashStale = true;
+    }
     view = v;
     store.set("view", v);
     writeLink();
@@ -10331,10 +10769,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       b.classList.toggle("active", b.dataset.view === v);
       if (b.dataset.view === v) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     });
-    document.querySelectorAll("[data-bar]").forEach((b) => b.classList.toggle("hidden", b.dataset.bar !== v));
+    document.querySelectorAll("[data-bar]").forEach((b) => b.classList.toggle("hidden", b.dataset.bar !== (v === "map" ? "dashboard" : v)));
+    document.querySelectorAll("[data-only]").forEach((b) => b.classList.toggle("hidden", b.dataset.only !== v));
     showNav();
     renderTitle();
-    $("view-dashboard").classList.toggle("hidden", v !== "dashboard");
+    $("view-dashboard").classList.toggle("hidden", v !== "dashboard" && v !== "map");
+    $("view-dashboard").classList.toggle("on-map", v === "map");
     $("view-sql").classList.toggle("hidden", v !== "sql");
     $("view-trace").classList.toggle("hidden", v !== "trace");
     $("view-client").classList.toggle("hidden", v !== "client");
@@ -10347,8 +10787,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       $("report-tab").classList.remove("hidden");
       if (reportStale) loadReport();
     }
+    if (v === "map") loadMap();
     if (v === "dashboard" && dashStale) loadDashboard();
-    else if (v === "dashboard" && dashData) renderCharts();
+    else if (v === "dashboard" && dashData) { renderDashControls(); renderCharts(); }
     if (v === "sql") { refresh(); ed.focus(); }
   }
   document.querySelectorAll(".view-btn").forEach((b) => b.addEventListener("click", () => { drawer(false); dropPeek(); setView(b.dataset.view); }));
@@ -10392,7 +10833,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         for (const b of card.querySelectorAll('.panel-tools > .btn:not([aria-label="Open in SQL"])')) add("Actions", b.textContent, () => b.click(), { note: title, keys: b.title, icon: "more" });
       }
     }
-    const bar = { dashboard: "dash", trace: "trace", client: "client" }[view];
+    if (view === "map" && mapData) {
+      for (const l of mapData.layers) if (!l.missing) add("This page", l.name, bare(() => showLayer(l.id)), { note: "Shade the map by", keys: "map layer " + l.unit, icon: "map" });
+      for (const x of mapRows()) add("This page", x.name, bare(() => { if (!x.picked) pickCountry(x.code); }), { note: `${fmtInt(x.n)} ${mapOn().unit}`, keys: "country " + x.code, icon: "map", later: true });
+    }
+    const bar = { dashboard: "dash", map: "dash", trace: "trace", client: "client" }[view];
     for (const b of document.querySelectorAll(".view-btn")) if (usable(b)) add("Views", b.textContent.trim(), () => b.click(), { keys: b.title, icon: b.querySelector("use").getAttribute("href").slice(3) });
     for (const t of logTables()) add("Logs", logName(t.table), () => openLogs(t), { note: `${fmtCompact(t.rows)} rows`, keys: `${t.table} ${t.title}`, icon: t.dashboard ? "dash" : "table" });
     for (const t of logTables()) {
@@ -10408,14 +10853,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       for (const q of (info && info.samples) || []) add("Queries", q.name, () => { setView("sql"); openSql(q.sql, q.name); }, { note: "Example", keys: q.description || "", icon: "code", later: true });
     }
     for (const q of saved.enabled ? saved.queries : []) add("Queries", q.name, () => { setView("sql"); openSaved(q.name); }, { note: "Saved", keys: q.description || "", icon: "code" });
-    if (!noDashboard) for (const b of document.querySelectorAll("#dash-presets button")) add("Actions", b.textContent, () => { setView("dashboard"); b.click(); }, { note: "Time range", keys: "time range newest logs", icon: "clock", later: true });
+    if (!noDashboard) for (const b of document.querySelectorAll("#dash-presets button")) add("Actions", b.textContent, () => { if (view !== "map") setView("dashboard"); b.click(); }, { note: "Time range", keys: "time range newest logs", icon: "clock", later: true });
     const act = (label, id, more) => { if (usable($(id))) add("Actions", label, click(id), more); };
     if (peek) {
       act("Copy a link to the one in the side panel", "peek-link", { icon: "link", keys: "share" });
       act("Open the side panel as a page", "peek-full", { icon: "full", keys: "full expand" });
     }
     if (bar) act("Copy a link to this page", bar + "-link", { icon: "link", keys: "share" });
-    if (bar && usable($(bar + "-report"))) {
+    if (bar && view !== "map" && usable($(bar + "-report"))) {
       const menu = $(bar === "dash" ? "report-menu" : bar + "-report-menu"), what = bar === "dash" ? "dashboard" : "trace";
       for (const [do_, label] of [["html", `Save this ${what} as an HTML report`], ["md", `Save this ${what} as a Markdown report`], ["copy", `Copy this ${what} as Markdown`]]) {
         add("Actions", label, () => menu.querySelector(`[data-act="${do_}"]`).click(), { icon: "save", keys: "incident report download export share", later: do_ !== "html" });
