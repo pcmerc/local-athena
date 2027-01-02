@@ -1542,6 +1542,33 @@ func TestUserAPI(t *testing.T) {
 	}
 }
 
+func TestRecordOpenedAPI(t *testing.T) {
+	s, ts := setup(t)
+	res, err := s.Engine.Query(context.Background(), "SELECT max(url_extract_path(request_url)) FROM alb_logs", 1, "")
+	if err != nil || len(res.Rows) != 1 {
+		t.Fatal(res, err)
+	}
+	path := res.Rows[0][0].(string)
+	body, _ := json.Marshal(map[string]any{"path": path})
+	code, out := do(t, ts, "POST", "/api/opened", s.Token, string(body))
+	opens, _ := out["opens"].([]any)
+	file, _ := out["file"].(map[string]any)
+	if code != 200 || len(opens) == 0 || file == nil || strings.Count(file["text"].(string), "\n") != len(opens)+1 || !strings.HasPrefix(file["text"].(string), "first,last,client,") {
+		t.Errorf("%d %v", code, out)
+	}
+	if text := fmt.Sprint(out); strings.Contains(text, path) {
+		t.Errorf("the answer has the path asked for: %s", text)
+	}
+	if code, _ := do(t, ts, "POST", "/api/opened", "", string(body)); code != 403 {
+		t.Errorf("no token: %d", code)
+	}
+	for _, bad := range []string{`{}`, `{"path":"/quimbyish/{hidden}"}`, `{"path":"/quimbyish*x"}`, `{"path":"/quimbyish","table":"nope"}`, `{"path":"/quimbyish","from":"noon"}`, `{"path":"/quimbyish`} {
+		if code, out := do(t, ts, "POST", "/api/opened", s.Token, bad); code != 400 || strings.Contains(fmt.Sprint(out), "quimbyish") {
+			t.Errorf("%s: %d %v", bad, code, out)
+		}
+	}
+}
+
 func TestKeepPreviewAPI(t *testing.T) {
 	s, ts := setup(t)
 	if code, out := do(t, ts, "POST", "/api/keep/preview", s.Token, `{"keep":"1h"}`); code != 404 || out["kind"] != "keep_off" {

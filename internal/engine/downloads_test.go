@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -152,7 +153,23 @@ func TestDownloadsEveryFormat(t *testing.T) {
 	if f.got != 0 || st.MaskedFiles != total || st.Rows != again.Rows || st.UnparsedRows != again.UnparsedRows || st.Rebuilt != HideRebuilt {
 		t.Errorf("with more hidden: %d fetched, %+v", f.got, st)
 	}
-	sameText(t, "more hidden", tableText(t, e), want)
+	// The codes of the records that were hidden before stay as they were made
+	// then, with the addresses and not their labels.
+	sameText(t, "more hidden", anyCode(tableText(t, e)), anyCode(want))
+	if e.meta(context.Background(), hideCodesOld) == "" {
+		t.Error("nothing says that older rows have other codes")
+	}
+}
+
+var codeText = regexp.MustCompile(`^(\w+\.` + recordCol + `\t)[0-9]+$`)
+
+// anyCode is tableText with the same text for every code of a record.
+func anyCode(lines []string) []string {
+	for i, l := range lines {
+		lines[i] = codeText.ReplaceAllString(l, "${1}code")
+	}
+	slices.Sort(lines)
+	return lines
 }
 
 func hideAgain(t *testing.T, path string) *hidepaths.File {

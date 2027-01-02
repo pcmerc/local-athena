@@ -170,7 +170,7 @@ var hideSpecs = func() map[string]hideSpec {
 		},
 		"cloudwatch": {
 			kinds: cols("said: message; message: fields; word: log_stream"),
-			shown: strings.Fields("log_group event_id level kind request_id function_name platform_event"),
+			shown: strings.Fields("log_group event_id level kind login username client_ip browser request_id function_name platform_event"),
 		},
 
 		// Logs of connections, packets and names, which have no paths.
@@ -331,7 +331,9 @@ func hideParsed(f *logformat.Format, parse string, r *hidepaths.Rules, coded boo
 
 // hideRecords is hideParsed with a code for each record that is hidden
 // (hidepaths.Codes): made from the URL as it was logged, where that differs
-// from what is shown.
+// from what is shown, and from the client as it is shown, its label where
+// addresses are hidden, so that who opened a record can be looked up
+// (recordopens.go).
 func hideRecords(f *logformat.Format, parse string, cols []hiddenCol, coded bool) string {
 	spec := hideSpecs[f.Name]
 	replace := ""
@@ -353,14 +355,14 @@ func hideRecords(f *logformat.Format, parse string, cols []hiddenCol, coded bool
 		}
 	}
 	code := "CASE WHEN _hide_url IS DISTINCT FROM " + urls + " OR _hide_args IS DISTINCT FROM " + query + `
-         THEN _hide_record(_hide_client, strftime(time, '%Y-%m-%d'), _hide_url, _hide_args, ` + urls + ", " + query + ") END"
-	drop := "_hide_url, _hide_args, _hide_client"
+         THEN _hide_record(CAST(` + f.Dash.Client + ` AS VARCHAR), strftime(time, '%Y-%m-%d'), _hide_url, _hide_args, ` + urls + ", " + query + ") END"
+	drop := "_hide_url, _hide_args"
 	if coded {
 		code, drop = "coalesce("+recordCol+", "+code+")", drop+", "+recordCol
 	}
 	return "SELECT * EXCLUDE (" + drop + "),\n       " + code + " AS " + recordCol + `
 FROM (SELECT * EXCLUDE (_hide_row)` + replace + `,
-        ` + urls + " AS _hide_url, " + query + " AS _hide_args, CAST(" + f.Dash.Client + ` AS VARCHAR) AS _hide_client
+        ` + urls + " AS _hide_url, " + query + ` AS _hide_args
       FROM (SELECT *, _hide_row(` + hideRow(f) + ") AS _hide_row FROM (" + parse + ")))"
 }
 

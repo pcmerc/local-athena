@@ -62,6 +62,11 @@ var CloudWatch = func() *Format {
 		{"level", "NULLIF(" + level + ", '')", "Log level, from the JSON or the text: DEBUG, INFO, WARN, ERROR, FATAL, ... (NULL when the event does not say)"},
 		// Made by the engine, once what is hidden in the message is.
 		{"kind", "CAST(NULL AS VARCHAR)", "How serious the event is: error, warning or other. From its level; for text with none, from how it starts (a traceback, \"panic: \", \"[error]\", ...); and a Lambda timeout or crash is an error"},
+		// So are these.
+		{"login", "CAST(NULL AS VARCHAR)", "What the event tells of a login: failed, worked, or active when it only names a user as at work; NULL for none of them. As log_login(message)"},
+		{"username", "CAST(NULL AS VARCHAR)", "The user the event names, such as jane in \"User: jane\" or user=jane; NULL for none. As log_user(message)"},
+		{"client_ip", "CAST(NULL AS VARCHAR)", "The address the event gives for whom it is about; NULL for none. As log_ip(message)"},
+		{"browser", "CAST(NULL AS VARCHAR)", "The browser or app in the event's user agent, and what it runs on, such as Chrome on Windows; NULL when it has none. As log_browser(message)"},
 		{"request_id", requestID, "Request ID, from the JSON or Lambda's layout"},
 		{"function_name", "NULLIF(regexp_extract(j->>'logGroup', '^/aws/lambda/(.+)$', 1), '')", "Lambda function, for a /aws/lambda/ group"},
 		{"platform_event", platform, "Lambda's own lines: START, END, REPORT, INIT_START (platform.* in the JSON log format); NULL for the function's output"},

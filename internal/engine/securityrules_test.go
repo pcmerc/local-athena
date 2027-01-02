@@ -23,7 +23,8 @@ func texts(rules []AlertRule) string {
 // reason not to be.
 func TestSecurityHasThemAll(t *testing.T) {
 	not := map[string]string{"scans:inside": "vpc scans tells of these too", "newplaces:countries": "cloudtrail newplaces tells of these too",
-		"waf newcountries": "newcountries watches these logs too", "nlb newcountries": "newcountries watches these logs too"}
+		"waf newcountries": "newcountries watches these logs too",
+		"newlogins":        "many people have a new phone, and cloudwatch newlogins:countries tells of the rest", "newlogins:browsers": "many people have a new phone", "nlb newcountries": "newcountries watches these logs too"}
 	set := map[string]bool{}
 	for _, s := range securityRules {
 		r := mustRule(t, s)
@@ -84,7 +85,7 @@ func TestParseSecurity(t *testing.T) {
 
 func TestExpandSecurity(t *testing.T) {
 	const http = "suspects, exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries"
-	const logins = "cloudwatch guessing, cloudwatch guessed, cloudwatch travel, cloudwatch newcountries"
+	const logins = "cloudwatch guessing, cloudwatch guessed, cloudwatch travel, cloudwatch newlogins:countries, cloudwatch newcountries"
 	const boards = "waf rotating, waf mistaken, cloudtrail findings, cloudtrail newplaces, guardduty findings, securityhub findings, vpc scans, vpc knownbad>0, tgw scans, tgw knownbad>0, netfw scans, netfw knownbad>0, resolver tunnels, resolver knownbad>0, " + logins
 	all := Options{EventsPath: "events.json", BlockedPath: "blocklist.json", TrapPaths: []string{"/old-admin/*"}, Countries: []string{"US"}, GeoIP: testGeoDB(t), IPRanges: badListsFixture(t, false)}
 	for _, c := range []struct {
@@ -101,16 +102,20 @@ func TestExpandSecurity(t *testing.T) {
 		// A rule given besides is used in place of its own.
 		{[]string{"security", "walking/6h", "vpc scans:inside", "cloudtrail newplaces:countries", "vpc knownbad>10", "countries:logins/6h", "-tgw", "-netfw", "-resolver"}, all,
 			"suspects, exposed, attacks, guessed, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, newcountries, waf rotating, waf mistaken, cloudtrail findings, guardduty findings, securityhub findings, " + logins + ", walking/6h, vpc scans:inside, cloudtrail newplaces:countries, vpc knownbad>10, countries:logins/6h", ""},
+		{[]string{"security", "cloudwatch newlogins", "-vpc", "-tgw", "-netfw", "-resolver", "-cloudtrail"}, all,
+			http + ", waf rotating, waf mistaken, guardduty findings, securityhub findings, cloudwatch guessing, cloudwatch guessed, cloudwatch travel, cloudwatch newcountries, cloudwatch newlogins", ""},
+		{[]string{"security", "cloudwatch newlogins:browsers", "-vpc", "-tgw", "-netfw", "-resolver", "-cloudtrail"}, all,
+			http + ", waf rotating, waf mistaken, guardduty findings, securityhub findings, " + logins + ", cloudwatch newlogins:browsers", ""},
 		// One for a part of the logs isn't.
 		{[]string{"security", "vpc tag=web scans", "-tgw", "-netfw", "-resolver", "-cloudtrail"}, all, http + ", waf rotating, waf mistaken, guardduty findings, securityhub findings, vpc scans, vpc knownbad>0, " + logins + ", vpc tag=web scans", ""},
 		// A name two kinds of log have goes for both, and with its kind for one.
 		{[]string{"security", "-guessed", "-suspects", "-waf", "-cloudtrail", "-guardduty", "-securityhub", "-vpc", "-tgw", "-netfw", "-resolver"}, all,
-			"exposed, attacks, walking, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudwatch guessing, cloudwatch travel, cloudwatch newcountries", ""},
+			"exposed, attacks, walking, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudwatch guessing, cloudwatch travel, cloudwatch newlogins:countries, cloudwatch newcountries", ""},
 		{[]string{"security", "-cloudwatch guessed", "-suspects", "-waf", "-cloudtrail", "-guardduty", "-securityhub", "-vpc", "-tgw", "-netfw", "-resolver"}, all,
-			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudwatch guessing, cloudwatch travel, cloudwatch newcountries", ""},
+			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudwatch guessing, cloudwatch travel, cloudwatch newlogins:countries, cloudwatch newcountries", ""},
 		// Without the settings and lists some need.
 		{[]string{"security"}, Options{Lazy: true}, "suspects, exposed, attacks, guessed, walking, bulk, steady, groups, smuggling, mistaken, rotating, waf rotating, waf mistaken, cloudtrail findings, guardduty findings, securityhub findings, vpc scans, tgw scans, netfw scans, resolver tunnels, cloudwatch guessing, cloudwatch guessed",
-			"traps, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0, cloudwatch travel, cloudwatch newcountries"},
+			"traps, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0, cloudwatch travel, cloudwatch newlogins:countries, cloudwatch newcountries"},
 	} {
 		o := c.o
 		out, left, err := expandSecurity(signRules(t, c.rules...), &o, nil)
@@ -144,7 +149,7 @@ func TestExpandSecurity(t *testing.T) {
 	for _, l := range left {
 		lt = append(lt, l.Rule.Text)
 	}
-	if got := strings.Join(lt, ", "); got != "cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0, cloudwatch travel, cloudwatch newcountries" {
+	if got := strings.Join(lt, ", "); got != "cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0, cloudwatch travel, cloudwatch newlogins:countries, cloudwatch newcountries" {
 		t.Errorf("with hidden addresses it leaves out %s", got)
 	}
 }

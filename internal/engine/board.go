@@ -865,10 +865,11 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	}
 	if b.kind == "cloudwatch" {
 		queries["guessing"] = q(loginPanel(e.guessing(), guessingOrder))
-		queries[anyLogin] = q("SELECT 1 AS n FROM {t} WHERE {where} AND log_seen(message) IS NOT NULL LIMIT 1")
+		queries[anyLogin] = q("SELECT 1 AS n FROM {t} WHERE {where} AND login IS NOT NULL AND (client_ip IS NOT NULL OR username IS NOT NULL) LIMIT 1")
 		if e.placesNeed() == nil {
 			queries["travel"] = q(loginPanel(e.travel(travelSQL), travelOrder))
 		}
+		queries["new_logins"] = q(loginPanel(e.newLogins(newLoginsSQL, "true"), newLoginsOrder))
 	}
 	queries["groups"] = q(strings.ReplaceAll(`SELECT {group} AS grp, count(*) AS requests
 FROM {t}
@@ -973,6 +974,7 @@ LIMIT 50`, "{group}", b.group))
 		if len(p.Result.Rows) == 0 {
 			delete(d.Panels, "guessing")
 			delete(d.Panels, "travel")
+			delete(d.Panels, "new_logins")
 		}
 		delete(d.Panels, anyLogin)
 	}

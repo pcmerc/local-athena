@@ -253,9 +253,9 @@ LIMIT 15`,
 
 	// Errors and warnings, or in a log that has none, all there is. The
 	// address in a line leads to what it did in the other logs.
-	"requests": `SELECT time, kind, level, log_group, request_id, log_ip(message) AS client_ip, left(message, 500) AS message
+	"requests": `SELECT time, kind, level, log_group, request_id, client_ip, left(message, 500) AS message
 FROM (
-  SELECT time, {cw_kind} AS kind, level, log_group, request_id, left(message, 2000) AS message, event_id
+  SELECT time, {cw_kind} AS kind, level, log_group, request_id, client_ip, left(message, 2000) AS message, event_id
   FROM {t}
   WHERE {where}
   ORDER BY {cw_first}time DESC, event_id DESC
@@ -279,7 +279,7 @@ func init() {
 		},
 	}
 	boardQueries["cloudwatch"] = cwQueries
-	madeCols["cloudwatch"] = map[string]string{"kind": cwSerious}
+	madeCols["cloudwatch"] = map[string]string{"kind": cwSerious, "login": whoRead(1), "client_ip": whoRead(2), "username": whoRead(3), "browser": whoRead(4)}
 	boardLatest["cloudwatch"] = cwKind + " <> 'other'"
 	boardBad["cloudwatch"] = boardMeasure{cwKind + " = 'error'", "error", "events"}
 	boardDims["cloudwatch"] = []changeDim{

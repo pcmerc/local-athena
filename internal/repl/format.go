@@ -225,6 +225,11 @@ func (p *Printer) safe(rec []string) []string {
 // WriteTable writes rows, as Query returns them, as Print's table: no wider
 // than width (0 = any).
 func WriteTable(w io.Writer, cols, types []string, rows [][]any, width int) error {
+	return WriteLongTable(w, cols, types, rows, width, 0)
+}
+
+// WriteLongTable is WriteTable for cells of up to maxCell columns.
+func WriteLongTable(w io.Writer, cols, types []string, rows [][]any, width, maxCell int) error {
 	cells := make([][]*string, len(rows))
 	for i, r := range rows {
 		cells[i] = make([]*string, len(r))
@@ -236,7 +241,7 @@ func WriteTable(w io.Writer, cols, types []string, rows [][]any, width int) erro
 		}
 	}
 	bw := bufio.NewWriter(w)
-	(&Printer{Width: width}).table(bw, cols, types, cells)
+	(&Printer{Width: width, MaxCell: maxCell}).table(bw, cols, types, cells)
 	return bw.Flush()
 }
 

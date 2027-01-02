@@ -3095,7 +3095,7 @@ format('{}: {}', a, b): text with values put in`;
     cloudtrail: ["cloudtrail findings", "cloudtrail newplaces", "cloudtrail newplaces:countries", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
     guardduty: ["guardduty findings", "guardduty high>0", "guardduty medium>5/24h", "guardduty findings/24h", "guardduty low>50/24h"],
     securityhub: ["securityhub findings", "securityhub sensitive>0/24h", "securityhub threats>0", "securityhub vulnerabilities>20/24h", "securityhub failed>10/24h", "securityhub findings/24h"],
-    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch guessing", "cloudwatch guessed", "cloudwatch travel", "cloudwatch newcountries", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
+    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch guessing", "cloudwatch guessed", "cloudwatch travel", "cloudwatch newlogins", "cloudwatch newlogins:countries", "cloudwatch newlogins:browsers", "cloudwatch newcountries", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
   };
   // A rule or an objective can be for what the filters keep to, if they are
   // of these (internal/engine/slopart.go); btPart is that, or "", with what
@@ -3916,6 +3916,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const httpDash = !!dashData && (!dashData.kind || dashData.kind === "http");
     btBtn.classList.toggle("hidden", !httpDash && !btBoard());
     $("dash-replay").classList.toggle("hidden", !httpDash || !can("sql"));
+    $("dash-opened").classList.toggle("hidden", !canOpened());
     if (!httpDash && !btBoard()) closeBT(false);
     document.querySelectorAll("#dash-presets button").forEach((b) => {
       const last = +b.dataset.last;
@@ -4969,7 +4970,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ["calls", "Calls", ["actors", "events", "services", "sources", "regions", "countries"]], ["requests", "Latest", ["requests"]]],
     guardduty: [["findings", "Findings", ["findings", "closed", "types", "levels"]], ["who", "Who and what", ["clients", "resources", "actors", "services", "regions"]], ["requests", "Latest", ["requests"]]],
     securityhub: [["findings", "Findings", ["findings", "closed", "sensitive", "vulns", "types", "kinds", "products", "levels"]], ["who", "Who and what", ["resources", "clients", "services", "regions"]], ["requests", "Latest", ["requests"]]],
-    cloudwatch: [["errors", "Errors", ["errors"]], ["security", "Security", ["guessing", "travel"]], ["lambda", "Lambda", ["functions", "slowest"]], ["groups", "Log groups", ["log_groups", "levels", "streams"]], ["requests", "Latest", ["requests"]]],
+    cloudwatch: [["errors", "Errors", ["errors"]], ["security", "Security", ["guessing", "travel", "new_logins"]], ["lambda", "Lambda", ["functions", "slowest"]], ["groups", "Log groups", ["log_groups", "levels", "streams"]], ["requests", "Latest", ["requests"]]],
   };
   const folded = new Set([].concat(store.get("folded", [])).filter((x) => typeof x === "string"));
   // secHead is a section's heading, which folds it.
@@ -6087,6 +6088,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       { id: "travel", title: "Users in two distant places", key: "client_ip", valueCol: "client_ip", static: true, wide: true, bar: "times", users: usersOf("username"), blank: ["network"],
         hint: () => geoHint("Users who were in from two countries in less time than a plane takes: a password someone else has too, or a VPN. Km apart is the least there is between large cities of the two, and neighbours never count. Country is the unusual one, Usual where most of what they did was. Put a VPN's addresses on the allowlist and they don't count. Times are UTC"),
         empty: () => "No user was in two places too far apart for the time between." },
+      { id: "new_logins", title: "Users in from a new place", key: "client_ip", valueCol: "client_ip", static: true, wide: true, bar: "times", users: usersOf("username"), blank: ["country", "network", "client_ip", "browser", "usual", "usual_browser"],
+        hint: () => geoHint("Users who were in from a country, or with a browser, that none of their earlier days in the logs had. A stolen password shows itself this way, and so do a trip, a VPN and a new phone: both new at once, the top of the list, is the one to ask about first. Usual and Usual browser: what most of their days had. " +
+          "For a country someone is known after 2 days, for a browser after 5, and who already had 5 isn't told of for another. A browser's new version is no new browser. Put a VPN's addresses on the allowlist and they don't count. Times are UTC" +
+          (info && info.geoip ? "" : ". Countries take GeoIP data, so these are only browsers: run local-athena geoip download, then start again")) + ".",
+        empty: () => (info && info.geoip ? "Everyone was in from countries and with browsers they had used before." : "Everyone was in with browsers they had used before. Countries take GeoIP data: run local-athena geoip download, then start again.") },
       { id: "functions", title: "Lambda functions", key: "function", wide: true, bar: "invocations",
         hint: "Those with the most timeouts and crashes first. Average (ms): how long invocations took. GB-seconds: what Lambda bills by. Peak memory near 100% means the function needs more. Click one to see only its events.",
         empty: () => "No Lambda function's logs in this range." },
@@ -8020,6 +8026,91 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (kept === "rule" ? now.rule : kept && now.kept) checkKept(kept === "rule");
   }
 
+  // Who opened a record, whose path the person gives. The path can say whom
+  // it is about, so it goes to this server and nowhere else: not in the
+  // address bar, the history, the browser's storage or the file. Only for the
+  // owner, as it finds what --hide-paths hides too, for who has the path.
+  const openedDlg = $("opened-dlg");
+  let openedSeq = 0, openedStays = false;
+  $("opened-close").addEventListener("click", () => openedDlg.close());
+  $("dash-opened").addEventListener("click", () => openOpened());
+  // The path goes with the dialog, unless it closed to show someone on it.
+  openedDlg.addEventListener("close", () => { if (!openedStays) { openedSeq++; $("opened-body").replaceChildren(); } openedStays = false; });
+  // The logs of requests with a path, as the server has them.
+  const openedLogs = () => logTables().filter((t) => t.dashboard && !TABLE_BOARD[t.table]);
+  const canOpened = () => isOwner() && openedLogs().length > 0;
+  function openOpened(path) {
+    if (!path && $("opened-body").firstChild) { openedDlg.showModal(); return $("opened-path").focus(); } // as it was left
+    const box = el("input", { type: "text", id: "opened-path", spellcheck: "false", autocomplete: "off", autocapitalize: "off", maxlength: "8192", placeholder: "/patients/17, or the page's whole address" });
+    const last = el("select", { id: "opened-last" }, ...[["0", "all of the logs"], ["86400", "the last 24 hours"], ["604800", "the last 7 days"], ["2592000", "the last 30 days"]].map(([value, text]) => el("option", { value, text })));
+    const logs = openedLogs(), log = el("select", { id: "opened-log" }, el("option", { value: "", text: logs.length === 2 ? "both logs" : `all ${fmtInt(logs.length)} logs` }), ...logs.map((t) => el("option", { value: t.table, text: logName(t.table) })));
+    const go = el("button", { class: "btn primary small", type: "submit", text: "Look it up" });
+    const out = el("div", { class: "unblock-out", role: "status" });
+    const bad = (t) => out.replaceChildren(el("p", { class: "panel-error", role: "alert", text: t }));
+    const form = el("form", { class: "unblock-form" },
+      el("p", {}, "Give the path of a patient's page, a document or another record, and the logs tell which users and addresses asked for it, and when. End it in ", el("code", { text: "/*" }), " for everything under it."),
+      el("label", { for: "opened-path", text: "The record's path" }), box,
+      el("div", { class: "unblock-row" }, el("label", { for: "opened-last", text: "Look in" }), last, ...(logs.length > 1 ? [el("label", { for: "opened-log", text: "of" }), log] : []), go),
+      el("details", {}, el("summary", { text: "What this can tell, and what it can't" }), el("ul", { class: "dlg-skipped" },
+        el("li", { text: "The logs of requests have addresses. The names come from the application's log in CloudWatch Logs: whom it named at the same address in the 12 hours before, and with the same browser where there are several. People share addresses, so a name says who may have opened it, not who did." }),
+        el("li", { text: "A query is left out, but for a parameter that says which record it is, such as patientId=17." }),
+        el("li", { text: "A path that is hidden in these logs is found by a code each request for one has. Other records can have the same code, so each line says how likely it is to be another." }),
+        el("li", { text: "What you type isn't kept, and isn't in the file you can save." }))));
+    const req = () => ({ path: box.value.trim(), last: Number(last.value), table: log.value });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!box.value.trim()) { bad("Give the record's path first."); return box.focus(); }
+      const seq = ++openedSeq, asked = req();
+      go.disabled = true;
+      out.replaceChildren(el("p", { class: "muted", text: `Looking for it in ${asked.last ? "" : "all of "}the logs…` }));
+      try {
+        const v = await api("/api/opened", asked);
+        if (seq === openedSeq) out.replaceChildren(...renderOpened(v, asked));
+      } catch (err) { if (seq === openedSeq) bad(sentence(err.message)); }
+      go.disabled = false;
+    });
+    $("opened-body").replaceChildren(form, out);
+    if (!openedDlg.open) openedDlg.showModal();
+    box.focus();
+    if (path) { box.value = path; form.requestSubmit(go); }
+  }
+  function renderOpened(v, asked) {
+    const shown = v.opens.slice(0, 200), all = v.opens.length + (v.more_opens || 0), many = v.logs.length > 1;
+    const [first, ...rest] = v.says, out = [el("p", {}, el("b", { text: visible(first) }), ` Looked at ${v.logs.length > 3 ? `all ${fmtInt(v.logs.length)} logs of requests` : v.logs.map((l) => logName(l.table)).join(", ")}, ${rangeText(new Date(v.from), new Date(v.to))}.`), ...rest.map((text) => el("p", { text: visible(text) }))];
+    if (!shown.length) return out;
+    const away = (who) => () => { openedStays = true; openedDlg.close(); openClient(who); };
+    const under = (text) => text ? [el("br"), el("span", { class: "muted", text: visible(text) })] : [];
+    const chance = (p) => p < 0.01 ? "under 1%" : p > 0.99 ? "over 99%" : Math.round(p * 100) + "%";
+    const sure = { named: "", likely: "likely", maybe: "maybe", doubt: "doubtful" };
+    const cols = [
+      ["When (UTC)", "still", (o) => [o.last.slice(0, 10), ...under(o.first.slice(11, 16) === o.last.slice(11, 16) ? o.last.slice(11, 16) : `${o.first.slice(11, 16)} – ${o.last.slice(11, 16)}`)]],
+      ["Who", "", (o) => o.user ? [o.user.includes("{hidden}") ? o.user : el("button", { type: "button", class: "digest-ip", text: visible(o.user), title: "Everything the logs say about this user", onclick: away("user:" + o.user) }), ...(sure[o.sure] ? [" ", el("span", { class: "sure " + o.sure, text: sure[o.sure] })] : []), ...under(o.says)] : [el("span", { class: "muted", text: "not named" })]],
+      ["From", "", (o) => [cleanClient(o.client) ? el("button", { type: "button", class: "digest-ip", text: o.client, title: "Everything the logs say about it", onclick: away(o.client) }) : visible(o.client), ...under([o.geo && (o.geo.country || o.geo.asn) ? geoText(o.geo) : "", o.cloud].filter(Boolean).join(" · "))]],
+      ["Browser", "", (o) => [visible(o.browser || "")]],
+      ...(v.under ? [["Asked for", "long", (o) => [el("code", { text: visible(o.path || "") }), ...under(o.paths > 1 ? `and ${fmtInt(o.paths - 1)} more` : "")]]] : []),
+      ["Requests", "n", (o) => [fmtInt(o.requests), ...under(o.methods && !/^GET \d+$/.test(o.methods) ? o.methods : ""), ...(o.refused ? [el("br"), el("span", { class: "bad", text: o.refused === o.requests ? "got an error" : `${fmtInt(o.refused)} got an error` })] : []), ...under(o.elsewhere ? `${o.elsewhere === o.requests ? "" : fmtInt(o.elsewhere) + " "}sent to another page` : "")]],
+      ...(v.hidden ? [["Another record", "n", (o) => [o.other ? chance(o.other) : ""], "How likely it is that this was for another record, whose code is the same by chance"]] : []),
+      ...(many ? [["In", "still", (o) => [logName(o.table)]]] : []),
+    ];
+    out.push(el("div", { class: "abuse-list wide-rows check-list tall", tabindex: "0", role: "region", "aria-label": "Who opened the record" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...cols.map(([text, cls, , title]) => el("th", { class: cls, text, ...(title ? { title } : {}) })))),
+      el("tbody", {}, ...shown.map((o) => el("tr", {}, ...cols.map(([, cls, cell]) => el("td", { class: cls }, ...cell(o)))))))));
+    if (all > shown.length) out.push(el("p", { class: "muted", text: `These are the newest ${fmtInt(shown.length)} of ${fmtInt(all)}: ${v.more_opens ? `the newest ${fmtInt(v.opens.length)} are in the file. Pick a shorter time for the others.` : "all of them are in the file."}` }));
+    if (v.users) out.push(el("p", { class: "muted", text: "People share addresses, so a name says who may have opened it, not who did." }));
+    const save = el("button", { class: "btn small share", type: "button", text: "Save as CSV", title: "A line for each user, address and day. The path isn't in it" }), said = el("span", { class: "muted", role: "status" });
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      try {
+        const f = (redactOn ? await api("/api/opened", { ...asked, redact: true }) : v).file;
+        download(f.name, f.type, f.text);
+        said.textContent = redactOn ? "Saved, with labels in place of names and addresses." : "Saved. It has the names and addresses above.";
+      } catch (err) { said.textContent = sentence(err.message); }
+      save.disabled = false;
+    });
+    out.push(el("div", { class: "unblock-row" }, save, said));
+    return out;
+  }
+
   // The IP sets in AWS that a rule on countries leaves alone, next to the
   // allowlist they were made from: who went on it since and may be blocked, and
   // who is off it and still gets past the rule. They are given as the AWS CLI
@@ -9448,7 +9539,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // rowSize is a button made as small as the others of a table's row.
   const rowSize = (b) => { b.classList.replace("small", "tiny"); return b; };
   // userLines opens every line that names a user, at any address, in SQL.
-  const userLines = (table, name) => rowSize(sqlButton(`SELECT time, log_ip(message) AS client_ip, log_group, message\nFROM ${table}\nWHERE lower(log_user(message)) = '${name.toLowerCase().replaceAll("'", "''")}'\nORDER BY time DESC\nLIMIT 500;`,
+  const userLines = (table, name) => rowSize(sqlButton(`SELECT time, login, client_ip, browser, log_group, message\nFROM ${table}\nWHERE lower(username) = '${name.toLowerCase().replaceAll("'", "''")}'\nORDER BY time DESC\nLIMIT 500;`,
     "Lines that name " + name, "Every line that names this user, at any address, in the SQL editor"));
   // usersTable is a table of users; name of a row: to open their lines.
   function usersTable(t, table) {
@@ -9577,7 +9668,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const req = tracePanel("The request", `${d.table}${d.client ? " · client " + d.client : ""}${who ? " · " + who : ""}`, d.request.sql);
     if (d.client) req.querySelector(".panel-head").append(clientButton(String(d.client), "btn ghost small"));
     if (d.client) req.querySelector(".panel-head").append(...lookupButtons(String(d.client), "btn ghost small"));
-    const path = canHide() && REQUEST_PATHS.map((c) => row[res.columns.indexOf(c)]).find(Boolean);
+    const asked = REQUEST_PATHS.map((c) => row[res.columns.indexOf(c)]).find(Boolean), path = canHide() && asked;
+    if (asked && asked !== "-" && canOpened() && openedLogs().some((t) => t.table === d.table) && !String(asked).includes("{hidden}")) req.querySelector(".panel-head").append(el("button", { class: "btn ghost small", type: "button", text: "Who opened it", title: "Which users and addresses asked for this path, and when", onclick: () => openOpened(String(asked)) }));
     if (canHideThis(path)) req.querySelector(".panel-head").append(hideButton(String(path), "btn ghost small"));
     if (traceFrom(d)) req.append(el("p", { class: "trace-says", text: traceFrom(d) }));
     for (const text of traceWarnings(d)) req.append(el("p", { class: "trace-warn", role: "note", text }));
@@ -9971,6 +10063,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const from = (a) => (a.geo && a.geo.country) || "", places = [...d.addresses.filter((a) => a.in).map((a) => ({ code: from(a), kind: "here" })), ...d.addresses.filter((a) => !a.in).map((a) => ({ code: from(a), kind: "tried" }))];
     const hops = (d.travel || []).map((t) => [t.usual, t.country]), facts = withPlaces(head, d.sources.length ? placesMap([...hops.flat().map((code) => ({ code, kind: "here" })), ...places], hops) : []);
     for (const t of d.travel || []) facts.append(el("p", { class: "trace-warn", role: "note", text: travelSays(t) }));
+    for (const n of d.new || []) facts.append(el("p", { class: "trace-warn", role: "note", text: newSays(n) }));
     if (!d.sources.length) {
       head.append(el("p", { class: "panel-hint", text: `No line of the application's log names a user ${d.user}.` + ((d.similar || []).length ? " These have it in their names:" : " The name has to be as the log has it, in small or capital letters.") }));
       if ((d.similar || []).length) head.append(el("p", { class: "client-similar" }, ...d.similar.map((u) => el("button", { type: "button", class: "btn small", text: u, onclick: (e) => openClient("user:" + u, e.currentTarget) }))));
@@ -9992,6 +10085,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
   const travelSays = (t) => `In ${placeName(t.country)} (${t.client}${t.network ? ", " + t.network : ""}) and ${placeName(t.usual)} (${t.usual_client}) within ${t.minutes_apart < 1 ? "a minute" : t.minutes_apart < 120 ? plural(t.minutes_apart, "minute", "minutes") : plural(Math.round(t.minutes_apart / 60), "hour", "hours")}, ` +
     `at least ${fmtInt(t.km_apart)} km apart, ${t.times > 1 ? `${fmtInt(t.times)} times, last at` : "at"} ${t.last} UTC. Someone else may have their password, or one of the two is a VPN's.`;
+  const newSays = (n) => {
+    const at = [n.client, n.network].filter(Boolean).join(", "), place = n.country ? placeName(n.country) : "", both = n.new === "country and browser";
+    const from = place ? ` from ${place}${at ? ` (${at})` : ""}` : at ? ` from ${at}` : "";
+    return (n.new === "browser" ? `In with ${n.browser} for the first time, on ${n.first} UTC${from}. Most of their days before were with ${n.usual_browser}.` :
+      `In${from}${both ? ` with ${n.browser}, both` : ""} for the first time, on ${n.first} UTC. Most of their days before were from ${placeName(n.usual)}${both && n.usual_browser ? ` with ${n.usual_browser}` : ""}.`) +
+      (n.times > 1 ? ` ${fmtInt(n.times)} lines tell of it, the last on ${n.last} UTC.` : "");
+  };
   // placeName is a country by its name, where the browser knows it.
   let placeNames = null;
   function placeName(code) {
@@ -11407,6 +11507,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     act("Look for new log files", "reload", { icon: "reload", keys: "reload logs refresh import" });
     act("What to hide", "hide-btn", { icon: "hide", keys: "hide patterns patient data paths names" });
     act("How much to keep", "keep-btn", { icon: "clock", keys: "keep size age delete old" });
+    if (canOpened()) add("Actions", "Who opened a record", () => openOpened(), { icon: "open", keys: "record patient document page path audit viewed looked at access" });
     if (canAllow()) add("Actions", "Compare the allowlist with AWS", () => openKnown(), { icon: "more", keys: "known good ip set country rule drift missing partner", later: true });
     act("Team", "team-btn", { icon: "team", keys: "people links rights access log" });
     if (can("sql")) add("Actions", "New query", () => { setView("sql"); newTab(); }, { icon: "sql", keys: "sql tab" });
@@ -11425,6 +11526,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (V4.test(ip) || V6.test(ip)) add(ip, "Everything the logs say about this address", "client", () => openClient(ip));
     else if (logUsers() && /^user[: ]\s*\S|^[^\s@/]+@[^\s@/]+$/i.test(t)) add(t.replace(/^user[: ]\s*/i, ""), "Everything the logs say about this user", "client", () => openClient("user:" + t.replace(/^user[: ]\s*/i, "")));
     else if (/^\d{4}-\d\d-\d\d$/.test(t) && !noDashboard && cleanDigest({ day: t }).day && dayOver(t, digestReq.tz)) add(t, "The digest of that day", "digest", () => openDigest({ day: t, tz: digestReq.tz }));
+    else if (canOpened() && /^(\/[^/]|https?:\/\/[^/]+\/.)/i.test(t)) add(t, "Who opened this record, and when", "open", () => openOpened(t));
     else if (!noTrace && ID.test(t) && !t.startsWith("/") && cleanTrace({ id: t })) add(t, "Trace the request with this ID", "trace", () => openTrace({ id: t }));
     return out;
   }
@@ -11469,7 +11571,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       return el("div", { role: "group", "aria-labelledby": head.id }, head, ...items);
     });
     findList.replaceChildren(...show);
-    if (!found.length) findList.append(el("div", { class: "find-none", text: "Nothing goes by that name. An IP address or a request's ID can be looked up here too." }));
+    if (!found.length) findList.append(el("div", { class: "find-none", text: "Nothing goes by that name. An IP address or a request's ID can be looked up here too" + (canOpened() ? ", and the path of a record, for who opened it." : ".") }));
     $("find-say").textContent = words.length ? plural(found.length, "result", "results") : "";
     findBox.removeAttribute("aria-activedescendant");
     foundAt = 0;

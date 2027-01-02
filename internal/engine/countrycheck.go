@@ -615,14 +615,9 @@ func (e *Engine) turnedAway(ctx context.Context, b *BlockCheck, eyes []checkedEy
 	}
 	during := betweenSQL(from.Add(-turnedBack), to)
 	rows, err := e.db.QueryContext(ctx, `WITH s AS MATERIALIZED (
-  SELECT split_part(s, chr(31), 2) AS client_ip, split_part(s, chr(31), 3) AS name, max(last) AS last
-  FROM (
-    SELECT log_seen(message) AS s, max(time) AS last
-    FROM `+t.name+`
-    WHERE `+during+`
-    GROUP BY 1
-  )
-  WHERE NOT starts_with(s, 'failed') AND split_part(s, chr(31), 2) <> '' AND split_part(s, chr(31), 3) <> ''
+  SELECT client_ip, username AS name, max(time) AS last
+  FROM `+t.name+`
+  WHERE `+during+` AND login <> 'failed' AND client_ip IS NOT NULL AND username IS NOT NULL
   GROUP BY 1, 2
 ), `+e.countryPlaces("s", during, "true")+`, u AS (
   SELECT DISTINCT lower(name) AS who FROM s JOIN place USING (client_ip) WHERE `+in+`

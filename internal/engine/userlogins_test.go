@@ -10,7 +10,6 @@ import (
 
 	"github.com/maxmind/mmdbwriter/mmdbtype"
 
-	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/geoip/geoiptest"
 	"github.com/pcmerc/local-athena/internal/hidepaths"
@@ -327,15 +326,15 @@ func TestLoginFunctions(t *testing.T) {
 	}
 }
 
-// The sample logs have both ways to guess a password, and a user in two
-// distant places.
+// The sample logs have both ways to guess a password, a user in two distant
+// places, and two in from a new one.
 func TestSampleLogins(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := sample.Write(dir, sample.Options{Format: "cloudwatch", Days: 2, FilesPerDay: 2, Rows: 400, Scanners: true, Seed: 42}); err != nil {
+	if _, err := sample.Write(dir, sample.Options{Format: "cloudwatch", Days: 6, FilesPerDay: 2, Rows: 400, Scanners: true, Seed: 42}); err != nil {
 		t.Fatal(err)
 	}
 	geo := t.TempDir()
-	geoiptest.Write(t, filepath.Join(geo, "country.mmdb"), "DBIP-Country-Lite", map[string]mmdbtype.Map{"3.88.0.0/16": geoiptest.Country("US", "United States"), "3.120.0.0/16": geoiptest.Country("DE", "Germany")})
+	geoiptest.Write(t, filepath.Join(geo, "country.mmdb"), "DBIP-Country-Lite", map[string]mmdbtype.Map{"3.88.0.0/16": geoiptest.Country("US", "United States"), "3.120.0.0/16": geoiptest.Country("DE", "Germany"), "13.236.0.0/14": geoiptest.Country("AU", "Australia")})
 	db, err := geoip.Open(geo)
 	if err != nil {
 		t.Fatal(err)
@@ -351,12 +350,17 @@ func TestSampleLogins(t *testing.T) {
 		"ana.lopez | DE | 3.120.0.10 | US | 3.88.14.77 | 9 | 1"; got != want {
 		t.Errorf("travel:\n%s\nwant\n%s", got, want)
 	}
+	if got, want := rowsText(t, panel(t, e, DashboardRequest{Last: -1}, "new_logins"), "username", "new", "country", "client_ip", "browser", "usual", "usual_browser", "times"),
+		"sofia.lind | country and browser | AU | 13.236.8.21 | Firefox on Linux | US | Chrome on Windows | 4\n"+
+			"tom.okafor | browser | US | 3.88.14.91 | Mobile Safari on iOS | US | Chrome on Windows | 2"; got != want {
+		t.Errorf("new logins:\n%s\nwant\n%s", got, want)
+	}
 }
 
-// Lines are looked for by the text of an address or a name, and all of them
-// are read when there are many to look for: what is found is the same.
-func TestGuessingLooksForText(t *testing.T) {
-	for _, others := range []int{0, fewTexts + 5} {
+// A user and an address can be written in more than one way, and many others
+// fail meanwhile.
+func TestGuessingWritten(t *testing.T) {
+	for _, others := range []int{0, 25} {
 		l := &loginLines{t: t}
 		// A program writes an IPv6 address in its own way.
 		for i := range 12 {
@@ -387,15 +391,44 @@ func TestGuessingLooksForText(t *testing.T) {
 	}
 }
 
-func TestAddrText(t *testing.T) {
+// What a line says of a login is stored with it: the same as the functions
+// say, of text in which what is hidden is masked, and in lazy mode too.
+func TestLoginColumns(t *testing.T) {
+	const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 	l := &loginLines{t: t}
-	l.say(0, "started")
+	l.worked(0, "jane", "203.0.113.7")
+	l.failed(time.Second, "jane", "2001:DB8::0005")
+	l.say(2*time.Second, "User:jane\tIP Address: 203.0.113.7\t%s", chrome)
+	l.say(3*time.Second, `{"user":"jane","ip":"203.0.113.7","user_agent":"Shop App/3.1 (iPhone; iOS 17.5)"}`)
+	l.say(4*time.Second, "GET /reports 200 from 203.0.113.9")
+	l.say(5*time.Second, "worker 7 finished in 31 ms")
 	dir := t.TempDir()
 	l.write(dir, "20261210T10_p1_000001")
-	e := load(t, Options{Source: dir})
-	for ip, want := range map[string]string{"203.0.113.7": "203.0.113.7", "2001:db8::5": "2001:", "::1": "", "fd00::1": "fd00:", "64:ff9b::1": "", "ip-0123456789ab": "ip-0123456789ab"} {
-		if got := one(t, e, "SELECT "+addrTextSQL("ip")+" FROM (SELECT "+alb.SQLString(ip)+" AS ip)")[0]; addrText(ip) != want || got != want {
-			t.Errorf("%s: %q and %q, want %q", ip, addrText(ip), got, want)
+	const cols = "SELECT login, username, client_ip, browser FROM cloudwatch_logs ORDER BY time"
+	const fns = "SELECT log_login(message), log_user(message), log_ip(message), log_browser(message) FROM cloudwatch_logs ORDER BY time"
+	text := func(e *Engine, q string) string {
+		r, err := e.Query(context.Background(), q, 100, "")
+		if err != nil {
+			t.Fatal(err)
 		}
+		var out []string
+		for _, row := range r.Rows {
+			out = append(out, strings.ReplaceAll(strings.Trim(fmt.Sprint(row), "[]"), "<nil>", "-"))
+		}
+		return strings.Join(out, "\n")
+	}
+	want := "worked jane 203.0.113.7 -\nfailed jane 2001:db8::5 -\nfailed jane 2001:db8::5 -\nactive jane 203.0.113.7 Chrome on Windows\nactive jane 203.0.113.7 Shop App on iOS\n- - 203.0.113.9 -\n- - - -"
+	for name, o := range map[string]Options{"stored": {Source: dir}, "lazy": {Source: dir, Lazy: true}} {
+		e := load(t, o)
+		if got := text(e, cols); got != want {
+			t.Errorf("%s:\n%s\nwant\n%s", name, got, want)
+		}
+		if got := text(e, fns); got != want {
+			t.Errorf("%s, by the functions:\n%s\nwant\n%s", name, got, want)
+		}
+	}
+	e := load(t, Options{Source: dir, Hide: hideFile(t, nil, `text (?i)\bjane\b`), HideKey: hideKeyFor("k")})
+	if got := text(e, cols); strings.Contains(got, "jane") || !strings.Contains(got, "worked {hidden} 203.0.113.7") {
+		t.Errorf("hidden:\n%s", got)
 	}
 }

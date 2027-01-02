@@ -56,6 +56,8 @@ type UserView struct {
 	RequestsFrom string `json:"requests_from,omitempty"`
 	// Travel is where they were too far apart for the time between.
 	Travel []UserTravel `json:"travel,omitempty"`
+	// New is where they were in from, or with, for the first time.
+	New []UserNew `json:"new,omitempty"`
 	// Similar are users whose names have the one asked for in them, when
 	// nobody has just that one.
 	Similar   []string `json:"similar,omitempty"`
@@ -88,6 +90,21 @@ type UserAddress struct {
 	Requests int64 `json:"requests"`
 	Errors   int64 `json:"errors"`
 	Blocked  int64 `json:"blocked"`
+}
+
+// UserNew is a country a user was in from, or a browser they were in with,
+// that none of their earlier days in the logs had.
+type UserNew struct {
+	New          string `json:"new"` // country, browser, or country and browser
+	Country      string `json:"country,omitempty"`
+	Network      string `json:"network,omitempty"`
+	Client       string `json:"client,omitempty"`
+	Browser      string `json:"browser,omitempty"`
+	Usual        string `json:"usual,omitempty"`
+	UsualBrowser string `json:"usual_browser,omitempty"`
+	Times        int64  `json:"times"`
+	First        string `json:"first"`
+	Last         string `json:"last"`
 }
 
 // UserTravel is two places a user was in, in less time than it takes to get
@@ -165,7 +182,7 @@ func (e *Engine) UserView(ctx context.Context, req UserRequest) (*UserView, erro
 	}
 	if e.opts.Redactor != nil && redact.PersonRe.MatchString(name) {
 		// A redacted link's or an alert's: its label, turned back here.
-		v, err := e.findLabel(ctx, t.name, "log_user(message)", redact.Person, name, lo, hi)
+		v, err := e.findLabel(ctx, t.name, "username", redact.Person, name, lo, hi)
 		if err != nil {
 			return nil, err
 		}
@@ -249,6 +266,9 @@ func (e *Engine) UserView(ctx context.Context, req UserRequest) (*UserView, erro
 			return nil, fail(err)
 		}
 	}
+	if err := u.newPlaces(ctx, first, last); err != nil {
+		return nil, fail(err)
+	}
 	out.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	return out, nil
 }
@@ -266,16 +286,11 @@ type userLook struct {
 }
 
 // namedSQL are the lines of t in a range that name the user, whose name lit
-// puts in, twice. The name as plain text comes first, as few lines have it
-// and reading one for whom it is about takes longer.
+// puts in.
 func (u *userLook) namedSQL(from, to string, lit func(string) string) string {
-	return `SELECT *
-  FROM (
-    SELECT time, log_user(message) AS username, log_ip(message) AS client_ip, log_login(message) AS login, coalesce(function_name, log_group) AS log, level, message, log_group, log_stream
-    FROM ` + u.t.name + `
-    WHERE time >= ` + from + ` AND time < ` + to + ` AND contains(lower(message), lower(` + lit(u.name) + `))
-  )
-  WHERE lower(username) = lower(` + lit(u.name) + `)`
+	return `SELECT time, username, client_ip, login, browser, coalesce(function_name, log_group) AS log, level, message, log_group, log_stream
+  FROM ` + u.t.name + `
+  WHERE time >= ` + from + ` AND time < ` + to + ` AND lower(username) = lower(` + lit(u.name) + `)`
 }
 
 // failedLogins and workedLogins count the logins of lines: those in one
@@ -344,12 +359,12 @@ LIMIT `+fmt.Sprint(userAddresses), args...)
 // similar are users with the name asked for in theirs.
 func (u *userLook) similar(ctx context.Context, lo, hi time.Time) ([]string, error) {
 	var out []string
-	rows, err := u.e.db.QueryContext(ctx, `SELECT max_by(who, time)
-FROM (SELECT time, log_user(message) AS who FROM `+u.t.name+` WHERE time >= `+tsLiteral(lo)+` AND time < `+tsLiteral(hi)+` AND contains(lower(message), lower(?)))
-WHERE contains(lower(who), lower(?)) AND NOT contains(who, `+alb.SQLString(hidepaths.Hidden)+`)
-GROUP BY lower(who)
+	rows, err := u.e.db.QueryContext(ctx, `SELECT max_by(username, time)
+FROM `+u.t.name+`
+WHERE time >= `+tsLiteral(lo)+` AND time < `+tsLiteral(hi)+` AND contains(lower(username), lower(?)) AND NOT contains(username, `+alb.SQLString(hidepaths.Hidden)+`)
+GROUP BY lower(username)
 ORDER BY count(*) DESC, 1
-LIMIT `+fmt.Sprint(userSimilar), u.name, u.name)
+LIMIT `+fmt.Sprint(userSimilar), u.name)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +390,7 @@ func (u *userLook) stays(ctx context.Context, lo, hi, first, last time.Time) ([]
 	}
 	var args sqlArgs
 	canon := map[string]string{}
-	var with, in []string
+	var in []string
 	for ip, raws := range u.raw {
 		for _, raw := range raws {
 			canon[raw] = ip
@@ -385,25 +400,17 @@ func (u *userLook) stays(ctx context.Context, lo, hi, first, last time.Time) ([]
 		in = append(in, raw)
 	}
 	slices.Sort(in)
-	if len(in) <= fewTexts {
-		for _, raw := range in {
-			with = append(with, "contains(lower(message), "+args.bind(addrText(raw))+")")
-		}
-	} else {
-		with = append(with, "true")
-	}
 	for i, raw := range in {
 		in[i] = args.bind(raw)
 	}
 	back := int(whoBefore.Seconds())
 	q := `WITH seen AS (
-  SELECT time, split_part(s, chr(31), 1) AS did, split_part(s, chr(31), 2) AS ip, lower(split_part(s, chr(31), 3)) AS who
-  FROM (SELECT time, log_seen(message) AS s FROM ` + u.t.name + ` WHERE time >= ` + tsLiteral(first.Add(-whoBefore)) + ` AND time <= ` + tsLiteral(last.Add(whoBefore)) + ` AND (` + strings.Join(with, " OR ") + `))
-  WHERE s IS NOT NULL
+  SELECT time, login AS did, client_ip AS ip, lower(username) AS who
+  FROM ` + u.t.name + `
+  WHERE time >= ` + tsLiteral(first.Add(-whoBefore)) + ` AND time <= ` + tsLiteral(last.Add(whoBefore)) + ` AND login IS NOT NULL AND username IS NOT NULL AND client_ip IN (` + strings.Join(in, ", ") + `)
 ), named AS MATERIALIZED (
   SELECT *, max(time) FILTER (WHERE did <> 'failed') OVER (PARTITION BY ip ORDER BY time, who ROWS UNBOUNDED PRECEDING) AS was_in
   FROM seen
-  WHERE who <> '' AND ip IN (` + strings.Join(in, ", ") + `)
 ), turns AS (
   SELECT ip, who, time, lead(time) OVER (PARTITION BY ip ORDER BY time, who) AS next
   FROM named
@@ -677,11 +684,21 @@ func (u *userLook) requestSource(ctx context.Context, h *userHit) error {
 func (u *userLook) travel(ctx context.Context, first, last time.Time) error {
 	to := last.Add(time.Microsecond)
 	lines := "time >= " + tsLiteral(first.Add(-travelBack)) + " AND time < " + tsLiteral(to.Add(time.Minute))
-	q := strings.NewReplacer("{rows}", lines+" AND contains(lower(message), lower(?))", "{lines}", lines, "{t}", u.t.name, "{from}", tsLiteral(first), "{to}", tsLiteral(to)).Replace(u.e.loginFill().Replace(travelSQL))
+	q := strings.NewReplacer("{rows}", lines+" AND lower(username) = lower(?)", "{lines}", lines, "{t}", u.t.name, "{from}", tsLiteral(first), "{to}", tsLiteral(to)).Replace(u.e.loginFill().Replace(travelSQL))
 	n := strings.Count(q, "lower(?)")
 	args := slices.Repeat([]any{u.name}, n+1)
 	return u.e.eachRow(ctx, "SELECT *, strftime(first, '%Y-%m-%d %H:%M:%S') AS first_at, strftime(last, '%Y-%m-%d %H:%M:%S') AS last_at\nFROM ("+q+"\n)\nWHERE lower(username) = lower(?)"+travelOrder+"\nLIMIT 10", args, func(text func(string) string, num func(string) int64) {
 		u.out.Travel = append(u.out.Travel, UserTravel{Country: text("country"), Client: text("client_ip"), Network: text("network"), Usual: text("usual"), UsualClient: text("usual_ip"),
 			MinutesApart: num("minutes_apart"), KmApart: num("km_apart"), Times: num("times"), First: text("first_at"), Last: text("last_at")})
+	})
+}
+
+// newPlaces finds the countries and browsers that were new for the user.
+func (u *userLook) newPlaces(ctx context.Context, first, last time.Time) error {
+	q := boardFill(u.t, first, last.Add(time.Microsecond), "").Replace(u.e.newLogins(newLoginsSQL, "lower(username) = lower(?)"))
+	args := slices.Repeat([]any{u.name}, strings.Count(q, "lower(?)"))
+	return u.e.eachRow(ctx, "SELECT * REPLACE (strftime(first, '%Y-%m-%d %H:%M:%S') AS first, strftime(last, '%Y-%m-%d %H:%M:%S') AS last)\nFROM ("+q+"\n)\nORDER BY last DESC, new, country, browser\nLIMIT 10", args, func(text func(string) string, num func(string) int64) {
+		u.out.New = append(u.out.New, UserNew{New: text("new"), Country: text("country"), Network: text("network"), Client: text("client_ip"), Browser: text("browser"),
+			Usual: text("usual"), UsualBrowser: text("usual_browser"), Times: num("times"), First: text("first"), Last: text("last")})
 	})
 }

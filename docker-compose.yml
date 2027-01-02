@@ -65,7 +65,8 @@
 #                 away; both with COUNTRY_RULE, or the rule Check a block… keeps), cloudtrail newplaces (an account used from a country or network
 #                 it never was before; with one too), cloudwatch guessing and cloudwatch guessed (many
 #                 logins of an application's users that failed, and one that worked after them), cloudwatch travel (one of
-#                 its users in two distant places; with a GeoIP database too), guardduty findings (what Amazon GuardDuty found,
+#                 its users in two distant places; with a GeoIP database too), cloudwatch newlogins:countries (one of its
+#                 users in from a country they never were in from; cloudwatch newlogins tells of new browsers too), guardduty findings (what Amazon GuardDuty found,
 #                 of medium severity and above, given its findings in S3), securityhub findings (the same for AWS
 #                 Security Hub: sensitive data in S3 files, vulnerabilities and failed checks too), vpc scans:inside
 #                 (a server of yours that looks for open ports), resolver tunnels (data sent out in DNS lookups), waf rotating

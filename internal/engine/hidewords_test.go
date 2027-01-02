@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,8 +58,15 @@ func TestHideStrictMessages(t *testing.T) {
 			t.Errorf("%q isn't left", s)
 		}
 	}
-	// Nothing but messages changed.
-	is, was := strings.Split(text, "\n"), strings.Split(plain, "\n")
+	// Nothing but messages changed, and what is made from them.
+	others := func(text string) []string {
+		return slices.DeleteFunc(strings.Split(text, "\n"), func(l string) bool {
+			at, _, _ := strings.Cut(l, "\t")
+			table, col, _ := strings.Cut(at, ".")
+			return ofMessage(table, col)
+		})
+	}
+	is, was := others(text), others(plain)
 	if len(is) != len(was) {
 		t.Fatalf("%d values, %d with nothing hidden", len(is), len(was))
 	}

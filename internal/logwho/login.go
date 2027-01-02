@@ -99,22 +99,7 @@ func init() {
 	// And with one of these, any line.
 	words(notIn, "attempt", "exceed", "throttl", "blocked", "rate limit", "unknown", "not found", "no such", "logout", "logged out", "logged_out", "log out",
 		"signout", "signed out", "sign out", "logoff", "logged off", "disconnect", "session closed", "session end", "session was closed")
-
-	can := []string{noSuccessRe.String(), statusRe.String()}
-	for _, l := range byStart {
-		for _, w := range l {
-			if w.kind == fails {
-				can = append(can, regexp.QuoteMeta(w.s))
-			}
-		}
-	}
-	MayFail = "(?i)" + strings.Join(can, "|")
 }
-
-// MayFail is a pattern that every line has of which Login says Failed, and
-// few others do. DuckDB reads it too, and much faster than it calls Login
-// for each line.
-var MayFail string
 
 var (
 	// sshd's "Accepted publickey for jane from …" has no word about a login.

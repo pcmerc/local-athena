@@ -310,6 +310,9 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/trace", s.api(anyone, s.trace))
 	mux.HandleFunc("POST /api/client", s.api(anyone, s.client))
 	mux.HandleFunc("POST /api/user", s.api(anyone, s.user))
+	// A search for a record finds what --hide-paths hides too, for whoever
+	// has its path: the owner's.
+	mux.HandleFunc("POST /api/opened", s.api(ownerOnly, s.recordOpened))
 	mux.HandleFunc("POST /api/map", s.api(anyone, s.clientMap))
 	mux.HandleFunc("POST /api/digest", s.api(anyone, s.digest))
 	mux.HandleFunc("POST /api/whois", s.api(canWhois, s.whoisLookup))
@@ -1888,6 +1891,26 @@ func (s *Server) user(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusRequestTimeout, "looking it up took too long: give a shorter range", "timeout"}
 	}
 	return out, err
+}
+
+// recordOpened is who opened a record, with it as a file. The path asked for
+// is in neither, and in no log of this server's.
+func (s *Server) recordOpened(r *http.Request) (any, error) {
+	var req engine.RecordRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	return s.throughAll(r, func(ctx context.Context) (any, error) {
+		v, err := s.Engine.RecordOpens(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		f, err := v.File()
+		return struct {
+			*engine.RecordView
+			File *engine.BlocklistFile `json:"file"`
+		}{v, f}, err
+	})
 }
 
 // clientMap is where the clients of a log are, by country.

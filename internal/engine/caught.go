@@ -228,7 +228,7 @@ func (r AlertRule) setting(opts *Options, hide *hidepaths.Rules) error {
 		return opts.blockedNeed(hide)
 	case "countries", "countries:logins":
 		return countriesNeed(opts.Countries, hide, opts.GeoIP)
-	case "newplaces", "newplaces:countries", "travel", "newcountries":
+	case "newplaces", "newplaces:countries", "travel", "newlogins", "newlogins:countries", "newcountries":
 		if hide.Addresses() {
 			return errAddressesNoCountry
 		} else if opts.GeoIP == nil {

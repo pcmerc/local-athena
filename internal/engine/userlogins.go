@@ -13,7 +13,6 @@ import (
 	"github.com/pcmerc/local-athena/internal/alb"
 	"github.com/pcmerc/local-athena/internal/geodist"
 	"github.com/pcmerc/local-athena/internal/hidepaths"
-	"github.com/pcmerc/local-athena/internal/logwho"
 	"github.com/pcmerc/local-athena/internal/redact"
 )
 
@@ -47,46 +46,14 @@ const (
 	travelBack = 24 * time.Hour
 )
 
-// seenCTE are the lines of from, a table, that tell of a login or of a user
-// at work, by what log_seen makes of each.
-func seenCTE(name, from, where string) string {
+// seenCTE are the lines where picks that tell of a login or of a user at
+// work, and whose or from where.
+func seenCTE(name, where string) string {
 	return name + ` AS MATERIALIZED (
-  SELECT time, split_part(s, chr(31), 1) AS did, split_part(s, chr(31), 2) AS ip, split_part(s, chr(31), 3) AS name, lower(split_part(s, chr(31), 3)) AS who
-  FROM (SELECT time, log_seen(message) AS s FROM ` + from + ` WHERE ` + where + `)
-  WHERE s IS NOT NULL
+  SELECT time, login AS did, coalesce(client_ip, '') AS ip, coalesce(username, '') AS name, lower(coalesce(username, '')) AS who
+  FROM {t}
+  WHERE ` + where + ` AND login IS NOT NULL AND (client_ip IS NOT NULL OR username IS NOT NULL)
 )`
-}
-
-// fewTexts are quicker looked for in every line as text, than every line is
-// read for whom it is about.
-const fewTexts = 20
-
-// aboutCTE are the lines that can be about one of whom, a list of addresses
-// or of users in lower case: those with it in them, and every line when there
-// are many.
-func aboutCTE(whom string) string {
-	return `texts AS MATERIALIZED (
-  SELECT DISTINCT CASE WHEN count(*) OVER () > ` + strconv.Itoa(fewTexts) + ` THEN '' ELSE whom END AS whom
-  FROM (` + whom + `)
-), ` + seenCTE("seen", "{t} SEMI JOIN texts ON contains(lower(message), whom)", "{rows}")
-}
-
-// addrText is what a line has in it, in lower case, if its address is ip. One
-// of IPv6 can be written in more ways than one, but for its start, and that
-// too when it is short.
-func addrText(ip string) string {
-	switch i := strings.IndexByte(ip, ':'); i {
-	case -1:
-		return ip
-	case 4:
-		return ip[:5]
-	}
-	return ""
-}
-
-// addrTextSQL is addrText of a column.
-func addrTextSQL(ip string) string {
-	return "CASE WHEN NOT contains(" + ip + ", ':') THEN " + ip + " WHEN strpos(" + ip + ", ':') = 5 THEN left(" + ip + ", 5) ELSE '' END"
 }
 
 // triedCTE are the logins that failed, of the lines in from: one for each
@@ -119,9 +86,9 @@ func inSQL(rows string) string {
 // Who was in from there before it began, and then got their own password
 // wrong, is not it. client_ip is where they got in, or the most logins failed.
 //
-// It reads only lines that may tell of a login that failed, and then those
-// that may be about who it found.
-var guessingSQL = `WITH ` + seenCTE("failing", "{t}", "{rows} AND regexp_matches(message, {mayfail})") + `, ` + triedCTE("failing") + `, counted AS MATERIALIZED (
+// The lines of who it found are looked up on their own, as most users never
+// fail.
+var guessingSQL = `WITH ` + seenCTE("failing", "{rows} AND login = 'failed'") + `, ` + triedCTE("failing") + `, counted AS MATERIALIZED (
   SELECT *, row_number() OVER (PARTITION BY ip ORDER BY sec, who) AS ip_nth, count(*) OVER (PARTITION BY ip, date_trunc('hour', sec)) AS ip_busy,
          row_number() OVER (PARTITION BY who ORDER BY sec, ip) AS who_nth, count(*) OVER (PARTITION BY who, date_trunc('hour', sec)) AS who_busy
   FROM tried
@@ -141,8 +108,8 @@ var guessingSQL = `WITH ` + seenCTE("failing", "{t}", "{rows} AND regexp_matches
   WHERE who <> '' AND NOT contains(who, {hidden})
   GROUP BY who
   HAVING max(who_busy) >= {many} AND (count(DISTINCT ip) FILTER (WHERE ip <> '') >= {clients} OR count(*) FILTER (WHERE ip <> '') = 0)
-), ` + aboutCTE("SELECT "+addrTextSQL("ip")+" AS whom FROM by_ip UNION SELECT who FROM by_who") + `, was_in AS MATERIALIZED (
-  ` + inSQL(`ip IN (SELECT ip FROM by_ip) OR who IN (SELECT who FROM by_who)`) + `
+), ` + seenCTE("seen", "{rows} AND (client_ip IN (SELECT ip FROM by_ip) OR lower(username) IN (SELECT who FROM by_who))") + `, was_in AS MATERIALIZED (
+  ` + inSQL("true") + `
 ), pairs AS MATERIALIZED (
   SELECT ip, who, min(sec) AS since FROM tried GROUP BY ip, who
 ), been AS MATERIALIZED (
@@ -186,9 +153,9 @@ const guessingOrder = "\nORDER BY (got_in > 0) DESC, failed DESC, client_ip, use
 // faster than flying, over the range and the day before it. Where an
 // address the allowlist covers whole is, such as the VPN's, tells nothing.
 //
-// It reads every line once, and works out how far apart two countries are
-// once for each two, as both take long.
-var hopsCTE = `WITH ` + seenCTE("seen", "{t}", "{rows}") + `, at_work AS MATERIALIZED (
+// It works out how far apart two countries are once for each two, as that
+// takes long.
+var hopsCTE = `WITH ` + seenCTE("seen", "{rows}") + `, at_work AS MATERIALIZED (
   SELECT who, ip, count(*) AS n
   FROM seen
   WHERE did <> 'failed' AND ip <> '' AND who <> '' AND NOT contains(who, {hidden})
@@ -233,7 +200,7 @@ const travelOrder = "\nORDER BY km_apart DESC, minutes_apart, username, country"
 // loginFill fills in what is the same for every use of these queries.
 func (e *Engine) loginFill() *strings.Replacer {
 	return strings.NewReplacer("{many}", strconv.Itoa(minLoginFails), "{clients}", strconv.Itoa(minTargetClients), "{hidden}", alb.SQLString(hidepaths.Hidden),
-		"{settle}", fmt.Sprintf("INTERVAL %d SECOND", int(workAfter.Seconds())), "{flying}", strconv.Itoa(flying), "{mayfail}", alb.SQLString(logwho.MayFail), "{allowed}", e.notAllowed("ip"))
+		"{settle}", fmt.Sprintf("INTERVAL %d SECOND", int(workAfter.Seconds())), "{flying}", strconv.Itoa(flying), "{allowed}", e.notAllowed("ip"))
 }
 
 // guessing and travel are the queries over the rows {where} picks, and for
@@ -281,9 +248,9 @@ func init() {
 				return e.guessersIn(ctx, t, about, from, to, in)
 			},
 			windows: func(b *btRun, ctx context.Context, about DashboardFilter, start time.Time, w time.Duration) (map[int64]bool, error) {
-				return b.boardWindows(ctx, about, start, w, `SELECT k
-FROM (SELECT {k} AS k, log_login(message) AS did FROM {t} WHERE {where} AND regexp_matches(message, {mayfail}))
-WHERE did = 'failed'
+				return b.boardWindows(ctx, about, start, w, `SELECT {k} AS k
+FROM {t}
+WHERE {where} AND login = 'failed'
 GROUP BY k
 HAVING count(*) >= `+strconv.Itoa(minLoginFails), b.e.loginFill())
 			}}

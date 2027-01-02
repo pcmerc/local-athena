@@ -1,6 +1,9 @@
 package hidepaths
 
-import "testing"
+import (
+	"net/netip"
+	"testing"
+)
 
 // recordRules hide with the rules in s, and count: the code they give is
 // the number of different records seen before.
@@ -54,5 +57,29 @@ func TestRecordCode(t *testing.T) {
 	one, two := r.WithRecords(func(_, _, _ string) int { return 0 }, "one"), r.WithRecords(func(_, _, _ string) int { return 0 }, "two")
 	if r.Signature() == one.Signature() || one.Signature() == two.Signature() {
 		t.Error("the same signature with other codes")
+	}
+	// Those of labels are others too.
+	labels := rules(t, patients+"\naddresses").WithLabels(func(netip.Addr) string { return "ip-1" }, "k")
+	if a, b := one.Codes(), labels.WithRecords(func(_, _, _ string) int { return 0 }, "one").Codes(); a == "" || a == b || a == two.Codes() {
+		t.Errorf("codes %q, of labels %q, with another key %q", a, b, two.Codes())
+	}
+	if c := r.Codes() + (*Rules)(nil).Codes(); c != "" {
+		t.Errorf("codes %q without a key", c)
+	}
+}
+
+func TestRecord(t *testing.T) {
+	for url, want := range map[string][2]string{
+		"/patients/7":        {"/patients/7", ""},
+		"/patients/7/?tab=2": {"/patients/7", ""},
+		"https://ex.com:443/view?tab=2&patientId=81&x=1": {"/view", "patientId=81"},
+		"/view?session_id=5":                             {"/view", ""},
+		"/":                                              {"/", ""},
+		"-":                                              {"", ""},
+		"":                                               {"", ""},
+	} {
+		if path, param := Record(url); path != want[0] || param != want[1] {
+			t.Errorf("%q: %q and %q, want %q", url, path, param, want)
+		}
 	}
 }

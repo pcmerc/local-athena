@@ -22,6 +22,12 @@ func hideKeyFor(key string) func() (*redact.Redactor, error) {
 	return func() (*redact.Redactor, error) { return redact.New([]byte(key)), nil }
 }
 
+// ofMessage is whether a column says what a message does of a login: it has
+// what the message still says once text is hidden in it.
+func ofMessage(table, col string) bool {
+	return table == logformat.CloudWatch.Table && strings.Contains(madeCols["cloudwatch"][col], readFunc)
+}
+
 // columnText is allText by table and column: the columns text can be hidden
 // in, and the ones whose text is the log's own. The tables are read once: a
 // lazy one parses its logs, and hides them, each time.
@@ -35,7 +41,7 @@ func columnText(t *testing.T, e *Engine) (hides, shown map[string][]string) {
 	for _, l := range strings.Split(allText(t, e), "\n") {
 		at, v, _ := strings.Cut(l, "\t")
 		table, col, _ := strings.Cut(at, ".")
-		if s, ok := format[table]; ok && slices.Contains(s.shown, col) {
+		if s, ok := format[table]; ok && slices.Contains(s.shown, col) && !ofMessage(table, col) {
 			shown[at] = append(shown[at], v)
 		} else if ok {
 			hides[at] = append(hides[at], v)
