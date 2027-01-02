@@ -363,8 +363,8 @@ func boardRuleHint(s string) string {
 
 // watches says whether a rule is checked on a table: a rule with a kind on
 // that kind's, a cost rule on those with a cost estimate, an unhidden one on
-// all that have text in them, a smuggling or mistaken one on those that say, a cameback one
-// on all that an abuse report is made from, a blocklist one on all that can
+// all that have text in them, a smuggling, mistaken or rotating one on those
+// that say, a cameback one on all that an abuse report is made from, a blocklist one on all that can
 // tell who got through a block, those on a country rule on all that can tell
 // whose requests did, a newcountries one on those of a WAF and a
 // Network Load Balancer besides HTTP logs, and the rest on HTTP logs.
@@ -380,6 +380,8 @@ func (r AlertRule) watches(t *tableSet) bool {
 		return smuggleSQL(t.format.Dash) != ""
 	case r.Metric == "mistaken":
 		return t.format.Dash != nil && mistakenLogOf(t) != nil
+	case r.Metric == "rotating":
+		return t.format.Dash != nil && printLogOf(t) != nil
 	case r.Metric == "cameback":
 		return abuseKindOf(t) != ""
 	case r.Metric == "blocklist":
@@ -1063,6 +1065,9 @@ func noBacktestTable(rules []AlertRule, tables []*tableSet, table string) error 
 		}
 		if r.Metric == "mistaken" {
 			return backtestTableError("mistaken is tested on Cloudflare's logs, the only ones of a web server or proxy that say which rule turned a request away; for AWS WAF's: waf mistaken")
+		}
+		if r.Metric == "rotating" {
+			return backtestTableError("rotating is tested on Cloudflare's logs, the only ones of a web server or proxy with TLS fingerprints; for AWS WAF's: waf rotating")
 		}
 	}
 	for _, t := range tables {

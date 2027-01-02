@@ -70,7 +70,7 @@
 #                 Security Hub: sensitive data in S3 files, vulnerabilities and failed checks too), vpc scans:inside
 #                 (a server of yours that looks for open ports), resolver tunnels (data sent out in DNS lookups), waf rotating
 #                 (a bot that changes its address), waf mistaken (a WAF rule that turned away people who look like
-#                 real visitors), mistaken (the same of a rule of Cloudflare's), and more
+#                 real visitors), rotating and mistaken (the same two in Cloudflare's logs), and more
 #   SLO           objectives, the same way: availability=99.9%, /checkout latency=p95<500ms, nlb availability=99.9%,
 #                 cloudwatch function=checkout availability=99% (one function, load balancer, …)
 #   NOTIFY        where to send them, one or several with a space between: a Slack, Teams or Discord
@@ -123,7 +123,8 @@
 #                 digest also says which can come off. It is read again when it changes (see "When a
 #                 blocked address gets in" in the README)
 #   COUNTRY_RULE  the countries a rule of yours blocks (BR,VN), or "only US,CA" for one that lets in no
-#                 others, for the blockedcountries and turnedaway alerts and the digest (see "When a
+#                 others, and "except allowlist" after them if it leaves your known-good addresses alone,
+#                 for the blockedcountries and turnedaway alerts and the digest (see "When a
 #                 blocked country gets in" in the README). With COUNTRIES's database
 #
 # Shared with your team, over HTTPS, each with a link or a sign-in of their

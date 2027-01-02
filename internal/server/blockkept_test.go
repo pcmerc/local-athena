@@ -9,6 +9,7 @@ import (
 
 	"github.com/maxmind/mmdbwriter/mmdbtype"
 
+	"github.com/pcmerc/local-athena/internal/allowlist"
 	"github.com/pcmerc/local-athena/internal/engine"
 	"github.com/pcmerc/local-athena/internal/geoip"
 	"github.com/pcmerc/local-athena/internal/geoip/geoiptest"
@@ -109,6 +110,51 @@ func TestCountryRuleKeptAPI(t *testing.T) {
 	for _, bad := range []string{`{"list":"only"}`, `{"list":"BR, XQ7"}`} {
 		if code, got := f.do(t, f.owner, "POST", "/api/blocklist/keep", f.s.Token, bad); code != 400 || got["error"] == "" {
 			t.Errorf("%s: %d %v", bad, code, got)
+		}
+	}
+}
+
+// A rule that leaves the known-good addresses alone has the allowlist in it,
+// which is the owner's: the team gets one without, and no word of those.
+func TestCountryRuleSpareAPI(t *testing.T) {
+	geo := t.TempDir()
+	geoiptest.Write(t, filepath.Join(geo, "country.mmdb"), "DBIP-Country-Lite", map[string]mmdbtype.Map{"0.0.0.0/1": geoiptest.Country("BR", "Brazil"), "128.0.0.0/1": geoiptest.Country("BR", "Brazil")})
+	db, err := geoip.Open(geo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	// A few of the sample's clients, whose addresses are random, and another.
+	path := filepath.Join(t.TempDir(), "allowlist.txt")
+	if err := os.WriteFile(path, []byte("192.0.2.77  # the payment partner\n64.0.0.0/8\n65.0.0.0/8\n66.0.0.0/8\n67.0.0.0/8\n68.0.0.0/8\n69.0.0.0/8\n70.0.0.0/8\n71.0.0.0/8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := allowlist.Open(path, allowlist.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newTeamFixture(t, func(o *engine.Options) { o.GeoIP, o.Allowlist = db, a })
+	for _, c := range []struct {
+		base, token, body string
+		code              int
+		on, lists         bool
+	}{
+		{f.owner, f.s.Token, `{"last":-1,"countries":["BR"]}`, 200, true, true}, // by itself, where some were here
+		{f.owner, f.s.Token, `{"last":-1,"countries":["BR"],"known_good":false}`, 200, false, false},
+		{f.owner, f.s.Token, `{"last":-1,"countries":["BR"],"known_good":true}`, 200, true, true},
+		{f.teamURL, f.alice, `{"last":-1,"countries":["BR"]}`, 200, false, false},
+		{f.teamURL, f.alice, `{"last":-1,"countries":["BR"],"known_good":false}`, 200, false, false},
+		{f.teamURL, f.alice, `{"last":-1,"countries":["BR"],"known_good":true}`, 403, false, false},
+		{f.teamURL, f.bob, `{"last":-1,"countries":["US"],"only":true,"known_good":true}`, 403, false, false},
+	} {
+		code, out := f.do(t, c.base, "POST", "/api/countryrule", c.token, c.body)
+		text := fmt.Sprint(out)
+		spare, _ := out["spare"].(map[string]any)
+		if code != c.code || (spare["on"] == true) != c.on || strings.Contains(text, "192.0.2.77") != c.lists || strings.Contains(text, "IPSetReferenceStatement") != c.lists || strings.Contains(text, "payment") {
+			t.Errorf("%s, team %v: %d %v", c.body, c.base == f.teamURL, code, out)
+		}
+		if c.base == f.teamURL && spare != nil || code == 403 && out["kind"] != "owner_only" {
+			t.Errorf("%s: the team is told %v", c.body, out)
 		}
 	}
 }

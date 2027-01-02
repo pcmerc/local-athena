@@ -30,6 +30,8 @@ import (
 //	smuggling    a client whose requests could smuggle another (smuggling.go)
 //	mistaken     a rule of Cloudflare's that turns real visitors away
 //	             (mistaken.go)
+//	rotating     a bot that changes address, in Cloudflare's logs
+//	             (fingerprints.go)
 //	repeat       a client flagged on earlier days that is back (offenders.go)
 //	cameback     an address you reported that attacked again (cameback.go)
 //	blocklist    an address on your block list that gets in (blockkept.go)
@@ -250,7 +252,7 @@ const (
 	caughtLimit  = 1000 // how many one check reads
 )
 
-var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|mistaken|repeat|cameback|blocklist|blockedcountries|turnedaway|newcountries|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|mistaken|rotating|repeat|cameback|blocklist|blockedcountries|turnedaway|newcountries|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func parseCaughtRule(s string) (AlertRule, bool, error) {
 	m := caughtRe.FindStringSubmatch(s)

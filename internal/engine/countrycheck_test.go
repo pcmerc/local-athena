@@ -13,7 +13,17 @@ import (
 )
 
 func TestParseCountryRule(t *testing.T) {
-	const geo = `{"GeoMatchStatement":{"CountryCodes":["BR","VN"]}}`
+	const (
+		geo       = `{"GeoMatchStatement":{"CountryCodes":["BR","VN"]}}`
+		spared    = `{"NotStatement":{"Statement":{"IPSetReferenceStatement":{"ARN":"arn:aws:wafv2:us-east-1:111122223333:regional/ipset/local-athena-known-good-ipv4/a1b2"}}}}`
+		sparedASN = `{"NotStatement":{"Statement":{"AsnMatchStatement":{"AsnList":[64500]}}}}`
+	)
+	tfRule := func(arn, more string) string {
+		if more != "" {
+			more = "statement {\n" + more + "\n}\n"
+		}
+		return "statement {\n and_statement {\n statement {\n geo_match_statement {\n country_codes = [\"BR\"]\n}\n}\nstatement {\n not_statement {\n statement {\n ip_set_reference_statement {\n arn = " + arn + "\n}\n}\n}\n}\n" + more + "}\n}\n"
+	}
 	for _, c := range []struct {
 		name, in, want string
 		err            error
@@ -41,6 +51,18 @@ func TestParseCountryRule(t *testing.T) {
 		{"cloudflare, all others", `(not ip.src.country in {"US"})`, "US cloudflare only", nil},
 		{"cloudflare, but two", `ip.src.country ne "US" and ip.src.country != "CA"`, "US CA cloudflare only", nil},
 		{"cloudflare, both ways", `ip.src.country ne "US" and ip.src.country eq "CA"`, "US cloudflare only", errBothWays},
+		{"but known good", `{"Action":{"Block":{}},"Statement":{"AndStatement":{"Statements":[` + geo + `,` + spared + `,` + sparedASN + `]}}}`, "BR VN waf spares", nil},
+		{"all others but known good", `{"Statement":{"AndStatement":{"Statements":[` + spared + `,{"NotStatement":{"Statement":` + geo + `}}]}}}`, "BR VN waf only spares", nil},
+		{"but known good, on a path", `{"Statement":{"AndStatement":{"Statements":[` + geo + `,` + spared + `,{"ByteMatchStatement":{"SearchString":"/login"}}]}}}`, "BR VN waf also spares", nil},
+		{"but another IP set", `{"Statement":{"AndStatement":{"Statements":[` + geo + `,` + strings.Replace(spared, "local-athena-known-good-ipv4", "office", 1) + `]}}}`, "BR VN waf also", nil},
+		{"terraform, but known good", tfRule("aws_wafv2_ip_set.local_athena_known_good_ipv4.arn", ""), "BR waf spares", nil},
+		{"terraform, but known good, on a path", tfRule("aws_wafv2_ip_set.local_athena_known_good_ipv4.arn", "byte_match_statement {\n search_string = \"/login\"\n}"), "BR waf also spares", nil},
+		{"terraform, but another IP set", tfRule("aws_wafv2_ip_set.office.arn", ""), "BR waf also", nil},
+		{"cloudflare, but known good", `(ip.src.country in {"BR" "VN"} and not ip.src in {192.0.2.1 2001:db8::/32} and not ip.src.asnum in {64500})`, "BR VN cloudflare spares", nil},
+		{"cloudflare, all others but known good", `(not ip.src.country in {"US"} and not ip.src in $local_athena_known_good)`, "US cloudflare only spares", nil},
+		{"cloudflare, but known good, on a path", `(ip.src.country in {"BR"} and not ip.src in {192.0.2.1} and http.request.uri.path eq "/login")`, "BR cloudflare also spares", nil},
+		{"codes but known good", "BR, VN except allowlist", "BR VN  spares", nil},
+		{"only codes but known good", "only US except known good\n", "US  only spares", nil},
 		{"other JSON", `{"IPSet":{"Addresses":[]}}`, "", nil},
 	} {
 		l, err := parseCountryRule(c.in)
@@ -52,6 +74,9 @@ func TestParseCountryRule(t *testing.T) {
 			}
 			if l.only {
 				got += " only"
+			}
+			if l.spares {
+				got += " spares"
 			}
 		}
 		if got != c.want || !errors.Is(err, c.err) {
@@ -70,7 +95,7 @@ func TestParseCountryRule(t *testing.T) {
 	// What the map makes.
 	e := load(t, Options{Source: mapLogs(t), GeoIP: mapGeo(t)})
 	for _, only := range []bool{false, true} {
-		r, err := e.CountryRule(context.Background(), CountryRuleRequest{DashboardRequest{Last: -1}, []string{"BR", "DE"}, only})
+		r, err := e.CountryRule(context.Background(), CountryRuleRequest{DashboardRequest: DashboardRequest{Last: -1}, Countries: []string{"BR", "DE"}, Only: only})
 		if err != nil {
 			t.Fatal(err)
 		}

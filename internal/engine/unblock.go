@@ -190,6 +190,13 @@ func looksLike(s string) bool { return strings.Count(s, ".") == 3 || strings.Cou
 
 // parseBlocked reads a block list.
 func parseBlocked(s string) (*blockedList, error) {
+	// The known-good addresses that a rule on countries leaves alone are no
+	// list of blocked ones, in the rule or beside it.
+	if c, _ := parseCountryRule(s); c != nil && c.spares {
+		return nil, ErrCountryList
+	} else if spareNamed.MatchString(s) {
+		return nil, errSpareList
+	}
 	l := &blockedList{text: s}
 	seen := map[netip.Prefix]bool{}
 	add := func(s string) bool {

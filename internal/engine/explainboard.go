@@ -40,7 +40,7 @@ var boardDims = map[string][]changeDim{
 		{key: "path", label: "Path", expr: "{path}", rates: true},
 		{key: "host", label: "Host", expr: "host", rates: true},
 		{key: "user_agent", label: "User agent", expr: "coalesce(user_agent, '')", rates: true},
-		{key: "fingerprint", label: "TLS fingerprint", expr: wafFingerprint, rates: true},
+		{key: "fingerprint", label: "TLS fingerprint", expr: fingerprintSQL, rates: true},
 		{key: "group", label: "Web ACL", expr: "{group}", rates: true},
 	},
 	"vpc": {

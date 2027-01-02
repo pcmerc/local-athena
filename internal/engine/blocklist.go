@@ -124,7 +124,7 @@ func blockAddress(s, own string) (string, string) {
 type BlockTables struct {
 	Requests []string // HTTP logs: suspicious clients
 	Flows    []string // connections: port scanners
-	WAF      []string // bots' fingerprints
+	Prints   []string // logs with TLS fingerprints: bots that change address
 	Pages    []string // rate limits
 	// Countries are those a rule on countries can be made from.
 	Countries []string
@@ -140,8 +140,8 @@ func (e *Engine) BlockTables() (b BlockTables) {
 		if _, ok := flowLogs[kind]; ok {
 			b.Flows = append(b.Flows, t.name)
 		}
-		if kind == "waf" {
-			b.WAF = append(b.WAF, t.name)
+		if printLogOf(t) != nil {
+			b.Prints = append(b.Prints, t.name)
 		}
 		if _, ok := rateKinds[kind]; ok {
 			b.Pages = append(b.Pages, t.name)

@@ -209,9 +209,9 @@ func (e *Engine) RateLimit(ctx context.Context, req RateLimitRequest) (*RateLimi
 	case req.Limit != 0 && (req.Limit < least || req.Limit > rateMost):
 		return nil, fmt.Errorf("%s takes a limit of %d requests to %s", rateBy(to), least, commas(rateMost))
 	case req.By == rateByPrint && kind != "waf":
-		return nil, errors.New("only AWS WAF's logs have the TLS fingerprints to count by: pick the WAF table")
+		return nil, errors.New("a limit that counts by TLS fingerprint is worked out from AWS WAF's logs: pick the WAF table")
 	case req.By == rateByPrint && to != blockAWS:
-		return nil, fmt.Errorf("a limit for %s counts by address: only AWS WAF's can count by TLS fingerprint", rateBy(to))
+		return nil, fmt.Errorf("a limit for %s counts by address here: only AWS WAF's can count by TLS fingerprint", rateBy(to))
 	}
 	// Whose requests are known good can't be told with it unreadable.
 	if _, err := e.allowList(); err != nil {
@@ -340,7 +340,7 @@ const (
 func (x *rateRun) wafSuspects(ctx context.Context, where string, add func(client, why string)) error {
 	e := x.e
 	looks := map[string]string{}
-	err := e.boardRows(ctx, x.sc.tbl, x.about, x.sc.from, x.sc.to, "SELECT * FROM ("+strings.ReplaceAll(fingerprintsSQL(e.fingerprinted(), false), "{path}", e.pathSQL(x.sc.board.path))+"\n)"+fingerprintsOrder,
+	err := e.boardRows(ctx, x.sc.tbl, x.about, x.sc.from, x.sc.to, "SELECT * FROM ("+e.printsSQL(printLogs["waf"], false)+"\n)"+fingerprintsOrder,
 		func(text func(string) string, _ func(string) int64) {
 			if l := text("looks_like"); l != "" {
 				looks[text("fingerprint")] = l
@@ -353,7 +353,7 @@ func (x *rateRun) wafSuspects(ctx context.Context, where string, add func(client
 	for fp := range looks {
 		prints = append(prints, fp)
 	}
-	return x.rows(ctx, strings.NewReplacer("{where}", where, "{fp}", wafFingerprint, "{probe}", wafProbe, "{turned}", strconv.Itoa(rateTurned),
+	return x.rows(ctx, strings.NewReplacer("{where}", where, "{fp}", fingerprintSQL, "{probe}", wafProbe, "{turned}", strconv.Itoa(rateTurned),
 		"{share}", strconv.FormatFloat(rateTurnedShare, 'g', -1, 64), "{probes}", strconv.Itoa(rateProbes)).Replace(`SELECT client_ip, fp, n, turned, probes
 FROM (
   SELECT CAST({client} AS VARCHAR) AS client_ip, count(*) AS n,

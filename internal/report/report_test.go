@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -81,6 +82,7 @@ func places(t *testing.T) func(*engine.Options) {
 
 var (
 	mapList = regexp.MustCompile(`(?s)\n## (Where the \w+ were)\n(.*?)\n## `)
+	badList = regexp.MustCompile(`(?s)\n## (Where the (?:suspicious clients were|[a-z ]+ came from))\n\n(.*?)(?:\n## |$)`)
 	placed  = regexp.MustCompile("\n\\| Country \\| (.|\n)*\\| `(United States|Brazil|Singapore|<b>France</b>)` \\| ")
 	darkest = regexp.MustCompile(`class="land q q5[^>]*><title>[^<]+: [\d,]+ `)
 )
@@ -88,16 +90,46 @@ var (
 // checkMap checks the map of where the clients were, in a page and in a
 // redacted report as Markdown, which has it too: it says no more than the
 // country. want: the log has their addresses. It says whether there was one,
-// as the samples of some logs have private addresses alone.
-func checkMap(t *testing.T, page, md *Report, want bool) bool {
+// as the samples of some logs have private addresses alone. seen gets the
+// titles of the maps of attacks.
+func checkMap(t *testing.T, page, md *Report, want bool, seen *sync.Map) bool {
 	t.Helper()
 	list := mapList.FindStringSubmatch(md.Text + "\n## ")
 	if (list != nil) != want {
 		t.Errorf("the map's table: %v, want %v", list != nil, want)
 	}
+	// Where attacks came from, each kind in a map of its own.
+	bad := map[string]bool{}
+	for at := 0; ; {
+		l := badList.FindStringSubmatchIndex(md.Text[at:])
+		if l == nil {
+			break
+		}
+		title, body := md.Text[at+l[2]:at+l[3]], md.Text[at+l[4]:at+l[5]]
+		if bad[title] || !strings.Contains(body, "| Country | ") || strings.Contains(body, "The map failed") || !strings.Contains(page.Text, "<h3>"+title+"</h3>") {
+			t.Errorf("%q is there twice, has no countries or isn't in the page:\n%s", title, body)
+		}
+		if placed.MatchString("\n" + body) {
+			bad[title] = true
+			seen.Store(title, true)
+		}
+		at += l[5]
+	}
 	has := list != nil && placed.MatchString(list[2])
-	if strings.Contains(page.Text, `class="map-box"`) != has || strings.Contains(md.Text, "The charts and the map are in the HTML report.") != has {
-		t.Errorf("no map, or one of no country: %v", has)
+	maps := len(bad)
+	if has {
+		maps++
+	}
+	said := map[int]string{0: "The charts are in the HTML report.", 1: "The charts and the map are in the HTML report."}[maps]
+	if maps > 1 {
+		said = "The charts and the maps are in the HTML report."
+	}
+	if n := strings.Count(page.Text, `class="map-box"`); n != maps || !strings.Contains(md.Text, said) {
+		t.Errorf("%d maps, want %d, and %q", n, maps, said)
+	}
+	// The outlines are in it once, and every map uses them.
+	if n := strings.Count(page.Text, `<use href="#world-land"`); n != maps || strings.Count(page.Text, `<path id="world-land" d="M`) != min(maps, 1) {
+		t.Errorf("%d of %d maps use the outlines, or those aren't there once", n, maps)
 	}
 	if !has {
 		return false
@@ -155,7 +187,11 @@ func TestMakeEveryTable(t *testing.T) {
 	page, st := samples(t, "all", 300, places(t))
 	n := 0
 	var maps atomic.Int32
+	var bad sync.Map
 	t.Cleanup(func() { // after the parallel ones
+		if _, ok := bad.Load("Where the blocked requests came from"); !ok {
+			t.Error("no report says where those AWS WAF blocked came from")
+		}
 		if m := maps.Load(); m < 10 {
 			t.Errorf("%d reports with a map", m)
 		}
@@ -187,7 +223,7 @@ func TestMakeEveryTable(t *testing.T) {
 			if r, err = Make(t.Context(), page, Request{Table: tbl.Table, Redact: true, Markdown: true, Around: around, Window: 360}); err != nil {
 				t.Fatal(err)
 			}
-			if checkMap(t, html, r, tbl.Map) {
+			if checkMap(t, html, r, tbl.Map, &bad) {
 				maps.Add(1)
 			}
 			if !strings.HasPrefix(r.Text, "# Incident report: ") || !strings.HasSuffix(r.Name, ".md") {
@@ -205,13 +241,20 @@ func TestMakeEveryTable(t *testing.T) {
 }
 
 // The lists of who got in and who took what are in the report, and redacted
-// their clients, their paths and the user agent a row is about.
+// their clients, their paths and the user agent a row is about; so are the
+// maps of where the attacks came from.
 func TestMakeSecurityLists(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 300, FilesPerDay: 2, Seed: 3, Scanners: true}); err != nil {
+	for _, format := range []string{"alb", "cloudwatch"} { // whose lines tell of logins
+		if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: 300, FilesPerDay: 2, Seed: 3, Scanners: true, Format: format}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, page, _ := openEngine(t, dir, places(t))
+	html, err := Make(t.Context(), page, Request{Table: "alb_logs", Last: -1})
+	if err != nil {
 		t.Fatal(err)
 	}
-	page, _ := open(t, dir)
 	for _, red := range []bool{false, true} {
 		r, err := Make(t.Context(), page, Request{Table: "alb_logs", Last: -1, Markdown: true, Redact: red})
 		if err != nil {
@@ -230,6 +273,13 @@ func TestMakeSecurityLists(t *testing.T) {
 		}
 		if red {
 			checkRedacted(t, r)
+		}
+		var bad sync.Map
+		checkMap(t, html, r, true, &bad)
+		for _, title := range []string{"Where the suspicious clients were", "Where the attack attempts came from", "Where the failed logins came from"} {
+			if _, ok := bad.Load(title); !ok {
+				t.Errorf("redacted %v: no map says %q", red, title)
+			}
 		}
 	}
 }

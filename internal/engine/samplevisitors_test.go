@@ -85,6 +85,14 @@ func TestSampleVisitors(t *testing.T) {
 			if s := strings.Join(got, "|"); s != "Anomaly:Body - Large|managed rules|7|/returns/photo" {
 				t.Errorf("mistaken: %s", s)
 			}
+			// And the TLS fingerprints of the bots that change address.
+			const rotates, reads = "t13d1713h1_5b57614c22b0_eca864cca44a", "t13d1311h1_f57a46bbacb6_ab7e3b40a677"
+			if got := looks(t, e, DashboardFilter{}); got[rotates] != "changes address" || got[reads] != "claims several browsers" || len(got) < 5 {
+				t.Errorf("fingerprints: %v", got)
+			}
+			if bot, err := e.BotRule(ctx, BotRuleRequest{DashboardRequest: DashboardRequest{Table: tbl, Last: -1}}); err != nil || bot.Cloudflare != `(cf.bot_management.ja4 in {"`+reads+`" "`+rotates+`"})` && bot.Cloudflare != `(cf.bot_management.ja4 in {"`+rotates+`" "`+reads+`"})` {
+				t.Errorf("bot rule: %+v, %v", bot, err)
+			}
 		})
 	}
 }

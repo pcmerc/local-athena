@@ -396,6 +396,21 @@ func (s *Set) InList(name string, a netip.Addr) bool {
 	return t != nil && t.lookup(a.Unmap()) != ""
 }
 
+// Prefixes are the networks of the crawler list called name, none if it isn't
+// loaded.
+func (s *Set) Prefixes(name string) (out []netip.Prefix) {
+	if s == nil || s.byList[name] == nil {
+		return nil
+	}
+	t := s.byList[name]
+	for _, l := range slices.Concat(t.v4, t.v6) {
+		for _, e := range l.m {
+			out = append(out, e.prefix)
+		}
+	}
+	return out
+}
+
 // Loaded reports whether the crawler list called name is loaded.
 func (s *Set) Loaded(name string) bool { return s != nil && s.byList[name] != nil }
 

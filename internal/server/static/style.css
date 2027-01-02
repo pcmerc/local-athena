@@ -1020,6 +1020,9 @@ body.sso-page { display: block; overflow: auto; }
 .rule-modes button:disabled { color: var(--muted); cursor: default; }
 .rule-in { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; padding: 0; list-style: none; }
 .rule-in li { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--r-2); }
+.rule-spare { display: flex; align-items: baseline; gap: 8px; margin: 10px 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-2); cursor: pointer; }
+.rule-spare input { flex: none; margin: 0; }
+.rule-part { margin: 16px 0 6px; font-size: calc(15px * var(--ts)); }
 .rule-others { max-height: 24em; overflow: auto; }
 .rule-others tr.total td { font-weight: 600; }
 .rate-form .wide { width: calc(11em * var(--ts)); }
@@ -1344,6 +1347,7 @@ h3 > .swatch { margin-right: 6px; vertical-align: baseline; }
 .hops path { vector-effect: non-scaling-stroke; }
 .hops .edge { stroke-width: 4px; } .hops .line { stroke-width: 1.8px; }
 .mq { background: var(--mq0); }
+.mq0 { background: var(--mq0) !important; box-shadow: inset 0 0 0 1px var(--border); }
 .mq1 { background: var(--mq1) !important; } .mq2 { background: var(--mq2) !important; } .mq3 { background: var(--mq3) !important; } .mq4 { background: var(--mq4) !important; } .mq5 { background: var(--mq5) !important; }
 .mq1.bad { background: var(--bq1) !important; } .mq2.bad { background: var(--bq2) !important; } .mq3.bad { background: var(--bq3) !important; } .mq4.bad { background: var(--bq4) !important; } .mq5.bad { background: var(--bq5) !important; }
 .tip i.blank { visibility: hidden; }

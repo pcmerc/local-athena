@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -427,6 +428,47 @@ func TestBlockNetwork(t *testing.T) {
 	}
 }
 
+// Cloudflare's logs of a zone with Bot Management have them too: its rule is
+// an expression.
+func TestBlockBotsCloudflare(t *testing.T) {
+	logs, cache := t.TempDir(), t.TempDir()
+	if _, err := sample.Write(logs, sample.Options{Format: "cloudflare", Days: 1, Rows: 2000, Seed: 7, FilesPerDay: 2, Scanners: true}); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (out, said string, err error) {
+		t.Helper()
+		said = stderrOf(t, func() {
+			out, err = stdout(t, func() error { return runMain(append([]string{logs, "--cache-dir", cache}, args...), "block") })
+		})
+		return out, said, err
+	}
+	dir := filepath.Join(t.TempDir(), "out")
+	out, said, err := run("--bots", "--out", dir)
+	if err != nil || !regexp.MustCompile(`^\(cf\.bot_management\.ja4 in \{"t13d\w+" "t13d\w+"\}\)\n$`).MatchString(out) {
+		t.Errorf("bots: %v\n%s\n%s", err, out, said)
+	}
+	for _, want := range []string{"  changes address; ", "  claims several browsers; ", "look at what the rule matched before", "--out has none: the expression is printed", "Nothing is changed in Cloudflare yet:\n  1. In its dashboard", "\n  2. Take the action Log first"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("no %q in\n%s", want, said)
+		}
+	}
+	if strings.Contains(said, "AWS") {
+		t.Errorf("AWS:\n%s", said)
+	}
+	if out, _, err = run("--fingerprint", "t13d1713h1_5b57614c22b0_eca864cca44a"); err != nil || out != "(cf.bot_management.ja4 eq \"t13d1713h1_5b57614c22b0_eca864cca44a\")\n" {
+		t.Errorf("one of them: %v\n%s", err, out)
+	}
+	if out, _, err = run("--fingerprint", `") or true or ("`); err == nil || out != "" {
+		t.Errorf("one that isn't: %v\n%s", err, out)
+	}
+	if out, said, err = run("--bots", "--filter", "path=/static/app.js"); err != nil || out != "" || !strings.Contains(said, "looks like a bot that changes address") {
+		t.Errorf("none: %v\n%s\n%s", err, out, said)
+	}
+	if _, _, err = run("--rate-limit", "/api/login", "--by", "fingerprint"); err == nil || !strings.Contains(err.Error(), "worked out from AWS WAF's logs") {
+		t.Errorf("a limit by fingerprint: %v", err)
+	}
+}
+
 func TestReadBlockList(t *testing.T) {
 	if got, err := readBlockList("--check", "-", strings.NewReader("203.0.113.60\n")); err != nil || got != "203.0.113.60\n" {
 		t.Errorf("stdin: %q %v", got, err)
@@ -547,7 +589,40 @@ func TestBlockCountry(t *testing.T) {
 	}
 	has("only, checked", said, "The rule lets in only US, DE.\nOf the 1 other country seen, 2026-12-15 08:58 to 2026-12-15 09:58 UTC: 0 still got through, 1 was stopped", "in from another country before or in this range, may have been turned away:\n  ana: in from BR")
 
+	// One that leaves the allowlist's addresses alone: the lists it names are
+	// written, and only said to be there without a folder for them.
+	allow := filepath.Join(t.TempDir(), "allow.txt")
+	if err := os.WriteFile(allow, []byte("192.0.2.1 # the payment partner\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, said, err = run("--country", "BR", "--allowlist", allow); err != nil || strings.Contains(out, "IPSetReferenceStatement") {
+		t.Errorf("without --known-good: %v\n%s\n%s", err, out, said)
+	}
+	has("without --known-good", said, "  BR  60 requests, 30 answered", "with --known-good the rule leaves those on the allowlist alone")
+	if out, said, err = run("--country", "BR", "--allowlist", allow, "--known-good"); err != nil || !json.Valid([]byte(out)) || strings.Contains(out+said, "192.0.2.1") {
+		t.Errorf("--known-good: %v\n%s\n%s", err, out, said)
+	}
+	has("--known-good", out, "IPSetReferenceStatement")
+	has("--known-good", said, "  BR  40 requests, 20 answered", "leaves your known-good addresses alone", "20 requests, by 1 address there, aren't in the figures", "which isn't printed: --out FOLDER writes that too")
+	spare := filepath.Join(t.TempDir(), "spare")
+	if out, said, err = run("--country", "BR", "--allowlist", allow, "--known-good", "--out", spare); err != nil || strings.Count(out, spare) != strings.Count(out, "\n") || strings.Count(out, "\n") < 3 {
+		t.Errorf("--known-good, written: %v\n%s\n%s", err, out, said)
+	}
+	listed := false
+	for _, f := range strings.Fields(out) {
+		b, err := os.ReadFile(f)
+		if err != nil || strings.Contains(string(b), "payment") {
+			t.Errorf("%s: %v\n%s", f, err, b)
+		}
+		listed = listed || strings.Contains(string(b), "192.0.2.1/32")
+	}
+	if !listed {
+		t.Errorf("no file with the address in %s", out)
+	}
+	has("--known-good, written", said, "First, for the addresses it leaves alone:\n  Make an IP set")
+
 	for _, x := range []struct{ args, want string }{
+		{"--known-good", "--known-good is for --country"},
 		{"--country only", "--country only: say which to let in"},
 		{"--country only,XX", `--country: "XX" is not a country`},
 		{"--country XX", `--country: "XX" is not a country`},

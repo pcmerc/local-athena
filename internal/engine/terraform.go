@@ -222,6 +222,24 @@ func (s wafStatement) terraform(t *hclText) {
 			}
 			t.args("country_codes", "["+strings.Join(codes, ", ")+"]")
 		})
+	case s.AndStatement != nil:
+		t.block("and_statement", func() {
+			for _, x := range s.AndStatement.Statements {
+				t.block("statement", func() { x.terraform(t) })
+			}
+		})
+	case s.IPSetReferenceStatement != nil:
+		t.block("ip_set_reference_statement", func() {
+			t.args("arn", "aws_wafv2_ip_set."+hclLabel(strings.TrimPrefix(s.IPSetReferenceStatement.ARN, spareARN))+".arn")
+		})
+	case s.AsnMatchStatement != nil:
+		t.block("asn_match_statement", func() {
+			nums := make([]string, len(s.AsnMatchStatement.AsnList))
+			for i, n := range s.AsnMatchStatement.AsnList {
+				nums[i] = fmt.Sprint(n)
+			}
+			t.args("asn_list", "["+strings.Join(nums, ", ")+"]")
+		})
 	case s.NotStatement != nil:
 		t.block("not_statement", func() {
 			t.block("statement", func() { s.NotStatement.Statement.terraform(t) })

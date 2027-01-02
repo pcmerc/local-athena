@@ -38,6 +38,12 @@ type CountryRuleRequest struct {
 	// Only: the rule lets in those alone, and is for all others. Without any
 	// they are --countries, or the one most users or requests are from.
 	Only bool `json:"only"`
+	// KnownGood: the rule leaves the addresses on the allowlist alone. Not
+	// said, it does if it would have matched any.
+	KnownGood *bool `json:"known_good"`
+	// Shared: who asks isn't the one whose allowlist it is, so nothing of what
+	// is on it is said, and the rule leaves nobody alone.
+	Shared bool `json:"-"`
 }
 
 // CountryRule is the rule, and what it would have matched.
@@ -75,6 +81,9 @@ type CountryRule struct {
 	Terraform *BlocklistFile `json:"terraform"`
 	// Cloudflare is the expression of a custom rule of its, instead.
 	Cloudflare string `json:"cloudflare,omitempty"`
+	// Spare is what the rule leaves alone, or could: nil with no address on
+	// the allowlist.
+	Spare *CountrySpare `json:"spare,omitempty"`
 	// Notes are what else there is to know before it is used.
 	Notes []string `json:"notes"`
 }
@@ -174,8 +183,18 @@ func (e *Engine) CountryRule(ctx context.Context, req CountryRuleRequest) (*Coun
 		return nil, err
 	}
 	// Which addresses are known good can't be told with it unreadable.
-	if _, err := e.allowList(); err != nil {
+	allow, err := e.allowList()
+	if err != nil {
 		return nil, fmt.Errorf("the allowlist has a problem, so what the rule would do to its addresses can't be told; fix it first: %w", err)
+	}
+	var spare *spareList
+	if !req.Shared {
+		if spare, err = e.spareOf(allow); err != nil {
+			return nil, err
+		}
+	}
+	if spare == nil && req.KnownGood != nil && *req.KnownGood {
+		return nil, errNothingKnown
 	}
 	r.Table, r.Kind, r.From, r.To = sc.tbl.name, "http", sc.from.Format(time.RFC3339), sc.to.Format(time.RFC3339)
 	if sc.board != nil {
@@ -186,13 +205,13 @@ func (e *Engine) CountryRule(ctx context.Context, req CountryRuleRequest) (*Coun
 		file, name = onlyRuleFile, onlyRuleName
 	}
 	r.Name = name + sc.to.Add(-time.Second).UTC().Format(time.DateOnly)
-	if err = e.countryReach(ctx, sc, r); err == nil && r.Guessed {
+	if err = e.countryReach(ctx, sc, r, spare, req.KnownGood); err == nil && r.Guessed {
 		at := slices.IndexFunc(r.Others, func(c RuleCountry) bool { return isCountry(c.Code) })
 		if at < 0 {
 			return nil, errors.New("nothing in this range says which countries to let in: pick them")
 		}
 		r.Countries, r.Requests, r.OthersMore = []RuleCountry{{Code: r.Others[at].Code}}, 0, 0
-		err = e.countryReach(ctx, sc, r)
+		err = e.countryReach(ctx, sc, r, spare, req.KnownGood)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -207,19 +226,43 @@ func (e *Engine) CountryRule(ctx context.Context, req CountryRuleRequest) (*Coun
 	for i, c := range r.Countries {
 		codes[i] = c.Code
 	}
+	if spare != nil {
+		r.Spare = &spare.CountrySpare
+		if !spare.On {
+			spare = nil
+		} else if err := spare.fits(); err != nil {
+			return nil, err
+		}
+	}
 	by := blockedBy(sc.tbl)
 	st := wafStatement{GeoMatchStatement: &wafGeoMatch{codes}}
 	if r.Only {
 		st = wafStatement{NotStatement: &wafNot{st}}
 		r.Notes = append(r.Notes, "What calls you from elsewhere is kept out as well: a payment provider, an uptime check, or a certificate authority that looks at /.well-known/acme-challenge/ from several countries. So is every address that is in no country for the rule, such as a private one.")
+		if spare != nil {
+			r.Notes[0] = "What calls you from elsewhere and isn't on your allowlist is kept out as well: a new payment provider, or a certificate authority that looks at /.well-known/acme-challenge/ from several countries. So is every address that is in no country for the rule, such as a private one."
+		}
+	}
+	if spare != nil {
+		r.Notes = append(r.Notes, spare.notes()...)
 	}
 	if by == blockCloudflare {
 		r.Cloudflare = `ip.src.country in {"` + strings.Join(codes, `" "`) + `"}`
 		if r.Only {
 			r.Cloudflare = "not " + r.Cloudflare
 		}
+		if spare != nil {
+			r.Cloudflare = spare.cloudflare(r.Cloudflare)
+			return r, nil
+		}
 		r.Cloudflare = "(" + r.Cloudflare + ")"
 		return r, nil
+	}
+	if spare != nil {
+		st = spare.statement(st)
+		if err := spare.wafFiles(scopeOf(sc.tbl), file); err != nil {
+			return nil, err
+		}
 	}
 	if r.File, r.Terraform, err = ruleFiles(file, countRule(r.Name, st)); err != nil {
 		return nil, err
@@ -235,8 +278,10 @@ func (e *Engine) CountryRule(ctx context.Context, req CountryRuleRequest) (*Coun
 
 // countryReach counts what a rule on each country would have matched in the
 // range, as the map does: by GeoIP, or by what WAF says itself. For a rule on
-// all others it finds those.
-func (e *Engine) countryReach(ctx context.Context, sc *dashScope, r *CountryRule) error {
+// all others it finds those. What it would have matched of the addresses in
+// spare isn't in that when it leaves those alone: as on says or, if that is
+// nil, when there are any.
+func (e *Engine) countryReach(ctx context.Context, sc *dashScope, r *CountryRule, spare *spareList, on *bool) error {
 	m := &mapLook{e: e, sc: sc, prevFrom: sc.from, prevTo: sc.from} // with nothing before it
 	s := m.source(MapLayer{Source: "traffic", Table: sc.tbl.name})
 	if need := e.placesNeed(); need != nil && !s.own {
@@ -257,47 +302,84 @@ func (e *Engine) countryReach(ctx context.Context, sc *dashScope, r *CountryRule
 	if r.Kind == "waf" {
 		let = "n - n_bad"
 	}
+	spared := "false"
+	if spare != nil {
+		var err error
+		if spared, err = e.spared("client_ip"); err != nil {
+			return err
+		}
+	}
 	rows, err := e.db.QueryContext(ctx, "WITH "+s.ctes+`,
 placed AS MATERIALIZED (
-  SELECT ip AS client_ip, sum(n) AS n, sum(`+let+`) AS let, `+s.country+` AS place
-  FROM c
-  WHERE cur
-  GROUP BY ALL
+  SELECT client_ip, n, let, place, NOT (`+e.fingerprinted()+`) AS known, `+spared+` AS spared
+  FROM (
+    SELECT ip AS client_ip, sum(n) AS n, sum(`+let+`) AS let, `+s.country+` AS place
+    FROM c
+    WHERE cur
+    GROUP BY ALL
+  )
 )
-SELECT coalesce(place, ''), CAST(sum(n) AS BIGINT), CAST(sum(let) AS BIGINT), count(DISTINCT client_ip), count(DISTINCT client_ip) FILTER (WHERE NOT (`+e.fingerprinted()+`))
-FROM (SELECT client_ip, n, let, `+each+` AS place FROM placed)
-GROUP BY 1`, eachArgs...)
+SELECT coalesce(place, ''), spared, CAST(sum(n) AS BIGINT), CAST(sum(let) AS BIGINT), count(DISTINCT client_ip), count(DISTINCT client_ip) FILTER (WHERE known)
+FROM (SELECT * REPLACE (`+each+` AS place) FROM placed)
+GROUP BY 1, 2`, eachArgs...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	type part struct {
+		RuleCountry
+		spared bool
+	}
+	var parts []part
+	var known CountrySpare
 	for rows.Next() {
-		var code string
-		var n, let, addresses, known int64
-		if err := rows.Scan(&code, &n, &let, &addresses, &known); err != nil {
+		var p part
+		if err := rows.Scan(&p.Code, &p.spared, &p.Requests, &p.Let, &p.Addresses, &p.Known); err != nil {
 			return err
 		}
-		r.Requests += n
-		c := at[code]
-		if c == nil && r.Only {
-			c = &RuleCountry{Code: code, Served: slices.Contains(e.opts.Countries, code)}
-			others[code] = c
+		r.Requests += p.Requests
+		if at[p.Code] == nil && !r.Only || r.Only && at[p.Code] != nil {
+			p.spared = false // the rule doesn't match it
 		}
-		if c != nil {
-			c.Requests, c.Let, c.Addresses, c.Known = n, let, addresses, known
+		if p.spared {
+			known.Requests, known.Addresses = known.Requests+p.Requests, known.Addresses+p.Addresses
 		}
+		parts = append(parts, p)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if err := e.countryUsers(ctx, m, r, at, others, in, args); err != nil {
+	leave := false
+	if spare != nil {
+		leave = on == nil && known.Addresses > 0 || on != nil && *on
+		spare.On, spare.Requests, spare.Addresses = leave, known.Requests, known.Addresses
+	}
+	for _, p := range parts {
+		if p.spared && leave {
+			continue
+		}
+		c := at[p.Code]
+		if c == nil && r.Only {
+			if c = others[p.Code]; c == nil {
+				c = &RuleCountry{Code: p.Code, Served: slices.Contains(e.opts.Countries, p.Code)}
+				others[p.Code] = c
+			}
+		}
+		if c != nil { // two parts have no address in common
+			c.Requests, c.Let, c.Addresses, c.Known = c.Requests+p.Requests, c.Let+p.Let, c.Addresses+p.Addresses, c.Known+p.Known
+		}
+	}
+	if !leave {
+		spared = "false"
+	}
+	if err := e.countryUsers(ctx, m, r, at, others, in, spared, args); err != nil {
 		return err
 	}
 	r.addOthers(others)
 	if r.Kind != "waf" {
 		return nil
 	}
-	r.WebACLs, err = e.ruleACLs(ctx, sc, "SELECT webaclid FROM "+sc.tbl.name+" WHERE "+inSpan("time", sc.from, sc.to)+" AND coalesce(upper("+sc.board.country+"), '')"+in, args)
+	r.WebACLs, err = e.ruleACLs(ctx, sc, "SELECT webaclid FROM "+sc.tbl.name+" WHERE "+inSpan("time", sc.from, sc.to)+" AND NOT "+spared+" AND coalesce(upper("+sc.board.country+"), '')"+in, args)
 	return err
 }
 
@@ -324,8 +406,8 @@ func (r *CountryRule) addOthers(others map[string]*RuleCountry) {
 
 // countryUsers counts the users an application's log names from each of the
 // countries the rule matches, and from all of them: people a block would keep
-// out.
-func (e *Engine) countryUsers(ctx context.Context, m *mapLook, r *CountryRule, at, others map[string]*RuleCountry, in string, args []any) error {
+// out. Those at an address that spared, SQL over client_ip, is true of aren't.
+func (e *Engine) countryUsers(ctx context.Context, m *mapLook, r *CountryRule, at, others map[string]*RuleCountry, in, spared string, args []any) error {
 	t := e.logTable()
 	if t == nil || e.placesNeed() != nil {
 		return nil
@@ -333,8 +415,8 @@ func (e *Engine) countryUsers(ctx context.Context, m *mapLook, r *CountryRule, a
 	s := m.source(MapLayer{Source: "traffic", Table: t.name, Other: true})
 	rows, err := e.db.QueryContext(ctx, "WITH "+s.ctes+`
 SELECT coalesce(place, ''), count(DISTINCT who), GROUPING(place)
-FROM (SELECT who, coalesce(`+s.country+`, '') AS place FROM c WHERE cur AND who <> '')
-WHERE place`+in+`
+FROM (SELECT who, ip AS client_ip, coalesce(`+s.country+`, '') AS place FROM c WHERE cur AND who <> '')
+WHERE NOT `+spared+` AND place`+in+`
 GROUP BY GROUPING SETS ((place), ())`, args...)
 	if err != nil {
 		return err

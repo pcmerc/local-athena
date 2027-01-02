@@ -20,9 +20,10 @@ import (
 //	resolver tunnels
 //	                a domain whose names look like data sent out in them
 //	cloudtrail newplaces (newplaces.go)
-//	waf rotating    a bot that changes address (fingerprints.go)
+//	waf rotating    a bot that changes address (fingerprints.go), and
 //	waf mistaken    a WAF rule that turns real visitors away (mistaken.go);
-//	                of Cloudflare's logs, which are HTTP ones, just mistaken
+//	                of Cloudflare's logs, which are HTTP ones, just rotating
+//	                and mistaken
 //	cloudwatch guessing, guessed and travel (userlogins.go)
 //	waf, nlb and cloudwatch newcountries (newcountries.go): a country that is
 //	                new or well up

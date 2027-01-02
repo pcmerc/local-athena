@@ -52,7 +52,9 @@ type keptRule struct {
 	// Only: it blocks all but these.
 	Only bool `json:"only,omitempty"`
 	// Also: it has other conditions besides.
-	Also      bool          `json:"also,omitempty"`
+	Also bool `json:"also,omitempty"`
+	// Spares: it leaves the addresses on the allowlist alone.
+	Spares    bool          `json:"spares,omitempty"`
 	Kept      string        `json:"kept"`
 	Countries []keptCountry `json:"countries"`
 	kept      time.Time
@@ -71,6 +73,7 @@ type RuleKept struct {
 	Kind      string   `json:"kind,omitempty"`
 	Countries []string `json:"countries"`
 	Only      bool     `json:"only,omitempty"`
+	Spares    bool     `json:"spares,omitempty"`
 	// Kept is when it was, and Since from when on it should have worked for
 	// the first of them.
 	Kept  string `json:"kept"`
@@ -133,7 +136,7 @@ func (r AlertRule) onRule() bool { return r.Metric == "blockedcountries" || r.Me
 
 // list is the rule as a check has it.
 func (r *keptRule) list() *countryList {
-	l := &countryList{kind: r.Of, also: r.Also, only: r.Only}
+	l := &countryList{kind: r.Of, also: r.Also, only: r.Only, spares: r.Spares}
 	for _, c := range r.Countries {
 		l.codes = append(l.codes, c.Code)
 	}
@@ -155,7 +158,7 @@ func (r *keptRule) same(o *keptRule) bool {
 	if r == nil || o == nil {
 		return r == o
 	}
-	return r.Of == o.Of && r.Only == o.Only && r.Also == o.Also &&
+	return r.Of == o.Of && r.Only == o.Only && r.Also == o.Also && r.Spares == o.Spares &&
 		slices.EqualFunc(r.Countries, o.Countries, func(a, b keptCountry) bool { return a.Code == b.Code && a.since.Equal(b.since) })
 }
 
@@ -178,7 +181,7 @@ func (r *keptRule) read() (err error) {
 // should have worked for a country that was isn't about: nil, or the rule that
 // was kept. One that lets in only some starts anew when it lets in fewer.
 func keepRule(list *countryList, was *keptRule, since, now time.Time) *keptRule {
-	r := &keptRule{Of: list.kind, Only: list.only, Also: list.also, kept: now.UTC().Truncate(time.Second)}
+	r := &keptRule{Of: list.kind, Only: list.only, Also: list.also, Spares: list.spares, kept: now.UTC().Truncate(time.Second)}
 	r.Kept = r.kept.Format(time.RFC3339)
 	known := map[string]time.Time{}
 	since = since.UTC().Truncate(time.Second)
@@ -306,7 +309,7 @@ func (e *Engine) KeptCountryRule() (*RuleKept, error) {
 	if r == nil {
 		return nil, nil
 	}
-	return &RuleKept{Kind: r.Of, Countries: r.list().codes, Only: r.Only, Kept: r.Kept, Since: r.first().Format(time.RFC3339),
+	return &RuleKept{Kind: r.Of, Countries: r.list().codes, Only: r.Only, Spares: r.Spares, Kept: r.Kept, Since: r.first().Format(time.RFC3339),
 		File: e.opts.CountryRule != "", Watched: slices.ContainsFunc(e.opts.Alerts, AlertRule.onRule)}, nil
 }
 
@@ -419,7 +422,7 @@ func (r *keptRule) spans(from, to time.Time) (out []ruleSpan) {
 		}
 		i := slices.IndexFunc(out, func(s ruleSpan) bool { return s.from.Equal(at) })
 		if i < 0 {
-			i, out = len(out), append(out, ruleSpan{at, &countryList{kind: r.Of, also: r.Also}})
+			i, out = len(out), append(out, ruleSpan{at, &countryList{kind: r.Of, also: r.Also, spares: r.Spares}})
 		}
 		out[i].list.codes = append(out[i].list.codes, c.Code)
 	}
@@ -540,7 +543,10 @@ func (b *btRun) ruleWindows(ctx context.Context, did string, start time.Time, w 
 	if eye == nil {
 		return nil, nil
 	}
-	in, args := r.list().where()
+	in, args, err := b.e.ruleWhere(r.list())
+	if err != nil {
+		return nil, err
+	}
 	during := betweenSQL(start, b.to)
 	return b.windowsOf(ctx, `WITH r AS (
   SELECT who AS client_ip, time FROM (
@@ -727,7 +733,10 @@ func (e *Engine) awayIn(ctx context.Context, tables []*tableSet, from, to time.T
 // were stopped in a log. Two logs can have the same requests: the one that has
 // most of them counts.
 func (e *Engine) stoppedFrom(ctx context.Context, eye *blockEye, span ruleSpan, to time.Time, out map[string]turnedFrom) error {
-	in, args := span.list.where()
+	in, args, err := e.ruleWhere(span.list)
+	if err != nil {
+		return err
+	}
 	during := betweenSQL(span.from, to)
 	name := "CAST(NULL AS VARCHAR)"
 	if e.placesNeed() == nil {

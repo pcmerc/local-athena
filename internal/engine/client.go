@@ -90,7 +90,7 @@ type ClientView struct {
 	MoreUsers int64     `json:"more_users,omitempty"`
 	// Findings: what GuardDuty and Security Hub found with it.
 	Findings []*ClientFindings `json:"findings,omitempty"`
-	// Prints are its TLS fingerprints and who else has them, from WAF logs.
+	// Prints are its TLS fingerprints and who else has them, by table.
 	Prints    []ClientPrint `json:"fingerprints,omitempty"`
 	Searched  []string      `json:"searched"`
 	ElapsedMS float64       `json:"elapsed_ms"`
@@ -441,10 +441,12 @@ func (e *Engine) ClientView(ctx context.Context, req ClientRequest) (*ClientView
 				out.Findings = append(out.Findings, found)
 			}
 		}
-		if t.format.Name == "waf" {
-			if out.Prints, err = e.printsOf(ctx, t, addr, f.first, f.last, from, to); err != nil {
+		if l := printLogOf(t); l != nil {
+			prints, err := e.printsOf(ctx, t, l, addr, f.first, f.last, from, to)
+			if err != nil {
 				return nil, fail(err)
 			}
+			out.Prints = append(out.Prints, prints...)
 		}
 	}
 	out.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000

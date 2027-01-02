@@ -18,7 +18,7 @@ func allowOpen(t *testing.T, lines ...string) *allowlist.File {
 	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := allowlist.Open(p, allowlist.Options{})
+	f, err := allowlist.Open(p, allowlist.Options{ASN: true, Lists: func(string) bool { return true }})
 	if err != nil {
 		t.Fatal(err)
 	}
