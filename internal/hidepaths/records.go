@@ -34,6 +34,18 @@ func (r *Rules) WithRecords(code func(client, day, record string) int, id string
 // Records is whether hidden paths get codes.
 func (r *Rules) Records() bool { return r != nil && r.code != nil }
 
+// Codes tells codes that can be compared from ones made with another key, or
+// from addresses where others are made from their labels; "" for none.
+func (r *Rules) Codes() string {
+	switch {
+	case !r.Records():
+		return ""
+	case r.Addresses():
+		return r.codeKey + " of labels"
+	}
+	return r.codeKey
+}
+
 // RecordCode is the code for the record a request asked for: url and query
 // are what was logged (query where a log has it apart), and url2 and query2
 // what is shown of them. ok is false when all of the record is shown.
@@ -46,6 +58,14 @@ func (r *Rules) RecordCode(client, day, url, query, url2, query2 string) (code i
 		return 0, false
 	}
 	return r.code(client, day, was), true
+}
+
+// Record is what a URL asks for, as its code is made from: its path, without
+// a / at its end, and the parameter that says which record it is, as
+// name=value ("" for none).
+func Record(url string) (path, param string) {
+	path, param, _ = strings.Cut(recordOf(url, ""), "?")
+	return path, param
 }
 
 // recordOf is a URL's path, and with it the parameter that says which

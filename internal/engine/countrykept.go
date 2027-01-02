@@ -623,15 +623,10 @@ func (e *Engine) usersIn(ctx context.Context, from, to time.Time) (*usersSeen, e
 		}
 		u = &next
 	}
-	rows, err := e.db.QueryContext(ctx, `SELECT split_part(s, chr(31), 2), lower(split_part(s, chr(31), 3)) AS who, min(split_part(s, chr(31), 3)), CAST(max(last) AS BIGINT) AS last
-FROM (
-  SELECT log_seen(message) AS s, epoch_us(time) // 3600000000 AS hour, max(epoch_us(time)) // 1000000 AS last
-  FROM `+t.name+`
-  WHERE `+betweenSQL(start, to)+`
-  GROUP BY ALL
-)
-WHERE NOT starts_with(s, 'failed') AND split_part(s, chr(31), 2) <> '' AND split_part(s, chr(31), 3) <> ''
-GROUP BY 1, who, hour
+	rows, err := e.db.QueryContext(ctx, `SELECT client_ip, lower(username) AS who, min(username), max(epoch_us(time)) // 1000000 AS last
+FROM `+t.name+`
+WHERE `+betweenSQL(start, to)+` AND login <> 'failed' AND client_ip IS NOT NULL AND username IS NOT NULL
+GROUP BY client_ip, who, epoch_us(time) // 3600000000
 ORDER BY last`)
 	if err != nil {
 		return nil, err

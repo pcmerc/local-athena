@@ -788,8 +788,8 @@ func TestSampleEveryFormat(t *testing.T) {
 		!strings.Contains(s, " blocked by the WAF · 98% answered 4xx\n"+
 			"198.51.100.66: in a GuardDuty finding: UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS (high, Dec 15) and 1 more · 7 attack attempts (Log4Shell (JNDI), SQL injection, SSRF, cross-site scripting, path traversal, template injection), 3 answered 2xx\n192.0.2.44: logged in after 120 failed logins · 99% answered 4xx\n"+
 			"198.51.100.77: asked for 90 different records, such as in /api/orders/{n}, and opened 84 · 90 requests in a minute\n198.51.100.88: took 241 MB, a busy client under 1 MB\n"+
-			"203.0.113.222: 18 requests that could smuggle another\n203.0.113.210: asked for a trap path, /old-admin/login\n198.51.100.150: 200 requests in a minute\n198.51.100.111: opened a new page every 120 s for 3.1 hours") ||
-		len(got) != 9 {
+			"203.0.113.222: 18 requests that could smuggle another\n203.0.113.210: asked for a trap path, /old-admin/login\n198.51.100.150: 200 requests in a minute\n198.51.100.111: opened a new page every 120 s for 3.1 hours\n198.19.254.121: 6 blocked by the WAF") ||
+		len(got) != 10 {
 		t.Errorf("suspects:\n%s", s)
 	}
 	// What got through, the one that walked through the orders and the one

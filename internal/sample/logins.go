@@ -80,17 +80,77 @@ const (
 	worked      = "Login succeeded"
 )
 
-// writePortal writes who signed in to the portal, and tried to, on the last
-// day: an office, and the logins among the requests of suspicious, which are
-// the same ones here as in the load balancer's log.
-func writePortal(dir string, day time.Time, seq int, seed int64) (string, error) {
-	evs := append(officeLogins(day), triedLogins(suspicious(rand.New(rand.NewSource(seed+2)), day))...)
-	for i := range 5 {
-		more := ""
-		if i == 0 {
-			more = worked
-		}
-		evs = append(evs, portalLine(day.Add(awayHomeAt+time.Duration(i)*6*time.Minute), awayUser, awayHomeIP, agents[0], more))
+// Two more users, whom no other log names, sign in from home every day. On the
+// last one, one of them does from Sydney with another browser, hours later
+// than anyone would take to fly there, and the other with a new phone
+// (cloudwatch newlogins; the phone takes a week of logs to be new).
+const (
+	tripUser   = "sofia.lind"
+	tripHomeIP = "3.88.14.90"
+	tripIP     = "13.236.8.21"
+	tripAgent  = "Mozilla/5.0 (X11; Linux x86_64; rv:127.0) Gecko/20100101 Firefox/127.0"
+	tripAt     = 20*time.Hour + 31*time.Minute
+	phoneUser  = "tom.okafor"
+	phoneIP    = "3.88.14.91"
+	phoneAt    = 8*time.Hour + 5*time.Minute
+	usualAt    = 14*time.Hour + 5*time.Minute
+)
+
+// signIn is a user who signs in and goes on for a while: n lines.
+func signIn(at time.Time, user, client, agent string, n int) (evs []cwLine) {
+	more := worked
+	for i := range n {
+		evs = append(evs, portalLine(at.Add(time.Duration(i)*6*time.Minute), user, client, agent, more))
+		more = ""
+	}
+	return evs
+}
+
+// recordPath is a customer's record in the shop's portal, and recordReads are
+// who opens it on a day (the opened command, and Who opened a record): the
+// two users at home; and on the last day three of the office, one of them
+// with a browser of their own there, the one in Sydney, the one with the new
+// phone, whom it is refused, and someone who isn't signed in.
+const recordPath = "/customers/20418"
+
+func recordReads(day time.Time, last bool) (reqs []req) {
+	open := func(at time.Duration, client, verb, path, agent, status string) {
+		reqs = append(reqs, req{at: day.Add(at), client: client, verb: verb, path: path, agent: agent, status: status})
+	}
+	if !last {
+		open(usualAt+7*time.Minute, tripHomeIP, "GET", recordPath, agents[1], "200")
+		open(usualAt+9*time.Minute, tripHomeIP, "GET", recordPath+"/invoices", agents[1], "200")
+		open(usualAt+25*time.Minute, phoneIP, "GET", recordPath, agents[1], "200")
+		return reqs
+	}
+	for _, r := range []struct {
+		after time.Duration
+		n     int
+		verb  string
+	}{{19 * time.Minute, 0, "GET"}, {23 * time.Minute, 0, "PUT"}, {23*time.Minute + 2*time.Second, 0, "GET"}, {48 * time.Minute, 2, "GET"}, {71 * time.Minute, 3, "GET"}} {
+		open(officeAt+r.after, manyIP(510), r.verb, recordPath, officeAgent(r.n), "200")
+	}
+	open(phoneAt+4*time.Minute, phoneIP, "GET", recordPath, agents[2], "403")
+	open(11*time.Hour+52*time.Minute, "192.0.2.61", "GET", recordPath, agents[1], "302")
+	for i, path := range []string{"", "/invoices", "/export.csv", "", ""} {
+		open(tripAt+time.Duration(7+2*i)*time.Minute, tripIP, "GET", recordPath+path, tripAgent, "200")
+	}
+	return reqs
+}
+
+// writePortal writes who signed in to the portal on a day that the other logs
+// say nothing of; and on the last day who tried to: an office, and the logins
+// among the requests of suspicious, which are the same ones here as in the
+// load balancer's log.
+func writePortal(dir string, day time.Time, seq int, seed int64, last bool) (string, error) {
+	var evs []cwLine
+	if last {
+		evs = append(officeLogins(day), triedLogins(suspicious(rand.New(rand.NewSource(seed+2)), day))...)
+		evs = append(evs, signIn(day.Add(awayHomeAt), awayUser, awayHomeIP, agents[0], 5)...)
+		evs = append(evs, signIn(day.Add(tripAt), tripUser, tripIP, tripAgent, 4)...)
+		evs = append(evs, signIn(day.Add(phoneAt), phoneUser, phoneIP, agents[2], 2)...)
+	} else {
+		evs = append(signIn(day.Add(usualAt), tripUser, tripHomeIP, agents[1], 4), signIn(day.Add(usualAt+17*time.Minute), phoneUser, phoneIP, agents[1], 3)...)
 	}
 	sort.SliceStable(evs, func(a, b int) bool { return evs[a].at.Before(evs[b].at) })
 	start := evs[0].at.Truncate(time.Hour)

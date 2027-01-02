@@ -40,6 +40,7 @@
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8v.1"/></symbol>
   <symbol id="i-code" viewBox="0 0 24 24"><path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5"/></symbol>
   <symbol id="i-team" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c.7-3.5 3.2-5.2 6.5-5.2s5.8 1.7 6.5 5.2M15.5 5.3a3.5 3.5 0 0 1 0 6.4M18 14.8c1.8.7 3 2.3 3.5 4.7"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><path d="M3 12c1-2.2 4.3-6 9-6s8 3.8 9 6c-1 2.2-4.3 6-9 6s-8-3.8-9-6z"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="i-hide" viewBox="0 0 24 24"><path d="M4 4l16 16M10.5 6.2A9.6 9.6 0 0 1 12 6c4.7 0 8 3.8 9 6a12.6 12.6 0 0 1-2.7 3.6M6.2 7.8A12.3 12.3 0 0 0 3 12c1 2.2 4.3 6 9 6a9 9 0 0 0 4-.9M9.9 10a3 3 0 0 0 4.1 4.2"/></symbol>
   <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4"/></symbol>
   <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4M6 4.5h11l-2.5 4 2.5 4H6"/></symbol>
@@ -135,7 +136,7 @@
       </div>
     </div>
     <div class="more-wrap events-wrap bt-wrap" data-only="dashboard">
-      <button type="button" class="btn icon" id="more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="more-menu" aria-label="More" title="More: events, test an alert, load test"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+      <button type="button" class="btn icon" id="more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="more-menu" aria-label="More" title="More: events, test an alert, load test, who opened a record"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
       <div class="menu hidden" id="more-menu" role="menu" aria-label="More">
         <button type="button" role="menuitem" tabindex="-1" id="dash-events" aria-expanded="false" aria-controls="events-pop"
           title="Moments marked on the charts: deploys, changes, pages. Shift+click a chart to mark one"><svg class="i" aria-hidden="true"><use href="#i-flag"/></svg><span class="lbl">Events</span></button>
@@ -143,6 +144,8 @@
           title="Replay an alert rule over these logs: when it would have fired, and for how long"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="lbl">Test an alert</span></button>
         <button type="button" role="menuitem" tabindex="-1" id="dash-replay" class="hidden" aria-haspopup="dialog"
           title="A k6 script that sends this range's requests again, at the same pace and mix, to a host you choose: local-athena sends nothing"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg><span class="lbl">Load test</span></button>
+        <button type="button" role="menuitem" tabindex="-1" id="dash-opened" class="hidden" aria-haspopup="dialog"
+          title="Give the path of a patient's page, a document or another record: which users and addresses asked for it, and when"><svg class="i" aria-hidden="true"><use href="#i-open"/></svg><span class="lbl">Who opened a record</span></button>
       </div>
       <div class="pop right hidden" id="events-pop" role="dialog" aria-label="Events on the charts">
         <div class="pop-title">Events in this range</div>
@@ -525,6 +528,12 @@
   <div class="dlg-head"><h2 id="check-title">Check a block you have</h2>
     <button class="dlg-close" id="check-close" type="button" aria-label="Close" title="Close (Esc)">×</button></div>
   <div id="check-body"></div>
+</dialog>
+
+<dialog class="dlg dlg-wide" id="opened-dlg" aria-labelledby="opened-title">
+  <div class="dlg-head"><h2 id="opened-title">Who opened a record</h2>
+    <button class="dlg-close" id="opened-close" type="button" aria-label="Close" title="Close (Esc)">×</button></div>
+  <div id="opened-body"></div>
 </dialog>
 
 <dialog class="dlg dlg-wide" id="bot-dlg" aria-labelledby="bot-title">

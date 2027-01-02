@@ -132,6 +132,11 @@ func methodSQL(t *tableSet) string {
 	return ""
 }
 
+// paramSQL is the parameter of a request that says which record it is for,
+// with the ? and & around it.
+var paramSQL = "list_filter(regexp_extract_all(replace(CAST({url} AS VARCHAR), '&', '&&'), " + alb.SQLString(hidepaths.RecordParam) +
+	"), lambda x: NOT regexp_matches(regexp_extract(x, '[^?&=]+'), " + alb.SQLString(hidepaths.NotRecord) + "))[1]"
+
 // recordsSQL are the CTEs, after what known starts, of the records asked
 // for: kept, each record a client asked for, once, with its kind (shape); per,
 // how many different ones of a kind a client asked for and got; and asked,
@@ -141,13 +146,11 @@ func methodSQL(t *tableSet) string {
 func recordsSQL(o takingOpts) string {
 	_, join, not := o.known()
 	shape := groupPath("p", o.routed)
-	param := "list_filter(regexp_extract_all(replace(CAST({url} AS VARCHAR), '&', '&&'), " + alb.SQLString(hidepaths.RecordParam) +
-		"), lambda x: NOT regexp_matches(regexp_extract(x, '[^?&=]+'), " + alb.SQLString(hidepaths.NotRecord) + "))[1]"
 	return `asked AS MATERIALIZED (
   -- each record a client asked for, once, and one row for all else it did
   SELECT CAST({client} AS VARCHAR) AS client, coalesce(` + o.mayBeRecord() + not + `, false) AS is_record,
          CASE WHEN is_record THEN ` + bareSQL + ` END AS p,
-         CASE WHEN is_record AND contains(CAST({url} AS VARCHAR), '=') THEN trim(` + param + `, '?&') END AS q,
+         CASE WHEN is_record AND contains(CAST({url} AS VARCHAR), '=') THEN trim(` + paramSQL + `, '?&') END AS q,
          CASE WHEN is_record THEN ` + o.code + ` END AS code,
          CASE WHEN is_record AND ` + o.code + ` IS NOT NULL THEN CAST(time AS DATE) END AS day,
          min(time) AS first, max(time) AS last, count(*) AS n, count(*) FILTER (WHERE {status} BETWEEN 200 AND 299) AS ok

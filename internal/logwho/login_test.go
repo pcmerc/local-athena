@@ -1,16 +1,11 @@
 package logwho
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 )
 
 func TestLogin(t *testing.T) {
-	may := regexp.MustCompile(MayFail)
-	if may.MatchString("User: jane\tIP Address: 203.0.113.7\tpage 12 of 400 opened") {
-		t.Error("MayFail has any line")
-	}
 	const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 	for _, c := range []struct{ want, line string }{
 		{Failed, "Login failed for user jane from 203.0.113.7"},
@@ -80,9 +75,6 @@ func TestLogin(t *testing.T) {
 	} {
 		if got := Login(c.line); got != c.want {
 			t.Errorf("Login(%q) = %q, want %q", c.line, got, c.want)
-		}
-		if c.want == Failed && !may.MatchString(c.line) {
-			t.Errorf("MayFail leaves out %q", c.line)
 		}
 	}
 	// A dump of something large is read at its start, and quickly.

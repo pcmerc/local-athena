@@ -324,7 +324,7 @@ func TestTeamRights(t *testing.T) {
 		}
 	}
 	// Owner only, whatever rights.
-	for _, p := range []string{"/api/reload", "/api/ask"} {
+	for _, p := range []string{"/api/reload", "/api/ask", "/api/opened"} {
 		if code, out := f.do(t, f.teamURL, "POST", p, f.alice, `{}`); code != 403 || !strings.Contains(out["error"].(string), "only the person running") {
 			t.Errorf("alice %s: %d %v", p, code, out)
 		}

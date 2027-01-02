@@ -45,6 +45,10 @@ const (
 	// local-athena didn't make, which it leaves alone: they may have been
 	// made from logs with the paths in.
 	hideOthers = "others:"
+	// hideCodes, in metaTable, tells which codes hidden records have
+	// (hidepaths.Codes), and hideCodesOld is there when rows that can't be
+	// read again have others.
+	hideCodes, hideCodesOld = "hide_codes", "hide_codes_old"
 	// hideFill is the table that is written over the old text, and
 	// hideFillMeta the one whose comments are written over what the
 	// database's metadata had of it.
@@ -425,6 +429,9 @@ func (e *Engine) noteHidden(ctx context.Context) error {
 	if err := e.setMeta(ctx, hideCleared, hideClearedAll); err != nil {
 		return err
 	}
+	if err := e.setMeta(ctx, hideCodes, e.hide.Load().Codes()); err != nil {
+		return err
+	}
 	if o := e.others.Load(); o != nil && len(*o) > 0 {
 		sig = hideOthers + sig
 	}
@@ -592,6 +599,13 @@ func (e *Engine) dropShown(ctx context.Context, stats *LoadStats) error {
 		// What was deleted can't be read again: its rows are masked.
 		if err := e.carryHidden(ctx, gone); err != nil {
 			return err
+		}
+		// They keep the codes of their records, which were made otherwise.
+		was, now := e.meta(ctx, hideCodes), e.hide.Load().Codes()
+		if now != "" && was != now && (was != "" || e.hide.Load().Addresses()) {
+			if err := e.setMeta(ctx, hideCodesOld, "1"); err != nil {
+				return err
+			}
 		}
 		stats.MaskedFiles = len(gone)
 	} else {

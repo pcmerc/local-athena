@@ -402,7 +402,7 @@ c AS MATERIALIZED (
 			{name: "what", agg: "string_agg(DISTINCT what, ', ')", only: true}, last}
 
 	case kind == "cloudwatch" && l.Source == "logins":
-		s.ctes = m.e.loginFill().Replace(fill(seenCTE("failing", "{t}", "{where} AND regexp_matches(message, {mayfail})") + ",\n" + triedCTE("failing") + `,
+		s.ctes = m.e.loginFill().Replace(fill(seenCTE("failing", "{where} AND login = 'failed'") + ",\n" + triedCTE("failing") + `,
 c AS MATERIALIZED (
   SELECT ip, (` + inSpan("sec", m.sc.from, m.sc.to) + `) AS cur, who, count(*) AS n, max(sec) AS last_seen
   FROM tried
@@ -413,14 +413,9 @@ c AS MATERIALIZED (
 
 	case kind == "cloudwatch":
 		s.ctes = fill(`c AS MATERIALIZED (
-  SELECT split_part(s, chr(31), 2) AS ip, cur, lower(split_part(s, chr(31), 3)) AS who, sum(n) AS n, max(last_seen) AS last_seen
-  FROM (
-    SELECT log_seen(message) AS s, {cur} AS cur, count(*) AS n, max(time) AS last_seen
-    FROM {t}
-    WHERE {where}
-    GROUP BY ALL
-  )
-  WHERE NOT starts_with(s, 'failed') AND split_part(s, chr(31), 2) <> ''
+  SELECT client_ip AS ip, {cur} AS cur, lower(coalesce(username, '')) AS who, count(*) AS n, max(time) AS last_seen
+  FROM {t}
+  WHERE {where} AND login <> 'failed' AND client_ip IS NOT NULL
   GROUP BY ALL
 )`)
 		s.measures = []mapMeasure{{name: "users", agg: "count(DISTINCT nullif(who, ''))", more: mapMoreClients}, clients, {name: "lines", agg: "sum(n)"}, last}

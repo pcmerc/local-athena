@@ -23,7 +23,8 @@ func placesGeo(t *testing.T) *geoip.DB {
 		"203.0.113.0/24":  geoiptest.Country("US", "United States"),
 		"198.51.100.0/24": geoiptest.Country("DE", "Germany"),
 		"3.88.0.0/16":     geoiptest.Country("US", "United States"),
-		"3.120.0.0/16":    geoiptest.Country("DE", "Germany"), // the sample logs' keyAwayIP
+		"3.120.0.0/16":    geoiptest.Country("DE", "Germany"),   // the sample logs' keyAwayIP
+		"13.236.0.0/14":   geoiptest.Country("AU", "Australia"), // and their tripIP
 	})
 	geoiptest.Write(t, filepath.Join(dir, "asn.mmdb"), "DBIP-ASN-Lite", map[string]mmdbtype.Map{
 		"203.0.113.0/26":   geoiptest.ASN(64500, "Example Cable"),

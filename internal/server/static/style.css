@@ -886,9 +886,9 @@ p.panel-hint { margin: 0; }
 .dlg-head h2 { margin: 0; font-size: calc(15px * var(--ts)); font-weight: 650; }
 .dlg-close { margin-left: auto; border: 0; background: none; color: var(--muted); font-size: calc(20px * var(--ts)); line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
 .dlg-close:hover { background: var(--panel-2); color: var(--text); }
-#block-body, #check-body, #bot-body, #rate-body, #routes-body, #team-body, #replay-body, #allow-body, #finding-body, #hide-body, #keep-body { padding: 8px 16px 16px; font-size: calc(14px * var(--ts)); line-height: 1.5; }
-#block-body p, #check-body p, #bot-body p, #routes-body p, #team-body p, #replay-body p, #allow-body p, #finding-body p, #hide-body p, #keep-body p { margin: 6px 0; }
-#block-body .muted, #check-body .muted, #bot-body .muted, #routes-body .muted, #team-body .muted, #replay-body .muted, #allow-body .muted, #finding-body .muted, #hide-body .muted, #keep-body .muted { color: var(--muted); }
+#block-body, #check-body, #opened-body, #bot-body, #rate-body, #routes-body, #team-body, #replay-body, #allow-body, #finding-body, #hide-body, #keep-body { padding: 8px 16px 16px; font-size: calc(14px * var(--ts)); line-height: 1.5; }
+#block-body p, #check-body p, #opened-body p, #bot-body p, #routes-body p, #team-body p, #replay-body p, #allow-body p, #finding-body p, #hide-body p, #keep-body p { margin: 6px 0; }
+#block-body .muted, #check-body .muted, #opened-body .muted, #bot-body .muted, #routes-body .muted, #team-body .muted, #replay-body .muted, #allow-body .muted, #finding-body .muted, #hide-body .muted, #keep-body .muted { color: var(--muted); }
 #allow-body code, #finding-body code, #hide-body code { font-family: var(--mono); font-size: calc(13px * var(--ts)); overflow-wrap: anywhere; }
 .allow-form { display: grid; gap: 8px; margin: 10px 0 4px; }
 .allow-form input[type=text] { width: 100%; box-sizing: border-box; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px;
@@ -1039,11 +1039,14 @@ body.sso-page { display: block; overflow: auto; }
 .check-list { max-height: 24em; }
 .check-list.tall { max-height: min(36em, 75vh); } /* a few countries, in several places each */
 .wide-rows table { min-width: 46em; } /* scrolls sideways on a phone */
-.wide-rows .ip { white-space: nowrap; }
-#check-body .bad { color: var(--danger); font-weight: 600; }
+.wide-rows .ip, .wide-rows .still { white-space: nowrap; }
+#check-body .bad, #opened-body .bad { color: var(--danger); font-weight: 600; }
 .abuse-list td.n, .abuse-list th.n { text-align: right; }
 .abuse-list .muted, .dlg-pick .muted { color: var(--muted); }
 .unblock-form textarea { width: 100%; box-sizing: border-box; resize: vertical; max-height: 40vh; margin: 4px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font: calc(12.5px * var(--ts))/1.45 var(--mono); }
+.unblock-form > input[type="text"] { width: 100%; box-sizing: border-box; margin: 4px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font: calc(12.5px * var(--ts))/1.45 var(--mono); }
+.sure { padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--text); font-size: .9em; white-space: nowrap; }
+.sure.maybe, .sure.doubt { background: none; box-shadow: inset 0 0 0 1px var(--border-2); color: var(--muted); }
 .unblock-form > label { display: block; margin-top: 10px; font-weight: 600; }
 .unblock-form summary { cursor: pointer; }
 .unblock-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }

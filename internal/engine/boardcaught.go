@@ -25,11 +25,13 @@ import (
 //	                of Cloudflare's logs, which are HTTP ones, just rotating
 //	                and mistaken
 //	cloudwatch guessing, guessed and travel (userlogins.go)
+//	cloudwatch newlogins (newlogins.go): a user in from a country, or with a
+//	                browser, they never used before
 //	waf, nlb and cloudwatch newcountries (newcountries.go): a country that is
 //	                new or well up
 
 // boardCaughtRe is one of these rules, after its kind.
-var boardCaughtRe = regexp.MustCompile(`(?i)^\s*(scans(?::inside)?|tunnels|newplaces(?::countries)?|rotating|mistaken|guessing|guessed|travel|newcountries)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var boardCaughtRe = regexp.MustCompile(`(?i)^\s*(scans(?::inside)?|tunnels|newplaces(?::countries)?|rotating|mistaken|guessing|guessed|travel|newlogins(?::countries|:browsers)?|newcountries)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func init() {
 	flows := []string{"vpc", "tgw", "netfw"}

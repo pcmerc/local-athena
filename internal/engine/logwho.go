@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/pcmerc/local-athena/internal/hidepaths"
 	"github.com/pcmerc/local-athena/internal/logwho"
 	"github.com/pcmerc/local-athena/internal/redact"
+	"github.com/pcmerc/local-athena/internal/useragent"
 )
 
 // Whom an application's log names at an address. A load balancer knows a
@@ -30,7 +32,57 @@ var LogFunctions = []SQLFunction{
 	{"log_ip", "the address a log line gives for whom it is about, such as 203.0.113.7 in \"IP Address: 203.0.113.7\"; NULL for none"},
 	{"log_login", "what a log line tells of a login: failed, worked, or active for one that only names a user as at work; NULL for none of them"},
 	{"log_seen", "what log_login, log_ip and log_user say of a log line, in one text with chr(31) between them; quicker than all three"},
+	{"log_browser", "the browser or app in a log line's user agent, and what it runs on, such as Chrome on Windows; NULL for none"},
 }
+
+// What those say of each line is stored with it, in the columns login,
+// client_ip, username and browser: reading a line for it takes long, and
+// most of what asks about logins asks for weeks of them. readFunc says it
+// all at once. Its number is for when it reads lines otherwise: the columns
+// are made again then.
+const readFunc = "_log_read_1"
+
+// whoRead is the i'th thing readFunc says of a message.
+func whoRead(i int) string {
+	return fmt.Sprintf("nullif(split_part(%s(message), chr(31), %d), '')", readFunc, i)
+}
+
+// logRead is readFunc; "" for a line that says nothing of it.
+func logRead(line string) (string, error) {
+	did, ip, who, agent := logwho.Read(line)
+	browser, err := browserOf(agent)
+	if err != nil || did == "" && ip == "" && who == "" && browser == "" {
+		return "", err
+	}
+	return strings.Join([]string{did, ip, who, browser}, "\x1f"), nil
+}
+
+// browserOf is what a user agent comes to, by which one browser is told from
+// another: what it is and what it runs on, and no version, as those change by
+// themselves. "" for none, and for one the rules don't know.
+func browserOf(agent string) (string, error) {
+	if agent == "" {
+		return "", nil
+	}
+	u, err := useragent.Parse(agent)
+	if err != nil {
+		return "", err
+	}
+	s := u.Family
+	if s == "Other" || s == "" || strings.Contains(s, "WebView") && !strings.HasPrefix(agent, "Mozilla") {
+		// An app's own name: "Shop App/3.1".
+		if s = appRe.FindString(agent); s == "" || strings.HasPrefix(s, "Mozilla") {
+			return "", nil
+		}
+	}
+	if u.OS != "Other" && u.OS != "" {
+		s += " on " + u.OS
+	}
+	return s, nil
+}
+
+// appRe is the name an app's user agent starts with.
+var appRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,30}(?: [A-Za-z][A-Za-z0-9_.-]{0,20}){0,2}`)
 
 const (
 	// whoBefore: how long before a request a line that names a user at its
@@ -100,7 +152,12 @@ type TraceLine struct {
 }
 
 // logFunc is a function of a line of text.
-type logFunc func(string) string
+type logFunc func(string) (string, error)
+
+// says is one that never fails.
+func says(f func(string) string) logFunc {
+	return func(s string) (string, error) { return f(s), nil }
+}
 
 func (logFunc) Config() duckdb.ScalarFuncConfig {
 	t, _ := duckdb.NewTypeInfo(duckdb.TYPE_VARCHAR)
@@ -121,22 +178,27 @@ func (f onceFunc) Config() duckdb.ScalarFuncConfig {
 func (f logFunc) Executor() duckdb.ScalarFuncExecutor {
 	return duckdb.ScalarFuncExecutor{RowExecutor: func(v []driver.Value) (any, error) {
 		s, _ := v[0].(string)
-		return nonEmpty(f(s)), nil
+		out, err := f(s)
+		if err != nil {
+			return nil, err
+		}
+		return nonEmpty(out), nil
 	}}
 }
 
-// registerLogFuncs adds LogFunctions to the database.
+// registerLogFuncs adds LogFunctions and readFunc to the database.
 func (e *Engine) registerLogFuncs(ctx context.Context) error {
 	c, err := e.db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	fns := map[string]duckdb.ScalarFunc{"log_user": logFunc(func(s string) string { who, _ := logwho.Find(s); return who }), "log_ip": logFunc(logwho.Addr),
-		"log_login": logFunc(logwho.Login), "log_seen": onceFunc{logwho.Seen}}
-	for _, f := range LogFunctions {
-		if err := duckdb.RegisterScalarUDF(c, f.Name, fns[f.Name]); err != nil {
-			return fmt.Errorf("%s: %w", f.Name, err)
+	fns := map[string]duckdb.ScalarFunc{"log_user": says(func(s string) string { who, _ := logwho.Find(s); return who }), "log_ip": says(logwho.Addr),
+		"log_login": says(logwho.Login), "log_seen": onceFunc{says(logwho.Seen)},
+		"log_browser": logFunc(func(s string) (string, error) { return browserOf(logwho.Agent(s)) }), readFunc: logFunc(logRead)}
+	for name, fn := range fns {
+		if err := duckdb.RegisterScalarUDF(c, name, fn); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
 	return nil
@@ -162,7 +224,7 @@ func (e *Engine) addressLogs(ctx context.Context, t *tableSet, addr, agent strin
 		same = "contains(message, " + alb.SQLString(agent) + ")"
 	}
 	q := fmt.Sprintf(`WITH l AS (
-  SELECT time, log_user(message) AS who, %s AS failed, contains(message, 'Mozilla/') AS browser, %s AS same
+  SELECT time, username AS who, %s AS failed, browser IS NOT NULL AS browser, %s AS same
   FROM %s
   WHERE time BETWEEN %s AND %s
     AND %s
@@ -212,7 +274,7 @@ LIMIT %[9]d`, whoFailed, same, t.name, tsLiteral(at.Add(-whoBefore)), tsLiteral(
 		out.More, out.UsersSQL = all-int64(len(out.Users)), q+";"
 	}
 
-	q = fmt.Sprintf(`SELECT time, log_user(message) AS "user", coalesce(function_name, log_group) AS log, level, message, request_id, log_group, log_stream
+	q = fmt.Sprintf(`SELECT time, username AS "user", coalesce(function_name, log_group) AS log, level, message, request_id, log_group, log_stream
 FROM %s
 WHERE time BETWEEN %s AND %s
   AND %s
@@ -339,7 +401,7 @@ func (e *Engine) findByLine(ctx context.Context, logs *tableSet, req TraceReques
 	args := []any{stamp}
 	param := func(v string) string { args = append(args, v); return "?" }
 	var msg string
-	err = e.db.QueryRowContext(ctx, fmt.Sprintf("SELECT message FROM %s WHERE %s AND %s ORDER BY log_user(message) IS NULL, event_id LIMIT 1",
+	err = e.db.QueryRowContext(ctx, fmt.Sprintf("SELECT message FROM %s WHERE %s AND %s ORDER BY username IS NULL, event_id LIMIT 1",
 		logs.name, when, clientMatch(logs.format.Peers(), addr, param)), args...).Scan(&msg)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, at, addr, nil, ErrNotFound
@@ -413,7 +475,7 @@ func (e *Engine) labelInLine(ctx context.Context, t *tableSet, l string, at time
 	if e.opts.Redactor == nil || !redact.LabelRe.MatchString(l) || strings.ContainsAny(l, ":/") {
 		return "", nil
 	}
-	return e.findLabel(ctx, t.name, "log_ip(message)", role, l, at, at.Add(time.Microsecond))
+	return e.findLabel(ctx, t.name, "client_ip", role, l, at, at.Add(time.Microsecond))
 }
 
 // lineOnly is the trace of a log line whose address sent no request near it.
@@ -451,7 +513,7 @@ func (e *Engine) clientUsers(ctx context.Context, t *tableSet, addr string, span
 	param := func(v string) string { args = append(args, v); return "?" }
 	where := clientMatch(t.format.Peers(), addr, param) + span(param)
 	rows, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT max_by(who, time), count(*), count(*) FILTER (WHERE failed), min(time), max(time), count(*) OVER ()
-FROM (SELECT time, log_user(message) AS who, %s AS failed FROM %s WHERE %s)
+FROM (SELECT time, username AS who, %s AS failed FROM %s WHERE %s)
 WHERE who IS NOT NULL
 GROUP BY lower(who)
 ORDER BY max(time) DESC, 1

@@ -25,7 +25,7 @@ var securityRules = []string{
 	"cloudtrail findings", "cloudtrail newplaces", "guardduty findings", "securityhub findings",
 	"vpc scans", "vpc knownbad>0", "tgw scans", "tgw knownbad>0", "netfw scans", "netfw knownbad>0",
 	"resolver tunnels", "resolver knownbad>0",
-	"cloudwatch guessing", "cloudwatch guessed", "cloudwatch travel", "cloudwatch newcountries",
+	"cloudwatch guessing", "cloudwatch guessed", "cloudwatch travel", "cloudwatch newlogins:countries", "cloudwatch newcountries",
 }
 
 var (
@@ -106,15 +106,20 @@ func expandSecurity(rules []AlertRule, opts *Options, hide *hidepaths.Rules) (ou
 		r.set = true
 		set = append(set, r)
 	}
-	// One given takes the place of the same rule, or of what it is a kind
-	// of: vpc scans:inside that of vpc scans.
+	// One given takes the place of the same rule, of what it is a kind of,
+	// vpc scans:inside that of vpc scans, and of a kind of it: cloudwatch
+	// newlogins that of cloudwatch newlogins:countries.
+	has := func(kind, metric string) bool {
+		return slices.ContainsFunc(set, func(s AlertRule) bool { return s.Kind == kind && s.Metric == metric })
+	}
 	instead := func(r AlertRule) bool {
 		return slices.ContainsFunc(given, func(g AlertRule) bool {
 			if g.Kind != r.Kind {
 				return false
 			}
 			more, _, ok := strings.Cut(g.Metric, ":")
-			return g.Metric == r.Metric || ok && more == r.Metric && !slices.ContainsFunc(set, func(s AlertRule) bool { return s.Kind == g.Kind && s.Metric == g.Metric })
+			of, _, _ := strings.Cut(r.Metric, ":")
+			return g.Metric == r.Metric || (ok && more == r.Metric || g.Metric == of) && !has(g.Kind, g.Metric)
 		})
 	}
 	done := false

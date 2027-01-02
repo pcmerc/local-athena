@@ -93,9 +93,9 @@ func (e *Engine) perCountry(l *countryLog) string {
   WHERE {where} AND ` + l.client + ` IS NOT NULL
   GROUP BY ALL`
 	if l.users {
-		rows = `SELECT split_part(s, chr(31), 2) AS client_ip, CAST(NULL AS VARCHAR) AS own, k, lower(split_part(s, chr(31), 3)) AS who
-  FROM (SELECT log_seen(message) AS s, {k} AS k FROM {t} WHERE {where} GROUP BY ALL)
-  WHERE NOT starts_with(s, 'failed') AND split_part(s, chr(31), 2) <> '' AND split_part(s, chr(31), 3) <> ''
+		rows = `SELECT client_ip, CAST(NULL AS VARCHAR) AS own, {k} AS k, lower(username) AS who
+  FROM {t}
+  WHERE {where} AND login <> 'failed' AND client_ip IS NOT NULL AND username IS NOT NULL
   GROUP BY ALL`
 	}
 	return `WITH c AS MATERIALIZED (

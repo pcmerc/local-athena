@@ -254,7 +254,7 @@ func (r *Rules) signature() string {
 		keys = append(keys, "labels "+r.key)
 	}
 	if r.codeKey != "" {
-		keys = append(keys, "records "+r.codeKey)
+		keys = append(keys, "records "+r.Codes())
 	}
 	h := sha256.Sum256([]byte(version + "\n" + strings.Join(keys, "\n")))
 	return hex.EncodeToString(h[:12])
