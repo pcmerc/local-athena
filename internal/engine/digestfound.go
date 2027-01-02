@@ -37,6 +37,7 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 	e.addCameBack(sctx, d)
 	e.addBlocked(sctx, d)
 	e.addRule(sctx, d)
+	e.addKnown(sctx, d)
 	told := map[string]bool{}
 	for _, t := range e.tablesNow() {
 		for i := range d.Tables {

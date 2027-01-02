@@ -102,6 +102,9 @@ func (d *Digest) redact(rd *redact.Redactor) {
 		each(d.Quiet.Top)
 		d.Quiet.Error = rd.Text(d.Quiet.Error)
 	}
+	if d.KnownGood != nil { // the rest is numbers
+		d.KnownGood.Error = rd.Text(d.KnownGood.Error)
+	}
 	for i := range d.SLOs {
 		redactSLO(rd, &d.SLOs[i].SLO)
 	}

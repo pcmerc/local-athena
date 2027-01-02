@@ -56,6 +56,11 @@ One of these at a time:
                       also which of your application's users it turned away
   --unblock FILE      which addresses on it weren't seen for 30 days (--days),
                       and what takes them off
+  --check-known-good FILE
+                      whether the AWS WAF IP sets that your country rule
+                      leaves alone still say what your allowlist does: who is
+                      missing from them, and who shouldn't be in them any more,
+                      and what puts that right
 
 --for says what blocks: aws, nginx, haproxy, envoy, traefik or cloudflare. It
 goes by itself for the logs of those five, which get files for the same, and
@@ -68,6 +73,9 @@ or - for stdin. For countries it is the rule, or just their codes.
     aws wafv2 get-ip-set --name NAME --id ID --scope CLOUDFRONT --region us-east-1
     aws network-firewall describe-rule-group --type STATEFUL --rule-group-name local-athena-blocklist
     aws ec2 describe-network-acls --network-acl-ids ID
+For --check-known-good it is what the first prints of each of the IP sets, one
+after another, or the Terraform file; with the rule after them, the networks it
+leaves alone by number are compared too.
 
 The addresses, or the rule, go to stdout, and all else to stderr. --out names
 a folder for the files, with the evidence and the scripts, which show the
@@ -98,6 +106,7 @@ Examples:
   local-athena block ./nginx-logs --rate-limit auto --window 1m --out blocks/
   local-athena block ./nginx-logs --check-limit /login --last 7d
   aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL | local-athena block ./logs --check - --last 1h
+  aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL | local-athena block ./logs --check-known-good - --last 7d --out blocks/
   aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL | local-athena block ./logs --unblock - --days 30 --out blocks/
 
 Flags:
@@ -125,6 +134,7 @@ func (c *cli) blockFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.blockScope, "scope", "", "`what` the AWS WAF files are for: regional (load balancers, API Gateway and the like) or cloudfront (default: as the logs are)")
 	fs.StringVar(&c.checkList, "check", "", "a `file` with a block list you have, in AWS or elsewhere, or with a rule on countries, or - for stdin: say who still gets through, and why")
 	fs.StringVar(&c.unblock, "unblock", "", "a `file` with a block list you have, in AWS or elsewhere, or - for stdin: say who on it went quiet, and make what takes them off")
+	fs.StringVar(&c.checkKnown, "check-known-good", "", "a `file` with the AWS WAF IP sets of known-good addresses that your country rule leaves alone, or - for stdin: say what the allowlist has and they don't, and the other way round, and make what puts it right")
 	fs.IntVar(&c.unblockDays, "days", engine.UnblockDays, "with --unblock: how many `days` without a trace make an address quiet")
 	fs.StringVar(&c.replayFrom, "from", "", "the range's start, a UTC `time` such as 2026-12-10T14:00Z (with --to)")
 	fs.StringVar(&c.replayTo, "to", "", "the range's end, a UTC `time` (with --from)")
@@ -146,6 +156,7 @@ const (
 	blockChecked  = "a check of a block"
 	blockLimited  = "a check of a rate limit"
 	blockNet      = "clients acting together"
+	blockSparing  = "a check of the known-good addresses"
 )
 
 // blockWhat is which of them the flags ask for; the error is for several.
@@ -156,7 +167,7 @@ func (c cli) blockWhat() (string, error) {
 		flag, what string
 	}{{c.blockScanners, "--scanners", blockScans}, {c.blockReported, "--reported", blockReported}, {c.blockBots || len(c.blockPrints) > 0, "--bots", blockBots}, {len(c.blockCountries) > 0, "--country", blockCountry},
 		{c.ratePage != "", "--rate-limit", blockRate}, {c.rateCheck != "", "--check-limit", blockLimited}, {c.unblock != "", "--unblock", blockOff},
-		{c.checkList != "", "--check", blockChecked}, {c.blockNet != "", "--network", blockNet}} {
+		{c.checkList != "", "--check", blockChecked}, {c.checkKnown != "", "--check-known-good", blockSparing}, {c.blockNet != "", "--network", blockNet}} {
 		if f.on {
 			what, flags = f.what, append(flags, f.flag)
 		}
@@ -219,8 +230,8 @@ func checkBlock(c *cli, in io.Reader) error {
 	if c.blockScope != "" && what != blockSuspects && what != blockNet && what != blockReported {
 		return errors.New("--scope is for the addresses of an AWS WAF IP set: the suspicious clients, --network and --reported")
 	}
-	if what == blockChecked && (len(c.replayFilter) > 0 || c.tablesOnly != "") {
-		return errors.New("--check looks for the addresses in every log: leave out --filter and --tables")
+	if (what == blockChecked || what == blockSparing) && (len(c.replayFilter) > 0 || c.tablesOnly != "") {
+		return errors.New("--check and --check-known-good look for the addresses in every log: leave out --filter and --tables")
 	}
 	if (what == blockOff || what == blockReported) && (c.replayFrom != "" || c.replayTo != "" || c.replayLast != "" || len(c.replayFilter) > 0 || c.tablesOnly != "") {
 		return errors.New("--unblock and --reported look in all of the logs: leave out --from, --to, --last, --filter and --tables")
@@ -254,19 +265,21 @@ func checkBlock(c *cli, in io.Reader) error {
 	}
 	switch {
 	case what == blockChecked:
-		c.blockList, err = readBlockList("--check", c.checkList, in)
+		c.blockList, err = readBlockList("--check", c.checkList, in, engine.CheckBlocked)
+	case what == blockSparing:
+		c.blockList, err = readBlockList("--check-known-good", c.checkKnown, in, engine.CheckKnownSets)
 	case what != blockOff:
 	case c.unblockDays < 1:
 		return errors.New("--days: give one or more")
 	default:
-		c.blockList, err = readBlockList("--unblock", c.unblock, in)
+		c.blockList, err = readBlockList("--unblock", c.unblock, in, engine.CheckBlocked)
 	}
 	return err
 }
 
 // readBlockList reads the block list in the file at path, or from in if that
-// is -. flag is what names it.
-func readBlockList(flag, path string, in io.Reader) (string, error) {
+// is -. flag is what names it, and check says whether it is one.
+func readBlockList(flag, path string, in io.Reader, check func(string) error) (string, error) {
 	if path != "-" {
 		f, err := os.Open(path)
 		if err != nil {
@@ -282,7 +295,7 @@ func readBlockList(flag, path string, in io.Reader) (string, error) {
 	if len(b) > maxBlockListFile {
 		return "", errors.New(flag + ": that is over 1 MB, more than a block list")
 	}
-	if err := engine.CheckBlocked(string(b)); err != nil && (flag != "--check" || !errors.Is(err, engine.ErrCountryList)) {
+	if err := check(string(b)); err != nil && (flag != "--check" || !errors.Is(err, engine.ErrCountryList)) {
 		return "", fmt.Errorf("%s: %w", flag, err)
 	}
 	return string(b), nil
@@ -432,6 +445,16 @@ func runBlock(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 			return err
 		}
 		return c.putCheck(w, b)
+	case blockSparing:
+		r, err := blockRequest(c)
+		if err != nil {
+			return err
+		}
+		d, err := e.AllowDrift(ctx, engine.AllowDriftRequest{Sets: c.blockList, Last: r.Last, From: r.From, To: r.To})
+		if err != nil {
+			return err
+		}
+		return c.putKnown(w, d)
 	case blockReported:
 		b, err := e.ReportedBlocklist(ctx, c.awsToo(), c.blockScope)
 		if err != nil {
@@ -634,6 +657,93 @@ func (c cli) putCheck(w io.Writer, b *engine.BlockCheck) error {
 		}
 	}
 	return c.putFiles(w, open, b.Files, nil, b.Notes, nil)
+}
+
+// putKnown says how the allowlist and the IP sets differ: what is missing from
+// them goes to w, or what puts it right to --out's folder.
+func (c cli) putKnown(w io.Writer, d *engine.AllowDrift) error {
+	if c.format == "json" {
+		return blockJSON(w, d)
+	}
+	is := func(n int) string { return map[bool]string{true: "isn't", false: "aren't"}[n == 1] }
+	in, all := "the IP set", 0
+	if len(d.Sets) > 1 {
+		in = fmt.Sprintf("the %d IP sets", len(d.Sets))
+	}
+	for _, s := range d.Sets {
+		all += s.Count
+	}
+	eprintf("Of the %s of the allowlist with an address, %s %s in %s. Of the %s in %s, %s %s on the allowlist.\n", pluralOf(d.Entries, "entry", "entries"),
+		humanInt(int64(len(d.Missing))), is(len(d.Missing)), in, humanAddresses(all), map[bool]string{true: "it", false: "them"}[len(d.Sets) == 1], humanInt(int64(len(d.Left))), is(len(d.Left)))
+	if len(d.Missing) > 0 && d.To != "" {
+		eprintf("%s from those missing %s blocked %s.\n", humanRequests(d.Stopped), map[bool]string{true: "was", false: "were"}[d.Stopped == 1], blockSpan(d.From, d.To))
+	}
+	const show = 50
+	var missing []string
+	for i, x := range d.Missing {
+		if missing = append(missing, x.Address); i == 0 {
+			eprintln("Missing from the IP sets, so the rule may block them:")
+		}
+		if i >= show {
+			continue
+		}
+		says := []string{fmt.Sprintf("line %d", x.Line)}
+		if x.Text != x.Address {
+			says[0] += ": " + x.Text
+		}
+		switch {
+		case x.Of > 0:
+			says = append(says, fmt.Sprintf("%s of its %s ranges", humanInt(int64(x.Ranges)), humanInt(int64(x.Of))))
+		case x.Part:
+			says = append(says, "a part of it is in them")
+		}
+		if x.NoSet {
+			says = append(says, "there is no IP set for its version")
+		}
+		if x.Blocked {
+			says = append(says, "in "+x.Country+", which the rule blocks")
+		} else if x.Country != "" {
+			says = append(says, "in "+x.Country)
+		}
+		if x.Stopped > 0 {
+			says = append(says, humanRequests(x.Stopped)+" blocked, the last at "+x.LastStopped.UTC().Format("2006-01-02 15:04")+" UTC")
+		}
+		eprintf("  %-15s  %s\n", termsafe.Line(x.Address), termsafe.Line(strings.Join(says, "; ")))
+	}
+	if n := len(missing) - show; n > 0 {
+		eprintf("  and %s more, listed in the table\n", humanInt(int64(n)))
+	}
+	for i, x := range d.Left {
+		if i == 0 {
+			eprintln("In the IP sets and not on the allowlist, so they still get past the rule:")
+		}
+		if i == show {
+			eprintf("  and %s more, listed in the table\n", humanInt(int64(len(d.Left)-show)))
+			break
+		}
+		says := "the allowlist doesn't have it"
+		switch x.Why {
+		case engine.DriftEnded:
+			says = fmt.Sprintf("its entry ran out on %s (line %d)", x.Until, x.Line)
+		case engine.DriftWider:
+			if says = "the allowlist has only a part of it"; len(x.Known) > 0 {
+				says += ", such as " + strings.Join(x.Known, ", ")
+			}
+		}
+		eprintf("  %-15s  %s\n", termsafe.Line(x.Address), termsafe.Line(says))
+	}
+	if len(d.Files) == 0 {
+		eprintln("There is nothing to change.")
+	}
+	if c.replayOut == "" || len(d.Files) == 0 { // with it, putFiles does
+		for _, n := range d.Notes {
+			eprintf("- %s\n", termsafe.Line(n))
+		}
+	}
+	if len(d.Files) == 0 {
+		return nil
+	}
+	return c.putFiles(w, missing, d.Files, d.Steps, d.Notes, engine.AllowDriftFiles())
 }
 
 // sayTurnedAway names the users a rule on countries may have turned away.

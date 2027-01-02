@@ -470,10 +470,10 @@ func TestBlockBotsCloudflare(t *testing.T) {
 }
 
 func TestReadBlockList(t *testing.T) {
-	if got, err := readBlockList("--check", "-", strings.NewReader("203.0.113.60\n")); err != nil || got != "203.0.113.60\n" {
+	if got, err := readBlockList("--check", "-", strings.NewReader("203.0.113.60\n"), engine.CheckBlocked); err != nil || got != "203.0.113.60\n" {
 		t.Errorf("stdin: %q %v", got, err)
 	}
-	if _, err := readBlockList("--check", "-", strings.NewReader("An error occurred (AccessDenied)")); err == nil || !strings.Contains(err.Error(), "give the block list") {
+	if _, err := readBlockList("--check", "-", strings.NewReader("An error occurred (AccessDenied)"), engine.CheckBlocked); err == nil || !strings.Contains(err.Error(), "give the block list") {
 		t.Errorf("no list: %v", err)
 	}
 }
@@ -621,6 +621,33 @@ func TestBlockCountry(t *testing.T) {
 	}
 	has("--known-good, written", said, "First, for the addresses it leaves alone:\n  Make an IP set")
 
+	// Those lists once they are in AWS, and the allowlist has changed.
+	set := filepath.Join(t.TempDir(), "sets.json")
+	inAWS := `{"IPSet": {"Name": "local-athena-known-good-ipv4", "Id": "a1b2", "ARN": "arn:aws:wafv2:us-east-1:123456789012:regional/ipset/local-athena-known-good-ipv4/a1b2", "IPAddressVersion": "IPV4", "Addresses": ["192.0.2.1/32", "203.0.113.77/32"]}, "LockToken": "x"}`
+	writeFile(t, set, inAWS)
+	writeFile(t, allow, "192.0.2.1 # the payment partner\n192.0.2.2\n198.51.100.0/24 until:2026-12-31\n")
+	fixed := filepath.Join(t.TempDir(), "fixed")
+	if out, said, err = run("--check-known-good", set, "--allowlist", allow); err != nil || out != "192.0.2.2\n" {
+		t.Errorf("--check-known-good: %v\n%s\n%s", err, out, said)
+	}
+	has("--check-known-good", said, "Of the 2 entries of the allowlist with an address, 1 isn't in the IP set. Of the 2 addresses in it, 1 isn't on the allowlist.\n", "Missing from the IP sets, so the rule may block them:\n  192.0.2.2 ", "line 2; in BR",
+		"In the IP sets and not on the allowlist, so they still get past the rule:\n  203.0.113.77 ", "the allowlist doesn't have it", "--out FOLDER writes the files: local-athena-known-good-add.sh, ")
+	if out, said, err = run("--check-known-good", set, "--allowlist", allow, "--out", fixed); err != nil || strings.Count(out, "\n") != 3 {
+		t.Errorf("--check-known-good, written: %v\n%s\n%s", err, out, said)
+	}
+	has("--check-known-good, written", said, "sh local-athena-known-good-add.sh")
+	if b, err := os.ReadFile(filepath.Join(fixed, "local-athena-known-good-add.sh")); err != nil || !strings.Contains(string(b), "192.0.2.2/32") || strings.Contains(string(b), "payment") {
+		t.Errorf("what adds them: %v\n%s", err, b)
+	}
+	var drift engine.AllowDrift
+	if out, _, err = run("--check-known-good", set, "--allowlist", allow, "--format", "json"); err != nil || json.Unmarshal([]byte(out), &drift) != nil || len(drift.Missing) != 1 || len(drift.Left) != 1 {
+		t.Errorf("--check-known-good, json: %v\n%s", err, out)
+	}
+	writeFile(t, allow, "192.0.2.1\n203.0.113.77\n")
+	if out, said, err = run("--check-known-good", set, "--allowlist", allow, "--out", fixed); err != nil || out != "" || !strings.Contains(said, "There is nothing to change.") {
+		t.Errorf("--check-known-good, the same: %v\n%s\n%s", err, out, said)
+	}
+
 	for _, x := range []struct{ args, want string }{
 		{"--known-good", "--known-good is for --country"},
 		{"--country only", "--country only: say which to let in"},
@@ -633,6 +660,12 @@ func TestBlockCountry(t *testing.T) {
 		{"--country BR --for nginx", "--for is for"},
 		{"--country BR --tables cloudwatch_logs", "a rule on countries is made from HTTP logs, or AWS WAF's"},
 		{"--unblock " + rule, "--unblock: that is a rule for countries"},
+		{"--check " + set, "Compare with AWS"},
+		{"--check-known-good " + rule, "--check-known-good: "},
+		{"--check-known-good " + set + " --allowlist off", "there is no allowlist"},
+		{"--check-known-good " + set + " --check " + rule, "give one at a time"},
+		{"--check-known-good " + set + " --filter path=/login", "leave out --filter"},
+		{"--check-known-good " + set + " --days 7", "--days is for"},
 	} {
 		if _, said, err := run(strings.Fields(x.args)...); err == nil || !strings.Contains(err.Error(), x.want) {
 			t.Errorf("%s: %v\n%s", x.args, err, said)

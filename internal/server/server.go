@@ -283,6 +283,11 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
 	mux.HandleFunc("POST /api/allowlist/review", s.api(ownerOnly, s.allowlistReview))
 	mux.HandleFunc("POST /api/allowlist/remove", s.api(ownerOnly, s.allowlistRemove))
+	// And the IP sets in AWS that are to say the same as it.
+	mux.HandleFunc("POST /api/allowlist/compare", s.api(ownerOnly, s.allowlistCompare))
+	mux.HandleFunc("GET /api/allowlist/known", s.api(ownerOnly, s.allowlistKnown))
+	mux.HandleFunc("POST /api/allowlist/known/keep", s.api(ownerOnly, s.allowlistKnownKeep))
+	mux.HandleFunc("POST /api/allowlist/known/forget", s.api(ownerOnly, s.allowlistKnownForget))
 	// Which paths are hidden: the patterns can say what they hide.
 	mux.HandleFunc("POST /api/hidden-paths", s.api(ownerOnly, s.hiddenPaths))
 	mux.HandleFunc("POST /api/hidden-paths/preview", s.api(ownerOnly, s.hiddenPathsPreview))
@@ -852,7 +857,7 @@ func (s *Server) unblock(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	return s.throughAll(r, func(ctx context.Context) (any, error) { return s.Engine.Unblock(ctx, req) })
+	return s.throughAll(r, func(ctx context.Context) (any, error) { return notSpare(s.Engine.Unblock(ctx, req)) })
 }
 
 // blockCheck says which addresses of a block list still get through.
@@ -861,7 +866,17 @@ func (s *Server) blockCheck(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	return s.throughAll(r, func(ctx context.Context) (any, error) { return s.Engine.BlockCheck(ctx, req) })
+	return s.throughAll(r, func(ctx context.Context) (any, error) { return notSpare(s.Engine.BlockCheck(ctx, req)) })
+}
+
+// notSpare is what was made of a block list, or an error the page knows when it
+// was the known-good addresses of a rule on countries: it asks whether to
+// compare them with the allowlist.
+func notSpare(out any, err error) (any, error) {
+	if errors.Is(err, engine.ErrSpareList) {
+		return nil, &apiError{http.StatusBadRequest, err.Error(), "known_good"}
+	}
+	return out, err
 }
 
 // blockKept sums up the block list that is kept for the blocklist alert, and
@@ -924,7 +939,7 @@ func (s *Server) blockForget(r *http.Request) (any, error) {
 }
 
 func keptError(err error) error {
-	if errors.Is(err, engine.ErrBlockedFromFile) || errors.Is(err, engine.ErrRuleFromFlag) {
+	if errors.Is(err, engine.ErrBlockedFromFile) || errors.Is(err, engine.ErrRuleFromFlag) || errors.Is(err, engine.ErrKnownFromFile) {
 		return &apiError{http.StatusConflict, err.Error(), "blocklist"}
 	}
 	return err
@@ -1328,6 +1343,53 @@ func (s *Server) allowlistReview(r *http.Request) (any, error) {
 		return nil, &apiError{http.StatusConflict, err.Error(), "allowlist"}
 	}
 	return map[string]any{"file": s.allowFile().Path(), "review": rv}, nil
+}
+
+// allowlistCompare says how the allowlist and the IP sets differ that the rule
+// on countries leaves alone. Only the owner can, as with the review.
+func (s *Server) allowlistCompare(r *http.Request) (any, error) {
+	if s.allowFile() == nil {
+		return nil, &apiError{http.StatusConflict, "the allowlist is off (--allowlist off)", "no_allowlist"}
+	}
+	var req engine.AllowDriftRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	return s.throughAll(r, func(ctx context.Context) (any, error) { return s.Engine.AllowDrift(ctx, req) })
+}
+
+// allowlistKnown sums up the IP sets that are kept for the digest to compare
+// the allowlist with.
+func (s *Server) allowlistKnown(*http.Request) (any, error) {
+	out := map[string]any{"kept": nil}
+	if k, err := s.Engine.KeptKnownSets(); err != nil {
+		out["problem"] = err.Error()
+	} else {
+		out["kept"] = k
+	}
+	return out, nil
+}
+
+// allowlistKnownKeep keeps IP sets in place of those there were.
+func (s *Server) allowlistKnownKeep(r *http.Request) (any, error) {
+	var req struct {
+		Sets string `json:"sets"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if _, err := s.Engine.KeepKnownSets(req.Sets); err != nil {
+		return nil, keptError(err)
+	}
+	return s.allowlistKnown(r)
+}
+
+// allowlistKnownForget keeps none any more.
+func (s *Server) allowlistKnownForget(r *http.Request) (any, error) {
+	if err := s.Engine.ForgetKnownSets(); err != nil {
+		return nil, keptError(err)
+	}
+	return s.allowlistKnown(r)
 }
 
 // allowlistRemove takes an entry off the allowlist, by making its line a
@@ -1860,6 +1922,7 @@ func (s *Server) digest(r *http.Request) (any, error) {
 		return nil, err
 	}
 	c := callerOf(r)
+	req.Team = !c.Owner
 	done, err := s.startQuery(c)
 	if err != nil {
 		return nil, err

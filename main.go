@@ -258,6 +258,7 @@ type cli struct {
 	trapPaths     string
 	blocklist     string
 	countryRule   string
+	knownSets     string // --known-good-sets
 	countries     string
 	whois         string
 	abuseKey      string // --abuseipdb-key: env:NAME or a file
@@ -294,7 +295,7 @@ type cli struct {
 	blockCountries                                                         listFlag
 	ratePage, rateWindow, rateBy, rateCheck                                string
 	rateRequests                                                           int64
-	unblock, checkList, blockList                                          string // --unblock or --check, and what is in that file
+	unblock, checkList, checkKnown, blockList                              string // --unblock, --check or --check-known-good, and what is in that file
 	blockNet, blockFor, blockScope                                         string // --network, --for, --scope
 	blockWhole                                                             bool   // --whole
 	blockSpare                                                             bool   // --known-good
@@ -415,6 +416,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.loginPaths, "login-paths", "", "more `paths` logins are sent to, comma-separated, each exact or ending in * for every path under it (/api/v2/authenticate,/account/*): the login abuse panel and the logins and guessed alert rules add them to /login, /signin, /session, /oauth/token and the like")
 	fs.StringVar(&c.blocklist, "blocklist", "", "a `file` with a block list you have, for the blocklist alert rule and the digest, which tell when an address on it still gets in, and the digest also when one can come off: what aws wafv2 get-ip-set, aws network-firewall describe-rule-group, aws ec2 describe-network-acls or Cloudflare's API prints, a Terraform file, a list made here for nginx, HAProxy, Envoy or Traefik, or just the addresses. It is read again whenever it changes, and local-athena remembers since when each address is on it. Without this, Check a block… on the dashboard keeps one")
 	fs.StringVar(&c.countryRule, "country-rule", "", "a `rule` for countries you have, for the blockedcountries and turnedaway alert rules and the digest, which tell when a country it blocks still gets in, and when it may have turned away one of your application's users: the codes of those it blocks (BR,VN), 'only US,CA' for one that lets in no others, with 'except allowlist' after them if it leaves those on your allowlist alone, or a file with the rule as the AWS CLI, Terraform or Cloudflare has it, read again whenever it changes. local-athena remembers since when each country is in it. Without this, Check a block… on the dashboard keeps one")
+	fs.StringVar(&c.knownSets, "known-good-sets", "", "a `file` with the AWS WAF IP sets of known-good addresses that your country rule leaves alone, for the digest, which says when the allowlist and they don't match any more, in numbers and without addresses: what aws wafv2 get-ip-set prints of each, one after another, or a Terraform file. It is read again whenever it changes. Without this, Compare with AWS… in the allowlist's Review… on the dashboard keeps them, and says what differs, as local-athena block --check-known-good does")
 	fs.StringVar(&c.trapPaths, "trap-paths", "", "`paths` that nothing links to and no person would open, comma-separated, each exact or ending in * for every path under it (/old-admin/*,/staff-only): whoever asks for one is a suspicious client from the first request, with a panel and the traps alert rule. Don't name one that is hidden (--hide-paths)")
 	fs.StringVar(&c.countries, "countries", "", "the `countries` you serve, comma-separated two-letter codes (US,CA): requests and logins from any other get a panel and the countries and countries:logins alert rules. Needs a GeoIP database (local-athena geoip download)")
 	fs.StringVar(&c.abuseKey, "abuseipdb-key", "", "where your AbuseIPDB API `key` comes from: env:NAME or a file holding it (never the key itself, which ps would show). With it, clients on AbuseIPDB's list of the most reported addresses are suspicious clients (the list is downloaded when the copy here is over 20 hours old, and compared with on this machine), and the AbuseIPDB buttons ask it about a client's address when you click one, sending that address (and nothing else) to it over HTTPS, at most 20 a minute, kept for a day under --cache-dir; Report… can publish a report on an address there too, once you say so. A free key does: "+abuseipdb.Site)
@@ -1331,7 +1333,7 @@ func runMain(args []string, mode string) error {
 		opts.EventsPath, opts.SilencesPath, opts.ClosedPath, opts.BlockedPath = notes+".sealed", notes+".silences.sealed", notes+".closed.sealed", notes+".blocklist.sealed"
 		// A web UI may have the encrypted ones open next to a command.
 		opts.LeavePlain = c.once()
-	} else if (c.findings || c.block && !c.blockReported && c.unblock == "" && c.checkList == "") && isFile(notes+".closed.sealed") {
+	} else if (c.findings || c.block && !c.blockReported && c.unblock == "" && c.checkList == "" && c.checkKnown == "") && isFile(notes+".closed.sealed") {
 		return errors.New("the findings closed in these logs are encrypted: add --encrypt-cache, as the web UI has it, or those closed there would count as open here. To have them in plain text for good: local-athena cache decrypt")
 	} else if (c.abuse || c.blockReported) && isFile(notes+".sealed") {
 		// Both ask whether a client was reported before.
@@ -1343,10 +1345,13 @@ func runMain(args []string, mode string) error {
 	} else if !c.once() && (isFile(notes+".sealed") || isFile(notes+".silences.sealed") || isFile(notes+".closed.sealed") || isFile(notes+".blocklist.sealed")) {
 		eprintln("note: the events, notes, silences, closed findings and block list kept with --encrypt-cache are encrypted: this run, without it, doesn't have them. To have them in plain text for good: local-athena cache decrypt")
 	}
-	if opts.BlockedSealed = enc == nil && isFile(notes+".blocklist.sealed"); opts.BlockedSealed && c.blocklist+c.countryRule != "" {
+	if opts.BlockedSealed = enc == nil && isFile(notes+".blocklist.sealed"); opts.BlockedSealed && c.blocklist+c.countryRule+c.knownSets != "" {
 		flag := "--blocklist"
 		if c.blocklist == "" {
 			flag = "--country-rule"
+		}
+		if c.blocklist+c.countryRule == "" {
+			flag = "--known-good-sets"
 		}
 		return errors.New(flag + ": the block list and country rule kept in this cache are encrypted: add --encrypt-cache, or have them in plain text for good: local-athena cache decrypt")
 	}
@@ -1357,6 +1362,11 @@ func runMain(args []string, mode string) error {
 			}
 		}
 		opts.CountryRule = c.countryRule
+		if c.knownSets != "" {
+			if opts.KnownSets, err = filepath.Abs(c.knownSets); err != nil {
+				return fmt.Errorf("--known-good-sets: %w", err)
+			}
+		}
 	}
 	if c.report || c.abuse || c.blockReported {
 		opts.OnAlert = nil // the events here are in the report, or say what was reported
@@ -1435,6 +1445,9 @@ func runMain(args []string, mode string) error {
 	}
 	if opts.Allowlist, err = c.openAllowlist(engine.AllowlistOptions(opts.IPRanges, opts.GeoIP), enc); err != nil {
 		return err
+	}
+	if opts.KnownSets != "" && opts.Allowlist == nil {
+		return errors.New("--known-good-sets: the digest compares them with the allowlist, which is off (--allowlist off)")
 	}
 	// The web UI's redacted copies are labelled with a key of this user's
 	// own, in the cache folder; made the first time.

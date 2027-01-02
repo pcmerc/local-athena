@@ -202,9 +202,12 @@ type Options struct {
 	// rule on countries kept next to it: those, or a file with one
 	// (countrykept.go). BlockedSealed: there is one, encrypted, that this run
 	// has no key for. See blockkept.go.
-	BlockedPath   string
-	Blocklist     string
-	CountryRule   string
+	BlockedPath string
+	Blocklist   string
+	CountryRule string
+	// KnownSets is a file with the IP sets of known-good addresses that rule
+	// leaves alone, which the digest compares the allowlist with.
+	KnownSets     string
 	BlockedSealed bool
 	// SLOs are objectives the dashboard shows the error budget of; for
 	// alerts on them, add BurnRules(SLOs) to Alerts.
@@ -435,6 +438,7 @@ type Engine struct {
 	blockedStamp os.FileInfo // of that file when it was last read, nil for none
 	blockFrom    blockSource // the file Blocklist names
 	ruleFrom     blockSource // and CountryRule's
+	knownFrom    blockSource // and KnownSets'
 	blockUnread  int         // how much of it looks like an address and isn't one
 
 	partMu    sync.Mutex                  // guards the two below

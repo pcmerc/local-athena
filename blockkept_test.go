@@ -66,3 +66,41 @@ func TestBlocklistCommands(t *testing.T) {
 		}
 	}
 }
+
+// The digest counts what the allowlist and --known-good-sets' IP sets don't
+// share, and names none of them: it goes to others than the owner.
+func TestKnownGoodSetsFlag(t *testing.T) {
+	logs, cache := blockLogs(t), t.TempDir()
+	allow, sets := filepath.Join(t.TempDir(), "allow.txt"), filepath.Join(t.TempDir(), "sets.json")
+	writeFile(t, allow, "192.0.2.200 # the partner\n")
+	writeFile(t, sets, `{"IPSet": {"Name": "local-athena-known-good-ipv4", "Id": "a1", "IPAddressVersion": "IPV4", "Addresses": ["203.0.113.9/32"]}}`)
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		var out string
+		var err error
+		said := stderrOf(t, func() {
+			out, err = stdout(t, func() error {
+				return runMain(append([]string{logs, "--cache-dir", cache, "--day", "2026-12-15"}, args...), "digest")
+			})
+		})
+		if err != nil {
+			said += err.Error()
+		}
+		return out + said, err
+	}
+	const differ = "the allowlist"
+	all, err := run("--allowlist", allow, "--known-good-sets", sets)
+	if err != nil || !strings.Contains(all, differ) || !strings.Contains(all, "block --check-known-good") || strings.Contains(all, "203.0.113.9") || strings.Contains(all, "192.0.2.200") && strings.Contains(all, "partner") {
+		t.Errorf("%v\n%s", err, all)
+	}
+	writeFile(t, allow, "203.0.113.9\n")
+	if all, err = run("--allowlist", allow, "--known-good-sets", sets); err != nil || strings.Contains(all, "--check-known-good") {
+		t.Errorf("the same: %v\n%s", err, all)
+	}
+	if all, err = run("--allowlist", "off", "--known-good-sets", sets); err == nil || !strings.Contains(all, "--known-good-sets: ") {
+		t.Errorf("no allowlist: %v\n%s", err, all)
+	}
+	if all, err = run("--allowlist", allow, "--known-good-sets", filepath.Join(cache, "none")); !strings.Contains(all, "--known-good-sets") {
+		t.Errorf("no file: %v\n%s", err, all)
+	}
+}

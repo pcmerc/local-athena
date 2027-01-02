@@ -217,34 +217,42 @@ func (l *keptList) rule() *keptRule {
 
 // with is the list with another rule on countries, or nil for none: nil if
 // that leaves nothing to keep.
-func (l *keptList) with(rule *keptRule) *keptList {
+func (l *keptList) with(rule *keptRule) *keptList { return l.put(rule, l.known()) }
+
+// put is that with other IP sets that the rule leaves alone too.
+func (l *keptList) put(rule *keptRule, known *keptKnown) *keptList {
 	out := &keptList{}
 	if l != nil && len(l.Addresses) > 0 {
 		*out = *l
 	}
-	out.Kind, out.Rule = blockedKind, rule
+	out.Kind, out.Rule, out.Known = blockedKind, rule, known
 	switch {
 	case len(out.Addresses) > 0:
-	case rule == nil:
+	case rule == nil && known == nil:
 		return nil
+	case rule == nil:
+		out.Of, out.Kept, out.kept, out.Addresses = onlyKnown, known.Kept, known.kept, []keptAddress{}
 	default:
 		out.Of, out.Kept, out.kept, out.Addresses = onlyCountries, rule.Kept, rule.kept, []keptAddress{}
 	}
 	return out
 }
 
-// joinKept is the list and the rule on countries of there and was together, of
-// two of the same the one that was kept last: n is how many addresses and
-// countries it has from was.
+// joinKept is the list, the rule on countries and its IP sets of there and was
+// together, of two of the same the one that was kept last: n is how many
+// addresses, countries and IP sets it has from was.
 func joinKept(there, was *keptList) (list *keptList, n int) {
-	list, rule := there, there.rule()
+	list, rule, known := there, there.rule(), there.known()
 	if len(was.Addresses) > 0 && (there == nil || len(there.Addresses) == 0 || was.kept.After(there.kept)) {
 		n, list = len(was.Addresses), was
 	}
 	if was.Rule != nil && (rule == nil || was.Rule.kept.After(rule.kept)) {
 		n, rule = n+len(was.Rule.Countries), was.Rule
 	}
-	return list.with(rule), n
+	if was.Known != nil && (known == nil || was.Known.kept.After(known.kept)) {
+		n, known = n+len(was.Known.Sets), was.Known
+	}
+	return list.put(rule, known), n
 }
 
 // ruleNow is the rule on countries that is kept, or nil.

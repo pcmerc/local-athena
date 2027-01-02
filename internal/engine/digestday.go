@@ -113,6 +113,8 @@ type DigestRequest struct {
 	// Table is the one to sum up; "" for every one.
 	Table  string `json:"table"`
 	Redact bool   `json:"redact"`
+	// Team leaves out what is said of the allowlist, which is the owner's.
+	Team bool `json:"-"`
 }
 
 // DigestPage is a digest as the page shows it.
@@ -175,6 +177,9 @@ func (e *Engine) DigestPage(ctx context.Context, req DigestRequest, now time.Tim
 	if err != nil {
 		return nil, err
 	}
+	if req.Team {
+		d.KnownGood = nil
+	}
 	return &DigestPage{Title: d.head(), From: d.From.UTC(), To: d.To.UTC(), Redacted: d.Redacted, Sections: d.sections(), Text: strings.Join(d.Lines(), "\n") + "\n", Tables: have}, nil
 }
 
@@ -202,6 +207,9 @@ func (d *Digest) sections() []DigestSection {
 	}
 	if rule := append(foundLine(d.CountriesIn), foundLine(d.TurnedAway)...); len(rule) > 0 {
 		out = append(out, DigestSection{Title: "Blocked countries", Lines: rule})
+	}
+	if known := d.KnownGood.lines(); len(known) > 0 {
+		out = append(out, DigestSection{Title: "Allowlist", Lines: known})
 	}
 	if rest := d.rest(); len(rest) > 0 {
 		out = append(out, DigestSection{Title: "Objectives", Lines: rest})
