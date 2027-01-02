@@ -789,6 +789,8 @@ body.redacting .btn.icon.share { border-color: var(--accent); color: var(--accen
 .info-btn:hover, .info-btn[aria-expanded="true"] { color: var(--accent); opacity: 1; background: var(--accent-soft); }
 .panel-hint { color: var(--muted); font-size: calc(13px * var(--ts)); line-height: 1.5; padding: 4px 16px 0; max-width: 110ch; }
 p.panel-hint { margin: 0; }
+.same-cols { max-width: none; overflow-wrap: anywhere; }
+.same-cols code { color: var(--text); font: calc(12.5px * var(--ts)) var(--mono); }
 .panel-credit { color: var(--muted); font-size: calc(12px * var(--ts)); padding: 2px 16px 10px; }
 .panel > .panel-hint:last-child { padding-bottom: 8px; }
 .panel-note { margin: 8px 16px 0; padding: 5px 9px; border-radius: 6px; background: var(--accent-soft); font-size: calc(13px * var(--ts)); }
@@ -831,6 +833,8 @@ p.panel-hint { margin: 0; }
 .mini :is(th, td):first-child { padding-left: 16px; }
 .mini :is(th, td):last-child { padding-right: 16px; }
 .mini tbody tr:last-child td { border-bottom: 0; }
+/* A long value is there in full, on more lines where it has to be. */
+.mini td.long { white-space: normal; overflow-wrap: anywhere; min-width: calc(11em * var(--ts)); max-width: none; }
 /* anywhere: a long path or user agent with no spaces in it (a scanner's,
    say) breaks where it must, rather than pushing the columns after it, and
    the row's buttons, out of sight to the right. */
@@ -839,7 +843,6 @@ p.panel-hint { margin: 0; }
 .mini-wrap.tight :is(th, td) { padding-left: 7px; padding-right: 7px; }
 .mini-wrap.tight :is(th, td):first-child { padding-left: 16px; }
 .mini-wrap.tight :is(th, td):last-child { padding-right: 16px; }
-.mini-wrap.tight td.long { white-space: normal; overflow-wrap: anywhere; min-width: calc(11em * var(--ts)); max-width: calc(26em * var(--ts)); }
 /* A row's buttons stay in sight as the rest scrolls. */
 .mini-wrap.tight td.act:last-child { position: sticky; right: 0; background: var(--panel); box-shadow: -8px 0 8px -8px light-dark(rgba(20, 26, 44, .3), rgba(0, 0, 0, .7)); }
 .mini th.n, .mini td.n { text-align: right; font-variant-numeric: tabular-nums; }
@@ -1157,9 +1160,21 @@ body.sso-page { display: block; overflow: auto; }
 .trace-warn { margin: 8px 12px 0; padding: 6px 10px; border-radius: 6px; color: var(--danger); background: var(--danger-soft); font-size: calc(13.5px * var(--ts)); }
 .trace-says { margin: 8px 16px 0; font-size: calc(13.5px * var(--ts)); }
 .trace-run { margin: 8px 12px 0; font-size: calc(13.5px * var(--ts)); }
-.log-lines td { vertical-align: top; }
+.log-lines td, .log-rows td { vertical-align: top; }
+.mini-wrap.tight > .log-rows td.when { white-space: normal; } /* the date, and the time under it */
 .log-lines td.at { white-space: nowrap; }
-.log-lines td.msg { white-space: pre-wrap; overflow-wrap: anywhere; max-width: none; width: 100%; min-width: calc(24em * var(--ts)); }
+.log-lines td.msg { white-space: pre-wrap; tab-size: 2; overflow-wrap: anywhere; max-width: none; width: 100%; min-width: calc(24em * var(--ts)); }
+/* Where there is little room the message has lines of its own, under the
+   rest of its row. */
+.mini-wrap:has(> .log-lines) { position: relative; container: lines / inline-size; }
+@container lines (width <= 44em) {
+  .log-lines, .log-lines tbody { display: block; }
+  .log-lines thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .log-lines tbody tr { display: flex; flex-wrap: wrap; column-gap: 16px; padding: 6px 16px; border-bottom: 1px solid var(--border); }
+  .log-lines tbody tr:last-child { border-bottom: 0; }
+  .mini.log-lines tbody tr td { padding: 0; border: 0; min-width: 0; }
+  .mini.log-lines tbody tr td.msg { flex: 1 0 100%; width: auto; }
+}
 .log-lines tr.bad td { color: var(--danger); background: var(--danger-soft); }
 .record { columns: calc(440px * var(--ts)); column-gap: 0; font: calc(12.5px * var(--ts))/1.45 var(--mono); margin: 0; padding: 6px 0 8px; }
 .record .kv { display: grid; grid-template-columns: calc(190px * var(--ts)) minmax(0, 1fr); break-inside: avoid; border-bottom: 1px solid var(--border); }
@@ -1275,13 +1290,18 @@ body.sso-page { display: block; overflow: auto; }
    Under the row on top, whose menus open over it; where there is little room,
    over that row too, with a little of the page left or none. */
 .peek {
-  position: absolute; inset: 0 0 0 auto; z-index: 5; width: min(max(calc(760px * var(--ts)), 50%), 100%); display: flex; flex-direction: column;
+  position: absolute; inset: 0 0 0 auto; z-index: 5; width: min(max(calc(520px * var(--ts)), var(--peek, max(calc(860px * var(--ts)), 66%))), 100%); display: flex; flex-direction: column;
   background: var(--bg); border-left: 1px solid var(--border-2); box-shadow: -14px 0 34px -12px light-dark(rgba(20, 26, 44, .28), rgba(0, 0, 0, .75)); outline: none;
   animation: peek .16s ease-out;
 }
+/* Its edge, to drag. */
+.peek-edge { position: absolute; inset: 0 auto 0 -5px; width: 10px; z-index: 2; cursor: col-resize; touch-action: none; outline: none; }
+.peek-edge::after { content: ""; position: absolute; inset: 0 auto 0 4px; width: 3px; background: var(--accent); opacity: 0; transition: opacity .12s; }
+.peek-edge:is(:hover, :focus-visible)::after, .peek.sizing .peek-edge::after { opacity: .75; }
+.peek.sizing { user-select: none; }
 @keyframes peek { from { transform: translateX(28px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .peek { animation: none; } }
-@container page (width <= 60em) { .pages { position: static; } .peek { width: 100%; border-left: 0; } }
+@container page (width <= 60em) { .pages { position: static; } .peek { width: 100%; border-left: 0; } .peek-edge { display: none; } }
 .peek-head { display: flex; align-items: center; gap: 4px; min-height: calc(52px * var(--ts)); padding: 8px 10px 8px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex: none; }
 .peek-head h2 { flex: 1; min-width: 0; margin: 0 8px 0 0; font-size: calc(16px * var(--ts)); font-weight: 680; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .peek-what { font: 500 calc(13px * var(--ts)) var(--mono); letter-spacing: 0; color: var(--muted); margin-left: 4px; }

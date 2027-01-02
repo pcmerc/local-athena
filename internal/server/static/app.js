@@ -9243,7 +9243,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const tr = el("tr", { class: active ? "active" : none ? "static" : "",
           title: active ? "Already filtered by this" : none || `Filter by ${key === "next_hop" ? "next hop" : what} ${it.name}`,
           onclick: () => { if (!active && !none) addFilter(key, it.name); } },
-          ...rows[k].map((t, i) => el("td", { class: cols[i][1], text: t })));
+          ...rows[k].map((t, i) => el("td", { class: cols[i][1] || (t && String(t).length > 22 ? "long" : ""), text: t })));
         if (c.kind === "alb" || c.kind === "nlb") tr.title += "\n" + (c.kind === "nlb" ? lcuText(it, NLCU_RATES, "NLCU") : lcuText(it, LCU_RATES));
         body.append(tr);
       });
@@ -9582,24 +9582,44 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // others a click away from their own trace.
   function traceRows(d, part, client) {
     const res = part.result;
-    const numeric = res.types.map((t) => NUMERIC.test(t));
-    const table = el("table", { class: "mini" });
-    table.append(el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", ...colHead(c, docOf(part.table, c)) })))));
-    const body = el("tbody");
-    for (const r of res.rows) {
+    return logRows(res, part.table, (r) => {
       const req = requestOf(res, r, part.table, client);
-      const tr = el("tr", isTraced(d, res, r, part.table) ? { class: "anchor", title: "The request traced here" } :
-        { title: "Trace this request", onclick: (e) => openTrace(req, e.currentTarget) });
-      r.forEach((v, i) => {
-        const t = cellText(v);
-        const td = el("td", { class: (numeric[i] ? "n" : t && t.length > 22 ? "long" : "") + (v == null ? " null" : ""), text: t == null ? NONE : t });
-        if (t && t.length > 40) td.title = visible(t);
-        tr.append(td);
-      });
-      body.append(tr);
-    }
-    table.append(body);
-    return el("div", { class: "mini-wrap" }, table);
+      return isTraced(d, res, r, part.table) ? { class: "anchor", title: "The request traced here" } :
+        { title: "Trace this request", onclick: (e) => openTrace(req, e.currentTarget) };
+    });
+  }
+  // logRows is rows of a log as a table, each value in full. A column that
+  // says the same in every row, or nothing, is told of once over the table,
+  // which leaves its room to the rest. What a row is about always has its
+  // column. row gives the attributes of a row.
+  const ALWAYS_SHOWN = /^(time|message|login|username|action|method|request_method|uri|url|.*_(time|url|uri|path|ip|status|status_code|method)|status)$/i;
+  const A_TIME = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?$/;
+  function logRows(res, source, row) {
+    const numeric = res.types.map((t) => NUMERIC.test(t)), cells = res.rows.map((r) => r.map(cellText));
+    const nothing = (t) => t == null || t === "" || t === "-";
+    const left = [], empty = [], same = new Map(), as = new Map(); // what every row has: the columns that have it
+    res.columns.forEach((c, i) => {
+      const v = cells.length ? cells[0][i] : null, name = colName(c);
+      if (!cells.length || ALWAYS_SHOWN.test(c)) return left.push(i);
+      if (cells.every((r) => nothing(r[i]))) return empty.push(name);
+      if (cells.length < 3) return left.push(i);
+      if (cells.every((r) => r[i] === v)) return same.set(v, [...(same.get(v) || []), name]);
+      const like = left.find((j) => !numeric[j] && !numeric[i] && cells.every((r) => r[j] === r[i]));
+      if (like === undefined) return left.push(i);
+      as.set(like, [...(as.get(like) || []), name]);
+    });
+    const says = [...same].map(([v, names]) => [names.join(", "), v]);
+    const over = el("p", { class: "panel-hint same-cols" });
+    if (says.length) over.append("The same in every row: ", ...says.flatMap(([n, v], i) => [...(i ? [" · "] : []), `${n} `, el("code", { text: v })]), ". ");
+    for (const [j, names] of as) over.append(`${names.join(", ")}: the same as ${colName(res.columns[j])}. `);
+    if (empty.length) over.append(`${cells.length > 1 ? "Empty in every row" : "Empty"}: ${empty.join(", ")}.`);
+    const body = el("tbody", {}, ...res.rows.map((r, k) => el("tr", row(r), ...left.map((i) => {
+      const t = cells[k][i], msg = res.columns[i] === "message";
+      return el("td", { class: (numeric[i] ? "n" : msg ? "msg" : t && t.length > 22 ? (A_TIME.test(t) ? "when" : "long") : "") + (t == null ? " null" : ""), text: t == null ? NONE : msg ? cutLine(t.trimEnd(), "… (cut: open it in SQL for the rest)") : t });
+    }))));
+    const wrap = el("div", { class: "mini-wrap" }, el("table", { class: "mini log-rows" + (left.some((i) => res.columns[i] === "message") ? " log-lines" : "") },
+      el("thead", {}, el("tr", {}, ...left.map((i) => el("th", { class: numeric[i] ? "n" : "", ...colHead(res.columns[i], docOf(source, res.columns[i])) })))), body));
+    return over.childNodes.length ? [over, wrap] : [wrap];
   }
 
   // What makes an application's log lines name a request, by the log the
@@ -9800,7 +9820,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         const part = el("div", { class: "trace-part" }, el("h4", {}, p.title,
           el("span", { class: "trace-sub", text: partSub(p) }),
           sqlButton(p.sql, p.table, "Open this query in the SQL editor")));
-        part.append(traceRows(d, p, ""));
+        part.append(...traceRows(d, p, ""));
         rel.append(part);
       }
     }
@@ -9811,7 +9831,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // The client, a few minutes either side.
     if (d.nearby) {
       const near = tracePanel("This client around it", nearbySub(d), d.nearby.sql);
-      near.append(traceRows(d, d.nearby, d.client));
+      near.append(...traceRows(d, d.nearby, d.client));
       box.append(near);
     }
   }
@@ -10160,7 +10180,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const n = s.recent.result.rows.length;
     panel.append(el("div", { class: "panel-hint", text: (n < s.rows ? `The newest ${fmtInt(n)}, newest first.` : "Newest first.") +
       (!s.traceable ? "" : isLog(s.table) ? " Pick one to see the request it is about, or the nearest one." : " Pick one to trace it.") }));
-    panel.append(clientRows(d, s));
+    panel.append(...clientRows(d, s));
     return panel;
   }
   const isLog = (table) => table === "cloudwatch_logs";
@@ -10289,22 +10309,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // clientRows is a log's newest rows; a request opens its trace.
   function clientRows(d, s) {
     const res = s.recent.result;
-    const numeric = res.types.map((t) => NUMERIC.test(t));
-    const table = el("table", { class: "mini" });
-    table.append(el("thead", {}, el("tr", {}, ...res.columns.map((c, i) => el("th", { class: numeric[i] ? "n" : "", ...colHead(c, docOf(s.table, c)) })))));
-    const body = el("tbody");
-    for (const r of res.rows) {
-      const tr = s.traceable ? el("tr", { title: "Trace this request", onclick: (e) => openTrace(requestOf(res, r, s.table, d.client), e.currentTarget) }) : el("tr");
-      r.forEach((v, i) => {
-        const t = cellText(v);
-        const td = el("td", { class: (numeric[i] ? "n" : t && t.length > 22 ? "long" : "") + (v == null ? " null" : ""), text: t == null ? NONE : t });
-        if (t && t.length > 40) td.title = visible(t);
-        tr.append(td);
-      });
-      body.append(tr);
-    }
-    table.append(body);
-    return el("div", { class: "mini-wrap" }, table);
+    return logRows(res, s.table, (r) => (s.traceable ? { title: "Trace this request", onclick: (e) => openTrace(requestOf(res, r, s.table, d.client), e.currentTarget) } : {}));
   }
   // clientColor is the class of the colour of a client's k-th log. With more
   // logs than colours the last ones share the gray, so that no two others look alike.
@@ -10536,6 +10541,49 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   $("peek-link").addEventListener("click", () => (peek.kind === "trace" ? copyTraceLink : copyClientLink)($("peek-link"), peek.data));
   reportMenu($("peek-report"), $("peek-report-menu"), () => (!peek || !peek.data || peek.ctrl ? "Still looking" : makeTraceReport(peek.data, peek.req)));
   new ResizeObserver(coverPeek).observe(peekBox);
+  // Its edge can be dragged, or moved with the arrow keys; it is kept as a
+  // part of the page's width, so that it fits another window too.
+  const peekEdge = $("peek-edge"), PEEK_LEAST = 0.3;
+  function sizePeek(part, save) {
+    const own = typeof part === "number" && part >= PEEK_LEAST && part <= 1;
+    if (own) peekBox.style.setProperty("--peek", (100 * part).toFixed(2) + "%"); else peekBox.style.removeProperty("--peek");
+    if (save) store.set("peek-width", own ? Math.round(1e4 * part) / 1e4 : null);
+    sayPeek();
+  }
+  const peekRoom = () => (peekBox.offsetParent || peekBox.parentElement).clientWidth || 1;
+  function sayPeek() {
+    if (!peek) return;
+    const n = Math.round((100 * peekBox.offsetWidth) / peekRoom());
+    peekEdge.setAttribute("aria-valuenow", String(Math.min(100, n)));
+    peekEdge.setAttribute("aria-valuetext", `${Math.min(100, n)}% of the page`);
+  }
+  const partAt = (x) => Math.min(1, Math.max(PEEK_LEAST, (peekBox.getBoundingClientRect().right - x) / peekRoom()));
+  peekEdge.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    e.preventDefault();
+    peekEdge.focus({ preventScroll: true });
+    peekEdge.setPointerCapture(e.pointerId);
+    const off = e.clientX - peekBox.getBoundingClientRect().left;
+    let part = null;
+    const move = (m) => { if (part != null || Math.abs(m.clientX - e.clientX) > 3) sizePeek(part = partAt(m.clientX - off)); };
+    const end = () => {
+      for (const [n, f] of [["pointermove", move], ["pointerup", end], ["pointercancel", end]]) peekEdge.removeEventListener(n, f);
+      peekBox.classList.remove("sizing");
+      if (part != null) sizePeek(part, true);
+    };
+    peekBox.classList.add("sizing");
+    for (const [n, f] of [["pointermove", move], ["pointerup", end], ["pointercancel", end]]) peekEdge.addEventListener(n, f);
+  });
+  peekEdge.addEventListener("dblclick", () => sizePeek(null, true));
+  peekEdge.addEventListener("keydown", (e) => {
+    const now = peekBox.offsetWidth / peekRoom();
+    const to = { ArrowLeft: now + 0.05, ArrowRight: now - 0.05, Home: PEEK_LEAST, End: 1 }[e.key];
+    if (to === undefined && e.key !== "Enter") return;
+    e.preventDefault();
+    sizePeek(to === undefined ? null : Math.min(1, Math.max(PEEK_LEAST, to)), true);
+  });
+  new ResizeObserver(sayPeek).observe(peekBox);
+  sizePeek(store.get("peek-width", null));
 
   // ----------------------------------------------------------------- map
   // Where the clients are, or the attackers: each country shaded by how much

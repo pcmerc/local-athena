@@ -89,7 +89,7 @@ are new. Paths and messages that may hold patient data or the like can be
     <td width="50%" valign="top">
       <a href="docs/images/side.png"><img src="docs/images/side.png" alt="The dashboard with one suspicious client marked in its list, and all the logs say of it in a panel at the side: a timeline, its TLS fingerprint and its findings"></a><br>
       <b><a href="#the-browser-ui">Details at the side</a></b><br>
-      A client or a request opens beside the list it is in, so you keep your place.
+      A client or a request opens beside the list it is in, so you keep your place. Drag its edge for more room.
     </td>
     <td width="50%" valign="top">
       <a href="docs/images/search.png"><img src="docs/images/search.png" alt="The search with errors typed in it: a section, panels and charts of this dashboard, and panels of other logs"></a><br>
@@ -2200,7 +2200,18 @@ which stays as it was. Another one, on the page or in the panel, takes its place
 **←** or the browser's Back goes to the one before, and `Esc` or **✕** closes it. The
 panel has the same [trace](#trace-a-request) or [client page](#everything-about-one-client)
 as the views of those names, with a link to copy and, for a trace, its report;
-**⤢** opens it as a page of its own. In a narrow window it takes the whole width.
+**⤢** opens it as a page of its own. Drag the panel's left edge to make it wider or
+narrower (or use `←` and `→` when the edge has the focus): the browser remembers the
+width, and a double-click on the edge brings back the usual one. In a narrow window
+it takes the whole width.
+
+**Long values are there in full** in these lists, a log line (its first 4,000
+characters) or a URL on as many lines as it needs. A column that says the same in every row, such as the log group,
+is told of once over the list (*The same in every row*), and an empty one is named
+there too, which leaves the room to the rest. On a phone a log line comes under its
+time and client, not beside them.
+
+<img src="docs/images/user-lines.png" width="900" alt="What the application's log says of one user: each line in full beside its time, address and login, with the log group and stream, the same in every row, told of once above the list">
 
 **On the left** are the views (Dashboard, [Map](#the-map), Trace, Client, Digest, SQL, and Reports
 when some are kept), and under them your logs by kind, with how many entries
