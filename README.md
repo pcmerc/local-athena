@@ -51,7 +51,7 @@ are new. Paths and messages that may hold patient data or the like can be
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/images/client.png"><img src="docs/images/client.png" alt="The page of one client: a timeline across ten logs, its TLS fingerprint and its GuardDuty findings"></a><br>
+      <a href="docs/images/client.png"><img src="docs/images/client.png" alt="The page of one client: what GuardDuty found, its country on a small map, a timeline across ten logs and its TLS fingerprint"></a><br>
       <b><a href="#everything-about-one-client">Everything about one client</a></b><br>
       One address across every log you have: timeline, fingerprint, findings and requests.
     </td>
@@ -82,7 +82,7 @@ are new. Paths and messages that may hold patient data or the like can be
     <td width="50%" valign="top">
       <a href="docs/images/sql.png"><img src="docs/images/sql.png" alt="The SQL editor with a query for errors per hour and its result as a line chart"></a><br>
       <b><a href="#sql-dialect">SQL when you want it</a></b><br>
-      Panels open in the editor as queries, it suggests tables, columns and functions as you type, and results can be charts or CSV files.
+      Panels open in the editor as queries, which can take over the dashboard's range and filters. It suggests tables, columns and functions as you type, and results can be charts or CSV files.
     </td>
   </tr>
   <tr>
@@ -3239,7 +3239,8 @@ address behind it.
   ([Fake crawlers and cloud addresses](#fake-crawlers-and-cloud-addresses)),
   whether it is on a [known-bad list](#known-bad-addresses-and-tor-exits)
   or a Tor exit, and whether the [allowlist](#known-good-clients-allowlist)
-  covers it. **Whois** asks its registry, if you like.
+  covers it. **Whois** asks its registry, if you like. With a GeoIP database, a small
+  map shows the country.
 - **A timeline**: its entries in each log, stacked, a colour a log, from
   the first to the last time any log names it.
 - **Its TLS fingerprint**, when AWS WAF logs are here: how its software opens a
@@ -3288,12 +3289,14 @@ view's box, as your application's log has it, or `user jane` into the search
 two panels [on logins](#logins-in-your-applications-log), does the same. It takes an
 application's log that [names its users with their addresses](#who-was-at-the-address).
 
-![A user's page: five logins worked and 45 failed, most of them in one hour and from 40 addresses the user was never in from, with each address and what it asked for](docs/images/user.png)
+![A user's page: they were in from countries too far apart for the time between, each pair joined by a line on a small map, and 44 of 45 failed logins came from 40 addresses they were never in from](docs/images/user.png)
 
 - **Their logins**: how many worked and how many failed, and from how many addresses
   they were never in from: somebody else's tries. With a [GeoIP
   database](#where-clients-are-geoip), a warning when they were in from two places too
-  far apart for the time between.
+  far apart for the time between, and a map of the countries they were in from, with a
+  line between two such places. Countries where every login failed have a colour of
+  their own.
 - **A timeline** of the lines that name them, those of failed logins in red, and of
   what their addresses asked for.
 - **Every address they used**: where and whose it is, logins that worked and failed
@@ -3813,7 +3816,7 @@ your customers are. **Failed logins** and **Blocked by the WAF** are there from 
 log, over the same time, when you have those logs too; the filters are about the
 log on show, so those two aren't narrowed by them.
 
-![The map of failed logins: Brazil is picked, and its addresses are listed under the map, each with Known good and Report buttons](docs/images/map-attacks.png)
+![The map of failed logins: Brazil is picked, and its addresses are listed under the map, each with Known good and Report buttons, and Block above them](docs/images/map-attacks.png)
 
 - **Click a country**, on the map or in the table beside it, and its addresses are
   listed underneath, the most active first, with a link to [all your logs say of
@@ -3827,6 +3830,8 @@ log on show, so those two aren't narrowed by them.
   countries did. The names are under the map, and
   the table has the change for each country. If the logs begin in the middle of
   that earlier period, nothing is marked, and it says so.
+- **Block…**, over a country's addresses, writes [a rule for everybody from
+  there](#blocking-a-country).
 - **Zoom** with **+** and **−**, or with `Ctrl/⌘` and the wheel over the map (a pinch on a
   trackpad), and drag to move it. Small countries such as Singapore have a dot.
 - **Map** on the dashboard's **Countries** panel leads here, and a link
@@ -5519,8 +5524,8 @@ suspicious clients in the range and filters on show (all of them, up to
 10,000, not just the 15 the panel lists). **Block…** in
 [Reports sent](#reporting-a-client-to-its-network) makes the same from every address you
 reported that attacked again, whatever the range. [Port scanners](#port-scanners) have
-their own, as has [a network](#blocking-a-network) whose addresses act together. The files
-are for AWS WAF, or for
+their own, as have [a network](#blocking-a-network) whose addresses act together and
+[a country](#blocking-a-country). The files are for AWS WAF, or for
 [nginx, HAProxy, Envoy, Traefik or Cloudflare](#nginx-haproxy-envoy-traefik-and-cloudflare)
 where the logs are theirs: *Files for*, in the dialog, switches. Once a
 list is in place, **Check a block…** says [whether it works](#checking-that-a-block-works),
@@ -5664,6 +5669,33 @@ choose:
 came while they were kept: a longer time says more of who else is there. The largest
 network it takes is a /16, or a /32 of IPv6.
 
+#### Blocking a country
+
+Where you have no customers, a whole country can be one rule. Pick it on [the
+map](#the-map), then **Block…** over its addresses. First it says what the rule would have
+done to the log on show, over the whole range and whatever the filters:
+
+- how many requests it would have matched, from how many addresses, and how many of them
+  were answered;
+- how many users of yours were in from there, where an [application's
+  log](#who-was-at-the-address) names them, in red: with a block they can't get in any more;
+- how many of the addresses are on your [allowlist](#known-good-clients-allowlist) or a
+  [known crawler's](#fake-crawlers-and-cloud-addresses).
+
+![Block Brazil and Vietnam: how many requests, addresses and users of each the rule would have matched, warnings about who else it is for, and the AWS WAF rule to paste](docs/images/block-country.png)
+
+*Another country in the same rule…* adds more, up to the 50 AWS takes. Below is the rule,
+`local-athena-country-rule.json`, to paste into your web ACL, and **For Terraform** has the
+same as a `rule` block. **It only counts** at first: look at what it matched on the [AWS WAF
+dashboard](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) after a day or so, and then change Count to
+Block yourself. local-athena changes nothing in AWS. For Cloudflare's logs it is an
+expression for a custom rule, such as `(ip.src.country in {"BR" "VN"})`.
+
+A country is a blunt tool: your own people on a trip are in it, and an attacker with a VPN or
+a cloud server elsewhere isn't. To stop attackers alone, block [their
+addresses](#blocking-suspicious-clients). AWS WAF and Cloudflare look the country up in data
+of their own, so for a few addresses they see another one than your GeoIP database.
+
 #### With Terraform
 
 If you have your web ACL or firewall in Terraform, don't use the scripts: Terraform doesn't
@@ -5681,9 +5713,9 @@ priority of its own. The next list replaces the file, so to add to one you have,
 addresses over. A network ACL's rules have no such file, as Terraform has them in more than
 one way: take the script's numbers for yours.
 
-[Bot rules](#bots-that-change-address) and [rate limits](#a-rate-limit-for-one-page) have
-**For Terraform** beside Download. That is a `rule` block to paste into your
-`aws_wafv2_web_acl`, and it only counts, as theirs does.
+[Bot rules](#bots-that-change-address), [rate limits](#a-rate-limit-for-one-page) and
+[countries](#blocking-a-country) have **For Terraform** beside Download. That is a `rule`
+block to paste into your `aws_wafv2_web_acl`, and it only counts, as theirs does.
 
 #### Checking that a block works
 
@@ -6110,7 +6142,9 @@ The **SQL** view:
   tables the query names (after `a.`, those of `a` alone, and the columns of a
   `WITH` or a subquery too), and functions with what they do. `Tab` or `Enter`
   puts one in, `↑` and `↓` pick another, `Esc` closes the list, and `Ctrl+Space`
-  asks for it anywhere. They come from the list of tables the page has.
+  asks for it anywhere. They come from the list of tables the page has. `{` lists
+  the placeholders that [take over the dashboard's range and
+  filters](#the-dashboards-range-in-the-editor).
 - Tables sidebar: every column with its type and meaning. Click a column to
   insert it, or *preview* to see the first rows.
 - Sample queries for each kind of log: requests per day, status codes, top
@@ -6134,6 +6168,29 @@ The **SQL** view:
 - **Ask Claude** (with `--ask`): a question in plain English becomes a query
   in the editor, for you to read and run. See
   [Asking Claude for a query](#asking-claude-for-a-query).
+
+#### The dashboard's range in the editor
+
+A query can take the time range, the filters and the table from the dashboard, with the
+[placeholders](#saved-queries) a pinned panel has: `{from}`, `{to}`, `{filter}`, `{table}`
+and `{bucket}`. Set the dashboard to what you look into, such as the errors of one hour,
+and run the same query on that:
+
+```sql
+SELECT elb_status_code, count(*) AS n
+FROM {table}
+WHERE time >= {from} AND time < {to}
+  AND {filter}
+GROUP BY 1 ORDER BY n DESC
+```
+
+![The SQL editor with that query, and above its result what the placeholders stood for: the ALB log, one day and one filter, with a link to see it filled in](docs/images/sql-range.png)
+
+Over the result it says what they stood for, and **See it filled in** opens the query with
+the values in their places, to keep or to take to Athena. **Edit** on a pinned panel, then
+**Run**, gives what the panel shows. Download CSV has the rows of the run on show, also when
+the dashboard has moved on since. In the terminal there is no dashboard: put a time there
+yourself, such as `time >= (SELECT max(time) FROM alb_logs) - INTERVAL 1 DAY`.
 
 ### Route rules
 
@@ -6279,9 +6336,9 @@ measures something (not a status code or an id), and `line` draws up to four
 number columns along the first time column (without one, along the text
 column that tells rows apart best). The panel's menu switches
 between the three and its × unpins it; both rewrite that one line of the file.
-The dashboard fills in the placeholders before it runs the query (the SQL editor
-doesn't: there, put a time in their place, such as
-`time >= (SELECT max(time) FROM alb_logs) - INTERVAL 1 DAY`):
+The dashboard fills in the placeholders before it runs the query, and so does the
+[SQL editor](#the-dashboards-range-in-the-editor), with the range and filters the
+dashboard has:
 
 | Placeholder | Becomes |
 |---|---|
@@ -6673,7 +6730,7 @@ mostly run unchanged:
 | AWS WAF | `waf_logs` | the JSON fields, `httprequest` as a struct (`httprequest.clientip`), plus shortcuts `client_ip`, `country`, `host`, `uri`, `user_agent` |
 | AWS Network Firewall | `network_firewall_logs` | alert, flow and TLS logs in one table, `log_type` telling them apart; `firewall_name`, `event_timestamp`, and `event` as a struct as in Athena's `anf_logs` (`event.alert.signature`, `event.netflow.bytes`), plus shortcuts `src_ip`, `dest_ip`, `dest_port`, `proto`, `app_proto`, `action` (`allowed`, `blocked`), `signature_id`, `signature`, `sni`, `packets`, `bytes`, and the whole event as JSON in `event_json` |
 | Route 53 Resolver query logs | `resolver_query_logs` | Athena's `r53_rlogs` columns: `query_name`, `query_type`, `rcode`, `answers` (`answers[1].rdata`), `srcaddr`, `srcids` as a struct (`srcids.instance`), the DNS Firewall's `firewall_rule_action`, …, plus shortcuts `domain` (lower case, no trailing dot), `instance` and `answer_count` |
-| CloudWatch Logs events | `cloudwatch_logs` | what a [`cloudwatch:`](#straight-from-cloudwatch-logs) source pulls from groups of no other kind (Lambda, ECS, your own apps): a row per event, `time`, `ingestion_time`, `log_group`, `log_stream`, `event_id` and `message`, and from the message `fields` (when it is JSON), `level` and `request_id`; for Lambda, `function_name`, `platform_event` and the REPORT line's `duration_ms`, `billed_duration_ms`, `memory_size_mb`, `max_memory_used_mb` and `init_duration_ms` (see [below](#cloudwatch-logs-events)) |
+| CloudWatch Logs events | `cloudwatch_logs` | what a [`cloudwatch:`](#straight-from-cloudwatch-logs) source pulls from groups of no other kind (Lambda, ECS, your own apps): a row per event, `time`, `ingestion_time`, `log_group`, `log_stream`, `event_id` and `message`, and from the message `fields` (when it is JSON), `level`, `kind` (`error`, `warning` or `other`) and `request_id`; for Lambda, `function_name`, `platform_event` and the REPORT line's `duration_ms`, `billed_duration_ms`, `memory_size_mb`, `max_memory_used_mb` and `init_duration_ms` (see [below](#cloudwatch-logs-events)) |
 | AWS CloudTrail | `cloudtrail_logs` | one row per event in each file's `Records`: `eventtime`, `eventsource`, `eventname`, `useridentity` as a struct (`useridentity.arn`), `requestparameters` and `responseelements` as JSON (`requestparameters->>'groupId'`), `errorcode`, `readonly`, `resources`, plus shortcuts `service` (`ec2`, `iam`, …) and `actor` (the user, role and session, or service); digest files are skipped |
 | Amazon GuardDuty findings | `guardduty_findings` | a row each time a finding was written: `id`, `type`, `severity`, `title`, `description`, and `resource` and `service` as JSON, plus what most of them have in columns: `severity_level`, `first_seen`, `last_seen`, `events` (how often), `resource_type`, `resource_id`, `actor` (whose keys), `remote_ip`, `remote_ips` (all of them), `remote_country`, `remote_org`, `local_ip`, `local_port`, `domain`, `api`, `object_key`, `threat_lists`, `archived`, `sample` (see [below](#amazon-guardduty-findings)) |
 | AWS Security Hub findings | `securityhub_findings` | a row each time a finding was written, in either of its formats (ASFF and OCSF): `id`, `product` (what found it), `kind` (`threat`, `sensitive data`, `exposure`, `vulnerability`, `posture`), `type`, `title`, `description`, `severity`, `severity_level`, `status`, `archived` (it needs nothing more), `first_seen`, `last_seen`, `resource_type`, `resource_id`, `control`, `compliance`, `object_key`, `data_types`, `data_count`, `public_object`, `cves`, `package`, `fix_available`, `exploit_available`, `actor`, `remote_ip`, `remote_ips`, `guardduty_id`, `remediation`, and the whole of it as `finding` (see [below](#aws-security-hub-findings)) |
@@ -7030,6 +7087,9 @@ after the time, request ID and level that Lambda's runtimes put first),
 `fields` holds it, so `fields->>'user_id'` reads a field. `level` comes from
 the JSON (`level`, `severity`, `levelname`, …) or the text (`ERROR`,
 `[WARN]`, `level=info`), as `DEBUG`, `INFO`, `WARN`, `ERROR` or `FATAL`.
+`kind` is what the dashboard counts by: `error`, `warning` or `other`. It goes by the
+level, and where a text has none, by how it starts (a traceback, `panic:`,
+`[error]`); a Lambda timeout or crash is an error too.
 For a `/aws/lambda/` group, `function_name` is the function, and Lambda's
 own lines are picked out: `platform_event` is `START`, `END`, `REPORT` or
 `INIT_START`, and a REPORT line's durations and memory go to their columns,

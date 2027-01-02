@@ -547,8 +547,12 @@ func TestTeamSavedQueries(t *testing.T) {
 	if a := f.s.Team.QueryAuthor(f.s.Queries.Dir(), "mine"); a != "" {
 		t.Errorf("author left behind: %q", a)
 	}
-	// A query alice pins shows on everyone's dashboard as hers.
-	if code, out := put(f.teamURL, f.alice, "alice pin", "-- panel: table\nSELECT elb_status_code, count(*) AS n FROM alb_logs GROUP BY 1", false); code != 200 {
+	// A query alice pins shows on everyone's dashboard as hers. What it can
+	// do is judged with its placeholders filled in.
+	if code, out := put(f.teamURL, f.alice, "alice drops", "-- panel: table\nDROP TABLE {table}", false); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "read-only") {
+		t.Errorf("alice's DROP: %d %v", code, out)
+	}
+	if code, out := put(f.teamURL, f.alice, "alice pin", "-- panel: table\nSELECT elb_status_code, count(*) AS n FROM {table} WHERE time >= {from} AND {filter} GROUP BY 1", false); code != 200 {
 		t.Fatalf("alice's pin: %d %v", code, out)
 	}
 	code, out := f.do(t, f.teamURL, "POST", "/api/panels", f.bob, `{"last":-1}`)

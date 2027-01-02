@@ -84,28 +84,32 @@ func cwStarts(says string) string {
 var (
 	// cwReport: Lambda's own summary of an invocation, one each.
 	cwReport = `coalesce(platform_event IN ('REPORT', 'platform.report'), false)`
-	// cwTimeout and cwCrash: a Lambda invocation that ran out of time, and
+	// cwRanOut and cwDied: a Lambda invocation that ran out of time, and
 	// one that died. In the text format they are lines of their own, beside
 	// the REPORT line, which is not counted again; in JSON, the report's
 	// status says.
-	cwTimeout = `coalesce(CASE WHEN platform_event = 'platform.report' THEN fields->'record'->>'status' = 'timeout'
+	cwRanOut = `coalesce(CASE WHEN platform_event = 'platform.report' THEN fields->'record'->>'status' = 'timeout'
       WHEN platform_event IS NULL THEN contains(message, 'Task timed out after ') END, false)`
-	cwCrash = `coalesce(CASE WHEN platform_event = 'platform.report' THEN fields->'record'->>'status' IN ('error', 'failure')
+	cwDied = `coalesce(CASE WHEN platform_event = 'platform.report' THEN fields->'record'->>'status' IN ('error', 'failure')
       WHEN platform_event IS NULL THEN regexp_matches(message, 'Runtime exited |Runtime\.ExitError|Process exited before completing request') END, false)`
+	// cwTimeout and cwCrash are those two, of a stored event: it is an error
+	// or a warning then, which is quicker to see first.
+	cwTimeout = `(CASE WHEN kind <> 'other' THEN ` + cwRanOut + ` ELSE false END)`
+	cwCrash   = `(CASE WHEN kind <> 'other' THEN ` + cwDied + ` ELSE false END)`
 	// cwUnhandled: a Lambda invocation whose function threw, as AWS's Python
 	// and Node.js runtimes write it in the text format, once each: "[ERROR]
 	// KeyError: 'id'" with its traceback, and "Invoke Error" with the error
 	// as JSON. (A logger's own [ERROR] lines have a tab after it.) In JSON,
-	// cwCrash has them. A Node.js error no promise caught ends the runtime,
-	// which cwCrash has too.
+	// cwDied has them. A Node.js error no promise caught ends the runtime,
+	// which cwDied has too.
 	cwUnhandled = `coalesce(platform_event IS NULL AND regexp_matches(replace(message, '` + hidepaths.Hidden + `', '0'),
       '(?s)^\[ERROR\] [\w.]+(: .*)?\sTraceback \(most recent call last\):|^[^\t\n]*\t[^\t\n]*\tERROR\tInvoke Error\b'), false)`
-	// cwKind is how serious an event is: error, warning or other. It goes by
+	// cwSerious is how serious an event is: error, warning or other. It goes by
 	// the level; 40, 50 and 60 are pino's. An event with no level is one of
 	// them only when it starts as they do (cwSays).
-	cwKind = `(CASE WHEN level IN ('ERROR', 'FATAL', 'PANIC', 'SEVERE', 'ALERT', 'EMERG', 'EMERGENCY', '50', '60') THEN 'error'
+	cwSerious = `(CASE WHEN level IN ('ERROR', 'FATAL', 'PANIC', 'SEVERE', 'ALERT', 'EMERG', 'EMERGENCY', '50', '60') THEN 'error'
     WHEN level IN ('WARN', '40') THEN 'warning'
-    WHEN ` + cwTimeout + ` OR ` + cwCrash + ` THEN 'error'
+    WHEN ` + cwRanOut + ` OR ` + cwDied + ` THEN 'error'
     WHEN level IS NOT NULL OR platform_event IS NOT NULL OR message IS NULL THEN 'other'
     WHEN ` + cwStarts(cwSays.warn) + ` THEN 'warning'
     WHEN ` + cwStarts(cwSays.err) + ` THEN 'error'
@@ -123,6 +127,9 @@ var (
       '[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F-]{22}|0x[0-9a-fA-F]+|\b[0-9a-f]{12,}\b|\d+(\.\d+)*', '#', 'g'),
       '[\s\p{Cc}\x{FFFD}]+', ' ', 'g'), 200))`
 )
+
+// cwKind is an event's cwSerious, as stored.
+const cwKind = "kind"
 
 // The CloudWatch board's queries.
 var cwQueries = map[string]string{
@@ -177,7 +184,7 @@ ORDER BY bucket`,
   WHERE {prev_where} AND {cw_kind} <> 'other'
 )
 SELECT pattern, kind, count(*) FILTER (WHERE cur) AS events, count(*) FILTER (WHERE NOT cur) AS before,
-       mode(log_group) FILTER (WHERE cur) AS log_group,
+       mode(log_group ORDER BY log_group) FILTER (WHERE cur) AS log_group,
        count(DISTINCT log_stream) FILTER (WHERE cur) AS streams,
        strftime(min(time) FILTER (WHERE cur), '%b %d %H:%M') AS first_seen,
        strftime(max(time) FILTER (WHERE cur), '%b %d %H:%M') AS last_seen
@@ -234,7 +241,7 @@ GROUP BY 1
 ORDER BY events DESC, level
 LIMIT 15`,
 
-	"streams": `SELECT log_stream AS stream, any_value(log_group) AS log_group, count(*) AS events,
+	"streams": `SELECT log_stream AS stream, mode(log_group ORDER BY log_group) AS log_group, count(*) AS events,
        count(*) FILTER (WHERE {cw_kind} = 'error') AS errors,
        round(sum(strlen(message)) / 1e6, 1) AS mb,
        strftime(max(time), '%b %d %H:%M') AS last_seen
@@ -272,6 +279,7 @@ func init() {
 		},
 	}
 	boardQueries["cloudwatch"] = cwQueries
+	madeCols["cloudwatch"] = map[string]string{"kind": cwSerious}
 	boardLatest["cloudwatch"] = cwKind + " <> 'other'"
 	boardBad["cloudwatch"] = boardMeasure{cwKind + " = 'error'", "error", "events"}
 	boardDims["cloudwatch"] = []changeDim{

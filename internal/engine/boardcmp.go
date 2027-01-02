@@ -228,7 +228,7 @@ func (e *Engine) compareSides(ctx context.Context, kind, t, where string, args s
 		of, hits := AlertRule{Kind: kind, Metric: m.key}.boardCols()
 		who := "CAST(NULL AS VARCHAR)"
 		if m.who != "" {
-			who = "mode(" + fmt.Sprintf(boardWho, m.who) + ") FILTER (WHERE " + m.cond + ")"
+			who = modeSQL(fmt.Sprintf(boardWho, m.who)) + " FILTER (WHERE " + m.cond + ")"
 		}
 		cols = append(cols, of, hits, who)
 		f := CompareFigure{Key: m.key, Name: m.many, Of: m.ofMany, Bad: !m.quiet && !m.byRule, m: m}

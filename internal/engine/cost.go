@@ -461,7 +461,7 @@ conns AS (
         FROM r WHERE client_port IS NOT NULL GROUP BY ALL)
   GROUP BY ALL
 )
-SELECT r.elb, r.hour, mode(r.region) AS region, count(*) AS requests,
+SELECT r.elb, r.hour, mode(r.region ORDER BY r.region) AS region, count(*) AS requests,
        coalesce(sum(r.bytes) FILTER (WHERE NOT r.lambda), 0)::BIGINT AS bytes,
        coalesce(sum(r.bytes) FILTER (WHERE r.lambda), 0)::BIGINT AS lambda_bytes,
        coalesce(sum(greatest(coalesce(ranks.n, 1) - %[4]d, 0)), 0)::BIGINT AS rule_evals,
@@ -671,7 +671,7 @@ func (e *Engine) nlbCost(ctx context.Context, c *Cost, sc *costTarget, where str
          greatest(epoch(t1 - least(t0, t1)), 0) AS total_s
   FROM h
 )
-SELECT elb, hour, mode(region) AS region,
+SELECT elb, hour, mode(region ORDER BY region) AS region,
        count(*) FILTER (WHERE t0 >= greatest(hour, %[4]s) AND t0 < hour + INTERVAL 1 HOUR) AS conns,
        coalesce(sum(open_s), 0)::DOUBLE AS open_s,
        coalesce(sum(CASE WHEN total_s > 0 THEN bytes * open_s / total_s ELSE bytes END), 0)::DOUBLE AS bytes,
@@ -729,7 +729,7 @@ ORDER BY elb, hour`, sc.tbl.name, where, lbRegion(`NULLIF(regexp_extract(cert_ar
 // elbCost fills c in for a Classic Load Balancer table: each load
 // balancer's hours, and the GB it processed (received and sent).
 func (e *Engine) elbCost(ctx context.Context, c *Cost, sc *costTarget, where string, args sqlArgs) error {
-	q := fmt.Sprintf(`SELECT elb_name, time_bucket(INTERVAL 1 HOUR, time) AS hour, mode(%[3]s) AS region, count(*) AS requests,
+	q := fmt.Sprintf(`SELECT elb_name, time_bucket(INTERVAL 1 HOUR, time) AS hour, mode(%[3]s ORDER BY %[3]s) AS region, count(*) AS requests,
        coalesce(sum(coalesce(received_bytes, 0) + coalesce(sent_bytes, 0)), 0)::BIGINT AS bytes
 FROM %[1]s
 WHERE %[2]s AND elb_name IS NOT NULL

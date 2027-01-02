@@ -214,6 +214,14 @@ func (s wafStatement) terraform(t *hclText) {
 	case s.RegexMatchStatement != nil:
 		m := s.RegexMatchStatement
 		t.block("regex_match_statement", func() { match(m.FieldToMatch, m.TextTransformations, "regex_string", hcl(m.RegexString)) })
+	case s.GeoMatchStatement != nil:
+		t.block("geo_match_statement", func() {
+			codes := make([]string, len(s.GeoMatchStatement.CountryCodes))
+			for i, c := range s.GeoMatchStatement.CountryCodes {
+				codes[i] = hcl(c)
+			}
+			t.args("country_codes", "["+strings.Join(codes, ", ")+"]")
+		})
 	case s.OrStatement != nil:
 		t.block("or_statement", func() {
 			for _, x := range s.OrStatement.Statements {

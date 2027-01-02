@@ -50,9 +50,9 @@ FROM buckets LEFT JOIN agg USING (bucket)
 ORDER BY bucket`,
 
 	"signatures": `SELECT signature, signature_id AS sid, string_agg(DISTINCT action, ', ' ORDER BY action) AS action,
-       min(severity) AS severity, any_value(category) AS category,
+       min(severity) AS severity, min(category) AS category,
        count(*) AS alerts, count(DISTINCT src_ip) AS sources,
-       mode(coalesce(sni, http_host, CAST(dest_ip AS VARCHAR))) AS top_dest,
+       mode(coalesce(sni, http_host, CAST(dest_ip AS VARCHAR)) ORDER BY coalesce(sni, http_host, CAST(dest_ip AS VARCHAR))) AS top_dest,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
 WHERE {where} AND log_type = 'alert'
@@ -64,7 +64,7 @@ LIMIT 15`,
        count(*) FILTER (WHERE log_type = 'alert') AS alerts,
        count(*) FILTER (WHERE action = 'blocked') AS blocked,
        count(DISTINCT signature_id) AS signatures,
-       mode(signature) AS top_signature,
+       mode(signature ORDER BY signature) AS top_signature,
        count(*) FILTER (WHERE log_type = 'flow') AS flows,
        round(sum(bytes) / 1e6, 1) AS mb,
        count(DISTINCT dest_ip) AS dests
@@ -74,7 +74,7 @@ GROUP BY 1
 ORDER BY blocked DESC, alerts DESC, sum(bytes) DESC NULLS LAST, client_ip
 LIMIT 15`,
 
-	"dests": `SELECT CAST(dest_ip AS VARCHAR) AS dest, mode(coalesce(sni, http_host)) AS name,
+	"dests": `SELECT CAST(dest_ip AS VARCHAR) AS dest, mode(coalesce(sni, http_host) ORDER BY coalesce(sni, http_host)) AS name,
        count(*) FILTER (WHERE log_type = 'alert') AS alerts,
        count(*) FILTER (WHERE action = 'blocked') AS blocked,
        count(*) FILTER (WHERE log_type = 'flow') AS flows,
@@ -112,7 +112,7 @@ LIMIT 15`,
        coalesce(sni, http_host) AS name
 FROM {t}
 WHERE {where}{latest}
-ORDER BY time DESC
+ORDER BY time DESC, client_ip, src_port, dest, port, signature
 LIMIT 50`,
 }
 
@@ -159,7 +159,7 @@ SELECT bucket, coalesce(queries, 0) AS queries, coalesce(answered, 0) AS answere
 FROM buckets LEFT JOIN agg USING (bucket)
 ORDER BY bucket`,
 
-	"domains": `SELECT domain, count(*) AS queries, count(DISTINCT srcaddr) AS clients, mode(query_type) AS usual_type,
+	"domains": `SELECT domain, count(*) AS queries, count(DISTINCT srcaddr) AS clients, mode(query_type ORDER BY query_type) AS usual_type,
        count(*) FILTER (WHERE rcode = 'NXDOMAIN') AS nxdomain,
        count(*) FILTER (WHERE rcode = 'SERVFAIL') AS servfail,
        strftime(max(time), '%b %d %H:%M') AS last_seen
@@ -174,9 +174,9 @@ LIMIT 15`,
        count(*) FILTER (WHERE rcode = 'NXDOMAIN') AS nxdomain,
        count(*) FILTER (WHERE rcode = 'SERVFAIL') AS servfail,
        count(*) FILTER (WHERE rcode NOT IN ('NXDOMAIN', 'SERVFAIL')) AS other,
-       count(DISTINCT name) AS names, mode(name) AS top_name,
+       count(DISTINCT name) AS names, mode(name ORDER BY name) AS top_name,
        count(DISTINCT srcaddr) AS clients,
-       mode(CAST(srcaddr AS VARCHAR)) AS client_ip,
+       mode(CAST(srcaddr AS VARCHAR) ORDER BY CAST(srcaddr AS VARCHAR)) AS client_ip,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM (
   SELECT {zone} AS zone, domain AS name, rcode, srcaddr, time
@@ -194,7 +194,7 @@ LIMIT 15`,
 	// base32 or base64.
 	"tunneling": `WITH n AS (
   SELECT domain, {zone} AS zone, count(*) AS n, count(*) FILTER (WHERE rcode = 'NXDOMAIN') AS nx,
-         mode(CAST(srcaddr AS VARCHAR)) AS client
+         mode(CAST(srcaddr AS VARCHAR) ORDER BY CAST(srcaddr AS VARCHAR)) AS client
   FROM {t}
   WHERE {where}
   GROUP BY 1, 2
@@ -211,8 +211,8 @@ LIMIT 15`,
   SELECT zone AS domain, count(*) AS names, sum(n) AS queries,
          round(avg(length(sub)), 1) AS avg_length, round(avg(bits), 2) AS bits,
          round(100.0 * sum(nx) / sum(n), 1) AS "nxdomain %",
-         count(DISTINCT client) AS clients, mode(client) AS client_ip,
-         max_by(scored.domain, length(scored.domain)) AS longest
+         count(DISTINCT client) AS clients, mode(client ORDER BY client) AS client_ip,
+         max_by(scored.domain, (length(scored.domain), scored.domain)) AS longest
   FROM scored
   GROUP BY 1
   HAVING count(*) >= 10 AND avg(length(sub)) >= 12
@@ -224,11 +224,11 @@ FROM z
 ORDER BY looks_like DESC, names * coalesce(bits, 0) DESC, domain
 LIMIT 15`,
 
-	"clients": `SELECT CAST(srcaddr AS VARCHAR) AS client_ip, mode(instance) AS instance, count(*) AS queries,
+	"clients": `SELECT CAST(srcaddr AS VARCHAR) AS client_ip, mode(instance ORDER BY instance) AS instance, count(*) AS queries,
        count(*) FILTER (WHERE rcode = 'NXDOMAIN') AS nxdomain,
        count(*) FILTER (WHERE rcode = 'SERVFAIL') AS servfail,
        count(*) FILTER (WHERE firewall_rule_action = 'BLOCK') AS blocked,
-       count(DISTINCT domain) AS names, mode(domain) AS top_domain
+       count(DISTINCT domain) AS names, mode(domain ORDER BY domain) AS top_domain
 FROM {t}
 WHERE {where}
 GROUP BY 1
@@ -237,7 +237,7 @@ LIMIT 15`,
 
 	"rcodes": `SELECT rcode, count(*) AS queries,
        round(100.0 * count(*) / sum(count(*)) OVER (), 1) AS "share %",
-       count(DISTINCT srcaddr) AS clients, mode(domain) AS top_domain
+       count(DISTINCT srcaddr) AS clients, mode(domain ORDER BY domain) AS top_domain
 FROM {t}
 WHERE {where}
 GROUP BY 1
@@ -254,8 +254,8 @@ ORDER BY queries DESC, type
 LIMIT 15`,
 
 	"firewall": `SELECT domain, firewall_rule_action AS action, count(*) AS queries,
-       count(DISTINCT srcaddr) AS clients, mode(CAST(srcaddr AS VARCHAR)) AS client_ip,
-       any_value(firewall_rule_group_id) AS rule_group,
+       count(DISTINCT srcaddr) AS clients, mode(CAST(srcaddr AS VARCHAR) ORDER BY CAST(srcaddr AS VARCHAR)) AS client_ip,
+       min(firewall_rule_group_id) AS rule_group,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
 WHERE {where} AND firewall_rule_action IS NOT NULL
@@ -267,6 +267,6 @@ LIMIT 15`,
        firewall_rule_action AS firewall, answer_count AS answers
 FROM {t}
 WHERE {where}{latest}
-ORDER BY time DESC
+ORDER BY time DESC, client_ip, domain, type
 LIMIT 50`,
 }

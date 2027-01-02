@@ -128,7 +128,7 @@ var guessingSQL = `WITH ` + seenCTE("failing", "{t}", "{rows} AND regexp_matches
   WHERE {allowed}
 ), by_ip AS MATERIALIZED (
   SELECT ip, count(*) AS failed, count(DISTINCT who) FILTER (WHERE who <> '') AS users, count(*) FILTER (WHERE who = '') AS unnamed,
-         bool_or(contains(who, {hidden})) AS hidden, arg_max(name, sec) FILTER (WHERE who <> '') AS name,
+         bool_or(contains(who, {hidden})) AS hidden, arg_max(name, (sec, name)) FILTER (WHERE who <> '') AS name,
          min(sec) AS first, max(sec) AS last, min(sec) FILTER (WHERE ip_nth = {many}) AS many
   FROM counted
   WHERE ip <> ''
@@ -136,7 +136,7 @@ var guessingSQL = `WITH ` + seenCTE("failing", "{t}", "{rows} AND regexp_matches
   HAVING count(*) >= {many} AND (max(ip_busy) >= {many} OR count(DISTINCT who) >= {many})
 ), by_who AS MATERIALIZED (
   SELECT who, count(*) AS failed, count(DISTINCT ip) FILTER (WHERE ip <> '') AS clients, mode(ip ORDER BY ip) FILTER (WHERE ip <> '') AS ip,
-         arg_max(name, sec) AS name, min(sec) AS first, max(sec) AS last, min(sec) FILTER (WHERE who_nth = {many}) AS many
+         arg_max(name, (sec, name)) AS name, min(sec) AS first, max(sec) AS last, min(sec) FILTER (WHERE who_nth = {many}) AS many
   FROM counted
   WHERE who <> '' AND NOT contains(who, {hidden})
   GROUP BY who
@@ -152,7 +152,7 @@ var guessingSQL = `WITH ` + seenCTE("failing", "{t}", "{rows} AND regexp_matches
   FROM was_in
   GROUP BY ip
 ), ip_in AS (
-  SELECT b.ip, count(DISTINCT i.who) AS users, arg_min(i.name, i.time) AS name
+  SELECT b.ip, count(DISTINCT i.who) AS users, arg_min(i.name, (i.time, i.name)) AS name
   FROM by_ip b JOIN was_in i ON i.ip = b.ip AND i.time > b.many JOIN been h ON h.ip = i.ip AND h.who = i.who
   LEFT JOIN pairs p ON p.ip = i.ip AND p.who = i.who AND p.since <= i.time
   WHERE (p.who IS NOT NULL OR b.users >= {many} OR b.unnamed >= {many}) AND (b.users <> 1 OR h.since >= b.first)
@@ -162,7 +162,7 @@ var guessingSQL = `WITH ` + seenCTE("failing", "{t}", "{rows} AND regexp_matches
   FROM was_in
   GROUP BY who
 ), who_in AS (
-  SELECT b.who, arg_min(i.ip, i.time) AS ip
+  SELECT b.who, arg_min(i.ip, (i.time, i.ip)) AS ip
   FROM by_who b JOIN was_in i ON i.who = b.who AND i.time > b.many JOIN been h ON h.ip = i.ip AND h.who = i.who
   LEFT JOIN (SELECT ip, min(since) AS since FROM pairs GROUP BY ip) p ON p.ip = i.ip AND p.since <= i.time
   WHERE p.ip IS NOT NULL AND h.since >= b.first OR b.clients = 0
@@ -186,12 +186,12 @@ const guessingOrder = "\nORDER BY (got_in > 0) DESC, failed DESC, client_ip, use
 // faster than flying, over the range and the day before it. Where an
 // address the allowlist covers whole is, such as the VPN's, tells nothing.
 //
-// It reads every line for who was where how often, and then again those that
-// may be about a user who was in more than one country.
-var hopsCTE = `WITH at_work AS MATERIALIZED (
-  SELECT lower(split_part(s, chr(31), 3)) AS who, split_part(s, chr(31), 2) AS ip, sum(times) AS n
-  FROM (SELECT s, count(*) AS times FROM (SELECT log_seen(message) AS s FROM {t} WHERE {rows}) GROUP BY s)
-  WHERE NOT starts_with(s, 'failed') AND ip <> '' AND who <> '' AND NOT contains(who, {hidden})
+// It reads every line once, and works out how far apart two countries are
+// once for each two, as both take long.
+var hopsCTE = `WITH ` + seenCTE("seen", "{t}", "{rows}") + `, at_work AS MATERIALIZED (
+  SELECT who, ip, count(*) AS n
+  FROM seen
+  WHERE did <> 'failed' AND ip <> '' AND who <> '' AND NOT contains(who, {hidden})
   GROUP BY ALL
 ), places AS MATERIALIZED (
   SELECT ip, geo_country(ip) AS country, geo_org(ip) AS network
@@ -202,23 +202,27 @@ var hopsCTE = `WITH at_work AS MATERIALIZED (
   FROM (SELECT who, country, sum(n) AS n FROM at_work JOIN places USING (ip) WHERE country IS NOT NULL GROUP BY who, country)
   GROUP BY who
   HAVING count(*) > 1
-), ` + aboutCTE("SELECT who AS whom FROM usual") + `, ` + triedCTE("seen") + `, steps AS (
+), ` + triedCTE("seen") + `, steps AS (
   SELECT who, name, time, ip, country, lag(time) OVER w AS was_time, lag(ip) OVER w AS was_ip, lag(country) OVER w AS was
   FROM (` + inSQL(`who IN (SELECT who FROM usual)`) + `) JOIN places USING (ip)
   WHERE country IS NOT NULL
   WINDOW w AS (PARTITION BY who ORDER BY time, ip)
+), moves AS MATERIALIZED (
+  SELECT * FROM steps WHERE was <> country AND time >= {from} AND time < {to}
+), apart AS MATERIALIZED (
+  SELECT was, country, geo_km(was, country) AS km FROM (SELECT DISTINCT was, country FROM moves)
 ), hops AS MATERIALIZED (
   SELECT who, name, time, country <> usual AS there, CASE WHEN there THEN country ELSE was END AS country, CASE WHEN there THEN ip ELSE was_ip END AS ip,
          CASE WHEN there THEN was ELSE country END AS usual, CASE WHEN there THEN was_ip ELSE ip END AS usual_ip,
-         geo_km(was, country) AS km, epoch(time - was_time) AS seconds
-  FROM (SELECT * FROM steps WHERE was <> country AND time >= {from} AND time < {to}) JOIN usual USING (who)
-  WHERE geo_km(was, country) * 3600.0 / {flying} > epoch(time - was_time)
+         km, epoch(time - was_time) AS seconds
+  FROM moves JOIN apart USING (was, country) JOIN usual USING (who)
+  WHERE km * 3600.0 / {flying} > epoch(time - was_time)
 )`
 
 // travelSQL lists who was in two places too far apart: country and usual,
 // where most of what they did in that time was.
 var travelSQL = hopsCTE + `
-SELECT arg_max(name, time) AS username, country, arg_min(ip, (seconds, ip)) AS client_ip, any_value(network) AS network,
+SELECT arg_max(name, (time, name)) AS username, country, arg_min(ip, (seconds, ip)) AS client_ip, any_value(network) AS network,
        usual, arg_min(usual_ip, (seconds, ip)) AS usual_ip, CAST(round(min(seconds) / 60) AS BIGINT) AS minutes_apart, max(km) AS km_apart,
        count(*) AS times, min(time) AS first, max(time) AS last
 FROM hops LEFT JOIN places USING (ip, country)

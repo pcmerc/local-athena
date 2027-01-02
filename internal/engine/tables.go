@@ -533,7 +533,7 @@ func (e *Engine) createViews(ctx context.Context, t *tableSet, files []string, s
 			rel = "(" + strings.Join(lines, " UNION ALL ") + ")"
 		}
 		src := e.sourceExpr()
-		parse, unparsed := e.hideSQL(t.format, t.format.ParseSQL(rel, src), t.format.UnparsedSQL(rel, src))
+		parse, unparsed := e.hideSQL(t.format, t.format.ParseSQL(rel, src), t.format.UnparsedSQL(rel, src), false)
 		if pq := groups[compParquet]; len(pq) > 0 {
 			pp, pu, err := e.parquetSQL(ctx, t.format, pq)
 			if err != nil {
@@ -835,7 +835,7 @@ func (e *Engine) importFiles(ctx context.Context, t *tableSet, batch []fileInfo,
 		}
 	} else {
 		rel := linesRelation(paths, encoding, compression, t.format)
-		p, u := e.hideSQL(t.format, t.format.ParseSQL(rel, e.sourceExpr()), t.format.UnparsedSQL(rel, e.sourceExpr()))
+		p, u := e.hideSQL(t.format, t.format.ParseSQL(rel, e.sourceExpr()), t.format.UnparsedSQL(rel, e.sourceExpr()), true)
 		parse, unparsed = []string{p}, []string{u}
 	}
 	tx, err := e.db.BeginTx(ctx, nil)

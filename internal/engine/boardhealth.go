@@ -50,12 +50,12 @@ func healthGap(every string) string {
 var healthNow = `byhour AS (
   SELECT ` + healthLB + ` AS lb, ` + healthGroup + ` AS tg, ` + healthTarget + ` AS target, ip_address AS node,
          time_bucket(INTERVAL 1 HOUR, time) AS hour, min(time) AS first, max(time) AS last,
-         arg_max(status, time) AS status, count(*) AS n
+         arg_max(status, (time, status)) AS status, count(*) AS n
   FROM {t}
   WHERE {in_range}
   GROUP BY 1, 2, 3, 4, 5
 ), bynode AS (
-  SELECT lb, tg, target, node, min(first) AS first, max(last) AS last, arg_max(status, last) AS status,
+  SELECT lb, tg, target, node, min(first) AS first, max(last) AS last, arg_max(status, (last, status)) AS status,
          min(epoch(last - first) / (n - 1)) FILTER (WHERE n > 2) AS every
   FROM byhour
   GROUP BY lb, tg, target, node
@@ -83,8 +83,8 @@ var healthSpells = healthNow + `, bad AS (
   FROM f
 ), s AS (
   SELECT lb, tg, target, spell, min(time) AS began, max(time) AS ended, count(*) AS failed,
-         count(DISTINCT node) AS nodes, mode(reason) AS reason, mode(code) AS code,
-         any_value(addr) AS addr
+         count(DISTINCT node) AS nodes, mode(reason ORDER BY reason) AS reason, mode(code ORDER BY code) AS code,
+         min(addr) AS addr
   FROM n
   GROUP BY lb, tg, target, spell
 )`
@@ -166,9 +166,9 @@ ORDER BY (state = 'still failing') DESC, ended - top.began DESC, failed DESC, to
 
 	"failures": `SELECT ` + healthReason + ` AS error, count(*) AS checks,
        count(DISTINCT target_addr) AS targets, count(DISTINCT ip_address) AS nodes,
-       mode(target_group_id) AS target_group,
-       mode(target_addr) AS target,
-       mode(` + healthCode + `) AS rcode,
+       mode(target_group_id ORDER BY target_group_id) AS target_group,
+       mode(target_addr ORDER BY target_addr) AS target,
+       mode(` + healthCode + ` ORDER BY ` + healthCode + `) AS rcode,
        strftime(min(time), '%b %d %H:%M') AS first_seen,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
@@ -180,7 +180,7 @@ LIMIT 15`,
 	"targets": `WITH ` + healthNow + `, g AS (
   SELECT ` + healthLB + ` AS lb, ` + healthGroup + ` AS tg, ` + healthTarget + ` AS target, count(*) AS checks,
          count(*) FILTER (WHERE ` + healthFailed + `) AS failed,
-         mode(` + healthReason + `) AS error,
+         mode(` + healthReason + ` ORDER BY ` + healthReason + `) AS error,
          round(quantile_cont(` + healthMS + `, 0.95), 1) AS p95_ms,
          max(time) FILTER (WHERE ` + healthFailed + `) AS last_failed
   FROM {t}
@@ -216,7 +216,7 @@ LIMIT 15`,
   SELECT ` + healthLB + ` AS lb, ` + healthGroup + ` AS target_group, count(*) AS checks,
          count(*) FILTER (WHERE ` + healthFailed + `) AS failed,
          round(100.0 * count(*) FILTER (WHERE ` + healthFailed + `) / count(*), 1) AS "failed %",
-         mode(` + healthReason + `) AS error,
+         mode(` + healthReason + ` ORDER BY ` + healthReason + `) AS error,
          count(DISTINCT target_addr) AS targets,
          count(DISTINCT target_addr) FILTER (WHERE ` + healthFailed + `) AS failed_targets,
          round(quantile_cont(` + healthMS + `, 0.95), 1) AS p95_ms
@@ -233,7 +233,7 @@ LIMIT 15`,
        count(*) FILTER (WHERE ` + healthFailed + `) AS failed,
        round(100.0 * count(*) FILTER (WHERE ` + healthFailed + `) / count(*), 1) AS "failed %",
        count(DISTINCT target_addr) FILTER (WHERE ` + healthFailed + `) AS failed_targets,
-       mode(` + healthReason + `) AS error,
+       mode(` + healthReason + ` ORDER BY ` + healthReason + `) AS error,
        round(quantile_cont(` + healthMS + `, 0.95), 1) AS p95_ms
 FROM {t}
 WHERE {where}
@@ -254,7 +254,7 @@ LIMIT 15`,
        target_addr AS target, target_group_id AS target_group, ip_address AS node, round(latency * 1000, 1) AS ms, "type" AS protocol
 FROM {t}
 WHERE {where}{latest}
-ORDER BY time DESC
+ORDER BY time DESC, target_group, target, node
 LIMIT 50`,
 }
 

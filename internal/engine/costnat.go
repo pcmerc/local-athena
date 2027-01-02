@@ -152,7 +152,7 @@ var natQuery = `WITH ` + natLines + `, gateways AS (
 )
 SELECT kept.nat, whole.regional, whole.zones, whole.own, whole.named, whole.unnamed, whole.sent, whole.back,
        checks.zoned, checks.directed, checks.missed,
-       mode(kept.region), kept.hour, sum(kept.bytes)::BIGINT, sum(kept.crossed)::BIGINT, sum(kept.flows)::BIGINT
+       mode(kept.region ORDER BY kept.region), kept.hour, sum(kept.bytes)::BIGINT, sum(kept.crossed)::BIGINT, sum(kept.flows)::BIGINT
 FROM kept JOIN whole ON whole.nat = kept.nat CROSS JOIN checks
 GROUP BY ALL
 ORDER BY 1, kept.hour`

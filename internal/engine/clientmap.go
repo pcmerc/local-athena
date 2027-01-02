@@ -69,6 +69,10 @@ type ClientMap struct {
 	Addresses     *DashboardPanel `json:"addresses,omitempty"`
 	MoreAddresses int64           `json:"more_addresses,omitempty"`
 
+	// RuleTable is the log what a rule on a country would match is counted
+	// in (CountryRule), "" for none.
+	RuleTable string `json:"rule_table,omitempty"`
+
 	Note        string  `json:"note,omitempty"`
 	Attribution string  `json:"attribution,omitempty"`
 	ElapsedMS   float64 `json:"elapsed_ms"`
@@ -206,6 +210,9 @@ func (e *Engine) ClientMap(ctx context.Context, req MapRequest) (*ClientMap, err
 	out.DataFrom, out.DataTo = sc.dataFrom.Format(time.RFC3339), sc.dataTo.Format(time.RFC3339)
 	out.Compare, out.CompareNote = mode, note
 	out.CompareFrom, out.CompareTo = m.prevFrom.UTC().Format(time.RFC3339), m.prevTo.UTC().Format(time.RFC3339)
+	if t := e.countryRuleTable(named); t != nil {
+		out.RuleTable = t.name
+	}
 	if e.geoDB() != nil {
 		out.Attribution = geoip.Attribution
 	}
@@ -454,7 +461,7 @@ c AS MATERIALIZED (
 )`)
 		s.measures = []mapMeasure{{name: bad.unit, agg: "sum(n)", more: mapMoreRows}, clients, {name: mapBad(bad.name), agg: "sum(n_bad)", more: mapMoreRows}, last}
 		if l.Source == "waf" {
-			s.measures = []mapMeasure{{name: "blocked", agg: "sum(n)", more: mapMoreRows}, clients, {name: "rule", agg: "arg_max(rule, n)", only: true}, last}
+			s.measures = []mapMeasure{{name: "blocked", agg: "sum(n)", more: mapMoreRows}, clients, {name: "rule", agg: "arg_max(rule, (n, rule))", only: true}, last}
 		}
 	}
 	return s

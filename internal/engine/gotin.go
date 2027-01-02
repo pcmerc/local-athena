@@ -51,7 +51,7 @@ var homeSQL = `home AS MATERIALIZED (
   WHERE time >= {from} - INTERVAL 1 DAY AND time < {to} AND {bytes} > 0 AND {status} BETWEEN 200 AND 299
     AND split_part(CAST({raw_path} AS VARCHAR), '?', 1) IN ('/', '/index.html')
   GROUP BY 1
-  ORDER BY count(*) DESC
+  ORDER BY count(*) DESC, size
   LIMIT ` + strconv.Itoa(homeSizes) + `
 )`
 

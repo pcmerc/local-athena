@@ -87,9 +87,9 @@ ORDER BY bucket`,
 
 	"failures": `SELECT {conn_error} AS error, count(*) AS connections,
        count(DISTINCT client_ip) AS clients,
-       mode(client_ip) AS top_client,
-       mode(` + connCert + `) AS top_certificate,
-       mode(listener_port) AS port,
+       mode(client_ip ORDER BY client_ip) AS top_client,
+       mode(` + connCert + ` ORDER BY ` + connCert + `) AS top_certificate,
+       mode(listener_port ORDER BY listener_port) AS port,
        strftime(min(time), '%b %d %H:%M') AS first_seen,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
@@ -108,7 +108,7 @@ LIMIT 15`,
             ELSE 'ok' END AS note,
        count(*) AS connections,
        count(*) FILTER (WHERE {conn_outcome} = 'failed') AS failed,
-       mode({conn_error}) AS error,
+       mode({conn_error} ORDER BY {conn_error}) AS error,
        count(DISTINCT client_ip) AS clients,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
@@ -135,10 +135,10 @@ LIMIT 15`,
 
 	"clients": `SELECT client_ip, count(*) AS connections,
        count(*) FILTER (WHERE {conn_outcome} = 'failed') AS failed,
-       mode({conn_error}) AS error,
+       mode({conn_error} ORDER BY {conn_error}) AS error,
        count(*) FILTER (WHERE tls_protocol ` + oldTLS + `) AS old_tls,
        string_agg(DISTINCT tls_protocol, ', ' ORDER BY tls_protocol) AS tls_version,
-       mode(` + connCert + `) AS top_certificate,
+       mode(` + connCert + ` ORDER BY ` + connCert + `) AS top_certificate,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
 WHERE {where}
@@ -151,7 +151,7 @@ LIMIT 15`,
        ` + connCert + ` AS certificate, leaf_client_cert_not_after AS expires
 FROM {t}
 WHERE {where}{latest}
-ORDER BY time DESC
+ORDER BY time DESC, client_ip, client_port
 LIMIT 50`,
 }
 

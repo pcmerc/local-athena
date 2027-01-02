@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +65,44 @@ func (sc *dashScope) panelVars() *strings.Replacer {
 		"{table}", sc.tbl.name,
 		"{bucket}", fmt.Sprintf("INTERVAL %d SECOND", bucketFor(sc.to.Sub(sc.from))),
 	)
+}
+
+// placeholder finds those in a query.
+var placeholder = regexp.MustCompile(`\{(?:from|to|filter|table|bucket)\}`)
+
+// FilledIn is what the dashboard put in place of a query's placeholders.
+type FilledIn struct {
+	SQL   string   `json:"sql"`  // as run
+	Uses  []string `json:"uses"` // the placeholders it had, each once
+	Table string   `json:"table"`
+	From  string   `json:"from"`
+	To    string   `json:"to"`
+	// BucketSeconds is how long {bucket} is.
+	BucketSeconds int `json:"bucket_seconds"`
+	// Filters is how many conditions {filter} stands for.
+	Filters int `json:"filters"`
+}
+
+// FillIn puts the dashboard request's range, filters and table in place of
+// the placeholders in query, as Panels does for a pinned one: so a query
+// does in the SQL editor what it does on the dashboard. nil for a query that
+// has none.
+func (e *Engine) FillIn(ctx context.Context, query string, req DashboardRequest) (*FilledIn, error) {
+	uses := placeholder.FindAllString(query, -1)
+	if len(uses) == 0 {
+		return nil, nil
+	}
+	slices.Sort(uses)
+	uses = slices.Compact(uses)
+	sc, err := e.scope(ctx, req)
+	if errors.Is(err, ErrNoDashboard) {
+		return nil, fmt.Errorf("the query has %s in it, which the dashboard's range and filters go in place of, and none of these logs has a dashboard: put a time, a condition or a table there", strings.Join(uses, ", "))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the query has %s in it, which the dashboard fills in: %w", strings.Join(uses, ", "), err)
+	}
+	return &FilledIn{SQL: sc.panelVars().Replace(query), Uses: uses, Table: sc.tbl.name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339),
+		BucketSeconds: bucketFor(sc.to.Sub(sc.from)), Filters: len(sc.conds)}, nil
 }
 
 // Panels runs pinned queries over the dashboard request's table, range and

@@ -253,7 +253,7 @@ ORDER BY p95_s DESC
 LIMIT 25;`},
 			{"Errors by edge location", `SELECT location, count(*) AS requests,
        count(*) FILTER (WHERE status >= 500) AS errors_5xx,
-       mode(x_edge_detailed_result_type) FILTER (WHERE status >= 500) AS usual_error
+       mode(x_edge_detailed_result_type ORDER BY x_edge_detailed_result_type) FILTER (WHERE status >= 500) AS usual_error
 FROM {table}
 GROUP BY location
 ORDER BY errors_5xx DESC

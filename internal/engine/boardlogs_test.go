@@ -496,8 +496,28 @@ func TestCloudWatchLanguages(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeGz(t, filepath.Join(dir, "2026/12/21", logformat.ChunkName(t0, "p1", 1, logformat.CloudWatch)), lines...)
-	for _, o := range []Options{{Source: dir}, {Source: dir, Hide: hideFile(t, nil, "strict messages")}} {
+	for i, o := range []Options{{Source: dir}, {Source: dir, Hide: hideFile(t, nil, "strict messages")}, {Source: dir, Lazy: true}, {Source: dir}, {Source: dir, Hide: hideFile(t, nil, "strict messages")}} {
 		e := load(t, o)
+		if i > 2 {
+			// A table of a version without the column, whose files are gone.
+			files, err := filepath.Glob(filepath.Join(dir, "2026/12/21/*"))
+			if err != nil || len(files) != 1 {
+				t.Fatal(files, err)
+			}
+			tx, err := e.db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec("ALTER TABLE cloudwatch_logs DROP COLUMN kind"); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.carry(context.Background(), tx, logformat.CloudWatch, "cloudwatch_logs", []fileInfo{{path: files[0]}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		rows, err := e.db.Query("SELECT log_stream, " + cwKind + ", coalesce(level, ''), " + cwPattern + ", message FROM cloudwatch_logs")
 		if err != nil {
 			t.Fatal(err)

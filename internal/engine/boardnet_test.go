@@ -189,7 +189,8 @@ func TestNetBoards(t *testing.T) {
 		{"dests", "dest name alerts flows mb", "198.51.100.9 c2.exfil.example.net 4 0 <nil>, 192.0.2.80 <nil> 0 2 1"},
 		{"names", "host alerts blocked", "c2.exfil.example.net 3 3, updates.example.org 1 0"},
 		{"ports", "port protocol events alerts", "443 TCP 5 4, 5432 TCP 1 0"},
-		{"requests", "action client_ip port name", "blocked 10.0.3.99 443 c2.exfil.example.net, blocked 10.0.3.99 443 c2.exfil.example.net, blocked 10.0.3.99 443 c2.exfil.example.net, allowed 10.0.2.16 443 updates.example.org"},
+		// The newest first, and the two of the same second by address.
+		{"requests", "action client_ip port name", "blocked 10.0.3.99 443 c2.exfil.example.net, blocked 10.0.3.99 443 c2.exfil.example.net, allowed 10.0.2.16 443 updates.example.org, blocked 10.0.3.99 443 c2.exfil.example.net"},
 	} {
 		if got := rows(d, c.panel, strings.Fields(c.cols)...); got != c.want {
 			t.Errorf("netfw %s: %s, want %s", c.panel, got, c.want)

@@ -531,6 +531,51 @@ func TestSavedQueriesAPI(t *testing.T) {
 	}
 }
 
+// A query with a pinned one's placeholders runs in the editor too, over the
+// range and filters of the dashboard the page sends along.
+func TestQueryFilledIn(t *testing.T) {
+	s, ts := setup(t)
+	ask := func(sql, dash string) map[string]any {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"sql": sql, "dashboard": json.RawMessage(dash)})
+		code, out := do(t, ts, "POST", "/api/query", s.Token, string(body))
+		if code != 200 {
+			t.Fatalf("%s: %d %v", sql, code, out)
+		}
+		return out
+	}
+	all := ask("SELECT count(*) AS n FROM {table} WHERE time >= {from} AND time < {to} AND {filter}", `{"last":-1}`)
+	f := all["filled"].(map[string]any)
+	if fmt.Sprint(f["uses"]) != "[{filter} {from} {table} {to}]" || f["table"] != "alb_logs" || f["filters"] != 0.0 || !strings.Contains(f["sql"].(string), "FROM alb_logs WHERE time >= TIMESTAMP '") {
+		t.Errorf("filled in: %v", f)
+	}
+	n := all["rows"].([]any)[0].([]any)[0].(float64)
+	if got := ask("SELECT count(*) FROM alb_logs", `{}`); got["filled"] != nil || got["rows"].([]any)[0].([]any)[0] != n || n == 0 {
+		t.Errorf("%v of the dashboard's %v rows: %v", got["rows"], n, got["filled"])
+	}
+	bad := ask("SELECT count(*) FROM alb_logs WHERE {filter}", `{"last":-1,"filter":{"status":"5xx"}}`)
+	if f = bad["filled"].(map[string]any); f["filters"] != 1.0 || !strings.Contains(f["sql"].(string), "BETWEEN 500 AND 599") || bad["rows"].([]any)[0].([]any)[0].(float64) >= n {
+		t.Errorf("with a filter: %v %v", bad["rows"], f)
+	}
+	// What Athena would read is of the query as it ran: some days of it.
+	if bad["athena"] == nil || ask("SELECT time_bucket({bucket}, time) AS t, count(*) FROM alb_logs GROUP BY 1", `{"last":-1}`)["athena"] == nil {
+		t.Error("no cost on Athena")
+	}
+	// A filter is a value, whatever is in it.
+	if f = ask("SELECT count(*) FROM alb_logs WHERE {filter}", `{"last":-1,"filter":{"path":"/x' OR 1=1 --"}}`); f["rows"].([]any)[0].([]any)[0] != 0.0 {
+		t.Errorf("a filter with a quote in it: %v", f)
+	}
+	for body, want := range map[string]string{
+		`{"sql":"SELECT {from}","dashboard":{"table":"nope"}}`:                  "the query has {from} in it, which the dashboard fills in",
+		`{"sql":"SELECT {from}","dashboard":{"from":"yesterday","to":"today"}}`: "the query has {from} in it",
+		`{"sql":"SELECT {when}"}`:                                               "syntax error",
+	} {
+		if code, out := do(t, ts, "POST", "/api/query", s.Token, body); code != 400 || !strings.Contains(out["error"].(string), want) {
+			t.Errorf("%s: %d %v", body, code, out)
+		}
+	}
+}
+
 func TestPanelsAPI(t *testing.T) {
 	s, ts := setup(t)
 	if code, _ := do(t, ts, "POST", "/api/panels", "", `{}`); code != 403 {

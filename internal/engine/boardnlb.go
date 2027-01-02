@@ -158,7 +158,7 @@ LIMIT 15`,
        coalesce(domain_name, '-') AS host,
        count(*) AS connections,
        count(DISTINCT client_ip) AS clients,
-       mode(CAST(client_ip AS VARCHAR)) AS top_client,
+       mode(CAST(client_ip AS VARCHAR) ORDER BY CAST(client_ip AS VARCHAR)) AS top_client,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
 WHERE {where} AND {outcome} <> 'completed'
@@ -170,7 +170,7 @@ LIMIT 15`,
        count(*) FILTER (WHERE {outcome} = 'failed') AS failed,
        count(*) FILTER (WHERE {outcome} = 'alert') AS alerts,
        round(sum({bytes}) / 1e6, 1) AS mb,
-       mode(domain_name) AS top_host,
+       mode(domain_name ORDER BY domain_name) AS top_host,
        string_agg(DISTINCT {nlb_tls}, ', ' ORDER BY {nlb_tls}) AS tls_version,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
@@ -186,7 +186,7 @@ LIMIT 15`,
        received_bytes, sent_bytes, listener_id AS listener
 FROM {t}
 WHERE {where}{latest}
-ORDER BY time DESC
+ORDER BY time DESC, client_ip, client_port
 LIMIT 50`,
 }
 

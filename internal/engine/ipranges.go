@@ -221,7 +221,7 @@ SELECT fake_bot(user_agent, client_ip) AS says_it_is, client_ip, %[5]srequests,
        first_seen, last_seen, user_agent
 FROM c
 WHERE fake_bot(user_agent, client_ip) IS NOT NULL
-ORDER BY requests DESC
+ORDER BY requests DESC, client_ip, user_agent
 LIMIT 100;`, d.Client, d.UserAgent, t.name, alb.SQLString(ipranges.ClaimPattern), cloudCol)})
 	}
 	if e.clouds() {
@@ -235,7 +235,7 @@ SELECT coalesce(ip_cloud(ip), 'not a listed cloud address') AS cloud,
        sum(n) AS requests, count(*) AS clients, sum(n4) AS "4xx"
 FROM c
 GROUP BY 1
-ORDER BY requests DESC
+ORDER BY requests DESC, cloud
 LIMIT 25;`, d.Client, d.Status, t.name)})
 	}
 	return out

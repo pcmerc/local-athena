@@ -70,6 +70,10 @@ type boardAlerts struct {
 
 const boardWho = "coalesce(CAST(%s AS VARCHAR), '-')"
 
+// modeSQL is the most common value of x; of several as common, the first in
+// order, and not whichever DuckDB's threads came to first.
+func modeSQL(x string) string { return "mode(" + x + " ORDER BY " + x + ")" }
+
 var boardRules = map[string]*boardAlerts{
 	"waf": {name: "AWS WAF", unit: "requests", metrics: []boardMetric{
 		{key: "blocked", cond: "action = 'BLOCK'", one: "blocked request", many: "blocked requests", who: "terminatingruleid", byRule: true},
@@ -455,7 +459,7 @@ func (e *Engine) boardStats(ctx context.Context, t *tableSet, r AlertRule) (wind
 	of, hits := r.boardCols()
 	who := "NULL"
 	if m := b.metric(r.Metric); m != nil && m.who != "" {
-		who = "mode(" + fmt.Sprintf(boardWho, m.who) + ") FILTER (WHERE " + boardBase(r.Kind) + " AND (" + m.cond + "))"
+		who = modeSQL(fmt.Sprintf(boardWho, m.who)) + " FILTER (WHERE " + boardBase(r.Kind) + " AND (" + m.cond + "))"
 	}
 	lat := "CAST(NULL AS DOUBLE)"
 	if b.lat != "" {
@@ -585,8 +589,8 @@ func findingsSQL(kind, t, where, cols, group string) string {
   FROM {t}
   WHERE {where}
 )
-SELECT {cols}finding, coalesce(event, ''), actor, count(*) AS calls, coalesce(mode(src), ''),
-       any_value(resource ORDER BY time), any_value(on_user ORDER BY time), '' AS id, false AS outward
+SELECT {cols}finding, coalesce(event, ''), actor, count(*) AS calls, coalesce(mode(src ORDER BY src), ''),
+       any_value(resource ORDER BY time, resource), any_value(on_user ORDER BY time, on_user), '' AS id, false AS outward
 FROM f
 WHERE ` + trailTold + `
 GROUP BY {group}finding, event, actor
@@ -733,7 +737,7 @@ func (e *Engine) errorsOf(ctx context.Context, t string, from, to time.Time, fre
 	}
 	q := strings.NewReplacer("{pattern}", cwPattern, "{error}", cwIsError, "{t}", t, "{from}", tsLiteral(from), "{to}", tsLiteral(to), "{and}", and, "{own}", ownAnd).Replace(
 		`WITH cur AS (
-  SELECT {pattern} AS pattern, count(*) AS events, coalesce(mode(log_group), '') AS log_group
+  SELECT {pattern} AS pattern, count(*) AS events, coalesce(mode(log_group ORDER BY log_group), '') AS log_group
   FROM {t}
   WHERE time >= {from} AND time < {to} AND {error}{and}
   GROUP BY 1
@@ -1000,7 +1004,7 @@ func (b *btRun) replayBoardFresh(ctx context.Context, r AlertRule, res *Backtest
 ), w AS (
   SELECT pattern, {bucket} AS win FROM f
 )
-SELECT win, pattern, count(*) AS events, coalesce(mode(log_group), '')
+SELECT win, pattern, count(*) AS events, coalesce(mode(log_group ORDER BY log_group), '')
 FROM r JOIN w USING (pattern)
 WHERE r.time < win + INTERVAL '{secs} seconds'
 GROUP BY win, pattern
