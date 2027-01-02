@@ -22,6 +22,7 @@ import (
 type TakenOver struct {
 	Events, Silences, Closed int
 	Blocked                  int // addresses on the block list that is kept
+	Watched                  int // and the watched records kept with it
 	// Problem is why some of it stays in plain text, or "".
 	Problem string
 }

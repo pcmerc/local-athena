@@ -96,6 +96,30 @@ const (
 	usualAt    = 14*time.Hour + 5*time.Minute
 )
 
+// A third, in logs of manyFrom days or more, opens a few customers' records
+// a day from home, and on the last one manyOpened within two hours
+// (cloudwatch manyrecords, which takes as many days to know what is usual).
+const (
+	manyUser   = "rita.valdez"
+	manyHomeIP = "3.88.14.92"
+	manyAt     = 13*time.Hour + 10*time.Minute
+	manyFrom   = 6
+	manyOpened = 64
+)
+
+// manyReads are the records manyUser opens on the day: customers picked
+// anywhere, and never the same one twice on a day.
+func manyReads(day time.Time, last bool) (reqs []req) {
+	n, pause := 4+day.YearDay()*5%4, 9*time.Minute
+	if last {
+		n, pause = manyOpened, 110*time.Second
+	}
+	for i := range n {
+		reqs = append(reqs, req{at: day.Add(manyAt + time.Duration(i+1)*pause), client: manyHomeIP, verb: "GET", path: fmt.Sprintf("/customers/%d", 20500+(day.YearDay()*61+i*137)%4000), agent: agents[0], status: "200"})
+	}
+	return reqs
+}
+
 // signIn is a user who signs in and goes on for a while: n lines.
 func signIn(at time.Time, user, client, agent string, n int) (evs []cwLine) {
 	more := worked
@@ -142,7 +166,7 @@ func recordReads(day time.Time, last bool) (reqs []req) {
 // say nothing of; and on the last day who tried to: an office, and the logins
 // among the requests of suspicious, which are the same ones here as in the
 // load balancer's log.
-func writePortal(dir string, day time.Time, seq int, seed int64, last bool) (string, error) {
+func writePortal(dir string, day time.Time, seq int, seed int64, days int, last bool) (string, error) {
 	var evs []cwLine
 	if last {
 		evs = append(officeLogins(day), triedLogins(suspicious(rand.New(rand.NewSource(seed+2)), day))...)
@@ -151,6 +175,9 @@ func writePortal(dir string, day time.Time, seq int, seed int64, last bool) (str
 		evs = append(evs, signIn(day.Add(phoneAt), phoneUser, phoneIP, agents[2], 2)...)
 	} else {
 		evs = append(signIn(day.Add(usualAt), tripUser, tripHomeIP, agents[1], 4), signIn(day.Add(usualAt+17*time.Minute), phoneUser, phoneIP, agents[1], 3)...)
+	}
+	if days >= manyFrom {
+		evs = append(evs, signIn(day.Add(manyAt), manyUser, manyHomeIP, agents[0], 3)...)
 	}
 	sort.SliceStable(evs, func(a, b int) bool { return evs[a].at.Before(evs[b].at) })
 	start := evs[0].at.Truncate(time.Hour)

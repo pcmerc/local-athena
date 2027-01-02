@@ -37,6 +37,9 @@ const (
 // browser takes many of them, and none is a record.
 const staticFiles = `\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|avif|bmp|woff2?|ttf|otf|eot|ts|m4s|m3u8|webmanifest)$|(^|/)(robots\.txt|favicon\.ico)$`
 
+// documentFiles matches the end of a document's name.
+const documentFiles = `\.(pdf|docx?|xlsx?|csv|tsv|pptx?|rtf|txt|odt|ods|zip|dcm|tiff?|edf|hl7)`
+
 // pagedShape matches the kinds of path with a number that is no record:
 // the pages of a list.
 const pagedShape = `/(p|page|pages|offset)/\{n\}`
@@ -58,6 +61,8 @@ type takingOpts struct {
 	code string
 	// method is SQL for a request's method, "" where the log has none.
 	method string
+	// files: a document is a record too, whatever its name.
+	files bool
 }
 
 func (e *Engine) takingOpts(t *tableSet, allow *allowlist.List) takingOpts {
@@ -119,6 +124,9 @@ func (o takingOpts) mayBeRecord() string {
 	hasID := "regexp_matches(coalesce(CAST({raw_path} AS VARCHAR), ''), '[0-9]')"
 	if o.routed {
 		hasID = "true" // a route's {name} can be a word
+	}
+	if o.files {
+		hasID += " OR regexp_matches(coalesce(CAST({raw_path} AS VARCHAR), ''), " + alb.SQLString(`(?i)`+documentFiles+`(\?|$)`) + ")"
 	}
 	return "(" + o.code + " IS NOT NULL OR " + hasID + " OR regexp_matches(coalesce(CAST({url} AS VARCHAR), ''), '(?i)(id|mrn)=[0-9a-f]'))" +
 		"\n    AND NOT regexp_matches(lower(coalesce(CAST({raw_path} AS VARCHAR), '')), " + alb.SQLString(staticFiles) + ")\n    AND " + o.takes()

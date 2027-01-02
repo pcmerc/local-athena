@@ -92,6 +92,7 @@ Usage:
   local-athena block <source> [flags]                 files that block suspicious clients, port scanners and bots with AWS WAF, Network Firewall and network ACLs
   local-athena trace <source> --id ID [flags]         follow one request through every log, printed or saved as a report
   local-athena opened <source> [--path PATH] [flags]  which users and addresses asked for a record, such as a patient's page, and when
+  local-athena watch [add | remove] <source>...       records to be told about when somebody opens one, such as a well-known patient's page
   local-athena notify-test <destination>...          send a test message to --notify destinations
   local-athena geoip download                         fetch free GeoIP databases
   local-athena ipranges download [LISTS]...           fetch crawler and cloud IP ranges, and known-bad and Tor exit lists
@@ -276,6 +277,7 @@ type cli struct {
 	report    bool // the report command: write the web UI's incident report, then exit
 	trace     bool // the trace command: follow one request through the logs, then exit
 	opened    bool // the opened command: who asked for a record, then exit
+	watch     bool // the watch command: list, add or remove watched records, then exit
 	compare   bool // the compare command: the logs before and after a moment, then exit
 	digestNow bool // the digest command: print the summary of a day, then exit
 	abuse     bool // the abuse command: write a report on an address, then exit
@@ -292,6 +294,10 @@ type cli struct {
 	reportCompare, reportExplain, reportAs                                 string
 	traceID, traceTime, traceClient                                        string
 	recordPath                                                             string // --path of opened: it can be personal data
+	recordUser                                                             string // --user of opened
+	recordNumber                                                           int    // --watched of opened, --number of watch remove
+	recordNote                                                             string // --note of watch add
+	watchDo                                                                string // "" (list them), "add" or "remove"
 	abuseNetwork, abuseSent, abuseList                                     bool
 	blockScanners, blockReported, blockBots                                bool
 	blockPrints                                                            listFlag
@@ -376,7 +382,7 @@ type cli struct {
 // command is whether this run is one of the commands that do one thing and
 // exit, rather than the web UI or the terminal.
 func (c cli) command() bool {
-	return c.check || c.backtest || c.export || c.suggest || c.hide || c.replay || c.cost || c.report || c.trace || c.opened || c.compare || c.digestNow || c.findings || c.abuse || c.block
+	return c.check || c.backtest || c.export || c.suggest || c.hide || c.replay || c.cost || c.report || c.trace || c.opened || c.watch || c.compare || c.digestNow || c.findings || c.abuse || c.block
 }
 
 // once is whether this run only reads the logs: it can work beside another
@@ -433,7 +439,7 @@ func (c *cli) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.followEvery, "follow-every", time.Minute, "how often --follow checks, e.g. 30s or 5m (at least 10s)")
 
 	fs.DurationVar(&c.alertQuiet, "alert-quiet", 5*time.Minute, "with --alert: how long an alert must stay clear to be resolved; one back sooner is the same alert (0 to resolve at once)")
-	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), security (every rule below that tells of an attacker, a bot or stolen data, or of a rule of AWS WAF or Cloudflare that turns real visitors away, on whatever logs there are, but those that need a setting or a list that isn't there; it says which; leave some out with a minus: security,-bulk,-vpc scans,-netfw; one given besides is used instead of its own: security,walking/6h), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), exposed (each file or page only scanners ask for, such as /.env, that was answered 2xx in the newest 15 minutes), attacks (each client whose attack was answered 2xx in the newest 15 minutes), guessed (each login that worked after 10 or more failed, in the newest hour), walking (each client that opens one record after another, such as /patients/1, /patients/2, in the newest hour), bulk (each client that takes 10 times the data or files a busy one does, in the newest hour), traps (each client that asks for one of --trap-paths, in the newest 15 minutes), steady (each client that opens page after page at an even pace for hours, in the newest 6 hours), groups (clients in one network, or with one user agent, that do together what is too little to flag of one, in the newest 6 hours), smuggling (each client whose requests an ALB marked as crafted to confuse the server behind it, in the newest 15 minutes), mistaken (each rule of Cloudflare's that turned away people who look like real visitors, in the newest 6 hours), rotating (each bot that changes address, told by the TLS fingerprint Cloudflare logs of its clients where it has Bot Management, in the newest hour), repeat (each client flagged for something serious in the newest hour that was on 2 or more of the 29 days before too), cameback (each address an abuse report was sent about, or noted as sent, that attacked again in the newest hour), blocklist (each address on the block list that --blocklist names, or Check a block… keeps, that still gets in, in the newest hour), blockedcountries (each country that the rule --country-rule gives, or Check a block… keeps, blocks and that still gets in, in the newest hour), turnedaway (each user that an application's log names whom that rule may have turned away: in from there in the month before, and then somebody at that address was stopped, in the newest hour), countries (each country not in --countries that was given something, in the newest hour; countries:logins for those someone logged in from), newcountries (each country that sent nothing in the week before, or 3 times as much as in any hour of it, 50 more requests at least, in the newest hour; with local-athena geoip download), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), unhidden (what looks like personal data in the newest 15 minutes of any of the logs, a patient's name or record number say, and no pattern of --hide-paths hides: it says what kind, in which column and on how many lines, and never what), cost>2/h (a load balancer, distribution, API, transit gateway or other line of the cost estimate over $2 an hour, over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, guardduty, cloudwatch, waf, vpc, tgw, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'guardduty findings' (each new finding of Amazon GuardDuty of medium severity and above), 'securityhub findings' (each new finding of AWS Security Hub: threats, sensitive data in S3 files and exposures of medium severity and above, vulnerabilities and failed checks of high), 'guardduty high>0', 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch guessing' (each address, or user, that 10 or more logins failed for in the newest hour, by what an application's log says of its users' logins), 'cloudwatch guessed' (a login that worked after them), 'cloudwatch travel' (each user who was in from two countries in less time than it takes to fly; with local-athena geoip download), 'cloudwatch newlogins' (each user who was in from a country, or with a browser, that none of their earlier days in the logs had; 'cloudwatch newlogins:countries' for countries alone, which security turns on, and 'cloudwatch newlogins:browsers', without GeoIP data), 'cloudwatch newcountries' (each country that somebody was in from for the first time in 30 days, or far more people than before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'vpc knownbad>0' (connections your side opened to an address on a known-bad list; also tgw, netfw and resolver, with local-athena ipranges download known-bad), 'vpc scans' (each address turned away from 20 or more ports or addresses in the newest hour; 'vpc scans:inside' for your own servers alone; also tgw and netfw), 'resolver tunnels' (each domain with 20 or more long, random names looked up under it in the newest hour, as data sent out in DNS has), 'waf rotating' (each bot that changes address, told by the TLS fingerprint AWS WAF logs of its clients, in the newest hour), 'waf mistaken' (each AWS WAF rule that turned away people who look like real visitors, in the newest 6 hours), 'cloudtrail newplaces' (each user, role or root that calls AWS from a country or network they never did before, as a stolen access key is; 'cloudtrail newplaces:countries' for countries alone; with local-athena geoip download), 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); key=value before the rule watches that part of the logs alone: 'cloudwatch function=checkout errors>5%', 'group=app/web/50dc6c495c0c9188 5xx>1%' (one load balancer), 'vpc tag=web rejected>20%'; repeat it or separate rules with commas")
+	fs.Var(&c.alerts, "alert", "with --follow or check: a `rule` to watch, such as 5xx>2%, p95>800ms/10m, requests<100/10m, stale>20m (no new logs for 20 minutes), logins>50/5m (failed logins), security (every rule below that tells of an attacker, a bot or stolen data, or of a rule of AWS WAF or Cloudflare that turns real visitors away, on whatever logs there are, but those that need a setting or a list that isn't there; it says which; leave some out with a minus: security,-bulk,-vpc scans,-netfw; one given besides is used instead of its own: security,walking/6h), suspects (each new scanner, prober, attacker or fake crawler in the newest 15 minutes), exposed (each file or page only scanners ask for, such as /.env, that was answered 2xx in the newest 15 minutes), attacks (each client whose attack was answered 2xx in the newest 15 minutes), guessed (each login that worked after 10 or more failed, in the newest hour), walking (each client that opens one record after another, such as /patients/1, /patients/2, in the newest hour), bulk (each client that takes 10 times the data or files a busy one does, in the newest hour), traps (each client that asks for one of --trap-paths, in the newest 15 minutes), steady (each client that opens page after page at an even pace for hours, in the newest 6 hours), groups (clients in one network, or with one user agent, that do together what is too little to flag of one, in the newest 6 hours), smuggling (each client whose requests an ALB marked as crafted to confuse the server behind it, in the newest 15 minutes), mistaken (each rule of Cloudflare's that turned away people who look like real visitors, in the newest 6 hours), rotating (each bot that changes address, told by the TLS fingerprint Cloudflare logs of its clients where it has Bot Management, in the newest hour), repeat (each client flagged for something serious in the newest hour that was on 2 or more of the 29 days before too), cameback (each address an abuse report was sent about, or noted as sent, that attacked again in the newest hour), blocklist (each address on the block list that --blocklist names, or Check a block… keeps, that still gets in, in the newest hour), blockedcountries (each country that the rule --country-rule gives, or Check a block… keeps, blocks and that still gets in, in the newest hour), turnedaway (each user that an application's log names whom that rule may have turned away: in from there in the month before, and then somebody at that address was stopped, in the newest hour), watched (each user or client that opened one of the records local-athena watch or Who opened a record… on the page has watched, in the newest hour), countries (each country not in --countries that was given something, in the newest hour; countries:logins for those someone logged in from), newcountries (each country that sent nothing in the week before, or 3 times as much as in any hour of it, 50 more requests at least, in the newest hour; with local-athena geoip download), newpaths (each path answered in the newest 15 minutes that no earlier log line went to), unhidden (what looks like personal data in the newest 15 minutes of any of the logs, a patient's name or record number say, and no pattern of --hide-paths hides: it says what kind, in which column and on how many lines, and never what), cost>2/h (a load balancer, distribution, API, transit gateway or other line of the cost estimate over $2 an hour, over the newest hour of logs, at list prices or --alb-price and the like; cost>2/h/30m) or anomaly (the 5xx rate or p95 above its normal range for the time of day, or requests below it, for 15 minutes; anomaly:p95/30m); a route first watches its requests alone: '/checkout p95>500ms'; a kind of log first (cloudtrail, guardduty, cloudwatch, waf, vpc, tgw, netfw, resolver, nlb, alb-conn or alb-health) watches those logs: 'cloudtrail findings' (each new call worth a look), 'guardduty findings' (each new finding of Amazon GuardDuty of medium severity and above), 'securityhub findings' (each new finding of AWS Security Hub: threats, sensitive data in S3 files and exposures of medium severity and above, vulnerabilities and failed checks of high), 'guardduty high>0', 'cloudtrail denied>20', 'cloudwatch newerrors' (each error message not logged before), 'cloudwatch guessing' (each address, or user, that 10 or more logins failed for in the newest hour, by what an application's log says of its users' logins), 'cloudwatch guessed' (a login that worked after them), 'cloudwatch travel' (each user who was in from two countries in less time than it takes to fly; with local-athena geoip download), 'cloudwatch newlogins' (each user who was in from a country, or with a browser, that none of their earlier days in the logs had; 'cloudwatch newlogins:countries' for countries alone, which security turns on, and 'cloudwatch newlogins:browsers', without GeoIP data), 'cloudwatch manyrecords' (each user who opened 30 or more different records of one kind in a day, and 3 times as many as they usually do, by what the application's log says of who was where and what the request logs say was opened), 'cloudwatch newcountries' (each country that somebody was in from for the first time in 30 days, or far more people than before), 'cloudwatch errors>5%/1h', 'waf blocked>10%', 'vpc knownbad>0' (connections your side opened to an address on a known-bad list; also tgw, netfw and resolver, with local-athena ipranges download known-bad), 'vpc scans' (each address turned away from 20 or more ports or addresses in the newest hour; 'vpc scans:inside' for your own servers alone; also tgw and netfw), 'resolver tunnels' (each domain with 20 or more long, random names looked up under it in the newest hour, as data sent out in DNS has), 'waf rotating' (each bot that changes address, told by the TLS fingerprint AWS WAF logs of its clients, in the newest hour), 'waf mistaken' (each AWS WAF rule that turned away people who look like real visitors, in the newest 6 hours), 'cloudtrail newplaces' (each user, role or root that calls AWS from a country or network they never did before, as a stolen access key is; 'cloudtrail newplaces:countries' for countries alone; with local-athena geoip download), 'alb-conn failed>5%', 'alb-health failed>10%', 'cloudtrail anomaly' (more denied or failed calls than usual for the time of day; 'cloudtrail anomaly:denied' for one figure); key=value before the rule watches that part of the logs alone: 'cloudwatch function=checkout errors>5%', 'group=app/web/50dc6c495c0c9188 5xx>1%' (one load balancer), 'vpc tag=web rejected>20%'; repeat it or separate rules with commas")
 	fs.BoolVar(&c.alertCauses, "alert-causes", true, "with --alert, --slo or --digest: an alert on 5xx, 4xx or latency, and the digest, also say what is behind the failed or slow requests, when those logs are here too: the errors your applications logged for them in CloudWatch Logs (cut short, and what looks like a secret hidden), and the targets failing their health checks; --alert-causes=false leaves it out, here and in what --notify sends")
 	fs.Var(&c.maintenance, "maintenance", "with --alert or --slo: a `window` when alerts are silenced, still shown but not sent: Sun 02:00-04:00, Mon-Fri 22:00-06:00 Europe/Berlin (past midnight), daily 03:00-03:30, weekdays, weekends, or once: 2026-12-24 18:00-24:00; UTC unless a zone is named; repeat it or separate with commas")
 	fs.Var(&c.slos, "slo", "an `objective` to track: availability=99.9% (requests without a 5xx) or latency=p95<500ms, over 30 days or e.g. /7d, and with a route first for its requests alone: '/checkout latency=p95<500ms'; a kind of log first (nlb, alb-conn, alb-health, tgw, resolver, cloudtrail or cloudwatch) is an objective for those logs: 'nlb availability=99.9%' (TLS handshakes that succeed), 'cloudwatch availability=99%' (Lambda runs that don't fail), 'cloudwatch latency=p95<3s'; key=value before the objective makes it for that part of the logs alone: 'cloudwatch function=checkout availability=99%', 'group=app/web/50dc6c495c0c9188 availability=99.9%' (one load balancer); the dashboard shows the error budget left, and with --follow or check a fast or slow burn is an alert; repeat it or separate with commas")
@@ -620,6 +626,8 @@ func run(args []string) error {
 			return runMain(args[1:], "trace")
 		case "opened":
 			return runMain(args[1:], "opened")
+		case "watch":
+			return runMain(args[1:], "watch")
 		case "compare":
 			return runOrTwo(args[1:], "compare")
 		case "digest":
@@ -670,9 +678,9 @@ func runOrTwo(args []string, mode string) error {
 }
 
 // runMain runs local-athena in mode: "" (the UI or the terminal), "check",
-// "backtest", "export", "routes", "hide", "replay", "cost", "report", "trace", "opened", "compare", "digest", "findings", "abuse" or "block".
+// "backtest", "export", "routes", "hide", "replay", "cost", "report", "trace", "opened", "watch", "compare", "digest", "findings", "abuse" or "block".
 func runMain(args []string, mode string) error {
-	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", hide: mode == "hide", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", opened: mode == "opened", compare: mode == "compare", digestNow: mode == "digest", findings: mode == "findings", abuse: mode == "abuse", block: mode == "block"}
+	c := cli{check: mode == "check", backtest: mode == "backtest", export: mode == "export", suggest: mode == "routes", hide: mode == "hide", replay: mode == "replay", cost: mode == "cost", report: mode == "report", trace: mode == "trace", opened: mode == "opened", watch: mode == "watch", compare: mode == "compare", digestNow: mode == "digest", findings: mode == "findings", abuse: mode == "abuse", block: mode == "block"}
 	fs := flag.NewFlagSet("local-athena", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -749,6 +757,14 @@ func runMain(args []string, mode string) error {
 		}
 		c.openedFlags(fs)
 	}
+	if c.watch {
+		fs.Init("local-athena watch", flag.ContinueOnError)
+		fs.Usage = func() {
+			fmt.Fprint(fs.Output(), watchUsage)
+			printFlags(fs)
+		}
+		c.watchFlags(fs)
+	}
 	if c.compare {
 		fs.Init("local-athena compare", flag.ContinueOnError)
 		fs.Usage = func() {
@@ -814,6 +830,9 @@ func runMain(args []string, mode string) error {
 	}
 	if c.findings && len(pos) > 0 && (pos[0] == "close" || pos[0] == "reopen") { // a folder of that name is ./close
 		c.findingsDo, pos = pos[0], pos[1:]
+	}
+	if c.watch && len(pos) > 0 && (pos[0] == "add" || pos[0] == "remove") { // a folder of that name is ./add
+		c.watchDo, pos = pos[0], pos[1:]
 	}
 	if src := os.Getenv(envPrefix + "SOURCE"); len(pos) == 0 && src != "" {
 		// The Docker image's /data, unless sources are given.
@@ -950,6 +969,10 @@ func runMain(args []string, mode string) error {
 		}
 	case c.opened:
 		if err := checkOpened(&c, os.Stdin); err != nil {
+			return err
+		}
+	case c.watch:
+		if err := checkWatch(&c, os.Stdin); err != nil {
 			return err
 		}
 	case c.compare:
@@ -1146,6 +1169,9 @@ func runMain(args []string, mode string) error {
 		return err
 	}
 	opts.HideOff = opts.Hide == nil
+	if c.watch { // it needs no logs
+		return runWatch(os.Stdout, c, specs, ids, opts.Hide != nil && opts.Hide.Rules().Paths(), enc)
+	}
 	if c.words && (opts.Hide == nil || !opts.Hide.Rules().Messages) {
 		return errNotStrict
 	}
@@ -1338,7 +1364,8 @@ func runMain(args []string, mode string) error {
 	opts.SilencesPath = notes + ".silences.json"
 	// And the findings closed there, which every command leaves out.
 	opts.ClosedPath = notes + ".closed.json"
-	// And the block list that is watched, with since when each is on it.
+	// And the block list that is watched, with since when each is on it, and
+	// the watched records.
 	opts.BlockedPath = notes + ".blocklist.json"
 	if enc != nil {
 		cleanup, err := enc.apply(&opts, c.cacheDir)
@@ -1360,7 +1387,7 @@ func runMain(args []string, mode string) error {
 		eprintln("note: the notes on the timeline are encrypted, so this can't say whether the address was reported before: add --encrypt-cache for that")
 		opts.EventsRead = true // and one it sends isn't noted in plain text beside them
 	} else if !c.once() && (isFile(notes+".sealed") || isFile(notes+".silences.sealed") || isFile(notes+".closed.sealed") || isFile(notes+".blocklist.sealed")) {
-		eprintln("note: the events, notes, silences, closed findings and block list kept with --encrypt-cache are encrypted: this run, without it, doesn't have them. To have them in plain text for good: local-athena cache decrypt")
+		eprintln("note: the events, notes, silences, closed findings, block list and watched records kept with --encrypt-cache are encrypted: this run, without it, doesn't have them. To have them in plain text for good: local-athena cache decrypt")
 	}
 	if opts.BlockedSealed = enc == nil && isFile(notes+".blocklist.sealed"); opts.BlockedSealed && c.blocklist+c.countryRule+c.knownSets != "" {
 		flag := "--blocklist"
@@ -1395,7 +1422,7 @@ func runMain(args []string, mode string) error {
 			eprintln("note: the notes on the timeline are encrypted, so this can't say whether an address you reported attacked again: add --encrypt-cache for that")
 		}
 		if opts.BlockedSealed && c.digestNow {
-			eprintln("note: the block list or country rule that is watched is encrypted, so this can't say who still gets in: add --encrypt-cache for that")
+			eprintln("note: the block list, country rule or records that are watched are encrypted, so this can't say who still gets in, or opened one: add --encrypt-cache for that")
 		}
 	} else if c.command() || c.keepPreview {
 		// These report on stdout and leave no events behind.
@@ -1482,6 +1509,13 @@ func runMain(args []string, mode string) error {
 		rd, err := redact.Open(c.cacheDir)
 		if err != nil {
 			return fmt.Errorf("--redact: %w", err)
+		}
+		opts.Redactor = rd
+	} else if c.opened && redact.PersonRe.MatchString(strings.TrimSpace(c.recordUser)) {
+		// A label, from an alert: the key says whose it is.
+		rd, err := redact.Open(c.cacheDir)
+		if err != nil {
+			return fmt.Errorf("--user %s: %w", c.recordUser, err)
 		}
 		opts.Redactor = rd
 	}

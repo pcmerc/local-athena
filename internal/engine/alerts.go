@@ -161,7 +161,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if hint := boardRuleHint(s); hint != "" {
 			return AlertRule{}, fmt.Errorf("alert %q: %s", s, hint)
 		}
-		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, security (all the rules after it but newpaths, unhidden and anomaly), suspects, newpaths, walking, bulk, exposed, attacks, guessed, traps, steady, groups, smuggling, mistaken, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, newcountries, unhidden or anomaly", s)
+		return AlertRule{}, fmt.Errorf("alert %q: write it as 5xx>2%%, p95>800ms/10m, requests<100/10m, logins>50/5m, stale>20m, cost>2/h, security (all the rules after it but newpaths, unhidden and anomaly), suspects, newpaths, walking, bulk, exposed, attacks, guessed, traps, steady, groups, smuggling, mistaken, repeat, cameback, blocklist, blockedcountries, turnedaway, watched, countries, newcountries, unhidden or anomaly", s)
 	}
 	r := AlertRule{Metric: strings.ToLower(m[1]), Above: m[2] == ">", Window: defaultAlertWindow}
 	v, err := strconv.ParseFloat(m[3], 64)
@@ -209,7 +209,7 @@ func parseAlertRule(s string) (AlertRule, error) {
 		if hint := boardRuleHint(s); hint != "" {
 			return bad(hint)
 		}
-		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, security for all that tell of attackers and stolen data, suspects for new scanners, newpaths for new paths answered, walking for clients that open one record after another, bulk for ones that take far more than others, exposed for secret files and admin pages answered, attacks for attacks answered, guessed for logins that worked after many failed, traps for clients in a trap path, steady for ones that keep an even pace for hours, groups for ones acting together, smuggling for requests crafted to confuse a server, mistaken for rules of Cloudflare's that may turn real visitors away, repeat for clients flagged on earlier days that are back, cameback for addresses you reported that attack again, blocklist for addresses on your block list that still get in, blockedcountries for countries your rule blocks that still get in, turnedaway for users of yours that it turned away, countries for countries you don't serve, newcountries for ones that are new or send far more than before, unhidden for what looks like personal data and isn't hidden, and anomaly for figures outside the normal range)")
+		return bad("the metrics are 5xx, 4xx, p50, p95, p99, requests, logins (failed ones), stale and cost (an hour, cost>2/h) (and, on their own, security for all that tell of attackers and stolen data, suspects for new scanners, newpaths for new paths answered, walking for clients that open one record after another, bulk for ones that take far more than others, exposed for secret files and admin pages answered, attacks for attacks answered, guessed for logins that worked after many failed, traps for clients in a trap path, steady for ones that keep an even pace for hours, groups for ones acting together, smuggling for requests crafted to confuse a server, mistaken for rules of Cloudflare's that may turn real visitors away, repeat for clients flagged on earlier days that are back, cameback for addresses you reported that attack again, blocklist for addresses on your block list that still get in, blockedcountries for countries your rule blocks that still get in, turnedaway for users of yours that it turned away, watched for openings of the records you watch, countries for countries you don't serve, newcountries for ones that are new or send far more than before, unhidden for what looks like personal data and isn't hidden, and anomaly for figures outside the normal range)")
 	}
 	r.Threshold = v
 	if m[5] != "" {
@@ -567,7 +567,7 @@ func (r AlertRule) threshold() string {
 // the part of the logs it (or its objective) is for is, or where it fires
 // already, so that it can resolve.
 func (e *Engine) checkedOn(ctx context.Context, r AlertRule, t *tableSet) bool {
-	if e.ruleIn(ctx, r, t) && (r.Metric != "blocklist" || e.blockedOn(r, t)) && (!r.onRule() || e.ruleOn(r, t)) {
+	if e.ruleIn(ctx, r, t) && (r.Metric != "blocklist" || e.blockedOn(r, t)) && (!r.onRule() || e.ruleOn(r, t)) && (r.Metric != "watched" || e.watchedOn(r)) {
 		return true
 	}
 	e.alertMu.Lock()

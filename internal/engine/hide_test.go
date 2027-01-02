@@ -117,11 +117,12 @@ func TestHideColumnsKnown(t *testing.T) {
 			} else if fmt.Sprint(hidden) != fmt.Sprint(cols) {
 				t.Errorf("%s with %q: columns with hiding\n%v\nwithout\n%v", f.Name, rules, hidden, cols)
 			}
-			// With codes for hidden records there is one more, last.
+			// With codes for hidden records there are two more, last: theirs, and
+			// the number of a watched one.
 			r = r.WithRecords(func(string, string, string) int { return 1 }, "k")
 			want := cols
 			if hasRecords(f, r) {
-				want = append(slices.Clone(cols), logformat.ParquetColumn{Name: recordCol, Type: "SMALLINT"})
+				want = append(slices.Clone(cols), logformat.ParquetColumn{Name: recordCol, Type: "SMALLINT"}, logformat.ParquetColumn{Name: watchedCol, Type: "SMALLINT"})
 			}
 			hidden, err = parquetColumns(context.Background(), e.db, "("+hideParsed(f, f.ParseSQL(emptyLines, "filename"), r, false)+")")
 			if err != nil || fmt.Sprint(hidden) != fmt.Sprint(want) {
@@ -545,12 +546,12 @@ func TestHiddenRecordCodes(t *testing.T) {
 		n := 0
 		for _, ti := range infos {
 			for _, c := range ti.Columns {
-				if c.Name == recordCol && c.Doc == recordDoc && c.Type == "SMALLINT" {
+				if c.Name == recordCol && c.Doc == recordDoc && c.Type == "SMALLINT" || c.Name == watchedCol && c.Doc == watchedDoc {
 					n++
 				}
 			}
 		}
-		if n != 1 {
+		if n != 2 {
 			t.Errorf("lazy %v: %d documented columns with codes", lazy, n)
 		}
 	}

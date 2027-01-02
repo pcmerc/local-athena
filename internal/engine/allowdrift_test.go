@@ -504,11 +504,11 @@ func TestKnownSealed(t *testing.T) {
 		there, was, want *keptList
 		n                int
 	}{
-		{nil, (*keptList)(nil).put(nil, older), (*keptList)(nil).put(nil, older), 1},
-		{(*keptList)(nil).put(rule, older), (*keptList)(nil).put(nil, newer), (*keptList)(nil).put(rule, newer), 1},
-		{(*keptList)(nil).put(nil, newer), (*keptList)(nil).put(rule, older), (*keptList)(nil).put(rule, newer), 1},
+		{nil, (*keptList)(nil).put(keptRest{known: older}), (*keptList)(nil).put(keptRest{known: older}), 1},
+		{(*keptList)(nil).put(keptRest{rule: rule, known: older}), (*keptList)(nil).put(keptRest{known: newer}), (*keptList)(nil).put(keptRest{rule: rule, known: newer}), 1},
+		{(*keptList)(nil).put(keptRest{known: newer}), (*keptList)(nil).put(keptRest{rule: rule, known: older}), (*keptList)(nil).put(keptRest{rule: rule, known: newer}), 1},
 	} {
-		got, n := joinKept(c.there, c.was)
+		got, n, _ := joinKept(c.there, c.was)
 		if n != c.n || !got.same(c.want) {
 			t.Errorf("%d %+v", n, got)
 		}

@@ -123,6 +123,13 @@ func (k *keptKnown) sets() *knownSets {
 	return out
 }
 
+// withKnown is the list with other IP sets, or nil for none.
+func (l *keptList) withKnown(known *keptKnown) *keptList {
+	r := l.rest()
+	r.known = known
+	return l.put(r)
+}
+
 // known are the IP sets kept with a list, or nil.
 func (l *keptList) known() *keptKnown {
 	if l == nil {
@@ -155,7 +162,7 @@ func (e *Engine) readKnownSource(now time.Time) error {
 		at = fi.ModTime()
 	}
 	if err := e.editBlocked(func(was *keptList) (*keptList, error) {
-		return was.put(was.rule(), keepKnown(k, at)), nil
+		return was.withKnown(keepKnown(k, at)), nil
 	}); err != nil {
 		return err
 	}
@@ -231,7 +238,7 @@ func (e *Engine) KeepKnownSets(sets string) (*KnownKept, error) {
 		return nil, err
 	}
 	now := time.Now()
-	if err := e.replaceBlocked(func(was *keptList) *keptList { return was.put(was.rule(), keepKnown(k, now)) }); err != nil {
+	if err := e.replaceBlocked(func(was *keptList) *keptList { return was.withKnown(keepKnown(k, now)) }); err != nil {
 		return nil, err
 	}
 	return e.KeptKnownSets()
@@ -242,7 +249,7 @@ func (e *Engine) ForgetKnownSets() error {
 	if e.opts.KnownSets != "" {
 		return ErrKnownFromFile
 	}
-	return e.replaceBlocked(func(was *keptList) *keptList { return was.put(was.rule(), nil) })
+	return e.replaceBlocked(func(was *keptList) *keptList { return was.withKnown(nil) })
 }
 
 // ------------------------------------------------------------- the digest

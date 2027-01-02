@@ -42,9 +42,9 @@ const cacheRekeyUsage = `Usage:
 
 Changes the key of what --encrypt-cache encrypted: the cache databases, events
 pulled from CloudWatch, dashboard events, notes, silences, closed findings, the
-block list that is watched, saved queries, the patterns to hide, the allowlist,
-the team list and its access log, and the reports kept with alerts, if
---alert-report-dir names their folder.
+block list and the records that are watched, saved queries, the patterns to
+hide, the allowlist, the team list and its access log, and the reports kept
+with alerts, if --alert-report-dir names their folder.
 Nothing is read from the logs again, and nothing is lost.
 
 --encrypt-cache is the key it has now, as local-athena was given it, and --to
@@ -565,7 +565,7 @@ func sealedNotes(cacheDir string) (out []sealedFile, err error) {
 		case strings.HasSuffix(file, ".closed.sealed"):
 			f.kind = "file of closed findings"
 		case strings.HasSuffix(file, ".blocklist.sealed"):
-			f.kind = "block list that is watched"
+			f.kind = "file of what is watched"
 		}
 		if fi, err := e.Info(); err == nil {
 			f.size = fi.Size()

@@ -388,6 +388,8 @@ func (r AlertRule) watches(t *tableSet) bool {
 		return tellsBlocks(t)
 	case r.onRule():
 		return blockEyeOf(t, blockAny) != nil
+	case r.Metric == "watched":
+		return watchable(t)
 	case r.Metric == "newcountries":
 		l := countryLogOf(t)
 		return l != nil && !l.users

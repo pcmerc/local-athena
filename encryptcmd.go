@@ -97,7 +97,7 @@ func keyFor(f *cachekey.Flag) (*encryption, error) {
 }
 
 // takenLines says what was taken over of the events, notes, silences, closed
-// findings and block list that runs without --encrypt-cache kept.
+// findings, block list and watched records that runs without --encrypt-cache kept.
 func takenLines(t engine.TakenOver) []string {
 	var what, lines []string
 	if t.Events > 0 {
@@ -111,6 +111,9 @@ func takenLines(t engine.TakenOver) []string {
 	}
 	if t.Blocked > 0 {
 		what = append(what, "the block list or country rule that is watched")
+	}
+	if t.Watched > 0 {
+		what = append(what, plural(t.Watched, "watched record"))
 	}
 	if n := len(what); n > 0 {
 		if n > 2 {

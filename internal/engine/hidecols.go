@@ -333,9 +333,9 @@ func hideParsed(f *logformat.Format, parse string, r *hidepaths.Rules, coded boo
 // (hidepaths.Codes): made from the URL as it was logged, where that differs
 // from what is shown, and from the client as it is shown, its label where
 // addresses are hidden, so that who opened a record can be looked up
-// (recordopens.go).
+// (recordopens.go). One for a record that is watched gets that one's number
+// besides (watched.go).
 func hideRecords(f *logformat.Format, parse string, cols []hiddenCol, coded bool) string {
-	spec := hideSpecs[f.Name]
 	replace := ""
 	if len(cols) > 0 {
 		r := make([]string, len(cols))
@@ -344,26 +344,37 @@ func hideRecords(f *logformat.Format, parse string, cols []hiddenCol, coded bool
 		}
 		replace = " REPLACE (\n    " + strings.Join(r, ",\n    ") + ")"
 	}
+	urls, query := urlSQLOf(f)
+	hidden := "CASE WHEN _hide_url IS DISTINCT FROM " + urls + " OR _hide_args IS DISTINCT FROM " + query
+	code := hidden + `
+         THEN _hide_record(CAST(` + f.Dash.Client + ` AS VARCHAR), strftime(time, '%Y-%m-%d'), _hide_url, _hide_args, ` + urls + ", " + query + ") END"
+	mark := hidden + " THEN " + watchedFn + "(_hide_url, _hide_args) END"
+	drop := "_hide_url, _hide_args"
+	if coded {
+		code, mark = "coalesce("+recordCol+", "+code+")", "coalesce("+watchedCol+", "+mark+")"
+		drop += ", " + recordCol + ", " + watchedCol
+	}
+	return "SELECT * EXCLUDE (" + drop + "),\n       " + code + " AS " + recordCol + ",\n       " + mark + " AS " + watchedCol + `
+FROM (SELECT * EXCLUDE (_hide_row)` + replace + `,
+        ` + urls + " AS _hide_url, " + query + ` AS _hide_args
+      FROM (SELECT *, _hide_row(` + hideRow(f) + ") AS _hide_row FROM (" + parse + ")))"
+}
+
+// urlSQLOf is the SQL for the URL of a request, in a format that has them,
+// and for its query where that is in a column of its own.
+func urlSQLOf(f *logformat.Format) (urls, query string) {
+	spec := hideSpecs[f.Name]
 	url := make([]string, len(spec.urls))
 	for i, u := range spec.urls {
 		url[i] = "nullif(nullif(" + u + ", ''), '-')"
 	}
-	urls, query := "coalesce("+strings.Join(url, ", ")+", '')", "''"
+	urls, query = "coalesce("+strings.Join(url, ", ")+", '')", "''"
 	for _, c := range f.Columns {
 		if spec.kinds[c.Name] == hidepaths.Query {
 			query = "coalesce(" + c.Name + ", '')"
 		}
 	}
-	code := "CASE WHEN _hide_url IS DISTINCT FROM " + urls + " OR _hide_args IS DISTINCT FROM " + query + `
-         THEN _hide_record(CAST(` + f.Dash.Client + ` AS VARCHAR), strftime(time, '%Y-%m-%d'), _hide_url, _hide_args, ` + urls + ", " + query + ") END"
-	drop := "_hide_url, _hide_args"
-	if coded {
-		code, drop = "coalesce("+recordCol+", "+code+")", drop+", "+recordCol
-	}
-	return "SELECT * EXCLUDE (" + drop + "),\n       " + code + " AS " + recordCol + `
-FROM (SELECT * EXCLUDE (_hide_row)` + replace + `,
-        ` + urls + " AS _hide_url, " + query + ` AS _hide_args
-      FROM (SELECT *, _hide_row(` + hideRow(f) + ") AS _hide_row FROM (" + parse + ")))"
+	return urls, query
 }
 
 func isJSON(kind hidepaths.Kind) bool {

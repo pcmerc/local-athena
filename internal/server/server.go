@@ -313,6 +313,10 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	// A search for a record finds what --hide-paths hides too, for whoever
 	// has its path: the owner's.
 	mux.HandleFunc("POST /api/opened", s.api(ownerOnly, s.recordOpened))
+	mux.HandleFunc("POST /api/user-opened", s.api(ownerOnly, s.userOpened))
+	mux.HandleFunc("GET /api/watched", s.api(ownerOnly, s.watched))
+	mux.HandleFunc("POST /api/watched/add", s.api(ownerOnly, s.watchedAdd))
+	mux.HandleFunc("POST /api/watched/remove", s.api(ownerOnly, s.watchedRemove))
 	mux.HandleFunc("POST /api/map", s.api(anyone, s.clientMap))
 	mux.HandleFunc("POST /api/digest", s.api(anyone, s.digest))
 	mux.HandleFunc("POST /api/whois", s.api(canWhois, s.whoisLookup))
@@ -1911,6 +1915,62 @@ func (s *Server) recordOpened(r *http.Request) (any, error) {
 			File *engine.BlocklistFile `json:"file"`
 		}{v, f}, err
 	})
+}
+
+// userOpened is what a user opened, with it as a file.
+func (s *Server) userOpened(r *http.Request) (any, error) {
+	var req engine.UserOpensRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	return s.throughAll(r, func(ctx context.Context) (any, error) {
+		v, err := s.Engine.UserOpens(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		f, err := v.File()
+		return struct {
+			*engine.UserOpensView
+			File *engine.BlocklistFile `json:"file"`
+		}{v, f}, err
+	})
+}
+
+// watched lists the records that are watched, which have numbers and no paths.
+func (s *Server) watched(*http.Request) (any, error) { return s.Engine.WatchedRecords() }
+
+// watchedAdd watches a record, whose path is kept nowhere.
+func (s *Server) watchedAdd(r *http.Request) (any, error) {
+	var req struct {
+		Path string `json:"path"`
+		Note string `json:"note"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	rec, was, err := s.Engine.WatchRecord(req.Path, req.Note)
+	if err != nil {
+		return nil, err
+	}
+	list, err := s.Engine.WatchedRecords()
+	return struct {
+		*engine.WatchedRecords
+		Number int  `json:"number"`
+		Was    bool `json:"was"` // it was watched already
+	}{list, rec.Number, was}, err
+}
+
+func (s *Server) watchedRemove(r *http.Request) (any, error) {
+	var req struct {
+		Number int `json:"number"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	if err := s.Engine.UnwatchRecord(req.Number); err != nil {
+		return nil, err
+	}
+	return s.Engine.WatchedRecords()
 }
 
 // clientMap is where the clients of a log are, by country.

@@ -743,6 +743,11 @@ func (r *Redactor) RecordCode(client, day, record string, n int) int {
 	return int(binary.BigEndian.Uint32(sum)) % n
 }
 
+// WatchedCode is what a watched record is kept as, in place of its path.
+func (r *Redactor) WatchedCode(record string) [16]byte {
+	return [16]byte(r.mac("watched record", record))
+}
+
 // StoredRe matches StoredLabel's labels.
 var StoredRe = regexp.MustCompile(`^ip-[0-9a-f]{12}$`)
 

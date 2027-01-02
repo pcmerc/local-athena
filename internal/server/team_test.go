@@ -324,10 +324,13 @@ func TestTeamRights(t *testing.T) {
 		}
 	}
 	// Owner only, whatever rights.
-	for _, p := range []string{"/api/reload", "/api/ask", "/api/opened"} {
+	for _, p := range []string{"/api/reload", "/api/ask", "/api/opened", "/api/user-opened", "/api/watched/add", "/api/watched/remove"} {
 		if code, out := f.do(t, f.teamURL, "POST", p, f.alice, `{}`); code != 403 || !strings.Contains(out["error"].(string), "only the person running") {
 			t.Errorf("alice %s: %d %v", p, code, out)
 		}
+	}
+	if code, out := f.do(t, f.teamURL, "GET", "/api/watched", f.alice, ""); code != 403 {
+		t.Errorf("alice's watched records: %d %v", code, out)
 	}
 	res, err := f.client.PostForm(f.teamURL+"/api/export", url.Values{"token": {f.bob}, "sql": {"SELECT 1"}})
 	if err != nil || res.StatusCode != 403 {

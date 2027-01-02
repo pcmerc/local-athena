@@ -34,6 +34,7 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 		sctx, cancel = context.WithTimeout(ctx, time.Until(end)*9/10)
 		defer cancel()
 	}
+	e.addWatched(sctx, d)
 	e.addCameBack(sctx, d)
 	e.addBlocked(sctx, d)
 	e.addRule(sctx, d)
@@ -58,9 +59,9 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 // foundIn is what security's rules find in [from, to) of a table: as their
 // panels do for that day. The suspicious clients, CloudTrail's findings
 // and the known-bad addresses have lines of their own; what lacks a
-// setting or a list isn't looked for. Reported addresses that attacked again,
-// and blocked ones that got in, are told of once for all the tables
-// (addCameBack, addBlocked, addRule). told is what the tables before this one had of the
+// setting or a list isn't looked for. Watched records that were opened,
+// reported addresses that attacked again, and blocked ones that got in, are
+// told of once for all the tables (addWatched, addCameBack, addBlocked, addRule). told is what the tables before this one had of the
 // rules that tell of a thing once.
 func (e *Engine) foundIn(ctx context.Context, t *tableSet, from, to time.Time, told map[string]bool) (out []DigestFound) {
 	for _, s := range securityRules {
@@ -148,7 +149,7 @@ func foundLines(found []DigestFound) (out []string) {
 		} else if f.Count >= caughtLimit {
 			n += " or more"
 		}
-		if c.before > 0 && !c.ahead {
+		if c.before > 0 && !c.ahead && !c.usual {
 			n += " new"
 		}
 		line := "  " + n + " " + what + ": " + strings.Join(f.Top, "; ")

@@ -352,10 +352,10 @@ func (e *Engine) trim(ctx context.Context, tables []*tableSet, stats *LoadStats)
 					return fmt.Errorf("dropping summaries of %s from before %s: %w", t.name, FormatTime(cut, "TIMESTAMP"), err)
 				}
 			}
-			// So do the days of who was flagged.
-			for _, name := range []string{recordTable, recordDaysTable} {
+			// So do the days of who was flagged, and of who opened how many records.
+			for _, name := range []string{recordTable, recordDaysTable, openedTable, openedDaysTable} {
 				if _, err := tx.ExecContext(ctx, "DELETE FROM "+name+" WHERE src = "+quote(t.name)+" AND day < CAST("+lit+" AS DATE)"); err != nil {
-					return fmt.Errorf("dropping the clients flagged from before %s: %w", FormatTime(cut, "TIMESTAMP"), err)
+					return fmt.Errorf("dropping what is kept of the days before %s: %w", FormatTime(cut, "TIMESTAMP"), err)
 				}
 			}
 		}

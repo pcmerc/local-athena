@@ -109,6 +109,18 @@ are new. Paths and messages that may hold patient data or the like can be
       Who is in from a country, or with a browser, that they never used before.
     </td>
   </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/user-records.png"><img src="docs/images/user-records.png" alt="The records one user opened: seven lines, each with when, which record, how sure it is that it was them, and from where"></a><br>
+      <b><a href="#records-a-user-opened">What a user opened</a></b><br>
+      The other way round: the records somebody asked for, and who else did.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/watched.png"><img src="docs/images/watched.png" alt="One watched record, known by a number and a note, and the five users who asked for it"></a><br>
+      <b><a href="#watched-records">Watched records</a></b><br>
+      Be told when anyone opens one of a few records you name. Their paths aren't kept.
+    </td>
+  </tr>
 </table>
 
 Click a picture to see it full size. They all show made-up logs, which you can
@@ -512,6 +524,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `blocklist` | an address on a [block list you have](#when-a-blocked-address-gets-in) still gets in, in the newest hour of any of the logs that can tell |
 | `blockedcountries` | somebody from a country [your rule blocks](#when-a-blocked-country-gets-in) still gets in, in the newest hour of any log of requests |
 | `turnedaway` | that rule [may have turned away one of your users](#when-a-blocked-country-gets-in), in the newest hour |
+| `watched` | somebody opens one of the [records you have watched](#watched-records), such as a well-known patient's, in the newest hour |
 | `countries` | a country you [don't serve](#unexpected-countries) (`--countries`) is answered 2xx, in the newest hour |
 | `countries:logins` | someone logs in from a country you don't serve, in the newest hour |
 | `newcountries` | [a country sends requests for the first time, or far more than it did](#an-alert-on-a-country), in the newest hour (`waf newcountries` and `nlb newcountries` for those logs alone) |
@@ -575,8 +588,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
 - `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`,
-  `groups`, `smuggling`, `mistaken`, `rotating`, `repeat`, `cameback`, `blocklist`, `blockedcountries`, `turnedaway`, `countries` and `newcountries` work the same way: each tells
-  once of a client (or a path, a group, a rule, a fingerprint, a country, a user), names the first three, and
+  `groups`, `smuggling`, `mistaken`, `rotating`, `repeat`, `cameback`, `blocklist`, `blockedcountries`, `turnedaway`, `watched`, `countries` and `newcountries` work the same way: each tells
+  once of a client (or a path, a group, a rule, a fingerprint, a country, a user, a user and a record), names the first three, and
   counts it as new again after a day without it. Give another window after a
   slash (`walking/6h`, `exposed/1h`). A scanner is news every day; these say
   that something was given out, or that it is after you:
@@ -596,6 +609,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   Alert blocklist: 1 new blocked address that still gets in: 198.51.100.23 (14 requests let in: only counted by the rule BlockedAddresses, at `shop-acl`), in the newest 1 h of logs in waf_logs
   Alert blockedcountries: 1 new blocked country that still gets in: Brazil (3 requests from 2 addresses let in: no web ACL is in front of this load balancer, at `app/legacy/50dc6c495c0c9188`; its country is by the GeoIP database here), in the newest 1 h of logs in alb_logs
   Alert turnedaway: 1 new user your country rule may have turned away: user-39a8930d (in from Brazil before; 4 requests from the same address stopped since), in the newest 1 h of logs in alb_logs
+  Alert watched: 1 new opening of a watched record: record 1, by user-62430b27 (5 requests from 13.236.8.21), in the newest 1 h of logs in alb_logs
   Alert countries:logins: 1 new country you don't serve that someone logged in from: Germany (1 of 1 login worked, most from 3.120.0.10), in the newest 1 h of logs in alb_logs
   ```
 
@@ -603,7 +617,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   [What got through, and who takes too much](#what-got-through-and-who-takes-too-much)
   and the sections after it.
   Your [allowlist](#known-good-clients-allowlist) has the last word on all of
-  them but `blocklist`, `blockedcountries` and `turnedaway`, which go by what you block alone.
+  them but `blocklist`, `blockedcountries` and `turnedaway`, which go by what you block alone, and
+  `watched`: an address you know can still open a record it shouldn't.
 - `anomaly` needs no threshold: it compares the newest logs with the
   [normal range](#the-browser-ui) the charts shade, the same time of day on
   each of the previous 7 days. It looks at the newest whole 5-minute
@@ -667,12 +682,12 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 |---|---|
 | HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins`, `newcountries` |
 | Every log a [report](#reporting-a-client-to-its-network) is made from | `cameback` |
-| Every log that shows [whether a block works](#checking-that-a-block-works) | `blocklist`, and of requests `blockedcountries` and `turnedaway` |
+| Every log that shows [whether a block works](#checking-that-a-block-works) | `blocklist`, and of requests `blockedcountries`, `turnedaway` and `watched` |
 | Cloudflare | `mistaken` and `rotating` too |
 | AWS WAF | `waf rotating`, `waf mistaken`, `newcountries` |
 | Network Load Balancer | `newcountries` |
 | CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
-| CloudWatch Logs | `cloudwatch guessing`, `cloudwatch guessed`, `cloudwatch travel`, `cloudwatch newlogins:countries`, `cloudwatch newcountries` |
+| CloudWatch Logs | `cloudwatch guessing`, `cloudwatch guessed`, `cloudwatch travel`, `cloudwatch newlogins:countries`, `cloudwatch manyrecords`, `cloudwatch newcountries` |
 | Amazon GuardDuty | `guardduty findings` |
 | AWS Security Hub | `securityhub findings` |
 | VPC, Transit Gateway and Network Firewall | `vpc scans` and `vpc knownbad>0`, and the same for `tgw` and `netfw` |
@@ -686,11 +701,12 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 - Some need a setting or a list: `traps` your [`--trap-paths`](#trap-paths),
   `countries` your [`--countries`](#unexpected-countries), `newplaces`, `travel`, `newlogins:countries` and
   `newcountries` a [GeoIP database](#where-clients-are-geoip), `knownbad` the
-  [known-bad lists](#known-bad-addresses-and-tor-exits), `repeat` a record
-  that `--lazy` doesn't keep, and `cameback` and `blocklist` addresses that aren't
+  [known-bad lists](#known-bad-addresses-and-tor-exits), `repeat` and `manyrecords` what
+  `--lazy` doesn't keep, and `cameback` and `blocklist` addresses that aren't
   [hidden](#hidden-text-and-addresses). (`blocklist` waits for a
   [list to be kept](#when-a-blocked-address-gets-in), `blockedcountries` and `turnedaway` for a
-  [country rule](#when-a-blocked-country-gets-in), and they say nothing until then.) Without it the rule is left out, and the start
+  [country rule](#when-a-blocked-country-gets-in), and `watched` for a [record to watch](#watched-records),
+  and they say nothing until then.) Without it the rule is left out, and the start
   says so and what it needs, rather than stop as it does for a rule you name:
 
   ```text
@@ -722,7 +738,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | `cloudtrail` | `findings`, `newplaces` and `newplaces:countries` ([someone calls AWS from where they never did](#aws-accounts-used-from-a-new-place)), `denied`, `failed`, `changes`, `root` (calls by the root user), `signins` (failed console sign-ins), `calls` |
 | `guardduty` | `findings` (each new one, of medium severity and above), `high` (high or critical), `medium` and `low` (how many there are of that severity) |
 | `securityhub` | `findings` (each new one worth telling of, as below), `high` (high or critical), `medium` and `low`, and, by kind, `threats`, `sensitive` (sensitive data in S3 files), `exposures`, `vulnerabilities` and `failed` (checks) |
-| `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events`, and of [its users' logins](#logins-in-your-applications-log): `guessing` (many that failed), `guessed` (one that worked after them), `travel` (one user in two distant places), `newlogins` ([a user is in from a country, or with a browser, new for them](#logins-from-a-new-place)), `newlogins:countries` and `newlogins:browsers` (only one of the two), and `newcountries` ([somebody is in from a country](#an-alert-on-a-country) nobody was in from before) |
+| `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events`, and of [its users' logins](#logins-in-your-applications-log): `guessing` (many that failed), `guessed` (one that worked after them), `travel` (one user in two distant places), `newlogins` ([a user is in from a country, or with a browser, new for them](#logins-from-a-new-place)), `newlogins:countries` and `newlogins:browsers` (only one of the two), `manyrecords` ([a user opens far more records in a day than they usually do](#users-opening-far-more-records-than-usual)), and `newcountries` ([somebody is in from a country](#an-alert-on-a-country) nobody was in from before) |
 | `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `rotating` ([a bot that changes its address](#bots-that-change-address)), `mistaken` ([a rule that turns away people who look like real visitors](#blocked-by-mistake)), `newcountries` ([a country that is new or well up](#an-alert-on-a-country)), `requests` |
 | `vpc` | `rejected`, `knownbad` (connections your side opened to a [known-bad address](#your-servers-and-known-bad-addresses)), `scans` ([somebody looks for open ports](#port-scans)) and `scans:inside` (a server of yours does), `flows` |
 | `tgw` | `lost` (flows that lost packets), `noroute` and `blackhole` (those lost for a route that is missing or leads nowhere), `knownbad`, `scans` and `scans:inside`, `flows` |
@@ -785,7 +801,7 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 - All of these look back an hour (`cloudtrail findings/24h` for longer), and always
   to an hour before the last check, so a file that comes late, or a laptop
   that slept, doesn't hide one. So does `cloudtrail newplaces`.
-- `scans`, `tunnels`, `rotating`, `mistaken`, `newplaces`, `guessing`, `guessed`, `travel`, `newlogins` and `newcountries`
+- `scans`, `tunnels`, `rotating`, `mistaken`, `newplaces`, `guessing`, `guessed`, `travel`, `newlogins`, `manyrecords` and `newcountries`
   need no threshold: each tells once of an address, a domain, a bot, a WAF rule, a user, a country, or
   somebody and the place they called from, over the newest hour (six for `mistaken`;
   `vpc scans/6h` for longer), and counts it as new again after a day without it. Your
@@ -802,6 +818,7 @@ Alert guardduty findings: 1 new finding: high severity (`Backdoor:EC2/C&CActivit
 Alert cloudtrail newplaces: 1 new place an account is used from: `backup-job` of account 123456789012 (4 calls from Germany, `Example Hosting`, 203.0.113.80, with key `…MPLE`; 2 denied; before mostly US), in the newest 1 h of logs in cloudtrail_logs
 Alert cloudwatch guessed: 1 new login that worked after many failed: 192.0.2.44 (120 failed logins for 20 users, then got in as user-7f3a9c21), in the newest 1 h of logs in cloudwatch_logs
 Alert cloudwatch newlogins: 1 new user in from a country or with a browser new for them: user-7f3a9c21 (in from Australia, `Example Hotel Wi-Fi`, 13.236.8.21 with Firefox on Linux, both new for them; before mostly US with Chrome on Windows), in the newest 1 h of logs in cloudwatch_logs
+Alert cloudwatch manyrecords: 1 new user opening far more records than usual: user-5b0c7d1e (64 different records in `/customers/{n}` on Dec 15, usually 5 a day and 7 at most), in the newest 1 h of logs in cloudwatch_logs
 Alert vpc scans:inside: 1 new address of yours scanning: 10.0.3.99 (port scan: tried 59 ports on 3 addresses, 3 open), in the newest 1 h of logs in vpc_flow_logs
 Alert waf rotating: 1 new bot that changes address: `t13d1713h1_5b57614c22b0_eca864cca44a` (turned away or probing at 36 of 36 addresses, 288 requests let through, most for `/api/login`), in the newest 1 h of logs in waf_logs
 Alert waf mistaken: 1 new WAF rule that may block real visitors: `SizeRestrictions_BODY` of `AWS-AWSManagedRulesCommonRuleSet` (turned away 7 visitors 11 times, most at `/returns/photo`), in the newest 6 h of logs in waf_logs
@@ -853,7 +870,7 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
   (`group=app/web/50dc6c495c0c9188 cost>2/h`).
 - `security`, `suspects`, `newpaths`, and the rules from `exposed` to `countries:logins` in
   [the table](#alerts) watch every client and path of a table, and `cameback`, `blocklist`, `blockedcountries`,
-  `turnedaway` and `unhidden` all the logs, so they take no part.
+  `turnedaway`, `watched` and `unhidden` all the logs, so they take no part.
 - With several kinds of HTTP log, a rule for a load balancer or a source is
   only checked on the tables it is in. A name that isn't in the logs isn't an
   error, as a function may not have run yet, but local-athena warns of it at
@@ -1323,7 +1340,9 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   new or well up and who came back; for the others port scans, data in DNS, bots that change address (in
   Cloudflare's logs too), AWS accounts used from a new place, and login attacks and users in from
   [two distant places](#logins-in-your-applications-log) or from
-  [a country new for them](#logins-from-a-new-place). It has them whether or not you have
+  [a country new for them](#logins-from-a-new-place), and [users opening far more records than
+  usual](#users-opening-far-more-records-than-usual). Openings of [watched records](#watched-records) are told
+  once for all the logs. It has them whether or not you have
   alerts on them, and also the ones you leave out of `security`. They go by
   the whole day, as the panels do with the day picked, so they can have more
   than an alert's newest hour did. What needs a setting or a list is left out
@@ -1644,7 +1663,9 @@ tries from 08:00 to 10:00 and whose password works, that 40 addresses all try `p
 one of them with success, that `ana.lopez` is in from Virginia at 22:38 and from Frankfurt nine
 minutes later (with a [GeoIP database](#where-clients-are-geoip)), and that `sofia.lind`, every other
 day at home with Chrome on Windows, is [in from Sydney with Firefox on Linux](#logins-from-a-new-place) at 20:31.
-Some of them open the record `/customers/20418`, for you to ask [who did](#who-opened-a-record). The CloudTrail logs hold a break-in on the last night: from 02:14
+Some of them open the record `/customers/20418`, for you to ask [who did](#who-opened-a-record), or to
+[have it watched](#watched-records). With `--days 6` or more, `rita.valdez` opens a few customers' pages a day, and on the last
+day [64 of them](#users-opening-far-more-records-than-usual) from 13:11 to 15:07. The CloudTrail logs hold a break-in on the last night: from 02:14
 someone guesses a user's password, signs in without MFA, stops the trail,
 makes an administrator and opens SSH to everyone. The GuardDuty findings have
 AWS's word on that break-in, on 10.0.3.99 and on 198.51.100.66, among the port
@@ -3345,6 +3366,7 @@ application's log that [names its users with their addresses](#who-was-at-the-ad
   failed, the number is red: that is what somebody who tries passwords looks like.
 - **The newest lines that name them**, and **the newest requests** of those addresses in
   each log, each a click from its [trace](#trace-a-request).
+- **[Records they opened](#records-a-user-opened)**: patients' pages, documents and the like.
 
 **Whose requests they are is a guess**, as in [a trace](#who-was-at-the-address): those
 an address made from a line that names the user until a line that names someone else,
@@ -3387,7 +3409,8 @@ local-athena opened ./alb-logs 'cloudwatch:Prod_App_Logs?region=us-west-2' --sin
 computer, and a name comes from the last login seen at the address. Before you hold it against anyone, check it
 against the application's own records. An application that fetches records in the background, or shows them
 inside another page (`POST /graphql`), doesn't have their path in the request, so it can't be found this way; and
-nobody is here whose requests the logs don't cover.
+nobody is here whose requests the logs don't cover. To be told of the next one who opens it, **Watch it…** puts the
+record among [those you watch](#watched-records).
 
 **A path can say whom it is about**, so local-athena keeps what you type nowhere: not in a file, the page's
 address, its history or the browser's storage, nor in the files you save from it (but for what was found under
@@ -3418,6 +3441,85 @@ code](#counting-hidden-records), and the path you type gives the code it would h
 - It takes the key on this machine, in `--cache-dir`. Rows whose files were [deleted once
   read](#downloads-with-something-hidden) keep the code they got then: those from before addresses were hidden
   too, or with another key, can't be found, and the answer says so.
+
+#### Records a user opened
+
+The other way round: an account was taken over, or somebody left, and you need to know which records they saw.
+**Records they opened** on [the user's page](#everything-about-one-user) lists them, and so does the same command with a name:
+
+```bash
+local-athena opened ./alb-logs 'cloudwatch:Prod_App_Logs?region=us-west-2' --user ana.lopez --since 30d
+```
+
+![Records they opened: one customer's page, invoices and export, on three days, each line with when, how many requests, how sure it is that it was this user, and the address, country and browser they came from](docs/images/user-records.png)
+
+- **A record** is a page with a number or an ID in its path (`/patients/17/labs`), or a document, whatever its name.
+  Lists, searches, pictures and scripts aren't.
+- **How sure** it is that it was them goes by the same as above: **likely**, **maybe** or **doubt**, and why.
+- **Who else** asks who opened that record besides.
+- **Of a hidden path** it shows that it was one (`/patients/{hidden}`), when, and how many different ones, but not which.
+- It has the records' paths, which can say whom they are about, and so has the file that **Save as CSV** or `--format csv`
+  writes. With **Redact** on, or `--redact`, paths are patterns (`/patients/{n}`), and names and addresses labels. In
+  [team mode](#team-mode) only the owner sees it.
+- `--user` takes the label of an alert as well (`user-3f9c2a71`). Past 5,000 requests, only the newest 5,000 are looked at, and it says so.
+
+### Watched records
+
+A few records draw the curious: a well-known patient's, a colleague's, that of a family in the news. Have them
+watched, and you are told when anyone opens one. Type the path in [**Who opened a record**](#who-opened-a-record) and click
+**Watch it…**, or use the command, which asks for it:
+
+```bash
+local-athena watch add ./logs --note 'ticket 4711'
+```
+
+```bash
+local-athena ./logs --follow --alert watched --notify env:SLACK_HOOK
+```
+
+![Watched records: one of them, known by its number and a note, and under it the five users who asked for it, each with when, from where and how sure it is that it was them](docs/images/watched.png)
+
+- **The alert** `watched` looks at the newest hour of logs (`watched/6h` for longer) each time new ones come in, and tells
+  once a day of the same user and record. `security` has it in it. The [daily digest](#daily-digest) says who
+  opened one that day, with or without the alert: the newest three, and how many more.
+
+  ```text
+  Alert watched: 1 new opening of a watched record: record 1, by user-62430b27 (5 requests from 13.236.8.21), in the newest 1 h of logs in alb_logs
+  ```
+
+- **It has no path and no name in it**, as it goes to chats and mailboxes: the record has its number, the user their
+  label. **Who opened it…** next to the alert, on the page, has who it was and everyone before them.
+- **Everything under the path counts**: `/patients/17` is for `/patients/17/labs` and its documents too. Capitals make no
+  difference here. Of a query only what says which record it is counts (`/report?patientId=17`).
+- **A request that got an error**, or was sent to log in, isn't told of: they didn't see it. The list says it with the rest.
+- **Who it was** is known as it is [above](#who-opened-a-record): a likely name, *perhaps by* one, or only an address.
+  Nobody is left out for being on your [allowlist](#known-good-clients-allowlist), so those who treat that patient are told of as well.
+
+**The list has codes, not paths.** Each record is kept as a number and a code made from its path with the key on this machine, in
+`--cache-dir`. Nobody reads the path back from that, you neither, so write a note to know which is which: a ticket's number,
+not a name. Notes show in the list alone. Who has both the key and the list could try out paths, one after another, so keep that
+folder to yourself, or [encrypt it](#encrypting-the-cache).
+
+```bash
+local-athena watch ./logs
+```
+
+```bash
+local-athena opened ./logs --watched 1
+```
+
+```bash
+local-athena watch remove ./logs --number 1
+```
+
+- **When the paths are [hidden](#hidden-paths)**, a request for a watched record is marked with its number while its log is
+  read, before the path is hidden. That is certain, unlike [the codes](#who-opened-a-hidden-record), but it only works for logs
+  read after you added it: for those before, look up the path, or start once with `--rebuild` if the logs are still there.
+  The cache then says who opened that record. Removing it leaves the marks it has made, and no later record gets its number.
+- The list is kept for the sources it was made with: give the command the ones you give the web UI. A page that is open
+  has a change within moments. With [Docker Compose](#docker-compose), put `watched` or `security` in `ALERT`, and use the page or
+  `docker compose run --rm local-athena watch add --note 'ticket 4711'`. In [team mode](#team-mode) only the owner sees it. It holds up to 1,000 records.
+- [`check`](#checking-from-a-script) and [`backtest`](#testing-a-rule-against-the-logs) take the rule too.
 
 ### Reports from the command line
 
@@ -4308,11 +4410,11 @@ GROUP BY 1, 2 ORDER BY 3 DESC;
 can't know whom a login was for, nor that it failed when the page answers 200 with "wrong
 password" on it. An application's log often says both. With one that [names its users and
 their addresses](#who-was-at-the-address) among the
-[CloudWatch sources](#straight-from-cloudwatch-logs), the **CloudWatch** board has three more panels:
+[CloudWatch sources](#straight-from-cloudwatch-logs), the **CloudWatch** board has four more panels:
 
 ```bash
 local-athena 'cloudwatch:Prod_App_Logs?region=us-west-2' ./alb-logs --since 7d --follow \
-  --alert 'cloudwatch guessing,cloudwatch guessed,cloudwatch travel,cloudwatch newlogins'
+  --alert 'cloudwatch guessing,cloudwatch guessed,cloudwatch travel,cloudwatch newlogins,cloudwatch manyrecords'
 ```
 
 ![Login attacks: one address that tried 20 users and got in as one of them, and one user tried from 41 addresses, one of which got in. Below it, a user in Germany nine minutes after the United States](docs/images/guessing.png)
@@ -4360,6 +4462,28 @@ are too close in time:
 - The alert rule is `cloudwatch newlogins`, or `newlogins:countries` or `newlogins:browsers` for one of
   the two. `security` has the countries only: new browsers are far more often a new phone.
 
+<a id="users-opening-far-more-records-than-usual"></a>**Users opening far more records than usual** lists who opened many more patients' pages,
+documents or other records in a day than on their own days before. That is what a stolen password is used for, and
+what somebody does who takes a list of customers along to the next job. [Record walking](#what-got-through-and-who-takes-too-much)
+compares addresses with one another, so it doesn't see one person in an office that shares an address:
+
+![Users opening far more records than usual: one user with 64 customers' pages on 15 December, usually 5 a day and 7 at most](docs/images/many-records.png)
+
+- **Far more** is 30 different records of one kind (`/customers/{n}`) or more, 3 times as many as on a usual day of
+  theirs, and half as many again as on their busiest in the 30 days before.
+- **It has to know them first**: somebody counts once they opened records on 5 earlier days, so give it
+  `--since 30d`. A new colleague, or an account that never opened any, isn't told of.
+- **Only requests that are likely theirs** count. Where several people at one address have the same browser, nobody can
+  tell whose a request was, unless the log names somebody right before it, and it is left out: in such an office the
+  numbers are low, or there are none.
+- Only what was shown counts, once for each record: not errors, nor somebody who opens the same one all day.
+- **A different task explains many**: a month's end, a handover, a day of calling people back. Ask before you judge.
+  **User** opens [what they opened](#records-a-user-opened).
+- The alert rule is `cloudwatch manyrecords`, and `security` has it. It gives the kind of record and how many, never which,
+  nor a name. Addresses on your [allowlist](#known-good-clients-allowlist) count like any other, as your own office is often on it.
+- It needs the logs of requests as well as the application's, and doesn't work with `--lazy`, as what each
+  user opened in a day is counted once and kept in the cache: a user, a day, a kind of record and a number.
+
 **Which lines count.** One that says a login worked or failed, in the words programs use for
 it: `Login failed`, `authentication failure`, `invalid password`, `LoginFailed`, `logged in`,
 `login succeeded`, `"event":"login","success":false` and so on. And one that only names a
@@ -4369,7 +4493,7 @@ of yours.
 
 [Alert rules](#alerts) tell of the same as it happens: `cloudwatch guessing` of each
 attacker, `cloudwatch guessed` of those who got in, `cloudwatch travel` of each user in two
-places, and `cloudwatch newlogins` of each in from a new one. Another, `cloudwatch newcountries`, tells of
+places, `cloudwatch newlogins` of each in from a new one, and `cloudwatch manyrecords` of each who opens far more records than usual. Another, `cloudwatch newcountries`, tells of
 [a country nobody was in from before](#an-alert-on-a-country). `security` has them all (of `newlogins` the
 countries), and the [daily digest](#daily-digest) has a line for each.
 **They never give a user's name**, as they go to chats and mailboxes: they have its label
@@ -5027,6 +5151,8 @@ the client, the day and the path with the key on this machine (the one
   both your cache and the key could check a guess of who a client looked at on
   a day, though one wrong guess in 1,024 would fit as well: keep them as you
   keep the logs, or [encrypt the cache](#encrypting-the-cache).
+- A request for a [watched record](#watched-records) has that record's number besides, in the column
+  `watched_record`: who opened that one record is then in the cache for sure, and not by a guess.
 - Logs that already had hidden paths are read again once, at the first start
   with a version that counts them, and those with addresses hidden as well once more with the first version
   that can look one up. The rows of downloads that were
@@ -8322,7 +8448,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   it, answering only requests signed with a key made for that run.
 - **What you add in the browser** is sealed too (AES-256-GCM, with keys derived
   from the cache's): events, timeline notes, [silences](#silences-and-maintenance-windows),
-  [closed findings](#closing-a-finding), the [block list](#when-a-blocked-address-gets-in), the [country rule](#when-a-blocked-country-gets-in) and the [IP sets](#when-your-allowlist-changes) that are watched, and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
+  [closed findings](#closing-a-finding), the [block list](#when-a-blocked-address-gets-in), the [country rule](#when-a-blocked-country-gets-in) and the [IP sets](#when-your-allowlist-changes) that are watched, the codes of [watched records](#watched-records), and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
   in git, stays as it is.
 - **The reports kept with alerts**, in `--alert-report-dir`, are sealed
   [with their names](#encrypted-reports).
@@ -8334,7 +8460,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   sealed, the log line by line.
 - **What was in plain text before** of these is taken over by the first run with
   the flag: written encrypted, read back to check, then deleted. It says how much.
-  Events, notes, silences, closed findings, the block list and the country rule are kept per source, so each source's are taken over
+  Events, notes, silences, closed findings, the block list, the country rule and the watched records are kept per source, so each source's are taken over
   when that source is next opened; reports, when it is started with their folder, and the
   team list, with `--team`. What can't be read, or is there twice, isn't
   thrown away: a warning says which file stays, and a saved query whose name is
@@ -8465,7 +8591,7 @@ local-athena cache rekey --encrypt-cache=env:OLD_KEY --to env:NEW_KEY  # from a 
 `local-athena cache decrypt` writes what is encrypted to disk in plain text, where
 local-athena looks for it without `--encrypt-cache`: the patterns to hide, the allowlist,
 the team list and its access log, saved queries, dashboard events, notes, silences, closed findings, the
-block list and the country rule that are watched, the events pulled from CloudWatch, and the kept reports. Everybody's team link goes on
+block list, the country rule and the records that are watched, the events pulled from CloudWatch, and the kept reports. Everybody's team link goes on
 working.
 
 ```bash
@@ -8487,7 +8613,7 @@ Then start local-athena without `--encrypt-cache`, and without
 - Each file is written, readable by you alone (and by the group, in a folder of reports
   that is shared with one), and read back before the encrypted one is deleted. If it is
   cut short, run it again, and it goes on from there.
-- **What is there in plain text already** isn't lost: events, notes, silences and closed findings are put
+- **What is there in plain text already** isn't lost: events, notes, silences, closed findings and watched records are put
   together, of two block lists or country rules the one kept last stays, a saved query whose name is taken gets a number after it, and of two reports of
   one name the newer is kept. Where a run without the key has pulled some of a log group
   too, the encrypted events stay, and it says what to do.

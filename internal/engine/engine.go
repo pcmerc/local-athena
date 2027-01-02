@@ -440,6 +440,8 @@ type Engine struct {
 	ruleFrom     blockSource // and CountryRule's
 	knownFrom    blockSource // and KnownSets'
 	blockUnread  int         // how much of it looks like an address and isn't one
+	watchErr     string      // why the watched records can't be told (watched.go)
+	watching     atomic.Pointer[watchList]
 
 	partMu    sync.Mutex                  // guards the two below
 	partsIn   map[partKey]map[string]bool // the tables with a part of the logs in them, see partIn
@@ -456,6 +458,7 @@ type Engine struct {
 	downloads // the files deleted once they were read (downloads.go)
 
 	record recordState // who was flagged on each day (offenders.go)
+	opened recordState // and how many records each user opened (manyrecords.go)
 
 	securityLeft []LeftOut // what --alert security can't watch for
 
@@ -555,6 +558,7 @@ func openEngine(opts Options) (*Engine, error) {
 	}
 	e.stand = map[string]map[string]bool{}
 	e.record.init()
+	e.opened.init()
 	sort.SliceStable(e.byRoot, func(i, j int) bool { return len(e.byRoot[i].root) > len(e.byRoot[j].root) })
 	if err := e.findMissingMacros(); err != nil {
 		return nil, err
@@ -719,6 +723,7 @@ func (e *Engine) Close() error {
 	e.runMu.Unlock()
 	e.refreshClosings(context.Background(), true)
 	e.record.close()
+	e.opened.close()
 	err := e.db.Close()
 	e.leaveDownloads()
 	if e.copyDir != "" {
@@ -897,6 +902,7 @@ func (e *Engine) Schema(ctx context.Context) ([]TableInfo, error) {
 		docs[t.name] = t.format.Docs()
 		if hasRecords(t.format, e.hide.Load()) {
 			docs[t.name][recordCol] = recordDoc
+			docs[t.name][watchedCol] = watchedDoc
 		}
 		docs[t.errors] = map[string]string{"source_file": "Log file the line came from", "line": "The line as it is in the file"}
 	}

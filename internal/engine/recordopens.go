@@ -42,6 +42,8 @@ import (
 // logs is looked at, as Last does, the seconds before the newest request.
 type RecordRequest struct {
 	Path string `json:"path"`
+	// Watched is the number of a watched record (watched.go), in place of a path.
+	Watched int `json:"watched"`
 	// Table is the one log to look in, "" for all that have paths.
 	Table string `json:"table"`
 	Last  int    `json:"last"`
@@ -75,6 +77,9 @@ type RecordView struct {
 	Shown  string `json:"shown,omitempty"`
 	// Under: it is all paths under one that were asked about.
 	Under bool `json:"under,omitempty"`
+	// Watched is the number of the watched record that was asked about, or
+	// that the path is for.
+	Watched int `json:"watched,omitempty"`
 	// NamedIn is the log that says who was at an address, "" without one.
 	NamedIn string `json:"named_in,omitempty"`
 	// Says is what that comes to, in a few sentences.
@@ -156,6 +161,14 @@ func (req RecordRequest) Check() error {
 
 func (req RecordRequest) asked() (*recordAsked, error) {
 	raw := strings.TrimSpace(req.Path)
+	switch {
+	case req.Watched < 0 || req.Watched > lastWatched:
+		return nil, ErrNotWatched
+	case req.Watched > 0 && raw != "":
+		return nil, errors.New("give the record's path, or the number of a watched one, not both")
+	case req.Watched > 0:
+		return &recordAsked{}, nil
+	}
 	if err := checkText("path", raw); err != nil {
 		return nil, err
 	}
@@ -233,6 +246,11 @@ type recordLook struct {
 	// log has, which is namedFrom to namedTo.
 	unnamed            int64
 	namedFrom, namedTo time.Time
+	// watched are the numbers of watched records to look for, as an SQL list,
+	// in place of a path, and opened leaves out what opened nothing.
+	watched string
+	opened  bool
+	added   string // when the one was that is looked for
 }
 
 // recordHit is a request for the record.
@@ -242,6 +260,8 @@ type recordHit struct {
 	client, agent, method string
 	status                sql.NullInt64
 	named, path           string
+	code                  sql.NullInt64 // of a hidden one, in what a user opened
+	watched               int           // the number of the watched record it is for, where that was looked for
 	other                 float64
 
 	browser string
@@ -275,33 +295,23 @@ func (e *Engine) RecordOpens(ctx context.Context, req RecordRequest) (*RecordVie
 	if req.Redact && e.opts.Redactor == nil {
 		return nil, ErrNoRedact
 	}
-	fail := func(err error) error {
-		switch {
-		case ctx.Err() != nil:
-			return ErrCancelled
-		case e.opts.Lazy:
-			return e.hideError(err) // it can quote a line of a file
-		}
-		return err
+	fail := func(err error) error { return e.lookFailed(ctx, err) }
+	tables, err := e.recordTables(req.Table)
+	if err != nil {
+		return nil, err
 	}
-	var tables []*tableSet
-	var names []string
-	for _, t := range e.requestTables() {
-		if t.format.Dash == nil || t.format.Dash.Path == "" || t.format.Dash.Client == "" {
-			continue
+	l := &recordLook{e: e, a: a, out: &RecordView{Logs: []RecordLog{}, Opens: []RecordOpen{}, Says: []string{}, Under: a.under, Watched: req.Watched}}
+	e.refreshBlocked(started) // for the watched records
+	if req.Watched > 0 {
+		if l.added, err = e.watchedNumber(req.Watched); err != nil {
+			return nil, err
 		}
-		names = append(names, t.name)
-		if req.Table == "" || strings.EqualFold(req.Table, t.name) {
-			tables = append(tables, t)
+		l.watched = strconv.Itoa(req.Watched)
+	} else if w := e.watching.Load(); w != nil {
+		if p, param, err := watchedAsked(req.Path); err == nil {
+			l.out.Watched = w.find(p, param)
 		}
 	}
-	switch {
-	case len(names) == 0:
-		return nil, errors.New("these logs have no requests with paths in them: load those of a load balancer, CloudFront, S3, API Gateway or a web server")
-	case len(tables) == 0:
-		return nil, fmt.Errorf("no such log of requests (those here: %s)", strings.Join(names, ", "))
-	}
-	l := &recordLook{e: e, a: a, out: &RecordView{Logs: []RecordLog{}, Opens: []RecordOpen{}, Says: []string{}, Under: a.under}}
 	if l.from, l.to, err = e.recordSpan(ctx, req, tables); err != nil {
 		return nil, fail(err)
 	}
@@ -322,16 +332,8 @@ func (e *Engine) RecordOpens(ctx context.Context, req RecordRequest) (*RecordVie
 		l.out.Requests += g.Requests
 	}
 	l.out.Requests, l.out.MoreRequests = int64(len(hits)), l.out.Requests-int64(len(hits))
-	browsers := map[string]string{"": "", "-": ""}
-	for _, h := range hits {
-		b, ok := browsers[h.agent]
-		if !ok {
-			if b, err = browserOf(h.agent); err != nil {
-				return nil, fail(err)
-			}
-			browsers[h.agent] = b
-		}
-		h.browser = b
+	if err := giveBrowsers(hits); err != nil {
+		return nil, fail(err)
 	}
 	if t := e.logTable(); t != nil {
 		l.out.NamedIn = t.name
@@ -346,6 +348,58 @@ func (e *Engine) RecordOpens(ctx context.Context, req RecordRequest) (*RecordVie
 	}
 	l.out.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	return l.out, nil
+}
+
+// lookFailed is the error of a look in the logs, err, as it can be shown.
+func (e *Engine) lookFailed(ctx context.Context, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return ErrCancelled
+	case e.opts.Lazy:
+		return e.hideError(err) // it can quote a line of a file
+	}
+	return err
+}
+
+// recordTables are the logs of requests that have paths and addresses, or
+// the one of them called name.
+func (e *Engine) recordTables(name string) (tables []*tableSet, err error) {
+	var names []string
+	for _, t := range e.requestTables() {
+		if t.format.Dash == nil || t.format.Dash.Path == "" || t.format.Dash.Client == "" {
+			continue
+		}
+		names = append(names, t.name)
+		if name == "" || strings.EqualFold(name, t.name) {
+			tables = append(tables, t)
+		}
+	}
+	switch {
+	case len(names) == 0:
+		return nil, errors.New("these logs have no requests with paths in them: load those of a load balancer, CloudFront, S3, API Gateway or a web server")
+	case len(tables) == 0:
+		return nil, fmt.Errorf("no such log of requests (those here: %s)", strings.Join(names, ", "))
+	}
+	return tables, nil
+}
+
+// giveBrowsers reads the browsers in hits' user agents.
+func giveBrowsers(hits []*recordHit) error {
+	browsers := map[string]string{"": "", "-": ""}
+	for _, h := range hits {
+		b, ok := browsers[h.agent]
+		if !ok {
+			var err error
+			if b, err = browserOf(h.agent); err != nil {
+				return err
+			}
+			browsers[h.agent] = b
+		}
+		h.browser = b
+	}
+	return nil
 }
 
 // recordSpan is what of the logs to look at: all of it, unless req says.
@@ -415,7 +469,7 @@ func (l *recordLook) sqlOf(t *tableSet) *recordSQL {
 		method = tr.Method
 	}
 	s.Replacer = strings.NewReplacer("{t}", t.name, "{client}", text(d.Client), "{status}", "TRY_CAST("+d.Status+" AS INTEGER)", "{method}", text(method), "{agent}", text(d.UserAgent),
-		"{named}", text(namedIn[t.format.Name]), "{bare}", bareIn(d), "{url}", text(urlSQL(tr, d)), "{range}", betweenSQL(l.from, l.to))
+		"{watched}", "("+l.e.watchedSQL(t)+")", "{named}", text(namedIn[t.format.Name]), "{bare}", bareIn(d), "{url}", text(urlSQL(tr, d)), "{range}", betweenSQL(l.from, l.to))
 	return s
 }
 
@@ -591,8 +645,10 @@ func binds(args *sqlArgs, list []string) string {
 
 // find finds the newest requests for the record in t.
 func (l *recordLook) find(ctx context.Context, t *tableSet) ([]*recordHit, error) {
-	s := l.sqlOf(t)
-	if err := l.reads(ctx, t, s); err != nil {
+	s, mark := l.sqlOf(t), "0"
+	if l.watched != "" {
+		mark = "{watched}"
+	} else if err := l.reads(ctx, t, s); err != nil {
 		return nil, err
 	}
 	g := RecordLog{Table: t.name, Title: t.format.Title}
@@ -624,6 +680,13 @@ func (l *recordLook) find(ctx context.Context, t *tableSet) ([]*recordHit, error
 			}
 			from = append(from, "SELECT "+cols+", -1 AS hit\nFROM {t}\nWHERE {range} AND ("+is+")")
 		}
+		if l.watched != "" {
+			is := "{watched} IN (" + l.watched + ")"
+			if l.opened {
+				is += " AND " + watchedOpened
+			}
+			from = append(from, "SELECT "+cols+", -1 AS hit\nFROM {t}\nWHERE {range} AND "+is)
+		}
 		if len(days) > 0 {
 			vals := make([]string, len(days))
 			for i, d := range days {
@@ -636,7 +699,7 @@ func (l *recordLook) find(ctx context.Context, t *tableSet) ([]*recordHit, error
 		}
 		return s.Replace(strings.Replace(end, "{found}", "("+strings.Join(from, "\nUNION ALL\n")+")", 1)), args
 	}
-	q, args := query("time, {client} AS client, {agent} AS agent, {method} AS method, {status} AS status, {named} AS named, {bare} AS path",
+	q, args := query("time, {client} AS client, {agent} AS agent, {method} AS method, {status} AS status, {named} AS named, {bare} AS path, "+mark+" AS watched",
 		"SELECT * FROM {found} ORDER BY time DESC, client LIMIT "+strconv.Itoa(recordRequests+1))
 	if q == "" {
 		l.out.Logs = append(l.out.Logs, g)
@@ -652,7 +715,7 @@ func (l *recordLook) find(ctx context.Context, t *tableSet) ([]*recordHit, error
 		h := &recordHit{t: t}
 		var client, agent, method, named, path sql.NullString
 		var hit int
-		if err := rows.Scan(&h.at, &client, &agent, &method, &h.status, &named, &path, &hit); err != nil {
+		if err := rows.Scan(&h.at, &client, &agent, &method, &h.status, &named, &path, &h.watched, &hit); err != nil {
 			return nil, err
 		}
 		h.at, h.client, h.agent, h.method, h.named, h.path = h.at.UTC(), client.String, agent.String, method.String, named.String, path.String
@@ -924,7 +987,7 @@ func (g *recordGroup) finish(l *recordLook) {
 		methods = append(methods, fmt.Sprintf("%s %d", m, g.methods[m]))
 	}
 	g.Methods = strings.Join(methods, ", ")
-	if l.a.under {
+	if l.a.under || l.watched != "" {
 		paths := byCount(g.paths)
 		g.Path, g.Paths = paths[0], len(paths)
 	}
@@ -1010,8 +1073,11 @@ func (l *recordLook) says(ctx context.Context) {
 		days, matched, chance = days+g.Days, matched+g.Matched, chance+g.ByChance
 	}
 	it := "it"
-	if o.Under {
+	switch {
+	case o.Under:
 		it = "anything under it"
+	case l.watched != "":
+		it = "watched record " + l.watched
 	}
 	if o.Requests == 0 {
 		say("Nobody asked for " + it + " in these logs.")
@@ -1070,6 +1136,12 @@ func (l *recordLook) says(ctx context.Context) {
 			say("Some of these logs have codes made before addresses were hidden, or with another key, and their files are deleted: what those have of this record can't be found.")
 		}
 	}
+	if o.Watched != 0 && l.watched == "" {
+		say("It is watched, as record " + strconv.Itoa(o.Watched) + ".")
+	}
+	if l.watched != "" && l.e.hide.Load().Paths() {
+		say("Paths are hidden in these logs, so only the requests in what was read since it was added, on " + strings.Replace(strings.TrimSuffix(l.added, "Z"), "T", " at ", 1)[:len("2006-01-02 at 15:04")] + " UTC, are known to be for it. For those before, look for its path.")
+	}
 	if o.Under && l.e.hide.Load().Paths() {
 		say("Hidden paths are only found when asked for whole, so this leaves out those under it that are hidden.")
 	}
@@ -1088,9 +1160,11 @@ func (l *recordLook) says(ctx context.Context) {
 }
 
 // redact puts labels in place of addresses and names.
-func (l *recordLook) redact(rd *redact.Redactor) {
-	for i := range l.out.Opens {
-		o := &l.out.Opens[i]
+func (l *recordLook) redact(rd *redact.Redactor) { redactOpens(rd, l.out.Opens) }
+
+func redactOpens(rd *redact.Redactor, opens []RecordOpen) {
+	for i := range opens {
+		o := &opens[i]
 		if o.User != "" && !strings.Contains(o.User, hidepaths.Hidden) {
 			role := redact.Person
 			if o.Sure == "named" {
@@ -1107,12 +1181,18 @@ func (l *recordLook) redact(rd *redact.Redactor) {
 
 // Table is who opened the record as rows, for a terminal or a spreadsheet.
 func (v *RecordView) Table() (cols, types []string, rows [][]any) {
+	return opensTable(v.Opens, v.Under || slices.ContainsFunc(v.Opens, func(o RecordOpen) bool { return o.Path != "" }), v.Hidden, false)
+}
+
+// opensTable are opens as rows: with what each was for (paths), with how
+// likely that was another record (hidden), and of one user alone.
+func opensTable(opens []RecordOpen, paths, hidden, user bool) (cols, types []string, rows [][]any) {
 	add := func(name, typ string, on bool, value func(RecordOpen) any) {
 		if !on {
 			return
 		}
 		cols, types = append(cols, name), append(types, typ)
-		for i, o := range v.Opens {
+		for i, o := range opens {
 			if len(rows) <= i {
 				rows = append(rows, nil)
 			}
@@ -1127,13 +1207,20 @@ func (v *RecordView) Table() (cols, types []string, rows [][]any) {
 			return nil
 		}
 	}
-	some := func(has func(RecordOpen) bool) bool { return slices.ContainsFunc(v.Opens, has) }
+	some := func(has func(RecordOpen) bool) bool { return slices.ContainsFunc(opens, has) }
 	second := func(s string) string { return s[:min(len(s), len(time.DateTime))] }
 	named := some(func(o RecordOpen) bool { return o.User != "" })
+	path := func(o RecordOpen) any {
+		if o.Paths > 1 {
+			return o.Path + " and " + commas(int64(o.Paths-1)) + " more"
+		}
+		return o.Path
+	}
 	add("first", "TIMESTAMP", true, text(func(o RecordOpen) string { return second(o.First) }))
 	add("last", "TIMESTAMP", true, text(func(o RecordOpen) string { return second(o.Last) }))
 	add("user", "VARCHAR", named, text(func(o RecordOpen) string { return o.User }))
-	add("sure", "VARCHAR", named, text(func(o RecordOpen) string { return o.Sure }))
+	add("record", "VARCHAR", user, path)
+	add("sure", "VARCHAR", named || user, text(func(o RecordOpen) string { return o.Sure }))
 	add("client", "VARCHAR", true, text(func(o RecordOpen) string { return o.Client }))
 	add("where", "VARCHAR", some(func(o RecordOpen) bool { return o.Geo != nil || o.Cloud != "" }), text(RecordOpen.where))
 	add("browser", "VARCHAR", true, text(func(o RecordOpen) string { return o.Browser }))
@@ -1141,13 +1228,8 @@ func (v *RecordView) Table() (cols, types []string, rows [][]any) {
 	add("errors", "BIGINT", true, func(o RecordOpen) any { return o.Refused })
 	add("sent_elsewhere", "BIGINT", some(func(o RecordOpen) bool { return o.Elsewhere > 0 }), func(o RecordOpen) any { return o.Elsewhere })
 	add("methods", "VARCHAR", true, text(func(o RecordOpen) string { return o.Methods }))
-	add("path", "VARCHAR", v.Under, func(o RecordOpen) any {
-		if o.Paths > 1 {
-			return o.Path + " and " + commas(int64(o.Paths-1)) + " more"
-		}
-		return o.Path
-	})
-	add("other_record", "VARCHAR", v.Hidden, func(o RecordOpen) any { return o.Likely() })
+	add("path", "VARCHAR", paths, path)
+	add("other_record", "VARCHAR", hidden, func(o RecordOpen) any { return o.Likely() })
 	add("log", "VARCHAR", true, text(func(o RecordOpen) string { return o.Table }))
 	add("why_this_user", "VARCHAR", some(func(o RecordOpen) bool { return o.Says != "" }), text(func(o RecordOpen) string { return o.Says }))
 	return cols, types, rows
@@ -1180,9 +1262,13 @@ func (o RecordOpen) Likely() string {
 // File is who opened the record as a file for a spreadsheet. Its name, and
 // what is in it, don't say which record it is about.
 func (v *RecordView) File() (*BlocklistFile, error) {
+	text, err := opensCSV(v.Table())
+	return &BlocklistFile{Name: "local-athena-opened.csv", Type: "text/csv", What: "Who opened the record, a line for each user, address and day", Text: text}, err
+}
+
+func opensCSV(cols, _ []string, rows [][]any) (string, error) {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
-	cols, _, rows := v.Table()
 	_ = w.Write(cols)
 	for _, r := range rows {
 		line := make([]string, len(r))
@@ -1193,8 +1279,6 @@ func (v *RecordView) File() (*BlocklistFile, error) {
 		}
 		_ = w.Write(line)
 	}
-	if w.Flush(); w.Error() != nil {
-		return nil, w.Error()
-	}
-	return &BlocklistFile{Name: "local-athena-opened.csv", Type: "text/csv", What: "Who opened the record, a line for each user, address and day", Text: buf.String()}, nil
+	w.Flush()
+	return buf.String(), w.Error()
 }

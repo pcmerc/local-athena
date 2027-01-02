@@ -217,32 +217,58 @@ func (l *keptList) rule() *keptRule {
 
 // with is the list with another rule on countries, or nil for none: nil if
 // that leaves nothing to keep.
-func (l *keptList) with(rule *keptRule) *keptList { return l.put(rule, l.known()) }
+func (l *keptList) with(rule *keptRule) *keptList {
+	r := l.rest()
+	r.rule = rule
+	return l.put(r)
+}
 
-// put is that with other IP sets that the rule leaves alone too.
-func (l *keptList) put(rule *keptRule, known *keptKnown) *keptList {
+// keptRest is what is kept with a block list besides its addresses, each nil
+// for none.
+type keptRest struct {
+	rule    *keptRule
+	known   *keptKnown
+	watched *keptWatched
+}
+
+func (l *keptList) rest() (r keptRest) {
+	if l != nil {
+		r = keptRest{l.Rule, l.Known, l.Watched}
+	}
+	return r
+}
+
+// put is the list with r in place of what else is kept with it.
+func (l *keptList) put(r keptRest) *keptList {
 	out := &keptList{}
 	if l != nil && len(l.Addresses) > 0 {
 		*out = *l
 	}
-	out.Kind, out.Rule, out.Known = blockedKind, rule, known
+	out.Kind, out.Rule, out.Known, out.Watched = blockedKind, r.rule, r.known, r.watched
+	if len(out.Addresses) > 0 {
+		return out
+	}
+	out.Addresses = []keptAddress{}
 	switch {
-	case len(out.Addresses) > 0:
-	case rule == nil && known == nil:
-		return nil
-	case rule == nil:
-		out.Of, out.Kept, out.kept, out.Addresses = onlyKnown, known.Kept, known.kept, []keptAddress{}
+	case r.rule != nil:
+		out.Of, out.Kept, out.kept = onlyCountries, r.rule.Kept, r.rule.kept
+	case r.known != nil:
+		out.Of, out.Kept, out.kept = onlyKnown, r.known.Kept, r.known.kept
+	case r.watched != nil:
+		out.Of, out.Kept, out.kept = onlyWatched, r.watched.Kept, r.watched.kept
 	default:
-		out.Of, out.Kept, out.kept, out.Addresses = onlyCountries, rule.Kept, rule.kept, []keptAddress{}
+		return nil
 	}
 	return out
 }
 
-// joinKept is the list, the rule on countries and its IP sets of there and was
-// together, of two of the same the one that was kept last: n is how many
-// addresses, countries and IP sets it has from was.
-func joinKept(there, was *keptList) (list *keptList, n int) {
-	list, rule, known := there, there.rule(), there.known()
+// joinKept is the list, the rule on countries, its IP sets and the watched
+// records of there and was together, of two of the same but the last the one
+// that was kept last: n is how many addresses, countries and IP sets it has
+// from was, and watched how many records.
+func joinKept(there, was *keptList) (list *keptList, n, watched int) {
+	r := there.rest()
+	list, rule, known := there, r.rule, r.known
 	if len(was.Addresses) > 0 && (there == nil || len(there.Addresses) == 0 || was.kept.After(there.kept)) {
 		n, list = len(was.Addresses), was
 	}
@@ -252,7 +278,8 @@ func joinKept(there, was *keptList) (list *keptList, n int) {
 	if was.Known != nil && (known == nil || was.Known.kept.After(known.kept)) {
 		n, known = n+len(was.Known.Sets), was.Known
 	}
-	return list.put(rule, known), n
+	records, watched := joinWatched(r.watched, was.Watched)
+	return list.put(keptRest{rule, known, records}), n, watched
 }
 
 // ruleNow is the rule on countries that is kept, or nil.

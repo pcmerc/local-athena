@@ -2282,6 +2282,10 @@ format('{}: {}', a, b): text with values put in`;
         title: "Who on the list still gets in, where, and why", onclick: () => openCheck("list") }));
       if (/^(blockedcountries|turnedaway)/.test(a.rule) && (a.firing || /^\d/.test(a.detail || ""))) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Check the rule…",
         title: a.rule.startsWith("turned") ? "Which users it may have turned away, and when" : "Which countries still get in, where, and why", onclick: () => openCheck("rule") }));
+      if (/^watched/.test(a.rule) && canOpened() && (a.firing || /^\d/.test(a.detail || ""))) {
+        const told = new Set([...String(a.value || "").matchAll(/\brecord (\d+), /g)].map((m) => Number(m[1]))); // one of several: the list has them all
+        li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Who opened it…", title: "Which users and addresses opened a watched record, and when", onclick: () => openOpened("", told.size === 1 ? [...told][0] : 0) }));
+      }
       if (/\bnewcountries\b/.test(a.rule) && !noMap && (a.firing || /^\d/.test(a.detail || ""))) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Map…",
         title: "These countries on the map, over the time the rule looks at", onclick: () => mapAlert(a) }));
       if (isOwner()) li.append(silenceMenu(`Silence ${a.rule} on ${a.table}`, { rule: a.rule, table: a.table }));
@@ -3070,7 +3074,7 @@ format('{}: {}', a, b): text with values put in`;
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["security", "5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "mistaken", "rotating", "repeat", "cameback", "blocklist", "blockedcountries", "turnedaway", "newcountries", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "mistaken", "rotating", "repeat", "cameback", "blocklist", "blockedcountries", "turnedaway", "watched", "newcountries", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The logs security has rules for, besides HTTP ones.
   const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail", "guardduty", "securityhub"];
   // The logs an abuse report is made from, besides HTTP ones: cameback looks
@@ -3095,7 +3099,7 @@ format('{}: {}', a, b): text with values put in`;
     cloudtrail: ["cloudtrail findings", "cloudtrail newplaces", "cloudtrail newplaces:countries", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
     guardduty: ["guardduty findings", "guardduty high>0", "guardduty medium>5/24h", "guardduty findings/24h", "guardduty low>50/24h"],
     securityhub: ["securityhub findings", "securityhub sensitive>0/24h", "securityhub threats>0", "securityhub vulnerabilities>20/24h", "securityhub failed>10/24h", "securityhub findings/24h"],
-    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch guessing", "cloudwatch guessed", "cloudwatch travel", "cloudwatch newlogins", "cloudwatch newlogins:countries", "cloudwatch newlogins:browsers", "cloudwatch newcountries", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
+    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch guessing", "cloudwatch guessed", "cloudwatch travel", "cloudwatch newlogins", "cloudwatch newlogins:countries", "cloudwatch newlogins:browsers", "cloudwatch manyrecords", "cloudwatch newcountries", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
   };
   // A rule or an objective can be for what the filters keep to, if they are
   // of these (internal/engine/slopart.go); btPart is that, or "", with what
@@ -4970,7 +4974,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ["calls", "Calls", ["actors", "events", "services", "sources", "regions", "countries"]], ["requests", "Latest", ["requests"]]],
     guardduty: [["findings", "Findings", ["findings", "closed", "types", "levels"]], ["who", "Who and what", ["clients", "resources", "actors", "services", "regions"]], ["requests", "Latest", ["requests"]]],
     securityhub: [["findings", "Findings", ["findings", "closed", "sensitive", "vulns", "types", "kinds", "products", "levels"]], ["who", "Who and what", ["resources", "clients", "services", "regions"]], ["requests", "Latest", ["requests"]]],
-    cloudwatch: [["errors", "Errors", ["errors"]], ["security", "Security", ["guessing", "travel", "new_logins"]], ["lambda", "Lambda", ["functions", "slowest"]], ["groups", "Log groups", ["log_groups", "levels", "streams"]], ["requests", "Latest", ["requests"]]],
+    cloudwatch: [["errors", "Errors", ["errors"]], ["security", "Security", ["guessing", "travel", "new_logins", "many_records"]], ["lambda", "Lambda", ["functions", "slowest"]], ["groups", "Log groups", ["log_groups", "levels", "streams"]], ["requests", "Latest", ["requests"]]],
   };
   const folded = new Set([].concat(store.get("folded", [])).filter((x) => typeof x === "string"));
   // secHead is a section's heading, which folds it.
@@ -5227,7 +5231,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const tools = el("span", { class: "panel-tools" }, ...acts, sqlButton(panel.sql, title, "Open this panel's query in the SQL editor"));
     const note = p.note && p.note();
     if (!res.rows.length) {
-      const empty = el("div", { class: "panel-empty", text: p.empty ? p.empty() : "Nothing in this range." });
+      const counting = /^Not all earlier days/.test(panel.note || "");
+      const empty = el("div", { class: "panel-empty", text: counting ? "Nothing in the days counted so far." : p.empty ? p.empty() : "Nothing in this range." });
       // Nothing found, and nothing to do about it: a line will do.
       if (!acts.length && !note && !panel.note) return el("section", { class: cls + " none", "data-panel": p.id }, head(empty, tools), about.hint);
       return el("section", { class: cls, "data-panel": p.id }, head(tools), about.hint, ...(note ? [note] : []),
@@ -5264,8 +5269,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     // Hide on each row that is a path.
     const hideCol = canHide() && (p.key === "path" || p.id === "url_secrets") ? res.columns.indexOf("path") : -1;
     if (hideCol >= 0) table.tHead.rows[0].append(el("th", { class: "act" }));
-    // Client and Whois buttons on each row that is a client.
-    const whoisCol = p.ip || p.key === "client_ip" || (p.rowKey && res.rows.some((r) => String(r[keyIdx]) === "client_ip"));
+    // Client and Whois buttons on each row that is a client, and User ones.
+    const whoisCol = p.users || p.ip || p.key === "client_ip" || (p.rowKey && res.rows.some((r) => String(r[keyIdx]) === "client_ip"));
     if (whoisCol) table.tHead.rows[0].append(el("th", { class: "act" }));
     const body = el("tbody");
     const width = table.tHead.rows[0].cells.length;
@@ -6093,6 +6098,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
           "For a country someone is known after 2 days, for a browser after 5, and who already had 5 isn't told of for another. A browser's new version is no new browser. Put a VPN's addresses on the allowlist and they don't count. Times are UTC" +
           (info && info.geoip ? "" : ". Countries take GeoIP data, so these are only browsers: run local-athena geoip download, then start again")) + ".",
         empty: () => (info && info.geoip ? "Everyone was in from countries and with browsers they had used before." : "Everyone was in with browsers they had used before. Countries take GeoIP data: run local-athena geoip download, then start again.") },
+      { id: "many_records", title: "Users opening far more records than usual", key: "username", valueCol: "username", static: true, wide: true, bar: "records", users: usersOf("username"),
+        hint: "Users who opened 30 different records of one kind or more in a day, 3 times as many as on a usual day of theirs and half as many again as on their busiest. Usual and Most before are of their own 30 days before. Someone counts once they opened records on 5 earlier days. " +
+          "It takes what users did from the application's log and the records from the request logs, and counts only requests that are surely theirs: people who share an address and the same browser are left out. The button opens their page, which lists the records. New work explains many of these, so ask before you judge. Times are UTC.",
+        empty: () => "Nobody opened far more records than on their own earlier days." },
       { id: "functions", title: "Lambda functions", key: "function", wide: true, bar: "invocations",
         hint: "Those with the most timeouts and crashes first. Average (ms): how long invocations took. GB-seconds: what Lambda bills by. Peak memory near 100% means the function needs more. Click one to see only its events.",
         empty: () => "No Lambda function's logs in this range." },
@@ -8039,56 +8048,126 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // The logs of requests with a path, as the server has them.
   const openedLogs = () => logTables().filter((t) => t.dashboard && !TABLE_BOARD[t.table]);
   const canOpened = () => isOwner() && openedLogs().length > 0;
-  function openOpened(path) {
-    if (!path && $("opened-body").firstChild) { openedDlg.showModal(); return $("opened-path").focus(); } // as it was left
+  const openedSpan = (attrs) => el("select", attrs, ...[["0", "all of the logs"], ["86400", "the last 24 hours"], ["604800", "the last 7 days"], ["2592000", "the last 30 days"]].map(([value, text]) => el("option", { value, text })));
+  // What a line of either list says: how sure the user is, and the rest.
+  const openedSure = { named: "", likely: "likely", maybe: "maybe", doubt: "doubtful" };
+  const openedUnder = (text) => text ? [el("br"), el("span", { class: "muted", text: visible(text) })] : [];
+  const openedWhen = (o) => [o.last.slice(0, 10), ...openedUnder(o.first.slice(11, 16) === o.last.slice(11, 16) ? o.last.slice(11, 16) : `${o.first.slice(11, 16)} – ${o.last.slice(11, 16)}`)];
+  const openedFrom = (o) => [o.geo && (o.geo.country || o.geo.asn) ? geoText(o.geo) : "", o.cloud].filter(Boolean).join(" · ");
+  const openedCount = (o) => [fmtInt(o.requests), ...openedUnder(o.methods && !/^GET \d+$/.test(o.methods) ? o.methods : ""), ...(o.refused ? [el("br"), el("span", { class: "bad", text: o.refused === o.requests ? "got an error" : `${fmtInt(o.refused)} got an error` })] : []), ...openedUnder(o.elsewhere ? `${o.elsewhere === o.requests ? "" : fmtInt(o.elsewhere) + " "}sent to another page` : "")];
+  // openedSave has the list v that url gave for asked as a file, with labels
+  // while redaction is on.
+  function openedSave(url, asked, v, title, [labels, plain]) {
+    const save = el("button", { class: "btn small share", type: "button", text: "Save as CSV", title }), said = el("span", { class: "muted", role: "status" });
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      try {
+        const f = (redactOn ? await api(url, { ...asked, redact: true }) : v).file;
+        download(f.name, f.type, f.text);
+        said.textContent = redactOn ? labels : plain;
+      } catch (err) { said.textContent = sentence(err.message); }
+      save.disabled = false;
+    });
+    return el("div", { class: "unblock-row" }, save, said);
+  }
+  // number is a watched record's, whose path nobody here knows.
+  function openOpened(path, number) {
+    if (!path && !number && $("opened-body").firstChild) { openedDlg.showModal(); return $("opened-path").focus(); } // as it was left
     const box = el("input", { type: "text", id: "opened-path", spellcheck: "false", autocomplete: "off", autocapitalize: "off", maxlength: "8192", placeholder: "/patients/17, or the page's whole address" });
-    const last = el("select", { id: "opened-last" }, ...[["0", "all of the logs"], ["86400", "the last 24 hours"], ["604800", "the last 7 days"], ["2592000", "the last 30 days"]].map(([value, text]) => el("option", { value, text })));
+    const last = openedSpan({ id: "opened-last" });
     const logs = openedLogs(), log = el("select", { id: "opened-log" }, el("option", { value: "", text: logs.length === 2 ? "both logs" : `all ${fmtInt(logs.length)} logs` }), ...logs.map((t) => el("option", { value: t.table, text: logName(t.table) })));
     const go = el("button", { class: "btn primary small", type: "submit", text: "Look it up" });
     const out = el("div", { class: "unblock-out", role: "status" });
     const bad = (t) => out.replaceChildren(el("p", { class: "panel-error", role: "alert", text: t }));
+    // The records that are watched, by number: their paths are kept nowhere.
+    const list = el("div", { class: "watched-list" }), watchSaid = el("p", { class: "watched-said", role: "status" });
+    const note = el("input", { type: "text", id: "watched-note", maxlength: "200", autocomplete: "off", placeholder: "such as ticket 4711; no name" });
+    const watchIt = el("button", { class: "btn small", type: "button", text: "Watch it" });
+    const watchRow = el("div", { class: "watched-add hidden" },
+      el("p", { text: "From now on the digest says when somebody opens this record, or anything under its path, and so does an alert where the rule watched is on. The path isn't kept: the record gets a number, and a code local-athena knows it by. Note which one it is, for yourself:" }),
+      el("div", { class: "unblock-row" }, el("label", { for: "watched-note", text: "Note" }), note, watchIt, el("button", { class: "btn ghost small", type: "button", text: "Cancel", onclick: () => { watchRow.classList.add("hidden"); box.focus(); } })));
+    const watch = el("button", { class: "btn small", type: "button", text: "Watch it…", title: "Be told when somebody opens this record from now on", onclick: () => {
+      if (!box.value.trim()) { bad("Give the record's path first."); return box.focus(); }
+      watchRow.classList.remove("hidden");
+      note.focus();
+    } });
+    const showWatched = (w) => {
+      if (!w.records.length) return list.replaceChildren();
+      const row = (r) => {
+        const gone = el("button", { class: "btn ghost tiny", type: "button", text: "Remove", onclick: async () => {
+          if (!window.confirm(`Stop watching record ${r.number}${r.note ? ` (${r.note})` : ""}?\n\nIts path isn't kept, so to watch it again you need the path.`)) return;
+          gone.disabled = true;
+          try { showWatched(await api("/api/watched/remove", { number: r.number })); watchSaid.textContent = `Record ${r.number} isn't watched any more.`; box.focus(); } catch (err) { gone.disabled = false; watchSaid.textContent = sentence(err.message); }
+        } });
+        return el("tr", {}, el("td", { class: "still", text: `Record ${r.number}` }), el("td", { class: "still", text: r.added.slice(0, 10) }), el("td", { class: "wrap", text: visible(r.note || "") }),
+          el("td", { class: "watched-do" }, el("button", { class: "btn tiny", type: "button", text: "Who opened it", onclick: () => lookUp({ watched: r.number }) }), " ", gone));
+      };
+      list.replaceChildren(el("h3", { text: `Watched records (${fmtInt(w.records.length)})` }),
+        ...(w.problem ? [el("p", { class: "panel-error", role: "alert", text: sentence(w.problem) })] : []),
+        el("div", { class: "abuse-list check-list", tabindex: "0", role: "region", "aria-label": "Watched records" }, el("table", {},
+          el("thead", {}, el("tr", {}, ...["Number", "Since", "Note", ""].map((text) => el("th", { text })))), el("tbody", {}, ...w.records.map(row)))),
+        el("p", { class: "muted", text: (w.alert ? "You get an alert when somebody opens one, and the digest says who did." : "The digest says who opened one. For an alert too, start local-athena with --follow --alert watched (or --alert security).") + (w.hidden ? " Paths are hidden in these logs, so this works for what is read from when a record was added." : "") }));
+    };
+    watchIt.addEventListener("click", async () => {
+      watchIt.disabled = true;
+      try {
+        const w = await api("/api/watched/add", { path: box.value.trim(), note: note.value.trim() });
+        showWatched(w);
+        watchSaid.textContent = w.was ? `It was watched already, as record ${w.number}.` : `It is watched now, as record ${w.number}.`;
+        watchRow.classList.add("hidden");
+        note.value = "";
+        out.replaceChildren();
+      } catch (err) { watchSaid.textContent = sentence(err.message); }
+      watchIt.disabled = false;
+    });
+    note.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!watchIt.disabled) watchIt.click(); } });
+    box.addEventListener("input", () => { watchSaid.textContent = ""; });
     const form = el("form", { class: "unblock-form" },
       el("p", {}, "Give the path of a patient's page, a document or another record, and the logs tell which users and addresses asked for it, and when. End it in ", el("code", { text: "/*" }), " for everything under it."),
       el("label", { for: "opened-path", text: "The record's path" }), box,
-      el("div", { class: "unblock-row" }, el("label", { for: "opened-last", text: "Look in" }), last, ...(logs.length > 1 ? [el("label", { for: "opened-log", text: "of" }), log] : []), go),
+      el("div", { class: "unblock-row" }, el("label", { for: "opened-last", text: "Look in" }), last, ...(logs.length > 1 ? [el("label", { for: "opened-log", text: "of" }), log] : []), go, watch),
+      watchRow, watchSaid,
       el("details", {}, el("summary", { text: "What this can tell, and what it can't" }), el("ul", { class: "dlg-skipped" },
         el("li", { text: "The logs of requests have addresses. The names come from the application's log in CloudWatch Logs: whom it named at the same address in the 12 hours before, and with the same browser where there are several. People share addresses, so a name says who may have opened it, not who did." }),
         el("li", { text: "A query is left out, but for a parameter that says which record it is, such as patientId=17." }),
         el("li", { text: "A path that is hidden in these logs is found by a code each request for one has. Other records can have the same code, so each line says how likely it is to be another." }),
         el("li", { text: "What you type isn't kept, and isn't in the file you can save." }))));
-    const req = () => ({ path: box.value.trim(), last: Number(last.value), table: log.value });
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (!box.value.trim()) { bad("Give the record's path first."); return box.focus(); }
-      const seq = ++openedSeq, asked = req();
+    const lookUp = async (which) => {
+      const seq = ++openedSeq, asked = { ...which, last: Number(last.value), table: log.value };
       go.disabled = true;
-      out.replaceChildren(el("p", { class: "muted", text: `Looking for it in ${asked.last ? "" : "all of "}the logs…` }));
+      out.replaceChildren(el("p", { class: "muted", text: `Looking for ${which.watched ? "record " + which.watched : "it"} in ${asked.last ? "" : "all of "}the logs…` }));
+      out.scrollIntoView({ block: "nearest" });
       try {
         const v = await api("/api/opened", asked);
-        if (seq === openedSeq) out.replaceChildren(...renderOpened(v, asked));
+        if (seq === openedSeq) { out.replaceChildren(...renderOpened(v, asked)); out.scrollIntoView({ block: "nearest" }); }
       } catch (err) { if (seq === openedSeq) bad(sentence(err.message)); }
       go.disabled = false;
+    };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!box.value.trim()) { bad("Give the record's path first."); return box.focus(); }
+      lookUp({ path: box.value.trim() });
     });
-    $("opened-body").replaceChildren(form, out);
+    $("opened-body").replaceChildren(form, list, out);
     if (!openedDlg.open) openedDlg.showModal();
     box.focus();
-    if (path) { box.value = path; form.requestSubmit(go); }
+    api("/api/watched").then(showWatched, () => watch.classList.add("hidden")); // none can be kept here
+    if (path) { box.value = path; form.requestSubmit(go); } else if (number) lookUp({ watched: number });
   }
   function renderOpened(v, asked) {
     const shown = v.opens.slice(0, 200), all = v.opens.length + (v.more_opens || 0), many = v.logs.length > 1;
     const [first, ...rest] = v.says, out = [el("p", {}, el("b", { text: visible(first) }), ` Looked at ${v.logs.length > 3 ? `all ${fmtInt(v.logs.length)} logs of requests` : v.logs.map((l) => logName(l.table)).join(", ")}, ${rangeText(new Date(v.from), new Date(v.to))}.`), ...rest.map((text) => el("p", { text: visible(text) }))];
     if (!shown.length) return out;
     const away = (who) => () => { openedStays = true; openedDlg.close(); openClient(who); };
-    const under = (text) => text ? [el("br"), el("span", { class: "muted", text: visible(text) })] : [];
+    const under = openedUnder, sure = openedSure;
     const chance = (p) => p < 0.01 ? "under 1%" : p > 0.99 ? "over 99%" : Math.round(p * 100) + "%";
-    const sure = { named: "", likely: "likely", maybe: "maybe", doubt: "doubtful" };
     const cols = [
-      ["When (UTC)", "still", (o) => [o.last.slice(0, 10), ...under(o.first.slice(11, 16) === o.last.slice(11, 16) ? o.last.slice(11, 16) : `${o.first.slice(11, 16)} – ${o.last.slice(11, 16)}`)]],
+      ["When (UTC)", "still", openedWhen],
       ["Who", "", (o) => o.user ? [o.user.includes("{hidden}") ? o.user : el("button", { type: "button", class: "digest-ip", text: visible(o.user), title: "Everything the logs say about this user", onclick: away("user:" + o.user) }), ...(sure[o.sure] ? [" ", el("span", { class: "sure " + o.sure, text: sure[o.sure] })] : []), ...under(o.says)] : [el("span", { class: "muted", text: "not named" })]],
-      ["From", "", (o) => [cleanClient(o.client) ? el("button", { type: "button", class: "digest-ip", text: o.client, title: "Everything the logs say about it", onclick: away(o.client) }) : visible(o.client), ...under([o.geo && (o.geo.country || o.geo.asn) ? geoText(o.geo) : "", o.cloud].filter(Boolean).join(" · "))]],
+      ["From", "", (o) => [cleanClient(o.client) ? el("button", { type: "button", class: "digest-ip", text: o.client, title: "Everything the logs say about it", onclick: away(o.client) }) : visible(o.client), ...under(openedFrom(o))]],
       ["Browser", "", (o) => [visible(o.browser || "")]],
-      ...(v.under ? [["Asked for", "long", (o) => [el("code", { text: visible(o.path || "") }), ...under(o.paths > 1 ? `and ${fmtInt(o.paths - 1)} more` : "")]]] : []),
-      ["Requests", "n", (o) => [fmtInt(o.requests), ...under(o.methods && !/^GET \d+$/.test(o.methods) ? o.methods : ""), ...(o.refused ? [el("br"), el("span", { class: "bad", text: o.refused === o.requests ? "got an error" : `${fmtInt(o.refused)} got an error` })] : []), ...under(o.elsewhere ? `${o.elsewhere === o.requests ? "" : fmtInt(o.elsewhere) + " "}sent to another page` : "")]],
+      ...(v.under || asked.watched && v.opens.some((o) => o.path) ? [["Asked for", "long", (o) => [el("code", { text: visible(o.path || "") }), ...under(o.paths > 1 ? `and ${fmtInt(o.paths - 1)} more` : "")]]] : []),
+      ["Requests", "n", openedCount],
       ...(v.hidden ? [["Another record", "n", (o) => [o.other ? chance(o.other) : ""], "How likely it is that this was for another record, whose code is the same by chance"]] : []),
       ...(many ? [["In", "still", (o) => [logName(o.table)]]] : []),
     ];
@@ -8097,17 +8176,45 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("tbody", {}, ...shown.map((o) => el("tr", {}, ...cols.map(([, cls, cell]) => el("td", { class: cls }, ...cell(o)))))))));
     if (all > shown.length) out.push(el("p", { class: "muted", text: `These are the newest ${fmtInt(shown.length)} of ${fmtInt(all)}: ${v.more_opens ? `the newest ${fmtInt(v.opens.length)} are in the file. Pick a shorter time for the others.` : "all of them are in the file."}` }));
     if (v.users) out.push(el("p", { class: "muted", text: "People share addresses, so a name says who may have opened it, not who did." }));
-    const save = el("button", { class: "btn small share", type: "button", text: "Save as CSV", title: "A line for each user, address and day. The path isn't in it" }), said = el("span", { class: "muted", role: "status" });
-    save.addEventListener("click", async () => {
-      save.disabled = true;
+    out.push(openedSave("/api/opened", asked, v, "A line for each user, address and day. The path isn't in it", ["Saved, with labels in place of names and addresses.", "Saved. It has the names and addresses above."]));
+    return out;
+  }
+  // userRecords is what a user opened, for their page: the other way around,
+  // and looked up once the page is there, as it takes longer. Only for the
+  // owner too: it is a list of records, and of who was in them.
+  function userRecords(name) {
+    const panel = tracePanel("Records they opened", ""), says = el("div", {}), out = el("div", { class: "user-records" }), last = openedSpan({ "aria-label": "Which of the logs to look in" });
+    let seq = 0;
+    const find = async () => {
+      const mine = ++seq, asked = { user: name, last: Number(last.value) };
+      says.replaceChildren(el("p", { class: "panel-hint", role: "status", text: "Looking for them in the logs of requests…" }));
       try {
-        const f = (redactOn ? await api("/api/opened", { ...asked, redact: true }) : v).file;
-        download(f.name, f.type, f.text);
-        said.textContent = redactOn ? "Saved, with labels in place of names and addresses." : "Saved. It has the names and addresses above.";
-      } catch (err) { said.textContent = sentence(err.message); }
-      save.disabled = false;
-    });
-    out.push(el("div", { class: "unblock-row" }, save, said));
+        const v = await api("/api/user-opened", asked);
+        if (mine === seq) { says.replaceChildren(...v.says.map((text, i) => el("p", { class: i ? "panel-hint" : "trace-says", text: visible(text) }))); out.replaceChildren(...renderUserRecords(v, asked)); }
+      } catch (err) { if (mine === seq) { out.replaceChildren(); says.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(err.message) })); } }
+    };
+    last.addEventListener("change", find);
+    panel.querySelector(".panel-head").append(last);
+    panel.append(el("div", { class: "panel-hint", text: "Patients' pages, documents and others of which this user is likely the one who asked for them: the application's log named them last at that address in the 12 hours before, with the same browser where it named several. People share addresses, so it may have been someone else. A record is a document, or a page with a number or an ID in its path." }), says, out);
+    find();
+    return panel;
+  }
+  function renderUserRecords(v, asked) {
+    if (!v.opens.length) return [];
+    const all = v.opens.length + (v.more_opens || 0), many = v.logs.filter((l) => l.requests).length > 1, few = 25;
+    const cols = [
+      ["When (UTC)", "still", openedWhen],
+      ["Record", "ip", (o) => [el("code", { text: visible(o.path) }), ...(o.path.includes("{hidden}") ? [] : [" ", el("button", { type: "button", class: "btn ghost tiny", text: "Who else", title: "Everyone who asked for this record", onclick: () => openOpened(o.path) })])]],
+      ["Requests", "n", openedCount],
+      ["How sure", "", (o) => [...(openedSure[o.sure] ? [el("span", { class: "sure " + o.sure, text: openedSure[o.sure] })] : []), ...openedUnder(o.says)]],
+      ["From", "", (o) => [visible(o.client), ...openedUnder([openedFrom(o), o.browser].filter(Boolean).join(" · "))]],
+      ...(many ? [["In", "still", (o) => [logName(o.table)]]] : []),
+    ];
+    const rows = (list) => list.map((o) => el("tr", {}, ...cols.map(([, cls, cell]) => el("td", { class: cls }, ...cell(o)))));
+    const body = el("tbody", {}, ...rows(v.opens.slice(0, few))), out = [el("div", { class: "abuse-list wide-rows check-list tall", tabindex: "0", role: "region", "aria-label": "Records they opened" }, el("table", {}, el("thead", {}, el("tr", {}, ...cols.map(([text, cls]) => el("th", { class: cls === "ip" ? "" : cls, text })))), body))];
+    if (v.opens.length > few) out.push(el("button", { type: "button", class: "btn small", text: `Show all ${fmtInt(v.opens.length)}`, onclick: (e) => { body.append(...rows(v.opens.slice(few))); e.currentTarget.remove(); } }));
+    if (all > v.opens.length) out.push(el("p", { class: "panel-hint", text: `These are the newest ${fmtInt(v.opens.length)} of ${fmtInt(all)} lines. Pick a shorter time for the others.` }));
+    out.push(openedSave("/api/user-opened", asked, v, "A line for each record, address and day. It has the paths", ["Saved, with labels and patterns in place of names, addresses and paths.", "Saved. It has the paths above, which can say whom a record is about."]));
     return out;
   }
 
@@ -10081,6 +10188,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const tl = tracePanel("Timeline", `${fmtBucket(d.bucket_seconds)} bars, UTC`);
     tl.append(clientTimeline(!bad ? d : { ...d, sources: [{ ...log, rows: log.rows - bad, counts: log.counts.map((c, i) => c - d.failed_counts[i]) }, ...rest], failed: { rows: bad, counts: d.failed_counts } }, box.clientWidth));
     box.append(tl, userAddresses(d));
+    if (canOpened()) box.append(userRecords(d.user));
     d.sources.forEach((s, k) => box.append(clientLog(d, s, k)));
   }
   const travelSays = (t) => `In ${placeName(t.country)} (${t.client}${t.network ? ", " + t.network : ""}) and ${placeName(t.usual)} (${t.usual_client}) within ${t.minutes_apart < 1 ? "a minute" : t.minutes_apart < 120 ? plural(t.minutes_apart, "minute", "minutes") : plural(Math.round(t.minutes_apart / 60), "hour", "hours")}, ` +
@@ -11507,7 +11615,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     act("Look for new log files", "reload", { icon: "reload", keys: "reload logs refresh import" });
     act("What to hide", "hide-btn", { icon: "hide", keys: "hide patterns patient data paths names" });
     act("How much to keep", "keep-btn", { icon: "clock", keys: "keep size age delete old" });
-    if (canOpened()) add("Actions", "Who opened a record", () => openOpened(), { icon: "open", keys: "record patient document page path audit viewed looked at access" });
+    if (canOpened()) add("Actions", "Who opened a record", () => openOpened(), { icon: "open", keys: "record patient document page path audit viewed looked at access watch watched records alert" });
     if (canAllow()) add("Actions", "Compare the allowlist with AWS", () => openKnown(), { icon: "more", keys: "known good ip set country rule drift missing partner", later: true });
     act("Team", "team-btn", { icon: "team", keys: "people links rights access log" });
     if (can("sql")) add("Actions", "New query", () => { setView("sql"); newTab(); }, { icon: "sql", keys: "sql tab" });

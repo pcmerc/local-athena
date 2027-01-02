@@ -431,7 +431,11 @@ func Write(dir string, o Options) ([]string, error) {
 				written = append(written, p)
 			}
 			if format == "alb" && o.Scanners {
-				p, err := writeReqs(dir, rand.New(rand.NewSource(o.Seed+300+int64(d))), day, o.FilesPerDay, recordReads(day, d == o.Days-1))
+				reads := recordReads(day, d == o.Days-1)
+				if o.Days >= manyFrom {
+					reads = append(reads, manyReads(day, d == o.Days-1)...)
+				}
+				p, err := writeReqs(dir, rand.New(rand.NewSource(o.Seed+300+int64(d))), day, o.FilesPerDay, reads)
 				if err != nil {
 					return written, err
 				}

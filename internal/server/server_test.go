@@ -1569,6 +1569,69 @@ func TestRecordOpenedAPI(t *testing.T) {
 	}
 }
 
+func TestWatchedAPI(t *testing.T) {
+	s, ts := setupWith(t, func(o *engine.Options) {
+		o.BlockedPath = filepath.Join(t.TempDir(), "x.blocklist.json")
+		o.HideKey = func() (*redact.Redactor, error) { return redact.New([]byte("k")), nil }
+	})
+	tok := s.Token
+	list := func(out map[string]any) int {
+		t.Helper()
+		l, ok := out["records"].([]any)
+		if !ok {
+			t.Fatalf("no list: %v", out)
+		}
+		return len(l)
+	}
+	if code, out := do(t, ts, "GET", "/api/watched", tok, ""); code != 200 || list(out) != 0 || out["alert"] != false {
+		t.Errorf("none: %d %v", code, out)
+	}
+	code, out := do(t, ts, "POST", "/api/watched/add", tok, `{"path":"/quimby/17","note":"ticket 4711"}`)
+	if code != 200 || list(out) != 1 || out["number"] != 1.0 || out["was"] != false || strings.Contains(fmt.Sprint(out), "quimby") || !strings.Contains(fmt.Sprint(out), "ticket 4711") {
+		t.Errorf("add: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "POST", "/api/watched/add", tok, `{"path":"/quimby/17/"}`); code != 200 || list(out) != 1 || out["was"] != true {
+		t.Errorf("again: %d %v", code, out)
+	}
+	if code, out := do(t, ts, "POST", "/api/opened", tok, `{"watched":1}`); code != 200 || out["watched"] != 1.0 {
+		t.Errorf("who opened it: %d %v", code, out)
+	}
+	for _, c := range []struct{ path, body string }{
+		{"add", `{}`}, {"add", `{"path":"/"}`}, {"add", `{"path":"/quimby/17/labs"}`}, {"add", `{"path":"/quimby/{hidden}"}`}, {"add", `{"path":"/quimby/18","note":"a\nb"}`}, {"add", `{"path":"/quimby`},
+		{"remove", `{}`}, {"remove", `{"number":9}`},
+	} {
+		if code, out := do(t, ts, "POST", "/api/watched/"+c.path, tok, c.body); code != 400 || strings.Contains(fmt.Sprint(out), "quimby") {
+			t.Errorf("%s %s: %d %v", c.path, c.body, code, out)
+		}
+	}
+	if code, out := do(t, ts, "POST", "/api/watched/remove", tok, `{"number":1}`); code != 200 || list(out) != 0 {
+		t.Errorf("remove: %d %v", code, out)
+	}
+	for _, p := range []string{"add", "remove"} {
+		if code, _ := do(t, ts, "POST", "/api/watched/"+p, "", `{}`); code != 403 {
+			t.Errorf("%s with no token: %d", p, code)
+		}
+	}
+	if code, _ := do(t, ts, "GET", "/api/watched", "", ""); code != 403 {
+		t.Errorf("no token: %d", code)
+	}
+}
+
+func TestUserOpenedAPI(t *testing.T) {
+	s, ts := setup(t)
+	if code, out := do(t, ts, "POST", "/api/user-opened", s.Token, `{"user":"jane"}`); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "name no users") {
+		t.Errorf("no application's log: %d %v", code, out)
+	}
+	if code, _ := do(t, ts, "POST", "/api/user-opened", "", `{"user":"jane"}`); code != 403 {
+		t.Errorf("no token: %d", code)
+	}
+	for _, bad := range []string{`{}`, `{"user":"{hidden}"}`, `{"user":"jane","from":"noon"}`, `{"user":"jane`} {
+		if code, out := do(t, ts, "POST", "/api/user-opened", s.Token, bad); code != 400 {
+			t.Errorf("%s: %d %v", bad, code, out)
+		}
+	}
+}
+
 func TestKeepPreviewAPI(t *testing.T) {
 	s, ts := setup(t)
 	if code, out := do(t, ts, "POST", "/api/keep/preview", s.Token, `{"keep":"1h"}`); code != 404 || out["kind"] != "keep_off" {

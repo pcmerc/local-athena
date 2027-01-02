@@ -100,11 +100,18 @@ func (e *Engine) HideFile() *hidepaths.File {
 const HideRebuilt = "the paths to hide changed"
 
 // layout is a format's Layout with what is hidden.
-func (e *Engine) layout(f *logformat.Format) string {
+func (e *Engine) layout(f *logformat.Format) string { return e.layoutOf(f, true) }
+
+// layoutOf is that, and with marked false what it was before requests for
+// watched records were marked (watchedCol).
+func (e *Engine) layoutOf(f *logformat.Format, marked bool) string {
 	l := f.Layout()
 	if made := madeCols[f.Name]; made != nil {
 		h := sha256.Sum256([]byte(withMade(f, "", false)))
 		l += "+" + hex.EncodeToString(h[:8])
+	}
+	if marked && hasRecords(f, e.hide.Load()) {
+		l += watchedLayout
 	}
 	if sig := e.hide.Load().Signature(); sig != "" {
 		l += "+" + sig
@@ -162,7 +169,7 @@ func hasRecords(f *logformat.Format, r *hidepaths.Rules) bool {
 func (e *Engine) tableSQL(f *logformat.Format) string {
 	s := f.ParseSQL(emptyLines, "filename")
 	if hasRecords(f, e.hide.Load()) {
-		s = "SELECT *, CAST(NULL AS SMALLINT) AS " + recordCol + " FROM (" + s + ")"
+		s = "SELECT *, CAST(NULL AS SMALLINT) AS " + recordCol + ", CAST(NULL AS SMALLINT) AS " + watchedCol + " FROM (" + s + ")"
 	}
 	return s
 }
@@ -312,6 +319,9 @@ func (e *Engine) registerHide(ctx context.Context) error {
 	}
 	if err := duckdb.RegisterScalarUDF(c, "_hide_record", recordFunc{e}); err != nil {
 		return fmt.Errorf("_hide_record: %w", err)
+	}
+	if err := duckdb.RegisterScalarUDF(c, watchedFn, watchedFunc{e}); err != nil {
+		return fmt.Errorf("%s: %w", watchedFn, err)
 	}
 	return nil
 }
