@@ -275,6 +275,9 @@ func TestBoardCaughtWindows(t *testing.T) {
 		w := time.Hour
 		start := lo.UTC().Truncate(w)
 		for _, name := range boardCaught(kind) {
+			if name == "manyrecords" { // it counts by the day, and has its own test
+				continue
+			}
 			c, r := caughtRules[name], mustRule(t, kind+" "+name)
 			maybe, err := b.caughtWindows(ctx, c, r.about(), start, w)
 			if err != nil {

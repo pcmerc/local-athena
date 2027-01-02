@@ -143,7 +143,7 @@ func walkFuncs(v any, hiding bool) error {
 			}
 			// Asked for every address there is, they would say which one a
 			// label stands for.
-			if n := strings.ToLower(name); strings.HasPrefix(n, "_hide_") || strings.HasPrefix(n, "_local_athena_") {
+			if n := strings.ToLower(name); strings.HasPrefix(n, "_hide_") || strings.HasPrefix(n, "_local_athena_") || n == watchedFn {
 				return &notAllowed{name + "() is local-athena's own, and not allowed"}
 			}
 		}

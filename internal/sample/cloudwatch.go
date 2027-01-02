@@ -69,7 +69,7 @@ func writeCloudWatch(dir string, r *rand.Rand, o Options, perFile int) ([]string
 		}
 		if o.Scanners {
 			seq++
-			p, err := writePortal(dir, day, seq, o.Seed, d == o.Days-1)
+			p, err := writePortal(dir, day, seq, o.Seed, o.Days, d == o.Days-1)
 			if err != nil {
 				return written, err
 			}

@@ -62,11 +62,13 @@
 #                 again), blocklist (an address on your block list that still gets in; with BLOCKLIST,
 #                 or the list Check a block… on the dashboard keeps), blockedcountries (a country your
 #                 rule blocks that still gets in) and turnedaway (one of your users whom it may have turned
-#                 away; both with COUNTRY_RULE, or the rule Check a block… keeps), cloudtrail newplaces (an account used from a country or network
-#                 it never was before; with one too), cloudwatch guessing and cloudwatch guessed (many
+#                 away; both with COUNTRY_RULE, or the rule Check a block… keeps), watched (somebody opened one of the
+#                 records that Who opened a record… on the dashboard watches, such as a well-known patient's),
+#                 cloudtrail newplaces (an account used from a country or network it never was before; with one too), cloudwatch guessing and cloudwatch guessed (many
 #                 logins of an application's users that failed, and one that worked after them), cloudwatch travel (one of
 #                 its users in two distant places; with a GeoIP database too), cloudwatch newlogins:countries (one of its
-#                 users in from a country they never were in from; cloudwatch newlogins tells of new browsers too), guardduty findings (what Amazon GuardDuty found,
+#                 users in from a country they never were in from; cloudwatch newlogins tells of new browsers too), cloudwatch manyrecords
+#                 (a user who opens far more records in a day than they usually do), guardduty findings (what Amazon GuardDuty found,
 #                 of medium severity and above, given its findings in S3), securityhub findings (the same for AWS
 #                 Security Hub: sensitive data in S3 files, vulnerabilities and failed checks too), vpc scans:inside
 #                 (a server of yours that looks for open ports), resolver tunnels (data sent out in DNS lookups), waf rotating

@@ -136,23 +136,52 @@ type stay struct {
 	from, to time.Time
 }
 
+// userName is the name someone gives of a user, once it is known to be one.
+func userName(s string) (string, error) {
+	name := strings.TrimSpace(s)
+	switch err := checkText("user", name); {
+	case len(name) > 256:
+		return "", errors.New("the user is too long")
+	case err != nil:
+		return "", err
+	case name == "":
+		return "", errors.New("give a user's name, as the application's log has it")
+	case strings.Contains(name, hidepaths.Hidden):
+		return "", errors.New("names are hidden in these logs (--hide-paths), so " + hidepaths.Hidden + " can be anyone: look up an address instead")
+	}
+	return name, nil
+}
+
+// userLabeled is the user of t that name is the label of, in a redacted link
+// or an alert, turned back here; or else name itself.
+func (e *Engine) userLabeled(ctx context.Context, t *tableSet, name string, lo, hi time.Time) (string, error) {
+	if e.opts.Redactor == nil || !redact.PersonRe.MatchString(name) {
+		return name, nil
+	}
+	v, err := e.findLabel(ctx, t.name, "username", redact.Person, name, lo, hi)
+	if err != nil {
+		return "", err
+	}
+	if v == "" {
+		return "", fmt.Errorf("%w: no user in these logs has the label %s. A redacted link opens only on the computer it was made on, while its key is in the cache folder", ErrUnknownLabel, name)
+	}
+	return v, nil
+}
+
 // UserView finds the lines that name a user, and what their addresses did.
 func (e *Engine) UserView(ctx context.Context, req UserRequest) (*UserView, error) {
 	started := time.Now()
-	name := strings.TrimSpace(req.User)
-	for _, v := range []struct{ what, s string }{{"user", name}, {"time", req.From}, {"time", req.To}} {
-		if len(v.s) > 256 {
-			return nil, fmt.Errorf("the %s is too long", v.what)
+	name, err := userName(req.User)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range []string{req.From, req.To} {
+		if len(s) > 256 {
+			return nil, errors.New("the time is too long")
 		}
-		if err := checkText(v.what, v.s); err != nil {
+		if err := checkText("time", s); err != nil {
 			return nil, err
 		}
-	}
-	switch {
-	case name == "":
-		return nil, errors.New("give a user's name, as the application's log has it")
-	case strings.Contains(name, hidepaths.Hidden):
-		return nil, errors.New("names are hidden in these logs (--hide-paths), so " + hidepaths.Hidden + " can be anyone: look up an address instead")
 	}
 	lo, hi := minDashTime, maxDashTime
 	if req.From != "" || req.To != "" {
@@ -180,16 +209,8 @@ func (e *Engine) UserView(ctx context.Context, req UserRequest) (*UserView, erro
 		}
 		return err
 	}
-	if e.opts.Redactor != nil && redact.PersonRe.MatchString(name) {
-		// A redacted link's or an alert's: its label, turned back here.
-		v, err := e.findLabel(ctx, t.name, "username", redact.Person, name, lo, hi)
-		if err != nil {
-			return nil, err
-		}
-		if v == "" {
-			return nil, fmt.Errorf("%w: no user in these logs has the label %s. A redacted link opens only on the computer it was made on, while its key is in the cache folder", ErrUnknownLabel, name)
-		}
-		name = v
+	if name, err = e.userLabeled(ctx, t, name, lo, hi); err != nil {
+		return nil, err
 	}
 
 	out := &UserView{User: name, Sources: []ClientSource{}, Buckets: []string{}, FailedCounts: []int64{}, Addresses: []UserAddress{}, Searched: []string{t.name}}

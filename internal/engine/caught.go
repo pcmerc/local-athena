@@ -37,6 +37,7 @@ import (
 //	blocklist    an address on your block list that gets in (blockkept.go)
 //	blockedcountries a country your rule blocks that gets in, and
 //	turnedaway   a user of yours that it turned away (countrykept.go)
+//	watched      who opened a record that is watched (watched.go)
 //	countries    a country you don't serve that was given something, and
 //	countries:logins, one that someone logged in from (traps.go)
 //	newcountries a country that is new or well up (newcountries.go)
@@ -73,6 +74,9 @@ type caughtRule struct {
 	// just its end. What it finds is new or has become more, and the rule's
 	// words for it say so.
 	ahead bool
+	// usual: that is to know what is usual, and what it finds was there
+	// before, so a digest doesn't call it new.
+	usual bool
 	// once: several logs can have the same requests, and it tells of each once,
 	// by the first of them, as those across do.
 	once bool
@@ -222,10 +226,16 @@ func (r AlertRule) setting(opts *Options, hide *hidepaths.Rules) error {
 		if opts.Lazy {
 			return errNoRecord
 		}
+	case "manyrecords":
+		if opts.Lazy {
+			return errNoOpened
+		}
 	case "cameback":
 		return opts.reportedNeed(hide)
 	case "blocklist", "blockedcountries", "turnedaway":
 		return opts.blockedNeed(hide)
+	case "watched":
+		return opts.watchNeed()
 	case "countries", "countries:logins":
 		return countriesNeed(opts.Countries, hide, opts.GeoIP)
 	case "newplaces", "newplaces:countries", "travel", "newlogins", "newlogins:countries", "newcountries":
@@ -252,7 +262,7 @@ const (
 	caughtLimit  = 1000 // how many one check reads
 )
 
-var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|mistaken|rotating|repeat|cameback|blocklist|blockedcountries|turnedaway|newcountries|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|mistaken|rotating|repeat|cameback|blocklist|blockedcountries|turnedaway|watched|newcountries|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func parseCaughtRule(s string) (AlertRule, bool, error) {
 	m := caughtRe.FindStringSubmatch(s)

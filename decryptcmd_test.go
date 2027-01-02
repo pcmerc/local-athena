@@ -65,7 +65,7 @@ func TestCacheDecrypt(t *testing.T) {
 	if err := r.decrypt(&out, never); err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"list of what to hide", "allowlist", "team list", "saved query", "line of the team's access log", "file of events and notes", "file of silences", "file of closed findings", "block list that is watched", "kept report"} {
+	for _, line := range []string{"list of what to hide", "allowlist", "team list", "saved query", "line of the team's access log", "file of events and notes", "file of silences", "file of closed findings", "file of what is watched", "kept report"} {
 		if !strings.Contains(out.String(), line+strings.Repeat(" ", 33-len(line))+"1\n") {
 			t.Errorf("no line for the %s in:\n%s", line, out.String())
 		}

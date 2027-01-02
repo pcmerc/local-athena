@@ -32,7 +32,8 @@ import (
 // a file, when the file first had it.
 //
 // A rule on countries is kept next to it, in the same file (countrykept.go),
-// and the IP sets that one leaves alone (knownkept.go).
+// the IP sets that one leaves alone (knownkept.go), and the records that are
+// watched (watched.go).
 
 const (
 	blockedKind = "local-athena kept block list"
@@ -73,7 +74,9 @@ type keptList struct {
 	Rule *keptRule `json:"country_rule,omitempty"`
 	// Known are the IP sets that rule leaves alone (knownkept.go).
 	Known *keptKnown `json:"known_good,omitempty"`
-	kept  time.Time
+	// Watched are the records that are watched (watched.go).
+	Watched *keptWatched `json:"watched,omitempty"`
+	kept    time.Time
 }
 
 // blockSource is where a list that is kept comes from, given at the start: a
@@ -179,7 +182,7 @@ func parseKept(b []byte) (l *keptList, err error) {
 	if err := json.Unmarshal(b, l); err != nil {
 		return nil, err
 	}
-	without := len(l.Addresses) == 0 && (l.Of == onlyCountries && l.Rule != nil || l.Of == onlyKnown && l.Known != nil)
+	without := len(l.Addresses) == 0 && (l.Of == onlyCountries && l.Rule != nil || l.Of == onlyKnown && l.Known != nil || l.Of == onlyWatched && l.Watched != nil)
 	if l.kept, err = time.Parse(time.RFC3339, l.Kept); err != nil || !slices.Contains([]string{"", "waf", "firewall", "acl"}, l.Of) && blockNames[l.Of] == "" && !without || len(l.Addresses) > MaxBlocklist {
 		return nil, errors.New("it isn't as local-athena writes it")
 	}
@@ -190,6 +193,11 @@ func parseKept(b []byte) (l *keptList, err error) {
 	}
 	if l.Known != nil {
 		if err := l.Known.read(); err != nil {
+			return nil, err
+		}
+	}
+	if l.Watched != nil {
+		if err := l.Watched.read(); err != nil {
 			return nil, err
 		}
 	}
@@ -243,7 +251,7 @@ func keepList(list *blockedList, was *keptList, since, now time.Time) *keptList 
 }
 
 func (l *keptList) same(o *keptList) bool {
-	return l != nil && o != nil && l.Of == o.Of && l.Rule.same(o.Rule) && l.Known.same(o.Known) && slices.EqualFunc(l.Addresses, o.Addresses, func(a, b keptAddress) bool { return a.prefix == b.prefix && a.since.Equal(b.since) })
+	return l != nil && o != nil && l.Of == o.Of && l.Rule.same(o.Rule) && l.Known.same(o.Known) && l.Watched.same(o.Watched) && slices.EqualFunc(l.Addresses, o.Addresses, func(a, b keptAddress) bool { return a.prefix == b.prefix && a.since.Equal(b.since) })
 }
 
 // editBlocked changes which list is kept: fn gets the one there is, and nil
@@ -278,7 +286,8 @@ func (e *Engine) editBlocked(fn func(was *keptList) (*keptList, error)) error {
 				return err
 			}
 		}
-		e.blocked, e.blockedStamp, e.blockedErr = l, stampOf(e.opts.BlockedPath), ""
+		e.setBlocked(l)
+		e.blockedStamp, e.blockedErr = stampOf(e.opts.BlockedPath), ""
 		return nil
 	})
 }
@@ -315,10 +324,18 @@ func (e *Engine) readKept() {
 	e.blockedStamp = stampOf(e.opts.BlockedPath)
 	l, err := readBlocked(e.opts.BlockedPath, e.opts.EventsKey)
 	if err != nil {
-		e.blocked, e.blockedErr = nil, errBlockedUnread.Error()+": "+withoutPath(err)
+		e.setBlocked(nil)
+		e.blockedErr = errBlockedUnread.Error() + ": " + withoutPath(err)
 		return
 	}
-	e.blocked, e.blockedErr = l, ""
+	e.setBlocked(l)
+	e.blockedErr = ""
+}
+
+// setBlocked has l as what is kept. blockedMu must be held.
+func (e *Engine) setBlocked(l *keptList) {
+	e.blocked = l
+	e.watch(l.rest().watched)
 }
 
 // readBlockSource keeps what --blocklist's file has. blockedMu must be held.
@@ -341,7 +358,7 @@ func (e *Engine) readBlockSource(now time.Time) error {
 		since = fi.ModTime()
 	}
 	if err := e.editBlocked(func(was *keptList) (*keptList, error) {
-		return keepList(list, was, since.Add(blockGrace), now).put(was.rule(), was.known()), nil
+		return keepList(list, was, since.Add(blockGrace), now).put(was.rest()), nil
 	}); err != nil {
 		return err
 	}
@@ -491,7 +508,7 @@ func (e *Engine) KeepBlocklist(ctx context.Context, req BlockCheckRequest) (*Blo
 		return nil, err
 	}
 	now := time.Now()
-	if err := e.replaceBlocked(func(was *keptList) *keptList { return keepList(list, nil, from, now).put(was.rule(), was.known()) }); err != nil {
+	if err := e.replaceBlocked(func(was *keptList) *keptList { return keepList(list, nil, from, now).put(was.rest()) }); err != nil {
 		return nil, err
 	}
 	k, err := e.KeptBlocklist()
@@ -520,7 +537,7 @@ func (e *Engine) ForgetBlocklist() error {
 	if e.opts.Blocklist != "" {
 		return ErrBlockedFromFile
 	}
-	return e.replaceBlocked(func(was *keptList) *keptList { return (*keptList)(nil).put(was.rule(), was.known()) })
+	return e.replaceBlocked(func(was *keptList) *keptList { return (*keptList)(nil).put(was.rest()) })
 }
 
 // replaceBlocked is for the owner, who is told which file is in the way.
@@ -534,9 +551,10 @@ func (e *Engine) replaceBlocked(fn func(was *keptList) *keptList) error {
 	return err
 }
 
-// takeBlocked takes over the list, the rule on countries and its IP sets that a
-// run without EventsKey kept, each unless the encrypted one was kept later. It
-// returns how many addresses, countries and IP sets that is.
+// takeBlocked takes over the list, the rule on countries, its IP sets and the
+// watched records that a run without EventsKey kept, each of the first three
+// unless the encrypted one was kept later. It returns how many addresses,
+// countries and IP sets that is.
 func (e *Engine) takeBlocked(path string) (int, error) {
 	was, err := readBlocked(path, nil)
 	if err != nil || was == nil {
@@ -548,12 +566,12 @@ func (e *Engine) takeBlocked(path string) (int, error) {
 	if err != nil {
 		return 0, errors.New("the encrypted block list can't be read")
 	}
-	list, n := joinKept(there, was)
-	if n == 0 {
+	list, n, watched := joinKept(there, was)
+	if n+watched == 0 {
 		return 0, nil
 	}
 	if e.opts.LeavePlain {
-		e.blocked = list
+		e.setBlocked(list)
 		return 0, nil
 	}
 	if err := e.editBlocked(func(*keptList) (*keptList, error) { return list, nil }); err != nil {
@@ -564,6 +582,7 @@ func (e *Engine) takeBlocked(path string) (int, error) {
 	} else if !list.same(got) {
 		return 0, errors.New("the encrypted copy doesn't read the same")
 	}
+	e.taken.Watched = watched
 	return n, nil
 }
 

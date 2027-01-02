@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +39,7 @@ func TestCheckOpened(t *testing.T) {
 		"a path":       {c: cli{recordPath: " /patients/17 "}, path: "/patients/17"},
 		"asked for":    {in: "/patients/17\r\nmore\n", path: "/patients/17"},
 		"from a file":  {c: cli{recordPath: "-"}, in: "/patients/Zelda Quimby", path: "/patients/Zelda Quimby"},
+		"a user":       {c: cli{recordUser: "ana.lopez", replayLast: "7d"}},
 		"all under it": {c: cli{recordPath: "/patients/17/*", replayLast: "7d", tablesOnly: "ALB_logs"}, path: "/patients/17/*"},
 		"a range":      {c: cli{recordPath: "/a", replayFrom: "2026-12-10T14:00Z"}, path: "/a"},
 		"as csv":       {c: cli{recordPath: "/a", format: "csv", replayLast: "all"}, path: "/a"},
@@ -53,6 +55,8 @@ func TestCheckOpened(t *testing.T) {
 	for name, c := range map[string]cli{
 		"nothing":       {},
 		"a pattern":     {recordPath: "/quimby/{hidden}"},
+		"both":          {recordPath: "/quimby", recordUser: "ana.lopez"},
+		"no user":       {recordUser: " "},
 		"everything":    {recordPath: "/*"},
 		"not a time":    {recordPath: "/quimby", replayFrom: "noon"},
 		"not a length":  {recordPath: "/quimby", replayLast: "long"},
@@ -137,5 +141,24 @@ func TestOpenedCommand(t *testing.T) {
 	var v engine.RecordView
 	if err := json.Unmarshal([]byte(run("--path", "/patients/18", "--format", "json", "--redact")), &v); err != nil || v.Requests != 1 || v.Opens[0].User == "sam" || v.Opens[0].Client == "203.0.113.5" {
 		t.Errorf("json, redacted: %+v, %v", v, err)
+	}
+
+	// The other way around: what a user opened. The paths are what it is about.
+	text := run("--user", "SAM")
+	for _, want := range []string{"User sam: 1 record in 1 request.", "/patients/18", "203.0.113.5", "likely", "what they may have opened"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in\n%s", want, text)
+		}
+	}
+	if text := run("--user", "sam", "--hide-paths", hide); !strings.Contains(text, "3 records in 3 requests.") || strings.Count(text, "/patients/{hidden}") != 3 || strings.Contains(text, "Zelda") {
+		t.Errorf("hidden:\n%s", text)
+	}
+	// An alert has a label in place of the name.
+	label := regexp.MustCompile(`user-[0-9a-f]{8}`).FindString(run("--user", "sam", "--redact"))
+	if text := run("--user", label); label == "" || !strings.Contains(text, "User sam: 1 record in 1 request.") || !strings.Contains(text, "/patients/18") {
+		t.Errorf("by the label %q:\n%s", label, text)
+	}
+	if text := run("--user", "sam", "--redact", "--format", "csv"); strings.Contains(text, "sam") || strings.Contains(text, "203.0.113.5") || strings.Contains(text, "/18") || !strings.Contains(text, "/patients/{n}") {
+		t.Errorf("csv, redacted:\n%s", text)
 	}
 }

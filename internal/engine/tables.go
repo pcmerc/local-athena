@@ -609,6 +609,7 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 			return err
 		}
 	}
+	e.refreshBlocked(time.Now()) // for the watched records requests are marked with
 	byFormat := map[string]*tableSet{}
 	for _, t := range tables {
 		byFormat[t.format.Name] = t
@@ -617,6 +618,17 @@ func (e *Engine) loadTables(ctx context.Context, tables []*tableSet, groups map[
 		_ = e.db.QueryRowContext(ctx, "SELECT value FROM "+metaTable+" WHERE key = ?", metaKey(t.format)).Scan(&stored)
 		var exists bool
 		_ = e.db.QueryRowContext(ctx, "SELECT count(*) > 0 FROM information_schema.tables WHERE table_name = ?", t.name).Scan(&exists)
+		if stored != want && exists && !e.opts.Rebuild && stored == e.layoutOf(t.format, false) {
+			// From before requests for watched records were marked: its rows
+			// are as they were.
+			if err := e.exec(ctx, "ALTER TABLE "+t.name+" ADD COLUMN IF NOT EXISTS "+watchedCol+" SMALLINT"); err != nil {
+				return fmt.Errorf("adding a column to the cached %s table: %w", t.name, err)
+			}
+			if err := e.setMeta(ctx, metaKey(t.format), want); err != nil {
+				return err
+			}
+			stored = want
+		}
 		if !e.opts.Rebuild && exists && stored != want {
 			stats.Rebuilt = fmt.Sprintf("the cached %s table was built by a different version of local-athena", t.name)
 			if carried, err := e.carryOver(ctx, t); err != nil {

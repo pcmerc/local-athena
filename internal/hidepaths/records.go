@@ -68,6 +68,13 @@ func Record(url string) (path, param string) {
 	return path, param
 }
 
+// RecordAt is Record for a URL as a log has it, with its query apart if that
+// is where the log has it. "" is for none.
+func RecordAt(url, query string) (path, param string) {
+	path, param, _ = strings.Cut(recordOf(url, query), "?")
+	return path, param
+}
+
 // recordOf is a URL's path, and with it the parameter that says which
 // record it is, if one does.
 func recordOf(raw, query string) string {

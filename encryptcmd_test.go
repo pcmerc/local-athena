@@ -282,6 +282,9 @@ func TestTakenLines(t *testing.T) {
 	if l := takenLines(engine.TakenOver{Blocked: 7}); len(l) != 1 || !strings.Contains(l[0], "the block list or country rule that is watched") {
 		t.Errorf("%q", l)
 	}
+	if l := takenLines(engine.TakenOver{Watched: 2}); len(l) != 1 || l[0] != "Encrypted 2 watched records added before; the plain copies are deleted." {
+		t.Errorf("watched records: %q", l)
+	}
 	l = takenLines(engine.TakenOver{Events: 2, Silences: 1, Closed: 3})
 	if len(l) != 1 || !strings.Contains(l[0], "2 events, 1 silence and 3 closed findings") {
 		t.Errorf("%q", l)

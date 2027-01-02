@@ -84,6 +84,7 @@ func TestFromEnv(t *testing.T) {
 		"cost":     {c: cli{cost: true}, check: checkCost},
 		"trace":    {c: cli{trace: true, traceID: "x"}, check: checkTrace},
 		"opened":   {c: cli{opened: true, recordPath: "/x"}, check: func(c cli) error { return checkOpened(&c, nil) }},
+		"watch":    {c: cli{watch: true}, check: func(c cli) error { return checkWatch(&c, nil) }},
 		"routes":   {c: cli{suggest: true}, check: checkSuggest},
 		"hide":     {c: cli{hide: true}, check: checkHide},
 		"-e":       {args: []string{"-e", "SELECT 1"}},

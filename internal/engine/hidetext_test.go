@@ -421,7 +421,7 @@ func TestHideFunctionsFenced(t *testing.T) {
 	for _, q := range []string{
 		"SELECT _hide_addr('', '203.0.113.7')", "SELECT _HIDE_WORD('', '203.0.113.7')", `SELECT "_hide_text"('', 'x')`,
 		"SELECT list_transform(['203.0.113.7'], lambda x: _hide_addr('', x))", "SELECT '203.0.113.7'._hide_row('', '')",
-		"SELECT x FROM (SELECT _hide_addr('', '1.2.3.4') AS x)", "SELECT main._hide_addr('', '1.2.3.4')", "SELECT _local_athena_redact(1, '1.2.3.4')",
+		"SELECT x FROM (SELECT _hide_addr('', '1.2.3.4') AS x)", "SELECT main._hide_addr('', '1.2.3.4')", "SELECT _local_athena_redact(1, '1.2.3.4')", "SELECT _Watch_record('/patients/17', '')",
 		"SELECT list_aggregate(['1.2.3.4'], '_hide_addr')", "SELECT list_reduce(['', '1.2.3.4'], lambda a, b: _hide_addr(a, b))",
 	} {
 		if res, err := e.QueryReadOnly(ctx, q, 5, ""); err == nil {

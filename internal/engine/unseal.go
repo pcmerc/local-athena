@@ -20,7 +20,8 @@ import (
 // good, if one of keys (EventsKey's) opens it: it is written where a run
 // without a key looks for it, read back, and the sealed one is deleted. What
 // such a run has there already is kept, next to it; of two block lists or
-// country rules, the one that was kept last. With look nothing is written.
+// country rules, the one that was kept last. Watched records, which are in the
+// block list's file, are put together. With look nothing is written.
 func UnsealNotes(path string, keys sealed.Keys, look bool, now time.Time) (u sealed.Unsealed, err error) {
 	name, most := notesName(path), int64(maxEventsFile)
 	switch name {
@@ -83,8 +84,8 @@ func writeNotes(to string, plain []byte, name string, most int64, now time.Time)
 		if err != nil {
 			return err
 		}
-		list, n := joinKept(there, was)
-		if n == 0 {
+		list, n, watched := joinKept(there, was)
+		if n+watched == 0 {
 			return nil
 		}
 		if err := saveBlocked(to, list, nil); err != nil {

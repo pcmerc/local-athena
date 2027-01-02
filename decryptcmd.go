@@ -43,8 +43,8 @@ plain text, readable by you alone, where local-athena without it looks for it.
 That is the patterns to hide, the allowlist, the team list, whose links go on
 working, and its access log, saved queries, dashboard events, notes, silences
 and closed findings, the block list and the country rule that are watched, the
-events pulled from CloudWatch, and the reports kept with alerts, if
---alert-report-dir names their folder.
+watched records, the events pulled from CloudWatch, and the reports kept with
+alerts, if --alert-report-dir names their folder.
 
 It says what there is and asks first; --yes doesn't ask. Each file is written
 and read back before the encrypted one goes, and nothing that is there in plain

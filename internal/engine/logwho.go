@@ -186,7 +186,7 @@ func (f logFunc) Executor() duckdb.ScalarFuncExecutor {
 	}}
 }
 
-// registerLogFuncs adds LogFunctions and readFunc to the database.
+// registerLogFuncs adds LogFunctions to the database, and those only used here.
 func (e *Engine) registerLogFuncs(ctx context.Context) error {
 	c, err := e.db.Conn(ctx)
 	if err != nil {
@@ -195,7 +195,8 @@ func (e *Engine) registerLogFuncs(ctx context.Context) error {
 	defer c.Close()
 	fns := map[string]duckdb.ScalarFunc{"log_user": says(func(s string) string { who, _ := logwho.Find(s); return who }), "log_ip": says(logwho.Addr),
 		"log_login": says(logwho.Login), "log_seen": onceFunc{says(logwho.Seen)},
-		"log_browser": logFunc(func(s string) (string, error) { return browserOf(logwho.Agent(s)) }), readFunc: logFunc(logRead)}
+		"log_browser": logFunc(func(s string) (string, error) { return browserOf(logwho.Agent(s)) }), readFunc: logFunc(logRead),
+		addressFunc: says(func(s string) string { a, _ := loggedAddr(s); return a }), browserFunc: logFunc(browserOf)}
 	for name, fn := range fns {
 		if err := duckdb.RegisterScalarUDF(c, name, fn); err != nil {
 			return fmt.Errorf("%s: %w", name, err)

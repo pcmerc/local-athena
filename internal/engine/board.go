@@ -833,6 +833,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 	q := func(s string) string { return fill.Replace(fields.Replace(s)) }
 	src := boardQueries[b.kind]
 	queries := make(map[string]string, len(src)+3)
+	before := map[string]func(context.Context) string{} // what brings more than the logs up to date
 	for k, s := range src {
 		queries[k] = q(s)
 	}
@@ -870,6 +871,14 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 			queries["travel"] = q(loginPanel(e.travel(travelSQL), travelOrder))
 		}
 		queries["new_logins"] = q(loginPanel(e.newLogins(newLoginsSQL, "true"), newLoginsOrder))
+		if _, err := e.recordTables(""); err == nil && !e.opts.Lazy {
+			end, err := e.openedEnd(ctx, sc.tbl, to)
+			if err != nil {
+				return nil, err
+			}
+			queries["many_records"] = q(manySQL(end, len(sc.conds) > 0) + manyOrder + "\nLIMIT 15")
+			before["many_records"] = func(ctx context.Context) string { return e.openedNote(ctx, from, to) }
+		}
 	}
 	queries["groups"] = q(strings.ReplaceAll(`SELECT {group} AS grp, count(*) AS requests
 FROM {t}
@@ -946,6 +955,7 @@ LIMIT 50`, "{group}", b.group))
 	}
 	for name, q := range queries {
 		wg.GoQuery(q, func() {
+			note := dashQuery{before: before[name]}.ready(ctx)
 			res, err := e.Query(ctx, q, 10000, "")
 			mu.Lock()
 			defer mu.Unlock()
@@ -953,7 +963,7 @@ LIMIT 50`, "{group}", b.group))
 				fail(fmt.Errorf("%s: %w", name, err))
 				return
 			}
-			d.Panels[name] = &DashboardPanel{SQL: q + ";", Result: res}
+			d.Panels[name] = &DashboardPanel{SQL: q + ";", Result: res, Note: note}
 		})
 	}
 	wg.Wait()
@@ -975,6 +985,10 @@ LIMIT 50`, "{group}", b.group))
 			delete(d.Panels, "guessing")
 			delete(d.Panels, "travel")
 			delete(d.Panels, "new_logins")
+			// One who was in before the range can open many in it.
+			if p := d.Panels["many_records"]; p != nil && len(p.Result.Rows) == 0 && p.Note == "" {
+				delete(d.Panels, "many_records")
+			}
 		}
 		delete(d.Panels, anyLogin)
 	}

@@ -289,13 +289,20 @@ func TestCaughtWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	var order string // the record that is watched
+	if err := load(t, Options{Source: dir}).db.QueryRowContext(ctx, `SELECT min(regexp_extract(request_url, '/api/orders/\d+')) FROM alb_logs WHERE elb_status_code = 200 AND regexp_matches(request_url, '/api/orders/\d')`).Scan(&order); err != nil {
+		t.Fatal(err)
+	}
 	for name, o := range map[string]Options{
 		"plain":  {Source: dir},
-		"hidden": {Source: dir, Hide: hideFile(t, nil, "/api/orders/*", "/api/invoices/*"), HideKey: hideKeyFor("k")},
+		"hidden": {Source: dir, Hide: hideFile(t, nil, "/api/orders/*", "/api/invoices/*")},
 	} {
 		o.TrapPaths, o.Countries, o.GeoIP = []string{"/old-admin/*"}, []string{"US"}, testGeoDB(t)
 		o.EventsPath = filepath.Join(t.TempDir(), "events.json")
-		o.BlockedPath = filepath.Join(t.TempDir(), "blocklist.json")
+		o = watching(t, o)
+		if _, _, err := load(t, o).WatchRecord(order, ""); err != nil { // before the logs are read, as some are hidden
+			t.Fatal(err)
+		}
 		e := load(t, o)
 		tb := e.tablesNow()[0]
 		var lo, hi time.Time

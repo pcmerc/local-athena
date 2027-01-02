@@ -58,7 +58,8 @@ const (
 	offenderMin = 2 // days a client was flagged on to be listed
 )
 
-// recordState is the reading of the record.
+// recordState is the reading of the record, or of another that is kept a day
+// at a time: how many records each user opened (manyrecords.go).
 type recordState struct {
 	// mu: one reads days at a time. It can take minutes.
 	mu sync.Mutex
@@ -84,6 +85,7 @@ type reading struct {
 	left int // days before the last still to be read
 	err  error
 	done chan struct{}
+	what string // what is read: who was flagged on them
 }
 
 func (r *recordState) init() {
@@ -102,11 +104,16 @@ func (r *recordState) close() {
 func (e *Engine) createRecord(ctx context.Context) error {
 	return e.exec(ctx,
 		"CREATE TABLE IF NOT EXISTS "+recordTable+" (src VARCHAR, day DATE, client VARCHAR, risk SMALLINT, kinds VARCHAR, requests BIGINT)",
-		"CREATE TABLE IF NOT EXISTS "+recordDaysTable+" (src VARCHAR, day DATE, n BIGINT, sig VARCHAR, read_at TIMESTAMP)")
+		"CREATE TABLE IF NOT EXISTS "+recordDaysTable+" (src VARCHAR, day DATE, n BIGINT, sig VARCHAR, read_at TIMESTAMP)",
+		"CREATE TABLE IF NOT EXISTS "+openedTable+" (src VARCHAR, day DATE, who VARCHAR, kind VARCHAR, records BIGINT, first TIMESTAMP, last TIMESTAMP)",
+		"CREATE TABLE IF NOT EXISTS "+openedDaysTable+" (src VARCHAR, day DATE, n BIGINT, named BIGINT, sig VARCHAR, read_at TIMESTAMP, ms BIGINT)")
 }
 
 // dropRecord removes what is recorded of a table.
 func (e *Engine) dropRecord(ctx context.Context, table string) error {
+	if err := e.dropOpened(ctx, table); err != nil {
+		return err
+	}
 	e.record.write.Lock()
 	defer e.record.write.Unlock()
 	e.record.epoch++
@@ -304,17 +311,6 @@ func (e *Engine) flaggedOn(ctx context.Context, t *tableSet, day time.Time, allo
 // writeRecord keeps who was flagged on a day, unless the tables were
 // dropped since it was read: ok is false then.
 func (e *Engine) writeRecord(ctx context.Context, table string, day time.Time, n int64, sig string, epoch int, list []recorded) (ok bool, err error) {
-	r := &e.record
-	r.write.Lock()
-	defer r.write.Unlock()
-	if r.epoch != epoch {
-		return false, nil
-	}
-	tx, err := e.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
 	src, on := logformat.SQLString(table), "DATE '"+day.Format(time.DateOnly)+"'"
 	stmts := []string{
 		"DELETE FROM " + recordTable + " WHERE src = " + src + " AND day = " + on,
@@ -332,6 +328,22 @@ func (e *Engine) writeRecord(ctx context.Context, table string, day time.Time, n
 	if n > 0 {
 		stmts = append(stmts, fmt.Sprintf("INSERT INTO %s VALUES (%s, %s, %d, %s, %s)", recordDaysTable, src, on, n, logformat.SQLString(sig), tsLiteral(time.Now())))
 	}
+	return e.record.keep(ctx, e, epoch, stmts)
+}
+
+// keep runs stmts, which write a day, unless what it was read from was
+// dropped since.
+func (r *recordState) keep(ctx context.Context, e *Engine, epoch int, stmts []string) (ok bool, err error) {
+	r.write.Lock()
+	defer r.write.Unlock()
+	if r.epoch != epoch {
+		return false, nil
+	}
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	if err := txExec(ctx, tx, stmts...); err != nil {
 		return false, err
 	}
@@ -339,13 +351,17 @@ func (e *Engine) writeRecord(ctx context.Context, table string, day time.Time, n
 }
 
 // errReading is what a rule that needs the record says while it is made.
-type errReading struct{ left int }
+type errReading struct {
+	what string // it is for
+	left int    // days to go
+}
 
 func (e errReading) Error() string {
-	if e.left == 0 {
-		return "still reading the days before, to see who was flagged on them"
+	s := "still reading the days before, to see " + e.what
+	if e.left > 0 {
+		s += ": " + plural(int64(e.left), "day") + " to go"
 	}
-	return "still reading the days before, to see who was flagged on them: " + plural(int64(e.left), "day") + " to go"
+	return s
 }
 
 // useRecord brings the record of t up to date over the days of [from, to).
@@ -359,8 +375,13 @@ func (e *Engine) useRecord(ctx context.Context, t *tableSet, from, to time.Time,
 	if !e.opts.Background {
 		return e.readRecord(ctx, t, from, to, func(int) {})
 	}
-	r := &e.record
-	key := fmt.Sprintf("%s %s %s", t.name, utcDay(from), utcDay(to.Add(-time.Microsecond)))
+	return e.record.background(ctx, fmt.Sprintf("%s %s %s", t.name, utcDay(from), utcDay(to.Add(-time.Microsecond))), "who was flagged on them", wait,
+		func(ctx context.Context, left func(int)) error { return e.readRecord(ctx, t, from, to, left) })
+}
+
+// background reads days, unless what key names is being read already, and
+// waits for those before the last, no longer than wait.
+func (r *recordState) background(ctx context.Context, key, what string, wait time.Duration, read func(ctx context.Context, left func(n int)) error) error {
 	r.stateMu.Lock()
 	now := r.running[key]
 	if now == nil {
@@ -368,12 +389,12 @@ func (e *Engine) useRecord(ctx context.Context, t *tableSet, from, to time.Time,
 			r.stateMu.Unlock()
 			return err
 		}
-		now = &reading{done: make(chan struct{})}
+		now = &reading{done: make(chan struct{}), what: what}
 		r.running[key] = now
 		r.wg.Go(func() {
 			finish := sync.OnceFunc(func() { close(now.done) })
 			defer finish()
-			err := e.readRecord(r.ctx, t, from, to, func(n int) {
+			err := read(r.ctx, func(n int) {
 				r.stateMu.Lock()
 				now.left = n
 				r.stateMu.Unlock()
@@ -400,7 +421,7 @@ func (e *Engine) useRecord(ctx context.Context, t *tableSet, from, to time.Time,
 	case <-timer.C:
 		r.stateMu.Lock()
 		defer r.stateMu.Unlock()
-		return errReading{now.left}
+		return errReading{now.what, now.left}
 	}
 }
 
@@ -408,13 +429,19 @@ func (e *Engine) useRecord(ctx context.Context, t *tableSet, from, to time.Time,
 // what they lack. A run that ends once it has its answer, such as a report,
 // waits recordPatience for them; the next goes on from there.
 func (e *Engine) recordNote(ctx context.Context, t *tableSet, to time.Time) string {
+	return e.daysNote(ctx, "who was flagged on them", func(ctx context.Context) error { return e.useRecord(ctx, t, recordFrom(to), to, recordWait) })
+}
+
+// daysNote is what a list lacks of the days that use reads, which are for
+// what: it says so, or nothing.
+func (e *Engine) daysNote(ctx context.Context, what string, use func(ctx context.Context) error) string {
 	within := ctx
 	if !e.opts.Background {
 		var cancel context.CancelFunc
 		within, cancel = context.WithTimeout(ctx, recordPatience)
 		defer cancel()
 	}
-	err := e.useRecord(within, t, recordFrom(to), to, recordWait)
+	err := use(within)
 	var busy errReading
 	switch {
 	case err == nil || ctx.Err() != nil:
@@ -424,7 +451,7 @@ func (e *Engine) recordNote(ctx context.Context, t *tableSet, to time.Time) stri
 	case within.Err() != nil:
 		return "Not all earlier days are counted: reading them took more than a minute. The next run goes on from there."
 	}
-	return "Earlier days are not counted: who was flagged on them could not be read (" + err.Error() + ")."
+	return "Earlier days are not counted: " + what + " could not be read (" + err.Error() + ")."
 }
 
 // errNoRecord is what the repeat rule says with --lazy.
