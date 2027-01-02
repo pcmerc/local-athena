@@ -270,7 +270,7 @@ func (e *Engine) tgwCost(ctx context.Context, c *Cost, sc *costTarget, where str
 ), sends AS (
   SELECT DISTINCT tgw, here FROM f WHERE NOT away AND state NOT IN ('NODATA', 'SKIPDATA')
 )
-SELECT f.tgw, mode(f.region), f.hour, coalesce(any_value(attached.n), 0),
+SELECT f.tgw, mode(f.region ORDER BY f.region), f.hour, coalesce(any_value(attached.n), 0),
        coalesce(sum(f.bytes) FILTER (WHERE NOT away OR sends.here IS NULL), 0)::BIGINT,
        coalesce(sum(f.bytes) FILTER (WHERE (NOT away OR sends.here IS NULL) AND no_vpc AND vpcs.known), 0)::BIGINT,
        count(*) FILTER (WHERE state NOT IN ('NODATA', 'SKIPDATA')), count(*) FILTER (WHERE state = 'SKIPDATA')
@@ -386,7 +386,7 @@ func (e *Engine) latticeCost(ctx context.Context, c *Cost, sc *costTarget, where
   FROM %[1]s
   WHERE %[2]s
 ), names AS (
-  SELECT service, mode(name) AS name, mode(region) AS region FROM named GROUP BY service
+  SELECT service, mode(name ORDER BY name) AS name, mode(region ORDER BY region) AS region FROM named GROUP BY service
 )
 SELECT names.name, names.region, named.hour, count(*) FILTER (WHERE NOT passed), count(*) FILTER (WHERE passed), coalesce(sum(bytes), 0)::BIGINT, named.service
 FROM named JOIN names ON names.service = named.service
@@ -501,7 +501,7 @@ func (e *Engine) netfwCost(ctx context.Context, c *Cost, sc *costTarget, where s
   -- By all of the logs: it is on or off whatever this range's traffic was.
   SELECT DISTINCT coalesce(firewall_name, '') AS firewall FROM %[1]s WHERE log_type = 'tls'
 )
-SELECT f.firewall, mode(f.region), f.hour, any_value(ends.endpoints), any_value(inspects.firewall) IS NOT NULL,
+SELECT f.firewall, mode(f.region ORDER BY f.region), f.hour, any_value(ends.endpoints), any_value(inspects.firewall) IS NOT NULL,
        count(*), count(*) FILTER (WHERE log_type = 'flow'), coalesce(sum(f.bytes) FILTER (WHERE log_type = 'flow'), 0)::BIGINT
 FROM f JOIN ends ON ends.firewall = f.firewall
        LEFT JOIN inspects ON inspects.firewall = f.firewall
@@ -617,11 +617,11 @@ func (e *Engine) resolverCost(ctx context.Context, c *Cost, sc *costTarget, wher
 ), ends AS (
   SELECT endpoint, count(DISTINCT ni) AS interfaces FROM f WHERE endpoint IS NOT NULL GROUP BY endpoint
 )
-SELECT false, f.vpc, mode(f.region), f.hour, count(*), count(walled.vpc), 0
+SELECT false, f.vpc, mode(f.region ORDER BY f.region), f.hour, count(*), count(walled.vpc), 0
 FROM f LEFT JOIN walled ON walled.vpc = f.vpc
 GROUP BY f.vpc, f.hour
 UNION ALL
-SELECT true, f.endpoint, mode(f.region), f.hour, count(*), 0, any_value(ends.interfaces)
+SELECT true, f.endpoint, mode(f.region ORDER BY f.region), f.hour, count(*), 0, any_value(ends.interfaces)
 FROM f JOIN ends ON ends.endpoint = f.endpoint
 GROUP BY f.endpoint, f.hour
 ORDER BY 1, 2, 4`, sc.tbl.name, where)

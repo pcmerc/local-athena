@@ -170,7 +170,7 @@ var hideSpecs = func() map[string]hideSpec {
 		},
 		"cloudwatch": {
 			kinds: cols("said: message; message: fields; word: log_stream"),
-			shown: strings.Fields("log_group event_id level request_id function_name platform_event"),
+			shown: strings.Fields("log_group event_id level kind request_id function_name platform_event"),
 		},
 
 		// Logs of connections, packets and names, which have no paths.

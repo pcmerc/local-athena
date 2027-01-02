@@ -373,7 +373,7 @@ func (e *Engine) checkBoardAnomaly(ctx context.Context, t *tableSet, r AlertRule
 	if err != nil {
 		return 0, "", "", false, err
 	}
-	err = e.db.QueryRowContext(ctx, "SELECT mode("+fmt.Sprintf(boardWho, m.who)+") FROM "+t.name+
+	err = e.db.QueryRowContext(ctx, "SELECT "+modeSQL(fmt.Sprintf(boardWho, m.who))+" FROM "+t.name+
 		"\nWHERE time >= "+tsLiteral(bucketStart(st.end).Add(-r.Window))+" AND time < "+tsLiteral(bucketStart(st.end))+
 		" AND "+boardBase(r.Kind)+" AND ("+m.cond+")"+and).Scan(&who)
 	if err != nil {

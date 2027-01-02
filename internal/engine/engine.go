@@ -832,7 +832,7 @@ func (e *Engine) parquetSQL(ctx context.Context, f *logformat.Format, files []st
 			return nil, nil, err
 		}
 		p, u := f.ParquetSQL(rel, cols, src)
-		p, u = e.hideSQL(f, p, u)
+		p, u = e.hideSQL(f, p, u, false)
 		parse, unparsed = append(parse, p), append(unparsed, u)
 	}
 	return parse, unparsed, nil
@@ -1038,6 +1038,8 @@ type Result struct {
 	ElapsedMS float64  `json:"elapsed_ms"`
 	// Athena is about what the query would cost on Athena, if asked for.
 	Athena *AthenaCost `json:"athena,omitempty"`
+	// Filled is what the dashboard put in place of the query's placeholders.
+	Filled *FilledIn `json:"filled,omitempty"`
 }
 
 // NewQueryID returns a random id for Query and Cancel.

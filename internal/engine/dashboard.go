@@ -419,8 +419,8 @@ ORDER BY ord`
 
 var tlsClientsSQL = `SELECT CAST({client} AS VARCHAR) AS client_ip, count(*) AS requests,
        string_agg(DISTINCT {tls_proto}, ', ' ORDER BY {tls_proto}) AS tls_version,
-       mode({tls_cipher}) AS cipher,
-       mode({ua}) AS user_agent,
+       mode({tls_cipher} ORDER BY {tls_cipher}) AS cipher,
+       mode({ua} ORDER BY {ua}) AS user_agent,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
 WHERE {where}
@@ -1030,15 +1030,17 @@ func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *da
 	targetCols := `count(*) FILTER (WHERE {status} >= 500) AS "5xx",
        count(*) FILTER (WHERE {status} BETWEEN 400 AND 499) AS "4xx"`
 	targetOrder := `"5xx" DESC`
-	errorCols := ""
+	errorCols, errorOrder := "", "status"
 	if spec.Upstream != "" {
 		targetCols = fmt.Sprintf(`count(*) FILTER (WHERE {upstream} >= 500) AS %s_5xx,
        count(*) FILTER (WHERE {own}) AS lb_5xx`, targetCol)
 		targetOrder = targetCol + "_5xx + lb_5xx DESC"
 		errorCols += "\n       coalesce(CAST({upstream} AS VARCHAR), '-') AS " + targetCol + "_status,"
+		errorOrder += ", " + targetCol + "_status"
 	}
 	if spec.Detail != "" {
 		errorCols += "\n       coalesce({detail}, '') AS " + snake(spec.Labels.Detail) + ","
+		errorOrder += ", " + snake(spec.Labels.Detail)
 	}
 	// Where the time goes: each part's average in the series, and per path.
 	var phaseNames, phaseAggs, phaseCols, phaseExprs, phaseOK, phaseAvgs []string
@@ -1057,7 +1059,7 @@ func (e *Engine) dashboard(ctx context.Context, req DashboardRequest, stream *da
 	}
 	// Three passes, so a filter value (filled last) is never read as a
 	// placeholder.
-	parts := strings.NewReplacer("{target_cols}", targetCols, "{target_order}", targetOrder, "{error_cols}", errorCols,
+	parts := strings.NewReplacer("{target_cols}", targetCols, "{target_order}", targetOrder, "{error_cols}", errorCols, "{error_order}", errorOrder,
 		"{phase_aggs}", strings.Join(phaseAggs, ""), "{phase_cols}", strings.Join(phaseCols, ""))
 	// fillFor fills in the rows: the range's, or side by side's.
 	fillFor := func(where string, conds []string, f DashboardFilter, shift string) *strings.Replacer {
@@ -1115,7 +1117,7 @@ FROM {t}
 WHERE {where}
   AND {status} >= 400
 GROUP BY ALL
-ORDER BY requests DESC
+ORDER BY requests DESC, {error_order}
 LIMIT 10`),
 
 		"paths": q(`SELECT {path} AS path,
@@ -1165,10 +1167,10 @@ FROM (
   FROM {t}
   WHERE {where}
   GROUP BY 1
-  ORDER BY requests DESC
+  ORDER BY requests DESC, user_agent
   LIMIT 10
 )
-ORDER BY requests DESC`),
+ORDER BY requests DESC, user_agent`),
 
 		// Requests by kind of client: browsers, phones, bots, scripts. Each
 		// user agent is read once; the families are each kind's busiest.
@@ -1202,7 +1204,7 @@ SELECT kind AS ua_kind, any_value(busiest) AS busiest,
        sum(n5) AS "5xx"
 FROM per JOIN k USING (ua) LEFT JOIN top USING (kind)
 GROUP BY 1
-ORDER BY requests DESC`),
+ORDER BY requests DESC, ua_kind`),
 
 		// Every load balancer (bucket, distribution) in range, unfiltered, for the picker.
 		"groups": q(`SELECT {group} AS grp, count(*) AS requests
@@ -1237,10 +1239,10 @@ FROM (
   FROM {t}
   WHERE {where}
   GROUP BY 1
-  ORDER BY requests DESC
+  ORDER BY requests DESC, client_ip
   LIMIT 10
 )
-ORDER BY requests DESC`)
+ORDER BY requests DESC, client_ip`)
 	// Where the clients are, by GeoIP: each client looked up once.
 	if geo {
 		byClient := `WITH c AS (
@@ -1261,7 +1263,7 @@ ORDER BY requests DESC`)
        sum(n5) AS "5xx"
 FROM c
 GROUP BY 1
-ORDER BY requests DESC
+ORDER BY requests DESC, country
 LIMIT 10`)
 		queries["networks"] = q(byClient + `SELECT coalesce('AS' || geo_asn(ip), '-') AS asn,
        coalesce(any_value(geo_org(ip)), 'unknown') AS network,
@@ -1271,7 +1273,7 @@ LIMIT 10`)
        sum(n5) AS "5xx"
 FROM c
 GROUP BY 1
-ORDER BY requests DESC
+ORDER BY requests DESC, asn
 LIMIT 10`)
 	}
 	// Requests from Tor exits and known-bad addresses, with the lists.
@@ -1453,14 +1455,14 @@ LIMIT 10`)
        CAST(` + tr.ID + ` AS VARCHAR) AS ` + tr.IDName + `
 FROM {t}
 WHERE {where}
-ORDER BY time DESC
+ORDER BY time DESC, ` + tr.IDName + `, path, client_ip
 LIMIT 50`)
 		} else {
 			queries["requests"] = q(`SELECT time, {status} AS status, {raw_path} AS path, round({lat}, 3) AS seconds,
        {target} AS {target_col}, CAST({client} AS VARCHAR) AS client_ip
 FROM {t}
 WHERE {where}
-ORDER BY time DESC
+ORDER BY time DESC, path, client_ip, {target_col}
 LIMIT 50`)
 		}
 	}

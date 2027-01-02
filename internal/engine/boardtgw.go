@@ -75,7 +75,7 @@ ORDER BY bucket`,
 	"losses": `SELECT ` + tgwReason + ` AS error, tgw_attachment_id AS attachment, ` + tgwSrcVPC + ` AS source_vpc,
        count(*) AS flows, sum(packets_lost) AS packets_lost,
        count(DISTINCT srcaddr) AS sources, count(DISTINCT dstaddr) AS dests,
-       mode(dstaddr) AS dest, mode(dstport) AS port,
+       mode(dstaddr ORDER BY dstaddr) AS dest, mode(dstport ORDER BY dstport) AS port,
        strftime(min(time), '%b %d %H:%M') AS first_seen,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
@@ -84,9 +84,9 @@ GROUP BY 1, 2, 3
 ORDER BY packets_lost DESC, flows DESC, error, attachment, source_vpc
 LIMIT 15`,
 
-	"lost_dests": `SELECT dstaddr AS dest, mode(` + tgwReason + `) AS error,
+	"lost_dests": `SELECT dstaddr AS dest, mode(` + tgwReason + ` ORDER BY ` + tgwReason + `) AS error,
        count(*) AS flows, sum(packets_lost) AS packets_lost,
-       count(DISTINCT srcaddr) AS sources, mode(srcaddr) AS top_source,
+       count(DISTINCT srcaddr) AS sources, mode(srcaddr ORDER BY srcaddr) AS top_source,
        string_agg(DISTINCT CAST(dstport AS VARCHAR), ', ' ORDER BY CAST(dstport AS VARCHAR)) AS ports,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
@@ -109,10 +109,10 @@ LIMIT 15`,
 	"attachments": `SELECT tgw_attachment_id AS attachment, count(*) AS flows,
        count(*) FILTER (WHERE ` + tgwLost + `) AS lost,
        round(100.0 * count(*) FILTER (WHERE ` + tgwLost + `) / count(*), 1) AS "lost %",
-       mode(` + tgwReason + `) AS error,
+       mode(` + tgwReason + ` ORDER BY ` + tgwReason + `) AS error,
        round(coalesce(sum(bytes) FILTER (WHERE NOT ` + tgwOut + `), 0) / 1e6, 1) AS mb_in,
        round(coalesce(sum(bytes) FILTER (WHERE ` + tgwOut + `), 0) / 1e6, 1) AS mb_out,
-       mode(CASE WHEN ` + tgwOut + ` THEN tgw_dst_vpc_id ELSE tgw_src_vpc_id END) AS vpc
+       mode(CASE WHEN ` + tgwOut + ` THEN tgw_dst_vpc_id ELSE tgw_src_vpc_id END ORDER BY CASE WHEN ` + tgwOut + ` THEN tgw_dst_vpc_id ELSE tgw_src_vpc_id END) AS vpc
 FROM {t}
 WHERE {where}
 GROUP BY 1
@@ -146,7 +146,7 @@ LIMIT 15`,
        packets, packets_lost, bytes, flow_direction AS direction, tgw_attachment_id AS attachment
 FROM {t}
 WHERE {where}{latest}
-ORDER BY time DESC
+ORDER BY time DESC, client_ip, srcport, dest, port, attachment
 LIMIT 50`,
 }
 

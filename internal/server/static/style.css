@@ -336,7 +336,7 @@ kbd {
 .sug:hover { background: var(--panel-2); }
 .sug[aria-selected="true"] { background: var(--accent-soft); }
 .sug-kind { flex: none; width: 1.6em; text-align: center; border-radius: 4px; font: 650 calc(11px * var(--ts))/1.6 var(--sans); background: var(--panel-2); color: var(--muted); }
-.sug-kind.k-table { color: var(--accent); }
+.sug-kind.k-table, .sug-kind.k-fill { color: var(--accent); }
 .sug-kind.k-function { color: var(--fn); }
 .sug-kind.k-word { color: var(--kw); }
 .sug-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -348,6 +348,7 @@ kbd {
 .hl-num { color: var(--num); }
 .hl-cmt { color: var(--cmt); font-style: italic; }
 .hl-fn { color: var(--fn); }
+.hl-fill { color: var(--accent); }
 
 .toolbar {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 8px 12px;
@@ -1279,7 +1280,7 @@ h3 > .swatch { margin-right: 6px; vertical-align: baseline; }
    Shades of one colour, more of it standing out more from the page: darker
    in light colours and lighter in dark ones. Traffic is in the page's own
    colour, and what went wrong and attacks in that of the errors. */
-.dash { --mq0: light-dark(#eceef3, #262b36); --mq-line: light-dark(#ffffff, #171a21);
+.dash, .peek { --mq0: light-dark(#eceef3, #262b36); --mq-line: light-dark(#ffffff, #171a21);
   --mq1: light-dark(#d3cdf8, #3b3670); --mq2: light-dark(#aea5f0, #544b9c); --mq3: light-dark(#877ae4, #7468ca); --mq4: light-dark(#5f50cb, #9d93f2); --mq5: light-dark(#392d92, #d0cbff); }
 .dash, .tip {
   --bq1: light-dark(#f9d2d9, #58293a); --bq2: light-dark(#f0a3b1, #843b52); --bq3: light-dark(#de7086, #b4506b); --bq4: light-dark(#bd3a56, #e57790); --bq5: light-dark(#821a32, #ffbcc8); }
@@ -1314,6 +1315,20 @@ h3 > .swatch { margin-right: 6px; vertical-align: baseline; }
 .world .dot:is(.new, .up, .picked) { stroke: var(--text); stroke-width: 1.4px; }
 .world .dot.up { stroke-dasharray: 3 2; } .world .dot.picked { stroke-width: 2.4px; stroke-dasharray: none; }
 .world.has-pick :is(.land, .dot):not(.picked), .world.has-pick .marks :not(.picked) { opacity: .5; }
+/* The small one of a client or a user, beside what is said of them. */
+.with-map { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; }
+.with-map .facts { flex: 1 1 340px; min-width: 0; padding-bottom: 10px; }
+.place-map { flex: 0 1 340px; margin: 8px 12px 10px; }
+.place-map .world { border: 1px solid var(--border); border-radius: 6px; }
+.place-map figcaption { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 6px; color: var(--muted); font-size: calc(12.5px * var(--ts)); line-height: 1.45; }
+.place-map .lg { color: var(--text); }
+.place-map .lg i { flex: none; width: 11px; height: 11px; }
+.place-map .lg i.here { background: var(--mq4); } .place-map .lg i.tried { background: var(--bq4); }
+.place-map .lg i.hop { height: 0; border-top: 2px solid var(--text); background: none; }
+.world .here { fill: var(--mq4); } .world .tried { fill: var(--bq4); }
+.hops { fill: none; stroke-linecap: round; }
+.hops path { vector-effect: non-scaling-stroke; }
+.hops .edge { stroke-width: 4px; } .hops .line { stroke-width: 1.8px; }
 .mq { background: var(--mq0); }
 .mq1 { background: var(--mq1) !important; } .mq2 { background: var(--mq2) !important; } .mq3 { background: var(--mq3) !important; } .mq4 { background: var(--mq4) !important; } .mq5 { background: var(--mq5) !important; }
 .mq1.bad { background: var(--bq1) !important; } .mq2.bad { background: var(--bq2) !important; } .mq3.bad { background: var(--bq3) !important; } .mq4.bad { background: var(--bq4) !important; } .mq5.bad { background: var(--bq5) !important; }

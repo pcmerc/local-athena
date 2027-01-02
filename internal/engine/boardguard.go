@@ -157,8 +157,8 @@ ORDER BY max(severity) DESC, findings DESC, event
 LIMIT 15`,
 
 	"resources": guardLatest + `
-SELECT resource_id AS resource, any_value(resource_type) AS service, ` + guardWorst + ` AS level, count(*) AS findings,
-       mode(type) AS top_event,
+SELECT resource_id AS resource, min(resource_type) AS service, ` + guardWorst + ` AS level, count(*) AS findings,
+       mode(type ORDER BY type) AS top_event,
        strftime(max(last_seen), '%b %d %H:%M') AS last_seen
 FROM f
 WHERE resource_id IS NOT NULL
@@ -170,9 +170,9 @@ LIMIT 15`,
   SELECT unnest(remote_ips) AS client_ip, id, remote_ip, remote_country, remote_org, severity, severity_level, type, last_seen
   FROM f
 )
-SELECT client_ip, any_value(remote_country) FILTER (WHERE client_ip = remote_ip) AS country_name,
-       any_value(remote_org) FILTER (WHERE client_ip = remote_ip) AS network,
-       ` + guardWorst + ` AS level, count(DISTINCT id) AS findings, mode(type) AS top_event,
+SELECT client_ip, min(remote_country) FILTER (WHERE client_ip = remote_ip) AS country_name,
+       min(remote_org) FILTER (WHERE client_ip = remote_ip) AS network,
+       ` + guardWorst + ` AS level, count(DISTINCT id) AS findings, mode(type ORDER BY type) AS top_event,
        strftime(max(last_seen), '%b %d %H:%M') AS last_seen
 FROM x
 GROUP BY client_ip
@@ -230,8 +230,8 @@ ORDER BY severity DESC, f.last_seen DESC, type, id
 LIMIT 25`,
 
 	"actors": guardLatest + `
-SELECT actor, ` + guardWorst + ` AS level, count(*) AS findings, mode(type) AS top_event,
-       count(DISTINCT remote_ip) AS sources, mode(remote_ip) AS top_source,
+SELECT actor, ` + guardWorst + ` AS level, count(*) AS findings, mode(type ORDER BY type) AS top_event,
+       count(DISTINCT remote_ip) AS sources, mode(remote_ip ORDER BY remote_ip) AS top_source,
        strftime(max(last_seen), '%b %d %H:%M') AS last_seen
 FROM f
 WHERE actor IS NOT NULL

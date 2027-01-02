@@ -1058,7 +1058,7 @@ func abuseConns(t *tableSet, s abuseScope) string {
 // abuseFlows adds up the connections. The same ones are in the log of each
 // network they pass: the one with the most has them all.
 func (e *Engine) abuseFlows(ctx context.Context, t *tableSet, s abuseScope, g *abuseGathered) error {
-	return e.eachWho(ctx, abuseConns(t, s)+"SELECT who, count(*), count(DISTINCT port), count(DISTINCT dest), min(time), max(time) FROM r GROUP BY who ORDER BY 2 DESC LIMIT "+fmt.Sprint(abuseMost),
+	return e.eachWho(ctx, abuseConns(t, s)+"SELECT who, count(*), count(DISTINCT port), count(DISTINCT dest), min(time), max(time) FROM r GROUP BY who ORDER BY 2 DESC, 1 LIMIT "+fmt.Sprint(abuseMost),
 		func(rows *sql.Rows) error {
 			var who string
 			f := abuseFlows{table: t.name}

@@ -277,6 +277,7 @@ func (s *Server) mux(owner bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/blocklist/keep", s.api(ownerOnly, s.blockKeep))
 	mux.HandleFunc("POST /api/blocklist/forget", s.api(ownerOnly, s.blockForget))
 	mux.HandleFunc("POST /api/botrule", s.api(anyone, s.botRule))
+	mux.HandleFunc("POST /api/countryrule", s.api(anyone, s.countryRule))
 	mux.HandleFunc("POST /api/ratelimit", s.api(anyone, s.rateLimit))
 	mux.HandleFunc("POST /api/ratecheck", s.api(anyone, s.rateCheck))
 	mux.HandleFunc("POST /api/allowlist", s.api(ownerOnly, s.allowlistAdd))
@@ -679,6 +680,9 @@ func (s *Server) query(r *http.Request) (any, error) {
 		SQL     string `json:"sql"`
 		Limit   int    `json:"limit"`
 		QueryID string `json:"query_id"`
+		// Dashboard is the one whose range, filters and table go in place
+		// of {from}, {to}, {filter}, {table} and {bucket} in SQL.
+		Dashboard engine.DashboardRequest `json:"dashboard"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
@@ -701,6 +705,14 @@ func (s *Server) query(r *http.Request) (any, error) {
 	// The request's context: closing the tab or aborting the fetch stops the query.
 	qctx, qcancel := teamContext(r.Context(), c)
 	defer qcancel()
+	filled, err := s.Engine.FillIn(qctx, req.SQL, req.Dashboard)
+	if err != nil {
+		return nil, badRequest(err.Error())
+	}
+	if filled != nil {
+		req.SQL = filled.SQL
+		logSQL(r, req.SQL)
+	}
 	var res *engine.Result
 	if c.Owner && !s.Engine.HidePaths().Active() {
 		res, err = s.Engine.Query(qctx, req.SQL, limit, req.QueryID)
@@ -714,7 +726,7 @@ func (s *Server) query(r *http.Request) (any, error) {
 		}
 		return nil, err
 	}
-	res.QueryID = req.QueryID
+	res.QueryID, res.Filled = req.QueryID, filled
 	// What it would cost on Athena: a guide, so a failure leaves it out.
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
@@ -929,6 +941,28 @@ func (s *Server) botRule(r *http.Request) (any, error) {
 	}
 	if errors.Is(err, engine.ErrNoDashboard) {
 		return nil, &apiError{http.StatusBadRequest, err.Error(), "no_dashboard"}
+	}
+	return b, err
+}
+
+// countryRule makes an AWS WAF rule that counts the requests from the
+// countries picked, as botRule does of those with a fingerprint.
+func (s *Server) countryRule(r *http.Request) (any, error) {
+	var req engine.CountryRuleRequest
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	c := callerOf(r)
+	done, err := s.startQuery(c)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := teamContext(r.Context(), c)
+	defer cancel()
+	b, err := s.Engine.CountryRule(ctx, req)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+		return nil, &apiError{http.StatusRequestTimeout, "counting what the rule would match took too long: pick a shorter range", "timeout"}
 	}
 	return b, err
 }
@@ -2119,8 +2153,15 @@ func (s *Server) saveQuery(r *http.Request) (any, error) {
 	}
 	c := callerOf(r)
 	if !c.Owner {
-		// The owner may open it in the SQL view, where SQL can do more.
-		if err := s.Engine.CheckReadOnly(r.Context(), req.SQL); err != nil {
+		// The owner may open it in the SQL view, where SQL can do more. One
+		// with placeholders is SQL once they are filled in.
+		query := req.SQL
+		if filled, err := s.Engine.FillIn(r.Context(), query, engine.DashboardRequest{}); err != nil {
+			return nil, badRequest(err.Error())
+		} else if filled != nil {
+			query = filled.SQL
+		}
+		if err := s.Engine.CheckReadOnly(r.Context(), query); err != nil {
 			return nil, badRequest("A query you save for everyone must be read-only SQL: " + err.Error() + ".")
 		}
 	}

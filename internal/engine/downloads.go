@@ -431,9 +431,9 @@ func (e *Engine) carry(ctx context.Context, tx *sql.Tx, f *logformat.Format, tab
 		}
 	}
 	all := "SELECT * FROM " + carryTable
-	parse, unparsed := e.hideSQL(f, all, all)
+	parse, unparsed := e.hideSQL(f, all, all, false)
 	if r := e.hide.Load(); hasRecords(f, r) {
-		parse = hideParsed(f, all, r, true)
+		parse = withMade(f, hideParsed(f, all, r, true), false)
 	}
 	for _, t := range []struct{ name, empty, read string }{
 		{table, e.tableSQL(f), parse},

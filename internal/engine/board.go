@@ -422,7 +422,7 @@ SELECT bucket, coalesce(requests, 0) AS requests, coalesce(allowed, 0) AS allowe
 FROM buckets LEFT JOIN agg USING (bucket)
 ORDER BY bucket`,
 
-	"rules": `SELECT terminatingruleid AS rule, action, any_value(terminatingruletype) AS type,
+	"rules": `SELECT terminatingruleid AS rule, action, min(terminatingruletype) AS type,
        count(*) AS requests,
        round(100.0 * count(*) / sum(count(*)) OVER (), 1) AS "share %",
        count(DISTINCT client_ip) AS clients,
@@ -472,7 +472,7 @@ GROUP BY 1
 ORDER BY blocked DESC, requests DESC, path
 LIMIT 15`,
 
-	"clients": `SELECT client_ip, any_value(country) AS country, count(*) AS requests,
+	"clients": `SELECT client_ip, min(country) AS country, count(*) AS requests,
        count(*) FILTER (WHERE action = 'BLOCK') AS blocked,
        mode(terminatingruleid ORDER BY terminatingruleid) FILTER (WHERE action <> 'ALLOW') AS top_rule,
        mode({path} ORDER BY {path}) AS top_path,
@@ -509,7 +509,7 @@ LIMIT 15`,
        httpmethod AS method, uri AS path, user_agent, httprequest.requestid AS requestid
 FROM {t}
 WHERE {where}{latest}
-ORDER BY time DESC
+ORDER BY time DESC, requestid
 LIMIT 50`,
 }
 
@@ -648,7 +648,7 @@ ORDER BY bucket`,
   GROUP BY 1
 )
 SELECT r.src AS client_ip, count(*) AS flows,
-       count(DISTINCT dstport) AS ports, any_value(tp.top_ports) AS top_ports,
+       count(DISTINCT dstport) AS ports, min(tp.top_ports) AS top_ports,
        count(DISTINCT dstaddr) AS hosts,
        CASE WHEN count(DISTINCT dstport) FILTER (WHERE started) >= {many} THEN 'port scan'
             WHEN count(DISTINCT dstaddr) FILTER (WHERE started AND {swept}) >= {many} THEN 'address sweep'
@@ -692,7 +692,7 @@ LIMIT 15`,
   GROUP BY ALL
 )
 SELECT next_hop, type, vpc, sum(n) AS flows, round(sum(b) / 1e6, 1) AS mb, round(sum(other) / 1e6, 1) AS mb_other_az,
-       count(DISTINCT interface_id) AS interfaces, arg_max(coalesce(tag, interface_id), b) AS most_from
+       count(DISTINCT interface_id) AS interfaces, arg_max(coalesce(tag, interface_id), (b, coalesce(tag, interface_id))) AS most_from
 FROM h
 GROUP BY ALL
 ORDER BY sum(b) DESC, next_hop
@@ -710,7 +710,7 @@ GROUP BY ALL
 ORDER BY sum(bytes) DESC, namespace, cluster
 LIMIT 15`,
 
-	"pods": `SELECT eks_pod_name AS pod, eks_pod_namespace AS namespace, ` + vpcCluster + ` AS cluster, any_value(` + vpcLabel + `) AS label, count(*) AS flows,
+	"pods": `SELECT eks_pod_name AS pod, eks_pod_namespace AS namespace, ` + vpcCluster + ` AS cluster, min(` + vpcLabel + `) AS label, count(*) AS flows,
        count(*) FILTER (WHERE action = 'REJECT') AS rejected,
        round(sum(bytes) / 1e6, 1) AS mb,
        round(sum(bytes) FILTER (WHERE flow_direction = 'egress') / 1e6, 1) AS mb_out,
@@ -723,7 +723,7 @@ LIMIT 20`,
 
 	"pod_labels": vpcByLabel,
 
-	"interfaces": `SELECT interface_id AS interface, any_value(interface_type) AS type, any_value(` + vpcTag + `) AS tag, count(*) AS flows,
+	"interfaces": `SELECT interface_id AS interface, min(interface_type) AS type, min(` + vpcTag + `) AS tag, count(*) AS flows,
        count(*) FILTER (WHERE action = 'REJECT') AS rejected,
        round(sum(bytes) / 1e6, 1) AS mb,
        count(DISTINCT srcaddr) AS sources
@@ -738,7 +738,7 @@ LIMIT 15`,
        ` + vpcTag + ` AS tag, eks_pod_name AS pod, coalesce(next_hop_interface_type, next_hop_interface_id) AS next_hop
 FROM {t}
 WHERE {where}{latest}
-ORDER BY time DESC
+ORDER BY time DESC, client_ip, srcport, dest, port, interface
 LIMIT 50`,
 }
 

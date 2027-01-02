@@ -93,7 +93,7 @@ FROM {table}
 GROUP BY hour
 ORDER BY hour;`},
 			{"Top domains", `SELECT domain, count(*) AS queries, count(DISTINCT srcaddr) AS clients,
-       mode(query_type) AS usual_type,
+       mode(query_type ORDER BY query_type) AS usual_type,
        count(*) FILTER (WHERE rcode <> 'NOERROR') AS failed
 FROM {table}
 GROUP BY domain

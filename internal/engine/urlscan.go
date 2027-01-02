@@ -173,7 +173,7 @@ SELECT what,
        count(DISTINCT client) AS clients,
        count(*) FILTER (WHERE status BETWEEN 200 AND 299) AS "2xx",
        count(*) FILTER (WHERE status >= 500) AS "5xx",
-       mode(path) AS path,
+       mode(path ORDER BY path) AS path,
        max(time) AS last_seen
 FROM cand JOIN kinds USING (url, ua)
 GROUP BY what

@@ -2,9 +2,12 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -94,19 +97,50 @@ const HideRebuilt = "the paths to hide changed"
 
 // layout is a format's Layout with what is hidden.
 func (e *Engine) layout(f *logformat.Format) string {
-	if sig := e.hide.Load().Signature(); sig != "" {
-		return f.Layout() + "+" + sig
+	l := f.Layout()
+	if made := madeCols[f.Name]; made != nil {
+		h := sha256.Sum256([]byte(withMade(f, "", false)))
+		l += "+" + hex.EncodeToString(h[:8])
 	}
-	return f.Layout()
+	if sig := e.hide.Load().Signature(); sig != "" {
+		l += "+" + sig
+	}
+	return l
+}
+
+// madeCols are the columns made of a format's others, by its name: what takes
+// long to work out and every query asks for. They are made of what is stored,
+// so of text in which what the rules hide is masked already.
+var madeCols = map[string]map[string]string{}
+
+// withMade is sql, which reads rows of f, with those columns filled in. once
+// is for filling a table: the other columns are worked out first then. DuckDB
+// puts what a column is read from in place of it otherwise, as often as the
+// columns made of it name it, which is right for a view, of which a query may
+// want a few rows.
+func withMade(f *logformat.Format, sql string, once bool) string {
+	made := madeCols[f.Name]
+	if made == nil {
+		return sql
+	}
+	var with []string
+	for _, name := range slices.Sorted(maps.Keys(made)) {
+		with = append(with, made[name]+" AS "+name)
+	}
+	cte, from := "", "("+sql+")"
+	if once {
+		cte, from = "WITH made_of AS MATERIALIZED ("+sql+") ", "made_of"
+	}
+	return cte + "SELECT * REPLACE (" + strings.Join(with, ", ") + ") FROM " + from
 }
 
 // hideSQL is the SQL that reads a format's lines, and the ones it can't
 // read, with what the rules hide masked.
-func (e *Engine) hideSQL(f *logformat.Format, parse, unparsed string) (string, string) {
+func (e *Engine) hideSQL(f *logformat.Format, parse, unparsed string, once bool) (string, string) {
 	if !e.hide.Load().Active() {
-		return parse, unparsed
+		return withMade(f, parse, once), unparsed
 	}
-	return hideParsed(f, parse, e.hide.Load(), false), hideUnparsed(unparsed)
+	return withMade(f, hideParsed(f, parse, e.hide.Load(), false), once), hideUnparsed(unparsed)
 }
 
 // recordCol is the column with the code of a request's hidden record.

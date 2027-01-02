@@ -1044,7 +1044,7 @@
     "table view or replace drop if exists true false asc desc nulls first last filter over partition window rows range cast try_cast interval " +
     "describe show summarize pivot unpivot qualify materialized temp temporary macro copy to explain analyze date timestamp").split(" "));
   const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-  const TOK = /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|('(?:[^']|'')*'?)|("(?:[^"]|"")*"?)|(\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)(?=(\s*\())?/gi;
+  const TOK = /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|('(?:[^']|'')*'?)|("(?:[^"]|"")*"?)|(\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)(?=(\s*\())?|(\{(?:from|to|filter|table|bucket)\})/gi;
   function highlight(src) {
     let out = "", last = 0, m;
     TOK.lastIndex = 0;
@@ -1056,6 +1056,7 @@
       else if (m[3]) out += t;
       else if (m[4]) out += `<span class="hl-num">${t}</span>`;
       else if (m[5] && KW.has(m[5].toLowerCase())) out += `<span class="hl-kw">${t}</span>`;
+      else if (m[7]) out += `<span class="hl-fill">${t}</span>`;
       else if (m[5] && m[6] !== undefined) out += `<span class="hl-fn">${t}</span>`;
       else out += t;
       last = TOK.lastIndex;
@@ -1188,7 +1189,7 @@ format('{}: {}', a, b): text with values put in`;
   const SQL_VALUES = new Set("end null true false asc desc first last all".split(" "));
   // Not column names, though they follow FROM: EXTRACT(hour FROM time).
   const SQL_FROM = new Set(["from", "join", "into", "describe", "summarize"]);
-  const SQL_TOK = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'?|"(?:[^"]|"")*"?|[A-Za-z_][A-Za-z0-9_$]*|\d[\w.]*|::|\S/g;
+  const SQL_TOK = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'?|"(?:[^"]|"")*"?|[A-Za-z_][A-Za-z0-9_$]*|\d[\w.]*|::|\{(?:from|to|filter|table|bucket)\}|\S/g;
   // sqlTokens is src in pieces: { k: "w" (a word), "q" ("quoted"), "s" (text),
   // "c" (a comment), "n" (a number) or the sign itself, t: the piece, lower
   // case for a word, name: what a word or quoted name says, a, b: where }.
@@ -1198,7 +1199,9 @@ format('{}: {}', a, b): text with values put in`;
       if (t.startsWith("--") || t.startsWith("/*")) return { k: "c", t, a, b };
       if (c === "'") return { k: "s", t, a, b };
       if (c === '"') return { k: "q", t, name: t.slice(1, t.length > 1 && t.endsWith('"') ? -1 : undefined).replace(/""/g, '"'), a, b };
+      if (t === "{table}") return { k: "q", t, name: (dashData && dashData.table) || dash.table, a, b }; // the dashboard's
       if (/[A-Za-z_]/.test(c)) return { k: "w", t: t.toLowerCase(), name: t, a, b };
+      if (c === "{" && t.length > 1) return { k: "n", t, a, b }; // {from} and the like: a value
       return /\d/.test(c) ? { k: "n", t, a, b } : { k: t, t, a, b };
     });
   }
@@ -1338,6 +1341,12 @@ format('{}: {}', a, b): text with values put in`;
     const every = sqlTokens(src);
     const on = every.find((t) => t.a < at && at <= t.b);
     if (on && (on.k === "c" && (at < on.b || !on.t.endsWith("*/")) || on.k === "s" && (at < on.b || on.t.length < 2 || !on.t.endsWith("'")) || on.k === "n" || on.k === "q")) return null;
+    // A { and the start of a placeholder: what the dashboard fills in.
+    const open = /\{[a-z]*$/i.exec(src.slice(0, at));
+    if (open && !(on && on.k === "n")) {
+      const typed = open[0].toLowerCase(), list = PLACEHOLDERS.filter(([p]) => p.startsWith(typed)).map(([p, doc]) => ({ kind: "fill", name: p, put: p, side: "", doc }));
+      return list.length ? { from: open.index, to: at + (src[at] === "}" ? 1 : 0), typed, list, called: false } : null;
+    }
     const word = on && on.k === "w" ? on : null;
     if (word && at < word.b && !asked) return null;
     if (!word && !asked && !(on && on.k === ".")) return null;
@@ -1433,7 +1442,7 @@ format('{}: {}', a, b): text with values put in`;
     sug = { ...s, at: 0 };
     sugList.replaceChildren(...s.list.map((x, i) => {
       const li = el("div", { class: "sug", role: "option", id: "sug-" + i, "aria-selected": "false" },
-        el("span", { class: "sug-kind k-" + x.kind, "aria-hidden": "true", text: { column: "C", table: "T", function: "ƒ", word: "W", type: "T" }[x.kind] }), el("span", { class: "sug-name", text: x.name }), el("span", { class: "sug-side", text: x.side }));
+        el("span", { class: "sug-kind k-" + x.kind, "aria-hidden": "true", text: { column: "C", table: "T", function: "ƒ", word: "W", type: "T", fill: "{}" }[x.kind] }), el("span", { class: "sug-name", text: x.name }), el("span", { class: "sug-side", text: x.side }));
       li.addEventListener("pointerdown", (e) => e.preventDefault()); // the editor keeps the keys
       li.addEventListener("click", () => { pickSuggest(i); takeSuggest(); });
       return li;
@@ -1450,7 +1459,7 @@ format('{}: {}', a, b): text with values put in`;
     now.setAttribute("aria-selected", "true");
     now.scrollIntoView({ block: "nearest" });
     ed.setAttribute("aria-activedescendant", now.id);
-    const what = { column: "column", table: "table", function: "function", word: "SQL", type: "type" }[x.kind];
+    const what = { column: "column", table: "table", function: "function", word: "SQL", type: "type", fill: "dashboard" }[x.kind];
     $("suggest-doc").replaceChildren(el("b", { text: what }), x.doc ? " " + x.doc : "");
   }
   // placeSuggest puts the list under the word, or over it where there is no
@@ -1548,10 +1557,28 @@ format('{}: {}', a, b): text with values put in`;
     return (sel.trim() ? sel : ed.value).trim();
   }
 
+  // What the server puts the dashboard's range, filters and table in place
+  // of, in a query of the editor as in one pinned to the dashboard.
+  const PLACEHOLDERS = [["{from}", "Start of the dashboard's range, a TIMESTAMP"], ["{to}", "End of the dashboard's range, a TIMESTAMP"],
+    ["{filter}", "The dashboard's filters, as a condition; true when there are none"], ["{table}", "The table the dashboard shows"],
+    ["{bucket}", "How long each point of the dashboard's charts is, an INTERVAL"]];
+  const hasPlaceholder = (sql) => PLACEHOLDERS.some(([p]) => sql.includes(p));
+  // filledIn says what they were for f, with a button for the query as it ran.
+  function filledIn(f, title) {
+    const has = (p) => f.uses.includes(p), all = [];
+    if (has("{table}")) all.push(f.table);
+    if (has("{from}") || has("{to}")) all.push(btWhen(parseTs(f.from), parseTs(f.to)));
+    if (has("{filter}")) all.push(!f.filters ? "no filters" : f.filters === 1 ? "1 filter" : `${f.filters} filters`);
+    if (has("{bucket}")) all.push(fmtSpan(f.bucket_seconds) + " a point");
+    return el("span", { class: "filled" }, "from the dashboard: ", el("b", { text: all.join(", ") }), " ",
+      el("button", { type: "button", class: "linkish", text: "See it filled in", title: f.sql, onclick: () => newTab(f.sql, (title || "Query") + " (filled in)") }));
+  }
+
   async function runQuery() {
     if (running || !can("sql")) return;
     const sql = querySql();
     if (!sql) return;
+    const fill = hasPlaceholder(sql);
     const id = newId();
     const ctrl = new AbortController();
     const tab = tabs[active];
@@ -1571,11 +1598,11 @@ format('{}: {}', a, b): text with values put in`;
     }, 400);
     let result;
     try {
-      const r = await api("/api/query", { sql, limit: +$("limit").value, query_id: id }, ctrl.signal);
+      const r = await api("/api/query", { sql, limit: +$("limit").value, query_id: id, ...(fill ? { dashboard: { table: dash.table, last: dash.last, from: dash.from, to: dash.to, filter: dash.filter } } : {}) }, ctrl.signal);
       result = { ok: true, sql, data: r };
     } catch (e) {
       const cancelled = e.kind === "cancelled" || e.name === "AbortError";
-      result = { ok: false, sql, error: cancelled ? "Query cancelled." : e.message, cancelled,
+      result = { ok: false, sql, error: cancelled ? "Query cancelled." : e.message + (fill && e.kind === "sql" ? "\n\nThe placeholders in it were filled in from the dashboard, where you pick the log, the time and the filters." : ""), cancelled,
         ms: performance.now() - started };
     } finally {
       clearInterval(poll);
@@ -1657,10 +1684,11 @@ format('{}: {}', a, b): text with values put in`;
     const d = res.data;
     const status = $("status");
     status.replaceChildren();
-    if (!d.columns.length) { status.append("Done in ", el("b", { text: fmtMs(d.elapsed_ms) }), "."); return; }
+    if (!d.columns.length) { status.append("Done in ", el("b", { text: fmtMs(d.elapsed_ms) }), "."); if (d.filled) status.append(" ", filledIn(d.filled)); return; }
     status.append(el("b", { text: fmtInt(d.rows.length) }), d.rows.length === 1 ? " row" : " rows",
       d.truncated ? ` (first ${fmtInt(d.limit)}; Download CSV gets them all)` : "", " · ", el("b", { text: fmtMs(d.elapsed_ms) }));
     if (d.athena) status.append(" · ", athenaCost(d.athena));
+    if (d.filled) status.append(" · ", filledIn(d.filled, tabs[active] && tabs[active].title));
     $("copy").disabled = false;
     $("download").disabled = false;
     shown = { res, order: d.rows.map((_, i) => i), sortCol: -1, sortDir: 0, rendered: 0 };
@@ -1806,7 +1834,7 @@ format('{}: {}', a, b): text with values put in`;
     if (!shown) return;
     const f = $("export-form");
     f.elements.token.value = TOKEN;
-    f.elements.sql.value = shown.res.sql;
+    f.elements.sql.value = shown.res.data.filled ? shown.res.data.filled.sql : shown.res.sql;
     const name = (tabs[active].title || "results").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-|-$/g, "") || "results";
     f.elements.filename.value = name + ".csv";
     f.elements.redact.value = redactOn ? "1" : "";
@@ -7987,6 +8015,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   async function openBotRule(prints, focus) {
     const body = $("bot-body"), seq = ++botSeq, d = dashData;
+    $("bot-title").textContent = "An AWS WAF rule for a bot";
     if (!prints) body.replaceChildren(el("p", { class: "muted", text: "Counting what a rule would match…" }));
     if (!botDlg.open) botDlg.showModal();
     let r;
@@ -8002,6 +8031,26 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     renderBotRule(r);
     const box = focus != null && body.querySelectorAll(".bot-pick")[focus];
     if (box) box.focus();
+  }
+
+  // ruleText is a rule to copy or save, as it is pasted in the AWS console,
+  // and for Terraform.
+  function ruleText(r) {
+    return el("div", { class: "dlg-cmds" }, el("pre", { class: "bot-rule", tabindex: "0", text: r.file.text }), el("div", { class: "bot-save" }, copyOf(r.file.text, "Copy the rule"),
+      el("button", { class: "btn ghost small", text: "Download", title: `Save ${r.file.name}`, onclick: () => download(r.file.name, r.file.type, r.file.text) }),
+      el("button", { class: "btn ghost small", text: "For Terraform", title: `Save ${r.terraform.name}: ${r.terraform.what}`, onclick: () => download(r.terraform.name, r.terraform.type, r.terraform.text) })));
+  }
+  function copyOf(text, title) {
+    const copy = el("button", { class: "btn small", text: "Copy", title });
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(text); flash(copy, "Copied"); } catch { flash(copy, "Copy failed"); }
+    });
+    return copy;
+  }
+  // rulePaste is how it gets into a web ACL: those the requests came to.
+  function rulePaste(acls) {
+    const names = acls.map((a) => `${a.name}${a.region ? ` (${a.region === "global" ? "CloudFront" : a.region})` : ""}`);
+    return el("li", {}, `In the AWS console, open the web ACL ${names.length ? `the requests came to, ${names.join(", ")},` : ""} and add a rule of your own to it with the JSON editor: paste this. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it.`);
   }
 
   function renderBotRule(r) {
@@ -8038,20 +8087,67 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (all.length) out.push(...warn.map((text) => el("div", { class: "dlg-warn", text })));
 
     if (r.file) {
-      const copy = el("button", { class: "btn small", text: "Copy", title: "Copy the rule" });
-      copy.addEventListener("click", async () => {
-        try { await navigator.clipboard.writeText(r.file.text); flash(copy, "Copied"); } catch { flash(copy, "Copy failed"); }
-      });
-      const acls = r.web_acls.map((a) => `${a.name}${a.region ? ` (${a.region === "global" ? "CloudFront" : a.region})` : ""}`);
-      out.push(el("div", { class: "dlg-cmds" }, el("pre", { class: "bot-rule", tabindex: "0", text: r.file.text }), el("div", { class: "bot-save" }, copy,
-        el("button", { class: "btn ghost small", text: "Download", title: `Save ${r.file.name}`, onclick: () => download(r.file.name, r.file.type, r.file.text) }),
-        el("button", { class: "btn ghost small", text: "For Terraform", title: `Save ${r.terraform.name}: ${r.terraform.what}`, onclick: () => download(r.terraform.name, r.terraform.type, r.terraform.text) }))),
-      el("ol", { class: "bot-steps" },
-        el("li", {}, `In the AWS console, open the web ACL ${acls.length ? `the requests came to, ${acls.join(", ")},` : ""} and add a rule of your own to it with the JSON editor: paste this. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it.`),
+      out.push(ruleText(r), el("ol", { class: "bot-steps" }, rulePaste(r.web_acls),
         el("li", {}, "After a day or so, pick the rule ", el("code", { text: r.name }), " on this board, in What COUNT rules would block: those are the requests it would have turned away."),
         el("li", {}, "If nobody you want is among them, change its action in the console from Count to Block; or to Challenge, a check that people's browsers pass by themselves, for pages rather than an API's calls.")));
     } else if (all.length) {
       out.push(el("p", { text: "Tick a fingerprint to have a rule for it." + (all.some((p) => p.looks_like) ? "" : " None here looks like a bot that changes address.") }));
+    }
+    $("bot-body").replaceChildren(...out);
+  }
+
+  // -------------------------------------------------------- country rule
+  // A rule for AWS WAF, or Cloudflare, that matches whole countries, from
+  // the map: what it would have matched, and its text. Like the one for a
+  // bot it only counts at first, and is for the person to add.
+  async function openCountryRule(codes, focus) {
+    const body = $("bot-body"), seq = ++botSeq, d = mapData, opened = botDlg.open;
+    $("bot-title").textContent = codes.length === 1 ? `Block ${countryName(codes[0])}` : `Block ${fmtInt(codes.length)} countries`;
+    if (!opened) { body.replaceChildren(el("p", { class: "muted", text: "Counting what a rule would match…" })); botDlg.showModal(); }
+    let r;
+    try { r = await api("/api/countryrule", { table: d.table, from: d.from, to: d.to, countries: codes }); } catch (e) {
+      if (seq === botSeq) body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
+      return;
+    }
+    if (seq !== botSeq) return;
+    renderCountryRule(r);
+    const at = focus && body.querySelector(focus);
+    if (at) at.focus();
+  }
+
+  function renderCountryRule(r) {
+    const list = r.countries, codes = list.map((c) => c.code), waf = r.kind === "waf", sum = (k) => list.reduce((n, c) => n + c[k], 0), one = list.length === 1;
+    const all = one ? countryName(codes[0]) : "these countries", there = one ? "there" : "in these countries";
+    const share = (n) => { const s = r.requests ? (100 * n) / r.requests : 0; return s > 0 && s < 0.1 ? "<0.1" : s.toFixed(1); };
+    const head = [["Country"], ["Requests", `All from there in the range: a rule doesn't have the filters above`], waf ? ["Let through", "Of those, the ones nothing else turned away: what a Block would add"] : ["Answered", "Of those, the ones answered without an error"],
+      ["Addresses"], ...(r.users_from ? [["Users", `Different users ${logName(r.users_from)} names from there, without the logins that failed`]] : []), ["Known good", "Addresses on the allowlist, or a known crawler's, which the rule would match too"], ...(one ? [] : [["", ""]])];
+    const table = el("table", { class: "mini" }, el("thead", {}, el("tr", {}, ...head.map(([text, title], i) => el("th", { class: i && text ? "n" : "", text, ...(title ? { title } : {}) })))),
+      el("tbody", {}, ...list.map((c) => el("tr", {}, el("td", { text: countryName(c.code) }), el("td", { class: "n", text: `${fmtInt(c.requests)} (${share(c.requests)}%)` }), el("td", { class: "n", text: fmtInt(c.let_through) }), el("td", { class: "n", text: fmtInt(c.addresses) }),
+        ...(r.users_from ? [el("td", { class: "n" + (c.users ? " bad" : ""), text: fmtInt(c.users) })] : []), el("td", { class: "n", text: c.known_good ? fmtInt(c.known_good) : "–" }),
+        ...(one ? [] : [el("td", {}, el("button", { class: "btn ghost small", type: "button", text: "Take out", "aria-label": `Take ${countryName(c.code)} out of the rule`, onclick: () => openCountryRule(codes.filter((x) => x !== c.code), "#rule-more") }))])))));
+    const rest = mapRows().filter((x) => /^[A-Z]{2}$/.test(x.code) && x.n > 0 && !codes.includes(x.code)), unit = mapOn().unit;
+    const more = el("select", { id: "rule-more", "aria-label": "Put another country in the same rule" }, el("option", { value: "", text: "Another country in the same rule…" }), ...rest.slice(0, 100).map((x) => el("option", { value: x.code, text: `${x.name} (${fmtInt(x.n)})`, title: `${x.name}: ${fmtInt(x.n)} ${unit}` })));
+    more.addEventListener("change", () => { if (more.value) openCountryRule([...codes, more.value], "#rule-more"); });
+    const out = [el("p", { text: `It matches every request from ${all}${r.file ? ", and only counts: nobody is turned away until you change it" : ""}. The figures are what it would have matched in ${logName(r.table)}, ${rangeText(parseTs(r.from), parseTs(r.to))}, whatever the filters.` }), el("div", { class: "mini-wrap" }, table),
+      ...(rest.length && list.length < 50 ? [el("p", {}, more)] : [])];
+
+    const warn = [], users = sum("users"), known = sum("known_good"), served = list.filter((c) => c.served).map((c) => countryName(c.code));
+    if (served.length) warn.push(`${served.join(", ")} ${served.length === 1 ? "is one" : "are some"} of the countries you serve, by --countries.`);
+    if (users) warn.push(`${plural(users, "user", "users")} your application's log names ${users === 1 ? "was" : "were"} in from ${one ? "there" : "these countries"} in this range: with a Block ${users === 1 ? "that one" : "they"} couldn't get in any more.`);
+    if (known) warn.push(`${plural(known, "address", "addresses")} ${there} ${known === 1 ? "is" : "are"} on your allowlist, or a known crawler's, and a rule doesn't leave ${known === 1 ? "it" : "them"} out: put it after one that lets ${known === 1 ? "that" : "those"} in.`);
+    warn.push(`It is for everybody ${there}, your own people on a trip too, and doesn't stop an attacker who uses a VPN or a cloud elsewhere. Block… on Suspicious clients, on the dashboard, is for the attackers' own addresses alone. local-athena changes nothing in ${r.file ? "AWS" : "Cloudflare"}: you add the rule.`);
+    warn.push(...r.notes);
+    out.push(...warn.map((text) => el("div", { class: "dlg-warn", text })));
+    if (r.file) {
+      out.push(ruleText(r), el("ol", { class: "bot-steps" }, rulePaste(r.web_acls),
+        el("li", {}, "After a day or so, pick the rule ", el("code", { text: r.name }), " on the AWS WAF dashboard, in What COUNT rules would block: those are the requests it would have turned away."),
+        el("li", {}, "If nobody you want is among them, change its action in the console from Count to Block; or to Challenge, a check that people's browsers pass by themselves, for pages rather than an API's calls.")));
+      if (!waf) out.push(el("p", { class: "muted", text: "Which country an address is in, AWS looks up in MaxMind's data, and these figures in the GeoIP data you have: for a few addresses the two say something else." }));
+    } else {
+      out.push(el("div", { class: "dlg-cmds" }, el("pre", { class: "bot-rule", tabindex: "0", text: r.cloudflare }), el("div", { class: "bot-save" }, copyOf(r.cloudflare, "Copy the expression"))), el("ol", { class: "bot-steps" },
+        el("li", {}, "In Cloudflare's dashboard, in the site's Security rules, make a custom rule and paste this as its expression."),
+        el("li", {}, "Take the action Managed Challenge first: people get in when their browser passes a check. Block turns everybody away."),
+        el("li", {}, "Once it blocks, look at Visitors who may be blocked by mistake, on the dashboard: that has the rules that turn away people who look like real visitors.")));
     }
     $("bot-body").replaceChildren(...out);
   }
@@ -9554,6 +9650,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("client-status").textContent = clientSays(clientData);
     fillClient($("client-body"), clientData);
   }
+  // withPlaces puts a small map beside what a panel says, which goes in the
+  // box it gives.
+  function withPlaces(panel, map) {
+    if (!map.length) return panel;
+    const facts = el("div", { class: "facts" });
+    panel.append(el("div", { class: "with-map" }, facts, ...map));
+    return facts;
+  }
   // fillClient puts what the logs say of a client, d, in box: the page's, or
   // the side panel's.
   function fillClient(box, d) {
@@ -9563,10 +9667,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const who = [d.geo ? geoText(d.geo) : "", d.cloud, d.crawler && `a ${d.crawler} crawler address`, d.tor && "a Tor exit"].filter(Boolean).join(" · ");
     const head = tracePanel(`Client ${d.client}`, who);
     head.querySelector(".panel-head").append(...lookupButtons(d.client, "btn ghost small"), ...reportButtons(d.client, "btn ghost small"));
-    if (d.bad) head.append(el("p", { class: "trace-warn", role: "note", text: `On a known-bad list: ${d.bad}.` }));
-    for (const f of d.findings || []) head.append(clientFindings(d, f));
-    if (d.allowlisted) head.append(el("p", { class: "panel-hint", text: `On the allowlist (line ${d.allowlisted})${d.allow_some ? ", for some of its requests" : ""}: the security panels leave it out.` }));
-    head.append(el("p", { class: "panel-hint", text: d.sources.length ?
+    const facts = withPlaces(head, placesMap(d.geo && d.geo.country ? [{ code: d.geo.country, kind: "here" }] : [], [], true));
+    if (d.bad) facts.append(el("p", { class: "trace-warn", role: "note", text: `On a known-bad list: ${d.bad}.` }));
+    for (const f of d.findings || []) facts.append(clientFindings(d, f));
+    if (d.allowlisted) facts.append(el("p", { class: "panel-hint", text: `On the allowlist (line ${d.allowlisted})${d.allow_some ? ", for some of its requests" : ""}: the security panels leave it out.` }));
+    facts.append(el("p", { class: "panel-hint", text: d.sources.length ?
       `First seen ${d.first} UTC, last ${d.last} UTC, in ${d.sources.map((s) => logName(s.table)).join(", ")}.` :
       `No log names it: looked in ${d.searched.map(logName).join(", ")}.` }));
     box.append(head);
@@ -9602,7 +9707,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // fillUser puts what the logs say of a user, d, in box.
   function fillUser(box, d) {
     const n = d.addresses.length + (d.more_addresses || 0), shown = d.addresses.length, head = tracePanel(`User ${d.user}`, d.sources.length ? `named at ${plural(n, "address", "addresses")}` : "");
-    for (const t of d.travel || []) head.append(el("p", { class: "trace-warn", role: "note", text: travelSays(t) }));
+    const from = (a) => (a.geo && a.geo.country) || "", places = [...d.addresses.filter((a) => a.in).map((a) => ({ code: from(a), kind: "here" })), ...d.addresses.filter((a) => !a.in).map((a) => ({ code: from(a), kind: "tried" }))];
+    const hops = (d.travel || []).map((t) => [t.usual, t.country]), facts = withPlaces(head, d.sources.length ? placesMap([...hops.flat().map((code) => ({ code, kind: "here" })), ...places], hops) : []);
+    for (const t of d.travel || []) facts.append(el("p", { class: "trace-warn", role: "note", text: travelSays(t) }));
     if (!d.sources.length) {
       head.append(el("p", { class: "panel-hint", text: `No line of the application's log names a user ${d.user}.` + ((d.similar || []).length ? " These have it in their names:" : " The name has to be as the log has it, in small or capital letters.") }));
       if ((d.similar || []).length) head.append(el("p", { class: "client-similar" }, ...d.similar.map((u) => el("button", { type: "button", class: "btn small", text: u, onclick: (e) => openClient("user:" + u, e.currentTarget) }))));
@@ -9610,9 +9717,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       return;
     }
     const out = d.addresses.filter((a) => !a.in), tried = out.reduce((n, a) => n + a.failed, 0);
-    head.append(el("p", { class: "trace-says", text: `${d.worked ? `${plural(d.worked, "login", "logins")} worked` : "No line says that a login of theirs worked"}, ${d.failed ? `and ${fmtInt(d.failed)} failed` : "and none failed"}` +
+    facts.append(el("p", { class: "trace-says", text: `${d.worked ? `${plural(d.worked, "login", "logins")} worked` : "No line says that a login of theirs worked"}, ${d.failed ? `and ${fmtInt(d.failed)} failed` : "and none failed"}` +
       (!tried ? "." : d.worked || out.length < shown ? `, ${d.more_addresses ? `at least ${fmtInt(tried)}` : tried === d.failed ? "all" : fmtInt(tried)} of them from ${plural(out.length, "address", "addresses")} they were never in from.` : ". They may never have been in at all: someone may only have tried their name.") }));
-    head.append(el("p", { class: "panel-hint", text: `First seen ${d.first} UTC, last ${d.last} UTC.` }));
+    facts.append(el("p", { class: "panel-hint", text: `First seen ${d.first} UTC, last ${d.last} UTC.` }));
     box.append(head);
 
     // Lines of logins that failed stand out from the log's others.
@@ -10154,11 +10261,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       (on.source === "traffic" ? ", beyond how much the other countries grew" : "") + ". Small changes aren't marked. An address says where a network is, which for a VPN or a cloud isn't where the person is.";
   }
 
-  // loadWorld has the outlines of the countries, once, and draws them.
+  // outlines has those of the countries, asked for once.
+  let outlined = null;
+  function outlines() {
+    return outlined || (outlined = fetch("/world.json").then((res) => { if (!res.ok) throw new Error("no outlines"); return res.json(); }).catch((e) => { outlined = null; throw e; }));
+  }
+  // loadWorld draws them.
   async function loadWorld() {
-    const res = await fetch("/world.json");
-    if (!res.ok) throw new Error("no outlines");
-    const w = await res.json(), svg = svgEl("svg", { class: "world", role: "img" }), lands = svgEl("g"), marks = svgEl("g", { class: "marks" }), dots = svgEl("g");
+    const w = await outlines(), svg = svgEl("svg", { class: "world", role: "img" }), lands = svgEl("g"), marks = svgEl("g", { class: "marks" }), dots = svgEl("g");
     const out = { svg, marks, dots, w: w.w, h: w.h, at: { x: 0, y: 0, k: 1 }, land: new Map(), dot: new Map() };
     for (const [code, l] of Object.entries(w.land)) {
       if (l.d) {
@@ -10249,6 +10359,69 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ...(x.was != null && !mapData.uncompared ? [tipRow("blank", compareName(mapData).replace(/^vs /, "").replace(/^[a-z]/, (c) => c.toUpperCase()), fmtInt(x.was) + (x.change ? x.change === "new" ? " · new" : " · " + timesUp(x) : ""))] : []),
       ...(x.clients != null && on.measure !== "clients" && on.measure !== "suspects" ? [tipRow("blank", "Addresses", fmtInt(x.clients))] : []),
       el("div", { class: "tip-sub", text: x.picked ? "Click to close its addresses" : "Click for its addresses" }));
+  }
+
+  // mainLand is the box around the largest part of a country: [left, top,
+  // right, bottom]. Its outline is parts of steps, each from the last one's
+  // start: m…l…z.
+  function mainLand(l) {
+    let x = 0, y = 0, best = null, most = -1;
+    for (const part of (l.d || "").split("z")) {
+      const n = (part.match(/-?\d+/g) || []).map(Number);
+      if (n.length < 2) continue;
+      let px = (x += n[0]), py = (y += n[1]);
+      const box = [px, py, px, py];
+      for (let i = 2; i + 1 < n.length; i += 2) {
+        px += n[i]; py += n[i + 1];
+        box[0] = Math.min(box[0], px); box[1] = Math.min(box[1], py); box[2] = Math.max(box[2], px); box[3] = Math.max(box[3], py);
+      }
+      const size = (box[2] - box[0]) * (box[3] - box[1]);
+      if (size > most) { most = size; best = box; }
+    }
+    return best || [l.p[0], l.p[1], l.p[0], l.p[1]];
+  }
+  // placesMap is a small map of a few countries, zoomed in on them: each
+  // { code, kind }, here or, of a country only failed logins came from,
+  // tried; with a line from one to the other for each pair of hops. It says
+  // the same in words under it, and is nothing where no country is known.
+  const PLACE_KINDS = { here: "They were in from", tried: "Only failed logins from" };
+  function placesMap(places, hops, where) {
+    places = places.filter((p, i) => /^[A-Z]{2}$/.test(p.code) && places.findIndex((q) => q.code === p.code) === i);
+    if (!places.length) return [];
+    const fig = el("figure", { class: "place-map" }), few = (list) => (list.length < 6 ? list : [...list.slice(0, 4), `${list.length - 4} more`]).join(", ").replace(/, ([^,]*)$/, " and $1");
+    const by = Object.keys(PLACE_KINDS).map((k) => [k, places.filter((p) => p.kind === k).map((p) => countryName(p.code))]).filter(([, l]) => l.length), pairs = hops.map(([a, b]) => `${countryName(a)} and ${countryName(b)}`);
+    const says = where ? [countryName(places[0].code)] : by.map(([k, l]) => `${PLACE_KINDS[k]} ${few(l)}`);
+    fig.append(el("figcaption", {}, ...(where ? [el("span", { class: "lg" }, el("i", { class: "here" }), says[0])] : by.map(([k], i) => el("span", { class: "lg", title: places.filter((p) => p.kind === k).map((p) => countryName(p.code)).join(", ") }, el("i", { class: k }), says[i]))),
+      ...(pairs.length ? [el("span", { class: "lg", title: pairs.join("; ") }, el("i", { class: "hop" }), "Too far apart for the time between")] : []),
+      el("span", { class: "muted", text: "By GeoIP, which says the country, and not where in it." })));
+    outlines().then((w) => {
+      const at = places.filter((p) => w.land[p.code]);
+      if (!at.length) return fig.remove();
+      const wide = w.w / w.h, points = at.map((p) => w.land[p.code]), boxes = points.map(mainLand);
+      let [l, t, r, b] = [0, 1, 2, 3].map((i) => Math[i < 2 ? "min" : "max"](...boxes.map((x) => x[i])));
+      // Around the nearer way round the world goes a line off one edge and
+      // in at the other: all of it is shown then.
+      const round = hops.some(([a, c]) => w.land[a] && w.land[c] && Math.abs(w.land[a].p[0] - w.land[c].p[0]) > w.w / 2);
+      const vw = round ? w.w : Math.min(w.w, Math.max(2600, 1.5 * (r - l), 1.5 * (b - t) * wide)), vh = vw / wide;
+      const x = Math.min(Math.max((l + r - vw) / 2, 0), w.w - vw), y = Math.min(Math.max((t + b - vh) / 2, 0), w.h - vh);
+      const svg = svgEl("svg", { class: "world small", role: "img", viewBox: `${x.toFixed(0)} ${y.toFixed(0)} ${vw.toFixed(0)} ${vh.toFixed(0)}`, "aria-label": `Map: ${says.join(". ")}${pairs.length ? ". Too far apart for the time between: " + pairs.join("; ") : ""}` });
+      const kind = new Map(at.map((p) => [p.code, p.kind])), lands = svgEl("g"), marks = svgEl("g", { class: "hops" }), dots = svgEl("g"), unit = vw / 320;
+      for (const [code, c] of Object.entries(w.land)) if (c.d) lands.append(svgEl("path", { d: c.d, class: "land" + (kind.has(code) ? " " + kind.get(code) : "") }));
+      const ends = new Set(hops.flat()), arc = (a, c) => {
+        const dx = c[0] - a[0], dy = c[1] - a[1], up = (dx < 0 ? -1 : 1) * 0.22;
+        for (const k of ["edge", "line"]) marks.append(svgEl("path", { class: k, d: `M${a[0]} ${a[1]}Q${(a[0] + dx / 2 + dy * up).toFixed(0)} ${(a[1] + dy / 2 - dx * up).toFixed(0)} ${c[0]} ${c[1]}` }));
+      };
+      for (const [a, c] of hops) {
+        if (!w.land[a] || !w.land[c]) continue;
+        const p = w.land[a].p, q = w.land[c].p, far = Math.abs(p[0] - q[0]) > w.w / 2 ? Math.sign(p[0] - q[0]) * w.w : 0;
+        arc(p, [q[0] + far, q[1]]);
+        if (far) arc([p[0] - far, p[1]], q);
+      }
+      for (const p of at) { const c = w.land[p.code]; if (c.small || !c.d || ends.has(p.code)) dots.append(svgEl("circle", { cx: c.p[0], cy: c.p[1], r: (4 * unit).toFixed(0), class: "dot " + p.kind })); }
+      svg.append(lands, marks, dots);
+      fig.prepend(svg);
+    }).catch(() => fig.remove());
+    return [fig];
   }
 
   // renderWorld shades the countries and says in the legend what by.
@@ -10343,7 +10516,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       ip: ipOf, blank: ["network", "cloud", "listed", "why"], mark: markAbuse,
       open: (res, r) => ({ title: "Everything the logs say about it", go: (e) => openClient(String(ipOf(res, r)), e.currentTarget) }),
       rowAct: { on: () => on.attack && canAllow(), button: (res, r) => allowButton(res, r) },
-      action: [{ text: "On the dashboard", title: `${logName(on.table)} from there, on the dashboard`, onclick: () => mapToDash(on, code) }, { text: "Close", always: true, title: "Close this list, and take the country out of the filters", onclick: () => pickCountry(code) }],
+      action: [...(/^[A-Z]{2}$/.test(code) && d.rule_table ? [{ text: "Block…", title: `A rule for AWS WAF that matches every request from ${name}, which only counts at first: what it would turn away, and its text. local-athena changes nothing there`, onclick: () => openCountryRule([code]) }] : []),
+        { text: "On the dashboard", title: `${logName(on.table)} from there, on the dashboard`, onclick: () => mapToDash(on, code) }, { text: "Close", always: true, title: "Close this list, and take the country out of the filters", onclick: () => pickCountry(code) }],
       empty: () => (rows.some((x) => x.code === code && x.n > 0) ? "Nothing in this range." : `No ${on.unit} from there in this range.`),
     };
     const data = { panels: {}, pending: [], panel_errors: {} };

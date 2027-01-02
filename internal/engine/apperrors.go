@@ -112,7 +112,7 @@ func appErrorsSQL(logs string, tr *logformat.Trace, failed string, from, to time
   WHERE kind = 'error'
   ORDER BY n, time, event_id
 ), warned AS ( -- and the last warning before it
-  SELECT n, arg_max(said.pattern, said.time) AS warning, arg_max(said.logged_by, said.time) AS logged_by
+  SELECT n, arg_max(said.pattern, (said.time, said.event_id)) AS warning, arg_max(said.logged_by, (said.time, said.event_id)) AS logged_by
   FROM said LEFT JOIN cause USING (n)
   WHERE kind = 'warning' AND (cause.time IS NULL OR said.time <= cause.time)
   GROUP BY n
@@ -122,8 +122,8 @@ func appErrorsSQL(logs string, tr *logformat.Trace, failed string, from, to time
   FROM failed LEFT JOIN cause USING (n) LEFT JOIN warned USING (n)
 ), g AS (
   SELECT found, pattern, count(*) AS requests, round(100.0 * count(*) / sum(count(*)) OVER (), 1) AS share,
-         mode(warning) AS warning, mode(logged_by) AS logged_by, mode(status) AS status, mode(path) AS path, max(time) AS last_seen,
-         arg_max({'id': id, 'time': time, 'client': client}, time) AS newest
+         mode(warning ORDER BY warning) AS warning, mode(logged_by ORDER BY logged_by) AS logged_by, mode(status ORDER BY status) AS status, mode(path ORDER BY path) AS path, max(time) AS last_seen,
+         arg_max({'id': id, 'time': time, 'client': client}, (time, id)) AS newest
   FROM r
   GROUP BY found, pattern
   QUALIFY row_number() OVER (PARTITION BY found ORDER BY count(*) DESC, pattern) <= 15

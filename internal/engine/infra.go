@@ -202,7 +202,7 @@ func (e *Engine) infraChanges(ctx context.Context, from, to time.Time) ([]InfraC
     AND NOT coalesce(readonly, regexp_matches(eventname, %s))
     AND eventtype IS DISTINCT FROM 'AwsConsoleSignIn'
     AND %s
-  ORDER BY time DESC
+  ORDER BY time DESC, service, eventname, actor, target
   LIMIT %d
 ) ORDER BY time`, clip("service"), clip("eventname"), clip("actor"), clip(changeTarget), "coalesce("+changeTarget+" = ("+trailOnUser+"), false)", clip("awsregion"), clip("recipientaccountid"),
 		table, tsLiteral(from), tsLiteral(to), alb.SQLString(logformat.ReadOnlyName()), callRulesWhere(e.opts.CallRules), maxDashChanges)

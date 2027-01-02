@@ -132,8 +132,8 @@ ORDER BY bucket`,
   WHERE {where}
 )
 SELECT finding, event, actor, count(*) AS calls,
-       any_value(resource) AS resource, any_value(on_user) AS on_user,
-       mode(sourceipaddress) AS top_source,
+       mode(resource ORDER BY resource) AS resource, mode(on_user ORDER BY on_user) AS on_user,
+       mode(sourceipaddress ORDER BY sourceipaddress) AS top_source,
        strftime(min(time), '%b %d %H:%M') AS first_seen,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM f
@@ -144,7 +144,7 @@ LIMIT 25`,
 
 	"changes": `SELECT eventname AS event, service, actor, count(*) AS calls,
        count(DISTINCT {trail_resource}) AS resources,
-       mode({trail_resource}) AS resource,
+       mode({trail_resource} ORDER BY {trail_resource}) AS resource,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
 WHERE {where} AND {trail_outcome} = 'change'
@@ -153,7 +153,7 @@ ORDER BY calls DESC, event, actor
 LIMIT 20`,
 
 	"denied": `SELECT actor, service, eventname AS event, coalesce(errorcode, 'sign-in failed') AS error,
-       count(*) AS calls, mode(sourceipaddress) AS top_source,
+       count(*) AS calls, mode(sourceipaddress ORDER BY sourceipaddress) AS top_source,
        strftime(min(time), '%b %d %H:%M') AS first_seen,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
@@ -162,13 +162,13 @@ GROUP BY ALL
 ORDER BY calls DESC, actor, event
 LIMIT 15`,
 
-	"actors": `SELECT actor, any_value(useridentity.type) AS type, count(*) AS calls,
+	"actors": `SELECT actor, min(useridentity.type) AS type, count(*) AS calls,
        count(*) FILTER (WHERE {trail_outcome} = 'change') AS changes,
        count(*) FILTER (WHERE {trail_outcome} = 'denied') AS denied,
        count(*) FILTER (WHERE {trail_outcome} = 'failed') AS failed,
        count(DISTINCT service) AS services,
        count(DISTINCT sourceipaddress) AS sources,
-       mode(service || ':' || eventname) AS top_call,
+       mode(service || ':' || eventname ORDER BY service || ':' || eventname) AS top_call,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
 WHERE {where} AND actor IS NOT NULL
@@ -177,8 +177,8 @@ ORDER BY changes DESC, denied DESC, calls DESC, actor
 LIMIT 15`,
 
 	"errors": `SELECT errorcode AS error, count(*) AS calls, count(DISTINCT actor) AS actors,
-       mode(service || ':' || eventname) AS top_call,
-       mode(actor) AS top_actor
+       mode(service || ':' || eventname ORDER BY service || ':' || eventname) AS top_call,
+       mode(actor ORDER BY actor) AS top_actor
 FROM {t}
 WHERE {where} AND errorcode IS NOT NULL
 GROUP BY errorcode
@@ -208,7 +208,7 @@ LIMIT 15`,
        count(*) FILTER (WHERE {trail_outcome} = 'change') AS changes,
        count(*) FILTER (WHERE {trail_outcome} = 'denied') AS denied,
        count(DISTINCT actor) AS actors,
-       mode(actor) AS top_actor,
+       mode(actor ORDER BY actor) AS top_actor,
        strftime(max(time), '%b %d %H:%M') AS last_seen
 FROM {t}
 WHERE {where} AND sourceipaddress IS NOT NULL
@@ -239,7 +239,7 @@ LIMIT 15`,
        sourceipaddress AS client_ip, awsregion AS region
 FROM {t}
 WHERE {where}{latest}
-ORDER BY time DESC
+ORDER BY time DESC, actor, service, event, resource, client_ip
 LIMIT 50`,
 }
 

@@ -210,24 +210,33 @@ GROUP BY fp`, args...)
 	if from, args = each("webaclid", func(p BotPrint) bool { return p.In }); from == "" {
 		return nil
 	}
-	acls, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s AS acl, coalesce(%s, '') AS region, count(*) AS n
+	acls, err := e.ruleACLs(ctx, sc, from, args)
+	r.WebACLs = append(r.WebACLs, acls...)
+	return err
+}
+
+// ruleACLs are the web ACLs that the requests of from, SQL with their
+// webaclid, came to, the most first.
+func (e *Engine) ruleACLs(ctx context.Context, sc *dashScope, from string, args []any) ([]BotRuleACL, error) {
+	rows, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s AS acl, coalesce(%s, '') AS region, count(*) AS n
 FROM (%s)
 GROUP BY 1, 2
 HAVING acl IS NOT NULL
 ORDER BY n DESC, acl, region
 LIMIT 5`, sc.board.group, wafRegion, from), args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer acls.Close()
-	for acls.Next() {
+	defer rows.Close()
+	out := []BotRuleACL{}
+	for rows.Next() {
 		var a BotRuleACL
-		if err := acls.Scan(&a.Name, &a.Region, &a.Requests); err != nil {
-			return err
+		if err := rows.Scan(&a.Name, &a.Region, &a.Requests); err != nil {
+			return nil, err
 		}
-		r.WebACLs = append(r.WebACLs, a)
+		out = append(out, a)
 	}
-	return acls.Err()
+	return out, rows.Err()
 }
 
 // The rule as the console's JSON editor for rules reads it: one Rule of the
@@ -249,8 +258,10 @@ type (
 		RegexMatchStatement *wafRegex       `json:",omitempty"`
 		RateBasedStatement  *wafRate        `json:",omitempty"`
 		OrStatement         *wafOrStatement `json:",omitempty"`
+		GeoMatchStatement   *wafGeoMatch    `json:",omitempty"`
 	}
 	wafOrStatement struct{ Statements []wafStatement }
+	wafGeoMatch    struct{ CountryCodes []string }
 	wafByteMatch   struct {
 		FieldToMatch         map[string]wafFallback
 		SearchString         string
