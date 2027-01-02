@@ -10,8 +10,9 @@ import (
 
 // TLS fingerprints: AWS WAF logs a hash of how each client opened its
 // connection, JA4 and JA3, which is the same for everyone with the same
-// software and stays so when a bot changes address. The WAF board lists
-// them, first those that look like one bot at many addresses:
+// software and stays so when a bot changes address; so does Cloudflare, for
+// zones with Bot Management. Their dashboards list them, first those that
+// look like one bot at many addresses:
 //
 //   - changes address: turned away, or probing, at several addresses, and
 //     let through from others;
@@ -39,12 +40,33 @@ const (
 	fingerprintUA = 100 // user agents read of each: a bot can make them up
 )
 
-// wafFingerprint is SQL for a request's fingerprint: its JA4, or the JA3 of
+// fingerprintSQL is SQL for a request's fingerprint: its JA4, or the JA3 of
 // logs from before there was one. Chrome's JA3 is different each time.
-const wafFingerprint = "coalesce(NULLIF(ja4fingerprint, ''), NULLIF(ja3fingerprint, ''))"
+const fingerprintSQL = "coalesce(NULLIF(ja4fingerprint, ''), NULLIF(ja3fingerprint, ''))"
 
 // wafProbe is probeSQL over the WAF's logs.
 var wafProbe = strings.ReplaceAll(probeSQL, "{raw_path}", "uri")
+
+// printLog is how a log that has fingerprints tells of a request: SQL over
+// its columns.
+type printLog struct {
+	blocked string // one it blocked
+	stopped string // one it turned away: blocked, or asked to prove itself
+	path    string // the address, without its query
+}
+
+var printLogs = map[string]*printLog{
+	"waf":           {blocked: "action = 'BLOCK'", stopped: "action IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')", path: "uri"},
+	blockCloudflare: {blocked: "coalesce(security_action IN ('block', 'connectionClose'), false)", stopped: "NOT " + cloudflareLet, path: "path"},
+}
+
+func printLogOf(t *tableSet) *printLog { return printLogs[strings.ToLower(t.format.Name)] }
+
+// bad is SQL for a request that was blocked, or asks for what only a scanner
+// does.
+func (l *printLog) bad() string {
+	return l.blocked + " OR " + strings.ReplaceAll(probeSQL, "{raw_path}", l.path)
+}
 
 // browserMaker is SQL for whose browser user agent ua says it is, by how it
 // opens a connection: every browser on an iPhone is Safari there, and Edge,
@@ -56,24 +78,24 @@ func browserMaker(ua string) string {
          WHEN contains(ua_family({ua}), 'Chrom') OR regexp_matches(ua_family({ua}), '^(Edge|Opera|Samsung)') THEN 'Chrome' END`, "{ua}", ua)
 }
 
-// fingerprintsSQL lists the fingerprints, with the board's placeholders:
+// fingerprintsSQL lists l's fingerprints, with the dashboard's placeholders:
 // those that look like a bot that changes address, and with all the busiest
 // too. known is SQL, true for an address that counts. Those an address is
 // flagged by are compared with the usual fingerprint's: a WAF that blocks
 // whole countries turns away some of everybody.
-func fingerprintsSQL(known string, all bool) string {
+func (l *printLog) fingerprintsSQL(known string, all bool) string {
 	more := ""
 	if all {
 		more = "\n  UNION\n  (SELECT fp FROM fps ORDER BY requests DESC, fp LIMIT 15)"
 	}
-	return strings.NewReplacer("{known}", known, "{more}", more, "{fp}", wafFingerprint, "{maker}", browserMaker("ua"), "{name}", uaName("ua"),
-		"{probe}", wafProbe,
+	return strings.NewReplacer("{known}", known, "{more}", more, "{fp}", fingerprintSQL, "{maker}", browserMaker("ua"), "{name}", uaName("ua"),
+		"{bad}", l.bad(), "{stopped}", l.stopped,
 		"{from}", strconv.Itoa(rotateFrom), "{let}", strconv.Itoa(rotateLet), "{spread}", strconv.Itoa(spreadFrom), "{uas}", strconv.Itoa(fingerprintUA),
 		"{share}", strconv.FormatFloat(rotateShare, 'g', -1, 64),
 	).Replace(fmt.Sprintf(`WITH per AS (
   SELECT {fp} AS fp, CAST(client_ip AS VARCHAR) AS client_ip, count(*) AS n,
-         count(*) FILTER (WHERE action = 'BLOCK' OR {probe}) AS bad,
-         count(*) FILTER (WHERE action IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS stopped, min(time) AS first, max(time) AS last
+         count(*) FILTER (WHERE {bad}) AS bad,
+         count(*) FILTER (WHERE {stopped}) AS stopped, min(time) AS first, max(time) AS last
   FROM {t}
   WHERE {where} AND {fp} IS NOT NULL
   GROUP BY 1, 2
@@ -138,8 +160,8 @@ FROM fps JOIN looks USING (fp) JOIN paths USING (fp) LEFT JOIN says USING (fp) L
 const fingerprintsOrder = "\nORDER BY looks_like = '', let_through DESC, fingerprint"
 
 // fingerprintsPanel is the panel's query.
-func (e *Engine) fingerprintsPanel() string {
-	return "SELECT * EXCLUDE (makers)\nFROM (" + fingerprintsSQL(e.fingerprinted(), true) + "\n)" + fingerprintsOrder + "\nLIMIT 15"
+func (e *Engine) fingerprintsPanel(l *printLog) string {
+	return "SELECT * EXCLUDE (makers)\nFROM (" + l.fingerprintsSQL(e.fingerprinted(), true) + "\n)" + fingerprintsOrder + "\nLIMIT 15"
 }
 
 // fingerprinted is SQL, true for an address whose requests tell something of
@@ -158,11 +180,12 @@ func init() {
 		found: "of a bot that changes address", none: "no bot changed address",
 		part: (*Engine).rotatingIn,
 		windows: func(b *btRun, ctx context.Context, about DashboardFilter, start time.Time, w time.Duration) (map[int64]bool, error) {
+			l := printLogOf(b.t)
 			return b.boardWindows(ctx, about, start, w, fmt.Sprintf(`SELECT DISTINCT k
 FROM (
   SELECT k, fp, count(*) AS addresses, sum(n) AS requests, sum(bad) AS bad
   FROM (
-    SELECT {k} AS k, {fp} AS fp, CAST(client_ip AS VARCHAR) AS client_ip, count(*) AS n, count(*) FILTER (WHERE action = 'BLOCK' OR {probe}) AS bad
+    SELECT {k} AS k, {fp} AS fp, CAST(client_ip AS VARCHAR) AS client_ip, count(*) AS n, count(*) FILTER (WHERE {bad}) AS bad
     FROM {t}
     WHERE {where} AND {fp} IS NOT NULL
     GROUP BY 1, 2, 3
@@ -171,15 +194,20 @@ FROM (
   GROUP BY 1, 2
 )
 WHERE addresses >= %d AND bad >= %g * requests OR addresses >= %d AND requests <= %d * addresses`, rotateFrom, rotateShare, spreadFrom, spreadEach),
-				strings.NewReplacer("{fp}", wafFingerprint, "{probe}", wafProbe, "{known}", b.e.fingerprinted()))
+				strings.NewReplacer("{fp}", fingerprintSQL, "{bad}", l.bad(), "{known}", b.e.fingerprinted()))
 		}}
+}
+
+// printsSQL is l's fingerprintsSQL for boardRows, which fills in no path.
+func (e *Engine) printsSQL(l *printLog, all bool) string {
+	return strings.ReplaceAll(l.fingerprintsSQL(e.fingerprinted(), all), "{path}", e.pathSQL(l.path))
 }
 
 // rotatingIn lists the fingerprints in [from, to) that look like a bot that
 // changes address. Its user agents are what the bot says, so only the
 // browsers' own names are told.
 func (e *Engine) rotatingIn(ctx context.Context, t *tableSet, about DashboardFilter, from, to time.Time) (out []newItem, err error) {
-	q := "SELECT * FROM (" + strings.ReplaceAll(fingerprintsSQL(e.fingerprinted(), false), "{path}", e.pathSQL(boards["waf"].path)) + "\n)\nWHERE looks_like <> ''" +
+	q := "SELECT * FROM (" + e.printsSQL(printLogOf(t), false) + "\n)\nWHERE looks_like <> ''" +
 		fingerprintsOrder + "\nLIMIT " + strconv.Itoa(caughtLimit)
 	err = e.boardRows(ctx, t, about, from, to, q, func(text func(string) string, num func(string) int64) {
 		fp := text("fingerprint")

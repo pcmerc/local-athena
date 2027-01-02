@@ -75,7 +75,7 @@ type DashboardFilter struct {
 	Resource    string `json:"resource,omitempty"`     // GuardDuty, Security Hub: the resource a finding is about
 	Kind        string `json:"kind,omitempty"`         // Security Hub: threat, sensitive data, …
 	Product     string `json:"product,omitempty"`      // Security Hub: what found it
-	Fingerprint string `json:"fingerprint,omitempty"`  // WAF: a client's TLS fingerprint, JA4 or JA3
+	Fingerprint string `json:"fingerprint,omitempty"`  // WAF, Cloudflare: a client's TLS fingerprint, JA4 or JA3
 
 	// perRow, with Lazy: values are looked up for each row rather than once
 	// each, which reads all the files once more for every filter and every
@@ -650,6 +650,12 @@ func (f DashboardFilter) where(d *logformat.Dash, table string, geo, routed bool
 			w = append(w, "coalesce("+d.TLSKnown+", false)")
 		}
 	}
+	if f.Fingerprint != "" {
+		if d.Fingerprints == "" {
+			return nil, errors.New("the TLS fingerprint filter is for AWS WAF's logs and Cloudflare's: these don't have them")
+		}
+		w = append(w, anyOf(f.Fingerprint, d.Fingerprints, lit))
+	}
 	if f.Latency != "" {
 		lo, hi, hasLo, hasHi, err := latencyRange(f.Latency)
 		if err != nil {
@@ -857,7 +863,7 @@ type PanelUpdate struct {
 // listPanels are the dashboard's lists, in the order the page shows them.
 // A stream sends them after the figures and charts.
 var listPanels = []string{"changes", "app_errors", "errors", "paths", "targets", "slow_paths", "time_paths", "new_paths",
-	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "offenders", "got_in", "smuggling", "traps", "together", "walks", "bulk", "steady", "abroad", "attacks", "logins", "mistaken", "url_secrets",
+	"clients", "countries", "networks", "listed", "ua_kinds", "user_agents", "allowlisted", "suspects", "offenders", "got_in", "smuggling", "traps", "together", "walks", "bulk", "steady", "abroad", "attacks", "logins", "mistaken", "fingerprints", "url_secrets",
 	"tls", "tls_policy", "tls_clients", "requests"}
 
 // listWorkers: how many lists a stream runs at once. Each query uses every
@@ -1305,6 +1311,9 @@ LIMIT 10`)
 	}
 	if l := mistakenLogOf(tbl); l != nil {
 		queries["mistaken"] = q(e.mistakenPanel(l))
+	}
+	if l := printLogOf(tbl); l != nil {
+		queries["fingerprints"] = q(e.fingerprintsPanel(l))
 	}
 	queries["walks"] = q(walksSQL(taking) + top(walksOrder, takingLimit))
 	queries["bulk"] = q(bulkSQL(taking) + top(bulkOrder, takingLimit))

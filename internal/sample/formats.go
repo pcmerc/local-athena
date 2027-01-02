@@ -436,19 +436,8 @@ var countries = []string{"US", "DE", "JP", "GB", "BR"}
 // is what ruleGroupList holds.
 func wafJSON(r *rand.Rand, ts time.Time, q request, country, action, rule, ruleType, labels, groups, requestID string) string {
 	uri, args, _ := strings.Cut(q.path, "?")
-	random := fmt.Sprintf("%032x", r.Uint64())
-	tls, ok := agentTLS[q.agent]
-	if q.tls != (tlsPrint{}) {
-		tls, ok = q.tls, true
-	}
-	switch {
-	case !ok: // a health check, over plain HTTP
-		tls = tlsPrint{}
-	case tls.ja3 == "": // Chrome offers what it can do in another order each time
-		tls.ja3 = random
-	}
 	prints := ""
-	if tls.ja4 != "" {
+	if tls := tlsOf(q, r.Uint64()); tls.ja4 != "" {
 		prints = fmt.Sprintf(`,"ja3Fingerprint":"%s","ja4Fingerprint":"%s"`, tls.ja3, tls.ja4)
 	}
 	rates := "" // the rate-based rules that did something about it
@@ -460,8 +449,23 @@ func wafJSON(r *rand.Rand, ts time.Time, q request, country, action, rule, ruleT
 		requestID, labels, prints)
 }
 
-// tlsPrint is the TLS fingerprint of a client, as AWS WAF logs it.
+// tlsPrint is the TLS fingerprint of a client, as AWS WAF and Cloudflare log
+// it.
 type tlsPrint struct{ ja4, ja3 string }
+
+// tlsOf is how q's client opened its connection: none for a health check, over
+// plain HTTP. Chrome offers what it can do in another order each time, so
+// that its JA3 is random.
+func tlsOf(q request, random uint64) tlsPrint {
+	tls, ok := agentTLS[q.agent]
+	if q.tls != (tlsPrint{}) {
+		tls, ok = q.tls, true
+	}
+	if ok && tls.ja3 == "" {
+		tls.ja3 = fmt.Sprintf("%032x", random)
+	}
+	return tls
+}
 
 // agentTLS are the sample's clients', by user agent.
 var agentTLS = map[string]tlsPrint{

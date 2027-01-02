@@ -161,7 +161,7 @@ GROUP BY page`, func(text func(string) string, num func(string) int64) {
 func (x *rateRun) reachPrints(ctx context.Context, match string) error {
 	r := x.r
 	looks := map[string][2]string{}
-	err := x.e.boardRows(ctx, x.sc.tbl, x.about, x.sc.from, x.sc.to, "SELECT * FROM ("+strings.ReplaceAll(fingerprintsSQL(x.e.fingerprinted(), true), "{path}", x.e.pathSQL(x.sc.board.path))+"\n)",
+	err := x.e.boardRows(ctx, x.sc.tbl, x.about, x.sc.from, x.sc.to, "SELECT * FROM ("+x.e.printsSQL(printLogs["waf"], true)+"\n)",
 		func(text func(string) string, _ func(string) int64) {
 			looks[text("fingerprint")] = [2]string{text("looks_like"), text("says_it_is")}
 		})

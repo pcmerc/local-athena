@@ -39,7 +39,8 @@ One of these at a time:
                       else in it visits, and --whole blocks all of it
   --reported          the addresses you reported that attacked again since
   --bots              a WAF rule on the TLS fingerprints of bots that change
-                      address, from the WAF's logs; --fingerprint picks which
+                      address, from the WAF's logs, or Cloudflare's from its;
+                      --fingerprint picks which
   --country CODES     a WAF rule on countries, such as BR,VN, or Cloudflare's:
                       what it would have turned away, and how many of your
                       application's users are in from there
@@ -109,9 +110,10 @@ const maxBlockListFile = 1 << 20
 func (c *cli) blockFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.blockScanners, "scanners", false, "those who scan for open ports in VPC, Transit Gateway or Network Firewall logs, instead of the suspicious clients")
 	fs.BoolVar(&c.blockReported, "reported", false, "the addresses that were reported (local-athena abuse, or Report… on the page) and attacked again since")
-	fs.BoolVar(&c.blockBots, "bots", false, "a WAF rule that counts the requests with a bot's TLS fingerprint, from the WAF's logs")
+	fs.BoolVar(&c.blockBots, "bots", false, "a WAF rule that counts the requests with a bot's TLS fingerprint, from the WAF's logs; from Cloudflare's, the expression of a rule of its")
 	fs.Var(&c.blockPrints, "fingerprint", "with --bots: this JA4 or JA3 `fingerprint`, instead of those that look like a bot; repeatable")
 	fs.Var(&c.blockCountries, "country", "a WAF rule that counts the requests from these `countries`, two-letter codes such as BR,VN; in Cloudflare's logs, the expression of a rule of its; repeatable. 'only US,CA' makes one that lets in no others, and says who from elsewhere it would have turned away; only alone lets in those that --countries names")
+	fs.BoolVar(&c.blockSpare, "known-good", false, "with --country: the rule leaves the addresses on the allowlist alone; --out writes the AWS WAF IP sets it names as well")
 	fs.StringVar(&c.ratePage, "rate-limit", "", "a limit on how often one address may ask for this `page`, such as /login; auto for the one suspicious clients ask for most")
 	fs.StringVar(&c.rateCheck, "check-limit", "", "say whom a rate limit that is in place turned away at this `page`, and who of them looks like a real visitor; all for every page")
 	fs.Int64Var(&c.rateRequests, "requests", 0, "with --rate-limit: the most requests in the window (default: worked out from the logs); with --check-limit: those the limit takes")
@@ -200,6 +202,9 @@ func checkBlock(c *cli, in io.Reader) error {
 	}
 	if c.blockWhole && what != blockNet {
 		return errors.New("--whole is for --network")
+	}
+	if c.blockSpare && what != blockCountry {
+		return errors.New("--known-good is for --country: the lists of addresses leave out what is on the allowlist by themselves")
 	}
 	if c.blockFor = strings.ToLower(strings.TrimSpace(c.blockFor)); c.blockFor != "" {
 		switch {
@@ -359,7 +364,7 @@ func blockTable(e *engine.Engine, what string, c cli) (string, error) {
 	case blockScans:
 		can, from = t.Flows, "VPC, Transit Gateway or Network Firewall logs"
 	case blockBots:
-		can, from = t.WAF, "AWS WAF's logs"
+		can, from = t.Prints, "AWS WAF's logs, or Cloudflare's"
 	case blockCountry:
 		can, from = t.Countries, "HTTP logs, or AWS WAF's"
 	case blockRate, blockLimited:
@@ -376,8 +381,8 @@ func blockTable(e *engine.Engine, what string, c cli) (string, error) {
 		hint := ""
 		if what == blockSuspects && len(t.Flows) > 0 {
 			hint = "; for the port scanners in " + t.Flows[0] + ": --scanners"
-		} else if what == blockSuspects && len(t.WAF) > 0 {
-			hint = "; for a rule from " + t.WAF[0] + ": --bots, or --rate-limit auto"
+		} else if what == blockSuspects && len(t.Prints) > 0 {
+			hint = "; for a rule from " + t.Prints[0] + ": --bots, or --rate-limit auto"
 		}
 		return "", fmt.Errorf("%s %s made from %s, and there are none here%s", what, isAre(what), from, hint)
 	}
@@ -951,7 +956,7 @@ func (c cli) blockCountryRule(ctx context.Context, w io.Writer, e *engine.Engine
 	if req.DashboardRequest, err = blockRequest(c); err != nil {
 		return err
 	}
-	req.Table = table
+	req.Table, req.KnownGood = table, &c.blockSpare
 	r, err := e.CountryRule(ctx, req)
 	if err != nil {
 		return err
@@ -1008,31 +1013,50 @@ func (c cli) blockCountryRule(ctx context.Context, w io.Writer, e *engine.Engine
 		}
 		eprintf("- %s that %s names %s in from %s in this range: with a Block they couldn't get in from there any more.\n", pluralOf(int(r.Users), "user", "users"), termsafe.Line(r.UsersFrom), map[bool]string{true: "was", false: "were"}[r.Users == 1], where)
 	}
-	if known > 0 {
-		eprintf("- "+blockKnown+"\n", humanAddresses(int(known)))
-	}
 	there := "there"
 	if r.Only {
 		there = "elsewhere"
+	}
+	spare := r.Spare
+	if spare != nil && spare.On {
+		eprintf("- It leaves your known-good addresses alone: those on the allowlist. %s, by %s %s, %s in the figures.\n", humanRequests(spare.Requests), humanAddresses(int(spare.Addresses)), there, map[bool]string{true: "isn't", false: "aren't"}[spare.Requests == 1])
+	}
+	if known > 0 {
+		how := "put them on the allowlist, and with --known-good the rule leaves them alone."
+		if spare != nil && !spare.On && spare.Addresses > 0 {
+			how = "with --known-good the rule leaves those on the allowlist alone."
+		}
+		eprintf("- %s on your allowlist, or of a known crawler, would be caught too: %s\n", humanAddresses(int(known)), how)
 	}
 	eprintln("- It is for everybody " + there + ", your own people on a trip too, and doesn't stop an attacker who uses a VPN or a cloud " + map[bool]string{true: "in a country you let in.", false: "elsewhere."}[r.Only])
 	for _, n := range r.Notes {
 		eprintf("- %s\n", termsafe.Line(n))
 	}
 	if r.File == nil {
-		if _, err := fmt.Fprintln(w, r.Cloudflare); err != nil {
+		o := c
+		if spare != nil && spare.On && len(spare.Files) > 0 {
+			o.replayOut = "" // which has those files
+		}
+		if err := o.putExpression(w, r.Cloudflare); err != nil {
 			return err
 		}
-		if c.replayOut != "" {
-			eprintln("There is no file for Cloudflare, so --out has none: the expression is printed.")
+		if spare != nil && spare.On {
+			if err := c.putSpare(w, spare); err != nil {
+				return err
+			}
 		}
-		putSteps("Nothing is changed in Cloudflare yet:", []engine.BlockStep{{What: "1. In its dashboard, in the site's Security rules, make a custom rule and paste this as its expression"},
+		putSteps("Nothing is changed in Cloudflare yet:", []engine.BlockStep{{What: cloudflarePaste},
 			{What: "2. Take the action Managed Challenge first: people get in when their browser passes a check. Block turns everybody away"},
 			{What: "3. Once it is in place, --check with the expression in a file says whether it works, and whom of your users it turned away"}}, nil)
 		return nil
 	}
 	if err := c.putRule(w, r.File, r.Terraform); err != nil {
 		return err
+	}
+	if spare != nil && spare.On {
+		if err := c.putSpare(w, spare); err != nil {
+			return err
+		}
 	}
 	acls := ""
 	if len(r.WebACLs) > 0 {
@@ -1041,6 +1065,37 @@ func (c cli) blockCountryRule(ctx context.Context, w io.Writer, e *engine.Engine
 	blockSteps(fmt.Sprintf(blockPaste, acls), fmt.Sprintf(blockLookAt, termsafe.Line(r.Name)),
 		"If nobody you want is among them, change its action from Count to Block; or to Challenge, a check that people's browsers pass by themselves, for pages rather than an API's calls.",
 		"Then --check "+r.File.Name+" says whether it works, and whom of your users it turned away.")
+	return nil
+}
+
+// cloudflarePaste is what to do with an expression.
+const cloudflarePaste = "1. In its dashboard, in the site's Security rules, make a custom rule and paste this as its expression"
+
+// putExpression prints a rule of Cloudflare's, which has no file.
+func (c cli) putExpression(w io.Writer, text string) error {
+	if _, err := fmt.Fprintln(w, text); err != nil {
+		return err
+	}
+	if c.replayOut != "" {
+		eprintln("There is no file for Cloudflare, so --out has none: the expression is printed.")
+	}
+	return nil
+}
+
+// putSpare writes the lists of known-good addresses that a rule names to --out's
+// folder, and says how it gets to name them.
+func (c cli) putSpare(w io.Writer, s *engine.CountrySpare) error {
+	if len(s.Files) == 0 {
+		return nil
+	}
+	if c.replayOut == "" {
+		eprintln("\nThe rule names a list of your known-good addresses, which isn't printed: --out FOLDER writes that too, and how to use it.")
+		return nil
+	}
+	if err := c.saveFiles(w, s.Files); err != nil {
+		return err
+	}
+	putSteps("First, for the addresses it leaves alone:", s.Steps, nil)
 	return nil
 }
 
@@ -1084,7 +1139,11 @@ func (c cli) blockBotRule(ctx context.Context, w io.Writer, e *engine.Engine, ta
 		return blockJSON(w, r)
 	}
 	in := termsafe.Line(r.Table) + ", " + blockSpan(r.From, r.To)
-	if r.File == nil {
+	if r.File == nil && r.Cloudflare == "" {
+		if len(r.Fingerprints) == 0 && r.For == "cloudflare" {
+			eprintf("No request in %s has a TLS fingerprint. Cloudflare has them for sites on its Enterprise plan with Bot Management, and logs them when the Logpush job has the fields JA4 and JA3Hash.\n", in)
+			return nil
+		}
 		eprintf("No fingerprint in %s looks like a bot that changes address: --fingerprint makes a rule on one you name.\n", in)
 		return nil
 	}
@@ -1107,7 +1166,7 @@ func (c cli) blockBotRule(ctx context.Context, w io.Writer, e *engine.Engine, ta
 	if r.More {
 		eprintln("More look like a bot than one rule takes: make a second one, with --fingerprint.")
 	}
-	eprintln("- Everybody with the same software has the same fingerprint, and a bot that drives a real Chrome has Chrome's: look at what the rule counted before you let it block.")
+	eprintln("- Everybody with the same software has the same fingerprint, and a bot that drives a real Chrome has Chrome's: look at what the rule " + map[bool]string{true: "counted", false: "matched"}[r.File != nil] + " before you let it block.")
 	if people > 0 {
 		eprintln("- Those that don't look like a bot's: people, or programs you want, may well have them.")
 	}
@@ -1116,6 +1175,15 @@ func (c cli) blockBotRule(ctx context.Context, w io.Writer, e *engine.Engine, ta
 	}
 	if ja3 {
 		eprintln("- One is a JA3, from logs that have no JA4. A Chrome browser's JA3 is a new one for each connection, so a rule on it catches nobody twice.")
+	}
+	if r.File == nil {
+		if err := c.putExpression(w, r.Cloudflare); err != nil {
+			return err
+		}
+		putSteps("Nothing is changed in Cloudflare yet:", []engine.BlockStep{{What: cloudflarePaste},
+			{What: "2. Take the action Log first, which the Enterprise plan has: nobody is turned away, and its logs say which requests the rule matched"},
+			{What: "3. After a day or so, click the fingerprint on the dashboard, in TLS fingerprints, and look at who asked for what. If nobody you want is among them, change the action to Block; or to Managed Challenge, which people's browsers mostly pass by themselves, for pages rather than an API's calls"}}, nil)
+		return nil
 	}
 	if err := c.putRule(w, r.File, r.Terraform); err != nil {
 		return err

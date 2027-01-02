@@ -157,6 +157,9 @@ func cloudflareEntry(r *rand.Rand, q request) string {
 	switch {
 	case q.rule != nil:
 		q.status, cache, originStatus, originMS, edgeMS, action = 403, "unknown", 0, 0, 1, "block"
+		if q.rule.source == "rateLimit" {
+			q.status = 429
+		}
 		sec = fmt.Sprintf(`"SecurityActions":["block"],"SecurityRuleDescription":"%s","SecurityRuleID":"%s","SecurityRuleIDs":["%s"],"SecuritySources":["%s"],`, q.rule.name, q.rule.id, q.rule.id, q.rule.source)
 	case q.visitor:
 	case q.backend == 0 && q.status == 504: // Cloudflare's 100 seconds ran out
@@ -186,8 +189,9 @@ func cloudflareEntry(r *rand.Rand, q request) string {
 	if originStatus != 0 || q.status == 521 || q.status == 524 {
 		origin = fmt.Sprintf(`"OriginIP":"%s",`, "198.51.100."+q.target[strings.LastIndex(q.target, ".")+1:])
 	}
-	return fmt.Sprintf(`{"CacheCacheStatus":"%s","ClientASN":%d,"ClientCountry":"%s","ClientDeviceType":"desktop","ClientIP":"%s","ClientRequestHost":"shop.example.com","ClientRequestMethod":"%s","ClientRequestPath":%s,"ClientRequestProtocol":"HTTP/2","ClientRequestScheme":"https","ClientRequestURI":%s,"ClientRequestUserAgent":%s,"ClientSSLCipher":"%s","ClientSSLProtocol":"%s","EdgeColoCode":"%s","EdgeEndTimestamp":"%s","EdgeResponseBodyBytes":%d,"EdgeResponseBytes":%d,"EdgeResponseStatus":%d,"EdgeStartTimestamp":"%s","EdgeTimeToFirstByteMs":%d,%s"OriginResponseDurationMs":%d,"OriginResponseStatus":%d,"RayID":"%016x","SecurityAction":"%s",%s"ZoneName":"example.com"}`,
+	tls := tlsOf(q, mix64(uint64(q.ts.UnixNano())))
+	return fmt.Sprintf(`{"CacheCacheStatus":"%s","ClientASN":%d,"ClientCountry":"%s","ClientDeviceType":"desktop","ClientIP":"%s","ClientRequestHost":"shop.example.com","ClientRequestMethod":"%s","ClientRequestPath":%s,"ClientRequestProtocol":"HTTP/2","ClientRequestScheme":"https","ClientRequestURI":%s,"ClientRequestUserAgent":%s,"ClientSSLCipher":"%s","ClientSSLProtocol":"%s","EdgeColoCode":"%s","EdgeEndTimestamp":"%s","EdgeResponseBodyBytes":%d,"EdgeResponseBytes":%d,"EdgeResponseStatus":%d,"EdgeStartTimestamp":"%s","EdgeTimeToFirstByteMs":%d,"JA3Hash":"%s","JA4":"%s",%s"OriginResponseDurationMs":%d,"OriginResponseStatus":%d,"RayID":"%016x","SecurityAction":"%s",%s"ZoneName":"example.com"}`,
 		cache, asn, strings.ToLower(country), q.client, q.verb, jsonString(p), jsonString(uri), jsonString(q.agent),
 		cipher, proto, pick(r, colos), q.ts.UTC().Format("2006-01-02T15:04:05.000Z"), q.bytes, q.bytes+350, q.status,
-		start.Format("2006-01-02T15:04:05.000Z"), max(1, edgeMS-1), origin, originMS, originStatus, r.Uint64()>>1, action, sec)
+		start.Format("2006-01-02T15:04:05.000Z"), max(1, edgeMS-1), tls.ja3, tls.ja4, origin, originMS, originStatus, r.Uint64()>>1, action, sec)
 }

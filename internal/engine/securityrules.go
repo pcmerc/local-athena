@@ -20,7 +20,7 @@ import (
 // choose (logins>50, waf blocked>10%) aren't among them, nor those about
 // changes of one's own (newpaths) or one's own data (unhidden).
 var securityRules = []string{
-	"suspects", "exposed", "attacks", "guessed", "walking", "bulk", "traps", "steady", "groups", "smuggling", "mistaken", "repeat", "cameback", "blocklist", "blockedcountries", "turnedaway", "countries", "countries:logins", "newcountries",
+	"suspects", "exposed", "attacks", "guessed", "walking", "bulk", "traps", "steady", "groups", "smuggling", "mistaken", "rotating", "repeat", "cameback", "blocklist", "blockedcountries", "turnedaway", "countries", "countries:logins", "newcountries",
 	"waf rotating", "waf mistaken",
 	"cloudtrail findings", "cloudtrail newplaces", "guardduty findings", "securityhub findings",
 	"vpc scans", "vpc knownbad>0", "tgw scans", "tgw knownbad>0", "netfw scans", "netfw knownbad>0",

@@ -83,7 +83,7 @@ func TestParseSecurity(t *testing.T) {
 }
 
 func TestExpandSecurity(t *testing.T) {
-	const http = "suspects, exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries"
+	const http = "suspects, exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries"
 	const logins = "cloudwatch guessing, cloudwatch guessed, cloudwatch travel, cloudwatch newcountries"
 	const boards = "waf rotating, waf mistaken, cloudtrail findings, cloudtrail newplaces, guardduty findings, securityhub findings, vpc scans, vpc knownbad>0, tgw scans, tgw knownbad>0, netfw scans, netfw knownbad>0, resolver tunnels, resolver knownbad>0, " + logins
 	all := Options{EventsPath: "events.json", BlockedPath: "blocklist.json", TrapPaths: []string{"/old-admin/*"}, Countries: []string{"US"}, GeoIP: testGeoDB(t), IPRanges: badListsFixture(t, false)}
@@ -97,19 +97,19 @@ func TestExpandSecurity(t *testing.T) {
 		{[]string{"security"}, all, http + ", " + boards, ""},
 		{[]string{"5xx>2%", "security", "stale>20m", "security"}, all, "5xx>2%, " + http + ", " + boards + ", stale>20m", ""},
 		{[]string{"-countries", "security", "-vpc", "-knownbad", "-netfw scans", "-suspects"}, all,
-			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, repeat, cameback, blocklist, blockedcountries, turnedaway, newcountries, waf rotating, waf mistaken, cloudtrail findings, cloudtrail newplaces, guardduty findings, securityhub findings, tgw scans, resolver tunnels, " + logins, ""},
+			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, newcountries, waf rotating, waf mistaken, cloudtrail findings, cloudtrail newplaces, guardduty findings, securityhub findings, tgw scans, resolver tunnels, " + logins, ""},
 		// A rule given besides is used in place of its own.
 		{[]string{"security", "walking/6h", "vpc scans:inside", "cloudtrail newplaces:countries", "vpc knownbad>10", "countries:logins/6h", "-tgw", "-netfw", "-resolver"}, all,
-			"suspects, exposed, attacks, guessed, bulk, traps, steady, groups, smuggling, mistaken, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, newcountries, waf rotating, waf mistaken, cloudtrail findings, guardduty findings, securityhub findings, " + logins + ", walking/6h, vpc scans:inside, cloudtrail newplaces:countries, vpc knownbad>10, countries:logins/6h", ""},
+			"suspects, exposed, attacks, guessed, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, newcountries, waf rotating, waf mistaken, cloudtrail findings, guardduty findings, securityhub findings, " + logins + ", walking/6h, vpc scans:inside, cloudtrail newplaces:countries, vpc knownbad>10, countries:logins/6h", ""},
 		// One for a part of the logs isn't.
 		{[]string{"security", "vpc tag=web scans", "-tgw", "-netfw", "-resolver", "-cloudtrail"}, all, http + ", waf rotating, waf mistaken, guardduty findings, securityhub findings, vpc scans, vpc knownbad>0, " + logins + ", vpc tag=web scans", ""},
 		// A name two kinds of log have goes for both, and with its kind for one.
 		{[]string{"security", "-guessed", "-suspects", "-waf", "-cloudtrail", "-guardduty", "-securityhub", "-vpc", "-tgw", "-netfw", "-resolver"}, all,
-			"exposed, attacks, walking, bulk, traps, steady, groups, smuggling, mistaken, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudwatch guessing, cloudwatch travel, cloudwatch newcountries", ""},
+			"exposed, attacks, walking, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudwatch guessing, cloudwatch travel, cloudwatch newcountries", ""},
 		{[]string{"security", "-cloudwatch guessed", "-suspects", "-waf", "-cloudtrail", "-guardduty", "-securityhub", "-vpc", "-tgw", "-netfw", "-resolver"}, all,
-			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudwatch guessing, cloudwatch travel, cloudwatch newcountries", ""},
+			"exposed, attacks, guessed, walking, bulk, traps, steady, groups, smuggling, mistaken, rotating, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudwatch guessing, cloudwatch travel, cloudwatch newcountries", ""},
 		// Without the settings and lists some need.
-		{[]string{"security"}, Options{Lazy: true}, "suspects, exposed, attacks, guessed, walking, bulk, steady, groups, smuggling, mistaken, waf rotating, waf mistaken, cloudtrail findings, guardduty findings, securityhub findings, vpc scans, tgw scans, netfw scans, resolver tunnels, cloudwatch guessing, cloudwatch guessed",
+		{[]string{"security"}, Options{Lazy: true}, "suspects, exposed, attacks, guessed, walking, bulk, steady, groups, smuggling, mistaken, rotating, waf rotating, waf mistaken, cloudtrail findings, guardduty findings, securityhub findings, vpc scans, tgw scans, netfw scans, resolver tunnels, cloudwatch guessing, cloudwatch guessed",
 			"traps, repeat, cameback, blocklist, blockedcountries, turnedaway, countries, countries:logins, newcountries, cloudtrail newplaces, vpc knownbad>0, tgw knownbad>0, netfw knownbad>0, resolver knownbad>0, cloudwatch travel, cloudwatch newcountries"},
 	} {
 		o := c.o

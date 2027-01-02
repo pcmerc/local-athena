@@ -58,6 +58,8 @@ type countryList struct {
 	both  error  // it goes both ways
 	shut  bool   // the web ACL blocks what no rule lets in
 	only  bool   // it blocks all but these
+	// spares: it leaves the addresses on the allowlist alone (countryspare.go).
+	spares bool
 }
 
 // where is a condition on code, a country, for what the rule blocks, with the
@@ -122,6 +124,9 @@ func parseCountryRule(s string) (*countryList, error) {
 		return nil, err
 	}
 	if m := cloudCountry.FindAllStringSubmatch(s, -1); m != nil {
+		if rest := cloudSpare.ReplaceAllString(s, " "); rest != s {
+			s, l.spares = rest, true
+		}
 		l.kind, l.also = blockCloudflare, cloudAlso.MatchString(s) && cloudField.MatchString(cloudCountry.ReplaceAllString(s, ""))
 		for _, m := range m {
 			l.take(m[1] != "" || strings.HasPrefix(strings.ToLower(m[2]), "ne") || strings.HasPrefix(m[2], "!="), tfQuoted.FindAllStringSubmatch(m[2], -1))
@@ -140,12 +145,20 @@ func parseCountryRule(s string) (*countryList, error) {
 		if tfAllow.MatchString(s) && len(m) == 1 {
 			return nil, errLetsThose
 		}
-		l.kind, l.also = "waf", tfAlso.MatchString(s)
+		l.kind = "waf"
+		if s, l.spares, l.also = tfSpares(s); l.spares {
+			m = tfCountries.FindAllStringSubmatchIndex(s, -1)
+		} else {
+			l.also = tfAlso.MatchString(s)
+		}
 		not := tfNots(s)
 		for _, m := range m {
 			l.take(slices.ContainsFunc(not, func(n [2]int) bool { return n[0] < m[0] && m[0] < n[1] }), tfQuoted.FindAllStringSubmatch(s[m[2]:m[3]], -1))
 		}
 		return l.orNil()
+	}
+	if at := exceptWord.FindStringIndex(s); at != nil {
+		s, l.spares = s[:at[0]], true
 	}
 	words := strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\r\n,;:\"'", r) })
 	if len(words) > 1 && onlyWord.MatchString(words[0]) {
@@ -246,6 +259,13 @@ func (l *countryList) walk(v any, also, not bool) (err error) {
 			l.also = l.also || also
 		}
 		for _, k := range slices.Sorted(maps.Keys(v)) {
+			if k == "AndStatement" {
+				if rest := withoutSpares(v[k]); rest != nil && (&countryList{}).has(rest) {
+					l.spares = true
+					err = cmp.Or(l.walk(rest, also || len(rest) > 1, not), err)
+					continue
+				}
+			}
 			err = cmp.Or(l.walk(v[k], also || k == "AndStatement", not != (k == "NotStatement")), err)
 		}
 	}
@@ -412,6 +432,14 @@ func (e *Engine) countryCheck(ctx context.Context, req BlockCheckRequest, list *
 		}
 		b.Notes = append(b.Notes, note)
 	}
+	if list.spares {
+		b.Spares = true
+		note := "The rule leaves your known-good addresses alone, so what is from those on your allowlist isn't in this."
+		if l, _ := e.allowList(); l == nil || !l.HasClientEntries() {
+			note = "The rule leaves some addresses alone as known good. None is on the allowlist here, so what they send is in this as anybody else's."
+		}
+		b.Notes = append(b.Notes, note)
+	}
 	if list.only {
 		b.Notes = append(b.Notes, "Addresses that are in no known country, such as private ones, were left out. AWS WAF and Cloudflare count those as elsewhere, so the rule stops them too.")
 	}
@@ -447,9 +475,18 @@ type countryLook struct {
 
 // read looks at one log, in the range during.
 func (l *countryLook) read(ctx context.Context, e *Engine, during string) error {
-	in, args := l.list.where()
+	in, args, err := e.ruleWhere(l.list)
+	if err != nil {
+		return err
+	}
 	if l.list.only { // those it lets in too
-		in, args = "code IS NOT NULL", nil
+		if in, args = "code IS NOT NULL", nil; l.list.spares {
+			known, err := e.spared("client_ip")
+			if err != nil {
+				return err
+			}
+			in += " AND NOT " + known
+		}
 	}
 	near := map[string]int64{} // by part
 	rows, err := e.db.QueryContext(ctx, `WITH r AS (
@@ -564,7 +601,18 @@ func (e *Engine) turnedAway(ctx context.Context, b *BlockCheck, eyes []checkedEy
 	if t == nil {
 		return nil
 	}
-	in, args := list.where()
+	in, args, err := e.ruleWhere(list)
+	if err != nil {
+		return err
+	}
+	place := "coalesce(code, '')"
+	if list.spares { // as good as elsewhere
+		known, err := e.spared("client_ip")
+		if err != nil {
+			return err
+		}
+		place = "CASE WHEN " + known + " THEN '' ELSE " + place + " END"
+	}
 	during := betweenSQL(from.Add(-turnedBack), to)
 	rows, err := e.db.QueryContext(ctx, `WITH s AS MATERIALIZED (
   SELECT split_part(s, chr(31), 2) AS client_ip, split_part(s, chr(31), 3) AS name, max(last) AS last
@@ -579,7 +627,7 @@ func (e *Engine) turnedAway(ctx context.Context, b *BlockCheck, eyes []checkedEy
 ), `+e.countryPlaces("s", during, "true")+`, u AS (
   SELECT DISTINCT lower(name) AS who FROM s JOIN place USING (client_ip) WHERE `+in+`
 )
-SELECT lower(name) AS who, min(name), client_ip, coalesce(code, ''), max(last)
+SELECT lower(name) AS who, min(name), client_ip, `+place+`, max(last)
 FROM s JOIN place USING (client_ip)
 WHERE lower(name) IN (SELECT who FROM u)
 GROUP BY ALL

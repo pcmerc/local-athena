@@ -3,12 +3,11 @@ package engine
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 )
 
-// An address's TLS fingerprints, for its page: how AWS WAF saw it open its
-// connections, and who else does so alike. For a bot that changes address,
+// An address's TLS fingerprints, for its page: how AWS WAF, or Cloudflare, saw
+// it open its connections, and who else does so alike. For a bot that changes address,
 // those are its other addresses; for a person, everyone who has the same
 // browser, so then none are named.
 
@@ -28,7 +27,7 @@ type ClientPrint struct {
 	Fingerprint string `json:"fingerprint"`
 	// Rows are the address's own requests with it.
 	Rows int64 `json:"rows"`
-	// LooksLike is what the board's TLS fingerprints panel says of it: ""
+	// LooksLike is what the dashboard's TLS fingerprints panel says of it: ""
 	// when it isn't like a bot's.
 	LooksLike string `json:"looks_like"`
 	// Everybody's with it, the address's own among them.
@@ -55,9 +54,9 @@ type ClientSharer struct {
 	Bad      string `json:"bad,omitempty"`
 }
 
-// printsOf finds the fingerprints of addr's requests in t, WAF logs, where
+// printsOf finds the fingerprints of addr's requests in t, whose l are, where
 // it was seen from first to last, in the range asked about if one was.
-func (e *Engine) printsOf(ctx context.Context, t *tableSet, addr string, first, last, from, to time.Time) ([]ClientPrint, error) {
+func (e *Engine) printsOf(ctx context.Context, t *tableSet, l *printLog, addr string, first, last, from, to time.Time) ([]ClientPrint, error) {
 	if from.IsZero() {
 		// A day either side: where a bot was before, and where it went.
 		from, to = first.Add(-clientPrintDay), last.Add(clientPrintDay)
@@ -74,11 +73,11 @@ func (e *Engine) printsOf(ctx context.Context, t *tableSet, addr string, first, 
   ORDER BY n DESC, fp
   LIMIT %[4]d
 )
-SELECT own.fp, own.n, count(DISTINCT CAST(client_ip AS VARCHAR)), count(*), count(*) FILTER (WHERE action IN ('BLOCK', 'CAPTCHA', 'CHALLENGE'))
+SELECT own.fp, own.n, count(DISTINCT CAST(client_ip AS VARCHAR)), count(*), count(*) FILTER (WHERE %[5]s)
 FROM %[2]s JOIN own ON own.fp = %[1]s
 WHERE %[3]s
 GROUP BY 1, 2
-ORDER BY 2 DESC, 1`, wafFingerprint, t.name, inRange, clientPrints), addr)
+ORDER BY 2 DESC, 1`, fingerprintSQL, t.name, inRange, clientPrints, l.stopped), addr)
 	if err != nil {
 		return nil, err
 	}
@@ -95,9 +94,9 @@ ORDER BY 2 DESC, 1`, wafFingerprint, t.name, inRange, clientPrints), addr)
 	if err := rows.Err(); err != nil || len(out) == 0 {
 		return nil, err
 	}
-	// What the board would say of them, next to everyone else's.
+	// What the dashboard would say of them, next to everyone else's.
 	looks := map[string]string{}
-	q := "SELECT * FROM (" + strings.ReplaceAll(fingerprintsSQL(e.fingerprinted(), false), "{path}", e.pathSQL(boards["waf"].path)) + "\n)\nWHERE looks_like <> ''"
+	q := "SELECT * FROM (" + e.printsSQL(l, false) + "\n)\nWHERE looks_like <> ''"
 	err = e.boardRows(ctx, t, DashboardFilter{}, from, to, q, func(text func(string) string, _ func(string) int64) {
 		looks[text("fingerprint")] = text("looks_like")
 	})
@@ -110,7 +109,7 @@ ORDER BY 2 DESC, 1`, wafFingerprint, t.name, inRange, clientPrints), addr)
 		if p.LooksLike == "" && p.Addresses > clientSharers+1 {
 			continue
 		}
-		if err := e.sharersOf(ctx, t, addr, inRange, p); err != nil {
+		if err := e.sharersOf(ctx, t, l, addr, inRange, p); err != nil {
 			return nil, err
 		}
 	}
@@ -118,17 +117,17 @@ ORDER BY 2 DESC, 1`, wafFingerprint, t.name, inRange, clientPrints), addr)
 }
 
 // sharersOf lists the addresses with p's fingerprint, other than addr.
-func (e *Engine) sharersOf(ctx context.Context, t *tableSet, addr, inRange string, p *ClientPrint) error {
+func (e *Engine) sharersOf(ctx context.Context, t *tableSet, l *printLog, addr, inRange string, p *ClientPrint) error {
 	rows, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT *, count(*) OVER ()
 FROM (
-  SELECT CAST(client_ip AS VARCHAR) AS client_ip, count(*) AS n, count(*) FILTER (WHERE action IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS stopped, max(time) AS last
+  SELECT CAST(client_ip AS VARCHAR) AS client_ip, count(*) AS n, count(*) FILTER (WHERE %s) AS stopped, max(time) AS last
   FROM %s
   WHERE %s AND %s = ? AND CAST(client_ip AS VARCHAR) <> ?
   GROUP BY 1
 )
 WHERE %s
 ORDER BY n - stopped DESC, n DESC, client_ip
-LIMIT %d`, t.name, inRange, wafFingerprint, e.fingerprinted(), clientSharers), p.Fingerprint, addr)
+LIMIT %d`, l.stopped, t.name, inRange, fingerprintSQL, e.fingerprinted(), clientSharers), p.Fingerprint, addr)
 	if err != nil {
 		return err
 	}

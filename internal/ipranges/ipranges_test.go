@@ -108,6 +108,9 @@ func TestLookups(t *testing.T) {
 	if !s.Loaded("bingbot") || s.Loaded("applebot") || s.Loaded("aws") {
 		t.Error("Loaded")
 	}
+	if got := fmt.Sprint(s.Prefixes("googlebot"), s.Prefixes("nobot"), (*Set)(nil).Prefixes("googlebot")); got != "[66.249.64.0/27 2001:4860:4801:10::/64] [] []" {
+		t.Errorf("its networks: %s", got)
+	}
 	if !CloudList("aws") || CloudList("googlebot") || len(CrawlerLists()) != 9 {
 		t.Error("CloudList, CrawlerLists")
 	}

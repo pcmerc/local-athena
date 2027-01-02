@@ -26,7 +26,7 @@ func TestCountryRule(t *testing.T) {
 			e := load(t, Options{Source: dir, GeoIP: mapGeo(t), Lazy: lazy, Countries: []string{"US"}, Allowlist: allowOpen(t, "198.51.100.2")})
 			ask := func(table string, f DashboardFilter, codes ...string) *CountryRule {
 				t.Helper()
-				r, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest{Table: table, Last: -1, Filter: f}, codes, false})
+				r, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest: DashboardRequest{Table: table, Last: -1, Filter: f}, Countries: codes, KnownGood: new(bool)})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -78,7 +78,7 @@ func TestCountryRule(t *testing.T) {
 				if codes != "" {
 					list = strings.Split(codes, ",")
 				}
-				if _, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest{Last: -1}, list, false}); err == nil || !strings.Contains(err.Error(), want) {
+				if _, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest: DashboardRequest{Last: -1}, Countries: list, Only: false}); err == nil || !strings.Contains(err.Error(), want) {
 					t.Errorf("%q: %v", codes, err)
 				}
 			}
@@ -86,10 +86,10 @@ func TestCountryRule(t *testing.T) {
 	}
 	// Without GeoIP data, only WAF's log can tell.
 	e := load(t, Options{Source: dir})
-	if _, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest{Last: -1}, []string{"DE"}, false}); err == nil || !strings.Contains(err.Error(), "geoip download") {
+	if _, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest: DashboardRequest{Last: -1}, Countries: []string{"DE"}, Only: false}); err == nil || !strings.Contains(err.Error(), "geoip download") {
 		t.Errorf("no GeoIP: %v", err)
 	}
-	if r, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest{Table: "waf_logs", Last: -1}, []string{"FR"}, false}); err != nil || about(r) != "waf_logs waf 17\nFR 15 0 1 0 0 false" || r.UsersFrom != "" {
+	if r, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest: DashboardRequest{Table: "waf_logs", Last: -1}, Countries: []string{"FR"}, Only: false}); err != nil || about(r) != "waf_logs waf 17\nFR 15 0 1 0 0 false" || r.UsersFrom != "" {
 		t.Errorf("no GeoIP, WAF: %v %v", r, err)
 	}
 }
@@ -103,7 +103,7 @@ func TestCountryRuleUsers(t *testing.T) {
 	l.failed(22*time.Minute, "kim", "198.51.100.1")
 	l.write(dir, "more")
 	e := load(t, Options{Source: dir, GeoIP: mapGeo(t)})
-	r, err := e.CountryRule(context.Background(), CountryRuleRequest{DashboardRequest{Last: -1}, []string{"DE", "US", "BR"}, false})
+	r, err := e.CountryRule(context.Background(), CountryRuleRequest{DashboardRequest: DashboardRequest{Last: -1}, Countries: []string{"DE", "US", "BR"}, Only: false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestCountryRuleGuess(t *testing.T) {
 		want   string
 	}{{nil, "BR true"}, {[]string{"JP", "DE"}, "JP DE false"}} {
 		e := load(t, Options{Source: countryBlock(t), GeoIP: countriesGeo(t), Countries: c.served})
-		r, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest{Table: "alb_logs"}, nil, true})
+		r, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest: DashboardRequest{Table: "alb_logs"}, Countries: nil, Only: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func TestCountryRuleGuess(t *testing.T) {
 		if got := fmt.Sprintf("%s %v", strings.Join(codes, " "), r.Guessed); got != c.want || r.File == nil || strings.Contains(r.File.Text, noCountry) || r.Requests != r.Matched.Requests+r.Countries[0].Requests+map[bool]int64{false: r.Countries[len(r.Countries)-1].Requests}[r.Guessed] {
 			t.Errorf("got %s, want %s: %+v", got, c.want, r)
 		}
-		if _, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest{Table: "alb_logs"}, nil, false}); err == nil {
+		if _, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest: DashboardRequest{Table: "alb_logs"}, Countries: nil, Only: false}); err == nil {
 			t.Error("a rule on no country")
 		}
 	}
@@ -146,7 +146,7 @@ func TestCountryRuleOnly(t *testing.T) {
 		e := load(t, Options{Source: dir, GeoIP: mapGeo(t), Lazy: lazy, Countries: []string{"US", "FR"}, Allowlist: allowOpen(t, "198.51.100.2")})
 		ask := func(table string, codes ...string) (*CountryRule, string) {
 			t.Helper()
-			r, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest{Table: table, Last: -1}, codes, true})
+			r, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest: DashboardRequest{Table: table, Last: -1}, Countries: codes, Only: true, KnownGood: new(bool)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -202,7 +202,7 @@ func TestCountryRuleLogs(t *testing.T) {
 			t.Fatal(err)
 		}
 		e := load(t, Options{Source: dir, Format: tt.format, GeoIP: mapGeo(t)})
-		r, err := e.CountryRule(context.Background(), CountryRuleRequest{DashboardRequest{Last: -1}, []string{"BR", "DE"}, false})
+		r, err := e.CountryRule(context.Background(), CountryRuleRequest{DashboardRequest: DashboardRequest{Last: -1}, Countries: []string{"BR", "DE"}, Only: false})
 		if err != nil {
 			t.Errorf("%s: %v", tt.format, err)
 			continue

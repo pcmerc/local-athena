@@ -12,8 +12,10 @@ import (
 
 // A rule for an AWS WAF web ACL that matches TLS fingerprints, from the
 // ones the WAF board's panel lists. It only counts: whoever adds it sees on
-// the board what it would have turned away, and then decides. local-athena
-// writes the text and changes nothing in AWS.
+// the board what it would have turned away, and then decides. For those in
+// Cloudflare's logs it is the expression of a custom rule of its, as behind
+// Cloudflare AWS WAF sees Cloudflare's connections and not the clients'.
+// local-athena writes the text and changes nothing in AWS, nor in Cloudflare.
 
 const (
 	// MaxBotRule is the most fingerprints in a rule. One bot has one or a
@@ -57,6 +59,10 @@ type BotRule struct {
 	File *BlocklistFile `json:"file"`
 	// Terraform is the same rule for a web ACL that Terraform has.
 	Terraform *BlocklistFile `json:"terraform"`
+	// For is what the rule is for, aws or cloudflare; Cloudflare, the
+	// expression of a custom rule of its, which has no file.
+	For        string `json:"for"`
+	Cloudflare string `json:"cloudflare,omitempty"`
 }
 
 // BotPrint is a fingerprint and what a rule on it would have matched in the
@@ -103,8 +109,9 @@ func (e *Engine) BotRule(ctx context.Context, req BotRuleRequest) (*BotRule, err
 	if err != nil {
 		return nil, err
 	}
-	if sc.board == nil || sc.board.kind != "waf" {
-		return nil, errors.New("a rule for a bot is made from the WAF logs' TLS fingerprints: pick the WAF table")
+	l := printLogOf(sc.tbl)
+	if l == nil {
+		return nil, errors.New("a rule for a bot is made from the TLS fingerprints in AWS WAF's logs, or Cloudflare's: pick one of those tables")
 	}
 	// Which addresses are known good can't be told with it unreadable, and
 	// the rule would match those too.
@@ -112,14 +119,17 @@ func (e *Engine) BotRule(ctx context.Context, req BotRuleRequest) (*BotRule, err
 		return nil, fmt.Errorf("the allowlist has a problem, so what the rule would do to its addresses can't be told; fix it first: %w", err)
 	}
 	r := &BotRule{Table: sc.tbl.name, From: sc.from.Format(time.RFC3339), To: sc.to.Format(time.RFC3339), Fingerprints: []BotPrint{}, WebACLs: []BotRuleACL{},
-		Name: botRuleNames + sc.to.Add(-time.Second).UTC().Format(time.DateOnly)}
+		Name: botRuleNames + sc.to.Add(-time.Second).UTC().Format(time.DateOnly), For: blockAWS}
+	if sc.board == nil {
+		r.For = blockCloudflare
+	}
 	fail := func(err error) error {
 		if ctx.Err() != nil {
 			return ErrCancelled
 		}
 		return err
 	}
-	q := "SELECT * FROM (" + strings.ReplaceAll(fingerprintsSQL(e.fingerprinted(), true), "{path}", e.pathSQL(sc.board.path)) + "\n)" +
+	q := "SELECT * FROM (" + e.printsSQL(l, true) + "\n)" +
 		fingerprintsOrder + fmt.Sprintf("\nLIMIT %d", botRuleRows)
 	in := 0
 	err = e.boardRows(ctx, sc.tbl, sc.filter, sc.from, sc.to, q, func(text func(string) string, num func(string) int64) {
@@ -140,10 +150,14 @@ func (e *Engine) BotRule(ctx context.Context, req BotRuleRequest) (*BotRule, err
 	if err != nil {
 		return nil, fail(err)
 	}
-	if err := e.botRuleReach(ctx, sc, r); err != nil {
+	if err := e.botRuleReach(ctx, sc, l, r); err != nil {
 		return nil, fail(err)
 	}
-	if in > 0 {
+	switch {
+	case in == 0:
+	case r.For == blockCloudflare:
+		r.Cloudflare = cloudflareBots(r)
+	default:
 		if r.File, r.Terraform, err = botRuleFiles(r); err != nil {
 			return nil, err
 		}
@@ -154,7 +168,7 @@ func (e *Engine) BotRule(ctx context.Context, req BotRuleRequest) (*BotRule, err
 // botRuleReach counts what a rule on each fingerprint would have matched:
 // in the whole range, with no filter, and with the addresses the panel
 // leaves out as known good.
-func (e *Engine) botRuleReach(ctx context.Context, sc *dashScope, r *BotRule) error {
+func (e *Engine) botRuleReach(ctx context.Context, sc *dashScope, l *printLog, r *BotRule) error {
 	inRange := fmt.Sprintf("time >= %s AND time < %s", tsLiteral(sc.from), tsLiteral(sc.to))
 	if err := e.db.QueryRowContext(ctx, "SELECT count(*) FROM "+sc.tbl.name+" WHERE "+inRange).Scan(&r.Requests); err != nil {
 		return err
@@ -177,13 +191,13 @@ func (e *Engine) botRuleReach(ctx context.Context, sc *dashScope, r *BotRule) er
 		}
 		return strings.Join(parts, "\n  UNION ALL\n  "), args
 	}
-	from, args := each("CAST(client_ip AS VARCHAR) AS client_ip, action", func(BotPrint) bool { return true })
+	from, args := each("CAST(client_ip AS VARCHAR) AS client_ip, "+l.stopped+" AS stopped", func(BotPrint) bool { return true })
 	if from == "" {
 		return nil
 	}
 	rows, err := e.db.QueryContext(ctx, `SELECT fp, CAST(sum(n) AS BIGINT), CAST(sum(let) AS BIGINT), count(*), count(*) FILTER (WHERE NOT (`+e.fingerprinted()+`))
 FROM (
-  SELECT fp, client_ip, count(*) AS n, count(*) FILTER (WHERE action NOT IN ('BLOCK', 'CAPTCHA', 'CHALLENGE')) AS let
+  SELECT fp, client_ip, count(*) AS n, count(*) FILTER (WHERE NOT stopped) AS let
   FROM (`+from+`)
   GROUP BY 1, 2
 )
@@ -206,6 +220,9 @@ GROUP BY fp`, args...)
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	if r.For != blockAWS {
+		return nil
 	}
 	if from, args = each("webaclid", func(p BotPrint) bool { return p.In }); from == "" {
 		return nil
@@ -260,8 +277,15 @@ type (
 		OrStatement         *wafOrStatement `json:",omitempty"`
 		GeoMatchStatement   *wafGeoMatch    `json:",omitempty"`
 		NotStatement        *wafNot         `json:",omitempty"`
+		AndStatement        *wafAnd         `json:",omitempty"`
+		// The addresses that are left alone (countryspare.go).
+		IPSetReferenceStatement *wafIPSet `json:",omitempty"`
+		AsnMatchStatement       *wafASN   `json:",omitempty"`
 	}
 	wafNot         struct{ Statement wafStatement }
+	wafAnd         struct{ Statements []wafStatement }
+	wafIPSet       struct{ ARN string }
+	wafASN         struct{ AsnList []int64 }
 	wafOrStatement struct{ Statements []wafStatement }
 	wafGeoMatch    struct{ CountryCodes []string }
 	wafByteMatch   struct {
@@ -279,6 +303,29 @@ type (
 		Type     string
 	}
 )
+
+// cloudflareBots is r's rule for Cloudflare, as an expression in its rules
+// language. What is in it looks like a fingerprint and nothing else, so it
+// needs no escaping.
+func cloudflareBots(r *BotRule) string {
+	var all []string
+	for _, f := range []struct{ kind, field string }{{"JA4", "cf.bot_management.ja4"}, {"JA3", "cf.bot_management.ja3_hash"}} {
+		var in []string
+		for _, p := range r.Fingerprints {
+			if p.In && p.Kind == f.kind {
+				in = append(in, `"`+p.Fingerprint+`"`)
+			}
+		}
+		switch len(in) {
+		case 0:
+		case 1:
+			all = append(all, f.field+" eq "+in[0])
+		default:
+			all = append(all, f.field+" in {"+strings.Join(in, " ")+"}")
+		}
+	}
+	return "(" + strings.Join(all, ") or (") + ")"
+}
 
 // botRuleFiles writes r's rule: in Count mode always.
 func botRuleFiles(r *BotRule) (rule, tf *BlocklistFile, err error) {

@@ -81,7 +81,7 @@ func TestRuleTells(t *testing.T) {
 				t.Errorf("nothing kept: %s", got)
 			}
 			k := keepRuleOf(t, e, BlockCheckRequest{List: "BR, DE, JP", From: "2026-12-10T11:00"})
-			if fmt.Sprintf("%+v", *k) != "{Kind: Countries:[BR DE JP] Only:false Kept:"+k.Kept+" Since:2026-12-10T11:00:00Z File:false Watched:false}" {
+			if fmt.Sprintf("%+v", *k) != "{Kind: Countries:[BR DE JP] Only:false Spares:false Kept:"+k.Kept+" Since:2026-12-10T11:00:00Z File:false Watched:false}" {
 				t.Errorf("%+v", *k)
 			}
 			// What got in before the rule was there is no failing of it.

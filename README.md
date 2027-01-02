@@ -494,6 +494,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `groups` | clients in one network, or with one user agent, [do together](#groups-acting-together) what is too little to flag of one, in the newest 6 hours |
 | `smuggling` | a client sends requests an ALB marks as [crafted to confuse a server](#request-smuggling), in the newest 15 minutes of logs |
 | `mistaken` | a rule of Cloudflare's [turns away people who look like real visitors](#blocked-by-mistake), in the newest 6 hours (`waf mistaken` for AWS WAF's) |
+| `rotating` | [a bot changes its address](#bots-that-change-address), and Cloudflare's logs tell it by its TLS fingerprint, in the newest hour (`waf rotating` for AWS WAF's) |
 | `repeat` | a client is flagged for something serious in the newest hour that was on [2 or more earlier days](#risk-scores-and-repeat-offenders) too |
 | `cameback` | an address you [reported to its network](#when-one-comes-back) attacks again, in the newest hour of any of the logs a report is made from |
 | `blocklist` | an address on a [block list you have](#when-a-blocked-address-gets-in) still gets in, in the newest hour of any of the logs that can tell |
@@ -562,8 +563,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
 - `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`,
-  `groups`, `smuggling`, `mistaken`, `repeat`, `cameback`, `blocklist`, `blockedcountries`, `turnedaway`, `countries` and `newcountries` work the same way: each tells
-  once of a client (or a path, a group, a rule, a country, a user), names the first three, and
+  `groups`, `smuggling`, `mistaken`, `rotating`, `repeat`, `cameback`, `blocklist`, `blockedcountries`, `turnedaway`, `countries` and `newcountries` work the same way: each tells
+  once of a client (or a path, a group, a rule, a fingerprint, a country, a user), names the first three, and
   counts it as new again after a day without it. Give another window after a
   slash (`walking/6h`, `exposed/1h`). A scanner is news every day; these say
   that something was given out, or that it is after you:
@@ -655,7 +656,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 | HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins`, `newcountries` |
 | Every log a [report](#reporting-a-client-to-its-network) is made from | `cameback` |
 | Every log that shows [whether a block works](#checking-that-a-block-works) | `blocklist`, and of requests `blockedcountries` and `turnedaway` |
-| Cloudflare | `mistaken` too |
+| Cloudflare | `mistaken` and `rotating` too |
 | AWS WAF | `waf rotating`, `waf mistaken`, `newcountries` |
 | Network Load Balancer | `newcountries` |
 | CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
@@ -1306,8 +1307,8 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   for each that found something: the first three, and how many more. For
   HTTP logs that is what got through, records walked, bulk downloads, trap
   paths, steady bots, groups, smuggling, unexpected countries, countries that are
-  new or well up and who came back; for the others port scans, data in DNS, bots that change address and
-  AWS accounts used from a new place. It has them whether or not you have
+  new or well up and who came back; for the others port scans, data in DNS, bots that change address (in
+  Cloudflare's logs too) and AWS accounts used from a new place. It has them whether or not you have
   alerts on them, and also the ones you leave out of `security`. They go by
   the whole day, as the panels do with the day picked, so they can have more
   than an alert's newest hour did. What needs a setting or a list is left out
@@ -1644,7 +1645,8 @@ app sends its token in the URL, a report link carries an AWS key, and
 password-reset links carry email addresses. The logs of nginx, HAProxy, Envoy, Traefik and
 Cloudflare have the same clients, so that **Block…** and **Rate limit…** can be tried on each,
 and Cloudflare's also have a few people whose photo of what they return its managed rules
-[block by mistake](#blocked-by-mistake) at 17:05. The WAF's have those too, and an office that
+[block by mistake](#blocked-by-mistake) at 17:05, and the two [bots that change
+address](#bots-that-change-address) of the WAF's. The WAF's have those too, and an office that
 its [limit for the login](#checking-that-a-rate-limit-works) turns away with the bots at 09:01. A deploy replaces the targets every day at 13:55
 UTC; on the last day, one of the new ones fails from 14:05.
 
@@ -2345,6 +2347,9 @@ and **SQL** opens its query in the editor. On show are:
   [Request smuggling](#request-smuggling).
 - **Visitors who may be blocked by mistake**, for Cloudflare's logs: its rules that turn away
   people who do nothing wrong. See [When a rule turns away real visitors](#blocked-by-mistake).
+- **TLS fingerprints**, for Cloudflare's logs: the clients by their software rather than their
+  address, first those that look like one bot at many addresses. See [Bots that change
+  address](#bots-that-change-address).
 - **Trap paths** and **Unexpected countries**, once you say which
   [paths nobody would open](#trap-paths) and which
   [countries you serve](#unexpected-countries).
@@ -2617,7 +2622,7 @@ share say *redacted* while it is on.
   title, description and details of a GuardDuty or Security Hub finding, the note one
   was [closed](#closing-a-finding) with, and the raw
   event of a Network Firewall log. A [TLS fingerprint](#bots-that-change-address)
-  is a label on the WAF board (`tls-…`), and left out of the logs' own columns.
+  is a label in its panel (`tls-…`), and left out of the logs' own columns.
 - **Paths are patterns**: `/orders/{n}`, `/u/{uuid}/avatar`,
   `/reset/{token}` (long hex, JWT-like or mixed-case-and-digits segments),
   `{email}` and `{ip}`. A path one of your [routes](#route-rules) matches
@@ -3026,7 +3031,8 @@ Filters only these boards take: **action** (`ALLOW`, `BLOCK`, `CAPTCHA`,
 `CHALLENGE`; `ACCEPT`, `REJECT`; `allowed`, `blocked`; DNS Firewall's
 `BLOCK`, `ALERT`), **rule**, **label** and **host** (WAF, and **rule** and
 **host** on Network Firewall too, where rule is a signature or its ID),
-**fingerprint** (WAF, a client's [TLS fingerprint](#bots-that-change-address), JA4 or JA3);
+**fingerprint** (WAF, and the dashboard of Cloudflare's logs: a client's [TLS
+fingerprint](#bots-that-change-address), JA4 or JA3);
 **dest**, **port** and **protocol** (`TCP`, `UDP`, …) on VPC and Network
 Firewall, and on VPC **interface**, **tag** (a tag's value), **next_hop**
 (an interface's ID, or a kind such as `nat_gateway`), and **cluster**,
@@ -3252,7 +3258,7 @@ address behind it.
   map shows the country.
 - **A timeline**: its entries in each log, stacked, a colour a log, from
   the first to the last time any log names it.
-- **Its TLS fingerprint**, when AWS WAF logs are here: how its software opens a
+- **Its TLS fingerprint**, when AWS WAF's or Cloudflare's logs have it: how its software opens a
   connection, which stays the same when [a bot changes
   address](#bots-that-change-address). For one that looks like such a bot, the
   other addresses that had it, up to 25, those with the most let through first:
@@ -3864,9 +3870,17 @@ a table of the first twelve and of all that changed:
 
 ![The map in an incident report: each country shaded by its requests, India outlined as new, and a table of the countries with their addresses and the change on the day before](docs/images/report-map.png)
 
-It has countries and figures and no addresses, so a [redacted copy](#redacted-copies) has it
-too. The file is about 100 KB larger with it, and still opens without the internet. In
-Markdown it is the table alone.
+Where the attacks came from is often another picture, so the report has the map's [other
+layers](#the-map) as well, one after the other, each where there was something of it in the range: *Where
+the suspicious clients were*, *Where the attack attempts came from*, *Where the failed logins came
+from* and *Where the blocked requests came from*. Each country is shaded by how many there were, and the
+table under it has the figures:
+
+![Two maps in an incident report: where the suspicious clients were and where the requests AWS WAF blocked came from, each with its countries shaded in red and a table of them with the change on the day before](docs/images/report-map-attacks.png)
+
+They have countries and figures and no addresses, so a [redacted copy](#redacted-copies) has them
+too. The file is about 100 KB larger with a map, whose outlines all of them share, and still opens without
+the internet. In Markdown they are the tables alone.
 
 <a id="an-alert-on-a-country"></a>**An alert on a country.** The map marks a country that is new or well up when you
 look at it. The alert `newcountries` tells you when you don't, and takes no list of the
@@ -4373,9 +4387,10 @@ GROUP BY 1 ORDER BY 2 DESC LIMIT 20;
 Block an address and the bot is back from another a minute later. What stays the
 same is how its software opens a TLS connection, and AWS WAF logs a hash of that
 for each request: the **TLS fingerprint**, JA4 (`t13d1713h1_5b57614c22b0_eca864cca44a`)
-and the older JA3. The **TLS fingerprints** panel of the
-[WAF board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) lists
-them, with how many addresses each came from, at how many it was turned away
+and the older JA3. So does [Cloudflare](#bots-that-change-address-in-cloudflares-logs), for some of its customers.
+The **TLS fingerprints** panel of the
+[WAF board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs), and of the
+dashboard of Cloudflare's logs, lists them, with how many addresses each came from, at how many it was turned away
 (blocked, or given a CAPTCHA or a challenge), how much was let through all the
 same, what it says it is, and the page it asked for most. *looks like* says which
 may be one bot:
@@ -4386,8 +4401,8 @@ may be one bot:
 | **claims several browsers** | it came from 20 or more addresses with 3 requests or fewer each, two thirds of them for one page, and says it is browsers of different makers, such as Chrome and Firefox, which don't open a connection alike |
 
 Click one and the board shows all it did, at every address. The
-[alert](#alerts) is `waf rotating`; it tells of each once, over the newest hour.
-To be told of one fingerprint whenever it is back:
+[alert](#alerts) is `waf rotating`, or `rotating` for Cloudflare's logs; it tells of each once, over
+the newest hour. To be told of one fingerprint whenever it is back:
 
 ```bash
 local-athena ./logs --follow --alert 'waf fingerprint=t13d1713h1_5b57614c22b0_eca864cca44a requests>0'
@@ -4432,12 +4447,36 @@ begin with (10 at most), whichever address they come from:
    harm.
 
 **Who else is it?** The [client page](#everything-about-one-client) of an address
-in the WAF's logs has its fingerprint, and names the other addresses of one that
+in the WAF's or Cloudflare's logs has its fingerprint, and names the other addresses of one that
 looks like a bot.
 
+<a id="bots-that-change-address-in-cloudflares-logs"></a>**In Cloudflare's logs**, **Cloudflare rule…** on the
+panel takes the place of **WAF rule…**. It shows the same figures, and the rule is an expression:
+
+![TLS fingerprints in Cloudflare's logs: two fingerprints that look like a bot's are ticked, with how many requests and addresses each had, and under them the expression of a Cloudflare rule and how to put it in](docs/images/cloudflare-bot.png)
+
+```text
+(cf.bot_management.ja4 in {"t13d1713h1_5b57614c22b0_eca864cca44a" "t13d1311h1_f57a46bbacb6_ab7e3b40a677"})
+```
+
+1. In Cloudflare's dashboard, in the site's Security rules, make a custom rule and paste it as
+   the rule's expression. local-athena never calls Cloudflare.
+2. Take the action *Log* first, which [the Enterprise plan
+   has](https://developers.cloudflare.com/ruleset-engine/rules-language/actions/): nobody is turned away.
+3. After a day or so, click the fingerprint in the panel and look at who asked for what. If nobody
+   you want is among them, change the action to *Block*, or to *Managed Challenge* for a bot that
+   drives a real browser.
+
+Cloudflare works the fingerprints out only for sites [on its Enterprise plan with Bot
+Management](https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/), and only logs
+them when the Logpush job asks for them: add the fields `JA4` and `JA3Hash` to [its
+`http_requests` job](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/zone/http_requests/).
+Without them the panel is empty and says so. A rate limit that [counts by
+fingerprint](#counting-by-fingerprint) is made for AWS WAF alone.
+
 - WAF logs fingerprints for CloudFront, Application Load Balancers and Elastic
-  Load Balancing for Envoy proxies, and only for requests over TLS. WAF's logs
-  are the only ones local-athena reads them from.
+  Load Balancing for Envoy proxies, and only for requests over TLS. Cloudflare has none for
+  requests over plain HTTP either. Theirs are the only logs local-athena reads them from.
 - The panel goes by JA4, and by JA3 for logs from before AWS added JA4. A
   Chrome browser's JA3 is a new one for each connection, so a rule on it catches
   nobody twice.
@@ -5752,6 +5791,35 @@ dashboard](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) after a d
 Block yourself. local-athena changes nothing in AWS. For Cloudflare's logs it is an
 expression for a custom rule, such as `(ip.src.country in {"BR" "VN"})`.
 
+<a id="leaving-your-known-good-addresses-alone"></a>**Leaving your known-good addresses alone.** A country rule turns
+away a payment provider's calls, an uptime check or a partner's server as it does anyone else from there. If
+any of the addresses it would match are on your [allowlist](#known-good-clients-allowlist), *Leave my
+known-good addresses alone* is ticked, and the rule doesn't match them. The figures are
+without them too, and say how many there were:
+
+![A rule that lets in only the United States, with Leave my known-good addresses alone ticked: 114 requests from 15 addresses elsewhere are by those on the allowlist, and not in the figures](docs/images/country-known-good.png)
+
+- **It is part of the rule**, and not a rule before it that lets those addresses in. AWS WAF and
+  Cloudflare look no further once a rule lets a request in, so they would get past your rules against attacks
+  as well. This way they get past the country rule alone.
+- **For AWS WAF** the addresses go in an IP set, which you make first: download
+  `local-athena-known-good-ipv4.json` (and `-ipv6.json`, if you have such), run the command the dialog has,
+  and put the ARN it prints in the rule, in place of `ARN_OF_local-athena-known-good-ipv4`. **For
+  Terraform** has the IP set in a file of its own, and the rule names it as it is. Networks by
+  number (`asn:64500`) are in the rule itself.
+- **For Cloudflare** they are in the expression, and only when there are too many for it in a list to upload.
+- **They don't follow your allowlist.** When you add an address to it, add it to the IP set, the list
+  or the expression too. An entry that [runs out](#known-good-clients-allowlist) (`until:`) has to be taken out
+  there on its day. An entry for a path alone says no address, so it isn't in the rule.
+- In the terminal it is `--known-good`, which `--out` writes the IP sets for:
+
+```bash
+local-athena block ./logs --country BR,VN --known-good --last 7d --out blocks/
+```
+
+In [team mode](#team-mode) the allowlist is yours alone, so teammates get the rule without it, and aren't
+told that there are such addresses.
+
 Once it is in place, **Check that it works** in the same dialog says [whether it
 does](#checking-that-a-country-rule-works), and which of your users it turned away. The
 terminal makes the same files:
@@ -5776,7 +5844,8 @@ local-athena block ./logs --country 'only US,CA' --last 7d --out blocks/
 - The file is `local-athena-only-countries.json`. It only counts as well, and here that matters
   more: a payment provider's calls, an uptime check, a partner's server or a certificate
   authority looking at `/.well-known/acme-challenge/` can come from anywhere. Look at a
-  week of what it counts, and put a rule that lets those in before it.
+  week of what it counts, put those you know on your allowlist, and have the rule [leave them
+  alone](#leaving-your-known-good-addresses-alone).
 - It also stops addresses that are in no country as far as AWS knows, such as private ones.
 - For Cloudflare's logs it is `(not ip.src.country in {"US" "CA"})`.
 
@@ -5892,6 +5961,9 @@ It says two things:
   the same way: every other country that got in is listed, and your users who were in from one
   before. Addresses in no known country, such as private ones, are left out, and it says so: to AWS
   and Cloudflare they are elsewhere, so the rule stops them too.
+- A rule that [leaves your known-good addresses alone](#leaving-your-known-good-addresses-alone) is known by
+  that, and those on your allowlist who got in don't count against it. With just the codes, write
+  `BR, VN except allowlist`.
 - **Watch this rule** keeps it, to tell you when [it stops
   working](#when-a-blocked-country-gets-in).
 - `local-athena-country-check.csv` has the countries. The users' names are left out of it.
@@ -5939,7 +6011,9 @@ local-athena ./logs --follow --alert security --country-rule country-rule.json -
 
 `security` has both alerts in it, and the digest has its lines with or without them. With [Docker
 Compose](#docker-compose), set `COUNTRY_RULE`, such as `COUNTRY_RULE=BR,VN` or
-`COUNTRY_RULE=only US,CA`.
+`COUNTRY_RULE=only US,CA`. If the rule [leaves your known-good addresses
+alone](#leaving-your-known-good-addresses-alone), put `except allowlist` after the codes; in a file with the
+rule, it is seen from that.
 
 - **From when on.** As for a [list](#when-a-blocked-address-gets-in), only what gets in after
   the rule was there counts. On the page you say from when; on the command line it is ten minutes
@@ -6104,8 +6178,8 @@ local-athena block ./logs --out blocks/
 | `--scanners` | the files for [port scanners](#port-scanners) | VPC, Transit Gateway or Network Firewall logs |
 | `--network 198.51.100.0/24` | the files for those of [a network](#blocking-a-network) that acted, and who else is in it; `--whole` blocks all of it | HTTP logs |
 | `--reported` | the files for the addresses you reported that attacked again | all of the logs |
-| `--country BR,VN` | a [rule on countries](#blocking-a-country), with how many requests, addresses and users of yours are from there; `'only US,CA'` for one that [lets in no others](#letting-in-only-some-countries); for Cloudflare's logs, the expression of one | HTTP logs, or AWS WAF's |
-| `--bots` | a rule on the fingerprints that look like a bot's; `--fingerprint` names one yourself | AWS WAF's logs |
+| `--country BR,VN` | a [rule on countries](#blocking-a-country), with how many requests, addresses and users of yours are from there; `'only US,CA'` for one that [lets in no others](#letting-in-only-some-countries); `--known-good` [leaves alone](#leaving-your-known-good-addresses-alone) those on your allowlist; for Cloudflare's logs, the expression of one | HTTP logs, or AWS WAF's |
+| `--bots` | a rule on the fingerprints that look like a bot's; `--fingerprint` names one yourself | AWS WAF's logs, or [Cloudflare's](#bots-that-change-address-in-cloudflares-logs) |
 | `--rate-limit /login` | a rule on how often one address may ask for the page (`auto` picks one), with `--requests`, `--window` and `--by fingerprint` to choose, for AWS WAF or [what else limits](#rate-limits-beyond-aws) | ALB, CloudFront, AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare logs |
 | `--check-limit /login` | whom a rate limit that is in place [turned away](#checking-that-a-rate-limit-works), and who of them looks like a real visitor (`all` for every page); with the limit's `--requests` and `--window`, also whom it missed | the same |
 | `--check FILE` | who on a list you have [still gets through](#checking-that-a-block-works), and why, or whether a [rule on countries](#checking-that-a-country-rule-works) works; `-` reads the list from stdin | every log that tells |
@@ -6921,7 +6995,7 @@ mostly run unchanged:
 | HAProxy | `haproxy_logs` | `option httplog` and `httpslog` lines, from syslog or standard output: the web table's columns (`client_ip`, `method`, `url`, `path`, `status`, `bytes_sent`, `request_time`, `upstream_time`, `upstream_addr`, `upstream_status`, `host`, `ssl_protocol`, …) and HAProxy's own: `frontend`, `backend`, `server`, the timers (`time_queue_ms`, `time_connect_ms`, …), `termination_state`, the connection counts and queues, and the captured headers (see [below](#haproxy-envoy-traefik-and-cloudflare-logs)) |
 | Envoy and Istio access logs | `envoy_logs` | Envoy's default line, Istio's, or JSON with Istio's names: the web table's columns and `response_flags`, `response_code_details`, `upstream_cluster`, `route_name`, `sni`, the addresses, and for JSON the whole entry as `record` |
 | Traefik access logs | `traefik_logs` | the common format or JSON: the web table's columns and `router`, `service`, `service_url`, `entrypoint`, `retries`, `request_count`, and for JSON the whole entry as `record` |
-| Cloudflare HTTP requests (Logpush) | `cloudflare_logs` | a JSON object a line, whatever fields the job picked: the web table's columns and `request_id` (the Ray ID), `colo`, `cache_status`, `security_action`, `security_rule_id`, `bot_score`, `country`, `asn`, `zone`, …, and the whole entry as `record` |
+| Cloudflare HTTP requests (Logpush) | `cloudflare_logs` | a JSON object a line, whatever fields the job picked: the web table's columns and `request_id` (the Ray ID), `colo`, `cache_status`, `security_action`, `security_rule_id`, `bot_score`, `ja4fingerprint`, `country`, `asn`, `zone`, …, and the whole entry as `record` |
 | API Gateway access logs | `apigw_logs` | JSON, by the field names AWS's examples use: `request_id`, `client_ip`, `method`, `path`, `route`, `status`, `response_latency_ms`, `integration_latency_ms`, `integration_status`, `error_message`, `domain_name`, `stage`, …, and the whole entry as `record` (`record->>'yourField'`) |
 | VPC Lattice access logs | `vpc_lattice_logs` | JSON, an entry a request: the web table's columns and `service_id`, `service_network_id`, `target_group_id`, `source_vpc_id`, `destination_vpc_id`, `resolved_user` (who called), `auth_denied_reason`, `failure_reason`, …, and the whole entry as `record` (see [below](#vpc-lattice-and-transit-gateway-logs)) |
 | VPC Lattice resource access logs | `vpc_lattice_resource_logs` | JSON, an entry a connection: `client_ip`, `source_vpc_id`, `resource_configuration_id`, `resource_ip`, `resource_port`, `gateway_ip`, `vpc_endpoint_id`, `service_network_id`, …, and the whole entry as `record` (see [below](#vpc-lattice-and-transit-gateway-logs)) |
@@ -7769,7 +7843,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--trap-paths` | | [paths nobody would open](#trap-paths), comma-separated, each exact or ending in `*` for the paths under it: whoever asks for one is a suspicious client, with a panel and the `traps` alert rule |
 | `--blocklist` | | a file with a [block list you have](#when-a-blocked-address-gets-in), in AWS or elsewhere, for the `blocklist` alert rule and the digest: what the AWS CLI or Cloudflare's API prints of it, a Terraform file, [nginx's or the like](#nginx-haproxy-envoy-traefik-and-cloudflare), or just the addresses; read again when it changes. Without it, **Watch this list** on the page keeps one |
 | `--countries` | | the [countries you serve](#unexpected-countries), as two-letter codes (`US,CA`): requests and logins from others get a panel and the `countries` and `countries:logins` alert rules; needs `geoip download` |
-| `--country-rule` | | a [rule for countries you have](#when-a-blocked-country-gets-in), for the `blockedcountries` and `turnedaway` alert rules and the digest: the codes of those it blocks (`BR,VN`), `'only US,CA'` for one that lets in no others, or a file with the rule as the AWS CLI, Terraform or Cloudflare has it, read again when it changes. Without it, **Watch this rule** on the page keeps one |
+| `--country-rule` | | a [rule for countries you have](#when-a-blocked-country-gets-in), for the `blockedcountries` and `turnedaway` alert rules and the digest: the codes of those it blocks (`BR,VN`), `'only US,CA'` for one that lets in no others, with `except allowlist` after them if it [leaves those alone](#leaving-your-known-good-addresses-alone), or a file with the rule as the AWS CLI, Terraform or Cloudflare has it, read again when it changes. Without it, **Watch this rule** on the page keeps one |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--abuse-contact` | | who the [abuse reports](#reporting-a-client-to-its-network) you write on a client are from, and who is answered: `'Example Security <security@example.com>'` |
 | `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS, and [reporting to it](#reporting-an-address-to-abuseipdb), which you confirm first |

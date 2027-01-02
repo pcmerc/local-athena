@@ -359,10 +359,10 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 		case "vpc":
 			w = append(w, tgwVPCWhere(v, lit))
 		case "tag", "next_hop", "fingerprint":
-			w = append(w, "coalesce("+lit(v)+" IN ("+col+"), false)")
+			w = append(w, anyOf(v, col, lit))
 		case "label":
 			if col != "" { // the columns that hold a pod's
-				w = append(w, "coalesce("+lit(v)+" IN ("+col+"), false)")
+				w = append(w, anyOf(v, col, lit))
 				continue
 			}
 			w = append(w, "coalesce(list_contains(list_transform(labels, lambda l: l.name), "+lit(v)+"), false)")
@@ -373,10 +373,16 @@ func (b *boardSpec) where(f DashboardFilter, table string, geo, routed bool, lit
 	return w, nil
 }
 
-// boardOnly refuses a board's filters on an HTTP dashboard.
+// anyOf is SQL for a row with v in one of cols.
+func anyOf(v, cols string, lit func(string) string) string {
+	return "coalesce(" + lit(v) + " IN (" + cols + "), false)"
+}
+
+// boardOnly refuses a board's filters on an HTTP dashboard. Some HTTP logs
+// have fingerprints too: where sees to those.
 func (f DashboardFilter) boardOnly() error {
 	for _, bf := range boardFilters {
-		if f.boardValue(bf.key) != "" {
+		if f.boardValue(bf.key) != "" && bf.key != "fingerprint" {
 			return fmt.Errorf("the %s filter is for the boards of "+boardLogs, bf.what)
 		}
 	}
@@ -848,7 +854,7 @@ func (e *Engine) board(ctx context.Context, sc *dashScope, req DashboardRequest,
 		queries["scans"] = q(e.scansPanel(b.kind))
 	}
 	if b.kind == "waf" {
-		queries["fingerprints"] = q(e.fingerprintsPanel())
+		queries["fingerprints"] = q(e.fingerprintsPanel(printLogs["waf"]))
 		queries["mistaken"] = q(e.mistakenPanel(mistakenBy["waf"]))
 	}
 	if hasFindings(b.kind) {

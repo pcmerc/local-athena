@@ -104,7 +104,7 @@ var hideSpecs = func() map[string]hideSpec {
 		"traefik": webSpec("link: referrer; json: record; rest: extra; word: remote_user x_forwarded_for service_url",
 			"scheme request_id router service entrypoint trace_id"),
 		"cloudflare": webSpec("link: referrer; json: record",
-			"scheme request_id country device_type colo cache_status security_action security_rule_id security_rule_description zone"),
+			"scheme request_id country device_type colo cache_status security_action security_rule_id security_rule_description ja3fingerprint ja4fingerprint zone"),
 		"lattice": webSpec("said: auth_denied_reason failure_reason; json: record; word: sni resolved_user caller_principal",
 			`service_id service_network_id target_group_id source_vpc_id destination_vpc_id listener_type service_arn service_network_arn target_group_arn`),
 		"lattice-resource": {

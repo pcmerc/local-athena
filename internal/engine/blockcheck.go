@@ -66,6 +66,8 @@ type BlockCheck struct {
 	// Only are those a rule lets in that blocks all others: Addresses are then
 	// what the logs have of the others.
 	Only []string `json:"only,omitempty"`
+	// Spares: the rule leaves the addresses on the allowlist alone.
+	Spares bool `json:"spares,omitempty"`
 	// Addresses are what is on it, those that get through first.
 	Addresses []CheckedAddress `json:"addresses"`
 	Through   int              `json:"through"`

@@ -981,6 +981,11 @@ func (s *Server) countryRule(r *http.Request) (any, error) {
 		return nil, err
 	}
 	c := callerOf(r)
+	// The files of a rule that leaves known-good addresses alone have those
+	// in them, and the allowlist is the owner's.
+	if req.Shared = !c.Owner; req.Shared && req.KnownGood != nil && *req.KnownGood {
+		return nil, &apiError{http.StatusForbidden, "a rule that leaves the known-good addresses alone has the allowlist in it, which only the person running local-athena sees", "owner_only"}
+	}
 	done, err := s.startQuery(c)
 	if err != nil {
 		return nil, err

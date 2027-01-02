@@ -3070,7 +3070,7 @@ format('{}: {}', a, b): text with values put in`;
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["security", "5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "mistaken", "repeat", "cameback", "blocklist", "blockedcountries", "turnedaway", "newcountries", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "mistaken", "rotating", "repeat", "cameback", "blocklist", "blockedcountries", "turnedaway", "newcountries", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The logs security has rules for, besides HTTP ones.
   const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail", "guardduty", "securityhub"];
   // The logs an abuse report is made from, besides HTTP ones: cameback looks
@@ -3103,7 +3103,8 @@ format('{}: {}', a, b): text with values put in`;
   const SLO_PARTS = ["group", "source", "function", "service", "event", "region", "target_group", "listener", "port", "host", "qtype", "attachment", "vpc", "tag", "cluster", "namespace", "pod", "label", "fingerprint", "resource", "kind", "product"];
   function btPart(kind, what) {
     const f = dash.filter, keys = Object.keys(f);
-    if (!what || !keys.length || keys.some((k) => !SLO_PARTS.includes(k) && !(k === "path" && !kind) || /["\p{Cc}]/u.test(f[k]))) return "";
+    // One for HTTP logs is for any of them, and few have fingerprints.
+    if (!what || !keys.length || !kind && f.fingerprint || keys.some((k) => !SLO_PARTS.includes(k) && !(k === "path" && !kind) || /["\p{Cc}]/u.test(f[k]))) return "";
     const parts = SLO_PARTS.filter((k) => f[k]).map((k) => k + "=" + (/[\s,]/.test(f[k]) ? `"${f[k]}"` : f[k]));
     return [kind || f.path, ...parts, what].filter(Boolean).join(" ");
   }
@@ -3337,9 +3338,9 @@ format('{}: {}', a, b): text with values put in`;
   }
   reportMenu($("dash-report"), $("report-menu"), async () => {
     if (!dashData || dashCtrl || cmpCtrl) return "Still loading";
-    const r = reportData(), map = await mapPanel(dashData);
+    const r = reportData(), maps = await mapPanels(dashData);
     // After the explanation on show, before the dashboard's lists.
-    if (map) r.panels.splice(r.panels.findLastIndex((p) => String(p.id).startsWith("explain")) + 1, 0, map);
+    r.panels.splice(r.panels.findLastIndex((p) => String(p.id).startsWith("explain")) + 1, 0, ...maps);
     if (redactOn) await redactReport(r);
     // First, before the explanation: what a report on a deploy is about.
     if (r.compare) r.panels.unshift(...comparePanels(r.compare));
@@ -3541,8 +3542,9 @@ format('{}: {}', a, b): text with values put in`;
     body.append(el("h1", { text: title }), ...content);
     // Only a long value breaks inside a word, not an address or a time.
     body.querySelectorAll(".mini td").forEach((n) => { if (/\S{17}/.test(n.textContent)) n.classList.add("long"); });
-    // Ids belong to the app's page; in a copy they would only clash.
-    body.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+    // Ids belong to the app's page; in a copy they would only clash. The
+    // maps' outlines are the report's own.
+    body.querySelectorAll("[id]").forEach((n) => { if (n.id !== REPORT_LAND) n.removeAttribute("id"); });
     // The stylesheet goes in as text: a <style> made here would fall under
     // this page's policy, which allows no inline styles.
     const html = doc.documentElement.outerHTML, end = html.indexOf("</head>");
@@ -3635,6 +3637,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 .report .mini tbody tr, .report .world .q { cursor: default; }
 .report .world { max-width: 1000px; margin: 0 auto; }
 .report .map-legend { padding-bottom: 10px; }
+.report .panel:not(.wide) .world .edge { stroke-width: 2.4px; }
+.report .panel:not(.wide) .world .line { stroke-width: 1px; }
 .report .mini tbody tr:hover td { background: none; }
 .report .panel.wide .mini-wrap { max-height: none; }
 .report-sql { padding: 0 12px 8px; color: var(--muted); }
@@ -3692,7 +3696,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
     out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
     if (r.peak) out.push(mdEsc(r.peak.replace(/^./, (c) => c.toUpperCase())), "");
-    out.push(`The charts ${r.panels.some((p) => p.id === "map" && p.figure) ? "and the map " : ""}are in the HTML report.`, "");
+    const maps = r.panels.filter((p) => p.figure && /^map/.test(p.id)).length;
+    out.push(`The charts ${maps ? `and the map${maps > 1 ? "s" : ""} ` : ""}are in the HTML report.`, "");
     if (r.slos.length) out.push("## Objectives", "", mdTable(["Objective", "Error budget", "Good", "State", "Burn rate"], r.slos.map((k) => [k.label, k.value, k.sub, k.state, k.burn])), "");
     for (const p of r.panels) {
       out.push(`## ${mdEsc(p.title)}`, "");
@@ -4750,6 +4755,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   const RATE = { text: "Rate limit…", title: "A limit that normal visitors to a page stay under, worked out from these logs, and the rule for it, for AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare: local-athena changes nothing itself", when: () => canRate(), onclick: () => openRate() };
   // On the fingerprints, one that counts by those.
   const RATE_PRINTS = { ...RATE, onclick: () => openRate(null, "", "fingerprint") };
+  // What both dashboards with fingerprints say of them: AWS WAF's and
+  // Cloudflare's.
+  const PRINTS_HINT = "How each client opens its connections (JA4, or JA3 in older logs): the same for everyone with the same software, and it stays the same when a bot changes address. First those that look like a bot doing so. changes address: blocked or probing at several addresses, and let through from others. claims several browsers: many addresses with a few requests each for one page, that say they are different browsers though one program opened them all. The others are the busiest, mostly people's browsers. Says it is: what its user agents say, which a bot makes up.";
   const PANELS = [
     // Each row says which filter it is (the hidden filter_key column).
     { id: "changes", title: "What changed", rowKey: "filter_key", wide: true,
@@ -4808,6 +4816,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     { id: "mistaken", title: "Visitors who may be blocked by mistake", key: "client_ip", wide: true, bar: "visitors", blank: ["rule_id"],
       hint: () => "Cloudflare's rules that blocked some requests of visitors who otherwise do what real ones do: they opened several pages in a browser, or are an app that is hardly ever blocked, were let in at least twice as often as blocked, and asked for nothing a scanner or an attacker does. A report somebody uploads can look like an attack to a rule, or be larger than it lets in. Product: what of Cloudflare's the rule belongs to. Of all %: how much of what the rule blocked at those paths was theirs. Client: the one blocked most; click a row to see all it did. If they are real, in Cloudflare add an exception for that path to a managed rule, or make a custom rule's expression narrower. The logs don't hold what was sent, so look before you do. Challenges aren't counted, nor are rate limits: Rate limit…, Check one in place tells of those." + knownOut(),
       empty: () => "No rule blocked anybody who otherwise looks like a real visitor in this range." },
+    { id: "fingerprints", title: "TLS fingerprints", key: "fingerprint", wide: true, bar: "requests",
+      action: { text: "Cloudflare rule…", title: "A rule of Cloudflare's for the fingerprints that look like a bot: local-athena changes nothing in Cloudflare", onclick: () => openBotRule() },
+      hint: () => PRINTS_HINT + " Click one to see only its requests. Cloudflare rule… writes the expression of a custom rule that matches it, for everyone who has it." + knownOut(),
+      empty: () => "No request in this range has a TLS fingerprint. Cloudflare has them for sites on its Enterprise plan with Bot Management, and logs them when the Logpush job has the fields JA4 and JA3Hash." },
     { id: "traps", title: "Trap paths", key: "client_ip", wide: true,
       hint: () => "Clients that asked for a path you set with --trap-paths, which nothing links to and no person would open: whoever does is looking around. Each is also a suspicious client from its first request. Answered: how many of the requests were given a 2xx. Click one to see all it did." + knownOut(),
       absent: () => dashData.traps && dashData.traps.hidden ? "Not looked for: " + dashData.traps.hidden + "." : "",
@@ -4941,7 +4953,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     http: [["top", "", ["changes", "new_paths"]],
       ["errors", "Errors", ["app_errors", "errors", "paths", "targets"]],
       ["speed", "Speed", ["slow_paths", "time_paths"]],
-      ["security", "Security", ["suspects", "offenders", "got_in", "attacks", "logins", "together", "walks", "bulk", "steady", "traps", "smuggling", "mistaken", "abroad", "listed", "url_secrets"]],
+      ["security", "Security", ["suspects", "offenders", "got_in", "attacks", "logins", "together", "walks", "bulk", "steady", "traps", "smuggling", "mistaken", "fingerprints", "abroad", "listed", "url_secrets"]],
       ["clients", "Clients", ["clients", "ua_kinds", "user_agents", "countries", "networks"]],
       ["tls", "TLS", ["tls", "tls_policy", "tls_clients"]], REQUESTS],
     waf: [["rules", "Rules", ["rules", "count_rules", "mistaken", "labels"]], ["paths", "Paths", ["paths"]], ["clients", "Clients", ["clients", "fingerprints", "countries"]], REQUESTS],
@@ -5857,7 +5869,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         hint: "The clients blocked most, then the busiest. Click one to see only its requests." },
       { id: "fingerprints", title: "TLS fingerprints", key: "fingerprint", wide: true, bar: "requests",
         action: [RATE_PRINTS, { text: "WAF rule…", title: "An AWS WAF rule for the fingerprints that look like a bot, which only counts at first: local-athena changes nothing in AWS", onclick: () => openBotRule() }],
-        hint: "How each client opens its connections (JA4, or JA3 in older logs): the same for everyone with the same software, and it stays the same when a bot changes address. First those that look like a bot doing so. changes address: blocked or probing at several addresses, and let through from others. claims several browsers: many addresses with a few requests each for one page, that say they are different browsers though one program opened them all. The others are the busiest, mostly people's browsers. Says it is: what its user agents say, which a bot makes up. Click one to see its addresses in Top clients. WAF rule… makes a rule for your web ACL that matches it, for everyone who has it, and only counts at first.",
+        hint: PRINTS_HINT + " Click one to see its addresses in Top clients. WAF rule… makes a rule for your web ACL that matches it, for everyone who has it, and only counts at first.",
         empty: () => "No request in this range has a TLS fingerprint. AWS WAF logs it for CloudFront and load balancers." },
       { id: "labels", title: "Labels", key: "label",
         hint: "Labels rules added to requests, such as a managed rule group's findings. Click one to see only those requests.",
@@ -8058,7 +8070,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   // ------------------------------------------------------------ bot rule
   // An AWS WAF rule that matches TLS fingerprints of the board's panel, in
-  // Count mode. The server writes it (from the logs' own values, each
+  // Count mode, or the expression of one of Cloudflare's. The server writes it (from the logs' own values, each
   // checked); this shows what it would have matched, and saves it.
   const botDlg = $("bot-dlg");
   let botSeq = 0;
@@ -8067,7 +8079,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   async function openBotRule(prints, focus) {
     const body = $("bot-body"), seq = ++botSeq, d = dashData;
-    $("bot-title").textContent = "An AWS WAF rule for a bot";
+    $("bot-title").textContent = d.kind === "waf" ? "An AWS WAF rule for a bot" : "A Cloudflare rule for a bot";
     if (!prints) body.replaceChildren(el("p", { class: "muted", text: "Counting what a rule would match…" }));
     if (!botDlg.open) botDlg.showModal();
     let r;
@@ -8092,6 +8104,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("button", { class: "btn ghost small", text: "Download", title: `Save ${r.file.name}`, onclick: () => download(r.file.name, r.file.type, r.file.text) }),
       el("button", { class: "btn ghost small", text: "For Terraform", title: `Save ${r.terraform.name}: ${r.terraform.what}`, onclick: () => download(r.terraform.name, r.terraform.type, r.terraform.text) })));
   }
+  // expressionText is a rule of Cloudflare's, to copy.
+  const expressionText = (text) => el("div", { class: "dlg-cmds" }, el("pre", { class: "bot-rule", tabindex: "0", text }), el("div", { class: "bot-save" }, copyOf(text, "Copy the expression")));
   function copyOf(text, title) {
     const copy = el("button", { class: "btn small", text: "Copy", title });
     copy.addEventListener("click", async () => {
@@ -8106,7 +8120,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
 
   function renderBotRule(r) {
-    const all = r.fingerprints, inIt = all.filter((p) => p.in);
+    const all = r.fingerprints, inIt = all.filter((p) => p.in), aws = r.for === "aws";
     const table = el("table", { class: "mini" });
     table.append(el("thead", {}, el("tr", {}, ...["", "Fingerprint", "Looks like", "Says it is"].map((t) => el("th", { text: t })),
       el("th", { class: "n", text: "Requests", title: "All with this fingerprint in the range: a rule doesn't have the filters above" }),
@@ -8126,12 +8140,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         el("td", { class: "n", text: fmtInt(p.addresses) }), el("td", { class: "n", text: p.known_good ? fmtInt(p.known_good) : "–" })));
     });
     table.append(rows);
-    const out = [el("p", { text: `It matches the fingerprints ticked here, whichever address they come from, and only counts: nobody is turned away until you change it. The figures are what it would have matched in ${r.table}, ${rangeText(parseTs(r.from), parseTs(r.to))}, whatever the filters.` })];
+    const out = [el("p", { text: `It matches the fingerprints ticked here, whichever address they come from${aws ? ", and only counts: nobody is turned away until you change it" : ""}. The figures are what it would have matched in ${r.table}, ${rangeText(parseTs(r.from), parseTs(r.to))}, whatever the filters.` })];
     if (!all.length) out[0] = el("p", { text: "No request in this range, with these filters, has a TLS fingerprint." });
     else out.push(el("div", { class: "mini-wrap" }, table));
     if (r.more) out.push(el("p", { text: `More look like a bot than the ${fmtInt(inIt.length)} one rule takes here: make a second one, with other boxes ticked and another name.` }));
 
-    const warn = ["Everybody with the same software has the same fingerprint, and a bot that drives a real Chrome has Chrome's: look at what the rule counted before you let it block. local-athena changes nothing in AWS: you add the rule."];
+    const warn = [`Everybody with the same software has the same fingerprint, and a bot that drives a real Chrome has Chrome's: look at what the rule ${aws ? "counted" : "matched"} before you let it block. local-athena changes nothing in ${aws ? "AWS" : "Cloudflare"}: you add the rule.`];
     const people = inIt.filter((p) => !p.looks_like).length, known = inIt.reduce((n, p) => n + p.known_good, 0);
     if (people) warn.push(`${people === 1 ? "One of those ticked doesn't" : `${fmtInt(people)} of those ticked don't`} look like a bot's: people, or programs you want, may well have ${people === 1 ? "it" : "them"}.`);
     if (known) warn.push(`${plural(known, "address", "addresses")} on your allowlist, or of a known crawler, ${known === 1 ? "has" : "have"} one of them too, and a rule doesn't leave ${known === 1 ? "it" : "them"} out: put it after one that lets ${known === 1 ? "that" : "those"} in.`);
@@ -8142,6 +8156,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       out.push(ruleText(r), el("ol", { class: "bot-steps" }, rulePaste(r.web_acls),
         el("li", {}, "After a day or so, pick the rule ", el("code", { text: r.name }), " on this board, in What COUNT rules would block: those are the requests it would have turned away."),
         el("li", {}, "If nobody you want is among them, change its action in the console from Count to Block; or to Challenge, a check that people's browsers pass by themselves, for pages rather than an API's calls.")));
+    } else if (r.cloudflare) {
+      out.push(expressionText(r.cloudflare), el("ol", { class: "bot-steps" },
+        el("li", {}, "In Cloudflare's dashboard, in the site's Security rules, make a custom rule and paste this as its expression."),
+        el("li", {}, "Take the action Log first, which the Enterprise plan has: nobody is turned away, and Cloudflare's logs say which requests it matched."),
+        el("li", {}, "After a day or so, click the fingerprint in TLS fingerprints again, on the dashboard, and look at who asked for what. If nobody you want is among them, change the action to Block; or to Managed Challenge, which people's browsers mostly pass by themselves, for pages rather than an API's calls.")));
     } else if (all.length) {
       out.push(el("p", { text: "Tick a fingerprint to have a rule for it." + (all.some((p) => p.looks_like) ? "" : " None here looks like a bot that changes address.") }));
     }
@@ -8154,14 +8173,16 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // bot it only counts at first, and is for the person to add. With only it
   // lets in those countries, and is for all others; with none named, for the
   // server to say which. ruleCodes are those of each kind, to go back to.
-  let ruleCodes = { block: [], only: [] };
+  // ruleSpare is whether it leaves known-good addresses alone, undefined for
+  // the server to say.
+  let ruleCodes = { block: [], only: [] }, ruleSpare;
   async function openCountryRule(codes, focus, only) {
     const body = $("bot-body"), seq = ++botSeq, d = mapData, opened = botDlg.open;
-    if (!opened) ruleCodes = { block: [], only: [] };
+    if (!opened) { ruleCodes = { block: [], only: [] }; ruleSpare = undefined; }
     $("bot-title").textContent = only ? "Let in only some countries" : codes.length === 1 ? `Block ${countryName(codes[0])}` : `Block ${fmtInt(codes.length)} countries`;
     if (!opened) { body.replaceChildren(el("p", { class: "muted", text: "Counting what a rule would match…" })); botDlg.showModal(); }
     let r;
-    try { r = await api("/api/countryrule", { table: d.table, from: d.from, to: d.to, countries: codes, only: !!only }); } catch (e) {
+    try { r = await api("/api/countryrule", { table: d.table, from: d.from, to: d.to, countries: codes, only: !!only, known_good: ruleSpare }); } catch (e) {
       if (seq === botSeq) body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
       return;
     }
@@ -8191,18 +8212,19 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         ...(head[head.length - 1][0] ? [] : [el("td", {}, ...(act(c) ? [act(c)] : []))])))));
     const takeOut = (c) => el("button", { class: "btn ghost small", type: "button", text: "Take out", "aria-label": `Take ${countryName(c.code)} out of the ${r.only ? "countries you let in" : "rule"}`, onclick: () => openCountryRule(codes.filter((x) => x !== c.code), "#rule-more", r.only) });
     const letIn = (c) => /^[A-Z]{2}$/.test(c.code) && list.length < 50 && el("button", { class: "btn ghost small", type: "button", text: "Let in", "aria-label": `Let ${countryName(c.code)} in too`, onclick: () => openCountryRule([...codes, c.code], "#rule-more", true) });
-    if (r.only) return renderOnlyRule(r, { counted, takeOut, letIn, codes, all, there, modes, waf });
+    const spare = spareBox(r, codes, there);
+    if (r.only) return renderOnlyRule(r, { counted, takeOut, letIn, codes, all, there, modes, waf, spare });
     const table = counted(list, takeOut), rest = mapRows().filter((x) => /^[A-Z]{2}$/.test(x.code) && x.n > 0 && !codes.includes(x.code)), unit = mapOn().unit;
     const more = el("select", { id: "rule-more", "aria-label": "Put another country in the same rule" }, el("option", { value: "", text: "Another country in the same rule…" }), ...rest.slice(0, 100).map((x) => el("option", { value: x.code, text: `${x.name} (${fmtInt(x.n)})`, title: `${x.name}: ${fmtInt(x.n)} ${unit}` })));
     more.addEventListener("change", () => { if (more.value) openCountryRule([...codes, more.value], "#rule-more"); });
     const out = [el("p", { text: `It matches every request from ${all}${r.file ? ", and only counts: nobody is turned away until you change it" : ""}. The figures are what it would have matched in ${logName(r.table)}, ${rangeText(parseTs(r.from), parseTs(r.to))}, whatever the filters.` }), el("div", { class: "mini-wrap" }, table),
-      ...(rest.length && list.length < 50 ? [el("p", {}, more)] : [])];
+      ...(rest.length && list.length < 50 ? [el("p", {}, more)] : []), ...spare];
     out.unshift(modes);
 
     const warn = [], users = r.users, known = sum("known_good"), served = list.filter((c) => c.served).map((c) => countryName(c.code));
     if (served.length) warn.push(`${served.join(", ")} ${served.length === 1 ? "is one" : "are some"} of the countries you serve, by --countries.`);
     if (users) warn.push(`${plural(users, "user", "users")} your application's log names ${users === 1 ? "was" : "were"} in from ${one ? "there" : "these countries"} in this range: with a Block ${users === 1 ? "that one" : "they"} couldn't get in any more.`);
-    if (known) warn.push(`${plural(known, "address", "addresses")} ${there} ${known === 1 ? "is" : "are"} on your allowlist, or a known crawler's, and a rule doesn't leave ${known === 1 ? "it" : "them"} out: put it after one that lets ${known === 1 ? "that" : "those"} in.`);
+    if (known) warn.push(`${plural(known, "address", "addresses")} ${there} ${known === 1 ? "is" : "are"} on your allowlist, or a known crawler's, and would be caught too. ${spareHow(r)}`);
     warn.push(`It is for everybody ${there}, your own people on a trip too, and doesn't stop an attacker who uses a VPN or a cloud elsewhere. Block… on Suspicious clients, on the dashboard, is for the attackers' own addresses alone. local-athena changes nothing in ${r.file ? "AWS" : "Cloudflare"}: you add the rule.`);
     warn.push(...r.notes);
     $("bot-body").replaceChildren(...out, ...warn.map((text) => el("div", { class: "dlg-warn", text })), ...countryRuleSteps(r, waf));
@@ -8210,7 +8232,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   // renderOnlyRule is the dialog for a rule that lets in some countries, and
   // matches all others: first who it lets in, then whom it would turn away.
-  function renderOnlyRule(r, { counted, takeOut, letIn, codes, all, there, modes, waf }) {
+  function renderOnlyRule(r, { counted, takeOut, letIn, codes, all, there, modes, waf, spare }) {
     const m = r.matched, others = r.others, n = others.length + (r.others_more || 0), list = r.countries, away = m.requests, share = r.requests ? (100 * away) / r.requests : 0;
     const names = list.map((c) => el("li", {}, el("b", { text: countryName(c.code) }), el("span", { class: "muted", text: ` ${plural(c.requests, "request", "requests")}` }), ...(list.length > 1 ? [takeOut(c)] : [])));
     const more = el("select", { id: "rule-more", "aria-label": "Let in another country" }, el("option", { value: "", text: "Let in another country…" }), ...[...new Set(world ? [...world.land.keys(), ...world.dot.keys()] : mapRows().map((x) => x.code))].filter((c) => /^[A-Z]{2}$/.test(c)).filter((c) => !codes.includes(c)).map((c) => [countryName(c), c]).sort((x, y) => x[0].localeCompare(y[0])).map(([text, value]) => el("option", { value, text })));
@@ -8220,24 +8242,46 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("p", {}, el("b", { text: n ? `It would have matched ${fmtInt(away)} of ${fmtInt(r.requests)} requests (${share > 0 && share < 0.1 ? "<0.1" : share.toFixed(1)}%), from ${plural(n, "other country", "other countries")}. ` : "It would have matched nothing. " }), `That is in ${logName(r.table)}, ${rangeText(parseTs(r.from), parseTs(r.to))}, whatever the filters.`)];
     if (n) out.push(el("div", { class: "mini-wrap rule-others", tabindex: "0", role: "region", "aria-label": "The countries it would turn away" }, counted([...(n > 1 ? [{ ...m, code: "", total: "All together" }] : []), ...others], (c) => !c.total && letIn(c))));
     if (r.others_more) out.push(el("p", { class: "muted", text: `And ${plural(r.others_more, "country", "countries")} more, with fewer requests.` }));
+    out.push(...spare);
     const warn = [], served = others.filter((c) => c.served).map((c) => c.code);
     if (r.users) warn.push(`${plural(r.users, "user", "users")} your application's log names ${r.users === 1 ? "was" : "were"} in from elsewhere in this range: with a Block ${r.users === 1 ? "that one" : "they"} couldn't get in from there any more.`);
     if (served.length) warn.push(`${namesOf(served)} ${served.length === 1 ? "is" : "are"} among the countries you serve, by --countries, and not let in.`);
-    if (m.known_good) warn.push(`${plural(m.known_good, "address", "addresses")} elsewhere ${m.known_good === 1 ? "is" : "are"} on your allowlist, or a known crawler's, such as a search engine's, and a rule doesn't leave ${m.known_good === 1 ? "it" : "them"} out: put it after one that lets ${m.known_good === 1 ? "that" : "those"} in.`);
+    if (m.known_good) warn.push(`${plural(m.known_good, "address", "addresses")} elsewhere ${m.known_good === 1 ? "is" : "are"} on your allowlist, or a known crawler's, such as a search engine's, and would be caught too. ${spareHow(r)}`);
     warn.push(...r.notes, `It keeps out your own people on a trip too, and doesn't stop an attacker who uses a VPN or a cloud in a country you let in. local-athena changes nothing in ${r.file ? "AWS" : "Cloudflare"}: you add the rule.`);
     $("bot-body").replaceChildren(...out, ...warn.map((text) => el("div", { class: "dlg-warn", text })), ...countryRuleSteps(r, waf));
   }
 
+  // spareBox is the box for the rule to leave the addresses on the allowlist
+  // alone, where that has some and is one's own.
+  function spareBox(r, codes, there) {
+    const s = r.spare;
+    if (!s) return [];
+    const box = el("input", { type: "checkbox", id: "rule-spare" });
+    box.checked = s.on;
+    box.addEventListener("change", () => { ruleSpare = box.checked; openCountryRule(codes, "#rule-spare", r.only); });
+    const sent = s.requests ? `${plural(s.requests, "request", "requests")} from ${plural(s.addresses, "address", "addresses")} ${there} ${s.requests === 1 ? "is" : "are"} by those on it${s.on ? ", and not in the figures" : ""}.` : `None of them sent anything from ${there} in this range.`;
+    return [el("label", { class: "rule-spare" }, box, el("span", {}, el("b", { text: "Leave my known-good addresses alone" }), el("span", { class: "muted", text: ` Those on your allowlist: payment providers, uptime checks, partners. ${sent}` })))];
+  }
+  const spareHow = (r) => r.spare && !r.spare.on && r.spare.addresses ? "Tick the box above and the rule leaves those on the allowlist alone." : "Put them on the allowlist for the rule to leave them alone.";
+
+  // spareSteps are the lists of those addresses that the rule names, and how
+  // it gets to.
+  function spareSteps(r) {
+    const s = r.spare;
+    if (!s || !s.on || !s.files.length) return [];
+    return [el("h3", { class: "rule-part", text: "First, a list of your known-good addresses" }), ...stepsOf({ files: s.files, steps: s.steps, notes: [] }), el("h3", { class: "rule-part", text: "Then, the rule" })];
+  }
+
   // countryRuleSteps are the rule's text and what to do with it.
   function countryRuleSteps(r, waf) {
-    const out = [];
+    const out = spareSteps(r);
     if (r.file) {
       out.push(ruleText(r), el("ol", { class: "bot-steps" }, rulePaste(r.web_acls),
         el("li", {}, "After a day or so, pick the rule ", el("code", { text: r.name }), " on the AWS WAF dashboard, in What COUNT rules would block: those are the requests it would have turned away."),
         el("li", {}, "If nobody you want is among them, change its action in the console from Count to Block; or to Challenge, a check that people's browsers pass by themselves, for pages rather than an API's calls.")));
       if (!waf) out.push(el("p", { class: "muted", text: "Which country an address is in, AWS looks up in MaxMind's data, and these figures in the GeoIP data you have: for a few addresses the two say something else." }));
     } else {
-      out.push(el("div", { class: "dlg-cmds" }, el("pre", { class: "bot-rule", tabindex: "0", text: r.cloudflare }), el("div", { class: "bot-save" }, copyOf(r.cloudflare, "Copy the expression"))), el("ol", { class: "bot-steps" },
+      out.push(expressionText(r.cloudflare), el("ol", { class: "bot-steps" },
         el("li", {}, "In Cloudflare's dashboard, in the site's Security rules, make a custom rule and paste this as its expression."),
         el("li", {}, "Take the action Managed Challenge first: people get in when their browser passes a check. Block turns everybody away."),
         el("li", {}, "Once it blocks, look at Visitors who may be blocked by mistake, on the dashboard: that has the rules that turn away people who look like real visitors.")));
@@ -9777,7 +9821,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     tl.append(clientTimeline(d, box.clientWidth));
     box.append(tl);
     if ((d.users || []).length) box.append(clientUsers(d));
-    if ((d.fingerprints || []).length) box.append(clientPrints(d));
+    for (const t of new Set((d.fingerprints || []).map((p) => p.table))) box.append(clientPrints(d.fingerprints.filter((p) => p.table === t)));
 
     d.sources.forEach((s, k) => box.append(clientLog(d, s, k)));
   }
@@ -9881,13 +9925,13 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return el("p", serious ? { class: "trace-warn", role: "note" } : { class: "panel-hint" }, says.join(" ") + " ",
       el("a", { class: "btn ghost tiny", href: dashLink({ table: f.table, last: 0, from: f.from, to: f.to, filter: f.own ? {} : { client_ip: d.client } }), text: "On the dashboard", title: `The findings on ${f.by}'s dashboard` }));
   }
-  // clientPrints is the address's TLS fingerprints, and who else has them:
-  // named when they look like one bot at many addresses, or are few.
-  function clientPrints(d) {
-    const one = d.fingerprints.length === 1, f = d.fingerprints[0];
+  // clientPrints is the address's TLS fingerprints in one table, and who else
+  // has them: named when they look like one bot at many addresses, or are few.
+  function clientPrints(prints) {
+    const one = prints.length === 1, f = prints[0];
     const panel = tracePanel(one ? "TLS fingerprint" : "TLS fingerprints", `${f.table} · ${rangeText(parseTs(f.from), parseTs(f.to))}`);
     panel.append(el("p", { class: "panel-hint", text: "How its software opens a connection: the same for everyone with the same software, and it stays the same when a bot changes address." }));
-    for (const p of d.fingerprints) {
+    for (const p of prints) {
       const others = p.addresses - 1;
       const says = [`${plural(p.rows, "request", "requests")} of this address.`];
       if (p.looks_like) says.push(`It looks like a bot's (${p.looks_like}), which ${plural(p.addresses, "address", "addresses")} had, with ${plural(p.requests, "request", "requests")} in all: ${fmtInt(p.turned_away)} turned away, ${fmtInt(p.let_through)} let through.`);
@@ -10562,49 +10606,78 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     frame();
     legend.append(...mapLegend(rows, steps, on, mapData));
   }
-  // mapPanel is the map of an incident report: where the clients of the
-  // dashboard d were, in its range and with its filters, and the countries
-  // most of them were in. It is null for a log without their addresses, and
-  // without GeoIP data to say where those are.
-  async function mapPanel(d) {
+  // mapPanels are the maps of an incident report: where the clients of the
+  // dashboard d were, in its range and with its filters, and then where each
+  // kind of attack came from, if there was any; each with the countries most
+  // of it was from. There are none for a log without addresses of clients,
+  // and without GeoIP data to say where those are.
+  async function mapPanels(d) {
     const t = logTables().find((x) => x.table === d.table);
-    if (!t || !t.map) return null;
-    const MANY = 12, MOST = 30, iso = (s) => parseTs(s).toISOString(), filter = { ...d.filter }, picked = String(filter.country || "").toUpperCase();
-    const panel = { id: "map", wide: true, title: "Where the clients were", hint: "", empty: "", cols: [], rows: [], bars: -1, raw: [], sql: "", columns: [],
-      cell: (v) => (v == null ? NONE : typeof v === "number" ? fmtInt(v) : String(v)) };
-    let m, w = null;
-    try {
-      // Kept with the dashboard, for the next copy of its report.
-      m = await (d.mapAsked || (d.mapAsked = api("/api/map", { table: d.table, last: 0, from: iso(d.from), to: iso(d.to), filter: { ...filter, country: "" }, addresses: false,
-        compare: d.compare === "custom" ? iso(d.compare_from) : d.compare === "previous" ? "" : d.compare })));
-    } catch (e) {
-      d.mapAsked = null;
-      return { ...panel, empty: "The map failed: " + sentence(e.message) };
+    if (!t || !t.map) return [];
+    const iso = (s) => parseTs(s).toISOString(), filter = { ...d.filter };
+    // Kept with the dashboard, for the next copy of its report.
+    const asked = d.mapsAsked || (d.mapsAsked = {});
+    const ask = async (layer) => {
+      try {
+        return await (asked[layer] || (asked[layer] = api("/api/map", { table: d.table, layer, last: 0, from: iso(d.from), to: iso(d.to), filter: { ...filter, country: "" }, addresses: false,
+          compare: d.compare === "custom" ? iso(d.compare_from) : d.compare === "previous" ? "" : d.compare })));
+      } catch (e) {
+        asked[layer] = null;
+        return "The map failed: " + sentence(e.message);
+      }
+    };
+    const m = await ask("");
+    if (typeof m === "string") return [{ ...mapPanel(d), empty: m }];
+    const out = [], on = mapOn(m);
+    let w = null;
+    try { w = await outlines(); } catch { /* the tables have all of it */ }
+    if (m.countries && !on.missing && !on.other) out.push(mapPanel(d, m, on, w));
+    for (const l of m.layers.filter((x) => x.attack && !x.missing)) {
+      // One answer has the figures of every layer with its source.
+      const of = l.source === on.source ? m : await ask(l.id), p = mapPanel(d, of.countries ? of : null, l, w);
+      if (typeof of === "string") out.push({ ...p, empty: of });
+      else if (p.rows.length) out.push(p);
     }
-    const on = mapOn(m);
-    if (!m.countries || on.missing || on.other) return null;
-    try { w = drawWorld(await outlines()); } catch { /* the table has all of it */ }
-    const rows = mapRows(m, picked), seen = rows.filter((x) => x.n > 0), known = seen.filter((x) => x.code !== "-"), who = m.kind === "cloudwatch" ? "users" : (m.layers.find((l) => l.id === "clients") || {}).unit || "clients";
-    panel.title = `Where the ${who} were`;
+    // The outlines are in the report once, in the first map: the others use
+    // them from there.
+    const first = out.find((p) => p.figure);
+    if (first) {
+      const defs = svgEl("defs");
+      defs.append(svgEl("path", { id: REPORT_LAND, d: Object.values(w.land).map((l) => (l.d || "").replace(/^m/, "M")).join(""), "vector-effect": "non-scaling-stroke" }));
+      first.figure.querySelector(".world").prepend(defs);
+    }
+    return out;
+  }
+  const REPORT_LAND = "world-land";
+  // mapPanel is one of them: m's map of the layer on, and its countries.
+  function mapPanel(d, m = null, on = {}, w = null) {
+    const own = !on.attack, [MANY, MOST] = own ? [12, 30] : [8, 16], picked = on.other ? "" : String(d.filter.country || "").toUpperCase();
+    const panel = { id: own ? "map" : "map-" + on.id, wide: own, title: own ? "Where the clients were" : `Where the ${on.unit} ${on.id === "suspects" ? "were" : "came from"}`, hint: "", empty: "", cols: [], rows: [], bars: -1, raw: [], sql: "", columns: [],
+      cell: (v) => (v == null ? NONE : typeof v === "number" ? fmtInt(v) : String(v)) };
+    if (!m) return panel;
+    m = { ...m, layer: on.id };
+    const rows = mapRows(m, picked), seen = rows.filter((x) => x.n > 0), known = seen.filter((x) => x.code !== "-");
+    if (own) panel.title = `Where the ${m.kind === "cloudwatch" ? "users" : (m.layers.find((l) => l.id === "clients") || {}).unit || "clients"} were`;
     panel.sql = m.countries.sql;
     panel.empty = `No ${on.unit} in this range.`;
     if (!seen.length) return panel;
     if (w && known.length) {
-      const steps = mapSteps(known.map((x) => x.n));
-      w.svg.setAttribute("viewBox", `0 0 ${w.w} ${w.h}`);
-      shadeWorld(w, rows, steps, on, picked);
-      for (const x of known) for (const at of [w.land.get(x.code), w.dot.get(x.code)]) {
+      const steps = mapSteps(known.map((x) => x.n)), map = drawWorld({ ...w, land: Object.fromEntries(rows.filter((x) => w.land[x.code]).map((x) => [x.code, w.land[x.code]])) });
+      map.svg.setAttribute("viewBox", `0 0 ${w.w} ${w.h}`);
+      map.svg.prepend(svgEl("use", { href: "#" + REPORT_LAND, class: "land" }));
+      shadeWorld(map, rows, steps, on, picked);
+      for (const x of known) for (const at of [map.land.get(x.code), map.dot.get(x.code)]) {
         if (!at) continue;
         const says = svgEl("title");
         says.textContent = `${x.name}: ${fmtInt(x.n)} ${on.unit}`;
         at.append(says);
-        if (at.localName === "circle") at.setAttribute("r", "45");
+        if (at.localName === "circle") at.setAttribute("r", own ? "45" : "80");
       }
-      panel.figure = el("div", {}, el("div", { class: "map-box" }, w.svg), el("div", { class: "map-legend" }, ...mapLegend(rows, steps, on, m)));
+      panel.figure = el("div", {}, el("div", { class: "map-box" }, map.svg), el("div", { class: "map-legend" }, ...mapLegend(rows, steps, on, m)));
     }
     // The most, and those that are new or well up however few they have.
     const listed = rows.filter((x, i) => i < MANY || x.change || x.picked).slice(0, MOST), rest = seen.filter((x) => !listed.includes(x));
-    const compared = !m.uncompared && rows.some((x) => x.was != null), people = on.measure !== "clients" && rows.some((x) => x.clients != null);
+    const compared = !m.uncompared && rows.some((x) => x.was != null), people = on.measure !== "clients" && on.measure !== "suspects" && rows.some((x) => x.clients != null);
     const cols = [["country_name", "Country", (x) => x.name], [on.measure, on.name, (x) => x.n], ...(people ? [["clients", "Addresses", (x) => x.clients]] : []),
       ...(compared ? [["before", "Before", (x) => x.was], ["change", "Change", (x) => changeText(x)]] : [])];
     panel.columns = cols.map(([k]) => k);
@@ -10612,9 +10685,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     panel.raw = listed.map((x) => cols.map(([, , of]) => of(x)));
     panel.rows = panel.raw.map((r) => r.map(panel.cell));
     panel.bars = 1;
-    panel.hint = [picked ? `All countries, the filter's (${(rows.find((x) => x.picked) || { name: countryName(picked) }).name}) outlined.` : "", compared ? `Change: compared with ${compareName(m, true)}; new is none in it.` : logsNamed(m.uncompared || ""),
+    panel.hint = [on.other ? `From ${logName(on.table)}, over the same time.` + (Object.entries(d.filter).some(([k, v]) => v && k !== "source") ? ` The filters are about ${logName(d.table)}, and aren't used for it.` : "") : "",
+      picked ? `All countries, the filter's (${(rows.find((x) => x.picked) || { name: countryName(picked) }).name}) outlined.` : "", compared ? `Change: compared with ${compareName(m, true)}; new is none in it.` : logsNamed(m.uncompared || ""),
       rest.length ? `${rest.length} more ${rest.length === 1 ? "country" : "countries"} had ${fmtInt(rest.reduce((n, x) => n + x.n, 0))} ${on.unit}.` : "",
-      m.attribution ? `An address says where a network is, which for a VPN or a cloud isn't where the person is. ${m.attribution}.` : ""].filter(Boolean).join(" ");
+      own && m.attribution ? `An address says where a network is, which for a VPN or a cloud isn't where the person is. ${m.attribution}.` : ""].filter(Boolean).join(" ");
     return panel;
   }
 

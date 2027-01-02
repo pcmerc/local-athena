@@ -42,7 +42,10 @@ type Dash struct {
 	// request was written, and why (Severe, Ambiguous, …: request
 	// smuggling); "" if it doesn't say.
 	Desync, DesyncReason string
-	Labels               DashLabels
+	// Fingerprints are the columns with a client's TLS fingerprint, JA4 and
+	// JA3, as SQL's IN takes them; "" if the format doesn't log them.
+	Fingerprints string
+	Labels       DashLabels
 }
 
 // A Phase is one part of a request's time: its name, a short column name
