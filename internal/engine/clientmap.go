@@ -479,8 +479,11 @@ func (m *mapLook) look(ctx context.Context, l MapLayer, addresses bool) error {
 		return nil
 	}
 	name := "geo_country_name(any_value(ip))"
-	if s.own || m.e.placesNeed() != nil {
+	switch {
+	case m.e.placesNeed() != nil:
 		name = "NULL"
+	case s.own: // WAF has the code alone: GeoIP's name for it, where it puts one of them there too
+		name = "any_value(geo_country_name(ip)) FILTER (WHERE geo_country(ip) = place)"
 	}
 	var cols strings.Builder
 	for _, c := range s.measures {

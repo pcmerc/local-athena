@@ -671,6 +671,13 @@ span.when input:invalid { border-color: var(--danger); }
 .pop-note.error { color: var(--danger); }
 .events-list { list-style: none; margin: 0 0 8px; padding: 0; max-height: calc(220px * var(--ts)); overflow: auto; }
 #alerts-now { max-height: min(46vh, calc(460px * var(--ts))); }
+/* An alert's buttons are beside its name, and what it says is under both. */
+#alerts-now li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+#alerts-now span.what { display: contents; }
+#alerts-now details.what, #alerts-now span.what > .sub { grid-column: 1 / -1; }
+#alerts-now span.what > .sub { order: 1; }
+#alerts-now .silence-sel { grid-column: -2; }
+.events-list .sub code { font-size: .92em; }
 .events-list li { display: flex; align-items: baseline; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border); }
 .events-list li.none { color: var(--muted); border: 0; }
 .events-list time { font: calc(12px * var(--ts)) var(--mono); color: var(--muted); white-space: nowrap; }
@@ -1007,8 +1014,14 @@ body.sso-page { display: block; overflow: auto; }
 .rate-modes { width: fit-content; margin: 2px 16px 8px; }
 #seen-fixes + .mini-wrap, #seen-fixes + p + .mini-wrap { margin-top: 12px; }
 .seen-list { max-height: 46vh; overflow: auto; }
-.rate-modes button { padding: 5px 14px; font-size: calc(14px * var(--ts)); }
-.rate-modes button:focus-visible { outline-offset: -2px; }
+.rule-modes { width: fit-content; margin: 2px 0 10px; }
+:is(.rate-modes, .rule-modes) button { padding: 5px 14px; font-size: calc(14px * var(--ts)); }
+:is(.rate-modes, .rule-modes) button:focus-visible { outline-offset: -2px; }
+.rule-modes button:disabled { color: var(--muted); cursor: default; }
+.rule-in { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; padding: 0; list-style: none; }
+.rule-in li { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--r-2); }
+.rule-others { max-height: 24em; overflow: auto; }
+.rule-others tr.total td { font-weight: 600; }
 .rate-form .wide { width: calc(11em * var(--ts)); }
 #rate-body.loading { opacity: .55; transition: opacity .2s; }
 #rate-body .digest-ip { white-space: nowrap; }
@@ -1281,9 +1294,9 @@ h3 > .swatch { margin-right: 6px; vertical-align: baseline; }
    Shades of one colour, more of it standing out more from the page: darker
    in light colours and lighter in dark ones. Traffic is in the page's own
    colour, and what went wrong and attacks in that of the errors. */
-.dash, .peek { --mq0: light-dark(#eceef3, #262b36); --mq-line: light-dark(#ffffff, #171a21);
+.dash, .peek, .report { --mq0: light-dark(#eceef3, #262b36); --mq-line: light-dark(#ffffff, #171a21);
   --mq1: light-dark(#d3cdf8, #3b3670); --mq2: light-dark(#aea5f0, #544b9c); --mq3: light-dark(#877ae4, #7468ca); --mq4: light-dark(#5f50cb, #9d93f2); --mq5: light-dark(#392d92, #d0cbff); }
-.dash, .tip {
+.dash, .tip, .report {
   --bq1: light-dark(#f9d2d9, #58293a); --bq2: light-dark(#f0a3b1, #843b52); --bq3: light-dark(#de7086, #b4506b); --bq4: light-dark(#bd3a56, #e57790); --bq5: light-dark(#821a32, #ffbcc8); }
 .tip { --mq1: light-dark(#d3cdf8, #3b3670); --mq2: light-dark(#aea5f0, #544b9c); --mq3: light-dark(#877ae4, #7468ca); --mq4: light-dark(#5f50cb, #9d93f2); --mq5: light-dark(#392d92, #d0cbff); }
 #view-dashboard.on-map #dash-progress, #view-dashboard:not(.on-map) #map-progress { display: none; }

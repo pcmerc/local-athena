@@ -10,10 +10,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/maxmind/mmdbwriter/mmdbtype"
+
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/geoip/geoiptest"
 	"github.com/pcmerc/local-athena/internal/redact"
 	"github.com/pcmerc/local-athena/internal/sample"
 	"github.com/pcmerc/local-athena/internal/server"
@@ -26,9 +31,13 @@ func open(t *testing.T, dir string) (Page, engine.LoadStats) {
 	return page, st
 }
 
-func openEngine(t *testing.T, dir string) (*engine.Engine, Page, engine.LoadStats) {
+func openEngine(t *testing.T, dir string, with ...func(*engine.Options)) (*engine.Engine, Page, engine.LoadStats) {
 	t.Helper()
-	e, err := engine.Open(engine.Options{Source: dir, Redactor: redact.New(bytes.Repeat([]byte{7}, 32))})
+	o := engine.Options{Source: dir, Redactor: redact.New(bytes.Repeat([]byte{7}, 32))}
+	for _, f := range with {
+		f(&o)
+	}
+	e, err := engine.Open(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,13 +50,65 @@ func openEngine(t *testing.T, dir string) (*engine.Engine, Page, engine.LoadStat
 	return e, Page{Handler: s.Handler(), Token: s.Token, Origin: "http://127.0.0.1:8642"}, st
 }
 
-func samples(t *testing.T, format string, rows int) (Page, engine.LoadStats) {
+func samples(t *testing.T, format string, rows int, with ...func(*engine.Options)) (Page, engine.LoadStats) {
 	t.Helper()
 	dir := t.TempDir()
 	if _, err := sample.Write(dir, sample.Options{Days: 1, Rows: rows, FilesPerDay: 2, Seed: 3, Format: format}); err != nil {
 		t.Fatal(err)
 	}
-	return open(t, dir)
+	_, page, st := openEngine(t, dir, with...)
+	return page, st
+}
+
+// places is GeoIP data of four countries, which between them have every
+// public address.
+func places(t *testing.T) func(*engine.Options) {
+	t.Helper()
+	dir := t.TempDir()
+	geoiptest.Write(t, filepath.Join(dir, "country.mmdb"), "DBIP-Country-Lite", map[string]mmdbtype.Map{
+		"0.0.0.0/2":   geoiptest.Country("FR", "<b>France</b>"), // a name is text, whoever wrote the file
+		"64.0.0.0/2":  geoiptest.Country("US", "United States"),
+		"128.0.0.0/2": geoiptest.Country("BR", "Brazil"),
+		"192.0.0.0/3": geoiptest.Country("SG", "Singapore"), // small: a dot too
+	})
+	db, err := geoip.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return func(o *engine.Options) { o.GeoIP = db }
+}
+
+var (
+	mapList = regexp.MustCompile(`(?s)\n## (Where the \w+ were)\n(.*?)\n## `)
+	placed  = regexp.MustCompile("\n\\| Country \\| (.|\n)*\\| `(United States|Brazil|Singapore|<b>France</b>)` \\| ")
+	darkest = regexp.MustCompile(`class="land q q5[^>]*><title>[^<]+: [\d,]+ `)
+)
+
+// checkMap checks the map of where the clients were, in a page and in a
+// redacted report as Markdown, which has it too: it says no more than the
+// country. want: the log has their addresses. It says whether there was one,
+// as the samples of some logs have private addresses alone.
+func checkMap(t *testing.T, page, md *Report, want bool) bool {
+	t.Helper()
+	list := mapList.FindStringSubmatch(md.Text + "\n## ")
+	if (list != nil) != want {
+		t.Errorf("the map's table: %v, want %v", list != nil, want)
+	}
+	has := list != nil && placed.MatchString(list[2])
+	if strings.Contains(page.Text, `class="map-box"`) != has || strings.Contains(md.Text, "The charts and the map are in the HTML report.") != has {
+		t.Errorf("no map, or one of no country: %v", has)
+	}
+	if !has {
+		return false
+	}
+	if !strings.Contains(page.Text, "<h3>"+list[1]+"</h3>") || !darkest.MatchString(page.Text) {
+		t.Errorf("no %q, or no country in the darkest shade that says how many", list[1])
+	}
+	if strings.Contains(page.Text, "<b>France") || strings.Contains(strings.ReplaceAll(list[2], "`<b>France</b>`", ""), "<b>") {
+		t.Error("a country's name is markup")
+	}
+	return true
 }
 
 var (
@@ -91,8 +152,14 @@ func checkRedacted(t *testing.T, r *Report) {
 // Every table with a dashboard makes a report, plain and redacted: a page
 // change that needs more of a browser than dom.js has fails here.
 func TestMakeEveryTable(t *testing.T) {
-	page, st := samples(t, "all", 300)
+	page, st := samples(t, "all", 300, places(t))
 	n := 0
+	var maps atomic.Int32
+	t.Cleanup(func() { // after the parallel ones
+		if m := maps.Load(); m < 10 {
+			t.Errorf("%d reports with a map", m)
+		}
+	})
 	newest, err := engine.ParseTime(fmt.Sprint(st.MaxTime))
 	if err != nil {
 		t.Fatal(err)
@@ -116,8 +183,12 @@ func TestMakeEveryTable(t *testing.T) {
 			if !strings.Contains(r.Text, "Incident report: "+tbl.Table+",") || !strings.Contains(r.Text, "<svg") || len(r.Missing) > 0 {
 				t.Errorf("no title or charts, or missing %q", r.Missing)
 			}
+			html := r
 			if r, err = Make(t.Context(), page, Request{Table: tbl.Table, Redact: true, Markdown: true, Around: around, Window: 360}); err != nil {
 				t.Fatal(err)
+			}
+			if checkMap(t, html, r, tbl.Map) {
+				maps.Add(1)
 			}
 			if !strings.HasPrefix(r.Text, "# Incident report: ") || !strings.HasSuffix(r.Name, ".md") {
 				t.Errorf("Markdown: %s: %.60q", r.Name, r.Text)
@@ -160,6 +231,26 @@ func TestMakeSecurityLists(t *testing.T) {
 		if red {
 			checkRedacted(t, r)
 		}
+	}
+}
+
+// A filter's country doesn't leave the others out of the map, and is said to
+// be it. Without GeoIP data there is no map.
+func TestMakeMapOfOne(t *testing.T) {
+	page, _ := samples(t, "alb", 300, places(t))
+	r, err := Make(t.Context(), page, Request{Table: "alb_logs", Last: -1, Markdown: true, Filter: map[string]string{"country": "BR"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := mapList.FindStringSubmatch(r.Text); l == nil || !strings.Contains(l[2], "All countries, the filter's (Brazil) outlined.") || !strings.Contains(l[2], "| `United States` | ") {
+		t.Errorf("with a country picked: %q", l)
+	}
+	page, _ = samples(t, "alb", 300)
+	if r, err = Make(t.Context(), page, Request{Table: "alb_logs", Last: -1}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(r.Text, `class="map-box"`) || strings.Contains(r.Text, "Where the clients were") {
+		t.Error("a map without GeoIP data")
 	}
 }
 

@@ -198,11 +198,13 @@ type Options struct {
 	ClosedPath string
 	// BlockedPath is the JSON file the block list kept for the blocklist
 	// alert is in (sealed with EventsKey if set), "" for none, and Blocklist
-	// a file the list is taken from, whenever that changes. BlockedSealed:
-	// there is one, encrypted, that this run has no key for. See
-	// blockkept.go.
+	// a file the list is taken from, whenever that changes. CountryRule is a
+	// rule on countries kept next to it: those, or a file with one
+	// (countrykept.go). BlockedSealed: there is one, encrypted, that this run
+	// has no key for. See blockkept.go.
 	BlockedPath   string
 	Blocklist     string
+	CountryRule   string
 	BlockedSealed bool
 	// SLOs are objectives the dashboard shows the error budget of; for
 	// alerts on them, add BurnRules(SLOs) to Alerts.
@@ -403,6 +405,11 @@ type Engine struct {
 	uiEventsErr   string
 	viewMu        sync.Mutex // one events view update at a time
 
+	// seenUsers is who the application's log named at each address
+	// (countrykept.go).
+	seenMu    sync.Mutex
+	seenUsers *usersSeen
+
 	usualMu sync.Mutex
 	usualBy map[string]*usualCountries // by table and window (newcountries.go)
 
@@ -422,14 +429,13 @@ type Engine struct {
 	closedWas      []Closing   // those of a plain file left as it is (takePlain)
 
 	// blocked is the block list that is kept (blockkept.go), or nil.
-	blockedMu      sync.Mutex // guards those below
-	blocked        *keptList
-	blockedErr     string      // why the file of it can't be read
-	blockedStamp   os.FileInfo // of that file when it was last read, nil for none
-	blockSource    os.FileInfo // of the file Blocklist names, as it was read
-	blockSourceErr string      // why that can't be read, and since when
-	blockSourceBad time.Time
-	blockUnread    int // how much of it looks like an address and isn't one
+	blockedMu    sync.Mutex // guards those below
+	blocked      *keptList
+	blockedErr   string      // why the file of it can't be read
+	blockedStamp os.FileInfo // of that file when it was last read, nil for none
+	blockFrom    blockSource // the file Blocklist names
+	ruleFrom     blockSource // and CountryRule's
+	blockUnread  int         // how much of it looks like an address and isn't one
 
 	partMu    sync.Mutex                  // guards the two below
 	partsIn   map[partKey]map[string]bool // the tables with a part of the logs in them, see partIn
@@ -647,7 +653,7 @@ func openEngine(opts Options) (*Engine, error) {
 	e.takePlain(time.Now())
 	if err := e.loadBlocked(time.Now()); err != nil {
 		e.db.Close()
-		return nil, fmt.Errorf("--blocklist: %w", err)
+		return nil, err
 	}
 	return e, nil
 }

@@ -91,7 +91,7 @@ func (d *Digest) redact(rd *redact.Redactor) {
 		found(b.Found)
 		b.Error = rd.Text(b.Error)
 	}
-	for _, f := range []**DigestFound{&d.CameBack, &d.GotIn} {
+	for _, f := range []**DigestFound{&d.CameBack, &d.GotIn, &d.CountriesIn, &d.TurnedAway} {
 		if *f != nil {
 			x := []DigestFound{**f}
 			found(x)

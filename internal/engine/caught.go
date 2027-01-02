@@ -33,6 +33,8 @@ import (
 //	repeat       a client flagged on earlier days that is back (offenders.go)
 //	cameback     an address you reported that attacked again (cameback.go)
 //	blocklist    an address on your block list that gets in (blockkept.go)
+//	blockedcountries a country your rule blocks that gets in, and
+//	turnedaway   a user of yours that it turned away (countrykept.go)
 //	countries    a country you don't serve that was given something, and
 //	countries:logins, one that someone logged in from (traps.go)
 //	newcountries a country that is new or well up (newcountries.go)
@@ -220,7 +222,7 @@ func (r AlertRule) setting(opts *Options, hide *hidepaths.Rules) error {
 		}
 	case "cameback":
 		return opts.reportedNeed(hide)
-	case "blocklist":
+	case "blocklist", "blockedcountries", "turnedaway":
 		return opts.blockedNeed(hide)
 	case "countries", "countries:logins":
 		return countriesNeed(opts.Countries, hide, opts.GeoIP)
@@ -248,7 +250,7 @@ const (
 	caughtLimit  = 1000 // how many one check reads
 )
 
-var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|mistaken|repeat|cameback|blocklist|newcountries|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|mistaken|repeat|cameback|blocklist|blockedcountries|turnedaway|newcountries|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func parseCaughtRule(s string) (AlertRule, bool, error) {
 	m := caughtRe.FindStringSubmatch(s)

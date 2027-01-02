@@ -259,7 +259,9 @@ type (
 		RateBasedStatement  *wafRate        `json:",omitempty"`
 		OrStatement         *wafOrStatement `json:",omitempty"`
 		GeoMatchStatement   *wafGeoMatch    `json:",omitempty"`
+		NotStatement        *wafNot         `json:",omitempty"`
 	}
+	wafNot         struct{ Statement wafStatement }
 	wafOrStatement struct{ Statements []wafStatement }
 	wafGeoMatch    struct{ CountryCodes []string }
 	wafByteMatch   struct {

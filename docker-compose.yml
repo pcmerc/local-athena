@@ -60,7 +60,9 @@
 #                 more than before; with a GeoIP database, below), repeat (a client flagged on
 #                 earlier days that is back), cameback (an address you reported to its network that attacks
 #                 again), blocklist (an address on your block list that still gets in; with BLOCKLIST,
-#                 or the list Check a block… on the dashboard keeps), cloudtrail newplaces (an account used from a country or network
+#                 or the list Check a block… on the dashboard keeps), blockedcountries (a country your
+#                 rule blocks that still gets in) and turnedaway (one of your users whom it may have turned
+#                 away; both with COUNTRY_RULE, or the rule Check a block… keeps), cloudtrail newplaces (an account used from a country or network
 #                 it never was before; with one too), cloudwatch guessing and cloudwatch guessed (many
 #                 logins of an application's users that failed, and one that worked after them), cloudwatch travel (one of
 #                 its users in two distant places; with a GeoIP database too), guardduty findings (what Amazon GuardDuty found,
@@ -120,6 +122,9 @@
 #                 blocklist alert and the digest, which tell when an address on it still gets in; the
 #                 digest also says which can come off. It is read again when it changes (see "When a
 #                 blocked address gets in" in the README)
+#   COUNTRY_RULE  the countries a rule of yours blocks (BR,VN), or "only US,CA" for one that lets in no
+#                 others, for the blockedcountries and turnedaway alerts and the digest (see "When a
+#                 blocked country gets in" in the README). With COUNTRIES's database
 #
 # Shared with your team, over HTTPS, each with a link or a sign-in of their
 # own (see "Team mode" in the README):
@@ -184,6 +189,7 @@ services:
       LOCAL_ATHENA_SINCE: ${SINCE:-}
       LOCAL_ATHENA_TRAP_PATHS: ${TRAP_PATHS:-}
       LOCAL_ATHENA_BLOCKLIST: ${BLOCKLIST:+/config/blocklist.txt}
+      LOCAL_ATHENA_COUNTRY_RULE: ${COUNTRY_RULE:-}
       LOCAL_ATHENA_COUNTRIES: ${COUNTRIES:-}
       LOCAL_ATHENA_FOLLOW: ${FOLLOW:-}
       LOCAL_ATHENA_FOLLOW_EVERY: ${FOLLOW_EVERY:-}

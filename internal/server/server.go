@@ -864,39 +864,67 @@ func (s *Server) blockCheck(r *http.Request) (any, error) {
 	return s.throughAll(r, func(ctx context.Context) (any, error) { return s.Engine.BlockCheck(ctx, req) })
 }
 
-// blockKept sums up the block list that is kept for the blocklist alert.
+// blockKept sums up the block list that is kept for the blocklist alert, and
+// the rule on countries kept for those on that.
 func (s *Server) blockKept(*http.Request) (any, error) {
-	k, err := s.Engine.KeptBlocklist()
-	if err != nil {
-		return map[string]any{"kept": nil, "problem": err.Error()}, nil
+	out := map[string]any{"kept": nil, "rule": nil}
+	if k, err := s.Engine.KeptBlocklist(); err != nil {
+		out["problem"] = err.Error()
+	} else {
+		out["kept"] = k
 	}
-	return map[string]any{"kept": k}, nil
+	if r, err := s.Engine.KeptCountryRule(); err != nil {
+		out["rule_problem"] = err.Error()
+	} else {
+		out["rule"] = r
+	}
+	return out, nil
 }
 
-// blockKeep keeps a block list for the alert, in place of the one there was.
-// Only the owner can.
+// blockKeep keeps a block list for the alert, or a rule on countries, in place
+// of the one there was. Only the owner can.
 func (s *Server) blockKeep(r *http.Request) (any, error) {
 	var req engine.BlockCheckRequest
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	k, err := s.Engine.KeepBlocklist(r.Context(), req)
-	if err != nil {
+	unread := 0
+	if engine.IsCountryRule(req.List) {
+		if _, err := s.Engine.KeepCountryRule(r.Context(), req); err != nil {
+			return nil, keptError(err)
+		}
+	} else if k, err := s.Engine.KeepBlocklist(r.Context(), req); err != nil {
 		return nil, keptError(err)
+	} else if k != nil {
+		unread = k.Unread
 	}
-	return map[string]any{"kept": k}, nil
+	out, err := s.blockKept(r)
+	if k, _ := out.(map[string]any)["kept"].(*engine.BlockKept); k != nil && unread > 0 {
+		k.Unread = unread
+	}
+	return out, err
 }
 
-// blockForget keeps none any more.
-func (s *Server) blockForget(*http.Request) (any, error) {
-	if err := s.Engine.ForgetBlocklist(); err != nil {
+// blockForget keeps none any more: no list, or with countries no rule on them.
+func (s *Server) blockForget(r *http.Request) (any, error) {
+	var req struct {
+		Countries bool `json:"countries"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, err
+	}
+	forget := s.Engine.ForgetBlocklist
+	if req.Countries {
+		forget = s.Engine.ForgetCountryRule
+	}
+	if err := forget(); err != nil {
 		return nil, keptError(err)
 	}
-	return map[string]any{"kept": nil}, nil
+	return s.blockKept(r)
 }
 
 func keptError(err error) error {
-	if errors.Is(err, engine.ErrBlockedFromFile) {
+	if errors.Is(err, engine.ErrBlockedFromFile) || errors.Is(err, engine.ErrRuleFromFlag) {
 		return &apiError{http.StatusConflict, err.Error(), "blocklist"}
 	}
 	return err

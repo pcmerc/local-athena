@@ -1192,10 +1192,10 @@ HAVING max(probes) >= {min} OR sum(tools) > 0 OR sum(claims) > 0`)
 // windowsOf reads the windows of w from start that a query finds something
 // in: it counts them from {origin}, in {w}, both microseconds, over
 // [{from}, {to}) of {t}.
-func (b *btRun) windowsOf(ctx context.Context, q string, start time.Time, w time.Duration) (map[int64]bool, error) {
+func (b *btRun) windowsOf(ctx context.Context, q string, start time.Time, w time.Duration, args ...any) (map[int64]bool, error) {
 	q = strings.NewReplacer("{t}", b.t.name, "{from}", tsLiteral(start), "{to}", tsLiteral(b.to),
 		"{origin}", strconv.FormatInt(start.UnixMicro(), 10), "{w}", strconv.FormatInt(w.Microseconds(), 10)).Replace(q)
-	rows, err := b.e.db.QueryContext(ctx, q)
+	rows, err := b.e.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

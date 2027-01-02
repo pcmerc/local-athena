@@ -41,8 +41,10 @@ type BlockCheckRequest struct {
 	Last int    `json:"last"`
 	From string `json:"from"`
 	To   string `json:"to"`
-	// Kept: the list is the one that is kept (blockkept.go), not List.
-	Kept bool `json:"kept"`
+	// Kept: the list is the one that is kept (blockkept.go), not List, or with
+	// Countries the rule on those (countrykept.go).
+	Kept      bool `json:"kept"`
+	Countries bool `json:"countries"`
 }
 
 // What became of an address on a block list.
@@ -61,6 +63,9 @@ type BlockCheck struct {
 	Kind string `json:"kind,omitempty"`
 	// Countries: it is a rule on those, and Addresses has their codes.
 	Countries bool `json:"countries,omitempty"`
+	// Only are those a rule lets in that blocks all others: Addresses are then
+	// what the logs have of the others.
+	Only []string `json:"only,omitempty"`
 	// Addresses are what is on it, those that get through first.
 	Addresses []CheckedAddress `json:"addresses"`
 	Through   int              `json:"through"`
@@ -452,19 +457,20 @@ func later(a, b time.Time) time.Time {
 
 // BlockCheck says which addresses on a block list still get through.
 func (e *Engine) BlockCheck(ctx context.Context, req BlockCheckRequest) (*BlockCheck, error) {
-	list, err := e.listOf(req)
-	countries := errors.Is(err, ErrCountryList)
-	if err != nil && !countries {
+	c, err := e.countriesOf(req)
+	if err != nil {
 		return nil, err
+	}
+	var list *blockedList
+	if c == nil {
+		if list, err = e.listOf(req); err != nil {
+			return nil, err
+		}
 	}
 	if e.hide.Load().Addresses() {
 		return nil, errUnblockHidden
 	}
-	if countries {
-		c, err := parseCountryRule(req.List)
-		if err != nil {
-			return nil, err
-		}
+	if c != nil {
 		b, err := e.countryCheck(ctx, req, c)
 		if err != nil && ctx.Err() != nil {
 			return nil, ErrCancelled

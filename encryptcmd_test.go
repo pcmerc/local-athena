@@ -279,7 +279,7 @@ func TestTakenLines(t *testing.T) {
 	if len(l) != 2 || !strings.Contains(l[0], "2 events and 1 silence") || l[1] != "warning: x stays" {
 		t.Errorf("%q", l)
 	}
-	if l := takenLines(engine.TakenOver{Blocked: 7}); len(l) != 1 || !strings.Contains(l[0], "the block list that is watched") {
+	if l := takenLines(engine.TakenOver{Blocked: 7}); len(l) != 1 || !strings.Contains(l[0], "the block list or country rule that is watched") {
 		t.Errorf("%q", l)
 	}
 	l = takenLines(engine.TakenOver{Events: 2, Silences: 1, Closed: 3})

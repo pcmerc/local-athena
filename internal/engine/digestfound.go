@@ -36,6 +36,7 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 	}
 	e.addCameBack(sctx, d)
 	e.addBlocked(sctx, d)
+	e.addRule(sctx, d)
 	told := map[string]bool{}
 	for _, t := range e.tablesNow() {
 		for i := range d.Tables {
@@ -58,7 +59,7 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 // and the known-bad addresses have lines of their own; what lacks a
 // setting or a list isn't looked for. Reported addresses that attacked again,
 // and blocked ones that got in, are told of once for all the tables
-// (addCameBack, addBlocked). told is what the tables before this one had of the
+// (addCameBack, addBlocked, addRule). told is what the tables before this one had of the
 // rules that tell of a thing once.
 func (e *Engine) foundIn(ctx context.Context, t *tableSet, from, to time.Time, told map[string]bool) (out []DigestFound) {
 	for _, s := range securityRules {
