@@ -1021,6 +1021,7 @@ body.sso-page { display: block; overflow: auto; }
 .dlg-pick:has(input:disabled) { cursor: default; }
 .dlg-scope select { max-width: 100%; }
 .check-list { max-height: 24em; }
+.check-list.tall { max-height: min(36em, 75vh); } /* a few countries, in several places each */
 .wide-rows table { min-width: 46em; } /* scrolls sideways on a phone */
 .wide-rows .ip { white-space: nowrap; }
 #check-body .bad { color: var(--danger); font-weight: 600; }

@@ -104,24 +104,37 @@ func (e *Engine) countryRuleTable(t *tableSet) *tableSet {
 	return waf
 }
 
-// CountryRule makes a rule that counts the requests from the countries asked
-// for, and says what it would have matched.
-func (e *Engine) CountryRule(ctx context.Context, req CountryRuleRequest) (*CountryRule, error) {
-	r := &CountryRule{Countries: []RuleCountry{}, WebACLs: []BotRuleACL{}, Notes: []string{}}
-	for _, c := range req.Countries {
-		c = strings.ToUpper(strings.TrimSpace(c))
-		if len(c) != 2 || !strings.Contains(wafCountries, " "+c+" ") {
+// RuleCountries are the codes asked for, each once, as a rule takes them.
+func RuleCountries(asked []string) (codes []string, err error) {
+	for _, c := range asked {
+		if c = strings.ToUpper(strings.TrimSpace(c)); c == "UK" {
+			return nil, errors.New(`country "UK": the United Kingdom's code is GB`)
+		} else if !isCountry(c) {
 			return nil, fmt.Errorf("%q is not a country AWS WAF has a code for: use two letters, such as BR", c)
 		}
-		if !slices.ContainsFunc(r.Countries, func(x RuleCountry) bool { return x.Code == c }) {
-			r.Countries = append(r.Countries, RuleCountry{Code: c, Served: slices.Contains(e.opts.Countries, c)})
+		if !slices.Contains(codes, c) {
+			codes = append(codes, c)
 		}
 	}
-	switch n := len(r.Countries); {
+	switch n := len(codes); {
 	case n == 0:
 		return nil, errors.New("pick a country to have a rule for it")
 	case n > maxCountryRule:
 		return nil, fmt.Errorf("a rule takes %d countries at most", maxCountryRule)
+	}
+	return codes, nil
+}
+
+// CountryRule makes a rule that counts the requests from the countries asked
+// for, and says what it would have matched.
+func (e *Engine) CountryRule(ctx context.Context, req CountryRuleRequest) (*CountryRule, error) {
+	r := &CountryRule{Countries: []RuleCountry{}, WebACLs: []BotRuleACL{}, Notes: []string{}}
+	picked, err := RuleCountries(req.Countries)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range picked {
+		r.Countries = append(r.Countries, RuleCountry{Code: c, Served: slices.Contains(e.opts.Countries, c)})
 	}
 	if t := e.tableNamed(cmp.Or(req.Table, e.Table())); t != nil {
 		if t = e.countryRuleTable(t); t == nil {

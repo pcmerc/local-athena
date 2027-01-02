@@ -403,6 +403,9 @@ type Engine struct {
 	uiEventsErr   string
 	viewMu        sync.Mutex // one events view update at a time
 
+	usualMu sync.Mutex
+	usualBy map[string]*usualCountries // by table and window (newcountries.go)
+
 	alertMu      sync.Mutex // guards the five below
 	alertState   map[string]*alertState
 	alertTables  []string

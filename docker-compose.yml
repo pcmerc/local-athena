@@ -56,11 +56,12 @@
 #                 visitors away, for the logs there are; security,-bulk leaves one out).
 #                 One by one those are walking (a client that opens one patient or document after another),
 #                 exposed (a /.env or the like that was answered),
-#                 traps (with TRAP_PATHS), countries:logins (with COUNTRIES), repeat (a client flagged on
+#                 traps (with TRAP_PATHS), countries:logins (with COUNTRIES), newcountries (a country that is new or sends far
+#                 more than before; with a GeoIP database, below), repeat (a client flagged on
 #                 earlier days that is back), cameback (an address you reported to its network that attacks
 #                 again), blocklist (an address on your block list that still gets in; with BLOCKLIST,
 #                 or the list Check a block… on the dashboard keeps), cloudtrail newplaces (an account used from a country or network
-#                 it never was before; with a GeoIP database, below), cloudwatch guessing and cloudwatch guessed (many
+#                 it never was before; with one too), cloudwatch guessing and cloudwatch guessed (many
 #                 logins of an application's users that failed, and one that worked after them), cloudwatch travel (one of
 #                 its users in two distant places; with a GeoIP database too), guardduty findings (what Amazon GuardDuty found,
 #                 of medium severity and above, given its findings in S3), securityhub findings (the same for AWS

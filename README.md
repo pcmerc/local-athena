@@ -499,6 +499,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `blocklist` | an address on a [block list you have](#when-a-blocked-address-gets-in) still gets in, in the newest hour of any of the logs that can tell |
 | `countries` | a country you [don't serve](#unexpected-countries) (`--countries`) is answered 2xx, in the newest hour |
 | `countries:logins` | someone logs in from a country you don't serve, in the newest hour |
+| `newcountries` | [a country sends requests for the first time, or far more than it did](#an-alert-on-a-country), in the newest hour (`waf newcountries` and `nlb newcountries` for those logs alone) |
 | `newpaths` | a path that no earlier log line went to is answered (2xx or 3xx from a target) in the newest 15 minutes of logs (`newpaths/1h` for an hour) |
 | `unhidden` | [what looks like personal data](#an-alert-on-personal-data), a patient's say, and isn't [hidden](#hidden-paths) turns up in the newest 15 minutes of any of the logs (`unhidden/1h` for an hour) |
 | `cost>2/h` | a load balancer, distribution, transit gateway or other line of the [cost estimate](#what-the-traffic-cost-on-aws) is over $2 an hour over the newest hour of logs (`cost>2/h/30m` for 30 minutes) |
@@ -559,7 +560,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
 - `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`,
-  `groups`, `smuggling`, `mistaken`, `repeat`, `cameback`, `blocklist` and `countries` work the same way: each tells
+  `groups`, `smuggling`, `mistaken`, `repeat`, `cameback`, `blocklist`, `countries` and `newcountries` work the same way: each tells
   once of a client (or a path, a group, a rule, a country), names the first three, and
   counts it as new again after a day without it. Give another window after a
   slash (`walking/6h`, `exposed/1h`). A scanner is news every day; these say
@@ -647,13 +648,14 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 
 | Logs | Rules it turns on |
 |---|---|
-| HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins` |
+| HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins`, `newcountries` |
 | Every log a [report](#reporting-a-client-to-its-network) is made from | `cameback` |
 | Every log that shows [whether a block works](#checking-that-a-block-works) | `blocklist` |
 | Cloudflare | `mistaken` too |
-| AWS WAF | `waf rotating`, `waf mistaken` |
+| AWS WAF | `waf rotating`, `waf mistaken`, `newcountries` |
+| Network Load Balancer | `newcountries` |
 | CloudTrail | `cloudtrail findings`, `cloudtrail newplaces` |
-| CloudWatch Logs | `cloudwatch guessing`, `cloudwatch guessed`, `cloudwatch travel` |
+| CloudWatch Logs | `cloudwatch guessing`, `cloudwatch guessed`, `cloudwatch travel`, `cloudwatch newcountries` |
 | Amazon GuardDuty | `guardduty findings` |
 | AWS Security Hub | `securityhub findings` |
 | VPC, Transit Gateway and Network Firewall | `vpc scans` and `vpc knownbad>0`, and the same for `tgw` and `netfw` |
@@ -665,7 +667,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 - **Change one** by giving it as well: `security,walking/6h,vpc scans:inside`
   uses those in place of its own `walking` and `vpc scans`.
 - Some need a setting or a list: `traps` your [`--trap-paths`](#trap-paths),
-  `countries` your [`--countries`](#unexpected-countries), `newplaces` and `travel` a
+  `countries` your [`--countries`](#unexpected-countries), `newplaces`, `travel` and `newcountries` a
   [GeoIP database](#where-clients-are-geoip), `knownbad` the
   [known-bad lists](#known-bad-addresses-and-tor-exits), `repeat` a record
   that `--lazy` doesn't keep, and `cameback` and `blocklist` addresses that aren't
@@ -702,13 +704,13 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 | `cloudtrail` | `findings`, `newplaces` and `newplaces:countries` ([someone calls AWS from where they never did](#aws-accounts-used-from-a-new-place)), `denied`, `failed`, `changes`, `root` (calls by the root user), `signins` (failed console sign-ins), `calls` |
 | `guardduty` | `findings` (each new one, of medium severity and above), `high` (high or critical), `medium` and `low` (how many there are of that severity) |
 | `securityhub` | `findings` (each new one worth telling of, as below), `high` (high or critical), `medium` and `low`, and, by kind, `threats`, `sensitive` (sensitive data in S3 files), `exposures`, `vulnerabilities` and `failed` (checks) |
-| `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events`, and of [its users' logins](#logins-in-your-applications-log): `guessing` (many that failed), `guessed` (one that worked after them) and `travel` (one user in two distant places) |
-| `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `rotating` ([a bot that changes its address](#bots-that-change-address)), `mistaken` ([a rule that turns away people who look like real visitors](#blocked-by-mistake)), `requests` |
+| `cloudwatch` | `newerrors`, `errors`, `warnings`, `timeouts` and `crashes` (Lambda), `p50`, `p95`, `p99` (Lambda's duration), `events`, and of [its users' logins](#logins-in-your-applications-log): `guessing` (many that failed), `guessed` (one that worked after them), `travel` (one user in two distant places) and `newcountries` ([somebody is in from a country](#an-alert-on-a-country) nobody was in from before) |
+| `waf` | `blocked`, `challenged`, `counted` (matched a COUNT rule), `rotating` ([a bot that changes its address](#bots-that-change-address)), `mistaken` ([a rule that turns away people who look like real visitors](#blocked-by-mistake)), `newcountries` ([a country that is new or well up](#an-alert-on-a-country)), `requests` |
 | `vpc` | `rejected`, `knownbad` (connections your side opened to a [known-bad address](#your-servers-and-known-bad-addresses)), `scans` ([somebody looks for open ports](#port-scans)) and `scans:inside` (a server of yours does), `flows` |
 | `tgw` | `lost` (flows that lost packets), `noroute` and `blackhole` (those lost for a route that is missing or leads nowhere), `knownbad`, `scans` and `scans:inside`, `flows` |
 | `netfw` | `alerts`, `blocked`, `knownbad`, `scans` and `scans:inside`, `events` |
 | `resolver` | `nxdomain`, `servfail`, `blocked` (by DNS Firewall), `knownbad` (names that resolved to a known-bad address), `tunnels` ([data sent out in DNS lookups](#data-in-dns)), `queries` |
-| `nlb` | `failed` (TLS handshakes), `alerts` (TLS alerts), `connections` |
+| `nlb` | `failed` (TLS handshakes), `alerts` (TLS alerts), `newcountries` (as for `waf`), `connections` |
 | `alb-conn` | `failed` (TLS handshakes), `oldtls` (TLS 1.0 and 1.1), `p50`, `p95`, `p99` (the TLS handshake's time), `connections` |
 | `alb-health` | `failed` (health checks), `timeouts` (those with no answer in time), `p50`, `p95`, `p99` (how long the checks that passed took), `checks` |
 | each of them | `anomaly` (but for `guardduty` and `securityhub`, which themselves tell what is out of the ordinary), `stale` |
@@ -765,12 +767,12 @@ local-athena 's3://my-bucket/AWSLogs/123456789012/CloudTrail/' 'cloudwatch:/aws/
 - All of these look back an hour (`cloudtrail findings/24h` for longer), and always
   to an hour before the last check, so a file that comes late, or a laptop
   that slept, doesn't hide one. So does `cloudtrail newplaces`.
-- `scans`, `tunnels`, `rotating`, `mistaken`, `newplaces`, `guessing`, `guessed` and `travel`
-  need no threshold: each tells once of an address, a domain, a bot, a WAF rule, a user, or
+- `scans`, `tunnels`, `rotating`, `mistaken`, `newplaces`, `guessing`, `guessed`, `travel` and `newcountries`
+  need no threshold: each tells once of an address, a domain, a bot, a WAF rule, a user, a country, or
   somebody and the place they called from, over the newest hour (six for `mistaken`;
   `vpc scans/6h` for longer), and counts it as new again after a day without it. Your
   [allowlist](#known-good-clients-allowlist) covers addresses in `scans`, `rotating`,
-  `newplaces`, `guessing`, `guessed` and `travel`.
+  `newplaces`, `guessing`, `guessed`, `travel` and `newcountries`.
 - A rule for logs that aren't loaded isn't watched, and local-athena says
   so at the start.
 - One function, load balancer or tag alone: see
@@ -1298,8 +1300,8 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   [security checks](#all-the-security-alerts-at-once) found over the day, a line
   for each that found something: the first three, and how many more. For
   HTTP logs that is what got through, records walked, bulk downloads, trap
-  paths, steady bots, groups, smuggling, unexpected countries and who came
-  back; for the others port scans, data in DNS, bots that change address and
+  paths, steady bots, groups, smuggling, unexpected countries, countries that are
+  new or well up and who came back; for the others port scans, data in DNS, bots that change address and
   AWS accounts used from a new place. It has them whether or not you have
   alerts on them, and also the ones you leave out of `security`. They go by
   the whole day, as the panels do with the day picked, so they can have more
@@ -3844,6 +3846,38 @@ in between, that isn't where the person is. There are no cities on the map,
 because GeoIP is often wrong about those. The borders are those of the country codes
 GeoIP data goes by (ISO 3166), no opinion on them.
 
+<a id="an-alert-on-a-country"></a>**An alert on a country.** The map marks a country that is new or well up when you
+look at it. The alert `newcountries` tells you when you don't, and takes no list of the
+countries you serve:
+
+```bash
+local-athena ./logs --follow --alert 'newcountries,cloudwatch newcountries'
+```
+
+```text
+Alert newcountries: 2 countries new or well up: Vietnam (1,204 requests from 38 addresses, 1,180 answered with an error; none in the 7 days before), Brazil (507 requests from 76 addresses; at most 41 in an hour of the 7 days before), in the newest 1 h of logs in alb_logs
+Alert cloudwatch newcountries: 1 country new or well up: Brazil (1 user in from there; nobody in the 30 days before), in the newest 1 h of logs in cloudwatch_logs
+```
+
+<img src="docs/images/alert-country.png" width="540" alt="The alert list under the Live badge: newcountries on alb_logs fires because of India, with 95 requests from 9 addresses and none in the 3 days before, and its Map… button opens the map">
+
+- `newcountries` is about requests, in HTTP logs and AWS WAF's, and a Network Load Balancer's
+  connections. A country is told of when the newest hour had at least 50 more than any hour of the
+  7 days before, and three times as many, from three addresses or more. When your traffic grew
+  everywhere, it has to have grown three times as much as the rest did. Two logs that have the same
+  requests, a load balancer's and WAF's, tell of a country once.
+- `cloudwatch newcountries` is about the users [your application's log](#logins-in-your-applications-log)
+  says were in. Those are few, so one is enough from a country that nobody was in from in the
+  30 days before; from others it takes three more than on any hour before, and three times as
+  many. It never says who it was.
+- It needs a [GeoIP database](#where-clients-are-geoip), and a day of logs before the hour it
+  looks at: with `--since 7d` it knows what a week is like. Known crawlers and the addresses on
+  your [allowlist](#known-good-clients-allowlist) don't count. `newcountries/6h` looks at six hours
+  at a time, and compares them with six.
+- `security` has both, the [daily digest](#daily-digest) has a line for them, and the alert's link
+  and its **Map…** under the **Live** badge open the map over that hour.
+  [`backtest`](#testing-a-rule-against-the-logs) says how often it would have told you of one.
+
 Attackers in the [sample logs](#try-it-without-aws) have addresses set aside for
 documentation, which are in no country, so they are all under *Private or unknown*;
 **Blocked by the WAF** has countries, as WAF's log names one itself.
@@ -4194,7 +4228,8 @@ of yours.
 
 Three [alert rules](#alerts) tell of the same as it happens: `cloudwatch guessing` of each
 attacker, `cloudwatch guessed` of those who got in, and `cloudwatch travel` of each user in two
-places. `security` has all three, and the [daily digest](#daily-digest) has a line for each.
+places. A fourth, `cloudwatch newcountries`, tells of [a country nobody was in from
+before](#an-alert-on-a-country). `security` has them all, and the [daily digest](#daily-digest) has a line for each.
 **They never give a user's name**, as they go to chats and mailboxes: they have its label
 (`user-7f3a9c21`), which the **Client** view's box takes and looks up here, or just "a user"
 where there is no dashboard running. With [names hidden](#hidden-text-and-addresses) before
@@ -4640,6 +4675,8 @@ came from it, how many were answered 2xx, how many logins were tried and how man
 worked, and the client that logged in or sent most. A country where a login worked
 comes first. There are two alerts: `countries` when one is answered 2xx, and
 `countries:logins` when someone logs in from one, which is the quieter of the two.
+Another needs no list: `newcountries` tells of [one that is new, or sends far more than
+it did](#an-alert-on-a-country).
 With [Docker Compose](#docker-compose), set `COUNTRIES`.
 
 The codes are the two-letter ones of ISO 3166 (`GB`, not `UK`). The addresses are
@@ -5691,6 +5728,14 @@ dashboard](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs) after a d
 Block yourself. local-athena changes nothing in AWS. For Cloudflare's logs it is an
 expression for a custom rule, such as `(ip.src.country in {"BR" "VN"})`.
 
+Once it is in place, **Check that it works** in the same dialog says [whether it
+does](#checking-that-a-country-rule-works), and which of your users it turned away. The
+terminal makes the same files:
+
+```bash
+local-athena block ./logs --country BR,VN --last 7d --out blocks/
+```
+
 A country is a blunt tool: your own people on a trip are in it, and an attacker with a VPN or
 a cloud server elsewhere isn't. To stop attackers alone, block [their
 addresses](#blocking-suspicious-clients). AWS WAF and Cloudflare look the country up in data
@@ -5772,6 +5817,44 @@ Each address is one of three, for each log and load balancer (or web ACL) it was
   have what the firewall drops too.
 - A block takes a few minutes to start everywhere, so give it some, and check a time after.
 - `local-athena-block-check.csv` has all of it.
+
+#### Checking that a country rule works
+
+**Check a block…** takes a [rule on countries](#blocking-a-country) too: the rule as the AWS
+console's JSON editor has it, a whole web ACL with one in it, its Terraform, the expression of
+Cloudflare's rule, or just the two letters of each country, such as `BR, VN`. It needs the logs
+of requests, and a [GeoIP database](#where-clients-are-geoip) unless AWS WAF's or
+Cloudflare's own logs are there.
+
+![A check of a rule on Brazil and Vietnam: Brazil still gets in through a load balancer that has no web ACL, and four users the rule may have turned away are listed, with when they were last in and how often they were stopped](docs/images/check-country.png)
+
+It says two things:
+
+- **Whether requests from there still get in**, for each country, in each load balancer or web
+  ACL: how many were let in and stopped, when the last was, from how many addresses, what let
+  them in, and three of the addresses. The reasons are [those of a block
+  list](#checking-that-a-block-works). A rule from here that still only counts is named.
+- **Which of your users it may have turned away**, where an [application's
+  log](#who-was-at-the-address) says who was in from where. It lists those who were in from one
+  of the countries, in the time you check or the 30 days before, and since then were stopped at
+  an address they had there, or haven't been in from anywhere. Somebody else at the same
+  address, such as an office's, can be who was stopped.
+
+- Which country an address is in is taken from AWS WAF's or Cloudflare's own log where one
+  names it, as that is what the rule goes by. For all other addresses it is your GeoIP
+  database, which doesn't always agree: when only a few get in next to very many that
+  are stopped (one for each 50), it takes them for those, and says so.
+- A rule that blocks everywhere *but* some countries can't be checked, and it says so.
+- A rule on countries can be checked and not [watched](#when-a-blocked-address-gets-in), as
+  that is for lists of addresses.
+- `local-athena-country-check.csv` has the countries. The users' names are left out of it.
+
+In the terminal, `--check` takes the same, in a file or from stdin, and prints the countries
+that still get in:
+
+```bash
+local-athena block ./logs --check blocks/local-athena-country-rule.json --last 7d
+```
 
 #### When a blocked address gets in
 
@@ -5900,8 +5983,8 @@ with less it says nothing of them.
 #### Block lists from the terminal
 
 `local-athena block` makes the same files, and the WAF rules for
-[bots](#bots-that-change-address) and [rate limits](#a-rate-limit-for-one-page). It
-prints the addresses, or the rule, or writes the files to a folder with `--out`:
+[bots](#bots-that-change-address), [countries](#blocking-a-country) and [rate
+limits](#a-rate-limit-for-one-page). It prints the addresses, or the rule, or writes the files to a folder with `--out`:
 
 ```bash
 local-athena block ./logs --out blocks/
@@ -5913,10 +5996,11 @@ local-athena block ./logs --out blocks/
 | `--scanners` | the files for [port scanners](#port-scanners) | VPC, Transit Gateway or Network Firewall logs |
 | `--network 198.51.100.0/24` | the files for those of [a network](#blocking-a-network) that acted, and who else is in it; `--whole` blocks all of it | HTTP logs |
 | `--reported` | the files for the addresses you reported that attacked again | all of the logs |
+| `--country BR,VN` | a [rule on countries](#blocking-a-country), with how many requests, addresses and users of yours are from there; for Cloudflare's logs, the expression of one | HTTP logs, or AWS WAF's |
 | `--bots` | a rule on the fingerprints that look like a bot's; `--fingerprint` names one yourself | AWS WAF's logs |
 | `--rate-limit /login` | a rule on how often one address may ask for the page (`auto` picks one), with `--requests`, `--window` and `--by fingerprint` to choose, for AWS WAF or [what else limits](#rate-limits-beyond-aws) | ALB, CloudFront, AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare logs |
 | `--check-limit /login` | whom a rate limit that is in place [turned away](#checking-that-a-rate-limit-works), and who of them looks like a real visitor (`all` for every page); with the limit's `--requests` and `--window`, also whom it missed | the same |
-| `--check FILE` | who on a list you have [still gets through](#checking-that-a-block-works), and why; `-` reads the list from stdin | every log that tells |
+| `--check FILE` | who on a list you have [still gets through](#checking-that-a-block-works), and why, or whether a [rule on countries](#checking-that-a-country-rule-works) works; `-` reads the list from stdin | every log that tells |
 | `--unblock FILE` | who [went quiet](#taking-addresses-off-again), for `--days 30`; `-` reads the list from stdin | all of the logs |
 
 ```bash
@@ -5944,6 +6028,10 @@ local-athena block ./waf-logs --bots > rule.json
 ```
 
 ```bash
+local-athena block ./logs --country BR > rule.json
+```
+
+```bash
 aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL \
   | local-athena block ./logs --check - --last 1h
 ```
@@ -5962,7 +6050,7 @@ With `--out` the files for AWS come with those for [Terraform](#with-terraform).
 
 The range is the last 24 hours of the logs unless `--last`, or `--from` and `--to`, say
 otherwise. What it would have done, what to know first and the commands to run go to
-stderr, so stdout has only the addresses (for `--check`, those that get through; for `--check-limit`, those it shouldn't have turned away), the rule
+stderr, so stdout has only the addresses (for `--check`, those, or the countries, that get through; for `--check-limit`, those it shouldn't have turned away), the rule
 or the names of the files;
 `--format json` has all of it. It changes nothing, in AWS or elsewhere, and rules for AWS WAF
 only count until you change them there; so do rate limits, but for Traefik's and Cloudflare's. The evidence has paths in it as the logs do, so the files are yours

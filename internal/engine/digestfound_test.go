@@ -111,7 +111,7 @@ func TestDigestFoundNot(t *testing.T) {
 	// Out of time: each is said, none has figures.
 	late, cancel := context.WithCancel(ctx)
 	cancel()
-	found := e.foundIn(late, ts, to.Add(-24*time.Hour), to)
+	found := e.foundIn(late, ts, to.Add(-24*time.Hour), to, map[string]bool{})
 	if len(found) != 9 {
 		t.Errorf("found %+v", found)
 	}
@@ -134,7 +134,7 @@ func TestDigestFoundNot(t *testing.T) {
 		t.Errorf("%v: %+v", err, d.Tables)
 	}
 	// A lazy one keeps no record of who was flagged.
-	if e = load(t, Options{Source: dir, Lazy: true}); len(e.foundIn(late, e.tablesNow()[0], to.Add(-24*time.Hour), to)) != 8 {
+	if e = load(t, Options{Source: dir, Lazy: true}); len(e.foundIn(late, e.tablesNow()[0], to.Add(-24*time.Hour), to, map[string]bool{})) != 8 {
 		t.Error("a lazy digest looks for repeat offenders")
 	}
 }
