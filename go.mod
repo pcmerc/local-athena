@@ -16,7 +16,7 @@ require (
 	github.com/dop251/goja v0.0.0-20261220122146-9812e7653544
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/klauspost/compress v1.21.0
-	github.com/mattn/go-runewidth v0.0.33
+	github.com/mattn/go-runewidth v0.0.34
 	github.com/maxmind/mmdbwriter v1.2.0
 	github.com/oschwald/maxminddb-golang/v2 v2.10.1
 	github.com/peterh/liner v1.2.3
