@@ -313,6 +313,33 @@ func TestAllowDriftScripts(t *testing.T) {
 			t.Errorf("%s:\n%s", f.Name, f.Text[:700])
 		}
 	}
+
+	// Run one after the other, as the steps say, they leave the IP sets with
+	// what the allowlist has.
+	const was, both, now = "198.51.100.2/32\t3.3.3.0/24\t203.0.113.77/32", "198.51.100.2/32\t203.0.113.1/32\t203.0.113.77/32\t3.3.3.0/24\t3.3.3.0/25", `sent: ["198.51.100.2/32","203.0.113.1/32","3.3.3.0/25"]`
+	inShells(t, d.Files[0].Text, func(t *testing.T, run func([]string, ...string) (string, string, int)) {
+		out, calls, code := run([]string{"FAKE_CURRENT=" + was}, "--yes", "known", "a1", "REGIONAL")
+		if code != 0 {
+			t.Errorf("add: %d %s", code, out)
+		}
+		hasAll(t, "add", calls, `sent: ["`+strings.ReplaceAll(both, "\t", `","`)+`"]`)
+		if _, calls, code = run([]string{"FAKE_VERSION=IPV6", "FAKE_CURRENT="}, "--yes", "known6", "a2", "REGIONAL"); code != 0 || !strings.Contains(calls, `sent: ["2001:db8:5::/48"]`) {
+			t.Errorf("add, ipv6: %d %s", code, calls)
+		}
+		if out, calls, code = run([]string{"FAKE_CURRENT=" + was}, "known", "a1"); code == 0 || strings.Contains(calls, "update-ip-set") {
+			t.Errorf("add, no answer: %d %s %s", code, out, calls)
+		}
+	})
+	inShells(t, d.Files[1].Text, func(t *testing.T, run func([]string, ...string) (string, string, int)) {
+		out, calls, code := run([]string{"FAKE_CURRENT=" + both}, "--yes", "known", "a1", "REGIONAL")
+		if code != 0 {
+			t.Errorf("remove: %d %s", code, out)
+		}
+		hasAll(t, "remove", calls, now)
+		if out, calls, code = run([]string{"FAKE_VERSION=IPV6", "FAKE_CURRENT=2001:0db8:0005:0000:0000:0000:0000:0000/48"}, "--yes", "known6", "a2"); code != 0 || strings.Contains(calls, "update-ip-set") {
+			t.Errorf("remove, ipv6: %d %s %s", code, out, calls)
+		}
+	})
 }
 
 // A Terraform file is changed where its IP sets are, and nowhere else.
