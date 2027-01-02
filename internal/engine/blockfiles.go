@@ -117,12 +117,15 @@ fi
 // intro is what it says of itself, as comments, and scope the IP set's if it
 // isn't given one.
 func wafScript(intro, scope string, ipv4, ipv6 []string, off bool) string {
-	file := wafScriptFile
+	return wafScriptAs(map[bool]string{false: wafScriptFile, true: unblockWAFFile}[off], intro, scope, ipv4, ipv6, off)
+}
+
+// wafScriptAs is that in a file of another name.
+func wafScriptAs(file, intro, scope string, ipv4, ipv6 []string, off bool) string {
 	none, all := "add to", "All of them are in $name already"
 	pick := shNew + "\ncat \"$dir/now\" \"$dir/add\" | sort -u > \"$dir/after\""
 	change, doing := "$dir/add", `echo "Adding $(addresses "$n" "$version ") to $name ($scope, $before in it now):"`
 	if off {
-		file = "local-athena-unblock.sh"
 		none, all = "take off", "None of them is in $name"
 		pick = shGone + "\n" + shLeft
 		change, doing = "$dir/off", `echo "Taking $(addresses "$n" "$version ") off $name ($scope, $before in it now):"`

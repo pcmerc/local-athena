@@ -7451,6 +7451,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   function openAllow(ip) {
     const body = $("allow-body");
+    $("allow-title").textContent = "Mark as known good";
     const why = el("input", { type: "text", maxlength: "120", placeholder: "Why, for whoever reads the file later: our office, the uptime monitor…", "aria-label": "Why it is known good (optional)" });
     const days = el("select", { "aria-label": "For how long" },
       ...[[0, "For good"], [1, "For a day"], [7, "For 7 days"], [30, "For 30 days"], [90, "For 90 days"]].map(([v, t]) => el("option", { value: String(v), text: t })));
@@ -7684,6 +7685,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // turns its line into a comment, if the line still says what it did.
   async function openAllowReview() {
     const body = $("allow-body");
+    $("allow-title").textContent = "The allowlist";
     body.replaceChildren(el("p", { class: "muted", text: "Counting what each entry covered…" }));
     allowDlg.classList.add("wide");
     if (!allowDlg.open) allowDlg.showModal();
@@ -7736,10 +7738,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const table = el("table", { class: "mini allow-review" },
       el("thead", {}, el("tr", {}, ...["Line", "Entry", "Requests", "Clients", `Last matched (${days})`, ""].map((h, i) => el("th", { class: i === 0 || i === 2 || i === 3 ? "n" : "", text: h })))),
       el("tbody", {}, ...rows));
+    const aws = el("button", { class: "btn small", type: "button", text: "Compare with AWS…", title: "Whether the IP sets that a rule on countries leaves alone still say the same as this list", onclick: () => { allowDlg.close(); openKnown(); } });
     body.replaceChildren(
       el("p", {}, `The allowlist's entries, with the requests each covered in ${rv.table}, ${rangeText(parseTs(rv.from), parseTs(rv.to))}, and the last it covered in the ${days} up to the newest log.` +
         (stale ? ` ${plural(stale, "entry matches", "entries match")} nothing in that time: each is a blind spot that hides nobody you know of, so take it off unless you expect the client back.` : "")),
       el("p", { class: "muted" }, "From ", el("code", { text: r.file }), ". Each request counts for one entry, the first that covers it. Removing makes the line a comment that says when, so the file keeps a record and the other lines keep their numbers."),
+      el("div", { class: "unblock-row" }, aws, el("span", { class: "muted", text: "whether a country rule that leaves these addresses alone still has the same ones" })),
       el("div", { class: "table-wrap" }, table), status);
   }
 
@@ -7918,6 +7922,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const bad = (t) => out.replaceChildren(el("p", { class: "panel-error", role: "alert", text: t }));
     const most = 2 ** 20;
     const watch = el("div", { class: "check-kept" });
+    $("check-title").textContent = "Check a block you have";
     file.addEventListener("change", async () => {
       const f = file.files[0];
       if (!f) return;
@@ -7947,7 +7952,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       try {
         const text = list.value, got = off ? renderUnblock(await api("/api/unblock", { list: text, days: n })) : await checked({ list: text });
         if (seq === checkSeq) out.replaceChildren(...got);
-      } catch (err) { if (seq === checkSeq) bad(sentence(err.message)); }
+      } catch (err) {
+        if (seq === checkSeq) bad(sentence(err.message));
+        if (seq === checkSeq && err.kind === "known_good" && canAllow()) {
+          const given = list.value;
+          out.replaceChildren(el("p", { text: "Those are the known-good addresses that a rule on countries leaves alone, and no block list." }),
+            el("div", { class: "unblock-row" }, el("button", { class: "btn small", type: "button", text: "Compare them with the allowlist", onclick: () => openKnown(given) })));
+        }
+      }
       goCheck.disabled = goDays.disabled = false;
     });
     const checked = async (which) => {
@@ -8007,6 +8019,114 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (rule) { list.value = rule; return form.requestSubmit(goCheck); }
     if (kept === "rule" ? now.rule : kept && now.kept) checkKept(kept === "rule");
   }
+
+  // The IP sets in AWS that a rule on countries leaves alone, next to the
+  // allowlist they were made from: who went on it since and may be blocked, and
+  // who is off it and still gets past the rule. They are given as the AWS CLI
+  // prints them, as nothing here asks AWS. Only for the owner, as the allowlist
+  // is.
+  const knownCmd = (scope) => `aws wafv2 list-ip-sets ${scope} \\\n  --query "IPSets[?starts_with(Name, 'local-athena-known-good')].[Name,Id]" --output text |\nwhile read -r name id; do\n  aws wafv2 get-ip-set ${scope} --name "$name" --id "$id" </dev/null\ndone`;
+  async function openKnown(given) {
+    const list = el("textarea", { id: "known-list", rows: "7", spellcheck: "false", autocomplete: "off", placeholder: "What the command printed, for all of the IP sets at once; or the Terraform file with them" });
+    const file = el("input", { type: "file", accept: ".json,.txt,.tf", "aria-label": "A file with the IP sets" });
+    const last = el("select", { id: "known-last" }, ...[["86400", "the last 24 hours"], ["604800", "the last 7 days"], ["2592000", "the last 30 days"], ["-1", "all of the logs"]].map(([value, text]) => el("option", { value, text })));
+    last.value = "604800";
+    const go = el("button", { class: "btn primary small", type: "submit", text: "Compare" });
+    const out = el("div", { class: "unblock-out", role: "status" }), watch = el("div", { class: "check-kept" }), most = 2 ** 20;
+    const bad = (t) => out.replaceChildren(el("p", { class: "panel-error", role: "alert", text: t }));
+    const wasOpen = ++checkSeq;
+    $("check-title").textContent = "Compare the allowlist with AWS";
+    file.addEventListener("change", async () => {
+      const f = file.files[0];
+      if (!f) return;
+      if (f.size > most) { file.value = ""; return bad("That file is over 1 MB: it holds more than IP sets."); }
+      list.value = await f.text();
+      out.replaceChildren();
+    });
+    const front = String(dashData && dashData.format).toLowerCase().startsWith("cloudfront"), steps = [["For load balancers, API Gateway and the like", "--scope REGIONAL"], ["For CloudFront", "--scope CLOUDFRONT --region us-east-1"]];
+    const form = el("form", { class: "unblock-form" },
+      el("p", {}, "A rule on countries that leaves your known-good addresses alone has them in IP sets in AWS, which nobody changes when the allowlist does. Give those, and this says who is missing from them, and may be blocked, and who still gets past the rule and shouldn't."),
+      el("details", {}, el("summary", { text: "How to get them" }), ...(front ? steps.reverse() : steps).flatMap(([what, scope]) => [el("p", { class: "dlg-step", text: what + ":" }), cmdBox(knownCmd(scope))]),
+        el("p", { class: "dlg-step", text: "That is for those named as the rule made here has them. For others, give what aws wafv2 get-ip-set prints of each, one after another. Put the rule's JSON after them to compare the networks it leaves alone by number (asn:) as well." })),
+      el("label", { for: "known-list", text: "The IP sets" }), list,
+      el("div", { class: "unblock-row" }, el("span", { class: "muted", text: "or a file:" }), file),
+      el("div", { class: "unblock-row" }, el("label", { for: "known-last", text: "Count what was blocked in" }), last, go));
+    let now = {};
+    const compare = async (which) => {
+      const seq = ++checkSeq;
+      go.disabled = true;
+      out.replaceChildren(el("p", { class: "muted", text: "Comparing them…" }));
+      try {
+        const d = await api("/api/allowlist/compare", { ...which, last: Number(last.value) });
+        if (seq === checkSeq) out.replaceChildren(...renderKnown(d), ...(which.sets ? keep(which.sets) : []));
+      } catch (err) { if (seq === checkSeq) bad(sentence(err.message)); }
+      go.disabled = false;
+    };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!list.value.trim()) { bad("Give the IP sets first."); return list.focus(); }
+      if (list.value.length > most) return bad("That is over 1 MB: more than IP sets.");
+      compare({ sets: list.value });
+    });
+    const showKept = (r) => {
+      now = r;
+      const k = r.kept;
+      if (!k) return watch.replaceChildren();
+      const row = el("div", { class: "unblock-row" }, el("button", { class: "btn small", type: "button", text: "Compare with those", onclick: () => compare({ kept: true }) }));
+      if (!k.file) row.append(el("button", { class: "btn ghost small", type: "button", text: "Stop watching them", onclick: async (e) => {
+        e.target.disabled = true;
+        try { showKept(await api("/api/allowlist/known/forget", {})); list.focus(); } catch (err) { e.target.disabled = false; bad(sentence(err.message)); }
+      } }));
+      watch.replaceChildren(el("p", {}, el("b", { text: "IP sets are watched: " }), `${plural(k.sets.length, "IP set", "IP sets")} with ${plural(k.addresses, "address or network", "addresses and networks")}, ${k.file ? "from the file --known-good-sets names, " : ""}as they were ${isoMin(new Date(k.kept))} UTC. The digest says when they and the allowlist don't match, in numbers and without addresses.`), row);
+    };
+    const keep = (sets) => {
+      if (now.problem || now.kept && now.kept.file) return [];
+      const b = el("button", { class: "btn small", type: "button", text: `Watch these IP sets${now.kept ? " instead" : ""}` }), said = el("span", { class: "muted", role: "status" });
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try { showKept(await api("/api/allowlist/known/keep", { sets })); said.textContent = "They are watched."; } catch (err) { b.disabled = false; said.textContent = sentence(err.message); }
+      });
+      return [el("p", { text: "local-athena can keep these, on this computer, and the daily digest then says when the allowlist and they don't match any more. It knows them as they are in what you gave: once you have changed them in AWS, give them again." }), el("div", { class: "unblock-row" }, b, said)];
+    };
+    $("check-body").replaceChildren(watch, form, out);
+    if (!checkDlg.open) checkDlg.showModal();
+    list.focus();
+    let r = {};
+    try { r = await api("/api/allowlist/known"); } catch { /* they can be compared all the same */ }
+    if (!watch.isConnected) return; // opened again
+    showKept(r);
+    if (wasOpen !== checkSeq) return;
+    if (given) { list.value = given; form.requestSubmit(go); } else if (r.kept) compare({ kept: true });
+  }
+  function renderKnown(d) {
+    const miss = d.missing, left = d.left, sets = d.sets.length === 1 ? "the IP set" : "the IP sets", isnt = (n) => (n === 1 ? "isn't" : "aren't");
+    const out = [el("p", {}, el("b", { class: miss.length || left.length ? "bad" : "", text: miss.length || left.length ? "They don't match. " : "They match. " }),
+      `Of the ${plural(d.entries, "entry", "entries")} of the allowlist with an address, ${miss.length ? fmtInt(miss.length) : "none"} ${miss.length ? isnt(miss.length) : "is missing"} ${miss.length ? "in" : "from"} ${sets}. `,
+      left.length ? `${plural(left.length, "address", "addresses")} in ${d.sets.length === 1 ? "it" : "them"} ${isnt(left.length)} on the allowlist.` : `All that ${d.sets.length === 1 ? "is in it" : "is in them"} is on the allowlist.`)];
+    const during = d.to ? rangeText(parseTs(d.from), parseTs(d.to)) : "";
+    const ip = (a) => (/\/|^(list|asn):/.test(a) ? a : el("button", { type: "button", class: "digest-ip", text: a, title: "Everything the logs say about it", onclick: () => { checkDlg.close(); openClient(a); } }));
+    const table = (label, heads, rows) => [el("div", { class: "abuse-list wide-rows check-list", tabindex: "0", role: "region", "aria-label": label }, el("table", {},
+      el("thead", {}, el("tr", {}, ...heads.map(([text, n]) => el("th", { class: n ? "n" : "", text })))), el("tbody", {}, ...rows.slice(0, 200)))),
+    ...(rows.length > 200 ? [el("p", { class: "muted", text: "These are the first 200: all of them are in the CSV." })] : [])];
+    const entry = (x) => (x.line ? [`line ${x.line}`, ...(x.text !== x.address ? [": ", el("code", { text: visible(x.text) })] : [])] : []);
+    if (miss.length) {
+      out.push(el("h3", { class: "rule-part", text: "On the allowlist, and not in the IP sets" }), el("p", { class: "muted", text: "The rule blocks these as anybody else from their country." + (during ? ` ${d.stopped ? plural(d.stopped, "request", "requests") : "No request"} from them ${d.stopped === 1 || !d.stopped ? "was" : "were"} blocked in ${during}, by any rule.` : "") }),
+        ...table("On the allowlist, and not in the IP sets", [["Address"], ["Entry"], ["Country"], ...(during ? [["Blocked", 1], ["Last (UTC)"]] : []), [""]], miss.map((x) => el("tr", {}, el("td", { class: "ip" }, ip(x.address)), el("td", {}, ...entry(x)),
+          el("td", {}, ...(x.country ? [countryName(x.country), ...(x.blocked ? [el("br"), el("span", { class: "bad", text: "the rule blocks it" })] : [])] : [])),
+          ...(during ? [el("td", { class: "n" + (x.stopped ? " bad" : ""), text: fmtInt(x.stopped || 0) }), el("td", { text: x.last_stopped ? isoMin(new Date(x.last_stopped)) : "" })] : []),
+          el("td", { text: [x.of ? `${fmtInt(x.ranges)} of its ${fmtInt(x.of)} ranges` : x.part ? "a part of it is in them" : "", x.no_set ? "no IP set for its version" : ""].filter(Boolean).join("; ") })))));
+    }
+    if (left.length) {
+      const why = (x) => x.why === "ended" ? [`Its entry ran out on ${x.until}`, ", ", ...entry(x)] : x.why === "wider" ? ["The allowlist has only a part of it" + ((x.known || []).length ? ", such as " + x.known.join(", ") : "")] : ["The allowlist doesn't have it"];
+      out.push(el("h3", { class: "rule-part", text: "In the IP sets, and not on the allowlist" }), el("p", { class: "muted", text: "These still get past the rule on countries." }),
+        ...table("In the IP sets, and not on the allowlist", [["Address"], ["In"], ["Why"], [""]], left.map((x) => el("tr", {}, el("td", { class: "ip" }, ip(x.address)), el("td", { text: x.set || (x.address.startsWith("asn:") ? "the rule" : "") }), el("td", {}, ...why(x)),
+          el("td", {}, ...(x.why === "gone" && !/\/|^asn:/.test(x.address) ? [el("button", { class: "btn ghost tiny", type: "button", text: "Known good…", title: "Put it on the allowlist, to keep it in the IP set", onclick: () => openAllow(x.address) })] : []))))));
+    }
+    if (d.files.length) out.push(el("h3", { class: "rule-part", text: "To put it right" }), ...stepsOf(d), el("div", { class: "dlg-warn", text: "local-athena changes nothing in AWS itself: you run the commands. Look at who is taken off first." }));
+    else if (d.notes.length) out.push(...thenOf({ steps: [], notes: d.notes }, ""));
+    return out;
+  }
+
   // namesOf lists countries as a sentence has them.
   const namesOf = (codes) => { const n = codes.map((c) => countryName(c)); return n.length > 1 ? n.slice(0, -1).join(", ") + " and " + n[n.length - 1] : n[0]; };
   const unreadNote = (n) => el("p", { class: "dlg-warn", text: `${plural(n, "entry looks", "entries look")} like an address and can't be read as one: ${n === 1 ? "it is" : "they are"} left as ${n === 1 ? "it is" : "they are"}.` });
@@ -8032,6 +8152,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (all > shown.length) out.push(el("p", { class: "muted", text: `These are the first ${fmtInt(shown.length)}: all of them are in the CSV.` }));
     if (c.fixes.length) out.push(el("p", { text: "What to look at:" }), el("ul", { class: "dlg-skipped" }, ...c.fixes.map((text) => el("li", { text }))));
     if (c.users_from) out.push(...turnedAway(c, client, spaced));
+    if (c.countries && c.spares && c.kind === "waf" && canAllow()) out.push(el("div", { class: "unblock-row" }, el("button", { class: "btn small", type: "button", text: "Compare its known-good addresses…", title: "Whether the IP sets it leaves alone still say the same as your allowlist", onclick: () => openKnown() }),
+      el("span", { class: "muted", text: "It leaves those on your allowlist alone, as they were when it was made." })));
     out.push(...stepsOf({ files: c.files, steps: [], notes: c.notes }));
     return out;
   }
@@ -11285,6 +11407,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     act("Look for new log files", "reload", { icon: "reload", keys: "reload logs refresh import" });
     act("What to hide", "hide-btn", { icon: "hide", keys: "hide patterns patient data paths names" });
     act("How much to keep", "keep-btn", { icon: "clock", keys: "keep size age delete old" });
+    if (canAllow()) add("Actions", "Compare the allowlist with AWS", () => openKnown(), { icon: "more", keys: "known good ip set country rule drift missing partner", later: true });
     act("Team", "team-btn", { icon: "team", keys: "people links rights access log" });
     if (can("sql")) add("Actions", "New query", () => { setView("sql"); newTab(); }, { icon: "sql", keys: "sql tab" });
     const theme = store.get("theme", "auto");

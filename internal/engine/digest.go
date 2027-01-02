@@ -36,6 +36,9 @@ type Digest struct {
 	// and TurnedAway the users it may have turned away (countrykept.go).
 	CountriesIn *DigestFound `json:"countries_in,omitempty"`
 	TurnedAway  *DigestFound `json:"turned_away,omitempty"`
+	// KnownGood is how the allowlist and the IP sets that rule leaves alone
+	// have come apart (knownkept.go).
+	KnownGood *DigestKnown `json:"known_good,omitempty"`
 	// Quiet: the addresses on it that none of the logs has seen for 30 days
 	// (quiet.go).
 	Quiet *DigestQuiet `json:"quiet,omitempty"`
@@ -306,7 +309,7 @@ func (d *Digest) Lines() []string {
 	for _, b := range d.Boards {
 		out = append(out, b.lines(d.To.Location())...)
 	}
-	return slices.Concat(out, foundLine(d.CameBack), foundLine(d.GotIn), d.Quiet.lines(), foundLine(d.CountriesIn), foundLine(d.TurnedAway), d.rest())
+	return slices.Concat(out, foundLine(d.CameBack), foundLine(d.GotIn), d.Quiet.lines(), foundLine(d.CountriesIn), foundLine(d.TurnedAway), d.KnownGood.lines(), d.rest())
 }
 
 // head is what a digest is of, and from when.

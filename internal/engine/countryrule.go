@@ -244,7 +244,7 @@ func (e *Engine) CountryRule(ctx context.Context, req CountryRuleRequest) (*Coun
 		}
 	}
 	if spare != nil {
-		r.Notes = append(r.Notes, spare.notes()...)
+		r.Notes = append(r.Notes, spare.notes(by != blockCloudflare)...)
 	}
 	if by == blockCloudflare {
 		r.Cloudflare = `ip.src.country in {"` + strings.Join(codes, `" "`) + `"}`

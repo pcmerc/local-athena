@@ -126,6 +126,10 @@
 #                 others, and "except allowlist" after them if it leaves your known-good addresses alone,
 #                 for the blockedcountries and turnedaway alerts and the digest (see "When a
 #                 blocked country gets in" in the README). With COUNTRIES's database
+#   KNOWN_GOOD_SETS  a file on this machine with the AWS WAF IP sets of known-good addresses that such a
+#                 rule leaves alone, as aws wafv2 get-ip-set prints them, for the digest, which says when
+#                 they and the allowlist don't match any more (see "When your allowlist changes" in the
+#                 README). It is read again when it changes
 #
 # Shared with your team, over HTTPS, each with a link or a sign-in of their
 # own (see "Team mode" in the README):
@@ -174,6 +178,8 @@ services:
       - ${ROUTES:-./docker-compose.yml}:/config/routes.txt:ro
       # The BLOCKLIST file; without one, this file stands in and is not read.
       - ${BLOCKLIST:-./docker-compose.yml}:/config/blocklist.txt:ro
+      # The KNOWN_GOOD_SETS file, the same way.
+      - ${KNOWN_GOOD_SETS:-./docker-compose.yml}:/config/known-good-sets.txt:ro
       - cache:/cache
       # The REPORTS folder; without one, the cache stands in and nothing is put there.
       - ${REPORTS:-cache}:/reports
@@ -191,6 +197,7 @@ services:
       LOCAL_ATHENA_TRAP_PATHS: ${TRAP_PATHS:-}
       LOCAL_ATHENA_BLOCKLIST: ${BLOCKLIST:+/config/blocklist.txt}
       LOCAL_ATHENA_COUNTRY_RULE: ${COUNTRY_RULE:-}
+      LOCAL_ATHENA_KNOWN_GOOD_SETS: ${KNOWN_GOOD_SETS:+/config/known-good-sets.txt}
       LOCAL_ATHENA_COUNTRIES: ${COUNTRIES:-}
       LOCAL_ATHENA_FOLLOW: ${FOLLOW:-}
       LOCAL_ATHENA_FOLLOW_EVERY: ${FOLLOW_EVERY:-}

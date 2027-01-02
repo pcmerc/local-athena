@@ -195,7 +195,7 @@ func parseBlocked(s string) (*blockedList, error) {
 	if c, _ := parseCountryRule(s); c != nil && c.spares {
 		return nil, ErrCountryList
 	} else if spareNamed.MatchString(s) {
-		return nil, errSpareList
+		return nil, ErrSpareList
 	}
 	l := &blockedList{text: s}
 	seen := map[netip.Prefix]bool{}

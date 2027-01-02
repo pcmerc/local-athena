@@ -31,7 +31,8 @@ import (
 // block should have worked: what the person who kept the list says, or, from
 // a file, when the file first had it.
 //
-// A rule on countries is kept next to it, in the same file (countrykept.go).
+// A rule on countries is kept next to it, in the same file (countrykept.go),
+// and the IP sets that one leaves alone (knownkept.go).
 
 const (
 	blockedKind = "local-athena kept block list"
@@ -70,7 +71,9 @@ type keptList struct {
 	Addresses []keptAddress `json:"addresses"`
 	// Rule is the rule on countries that is kept besides.
 	Rule *keptRule `json:"country_rule,omitempty"`
-	kept time.Time
+	// Known are the IP sets that rule leaves alone (knownkept.go).
+	Known *keptKnown `json:"known_good,omitempty"`
+	kept  time.Time
 }
 
 // blockSource is where a list that is kept comes from, given at the start: a
@@ -176,12 +179,17 @@ func parseKept(b []byte) (l *keptList, err error) {
 	if err := json.Unmarshal(b, l); err != nil {
 		return nil, err
 	}
-	onlyRule := l.Of == onlyCountries && l.Rule != nil && len(l.Addresses) == 0
-	if l.kept, err = time.Parse(time.RFC3339, l.Kept); err != nil || !slices.Contains([]string{"", "waf", "firewall", "acl"}, l.Of) && blockNames[l.Of] == "" && !onlyRule || len(l.Addresses) > MaxBlocklist {
+	without := len(l.Addresses) == 0 && (l.Of == onlyCountries && l.Rule != nil || l.Of == onlyKnown && l.Known != nil)
+	if l.kept, err = time.Parse(time.RFC3339, l.Kept); err != nil || !slices.Contains([]string{"", "waf", "firewall", "acl"}, l.Of) && blockNames[l.Of] == "" && !without || len(l.Addresses) > MaxBlocklist {
 		return nil, errors.New("it isn't as local-athena writes it")
 	}
 	if l.Rule != nil {
 		if err := l.Rule.read(); err != nil {
+			return nil, err
+		}
+	}
+	if l.Known != nil {
+		if err := l.Known.read(); err != nil {
 			return nil, err
 		}
 	}
@@ -235,7 +243,7 @@ func keepList(list *blockedList, was *keptList, since, now time.Time) *keptList 
 }
 
 func (l *keptList) same(o *keptList) bool {
-	return l != nil && o != nil && l.Of == o.Of && l.Rule.same(o.Rule) && slices.EqualFunc(l.Addresses, o.Addresses, func(a, b keptAddress) bool { return a.prefix == b.prefix && a.since.Equal(b.since) })
+	return l != nil && o != nil && l.Of == o.Of && l.Rule.same(o.Rule) && l.Known.same(o.Known) && slices.EqualFunc(l.Addresses, o.Addresses, func(a, b keptAddress) bool { return a.prefix == b.prefix && a.since.Equal(b.since) })
 }
 
 // editBlocked changes which list is kept: fn gets the one there is, and nil
@@ -294,6 +302,11 @@ func (e *Engine) loadBlocked(now time.Time) error {
 			return fmt.Errorf("--country-rule: %w", err)
 		}
 	}
+	if e.opts.KnownSets != "" {
+		if err := e.readKnownSource(now); err != nil {
+			return fmt.Errorf("--known-good-sets: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -328,7 +341,7 @@ func (e *Engine) readBlockSource(now time.Time) error {
 		since = fi.ModTime()
 	}
 	if err := e.editBlocked(func(was *keptList) (*keptList, error) {
-		return keepList(list, was, since.Add(blockGrace), now).with(was.rule()), nil
+		return keepList(list, was, since.Add(blockGrace), now).put(was.rule(), was.known()), nil
 	}); err != nil {
 		return err
 	}
@@ -357,6 +370,9 @@ func (e *Engine) refreshBlocked(now time.Time) {
 			fi = stampOf(e.opts.CountryRule)
 		}
 		e.ruleFrom.refresh(fi, e.blocked.rule() != nil, now, e.readRuleSource, "the file --country-rule names")
+	}
+	if e.opts.KnownSets != "" {
+		e.knownFrom.refresh(stampOf(e.opts.KnownSets), e.blocked.known() != nil, now, e.readKnownSource, "the file --known-good-sets names")
 	}
 }
 
@@ -475,7 +491,7 @@ func (e *Engine) KeepBlocklist(ctx context.Context, req BlockCheckRequest) (*Blo
 		return nil, err
 	}
 	now := time.Now()
-	if err := e.replaceBlocked(func(was *keptList) *keptList { return keepList(list, nil, from, now).with(was.rule()) }); err != nil {
+	if err := e.replaceBlocked(func(was *keptList) *keptList { return keepList(list, nil, from, now).put(was.rule(), was.known()) }); err != nil {
 		return nil, err
 	}
 	k, err := e.KeptBlocklist()
@@ -504,7 +520,7 @@ func (e *Engine) ForgetBlocklist() error {
 	if e.opts.Blocklist != "" {
 		return ErrBlockedFromFile
 	}
-	return e.replaceBlocked(func(was *keptList) *keptList { return (*keptList)(nil).with(was.rule()) })
+	return e.replaceBlocked(func(was *keptList) *keptList { return (*keptList)(nil).put(was.rule(), was.known()) })
 }
 
 // replaceBlocked is for the owner, who is told which file is in the way.
@@ -518,9 +534,9 @@ func (e *Engine) replaceBlocked(fn func(was *keptList) *keptList) error {
 	return err
 }
 
-// takeBlocked takes over the list and the rule on countries that a run without
-// EventsKey kept, each unless the encrypted one was kept later. It returns how
-// many addresses and countries that is.
+// takeBlocked takes over the list, the rule on countries and its IP sets that a
+// run without EventsKey kept, each unless the encrypted one was kept later. It
+// returns how many addresses, countries and IP sets that is.
 func (e *Engine) takeBlocked(path string) (int, error) {
 	was, err := readBlocked(path, nil)
 	if err != nil || was == nil {

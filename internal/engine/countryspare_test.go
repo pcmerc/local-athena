@@ -103,7 +103,7 @@ func TestCountrySpare(t *testing.T) {
 				}
 			}
 			for _, f := range r.Spare.Files {
-				if _, err := parseBlocked(f.Text); !errors.Is(err, errSpareList) {
+				if _, err := parseBlocked(f.Text); !errors.Is(err, ErrSpareList) {
 					t.Errorf("%s as a block list: %v", f.Name, err)
 				}
 			}

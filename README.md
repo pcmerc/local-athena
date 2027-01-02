@@ -1320,7 +1320,9 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
   [block list you gave it](#when-a-blocked-address-gets-in) that still got in, and one for
   those on it that [went quiet](#taking-addresses-off-again), and can come off. And for a
   [country rule](#when-a-blocked-country-gets-in), a line for the countries that got in
-  all the same and one for your users it may have turned away.
+  all the same and one for your users it may have turned away. If that rule leaves your known-good
+  addresses alone and you [watch its IP sets](#when-your-allowlist-changes), one or two lines say how
+  many entries of the allowlist are missing from them, and how many addresses in them aren't on it any more.
 - For each table with a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs):
   how many log lines, the figures its [alert rules](#alerts) know (what the
   WAF blocked, denied calls, errors…) against the day before, and what most
@@ -1374,7 +1376,7 @@ local-athena digest s3://my-bucket/AWSLogs/... --since 3d --day 'yesterday Europ
 - There is no line about alerts in it: the command has watched for none. To see
   when a rule would have fired, [test it against the logs](#testing-a-rule-against-the-logs).
 - The security checks use the same [allowlist](#known-good-clients-allowlist),
-  `--trap-paths`, `--countries`, `--blocklist`, `--country-rule`, GeoIP database and address lists as the web UI.
+  `--trap-paths`, `--countries`, `--blocklist`, `--country-rule`, `--known-good-sets`, GeoIP database and address lists as the web UI.
 - `--format json` prints what JSON webhooks get as `digest`.
 - It names addresses and callers, as the daily one does. **`--redact`** makes one
   to pass on: addresses, callers, account IDs and access keys are
@@ -1997,7 +1999,7 @@ docker compose run --rm local-athena cache clear --all --plain
   backups of the volume alone, but not from anyone who has `.env` as well: someone who
   can read it or run Docker on this machine, or a backup of the whole disk.
 - What was there before is taken over: events, notes and silences you added on the
-  dashboard, closed findings, the block list and the country rule that are watched, saved queries, the patterns and the allowlist in the volume, the team list,
+  dashboard, closed findings, the block list, the country rule and the IP sets that are watched, saved queries, the patterns and the allowlist in the volume, the team list,
   its access log, and the reports in `REPORTS`. That start encrypts them, checks that it
   can read them back, and deletes the plain copies. The log says how many.
 - Once the patterns or the allowlist are encrypted, it doesn't start without the key:
@@ -5810,7 +5812,8 @@ without them too, and say how many there were:
 - **For Cloudflare** they are in the expression, and only when there are too many for it in a list to upload.
 - **They don't follow your allowlist.** When you add an address to it, add it to the IP set, the list
   or the expression too. An entry that [runs out](#known-good-clients-allowlist) (`until:`) has to be taken out
-  there on its day. An entry for a path alone says no address, so it isn't in the rule.
+  there on its day. For AWS, local-athena [finds what differs](#when-your-allowlist-changes), and makes what
+  puts it right. An entry for a path alone says no address, so it isn't in the rule.
 - In the terminal it is `--known-good`, which `--out` writes the IP sets for:
 
 ```bash
@@ -5819,6 +5822,49 @@ local-athena block ./logs --country BR,VN --known-good --last 7d --out blocks/
 
 In [team mode](#team-mode) the allowlist is yours alone, so teammates get the rule without it, and aren't
 told that there are such addresses.
+
+<a id="when-your-allowlist-changes"></a>**When your allowlist changes.** A new partner goes on the allowlist, and
+nobody thinks of the IP set: the country rule turns them away. Or a load test is over, and its addresses still
+get past the rule. **Compare with AWS…**, in the allowlist's [Review…](#known-good-clients-allowlist), finds both.
+Give it the IP sets as the AWS CLI prints them, or the Terraform file they are in; *How to get them* has the
+command, which reads and changes nothing:
+
+![The allowlist compared with two IP sets: two entries are missing from them, in countries the rule blocks, with 37 of their requests blocked, and two addresses in them aren't on the allowlist, one because its entry ran out](docs/images/known-good-compare.png)
+
+- **Missing from the IP sets**: each entry with its line, its country and how many of its requests were
+  blocked, by any rule, in the time you pick. *The rule blocks it* is there when local-athena knows your rule:
+  [watch it](#when-a-blocked-country-gets-in), or give it after the IP sets. Without AWS WAF's logs, or those of a
+  load balancer that say what it blocked, there is no count.
+- **Not on the allowlist any more**: an entry that ran out or was taken off, a range that is wider than the
+  allowlist's, or an address that somebody put in the IP set by hand. If you know who it is, **Known good…** puts it
+  on the allowlist.
+- **To put it right** there are two scripts, one that adds and one that takes off. Each shows what it would
+  change and asks first. Run the one that adds first. For a Terraform file you get that file with the lists
+  changed, and all else in it as it was.
+- It compares what each covers, and not how it is written: a `/24` on the allowlist is there if its two halves are.
+  For a [crawler's list](#fake-crawlers-and-cloud-addresses) it says how many of its ranges are missing. Networks by number
+  (`asn:64500`) are in the rule itself, so give that as well to compare them.
+- local-athena asks AWS nothing. It knows the IP sets as you gave them.
+
+**Watch these IP sets** keeps them on this computer, and the [daily digest](#daily-digest) then says when the allowlist
+and they don't match any more. An entry that runs out tonight is in tomorrow's. The digest has numbers alone, and
+no address of the allowlist; teammates who read it on the page don't see that line. Once you have changed the IP sets in AWS, give them again. On a server, name a file with them:
+
+```bash
+aws wafv2 get-ip-set --name IP_SET_NAME --id IP_SET_ID --scope REGIONAL > known-good.json
+```
+
+```bash
+local-athena ./logs --follow --digest 09:00 --known-good-sets known-good.json --notify env:SLACK_HOOK
+```
+
+Put the second IP set in the same file, after the first (`>>`), if you have one for IPv6. The file is read again when it
+changes, so a job that writes it each night keeps the digest right. With [Docker Compose](#docker-compose) it is
+`KNOWN_GOOD_SETS`. In the terminal, this prints the entries that are missing, and `--out` writes the scripts:
+
+```bash
+local-athena block ./logs --check-known-good known-good.json --last 7d --out blocks/
+```
 
 Once it is in place, **Check that it works** in the same dialog says [whether it
 does](#checking-that-a-country-rule-works), and which of your users it turned away. The
@@ -6183,6 +6229,7 @@ local-athena block ./logs --out blocks/
 | `--rate-limit /login` | a rule on how often one address may ask for the page (`auto` picks one), with `--requests`, `--window` and `--by fingerprint` to choose, for AWS WAF or [what else limits](#rate-limits-beyond-aws) | ALB, CloudFront, AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare logs |
 | `--check-limit /login` | whom a rate limit that is in place [turned away](#checking-that-a-rate-limit-works), and who of them looks like a real visitor (`all` for every page); with the limit's `--requests` and `--window`, also whom it missed | the same |
 | `--check FILE` | who on a list you have [still gets through](#checking-that-a-block-works), and why, or whether a [rule on countries](#checking-that-a-country-rule-works) works; `-` reads the list from stdin | every log that tells |
+| `--check-known-good FILE` | whether the IP sets that a country rule [leaves alone](#when-your-allowlist-changes) still match your allowlist: who is missing from them, who shouldn't be in them any more, and the scripts to put it right; `-` reads them from stdin | your allowlist, and every log that tells what was blocked |
 | `--unblock FILE` | who [went quiet](#taking-addresses-off-again), for `--days 30`; `-` reads the list from stdin | all of the logs |
 
 ```bash
@@ -6236,7 +6283,7 @@ With `--out` the files for AWS come with those for [Terraform](#with-terraform).
 
 The range is the last 24 hours of the logs unless `--last`, or `--from` and `--to`, say
 otherwise. What it would have done, what to know first and the commands to run go to
-stderr, so stdout has only the addresses (for `--check`, those, or the countries, that get through; for `--check-limit`, those it shouldn't have turned away), the rule
+stderr, so stdout has only the addresses (for `--check`, those, or the countries, that get through; for `--check-known-good`, those that are missing; for `--check-limit`, those it shouldn't have turned away), the rule
 or the names of the files;
 `--format json` has all of it. It changes nothing, in AWS or elsewhere, and rules for AWS WAF
 only count until you change them there; so do rate limits, but for Traefik's and Cloudflare's. The evidence has paths in it as the logs do, so the files are yours
@@ -6353,6 +6400,8 @@ On the dashboard:
   line was edited since the list was read, it refuses rather than change
   the wrong one. Each request counts for the first entry that covers it.
   The owner-only rule of **Known good…** holds here too.
+- **Compare with AWS…**, in Review…, says whether the IP sets of a country rule that
+  leaves these addresses alone [still match the list](#when-your-allowlist-changes).
 - **Block…** leaves out any address an entry's addresses cover, even an
   entry with `ua:` or `path:` (the CSV says *on the allowlist (line N)*):
   blocking an address blocks everything from it.
@@ -7844,6 +7893,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--blocklist` | | a file with a [block list you have](#when-a-blocked-address-gets-in), in AWS or elsewhere, for the `blocklist` alert rule and the digest: what the AWS CLI or Cloudflare's API prints of it, a Terraform file, [nginx's or the like](#nginx-haproxy-envoy-traefik-and-cloudflare), or just the addresses; read again when it changes. Without it, **Watch this list** on the page keeps one |
 | `--countries` | | the [countries you serve](#unexpected-countries), as two-letter codes (`US,CA`): requests and logins from others get a panel and the `countries` and `countries:logins` alert rules; needs `geoip download` |
 | `--country-rule` | | a [rule for countries you have](#when-a-blocked-country-gets-in), for the `blockedcountries` and `turnedaway` alert rules and the digest: the codes of those it blocks (`BR,VN`), `'only US,CA'` for one that lets in no others, with `except allowlist` after them if it [leaves those alone](#leaving-your-known-good-addresses-alone), or a file with the rule as the AWS CLI, Terraform or Cloudflare has it, read again when it changes. Without it, **Watch this rule** on the page keeps one |
+| `--known-good-sets` | | a file with the AWS WAF IP sets of known-good addresses that your country rule [leaves alone](#when-your-allowlist-changes), for the digest, which says when they and the allowlist don't match any more: what `aws wafv2 get-ip-set` prints of each, one after another, or a Terraform file; read again when it changes. Without it, **Watch these IP sets** on the page keeps them |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--abuse-contact` | | who the [abuse reports](#reporting-a-client-to-its-network) you write on a client are from, and who is answered: `'Example Security <security@example.com>'` |
 | `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS, and [reporting to it](#reporting-an-address-to-abuseipdb), which you confirm first |
@@ -8159,7 +8209,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   it, answering only requests signed with a key made for that run.
 - **What you add in the browser** is sealed too (AES-256-GCM, with keys derived
   from the cache's): events, timeline notes, [silences](#silences-and-maintenance-windows),
-  [closed findings](#closing-a-finding), the [block list](#when-a-blocked-address-gets-in) and the [country rule](#when-a-blocked-country-gets-in) that are watched, and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
+  [closed findings](#closing-a-finding), the [block list](#when-a-blocked-address-gets-in), the [country rule](#when-a-blocked-country-gets-in) and the [IP sets](#when-your-allowlist-changes) that are watched, and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
   in git, stays as it is.
 - **The reports kept with alerts**, in `--alert-report-dir`, are sealed
   [with their names](#encrypted-reports).
@@ -8260,7 +8310,7 @@ browser:
 
 `local-athena cache rekey` gives all that is encrypted a new key: the cache
 databases, the events pulled from CloudWatch, dashboard events, notes, silences,
-closed findings, the block list and the country rule that are watched, saved queries, the patterns to hide, the allowlist, the team list and its access log, and
+closed findings, the block list, the country rule and the IP sets that are watched, saved queries, the patterns to hide, the allowlist, the team list and its access log, and
 the kept reports. No logs are read again, and nothing is lost.
 
 ```bash

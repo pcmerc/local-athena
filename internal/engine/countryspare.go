@@ -266,8 +266,12 @@ func (s *spareList) cloudflare(expr string) string {
 }
 
 // notes are what there is to know of it.
-func (s *spareList) notes() (out []string) {
-	out = append(out, "Your known-good addresses get past this rule only: every other rule still looks at them. When your allowlist changes, change them there too.")
+func (s *spareList) notes(aws bool) (out []string) {
+	more := ""
+	if aws { // whose IP sets can be compared with it (allowdrift.go)
+		more = ": Compare with AWS… in the allowlist's Review… (block --check-known-good) says what differs"
+	}
+	out = append(out, "Your known-good addresses get past this rule only: every other rule still looks at them. When your allowlist changes, change them there too"+more+".")
 	if s.Until > 0 {
 		out = append(out, counted(int64(s.Until), "entry of the allowlist runs", "entries of the allowlist run")+" out on a day (until:). The rule doesn't: take "+map[bool]string{true: "it", false: "them"}[s.Until == 1]+" out there when that day has passed.")
 	}
@@ -345,6 +349,7 @@ func tfSpares(s string) (rest string, spares, also bool) {
 // spareNamed finds the name of our IP sets, or Cloudflare's list.
 var spareNamed = regexp.MustCompile(`local[-_]athena[-_]known[-_]good`)
 
-var errSpareList = errors.New("those are your known-good addresses, which the rule on countries leaves alone: no block list")
+// ErrSpareList is for those addresses where a block list is asked for.
+var ErrSpareList = errors.New("those are your known-good addresses, which the rule on countries leaves alone, and no block list: Compare with AWS… in the allowlist's Review… (block --check-known-good) says whether they are as they should be")
 
 var errNothingKnown = errors.New("the allowlist has no address on it to leave alone: put those you know on it first")
