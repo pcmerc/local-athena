@@ -52,7 +52,7 @@ class LocalAthena < Formula
   desc "$desc"
   homepage "https://github.com/$repo"
   version "$version"
-  license "GPL-3.0-or-later"
+  license :cannot_represent # all rights reserved: see LICENSE
 
   on_macos do
     on_arm do
@@ -92,7 +92,10 @@ cat > "$out/local-athena.json" <<EOF
   "version": "$version",
   "description": "$desc",
   "homepage": "https://github.com/$repo",
-  "license": "GPL-3.0-or-later",
+  "license": {
+    "identifier": "Proprietary",
+    "url": "https://github.com/$repo/blob/$tag/LICENSE"
+  },
   "architecture": {
     "64bit": {
       "url": "$base/local-athena_${version}_windows_amd64.zip",

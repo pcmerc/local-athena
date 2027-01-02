@@ -35,7 +35,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 # glibc and libstdc++, CA certificates for S3, no shell, runs as uid 65532.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS base
 COPY --from=dirs /out/ /
-# local-athena's own license (GPLv3), and ua-parser's Apache-2.0 notice for
+# local-athena's own license (all rights reserved), and ua-parser's Apache-2.0 notice for
 # the rules the binary bundles.
 COPY LICENSE internal/useragent/LICENSE-uap-core /usr/share/doc/local-athena/
 # Every flag can be set as LOCAL_ATHENA_<FLAG>; arguments to `docker run`
@@ -56,7 +56,7 @@ ENTRYPOINT ["/usr/local/bin/local-athena"]
 LABEL org.opencontainers.image.title="local-athena" \
       org.opencontainers.image.description="Query AWS ALB access logs with SQL, locally" \
       org.opencontainers.image.source="https://github.com/pcmerc/local-athena" \
-      org.opencontainers.image.licenses="GPL-3.0-or-later"
+      org.opencontainers.image.licenses="LicenseRef-All-Rights-Reserved"
 
 FROM base AS release
 ARG TARGETARCH

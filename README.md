@@ -8760,17 +8760,17 @@ action, image or Go module has an update; the manylinux image in
 
 ## License
 
-Copyright (C) 2026 the local-athena authors.
+Copyright (c) 2026-2027 pcmerc. All rights reserved.
 
-local-athena is free software: you can redistribute it and/or modify it
-under the terms of the GNU General Public License as published by the Free
-Software Foundation, either version 3 of the License, or (at your option)
-any later version (SPDX: `GPL-3.0-or-later`). It is distributed in the hope
-that it will be useful, but without any warranty; without even the implied
-warranty of merchantability or fitness for a particular purpose. The full
-text is in [`LICENSE`](LICENSE), which also ships in every release archive,
-the Homebrew and Scoop packages, and the Docker image
+local-athena may not be used, copied, changed or passed on without the
+copyright holder's written permission. It comes without any warranty. The
+full text is in [`LICENSE`](LICENSE), which also ships in every release
+archive, the Homebrew and Scoop packages, and the Docker image
 (`/usr/share/doc/local-athena/`).
+
+Versions released under the GNU General Public License, version 3 or later,
+stay under that license: the `LICENSE` that came with a version says which it
+is.
 
 What it's built from keeps its own license:
 
@@ -8782,4 +8782,4 @@ What it's built from keeps its own license:
 | The outlines of the countries on the map, from [Natural Earth](https://www.naturalearthdata.com) | in the public domain |
 | DB-IP's geolocation data, which `geoip download` fetches (not bundled) | CC BY 4.0 |
 
-All of these can be combined with GPLv3.
+All of these may be part of a program whose own rights are reserved.
