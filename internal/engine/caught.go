@@ -35,6 +35,7 @@ import (
 //	blocklist    an address on your block list that gets in (blockkept.go)
 //	countries    a country you don't serve that was given something, and
 //	countries:logins, one that someone logged in from (traps.go)
+//	newcountries a country that is new or well up (newcountries.go)
 //
 // Each takes a window: walking/6h.
 
@@ -64,6 +65,13 @@ type caughtRule struct {
 	// before is how much of the logs from before a window it takes to tell
 	// what is new in it.
 	before time.Duration
+	// ahead: that is of logs from before all of the time it looks at, and not
+	// just its end. What it finds is new or has become more, and the rule's
+	// words for it say so.
+	ahead bool
+	// once: several logs can have the same requests, and it tells of each once,
+	// by the first of them, as those across do.
+	once bool
 	// since: a check looks back to the one before, however long ago that
 	// was, for what is there once.
 	since bool
@@ -90,6 +98,15 @@ func (c *caughtRule) find(e *Engine, ctx context.Context, r AlertRule, t *tableS
 		return c.part(e, ctx, t, r.about(), from, to)
 	}
 	return c.list(e, ctx, t, from, to)
+}
+
+// newFrom is the time that there must be logs from long enough before, to tell
+// what is new in [from, to).
+func (c *caughtRule) newFrom(from, to time.Time) time.Time {
+	if c.ahead {
+		return from
+	}
+	return to
 }
 
 // ofBoard says whether t is a log of one of its kinds.
@@ -207,7 +224,7 @@ func (r AlertRule) setting(opts *Options, hide *hidepaths.Rules) error {
 		return opts.blockedNeed(hide)
 	case "countries", "countries:logins":
 		return countriesNeed(opts.Countries, hide, opts.GeoIP)
-	case "newplaces", "newplaces:countries", "travel":
+	case "newplaces", "newplaces:countries", "travel", "newcountries":
 		if hide.Addresses() {
 			return errAddressesNoCountry
 		} else if opts.GeoIP == nil {
@@ -231,7 +248,7 @@ const (
 	caughtLimit  = 1000 // how many one check reads
 )
 
-var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|mistaken|repeat|cameback|blocklist|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
+var caughtRe = regexp.MustCompile(`(?i)^\s*(walking|bulk|exposed|attacks|guessed|traps|steady|groups|smuggling|mistaken|repeat|cameback|blocklist|newcountries|countries(?::logins)?)\s*(?:/\s*([0-9]+)\s*(m|h))?\s*$`)
 
 func parseCaughtRule(s string) (AlertRule, bool, error) {
 	m := caughtRe.FindStringSubmatch(s)
@@ -268,13 +285,20 @@ func (c *caughtRule) rule(name, n, unit string) (AlertRule, error) {
 
 // text says what a check found: the first few by name, and how many more.
 func (c *caughtRule) text(fresh []newItem) string {
+	new := "new "
+	if c.ahead {
+		new = "" // it says so itself
+	}
 	switch len(fresh) {
 	case 0:
-		return "no new " + c.many
+		if c.ahead {
+			new = "other "
+		}
+		return "no " + new + c.many
 	case 1:
-		return "1 new " + c.one + ": " + freshNames(fresh, caughtListed)
+		return "1 " + new + c.one + ": " + freshNames(fresh, caughtListed)
 	}
-	return strconv.Itoa(len(fresh)) + " new " + c.many + ": " + freshNames(fresh, caughtListed)
+	return strconv.Itoa(len(fresh)) + " " + new + c.many + ": " + freshNames(fresh, caughtListed)
 }
 
 // checkCaught measures one of these rules on a table and updates its state,
@@ -307,7 +331,7 @@ func (e *Engine) checkCaught(ctx context.Context, r AlertRule, t *tableSet, now 
 				return
 			}
 		}
-		if c.before > 0 && newest.Sub(lo.UTC()) < c.before {
+		if at := c.newFrom(from, newest); c.before > 0 && at.Sub(lo.UTC()) < c.before {
 			e.alertUnknown(r, t, "no logs from "+fmtWindow(c.before)+" before the newest to compare with")
 			return
 		}
@@ -318,7 +342,7 @@ func (e *Engine) checkCaught(ctx context.Context, r AlertRule, t *tableSet, now 
 			list, err = c.find(e, ctx, r, t, from, to)
 		}
 	}
-	if c.across && err == nil {
+	if (c.across || c.once) && err == nil {
 		e.seenElsewhere(r, t, list, now)
 	}
 	win := fmtWindow(read.Window)

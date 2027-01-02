@@ -2253,6 +2253,14 @@ format('{}: {}', a, b): text with values put in`;
   const causeLines = (causes) => (causes || []).map((c) => el("span", { class: "sub cause" }, ...quoted(c)));
   // The Alerts popover: every rule now, and the alerts so far.
   let lastStatus = null;
+  // mapAlert shows what a newcountries alert is about: the map of its log, as
+  // far back as the rule looks.
+  function mapAlert(a) {
+    const m = /\/(\d+)([mh])$/.exec(a.rule);
+    $("alerts-pop").classList.add("hidden"); // it would be over the map
+    $("live").setAttribute("aria-expanded", "false");
+    openLink({ view: "map", layer: "", dash: { ...DASH_DEFAULT, table: a.table, last: m ? m[1] * (m[2] === "h" ? 3600 : 60) : 3600, filter: {} } });
+  }
   function renderAlertsPop() {
     const st = lastStatus || {};
     const alerts = st.alerts || [], hist = st.alert_history || [];
@@ -2272,6 +2280,8 @@ format('{}: {}', a, b): text with values put in`;
         title: "What each reported address did since, to report or block it", onclick: () => openSent() }));
       if (/^blocklist/.test(a.rule) && (a.firing || /^\d/.test(a.detail || ""))) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Check the block…",
         title: "Who on the list still gets in, where, and why", onclick: () => openCheck(true) }));
+      if (/\bnewcountries\b/.test(a.rule) && !noMap && (a.firing || /^\d/.test(a.detail || ""))) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Map…",
+        title: "These countries on the map, over the time the rule looks at", onclick: () => mapAlert(a) }));
       if (isOwner()) li.append(silenceMenu(`Silence ${a.rule} on ${a.table}`, { rule: a.rule, table: a.table }));
       return li;
     };
@@ -3058,7 +3068,7 @@ format('{}: {}', a, b): text with values put in`;
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["security", "5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "mistaken", "repeat", "cameback", "blocklist", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "mistaken", "repeat", "cameback", "blocklist", "newcountries", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The logs security has rules for, besides HTTP ones.
   const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail", "guardduty", "securityhub"];
   // The logs an abuse report is made from, besides HTTP ones: cameback looks
@@ -3070,18 +3080,18 @@ format('{}: {}', a, b): text with values put in`;
   const allRules = (kind) => [...(SECURITY_KINDS.includes(kind) ? ["security"] : []), ...(REPORT_KINDS.includes(kind) ? ["cameback"] : []), ...(BLOCK_KINDS.includes(kind) ? ["blocklist"] : []), "unhidden"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
-    waf: ["waf blocked>10%", "waf anomaly", "waf rotating", "waf mistaken", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
+    waf: ["waf blocked>10%", "waf anomaly", "waf rotating", "waf mistaken", "waf newcountries", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
     vpc: ["vpc rejected>20%", "vpc anomaly", "vpc rejected>1000/5m", "vpc scans", "vpc scans:inside", "vpc knownbad>0", "cost>2/h", "vpc stale>1h"],
     tgw: ["tgw lost>1%", "tgw anomaly", "tgw blackhole>0", "tgw noroute>10/1h", "tgw scans", "tgw scans:inside", "tgw knownbad>0", "tgw stale>1h", "tgw availability=99.9%"],
     netfw: ["netfw alerts>20", "netfw anomaly", "netfw blocked>0", "netfw scans", "netfw scans:inside", "netfw knownbad>0", "netfw stale>1h"],
     resolver: ["resolver nxdomain>20%", "resolver anomaly", "resolver servfail>5%", "resolver blocked>0", "resolver tunnels", "resolver knownbad>0", "resolver stale>1h", "resolver availability=99.9%"],
-    nlb: ["nlb failed>5%", "nlb anomaly", "nlb alerts>20", "nlb connections<10/1h", "cost>2/h", "nlb availability=99.9%"],
+    nlb: ["nlb failed>5%", "nlb anomaly", "nlb alerts>20", "nlb connections<10/1h", "nlb newcountries", "cost>2/h", "nlb availability=99.9%"],
     "alb-conn": ["alb-conn failed>5%", "alb-conn anomaly", "alb-conn failed>20", "alb-conn oldtls>0/1h", "alb-conn p95>100ms", "alb-conn availability=99.9%"],
     "alb-health": ["alb-health failed>5%", "alb-health anomaly", "alb-health failed>10", "alb-health timeouts>0", "alb-health p95>1s", "alb-health stale>20m", "alb-health availability=99.9%"],
     cloudtrail: ["cloudtrail findings", "cloudtrail newplaces", "cloudtrail newplaces:countries", "cloudtrail anomaly", "cloudtrail root>0", "cloudtrail denied>20", "cloudtrail signins>5", "cloudtrail changes>100/1h", "cloudtrail stale>2h", "cloudtrail availability=99.9%"],
     guardduty: ["guardduty findings", "guardduty high>0", "guardduty medium>5/24h", "guardduty findings/24h", "guardduty low>50/24h"],
     securityhub: ["securityhub findings", "securityhub sensitive>0/24h", "securityhub threats>0", "securityhub vulnerabilities>20/24h", "securityhub failed>10/24h", "securityhub findings/24h"],
-    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch guessing", "cloudwatch guessed", "cloudwatch travel", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
+    cloudwatch: ["cloudwatch newerrors", "cloudwatch anomaly", "cloudwatch errors>5%", "cloudwatch errors>20/5m", "cloudwatch timeouts>0", "cloudwatch crashes>0", "cloudwatch guessing", "cloudwatch guessed", "cloudwatch travel", "cloudwatch newcountries", "cloudwatch p95>3s", "cost>2/h", "cloudwatch availability=99.9%", "cloudwatch latency=p95<3s"],
   };
   // A rule or an objective can be for what the filters keep to, if they are
   // of these (internal/engine/slopart.go); btPart is that, or "", with what
@@ -4728,7 +4738,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // A limit is worked out from the logs of what an AWS WAF web ACL goes in
   // front of, or of what can limit by itself (openRate).
   const canRate = () => ["alb", "cloudfront", "waf", "web", "haproxy", "envoy", "traefik", "cloudflare"].includes(String(dashData && dashData.format).toLowerCase());
-  const CHECK = { text: "Check a block…", title: "Give a block list you have, in AWS, nginx, Cloudflare or elsewhere: who on it still gets through, and who hasn't been seen for a while and can come off", always: true, onclick: () => openCheck() };
+  const CHECK = { text: "Check a block…", title: "Give a block list you have, in AWS, nginx, Cloudflare or elsewhere, or a rule for countries: who still gets through, and who hasn't been seen for a while and can come off", always: true, onclick: () => openCheck() };
   const RATE = { text: "Rate limit…", title: "A limit that normal visitors to a page stay under, worked out from these logs, and the rule for it, for AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare: local-athena changes nothing itself", when: () => canRate(), onclick: () => openRate() };
   // On the fingerprints, one that counts by those.
   const RATE_PRINTS = { ...RATE, onclick: () => openRate(null, "", "fingerprint") };
@@ -7874,10 +7884,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ["A network ACL", "aws ec2 describe-network-acls --network-acl-ids NETWORK_ACL_ID"]];
   const CLOUDFLARE_LIST = ["Cloudflare, with a token that may read the account's filter lists",
     "printf 'Authorization: Bearer %s\\n' \"$CLOUDFLARE_API_TOKEN\" | \\\n  curl -sS -H @- \\\n  https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/rules/lists/LIST_ID/items"];
-  // openCheck asks for a list, or checks the one that is kept for the alert
-  // at once.
-  async function openCheck(kept) {
-    const list = el("textarea", { id: "check-list", rows: "7", spellcheck: "false", autocomplete: "off", placeholder: "The file made here, what the command printed, a Terraform file, or just the addresses" });
+  // openCheck asks for a list, or for a rule on countries; checks the one that
+  // is kept for the alert at once, or the rule given.
+  async function openCheck(kept, rule) {
+    const list = el("textarea", { id: "check-list", rows: "7", spellcheck: "false", autocomplete: "off", placeholder: "The file made here, what the command printed, a Terraform file, or just the addresses; or a rule for countries, or their codes, such as BR, VN" });
     const file = el("input", { type: "file", accept: ".json,.txt,.csv,.tf,.conf,.lst,.list,.acl,.yml,.yaml", "aria-label": "A file with the list" });
     const last = el("select", { id: "check-last" }, ...[["3600", "the last hour"], ["86400", "the last 24 hours"], ["604800", "the last 7 days"], ["2592000", "the last 30 days"], ["-1", "all of the logs"]].map(([value, text]) => el("option", { value, text })));
     last.value = "86400";
@@ -7898,9 +7908,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const wrote = String(dashData && dashData.format).toLowerCase();
     const lists = wrote === "cloudflare" ? [CLOUDFLARE_LIST, ...WAF_LISTS, ...FLOW_LISTS] : [...(wrote.startsWith("cloudfront") ? [WAF_LISTS[1], WAF_LISTS[0]] : WAF_LISTS), ...FLOW_LISTS, CLOUDFLARE_LIST];
     const form = el("form", { class: "unblock-form" },
-      el("p", {}, "Give a block list you have. These logs then tell who on it still gets through, or who they haven't seen for a while: an address can be somebody else's by then, and come off."),
-      el("details", {}, el("summary", { text: "How to get the list" }), el("p", { class: "dlg-step", text: "For nginx, HAProxy, Envoy or Traefik, give the file with the addresses, such as the one Block… made." }), ...lists.flatMap(([what, cmd]) => [el("p", { class: "dlg-step", text: what + ":" }), cmdBox(cmd)])),
-      el("label", { for: "check-list", text: "The block list" }), list,
+      el("p", {}, "Give a block list you have. These logs then tell who on it still gets through, or who they haven't seen for a while: an address can be somebody else's by then, and come off. For a rule on countries they tell who still gets in from there, and which of your users it turned away."),
+      el("details", {}, el("summary", { text: "How to get the list" }), el("p", { class: "dlg-step", text: "For nginx, HAProxy, Envoy or Traefik, give the file with the addresses, such as the one Block… made." }),
+        el("p", { class: "dlg-step", text: "For countries, give the rule as the AWS console's JSON editor has it, its Terraform, the expression of Cloudflare's rule, or just the two letters of each." }), ...lists.flatMap(([what, cmd]) => [el("p", { class: "dlg-step", text: what + ":" }), cmdBox(cmd)])),
+      el("label", { for: "check-list", text: "The block list, or the countries" }), list,
       el("div", { class: "unblock-row" }, el("span", { class: "muted", text: "or a file:" }), file),
       el("div", { class: "unblock-row" }, el("label", { for: "check-last", text: "Who still got through in" }), last, goCheck),
       el("div", { class: "unblock-row" }, el("label", { for: "unblock-days", text: "Who wasn't seen for" }), days, "days", goDays));
@@ -7921,7 +7932,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     });
     const checked = async (which) => {
       const c = await api("/api/blockcheck", { ...which, last: Number(last.value) });
-      return [...renderCheck(c), ...(which.list ? keepRow(which.list, c) : [])];
+      return [...renderCheck(c), ...(which.list && !c.countries ? keepRow(which.list, c) : [])];
     };
     const checkKept = async () => {
       const seq = ++checkSeq;
@@ -7959,6 +7970,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     $("check-body").replaceChildren(watch, form, out);
     if (!checkDlg.open) checkDlg.showModal();
     list.focus();
+    if (rule) { list.value = rule; return form.requestSubmit(goCheck); }
     try { keptNow = await api("/api/blocklist/kept"); } catch { return; }
     if (seq !== checkSeq && !watch.isConnected) return; // opened again
     showKept(keptNow);
@@ -7969,22 +7981,41 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const all = c.addresses.length, shown = c.addresses.slice(0, 200), seen = c.through + c.stopped;
     const during = rangeText(parseTs(c.from), parseTs(c.to));
     const parts = [c.through && `${fmtInt(c.through)} still got through`, c.stopped && `${fmtInt(c.stopped)} ${c.stopped === 1 ? "was" : "were"} stopped`, c.unseen && `${fmtInt(c.unseen)} ${c.unseen === 1 ? "wasn't" : "weren't"} seen`].filter(Boolean);
-    const out = [el("p", {}, el("b", { class: c.through ? "bad" : "", text: c.through ? "The block doesn't stop everybody on it. " : seen ? "The block works, as far as these logs can tell. " : "These logs can't tell whether the block works. " }),
-      `Of the ${plural(all, "address", "addresses")} on it, in ${during}: ${parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0]}.`)];
+    const rule = c.countries ? "rule" : "block";
+    const out = [el("p", {}, el("b", { class: c.through ? "bad" : "", text: c.through ? `The ${rule} doesn't stop everybody ${c.countries ? "from there" : "on it"}. ` : seen ? `The ${rule} works, as far as these logs can tell. ` : `These logs can't tell whether the ${rule} works. ` }),
+      `Of the ${c.countries ? plural(all, "country", "countries") : plural(all, "address", "addresses")} ${c.countries ? "in" : "on"} it, in ${during}: ${parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0]}.`)];
     if (c.unread) out.push(unreadNote(c.unread));
     const at = (p) => p.last_through && (!p.last_stopped || new Date(p.last_through) > new Date(p.last_stopped)) ? "let in " + isoMin(new Date(p.last_through)) : p.last_stopped ? "stopped " + isoMin(new Date(p.last_stopped)) : "";
     const says = { through: "gets through", stopped: "stopped", unseen: "not seen" };
-    const rows = shown.flatMap((a) => (a.seen.length ? a.seen : [null]).map((p, i) => el("tr", {}, el("td", { class: "ip", text: i ? "" : a.address }),
-      el("td", {}, el("span", { class: (p || a).state === "through" ? "bad" : "", text: says[(p || a).state] }), ...(p && p.clients > 1 ? [el("br"), el("span", { class: "muted", text: `${fmtInt(p.open)} of ${fmtInt(p.clients)} addresses` })] : [])),
-      el("td", { class: "n", text: p ? fmtInt(p.through) : "" }), el("td", { class: "n", text: p ? fmtInt(p.stopped) : "" }), el("td", { text: p ? at(p) : "" }),
-      el("td", {}, ...(p ? [p.table, ...(p.where ? [el("br"), el("span", { class: "muted", text: visible(p.where) })] : [])] : [])), el("td", { text: p ? visible(p.why.join("; ")) : "" }))));
-    out.push(el("div", { class: "abuse-list wide-rows check-list", tabindex: "0", role: "region", "aria-label": "The addresses on the list" }, el("table", {},
-      el("thead", {}, el("tr", {}, ...["Address", "", "Let in", "Stopped", "Last (UTC)", "In", "Why it got through"].map((text, i) => el("th", { class: i === 2 || i === 3 ? "n" : "", text })))),
+    const client = (ip) => el("button", { type: "button", class: "digest-ip", text: ip, title: "Everything the logs say about it", onclick: () => { checkDlg.close(); openClient(ip); } });
+    const spaced = (list) => list.flatMap((x, i) => i ? [", ", x] : [x]);
+    const rows = shown.flatMap((a) => (a.seen.length ? a.seen : [null]).map((p, i) => el("tr", {}, el("td", { class: c.countries ? "" : "ip", text: i ? "" : c.countries ? countryName(a.address) : a.address }),
+      el("td", {}, el("span", { class: (p || a).state === "through" ? "bad" : "", text: says[(p || a).state] }), ...(p && (p.clients > 1 || c.countries) ? [el("br"), el("span", { class: "muted", text: c.countries && (p.state !== "through" || p.clients === 1) ? plural(p.clients, "address", "addresses") : `${fmtInt(p.open)} of ${fmtInt(p.clients)} addresses` })] : [])),
+      el("td", { class: "n", text: p ? fmtInt(p.through) : "" }), el("td", { class: "n" }, ...(p ? [fmtInt(p.stopped), ...(p.known_good ? [el("br"), el("span", { class: "muted", text: `${fmtInt(p.known_good)} known good`, title: "Addresses on the allowlist, or a known crawler's, that it stopped" })] : [])] : [])), el("td", { text: p ? at(p) : "" }),
+      el("td", {}, ...(p ? [p.table, ...(p.where ? [el("br"), el("span", { class: "muted", text: visible(p.where) })] : [])] : [])), el("td", {}, ...(p ? [visible(p.why.join("; ")), ...((p.examples || []).length ? [el("br"), el("span", { class: "muted" }, "such as ", ...spaced(p.examples.map(client)))] : [])] : [])))));
+    out.push(el("div", { class: "abuse-list wide-rows check-list" + (c.countries ? " tall" : ""), tabindex: "0", role: "region", "aria-label": c.countries ? "The countries in the rule" : "The addresses on the list" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...[c.countries ? "Country" : "Address", "", "Let in", "Stopped", "Last (UTC)", "In", "Why it got through"].map((text, i) => el("th", { class: i === 2 || i === 3 ? "n" : "", text })))),
       el("tbody", {}, ...rows))));
     if (all > shown.length) out.push(el("p", { class: "muted", text: `These are the first ${fmtInt(shown.length)}: all of them are in the CSV.` }));
     if (c.fixes.length) out.push(el("p", { text: "What to look at:" }), el("ul", { class: "dlg-skipped" }, ...c.fixes.map((text) => el("li", { text }))));
+    if (c.users_from) out.push(...turnedAway(c, client, spaced));
     out.push(...stepsOf({ files: c.files, steps: [], notes: c.notes }));
     return out;
+  }
+  // turnedAway is a rule's toll on the users an application's log names.
+  function turnedAway(c, client, spaced) {
+    const users = c.users || [], n = users.length + (c.users_more || 0), stopped = users.filter((u) => u.stopped).length, log = logName(c.users_from);
+    if (!n) return c.notes.some((t) => t.includes("names of the application's users are hidden")) ? [] : [el("p", { text: `Nobody ${log} names was in from ${c.addresses.length === 1 ? "there" : "these countries"} and then stopped, or hasn't been in since.` })];
+    const when = (t) => isoMin(new Date(t));
+    return [el("p", {}, el("b", { text: `${plural(n, "user", "users")} it may have turned away. ` }), `${log} names them as in from ${c.addresses.length === 1 ? "there" : "these countries"}, up to 30 days before this range or in it. ${stopped === n ? (n === 1 ? "That address was" : "Their addresses were") + " stopped after that" : stopped ? `The addresses of ${fmtInt(stopped)} were stopped after that, and the other${n - stopped === 1 ? " hasn't" : "s haven't"} been in since` : n === 1 ? "That one hasn't been in since" : "They haven't been in since"}.`),
+      el("div", { class: "abuse-list wide-rows check-list", tabindex: "0", role: "region", "aria-label": "Users the rule may have turned away" }, el("table", {},
+        el("thead", {}, el("tr", {}, ...["User", "From", "Addresses there", "Stopped", "Last in from there (UTC)", "In since (UTC)"].map((text) => el("th", { text })))),
+        el("tbody", {}, ...users.map((u) => el("tr", {}, el("td", {}, el("button", { type: "button", class: "digest-ip", text: visible(u.user), title: "Everything the logs say about this user", onclick: () => { checkDlg.close(); openClient("user:" + u.user); } })),
+          el("td", { text: u.countries.map((x) => countryName(x)).join(", ") }), el("td", {}, ...spaced(u.addresses.map(client))),
+          el("td", { text: u.stopped ? `${plural(u.stopped, "request", "requests")}, the last ${when(u.last_stopped)}` : "no" }), el("td", { text: when(u.last_in) }),
+          el("td", { text: u.since ? `${when(u.since)}${u.from ? ", from " + countryName(u.from) : ""}` : "no" })))))),
+      ...(c.users_more ? [el("p", { class: "muted", text: `And ${fmtInt(c.users_more)} more: pick a shorter time to see them.` })] : []),
+      el("p", { class: "muted", text: "Somebody at the same address, such as an office's or a mobile network's, can be who was stopped." })];
   }
   function renderUnblock(u) {
     const all = u.addresses.length, shown = u.addresses.slice(0, 200);
@@ -8149,6 +8180,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         el("li", {}, "Take the action Managed Challenge first: people get in when their browser passes a check. Block turns everybody away."),
         el("li", {}, "Once it blocks, look at Visitors who may be blocked by mistake, on the dashboard: that has the rules that turn away people who look like real visitors.")));
     }
+    out.push(el("div", { class: "unblock-row" }, el("span", { text: "Once it is in place:" }), el("button", { class: "btn small", type: "button", text: "Check that it works", title: "Whether requests from there still get in, what lets them in, and which of your users it turned away",
+      onclick: () => { botDlg.close(); openCheck(false, r.file ? r.file.text : r.cloudflare); } })));
     $("bot-body").replaceChildren(...out);
   }
 

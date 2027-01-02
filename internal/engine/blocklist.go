@@ -126,6 +126,8 @@ type BlockTables struct {
 	Flows    []string // connections: port scanners
 	WAF      []string // bots' fingerprints
 	Pages    []string // rate limits
+	// Countries are those a rule on countries can be made from.
+	Countries []string
 }
 
 // BlockTables says which tables that have rows it can be done from.
@@ -143,6 +145,9 @@ func (e *Engine) BlockTables() (b BlockTables) {
 		}
 		if _, ok := rateKinds[kind]; ok {
 			b.Pages = append(b.Pages, t.name)
+		}
+		if ruleCounts(t) {
+			b.Countries = append(b.Countries, t.name)
 		}
 	}
 	return b

@@ -39,6 +39,9 @@ One of these at a time:
   --reported          the addresses you reported that attacked again since
   --bots              a WAF rule on the TLS fingerprints of bots that change
                       address, from the WAF's logs; --fingerprint picks which
+  --country CODES     a WAF rule on countries, such as BR,VN, or Cloudflare's:
+                      what it would have turned away, and how many of your
+                      application's users are in from there
   --rate-limit PAGE   a limit on how often one address may ask for a page,
                       worked out from what normal ones do, for AWS WAF or what
                       --for says; auto picks the page that suspicious clients
@@ -47,7 +50,8 @@ One of these at a time:
                       (or would have, if it only counts), and who of them
                       looks like a real visitor; all is for every page
   --check FILE        whether a block list you have works: who on it still gets
-                      through, and what let them in
+                      through, and what let them in; for a rule on countries,
+                      also which of your application's users it turned away
   --unblock FILE      which addresses on it weren't seen for 30 days (--days),
                       and what takes them off
 
@@ -57,7 +61,7 @@ is aws for all others, such as a load balancer's in front of your nginx.
 
 FILE is the list made here for nginx and the like, what the AWS CLI or
 Cloudflare's API prints of it, a Terraform file with it, just the addresses,
-or - for stdin:
+or - for stdin. For countries it is the rule, or just their codes.
     aws wafv2 get-ip-set --name NAME --id ID --scope REGIONAL
     aws wafv2 get-ip-set --name NAME --id ID --scope CLOUDFRONT --region us-east-1
     aws network-firewall describe-rule-group --type STATEFUL --rule-group-name local-athena-blocklist
@@ -86,6 +90,8 @@ Examples:
   local-athena block ./nginx-logs --check /etc/nginx/local-athena-blocklist-nginx.conf
   local-athena block ./flow-logs --scanners --last 7d --out blocks/
   local-athena block ./waf-logs --bots > rule.json
+  local-athena block ./logs --country BR,VN --last 7d --out blocks/
+  local-athena block ./logs --check blocks/local-athena-country-rule.json --last 7d
   local-athena block ./logs --rate-limit /login --last 7d --out blocks/
   local-athena block ./nginx-logs --rate-limit auto --window 1m --out blocks/
   local-athena block ./nginx-logs --check-limit /login --last 7d
@@ -104,6 +110,7 @@ func (c *cli) blockFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.blockReported, "reported", false, "the addresses that were reported (local-athena abuse, or Report… on the page) and attacked again since")
 	fs.BoolVar(&c.blockBots, "bots", false, "a WAF rule that counts the requests with a bot's TLS fingerprint, from the WAF's logs")
 	fs.Var(&c.blockPrints, "fingerprint", "with --bots: this JA4 or JA3 `fingerprint`, instead of those that look like a bot; repeatable")
+	fs.Var(&c.blockCountries, "country", "a WAF rule that counts the requests from these `countries`, two-letter codes such as BR,VN; in Cloudflare's logs, the expression of a rule of its; repeatable")
 	fs.StringVar(&c.ratePage, "rate-limit", "", "a limit on how often one address may ask for this `page`, such as /login; auto for the one suspicious clients ask for most")
 	fs.StringVar(&c.rateCheck, "check-limit", "", "say whom a rate limit that is in place turned away at this `page`, and who of them looks like a real visitor; all for every page")
 	fs.Int64Var(&c.rateRequests, "requests", 0, "with --rate-limit: the most requests in the window (default: worked out from the logs); with --check-limit: those the limit takes")
@@ -113,7 +120,7 @@ func (c *cli) blockFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.blockWhole, "whole", false, "with --network: block all of it")
 	fs.StringVar(&c.blockFor, "for", "", "`what` blocks: "+strings.Join(engine.BlockFors, ", ")+" (default: what wrote the logs, if it is one of these, or aws)")
 	fs.StringVar(&c.blockScope, "scope", "", "`what` the AWS WAF files are for: regional (load balancers, API Gateway and the like) or cloudfront (default: as the logs are)")
-	fs.StringVar(&c.checkList, "check", "", "a `file` with a block list you have, in AWS or elsewhere, or - for stdin: say who on it still gets through, and why")
+	fs.StringVar(&c.checkList, "check", "", "a `file` with a block list you have, in AWS or elsewhere, or with a rule on countries, or - for stdin: say who still gets through, and why")
 	fs.StringVar(&c.unblock, "unblock", "", "a `file` with a block list you have, in AWS or elsewhere, or - for stdin: say who on it went quiet, and make what takes them off")
 	fs.IntVar(&c.unblockDays, "days", engine.UnblockDays, "with --unblock: how many `days` without a trace make an address quiet")
 	fs.StringVar(&c.replayFrom, "from", "", "the range's start, a UTC `time` such as 2026-12-10T14:00Z (with --to)")
@@ -130,6 +137,7 @@ const (
 	blockScans    = "port scanners"
 	blockReported = "reported addresses"
 	blockBots     = "a rule on bots' fingerprints"
+	blockCountry  = "a rule on countries"
 	blockRate     = "a rate limit"
 	blockOff      = "what takes quiet ones off"
 	blockChecked  = "a check of a block"
@@ -143,7 +151,7 @@ func (c cli) blockWhat() (string, error) {
 	for _, f := range []struct {
 		on         bool
 		flag, what string
-	}{{c.blockScanners, "--scanners", blockScans}, {c.blockReported, "--reported", blockReported}, {c.blockBots || len(c.blockPrints) > 0, "--bots", blockBots},
+	}{{c.blockScanners, "--scanners", blockScans}, {c.blockReported, "--reported", blockReported}, {c.blockBots || len(c.blockPrints) > 0, "--bots", blockBots}, {len(c.blockCountries) > 0, "--country", blockCountry},
 		{c.ratePage != "", "--rate-limit", blockRate}, {c.rateCheck != "", "--check-limit", blockLimited}, {c.unblock != "", "--unblock", blockOff},
 		{c.checkList != "", "--check", blockChecked}, {c.blockNet != "", "--network", blockNet}} {
 		if f.on {
@@ -216,6 +224,13 @@ func checkBlock(c *cli, in io.Reader) error {
 		_, err = rateRequest(*c)
 	case blockLimited:
 		_, err = rateCheckRequest(*c)
+	case blockCountry:
+		if len(c.replayFilter) > 0 {
+			return errors.New("--country: a rule on countries has no filters, so its figures are of all requests: leave out --filter")
+		}
+		if _, err = engine.RuleCountries(c.ruleCountries()); err != nil {
+			err = fmt.Errorf("--country: %w", err)
+		}
 	}
 	if err != nil {
 		return err
@@ -255,7 +270,7 @@ func readBlockList(flag, path string, in io.Reader) (string, error) {
 	if len(b) > maxBlockListFile {
 		return "", errors.New(flag + ": that is over 1 MB, more than a block list")
 	}
-	if err := engine.CheckBlocked(string(b)); err != nil {
+	if err := engine.CheckBlocked(string(b)); err != nil && (flag != "--check" || !errors.Is(err, engine.ErrCountryList)) {
 		return "", fmt.Errorf("%s: %w", flag, err)
 	}
 	return string(b), nil
@@ -338,6 +353,8 @@ func blockTable(e *engine.Engine, what string, c cli) (string, error) {
 		can, from = t.Flows, "VPC, Transit Gateway or Network Firewall logs"
 	case blockBots:
 		can, from = t.WAF, "AWS WAF's logs"
+	case blockCountry:
+		can, from = t.Countries, "HTTP logs, or AWS WAF's"
 	case blockRate, blockLimited:
 		can, from = t.Pages, "the logs of an ALB, CloudFront, AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare"
 	}
@@ -417,6 +434,8 @@ func runBlock(ctx context.Context, w io.Writer, e *engine.Engine, c cli) error {
 	switch what {
 	case blockBots:
 		return c.blockBotRule(ctx, w, e, table)
+	case blockCountry:
+		return c.blockCountryRule(ctx, w, e, table)
 	case blockRate:
 		req, err := rateRequest(c)
 		if err != nil {
@@ -539,7 +558,11 @@ func (c cli) putCheck(w io.Writer, b *engine.BlockCheck) error {
 		return blockJSON(w, b)
 	}
 	was := func(n int) string { return map[bool]string{true: "was", false: "were"}[n == 1] }
-	eprintf("Of the %s on the list, %s: %s still got through, %s %s stopped, %s %sn't seen.\n", humanAddresses(len(b.Addresses)), blockSpan(b.From, b.To),
+	of := humanAddresses(len(b.Addresses)) + " on the list"
+	if b.Countries {
+		of = pluralOf(len(b.Addresses), "country", "countries") + " in the rule"
+	}
+	eprintf("Of the %s, %s: %s still got through, %s %s stopped, %s %sn't seen.\n", of, blockSpan(b.From, b.To),
 		humanInt(int64(b.Through)), humanInt(int64(b.Stopped)), was(b.Stopped), humanInt(int64(b.Unseen)), was(b.Unseen))
 	if b.Unread > 0 {
 		eprintf("%s on it look like addresses and can't be read as one.\n", plural(b.Unread, "word"))
@@ -562,17 +585,26 @@ func (c cli) putCheck(w io.Writer, b *engine.BlockCheck) error {
 			if p.LastThrough != nil {
 				last = ", the last at " + p.LastThrough.UTC().Format("2006-01-02 15:04") + " UTC"
 			}
-			if p.Clients > 1 {
+			all := ""
+			if b.Countries && (p.Clients == 1 || p.Open == 0) {
+				all = ", from " + humanAddresses(p.Clients)
+			} else if p.Clients > 1 {
 				last += fmt.Sprintf(", from %s of the %s seen", humanInt(int64(p.Open)), humanAddresses(p.Clients))
 			}
-			eprintf("    %s: %s let in%s; %s stopped\n", termsafe.Line(where), humanInt(p.Through), last, humanInt(p.Stopped))
+			eprintf("    %s: %s let in%s; %s stopped%s\n", termsafe.Line(where), humanInt(p.Through), last, humanInt(p.Stopped), all)
 			for _, y := range p.Why {
 				eprintf("      %s\n", termsafe.Line(y))
+			}
+			if len(p.Examples) > 0 {
+				eprintf("      such as %s\n", termsafe.Line(strings.Join(p.Examples, ", ")))
 			}
 		}
 	}
 	if n := len(open) - 20; n > 0 {
 		eprintf("  and %s more, listed in the evidence\n", humanInt(int64(n)))
+	}
+	if b.UsersFrom != "" {
+		sayTurnedAway(b)
 	}
 	if len(b.Fixes) > 0 {
 		eprintln("What to look at:")
@@ -587,6 +619,39 @@ func (c cli) putCheck(w io.Writer, b *engine.BlockCheck) error {
 		}
 	}
 	return c.putFiles(w, open, b.Files, nil, b.Notes, nil)
+}
+
+// sayTurnedAway names the users a rule on countries may have turned away.
+func sayTurnedAway(b *engine.BlockCheck) {
+	n, from := len(b.Users)+b.UsersMore, "there"
+	if len(b.Addresses) > 1 {
+		from = "these countries"
+	}
+	if n == 0 {
+		if !slices.ContainsFunc(b.Notes, func(s string) bool { return strings.Contains(s, "names of the application's users are hidden") }) {
+			eprintf("Nobody %s names was in from %s and then stopped, or hasn't been in since.\n", termsafe.Line(b.UsersFrom), from)
+		}
+		return
+	}
+	eprintf("%s that %s names, in from %s before or in this range, may have been turned away:\n", pluralOf(n, "user", "users"), termsafe.Line(b.UsersFrom), from)
+	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") }
+	for i, u := range b.Users {
+		if i == 20 {
+			eprintf("  and %s more: --format json has them\n", humanInt(int64(n-i)))
+			break
+		}
+		says := "its address wasn't stopped"
+		if u.Stopped > 0 {
+			says = humanRequests(u.Stopped) + " stopped, the last at " + at(*u.LastStopped)
+		}
+		since := "not in since"
+		if u.Since != nil {
+			if since = "in at " + at(*u.Since); u.From != "" {
+				since += " from " + u.From
+			}
+		}
+		eprintf("  %s: in from %s (%s), the last at %s; %s; %s\n", termsafe.Line(u.User), strings.Join(u.Countries, ", "), termsafe.Line(strings.Join(u.Addresses, ", ")), at(u.LastIn), says, since)
+	}
 }
 
 func (c cli) putUnblock(w io.Writer, u *engine.Unblock) error {
@@ -852,6 +917,93 @@ func blockSteps(steps ...string) {
 	for i, s := range steps {
 		eprintf("%d. %s\n", i+1, s)
 	}
+}
+
+// ruleCountries are the codes that --country has.
+func (c cli) ruleCountries() (codes []string) {
+	for _, s := range c.blockCountries {
+		codes = append(codes, strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })...)
+	}
+	return codes
+}
+
+// blockCountryRule writes the rule on countries.
+func (c cli) blockCountryRule(ctx context.Context, w io.Writer, e *engine.Engine, table string) error {
+	req := engine.CountryRuleRequest{Countries: c.ruleCountries()}
+	var err error
+	if req.DashboardRequest, err = blockRequest(c); err != nil {
+		return err
+	}
+	req.Table = table
+	r, err := e.CountryRule(ctx, req)
+	if err != nil {
+		return err
+	}
+	if c.format == "json" {
+		return blockJSON(w, r)
+	}
+	eprintf("A rule on these countries would have caught, of the %s in %s, %s:\n", humanRequests(r.Requests), termsafe.Line(r.Table), blockSpan(r.From, r.To))
+	let := "answered without an error"
+	if r.Kind == "waf" {
+		let = "let through"
+	}
+	var known int64
+	var served []string
+	for _, x := range r.Countries {
+		known += x.Known
+		if x.Served {
+			served = append(served, x.Code)
+		}
+		users := ""
+		if r.UsersFrom != "" {
+			users = ", " + pluralOf(int(x.Users), "user", "users")
+		}
+		eprintf("  %s  %s, %s %s, from %s%s\n", x.Code, humanRequests(x.Requests), humanInt(x.Let), let, humanAddresses(int(x.Addresses)), users)
+	}
+	if len(served) > 0 {
+		eprintf("- %s: among the countries you serve, by --countries.\n", strings.Join(served, ", "))
+	}
+	if r.Users > 0 {
+		eprintf("- %s that %s names %s in from there in this range: with a Block they couldn't get in any more.\n", pluralOf(int(r.Users), "user", "users"), termsafe.Line(r.UsersFrom), map[bool]string{true: "was", false: "were"}[r.Users == 1])
+	}
+	if known > 0 {
+		eprintf("- "+blockKnown+"\n", humanAddresses(int(known)))
+	}
+	eprintln("- It is for everybody there, your own people on a trip too, and doesn't stop an attacker who uses a VPN or a cloud elsewhere.")
+	for _, n := range r.Notes {
+		eprintf("- %s\n", termsafe.Line(n))
+	}
+	if r.File == nil {
+		if _, err := fmt.Fprintln(w, r.Cloudflare); err != nil {
+			return err
+		}
+		if c.replayOut != "" {
+			eprintln("There is no file for Cloudflare, so --out has none: the expression is printed.")
+		}
+		putSteps("Nothing is changed in Cloudflare yet:", []engine.BlockStep{{What: "1. In its dashboard, in the site's Security rules, make a custom rule and paste this as its expression"},
+			{What: "2. Take the action Managed Challenge first: people get in when their browser passes a check. Block turns everybody away"},
+			{What: "3. Once it is in place, --check with the expression in a file says whether it works, and whom of your users it turned away"}}, nil)
+		return nil
+	}
+	if err := c.putRule(w, r.File, r.Terraform); err != nil {
+		return err
+	}
+	acls := ""
+	if len(r.WebACLs) > 0 {
+		acls = "the requests came to, " + blockWhere(r.WebACLs)
+	}
+	blockSteps(fmt.Sprintf(blockPaste, acls), fmt.Sprintf(blockLookAt, termsafe.Line(r.Name)),
+		"If nobody you want is among them, change its action from Count to Block; or to Challenge, a check that people's browsers pass by themselves, for pages rather than an API's calls.",
+		"Then --check "+r.File.Name+" says whether it works, and whom of your users it turned away.")
+	return nil
+}
+
+// pluralOf is n of what one is and many are.
+func pluralOf(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return humanInt(int64(n)) + " " + many
 }
 
 // blockBotRule writes the rule on the fingerprints of bots.

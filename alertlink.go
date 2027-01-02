@@ -64,10 +64,15 @@ func newAlertLinks(c cli, inContainer bool) (alertLinks, error) {
 	}
 }
 
-// alert is the link for a, "" without an address.
+// alert is the link for a, "" without an address: the dashboard, or for
+// countries the map.
 func (l alertLinks) alert(a engine.AlertChange) string {
 	if l.base == "" {
 		return ""
+	}
+	if a.Metric == "newcountries" && !a.To.IsZero() { // the map marks them
+		at := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+		return l.base + "/" + strings.Replace(dashboardHash(report.Request{Table: a.Table, Filter: a.About.Set(), From: at(a.From.Truncate(time.Minute)), To: at(a.To.Add(time.Minute - 1).Truncate(time.Minute))}), "#dashboard", "#map", 1)
 	}
 	return l.base + "/" + dashboardHash(alertView(a))
 }

@@ -114,7 +114,8 @@ func UnblockFiles() []string {
 }
 
 // CheckBlocked says what is wrong with a block list, before any logs are
-// looked through for it.
+// looked through for it: ErrCountryList for a rule on countries, which only a
+// check takes.
 func CheckBlocked(list string) error {
 	_, err := parseBlocked(list)
 	return err
@@ -275,6 +276,12 @@ func parseBlocked(s string) (*blockedList, error) {
 	}
 	switch {
 	case len(l.addrs) == 0:
+		switch c, err := parseCountryRule(s); {
+		case err != nil:
+			return nil, err
+		case c != nil:
+			return nil, ErrCountryList
+		}
 		return nil, errNoList
 	case len(l.addrs) > MaxBlocklist:
 		return nil, fmt.Errorf("the list has more than %s addresses, as many as one holds here: give it in parts", commas(MaxBlocklist))

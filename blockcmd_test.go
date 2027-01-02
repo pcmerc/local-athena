@@ -3,6 +3,7 @@ package main
 import (
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maxmind/mmdbwriter/mmdbtype"
+
 	"github.com/pcmerc/local-athena/internal/engine"
+	"github.com/pcmerc/local-athena/internal/geoip"
+	"github.com/pcmerc/local-athena/internal/geoip/geoiptest"
 	"github.com/pcmerc/local-athena/internal/sample"
 )
 
@@ -428,5 +433,117 @@ func TestReadBlockList(t *testing.T) {
 	}
 	if _, err := readBlockList("--check", "-", strings.NewReader("An error occurred (AccessDenied)")); err == nil || !strings.Contains(err.Error(), "give the block list") {
 		t.Errorf("no list: %v", err)
+	}
+}
+
+// A rule on countries: made, and checked once it is in place.
+func TestBlockCountry(t *testing.T) {
+	logs, cache := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(cache, "geoip"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	geoiptest.Write(t, filepath.Join(cache, "geoip", geoip.DBIPFile("country")), "DBIP-Country-Lite", map[string]mmdbtype.Map{
+		"203.0.113.0/24": geoiptest.Country("US", "United States"), "192.0.2.0/24": geoiptest.Country("BR", "Brazil"), "198.51.100.0/24": geoiptest.Country("DE", "Germany")})
+	start := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	write := func(name string, lines []string) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(logs, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gz := gzip.NewWriter(f)
+		fmt.Fprintln(gz, strings.Join(lines, "\n"))
+		if err := errors.Join(gz.Close(), f.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Brazil is blocked after an hour, and Germany isn't.
+	var lb []string
+	for i := range 60 {
+		for _, ip := range []string{fmt.Sprintf("192.0.2.%d", 1+i%3), "198.51.100.9", "203.0.113.5"} {
+			target, status, did := "10.0.0.1:80", 200, "waf,forward"
+			if i >= 30 && strings.HasPrefix(ip, "192.") {
+				target, status, did = "-", 403, "waf"
+			}
+			at := start.Add(time.Duration(i) * 2 * time.Minute).Format("2006-01-02T15:04:05.000000Z")
+			lb = append(lb, fmt.Sprintf(`https %s app/lb-a/1 %s:41000 %s 0.001 0.010 0.000 %d %d 10 100 "GET https://shop.example.com:443/files/Zelda_Quimby.pdf HTTP/1.1" "Mozilla/5.0" - - arn:tg "Root=1-1" "shop.example.com" "-" 0 %s "%s" "-" "-" "%s" "%d" "-" "-"`,
+				at, ip, target, status, status, at, did, target, status))
+		}
+	}
+	write("1_elasticloadbalancing_us-east-1_app.lb-a.50dc_20261215T1000Z_10.0.0.1_a.log.gz", lb)
+	var app []string
+	for _, l := range []struct {
+		after    time.Duration
+		user, ip string
+	}{{10 * time.Minute, "ana", "192.0.2.1"}, {11 * time.Minute, "kim", "198.51.100.9"}, {90 * time.Minute, "kim", "198.51.100.9"}} {
+		at := start.Add(l.after).UnixMilli()
+		app = append(app, fmt.Sprintf(`{"timestamp":%d,"ingestionTime":%[1]d,"logGroup":"Shop_Logs","logStream":"web-1","id":"%[1]d","message":"INFO Login succeeded for user %s from %s"}`, at, l.user, l.ip))
+	}
+	write("shop.cw-cloudwatch.gz", app)
+	run := func(args ...string) (out, said string, err error) {
+		t.Helper()
+		said = stderrOf(t, func() {
+			out, err = stdout(t, func() error { return runMain(append([]string{logs, "--cache-dir", cache}, args...), "block") })
+		})
+		if strings.Contains(out+said, "Quimby") {
+			t.Errorf("%v: a file's name is printed\n%s\n%s", args, out, said)
+		}
+		return out, said, err
+	}
+	has := func(what, got string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: no %q in\n%s", what, w, got)
+			}
+		}
+	}
+
+	// The rule goes to stdout, and what it would do to stderr.
+	out, said, err := run("--country", "br,DE", "--countries", "US,DE")
+	if err != nil || !json.Valid([]byte(out)) {
+		t.Fatalf("a rule: %v\n%s\n%s", err, out, said)
+	}
+	has("a rule", out, `"CountryCodes": [`, `"BR"`, `"DE"`, `"Count": {}`)
+	has("a rule", said, "of the 180 requests in alb_logs, 2026-12-15 08:00 to 2026-12-15 09:58 UTC:\n  BR  60 requests, 30 answered without an error, from 3 addresses, 1 user\n  DE  60 requests, 60 answered without an error, from 1 address, 1 user\n- DE: among the countries you serve",
+		"- 2 users that cloudwatch_logs names were in from there", "It only counts, and nothing is changed in AWS yet:\n1. ", "\n4. Then --check local-athena-country-rule.json says whether it works")
+	blocks := filepath.Join(t.TempDir(), "blocks")
+	rule := filepath.Join(blocks, "local-athena-country-rule.json")
+	if out, said, err = run("--country", "BR", "--country", "DE", "--out", blocks); err != nil || out != rule+"\n"+filepath.Join(blocks, "local-athena-country-rule.tf.txt")+"\n" {
+		t.Errorf("written: %v\n%s\n%s", err, out, said)
+	}
+	var made engine.CountryRule
+	if out, _, err = run("--country", "BR", "--format", "json"); err != nil || json.Unmarshal([]byte(out), &made) != nil || len(made.Countries) != 1 || made.Countries[0].Requests != 60 || made.File == nil {
+		t.Errorf("json: %v\n%s", err, out)
+	}
+
+	// Once it is there: who still gets in, and whom it turned away.
+	for _, file := range []string{rule, filepath.Join(blocks, "local-athena-country-rule.tf.txt")} {
+		if out, said, err = run("--check", file, "--last", "1h"); err != nil || out != "DE\n" {
+			t.Errorf("checked: %v\n%s\n%s", err, out, said)
+		}
+		has("checked", said, "Of the 2 countries in the rule, 2026-12-15 08:58 to 2026-12-15 09:58 UTC: 1 still got through, 1 was stopped, 0 weren't seen.\n  DE\n    alb_logs, app/lb-a/1: 30 let in, the last at 2026-12-15 09:58 UTC; 0 stopped, from 1 address\n      AWS WAF let it in\n      such as 198.51.100.9\n",
+			"1 user that cloudwatch_logs names, in from these countries before or in this range, may have been turned away:\n  ana: in from BR (192.0.2.1), the last at 2026-12-15 08:10; 10 requests stopped, the last at 2026-12-15 09:54; not in since\n")
+	}
+	if out, said, err = run("--check", rule, "--last", "1h", "--out", blocks); err != nil || out != filepath.Join(blocks, "local-athena-country-check.csv")+"\n" {
+		t.Errorf("checked, written: %v\n%s\n%s", err, out, said)
+	}
+	if b, err := os.ReadFile(filepath.Join(blocks, "local-athena-country-check.csv")); err != nil || !strings.HasPrefix(string(b), "country,state,") || strings.Contains(string(b), "ana") {
+		t.Errorf("the evidence: %v\n%s", err, b)
+	}
+
+	for _, x := range []struct{ args, want string }{
+		{"--country XX", `--country: "XX" is not a country`},
+		{"--country UK", "the United Kingdom's code is GB"},
+		{"--country ,", "--country: pick a country"},
+		{"--country BR --filter path=/login", "leave out --filter"},
+		{"--country BR --bots", "give one at a time"},
+		{"--country BR --for nginx", "--for is for"},
+		{"--country BR --tables cloudwatch_logs", "a rule on countries is made from HTTP logs, or AWS WAF's"},
+		{"--unblock " + rule, "--unblock: that is a rule for countries"},
+	} {
+		if _, said, err := run(strings.Fields(x.args)...); err == nil || !strings.Contains(err.Error(), x.want) {
+			t.Errorf("%s: %v\n%s", x.args, err, said)
+		}
 	}
 }

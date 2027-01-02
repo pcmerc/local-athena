@@ -33,7 +33,7 @@ const blockSure = 5
 
 const blockCheckFile = "local-athena-block-check.csv"
 
-// BlockCheckRequest is a block list and the time since it should have worked:
+// BlockCheckRequest is a block list, or a rule on countries, and the time since it should have worked:
 // the last Last seconds of the logs (-1: all of them; 0: a day), or From to
 // To.
 type BlockCheckRequest struct {
@@ -59,6 +59,8 @@ type BlockCheck struct {
 	// Kind is what the list is of, if it says: waf, firewall or acl of
 	// AWS's, or one of BlockFors that isn't.
 	Kind string `json:"kind,omitempty"`
+	// Countries: it is a rule on those, and Addresses has their codes.
+	Countries bool `json:"countries,omitempty"`
 	// Addresses are what is on it, those that get through first.
 	Addresses []CheckedAddress `json:"addresses"`
 	Through   int              `json:"through"`
@@ -72,6 +74,12 @@ type BlockCheck struct {
 	// Fixes are what to look at, for what let them in.
 	Fixes []string `json:"fixes"`
 	Notes []string `json:"notes"`
+	// Users are those of an application, by its log UsersFrom, that a rule on
+	// countries turned away, or who haven't been in since. UsersMore is how
+	// many are left out.
+	Users     []TurnedAway `json:"users,omitempty"`
+	UsersMore int          `json:"users_more,omitempty"`
+	UsersFrom string       `json:"users_from,omitempty"`
 }
 
 // CheckedAddress is an address, or a network, on the list.
@@ -99,6 +107,10 @@ type CheckedPlace struct {
 	LastStopped *time.Time `json:"last_stopped,omitempty"`
 	// Why says what let them in, the most frequent first.
 	Why []string `json:"why"`
+	// Of a country: Examples are the busiest of the addresses that get
+	// through, and Known is how many that are known to be good were stopped.
+	Examples []string `json:"examples,omitempty"`
+	Known    int      `json:"known_good,omitempty"`
 }
 
 // A blockEye is how a kind of log tells who got through.
@@ -441,11 +453,23 @@ func later(a, b time.Time) time.Time {
 // BlockCheck says which addresses on a block list still get through.
 func (e *Engine) BlockCheck(ctx context.Context, req BlockCheckRequest) (*BlockCheck, error) {
 	list, err := e.listOf(req)
-	if err != nil {
+	countries := errors.Is(err, ErrCountryList)
+	if err != nil && !countries {
 		return nil, err
 	}
 	if e.hide.Load().Addresses() {
 		return nil, errUnblockHidden
+	}
+	if countries {
+		c, err := parseCountryRule(req.List)
+		if err != nil {
+			return nil, err
+		}
+		b, err := e.countryCheck(ctx, req, c)
+		if err != nil && ctx.Err() != nil {
+			return nil, ErrCancelled
+		}
+		return b, err
 	}
 	fail := func(err error) error {
 		if ctx.Err() != nil {
@@ -628,7 +652,11 @@ func (b *BlockCheck) advise(eyes []checkedEye, fixes map[string]string, flows bo
 func (b *BlockCheck) evidence() error {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"address", "state", "seen_in", "where", "addresses", "getting_through", "got_through", "last_got_through", "stopped", "last_stopped", "why"})
+	name, what, of := blockCheckFile, "every address on the list", "address"
+	if b.Countries {
+		name, what, of = countryCheckFile, "every country of the rule", "country"
+	}
+	_ = w.Write([]string{of, "state", "seen_in", "where", "addresses", "getting_through", "got_through", "last_got_through", "stopped", "last_stopped", "why"})
 	at := func(t *time.Time) string {
 		if t == nil {
 			return ""
@@ -647,6 +675,6 @@ func (b *BlockCheck) evidence() error {
 	if w.Flush(); w.Error() != nil {
 		return w.Error()
 	}
-	b.Files = append(b.Files, BlocklistFile{Name: blockCheckFile, Type: "text/csv", What: "Evidence: every address on the list, where it was seen, how often it got through or was stopped, and what let it in", Text: buf.String()})
+	b.Files = append(b.Files, BlocklistFile{Name: name, Type: "text/csv", What: "Evidence: " + what + ", where it was seen, how often it got through or was stopped, and what let it in", Text: buf.String()})
 	return nil
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -35,15 +36,16 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 	}
 	e.addCameBack(sctx, d)
 	e.addBlocked(sctx, d)
+	told := map[string]bool{}
 	for _, t := range e.tablesNow() {
 		for i := range d.Tables {
 			if dt := &d.Tables[i]; dt.Table == t.name && dt.Requests > 0 && dt.Error == "" {
-				dt.Found = e.foundIn(sctx, t, d.From, d.To)
+				dt.Found = e.foundIn(sctx, t, d.From, d.To, told)
 			}
 		}
 		for i := range d.Boards {
 			if db := &d.Boards[i]; db.Table == t.name && db.Count > 0 && db.Error == "" {
-				db.Found = e.foundIn(sctx, t, d.From, d.To)
+				db.Found = e.foundIn(sctx, t, d.From, d.To, told)
 			}
 		}
 	}
@@ -56,8 +58,9 @@ func (e *Engine) addFound(ctx context.Context, d *Digest) error {
 // and the known-bad addresses have lines of their own; what lacks a
 // setting or a list isn't looked for. Reported addresses that attacked again,
 // and blocked ones that got in, are told of once for all the tables
-// (addCameBack, addBlocked).
-func (e *Engine) foundIn(ctx context.Context, t *tableSet, from, to time.Time) (out []DigestFound) {
+// (addCameBack, addBlocked). told is what the tables before this one had of the
+// rules that tell of a thing once.
+func (e *Engine) foundIn(ctx context.Context, t *tableSet, from, to time.Time, told map[string]bool) (out []DigestFound) {
 	for _, s := range securityRules {
 		r, err := ParseAlertRule(s)
 		if err != nil {
@@ -68,6 +71,14 @@ func (e *Engine) foundIn(ctx context.Context, t *tableSet, from, to time.Time) (
 			continue
 		}
 		list, err := e.foundBy(ctx, c, r, t, from, to)
+		if c.once {
+			list = slices.DeleteFunc(list, func(it newItem) bool {
+				key := r.Text + "\x00" + it.key
+				was := told[key]
+				told[key] = true
+				return was
+			})
+		}
 		if f, ok := foundOf(ctx, r.Text, list, err); ok {
 			out = append(out, f)
 		}
@@ -99,7 +110,7 @@ func (e *Engine) foundBy(ctx context.Context, c *caughtRule, r AlertRule, t *tab
 		if err := e.db.QueryRowContext(ctx, "SELECT min(time) FROM "+t.name).Scan(&lo); err != nil || lo == nil {
 			return nil, err
 		}
-		if to.Sub(*lo) < c.before {
+		if c.newFrom(from, to).Sub(*lo) < c.before {
 			return nil, nil // nothing before the day to tell what is new in it
 		}
 	}
@@ -135,7 +146,7 @@ func foundLines(found []DigestFound) (out []string) {
 		} else if f.Count >= caughtLimit {
 			n += " or more"
 		}
-		if c.before > 0 {
+		if c.before > 0 && !c.ahead {
 			n += " new"
 		}
 		line := "  " + n + " " + what + ": " + strings.Join(f.Top, "; ")

@@ -74,6 +74,12 @@ func TestAlertLink(t *testing.T) {
 	if got := (alertLinks{}).alert(a); got != "" {
 		t.Errorf("no address: %s", got)
 	}
+	// Countries are on the map, over what the rule looked at.
+	c := a
+	c.Metric, c.Window, c.From, c.About = "newcountries", time.Hour, at("2026-12-15T13:10:20Z"), engine.DashboardFilter{Group: "app/web/1"}
+	if got := l.alert(c); got != "https://athena.example.com:8643/#map&table=alb_logs&from=2026-12-15T13:10:00Z&to=2026-12-15T14:11:00Z&group=app/web/1" {
+		t.Errorf("countries: %s", got)
+	}
 	// Nothing in a table or route ends the link, or adds to it.
 	safe := regexp.MustCompile(`^[A-Za-z0-9._~:/#&=%-]+$`)
 	a.Table, a.About.Path = "logs|<x>&last=5", "/a b+c)>|*\"'\\`[x](https://evil.example/)&table=x#token=y\n%zz<!channel>"

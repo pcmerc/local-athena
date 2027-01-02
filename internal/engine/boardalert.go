@@ -365,7 +365,8 @@ func boardRuleHint(s string) string {
 // that kind's, a cost rule on those with a cost estimate, an unhidden one on
 // all that have text in them, a smuggling or mistaken one on those that say, a cameback one
 // on all that an abuse report is made from, a blocklist one on all that can
-// tell who got through a block, and the rest on HTTP logs.
+// tell who got through a block, a newcountries one on those of a WAF and a
+// Network Load Balancer besides HTTP logs, and the rest on HTTP logs.
 func (r AlertRule) watches(t *tableSet) bool {
 	switch {
 	case r.Kind != "":
@@ -382,6 +383,9 @@ func (r AlertRule) watches(t *tableSet) bool {
 		return abuseKindOf(t) != ""
 	case r.Metric == "blocklist":
 		return tellsBlocks(t)
+	case r.Metric == "newcountries":
+		l := countryLogOf(t)
+		return l != nil && !l.users
 	}
 	return t.format.Dash != nil
 }
