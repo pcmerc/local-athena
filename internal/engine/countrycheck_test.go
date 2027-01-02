@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,15 +25,22 @@ func TestParseCountryRule(t *testing.T) {
 		{"rule", `{"Name":"x","Action":{"Block":{}},"Statement":` + geo + `}`, "BR VN waf", nil},
 		{"web ACL", `{"WebACL":{"Rules":[{"Name":"ok","Action":{"Allow":{}},"Statement":{"GeoMatchStatement":{"CountryCodes":["US"]}}},{"Action":{"Count":{}},"Statement":` + geo + `}]},"LockToken":"1"}`, "BR VN waf", nil},
 		{"with a path", `{"Action":{"Block":{}},"Statement":{"AndStatement":{"Statements":[` + geo + `,{"ByteMatchStatement":{"SearchString":"/login"}}]}}}`, "BR VN waf also", nil},
-		{"all others", `{"Action":{"Block":{}},"Statement":{"NotStatement":{"Statement":` + geo + `}}}`, "", errOnlyThose},
+		{"all others", `{"Action":{"Block":{}},"Statement":{"NotStatement":{"Statement":` + geo + `}}}`, "BR VN waf only", nil},
+		{"all others on a path", `{"Statement":{"AndStatement":{"Statements":[{"NotStatement":{"Statement":` + geo + `}},{"ByteMatchStatement":{"SearchString":"/login"}}]}}}`, "BR VN waf also only", nil},
+		{"allowed, and the rest blocked", `{"DefaultAction":{"Block":{}},"Rules":[{"Action":{"Allow":{}},"Statement":` + geo + `}]}`, "BR VN waf only", nil},
+		{"both ways", `[{"Statement":` + geo + `},{"Statement":{"NotStatement":{"Statement":{"GeoMatchStatement":{"CountryCodes":["US"]}}}}}]`, "BR VN waf", errBothWays},
+		{"only codes", "only us, CA", "US CA  only", nil},
+		{"not codes", "NOT US", "US  only", nil},
 		{"allowed", `{"Action":{"Allow":{}},"Statement":` + geo + `}`, "", errLetsThose},
 		{"terraform", "rule {\n action {\n  count {}\n }\n statement {\n  geo_match_statement {\n   country_codes = [\"BR\", \"VN\"] # \"US\"\n  }\n }\n}\n", "BR VN waf", nil},
-		{"terraform, all others", "statement {\n not_statement {\n statement {\n geo_match_statement {\n country_codes = [\"BR\"]\n}}}}", "", errOnlyThose},
+		{"terraform, all others", "statement {\n not_statement {\n statement {\n geo_match_statement {\n country_codes = [\"BR\"]\n}}}}", "BR waf only", nil},
+		{"terraform, both ways", "not_statement {\n statement {\n geo_match_statement {\n country_codes = [\"BR\"]\n}}}\nstatement {\n geo_match_statement {\n country_codes = [\"US\"]\n}}", "BR waf only", errBothWays},
 		{"terraform, allowed", "action {\n allow {}\n}\nstatement {\n geo_match_statement {\n country_codes = [\"BR\"]\n}}", "", errLetsThose},
 		{"cloudflare", `(ip.src.country in {"BR" "VN"})`, "BR VN cloudflare", nil},
 		{"cloudflare, one", `(ip.geoip.country eq "BR" and http.request.uri.path eq "/login")`, "BR cloudflare also", nil},
-		{"cloudflare, all others", `(not ip.src.country in {"US"})`, "", errOnlyThose},
-		{"cloudflare, but one", `ip.src.country ne "US"`, "", errOnlyThose},
+		{"cloudflare, all others", `(not ip.src.country in {"US"})`, "US cloudflare only", nil},
+		{"cloudflare, but two", `ip.src.country ne "US" and ip.src.country != "CA"`, "US CA cloudflare only", nil},
+		{"cloudflare, both ways", `ip.src.country ne "US" and ip.src.country eq "CA"`, "US cloudflare only", errBothWays},
 		{"other JSON", `{"IPSet":{"Addresses":[]}}`, "", nil},
 	} {
 		l, err := parseCountryRule(c.in)
@@ -42,12 +50,15 @@ func TestParseCountryRule(t *testing.T) {
 			if l.also {
 				got += " also"
 			}
+			if l.only {
+				got += " only"
+			}
 		}
 		if got != c.want || !errors.Is(err, c.err) {
 			t.Errorf("%s: %q, %v; want %q, %v", c.name, got, err, c.want, c.err)
 		}
 		// Where a list of addresses is asked for, it says what this is.
-		if _, err := parseBlocked(c.in); c.want != "" && !errors.Is(err, ErrCountryList) || c.err != nil && !errors.Is(err, c.err) {
+		if _, err := parseBlocked(c.in); c.want != "" && c.err == nil && !errors.Is(err, ErrCountryList) || c.err != nil && !errors.Is(err, c.err) {
 			t.Errorf("%s as a block list: %v", c.name, err)
 		}
 	}
@@ -58,13 +69,15 @@ func TestParseCountryRule(t *testing.T) {
 	}
 	// What the map makes.
 	e := load(t, Options{Source: mapLogs(t), GeoIP: mapGeo(t)})
-	r, err := e.CountryRule(context.Background(), CountryRuleRequest{DashboardRequest{Last: -1}, []string{"BR", "DE"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, text := range []string{r.File.Text, r.Terraform.Text} {
-		if l, err := parseCountryRule(text); err != nil || l == nil || fmt.Sprint(*l) != "{[BR DE] waf false}" {
-			t.Errorf("%v %v\n%s", l, err, text)
+	for _, only := range []bool{false, true} {
+		r, err := e.CountryRule(context.Background(), CountryRuleRequest{DashboardRequest{Last: -1}, []string{"BR", "DE"}, only})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{r.File.Text, r.Terraform.Text} {
+			if l, err := parseCountryRule(text); err != nil || l == nil || !slices.Equal(l.codes, []string{"BR", "DE"}) || l.kind != "waf" || l.also || l.only != only {
+				t.Errorf("%v %v\n%s", l, err, text)
+			}
 		}
 	}
 }
@@ -193,6 +206,14 @@ rui [BR] [192.0.2.50] stopped 0 -, in 10:11, since -`
 				if strings.Contains(f, "IP set") {
 					t.Errorf("a rule on countries has none: %s", f)
 				}
+			}
+			// One that lets in only the US is about all others there were.
+			b = check("only US", 3600)
+			if got, want := checkedCountries(b), strings.Replace(want, "VN unseen\n", "", 1); !strings.HasPrefix(got, want[:strings.Index(want, "\nAna")]) || !strings.Contains(got, "\nAna [BR]") || strings.Contains(got, "\nkim") {
+				t.Errorf("only US: got\n%s", got)
+			}
+			if !b.Countries || fmt.Sprint(b.Only) != "[US]" || b.Through != 2 || b.Stopped != 1 || b.Unseen != 0 || !strings.Contains(strings.Join(b.Notes, "\n"), "no known country") {
+				t.Errorf("only US: %+v", b)
 			}
 			// From before the rule was there on, what it stopped since tells.
 			if b = check(`(ip.src.country in {"BR"})`, -1); b.Kind != blockCloudflare || b.Through != 1 {

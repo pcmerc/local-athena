@@ -70,7 +70,7 @@ func (l alertLinks) alert(a engine.AlertChange) string {
 	if l.base == "" {
 		return ""
 	}
-	if a.Metric == "newcountries" && !a.To.IsZero() { // the map marks them
+	if (a.Metric == "newcountries" || a.Metric == "blockedcountries") && !a.To.IsZero() { // the map has them
 		at := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 		return l.base + "/" + strings.Replace(dashboardHash(report.Request{Table: a.Table, Filter: a.About.Set(), From: at(a.From.Truncate(time.Minute)), To: at(a.To.Add(time.Minute - 1).Truncate(time.Minute))}), "#dashboard", "#map", 1)
 	}

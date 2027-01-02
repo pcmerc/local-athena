@@ -222,6 +222,10 @@ func (s wafStatement) terraform(t *hclText) {
 			}
 			t.args("country_codes", "["+strings.Join(codes, ", ")+"]")
 		})
+	case s.NotStatement != nil:
+		t.block("not_statement", func() {
+			t.block("statement", func() { s.NotStatement.Statement.terraform(t) })
+		})
 	case s.OrStatement != nil:
 		t.block("or_statement", func() {
 			for _, x := range s.OrStatement.Statements {

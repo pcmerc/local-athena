@@ -110,7 +110,7 @@ func takenLines(t engine.TakenOver) []string {
 		what = append(what, plural(t.Closed, "closed finding"))
 	}
 	if t.Blocked > 0 {
-		what = append(what, "the block list that is watched")
+		what = append(what, "the block list or country rule that is watched")
 	}
 	if n := len(what); n > 0 {
 		if n > 2 {

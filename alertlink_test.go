@@ -80,6 +80,9 @@ func TestAlertLink(t *testing.T) {
 	if got := l.alert(c); got != "https://athena.example.com:8643/#map&table=alb_logs&from=2026-12-15T13:10:00Z&to=2026-12-15T14:11:00Z&group=app/web/1" {
 		t.Errorf("countries: %s", got)
 	}
+	if want, c.Metric = l.alert(c), "blockedcountries"; l.alert(c) != want {
+		t.Errorf("blocked countries: %s, want %s", l.alert(c), want)
+	}
 	// Nothing in a table or route ends the link, or adds to it.
 	safe := regexp.MustCompile(`^[A-Za-z0-9._~:/#&=%-]+$`)
 	a.Table, a.About.Path = "logs|<x>&last=5", "/a b+c)>|*\"'\\`[x](https://evil.example/)&table=x#token=y\n%zz<!channel>"

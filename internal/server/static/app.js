@@ -2271,7 +2271,7 @@ format('{}: {}', a, b): text with values put in`;
       const how = a.error ? `can't check: ${a.error}` : a.firing ? (a.clearing ? `clearing, ${a.value || "too few to judge"}` : `since ${when(a.since)}: ${a.value || "too few to judge now"}`) +
         (a.peak && a.peak !== a.value ? ` · worst ${a.peak}` : "") : a.value ? `ok: ${a.value}` : "not enough requests to judge";
       const li = el("li", { class: (a.firing ? "firing" : "") + (a.silenced ? " silenced" : "") }, el("span", { class: "what" }, `${a.rule} on ${a.table}`,
-        el("span", { class: "sub", text: how + (a.detail ? ` (${a.detail})` : "") }), ...causeLines(a.causes),
+        el("span", { class: "sub" }, ...quoted(how + (a.detail ? ` (${a.detail})` : ""))), ...causeLines(a.causes),
         a.silenced ? el("span", { class: "sub hush", text: "🔕 " + a.silenced }) : ""));
       // While it is there, told of before or not.
       if (/^unhidden/.test(a.rule) && (a.firing || /^\d/.test(a.detail || "")) && info.hide_paths && info.hide_paths.can_add) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Hide…",
@@ -2279,7 +2279,9 @@ format('{}: {}', a, b): text with values put in`;
       if (/^cameback/.test(a.rule) && (a.firing || /^\d/.test(a.detail || "")) && can("whois")) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Reports sent…",
         title: "What each reported address did since, to report or block it", onclick: () => openSent() }));
       if (/^blocklist/.test(a.rule) && (a.firing || /^\d/.test(a.detail || ""))) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Check the block…",
-        title: "Who on the list still gets in, where, and why", onclick: () => openCheck(true) }));
+        title: "Who on the list still gets in, where, and why", onclick: () => openCheck("list") }));
+      if (/^(blockedcountries|turnedaway)/.test(a.rule) && (a.firing || /^\d/.test(a.detail || ""))) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Check the rule…",
+        title: a.rule.startsWith("turned") ? "Which users it may have turned away, and when" : "Which countries still get in, where, and why", onclick: () => openCheck("rule") }));
       if (/\bnewcountries\b/.test(a.rule) && !noMap && (a.firing || /^\d/.test(a.detail || ""))) li.append(el("button", { class: "btn ghost tiny", type: "button", text: "Map…",
         title: "These countries on the map, over the time the rule looks at", onclick: () => mapAlert(a) }));
       if (isOwner()) li.append(silenceMenu(`Silence ${a.rule} on ${a.table}`, { rule: a.rule, table: a.table }));
@@ -2300,10 +2302,10 @@ format('{}: {}', a, b): text with values put in`;
     const list = $("alerts-history");
     list.replaceChildren(...hist.map((h) => el("li", { class: (h.end ? "" : "firing") + (h.silenced ? " silenced" : "") },
       el("time", { datetime: h.start, text: when(h.start) }),
-      el("span", { class: "what" }, `${h.rule} on ${h.table}`, el("span", { class: "sub", text:
+      el("span", { class: "what" }, `${h.rule} on ${h.table}`, el("span", { class: "sub" }, ...quoted(
         `${h.end ? "lasted " + lasted(h.seconds) + ", to " + hhmm(parseTs(h.end)) : "firing for " + lasted(h.seconds)} · started at ${h.value}` +
         (h.peak !== h.value ? `, worst ${h.peak}` : "") + (h.flaps ? ` · cleared and came back ${h.flaps}×` : "") +
-        (h.silenced ? ` · not sent: ${h.silenced}` : "") }), ...(h.end ? causeLines(h.causes) : [])))));
+        (h.silenced ? ` · not sent: ${h.silenced}` : ""))), ...(h.end ? causeLines(h.causes) : [])))));
     if (!hist.length) list.append(el("li", { class: "none", text: "None since local-athena started." }));
     renderSilences(st, when);
     const q = info && info.alert_quiet_seconds;
@@ -3068,7 +3070,7 @@ format('{}: {}', a, b): text with values put in`;
   // btShown: what is shaded on the charts, { table, rule, spans: [{ from, to }] }, or null.
   let btShown = null, btBusy = false;
   const BT_EXAMPLES = ["security", "5xx>2%", "5xx>5%/15m", "p95>800ms/10m", "p99>2s/10m", "requests<100/10m", "4xx>20%", "logins>50/5m", "stale>20m",
-    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "mistaken", "repeat", "cameback", "blocklist", "newcountries", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
+    "anomaly", "suspects", "exposed", "attacks", "guessed", "walking", "bulk", "steady", "groups", "smuggling", "mistaken", "repeat", "cameback", "blocklist", "blockedcountries", "turnedaway", "newcountries", "newpaths", "unhidden", "cost>2/h", "availability=99.9%", "latency=p95<500ms"];
   // The logs security has rules for, besides HTTP ones.
   const SECURITY_KINDS = ["", "waf", "vpc", "tgw", "netfw", "resolver", "cloudtrail", "guardduty", "securityhub"];
   // The logs an abuse report is made from, besides HTTP ones: cameback looks
@@ -3076,8 +3078,10 @@ format('{}: {}', a, b): text with values put in`;
   const REPORT_KINDS = ["waf", "vpc", "tgw", "netfw", "cloudtrail", "guardduty", "securityhub"];
   // The logs that tell who on a block list still gets in, besides HTTP ones.
   const BLOCK_KINDS = ["waf", "vpc", "tgw", "netfw", "nlb", "alb-conn"];
+  // Those that tell whom a rule on countries lets in or turns away.
+  const RULE_KINDS = ["waf", "nlb", "alb-conn"];
   // allRules are the rules for a kind of log that don't start with it.
-  const allRules = (kind) => [...(SECURITY_KINDS.includes(kind) ? ["security"] : []), ...(REPORT_KINDS.includes(kind) ? ["cameback"] : []), ...(BLOCK_KINDS.includes(kind) ? ["blocklist"] : []), "unhidden"];
+  const allRules = (kind) => [...(SECURITY_KINDS.includes(kind) ? ["security"] : []), ...(REPORT_KINDS.includes(kind) ? ["cameback"] : []), ...(BLOCK_KINDS.includes(kind) ? ["blocklist"] : []), ...(RULE_KINDS.includes(kind) ? ["blockedcountries", "turnedaway"] : []), "unhidden"];
   // The rules to suggest on a board: they start with its kind of log.
   const BT_BOARD_EXAMPLES = {
     waf: ["waf blocked>10%", "waf anomaly", "waf rotating", "waf mistaken", "waf newcountries", "waf blocked>500/5m", "waf challenged>50", "cost>2/h", "waf stale>1h"],
@@ -3333,7 +3337,9 @@ format('{}: {}', a, b): text with values put in`;
   }
   reportMenu($("dash-report"), $("report-menu"), async () => {
     if (!dashData || dashCtrl || cmpCtrl) return "Still loading";
-    const r = reportData();
+    const r = reportData(), map = await mapPanel(dashData);
+    // After the explanation on show, before the dashboard's lists.
+    if (map) r.panels.splice(r.panels.findLastIndex((p) => String(p.id).startsWith("explain")) + 1, 0, map);
     if (redactOn) await redactReport(r);
     // First, before the explanation: what a report on a deploy is about.
     if (r.compare) r.panels.unshift(...comparePanels(r.compare));
@@ -3626,7 +3632,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 .report .curl:last-child { margin-bottom: 10px; }
 .report-meta + .dash-panels { margin-top: 16px; }
 .report .mini td.note { white-space: pre-wrap; min-width: 16em; }
-.report .mini tbody tr { cursor: default; }
+.report .mini tbody tr, .report .world .q { cursor: default; }
+.report .world { max-width: 1000px; margin: 0 auto; }
+.report .map-legend { padding-bottom: 10px; }
 .report .mini tbody tr:hover td { background: none; }
 .report .panel.wide .mini-wrap { max-height: none; }
 .report-sql { padding: 0 12px 8px; color: var(--muted); }
@@ -3635,7 +3643,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 @media print {
   body.report { padding: 0; max-width: none; }
   .report .dash-panels { grid-template-columns: 1fr; }
-  .report .kpi, .report .chart { break-inside: avoid; }
+  .report .kpi, .report .chart, .report .map-box { break-inside: avoid; }
   .report .mini td { overflow-wrap: anywhere; }
 }`;
 
@@ -3684,7 +3692,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     }
     out.push("## Figures", "", mdTable(["Figure", "Value", "Detail", "Change"], r.kpis.map((k) => [k.label, k.value, k.sub, k.delta])), "");
     if (r.peak) out.push(mdEsc(r.peak.replace(/^./, (c) => c.toUpperCase())), "");
-    out.push("The charts are in the HTML report.", "");
+    out.push(`The charts ${r.panels.some((p) => p.id === "map" && p.figure) ? "and the map " : ""}are in the HTML report.`, "");
     if (r.slos.length) out.push("## Objectives", "", mdTable(["Objective", "Error budget", "Good", "State", "Burn rate"], r.slos.map((k) => [k.label, k.value, k.sub, k.state, k.burn])), "");
     for (const p of r.panels) {
       out.push(`## ${mdEsc(p.title)}`, "");
@@ -7884,10 +7892,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     ["A network ACL", "aws ec2 describe-network-acls --network-acl-ids NETWORK_ACL_ID"]];
   const CLOUDFLARE_LIST = ["Cloudflare, with a token that may read the account's filter lists",
     "printf 'Authorization: Bearer %s\\n' \"$CLOUDFLARE_API_TOKEN\" | \\\n  curl -sS -H @- \\\n  https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/rules/lists/LIST_ID/items"];
-  // openCheck asks for a list, or for a rule on countries; checks the one that
-  // is kept for the alert at once, or the rule given.
+  // openCheck asks for a list, or for a rule on countries; checks the "list" or
+  // "rule" that is kept for the alerts at once, or the rule given.
   async function openCheck(kept, rule) {
-    const list = el("textarea", { id: "check-list", rows: "7", spellcheck: "false", autocomplete: "off", placeholder: "The file made here, what the command printed, a Terraform file, or just the addresses; or a rule for countries, or their codes, such as BR, VN" });
+    const list = el("textarea", { id: "check-list", rows: "7", spellcheck: "false", autocomplete: "off", placeholder: "The file made here, what the command printed, a Terraform file, or just the addresses; or a rule for countries, or their codes, such as BR, VN or only US, CA" });
     const file = el("input", { type: "file", accept: ".json,.txt,.csv,.tf,.conf,.lst,.list,.acl,.yml,.yaml", "aria-label": "A file with the list" });
     const last = el("select", { id: "check-last" }, ...[["3600", "the last hour"], ["86400", "the last 24 hours"], ["604800", "the last 7 days"], ["2592000", "the last 30 days"], ["-1", "all of the logs"]].map(([value, text]) => el("option", { value, text })));
     last.value = "86400";
@@ -7910,7 +7918,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const form = el("form", { class: "unblock-form" },
       el("p", {}, "Give a block list you have. These logs then tell who on it still gets through, or who they haven't seen for a while: an address can be somebody else's by then, and come off. For a rule on countries they tell who still gets in from there, and which of your users it turned away."),
       el("details", {}, el("summary", { text: "How to get the list" }), el("p", { class: "dlg-step", text: "For nginx, HAProxy, Envoy or Traefik, give the file with the addresses, such as the one Block… made." }),
-        el("p", { class: "dlg-step", text: "For countries, give the rule as the AWS console's JSON editor has it, its Terraform, the expression of Cloudflare's rule, or just the two letters of each." }), ...lists.flatMap(([what, cmd]) => [el("p", { class: "dlg-step", text: what + ":" }), cmdBox(cmd)])),
+        el("p", { class: "dlg-step", text: "For countries, give the rule as the AWS console's JSON editor has it, its Terraform, the expression of Cloudflare's rule, or just the two letters of each, with the word only in front for a rule that lets in no others." }), ...lists.flatMap(([what, cmd]) => [el("p", { class: "dlg-step", text: what + ":" }), cmdBox(cmd)])),
       el("label", { for: "check-list", text: "The block list, or the countries" }), list,
       el("div", { class: "unblock-row" }, el("span", { class: "muted", text: "or a file:" }), file),
       el("div", { class: "unblock-row" }, el("label", { for: "check-last", text: "Who still got through in" }), last, goCheck),
@@ -7932,58 +7940,71 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     });
     const checked = async (which) => {
       const c = await api("/api/blockcheck", { ...which, last: Number(last.value) });
-      return [...renderCheck(c), ...(which.list && !c.countries ? keepRow(which.list, c) : [])];
+      return [...renderCheck(c), ...(which.list ? keepRow(which.list, c) : [])];
     };
-    const checkKept = async () => {
+    const checkKept = async (countries) => {
       const seq = ++checkSeq;
       goCheck.disabled = goDays.disabled = false;
       out.replaceChildren(el("p", { class: "muted", text: `Looking for them in ${last.value === "-1" ? "all of " : ""}the logs…` }));
-      try { const got = await checked({ kept: true }); if (seq === checkSeq) out.replaceChildren(...got); } catch (err) { if (seq === checkSeq) bad(sentence(err.message)); }
+      try { const got = await checked({ kept: true, countries }); if (seq === checkSeq) out.replaceChildren(...got); } catch (err) { if (seq === checkSeq) bad(sentence(err.message)); }
     };
-    // The list that is kept: what of it, and whether an alert tells of it.
-    const showKept = ({ kept: k, problem }) => {
-      if (!k) return watch.replaceChildren(...(problem && isOwner() ? [el("p", { class: "muted", text: "No list can be kept for an alert: " + problem + "." })] : []));
-      const row = el("div", { class: "unblock-row" }, el("button", { class: "btn small", type: "button", text: "Check that one", title: "Who on it still got through, in the time chosen below", onclick: checkKept }));
-      if (isOwner() && !k.file) row.append(el("button", { class: "btn ghost small", type: "button", text: "Stop watching it", onclick: async (e) => {
-        e.target.disabled = true;
-        try { showKept(await api("/api/blocklist/forget", {})); list.focus(); } catch (err) { e.target.disabled = false; bad(sentence(err.message)); }
-      } }));
-      watch.replaceChildren(el("p", {}, el("b", { text: "A block list is watched: " }), `${plural(k.addresses, "address or network", "addresses and networks")}, ${k.file ? "from the file --blocklist names," : ""} since ${isoMin(new Date(k.since))} UTC. `,
-        k.watched ? "You get an alert when one of them still gets in, and the digest says so." : "The digest says when one of them still gets in. For an alert too, start local-athena with --follow --alert blocklist (or --alert security)."), row);
+    // The list and the rule on countries that are kept: what of them, and
+    // whether an alert tells of it.
+    const showKept = (now) => {
+      keptNow = now;
+      const { kept: k, rule: r, problem, rule_problem: amiss } = now, since = (x) => `since ${isoMin(new Date(x.since))} UTC. `;
+      const row = (countries, x) => {
+        const row = el("div", { class: "unblock-row" }, el("button", { class: "btn small", type: "button", text: countries ? "Check that rule" : "Check that one", title: `Who ${countries ? "it is for" : "on it"} still got through, in the time chosen below`, onclick: () => checkKept(countries) }));
+        if (isOwner() && !x.file) row.append(el("button", { class: "btn ghost small", type: "button", text: "Stop watching it", onclick: async (e) => {
+          e.target.disabled = true;
+          try { showKept(await api("/api/blocklist/forget", { countries })); list.focus(); } catch (err) { e.target.disabled = false; bad(sentence(err.message)); }
+        } }));
+        return row;
+      };
+      watch.replaceChildren(...(k ? [el("p", {}, el("b", { text: "A block list is watched: " }), `${plural(k.addresses, "address or network", "addresses and networks")}, ${k.file ? "from the file --blocklist names, " : ""}${since(k)}`,
+        k.watched ? "You get an alert when one of them still gets in, and the digest says so." : "The digest says when one of them still gets in. For an alert too, start local-athena with --follow --alert blocklist (or --alert security)."), row(false, k)] : []),
+      ...(r ? [el("p", {}, el("b", { text: "A country rule is watched: " }), `${r.only ? "only " + namesOf(r.countries) + (r.countries.length === 1 ? " gets in" : " get in") : namesOf(r.countries) + (r.countries.length === 1 ? " is blocked" : " are blocked")}, ${r.file ? "by --country-rule, " : ""}${since(r)}`,
+        r.watched ? "You get an alert when somebody from a country it blocks still gets in, or when it may have turned away one of your users, and the digest says so." : "The digest says when a country it blocks still gets in, and when it may have turned away one of your users. For an alert too, start local-athena with --follow --alert blockedcountries,turnedaway (or --alert security)."), row(true, r)] : []),
+      ...(isOwner() && !k && !r && problem ? [el("p", { class: "muted", text: `No list can be kept for an alert: ${problem}.` })] : isOwner() && !r && amiss && amiss !== problem ? [el("p", { class: "muted", text: `No country rule can be kept for an alert: ${amiss}.` })] : []));
     };
     const keepRow = (text, c) => {
-      if (!isOwner() || keptNow.problem || keptNow.kept && keptNow.kept.file) return [];
+      const was = c.countries ? keptNow.rule : keptNow.kept, what = c.countries ? "rule" : "list";
+      if (!isOwner() || (c.countries ? keptNow.rule_problem : keptNow.problem) || was && was.file) return [];
       const from = el("select", { id: "keep-from" }, el("option", { value: "", text: "from now on" }), el("option", { value: c.from, text: `since ${isoMin(new Date(c.from))} UTC, as above` }));
-      const go = el("button", { class: "btn small", type: "button", text: keptNow.kept ? "Watch this list instead" : "Watch this list" });
+      const go = el("button", { class: "btn small", type: "button", text: `Watch this ${what}${was ? " instead" : ""}` });
       const said = el("span", { class: "muted", role: "status" });
       go.addEventListener("click", async () => {
         go.disabled = true;
         try {
-          showKept(keptNow = await api("/api/blocklist/keep", { list: text, from: from.value }));
+          showKept(await api("/api/blocklist/keep", { list: text, from: from.value }));
           said.textContent = "It is watched.";
         } catch (err) { go.disabled = false; said.textContent = sentence(err.message); }
       });
-      return [el("p", { text: "local-athena can keep this list, on this computer, and tell when somebody on it still gets in:" }), el("div", { class: "unblock-row" }, el("label", { for: "keep-from", text: "Tell of what gets in" }), from, go, said)];
+      return [el("p", { text: c.countries ? "local-athena can keep this rule, on this computer, and tell when somebody from a country it blocks still gets in, or when it may have turned away one of your users:" : "local-athena can keep this list, on this computer, and tell when somebody on it still gets in:" }), el("div", { class: "unblock-row" }, el("label", { for: "keep-from", text: "Tell of what gets in" }), from, go, said)];
     };
     let keptNow = {};
     const seq = ++checkSeq;
     $("check-body").replaceChildren(watch, form, out);
     if (!checkDlg.open) checkDlg.showModal();
     list.focus();
-    if (rule) { list.value = rule; return form.requestSubmit(goCheck); }
-    try { keptNow = await api("/api/blocklist/kept"); } catch { return; }
+    let now = {};
+    try { now = await api("/api/blocklist/kept"); } catch { /* it can be checked all the same */ }
     if (seq !== checkSeq && !watch.isConnected) return; // opened again
-    showKept(keptNow);
-    if (kept && keptNow.kept && seq === checkSeq) checkKept();
+    showKept(now);
+    if (seq !== checkSeq) return;
+    if (rule) { list.value = rule; return form.requestSubmit(goCheck); }
+    if (kept === "rule" ? now.rule : kept && now.kept) checkKept(kept === "rule");
   }
+  // namesOf lists countries as a sentence has them.
+  const namesOf = (codes) => { const n = codes.map((c) => countryName(c)); return n.length > 1 ? n.slice(0, -1).join(", ") + " and " + n[n.length - 1] : n[0]; };
   const unreadNote = (n) => el("p", { class: "dlg-warn", text: `${plural(n, "entry looks", "entries look")} like an address and can't be read as one: ${n === 1 ? "it is" : "they are"} left as ${n === 1 ? "it is" : "they are"}.` });
   function renderCheck(c) {
     const all = c.addresses.length, shown = c.addresses.slice(0, 200), seen = c.through + c.stopped;
     const during = rangeText(parseTs(c.from), parseTs(c.to));
     const parts = [c.through && `${fmtInt(c.through)} still got through`, c.stopped && `${fmtInt(c.stopped)} ${c.stopped === 1 ? "was" : "were"} stopped`, c.unseen && `${fmtInt(c.unseen)} ${c.unseen === 1 ? "wasn't" : "weren't"} seen`].filter(Boolean);
     const rule = c.countries ? "rule" : "block";
-    const out = [el("p", {}, el("b", { class: c.through ? "bad" : "", text: c.through ? `The ${rule} doesn't stop everybody ${c.countries ? "from there" : "on it"}. ` : seen ? `The ${rule} works, as far as these logs can tell. ` : `These logs can't tell whether the ${rule} works. ` }),
-      `Of the ${c.countries ? plural(all, "country", "countries") : plural(all, "address", "addresses")} ${c.countries ? "in" : "on"} it, in ${during}: ${parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0]}.`)];
+    const out = [el("p", {}, el("b", { class: c.through ? "bad" : "", text: c.through ? `The ${rule} doesn't stop everybody ${c.only ? "from elsewhere" : c.countries ? "from there" : "on it"}. ` : seen ? `The ${rule} works, as far as these logs can tell. ` : `These logs can't tell whether the ${rule} works. ` }),
+      c.only ? `It lets in only ${namesOf(c.only)}. ` : "", c.only && !all ? `Nobody from another country was seen in ${during}.` : `Of the ${c.only ? plural(all, "other country", "other countries") + " seen" : c.countries ? plural(all, "country", "countries") + " in it," : plural(all, "address", "addresses") + " on it,"} in ${during}: ${parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0]}.`)];
     if (c.unread) out.push(unreadNote(c.unread));
     const at = (p) => p.last_through && (!p.last_stopped || new Date(p.last_through) > new Date(p.last_stopped)) ? "let in " + isoMin(new Date(p.last_through)) : p.last_stopped ? "stopped " + isoMin(new Date(p.last_stopped)) : "";
     const says = { through: "gets through", stopped: "stopped", unseen: "not seen" };
@@ -7993,7 +8014,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       el("td", {}, el("span", { class: (p || a).state === "through" ? "bad" : "", text: says[(p || a).state] }), ...(p && (p.clients > 1 || c.countries) ? [el("br"), el("span", { class: "muted", text: c.countries && (p.state !== "through" || p.clients === 1) ? plural(p.clients, "address", "addresses") : `${fmtInt(p.open)} of ${fmtInt(p.clients)} addresses` })] : [])),
       el("td", { class: "n", text: p ? fmtInt(p.through) : "" }), el("td", { class: "n" }, ...(p ? [fmtInt(p.stopped), ...(p.known_good ? [el("br"), el("span", { class: "muted", text: `${fmtInt(p.known_good)} known good`, title: "Addresses on the allowlist, or a known crawler's, that it stopped" })] : [])] : [])), el("td", { text: p ? at(p) : "" }),
       el("td", {}, ...(p ? [p.table, ...(p.where ? [el("br"), el("span", { class: "muted", text: visible(p.where) })] : [])] : [])), el("td", {}, ...(p ? [visible(p.why.join("; ")), ...((p.examples || []).length ? [el("br"), el("span", { class: "muted" }, "such as ", ...spaced(p.examples.map(client)))] : [])] : [])))));
-    out.push(el("div", { class: "abuse-list wide-rows check-list" + (c.countries ? " tall" : ""), tabindex: "0", role: "region", "aria-label": c.countries ? "The countries in the rule" : "The addresses on the list" }, el("table", {},
+    if (all) out.push(el("div", { class: "abuse-list wide-rows check-list" + (c.countries ? " tall" : ""), tabindex: "0", role: "region", "aria-label": c.only ? "The countries the rule is to keep out" : c.countries ? "The countries in the rule" : "The addresses on the list" }, el("table", {},
       el("thead", {}, el("tr", {}, ...[c.countries ? "Country" : "Address", "", "Let in", "Stopped", "Last (UTC)", "In", "Why it got through"].map((text, i) => el("th", { class: i === 2 || i === 3 ? "n" : "", text })))),
       el("tbody", {}, ...rows))));
     if (all > shown.length) out.push(el("p", { class: "muted", text: `These are the first ${fmtInt(shown.length)}: all of them are in the CSV.` }));
@@ -8004,10 +8025,10 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   }
   // turnedAway is a rule's toll on the users an application's log names.
   function turnedAway(c, client, spaced) {
-    const users = c.users || [], n = users.length + (c.users_more || 0), stopped = users.filter((u) => u.stopped).length, log = logName(c.users_from);
-    if (!n) return c.notes.some((t) => t.includes("names of the application's users are hidden")) ? [] : [el("p", { text: `Nobody ${log} names was in from ${c.addresses.length === 1 ? "there" : "these countries"} and then stopped, or hasn't been in since.` })];
+    const users = c.users || [], n = users.length + (c.users_more || 0), stopped = users.filter((u) => u.stopped).length, log = logName(c.users_from), from = c.only ? "another country" : c.addresses.length === 1 ? "there" : "these countries";
+    if (!n) return c.notes.some((t) => t.includes("names of the application's users are hidden")) ? [] : [el("p", { text: `Nobody ${log} names was in from ${from} and then stopped, or hasn't been in since.` })];
     const when = (t) => isoMin(new Date(t));
-    return [el("p", {}, el("b", { text: `${plural(n, "user", "users")} it may have turned away. ` }), `${log} names them as in from ${c.addresses.length === 1 ? "there" : "these countries"}, up to 30 days before this range or in it. ${stopped === n ? (n === 1 ? "That address was" : "Their addresses were") + " stopped after that" : stopped ? `The addresses of ${fmtInt(stopped)} were stopped after that, and the other${n - stopped === 1 ? " hasn't" : "s haven't"} been in since` : n === 1 ? "That one hasn't been in since" : "They haven't been in since"}.`),
+    return [el("p", {}, el("b", { text: `${plural(n, "user", "users")} it may have turned away. ` }), `${log} names them as in from ${from}, up to 30 days before this range or in it. ${stopped === n ? (n === 1 ? "That address was" : "Their addresses were") + " stopped after that" : stopped ? `The addresses of ${fmtInt(stopped)} were stopped after that, and the other${n - stopped === 1 ? " hasn't" : "s haven't"} been in since` : n === 1 ? "That one hasn't been in since" : "They haven't been in since"}.`),
       el("div", { class: "abuse-list wide-rows check-list", tabindex: "0", role: "region", "aria-label": "Users the rule may have turned away" }, el("table", {},
         el("thead", {}, el("tr", {}, ...["User", "From", "Addresses there", "Stopped", "Last in from there (UTC)", "In since (UTC)"].map((text) => el("th", { text })))),
         el("tbody", {}, ...users.map((u) => el("tr", {}, el("td", {}, el("button", { type: "button", class: "digest-ip", text: visible(u.user), title: "Everything the logs say about this user", onclick: () => { checkDlg.close(); openClient("user:" + u.user); } })),
@@ -8130,17 +8151,22 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   // -------------------------------------------------------- country rule
   // A rule for AWS WAF, or Cloudflare, that matches whole countries, from
   // the map: what it would have matched, and its text. Like the one for a
-  // bot it only counts at first, and is for the person to add.
-  async function openCountryRule(codes, focus) {
+  // bot it only counts at first, and is for the person to add. With only it
+  // lets in those countries, and is for all others; with none named, for the
+  // server to say which. ruleCodes are those of each kind, to go back to.
+  let ruleCodes = { block: [], only: [] };
+  async function openCountryRule(codes, focus, only) {
     const body = $("bot-body"), seq = ++botSeq, d = mapData, opened = botDlg.open;
-    $("bot-title").textContent = codes.length === 1 ? `Block ${countryName(codes[0])}` : `Block ${fmtInt(codes.length)} countries`;
+    if (!opened) ruleCodes = { block: [], only: [] };
+    $("bot-title").textContent = only ? "Let in only some countries" : codes.length === 1 ? `Block ${countryName(codes[0])}` : `Block ${fmtInt(codes.length)} countries`;
     if (!opened) { body.replaceChildren(el("p", { class: "muted", text: "Counting what a rule would match…" })); botDlg.showModal(); }
     let r;
-    try { r = await api("/api/countryrule", { table: d.table, from: d.from, to: d.to, countries: codes }); } catch (e) {
+    try { r = await api("/api/countryrule", { table: d.table, from: d.from, to: d.to, countries: codes, only: !!only }); } catch (e) {
       if (seq === botSeq) body.replaceChildren(el("p", { class: "panel-error", role: "alert", text: sentence(e.message) }));
       return;
     }
     if (seq !== botSeq) return;
+    ruleCodes[only ? "only" : "block"] = r.countries.map((c) => c.code);
     renderCountryRule(r);
     const at = focus && body.querySelector(focus);
     if (at) at.focus();
@@ -8148,19 +8174,30 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
 
   function renderCountryRule(r) {
     const list = r.countries, codes = list.map((c) => c.code), waf = r.kind === "waf", sum = (k) => list.reduce((n, c) => n + c[k], 0), one = list.length === 1;
-    const all = one ? countryName(codes[0]) : "these countries", there = one ? "there" : "in these countries";
+    const all = r.only ? "every country but " + namesOf(codes) : one ? countryName(codes[0]) : "these countries", there = r.only ? "elsewhere" : one ? "there" : "in these countries";
+    const other = r.only ? ruleCodes.block : ruleCodes.only;
+    const modes = el("div", { class: "seg rule-modes", role: "group", "aria-label": "What the rule does" }, ...[[false, "Block some countries"], [true, "Let in only some"]].map(([only, text]) => {
+      const on = !!r.only === only, b = el("button", { type: "button", id: only ? "rule-only" : "rule-block", class: on ? "active" : "", "aria-pressed": String(on), text, ...(only ? { title: "A rule that matches every country but those you let in" } : {}) });
+      if (!only && r.only && !other.length) b.disabled = true;
+      else b.addEventListener("click", () => { if (!on) openCountryRule(other, "#" + b.id, only); });
+      return b;
+    }));
     const share = (n) => { const s = r.requests ? (100 * n) / r.requests : 0; return s > 0 && s < 0.1 ? "<0.1" : s.toFixed(1); };
     const head = [["Country"], ["Requests", `All from there in the range: a rule doesn't have the filters above`], waf ? ["Let through", "Of those, the ones nothing else turned away: what a Block would add"] : ["Answered", "Of those, the ones answered without an error"],
-      ["Addresses"], ...(r.users_from ? [["Users", `Different users ${logName(r.users_from)} names from there, without the logins that failed`]] : []), ["Known good", "Addresses on the allowlist, or a known crawler's, which the rule would match too"], ...(one ? [] : [["", ""]])];
-    const table = el("table", { class: "mini" }, el("thead", {}, el("tr", {}, ...head.map(([text, title], i) => el("th", { class: i && text ? "n" : "", text, ...(title ? { title } : {}) })))),
-      el("tbody", {}, ...list.map((c) => el("tr", {}, el("td", { text: countryName(c.code) }), el("td", { class: "n", text: `${fmtInt(c.requests)} (${share(c.requests)}%)` }), el("td", { class: "n", text: fmtInt(c.let_through) }), el("td", { class: "n", text: fmtInt(c.addresses) }),
+      ["Addresses"], ...(r.users_from ? [["Users", `Different users ${logName(r.users_from)} names from there, without the logins that failed`]] : []), ["Known good", "Addresses on the allowlist, or a known crawler's, which the rule would match too"], ...(one && !r.only ? [] : [["", ""]])];
+    const counted = (rows, act) => el("table", { class: "mini" }, el("thead", {}, el("tr", {}, ...head.map(([text, title], i) => el("th", { class: i && text ? "n" : "", text, ...(title ? { title } : {}) })))),
+      el("tbody", {}, ...rows.map((c) => el("tr", { class: c.total ? "total" : "" }, el("td", { text: c.total || (c.code ? countryName(c.code) : "In no known country") }), el("td", { class: "n", text: `${fmtInt(c.requests)} (${share(c.requests)}%)` }), el("td", { class: "n", text: fmtInt(c.let_through) }), el("td", { class: "n", text: fmtInt(c.addresses) }),
         ...(r.users_from ? [el("td", { class: "n" + (c.users ? " bad" : ""), text: fmtInt(c.users) })] : []), el("td", { class: "n", text: c.known_good ? fmtInt(c.known_good) : "–" }),
-        ...(one ? [] : [el("td", {}, el("button", { class: "btn ghost small", type: "button", text: "Take out", "aria-label": `Take ${countryName(c.code)} out of the rule`, onclick: () => openCountryRule(codes.filter((x) => x !== c.code), "#rule-more") }))])))));
-    const rest = mapRows().filter((x) => /^[A-Z]{2}$/.test(x.code) && x.n > 0 && !codes.includes(x.code)), unit = mapOn().unit;
+        ...(head[head.length - 1][0] ? [] : [el("td", {}, ...(act(c) ? [act(c)] : []))])))));
+    const takeOut = (c) => el("button", { class: "btn ghost small", type: "button", text: "Take out", "aria-label": `Take ${countryName(c.code)} out of the ${r.only ? "countries you let in" : "rule"}`, onclick: () => openCountryRule(codes.filter((x) => x !== c.code), "#rule-more", r.only) });
+    const letIn = (c) => /^[A-Z]{2}$/.test(c.code) && list.length < 50 && el("button", { class: "btn ghost small", type: "button", text: "Let in", "aria-label": `Let ${countryName(c.code)} in too`, onclick: () => openCountryRule([...codes, c.code], "#rule-more", true) });
+    if (r.only) return renderOnlyRule(r, { counted, takeOut, letIn, codes, all, there, modes, waf });
+    const table = counted(list, takeOut), rest = mapRows().filter((x) => /^[A-Z]{2}$/.test(x.code) && x.n > 0 && !codes.includes(x.code)), unit = mapOn().unit;
     const more = el("select", { id: "rule-more", "aria-label": "Put another country in the same rule" }, el("option", { value: "", text: "Another country in the same rule…" }), ...rest.slice(0, 100).map((x) => el("option", { value: x.code, text: `${x.name} (${fmtInt(x.n)})`, title: `${x.name}: ${fmtInt(x.n)} ${unit}` })));
     more.addEventListener("change", () => { if (more.value) openCountryRule([...codes, more.value], "#rule-more"); });
     const out = [el("p", { text: `It matches every request from ${all}${r.file ? ", and only counts: nobody is turned away until you change it" : ""}. The figures are what it would have matched in ${logName(r.table)}, ${rangeText(parseTs(r.from), parseTs(r.to))}, whatever the filters.` }), el("div", { class: "mini-wrap" }, table),
       ...(rest.length && list.length < 50 ? [el("p", {}, more)] : [])];
+    out.unshift(modes);
 
     const warn = [], users = r.users, known = sum("known_good"), served = list.filter((c) => c.served).map((c) => countryName(c.code));
     if (served.length) warn.push(`${served.join(", ")} ${served.length === 1 ? "is one" : "are some"} of the countries you serve, by --countries.`);
@@ -8168,7 +8205,32 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     if (known) warn.push(`${plural(known, "address", "addresses")} ${there} ${known === 1 ? "is" : "are"} on your allowlist, or a known crawler's, and a rule doesn't leave ${known === 1 ? "it" : "them"} out: put it after one that lets ${known === 1 ? "that" : "those"} in.`);
     warn.push(`It is for everybody ${there}, your own people on a trip too, and doesn't stop an attacker who uses a VPN or a cloud elsewhere. Block… on Suspicious clients, on the dashboard, is for the attackers' own addresses alone. local-athena changes nothing in ${r.file ? "AWS" : "Cloudflare"}: you add the rule.`);
     warn.push(...r.notes);
-    out.push(...warn.map((text) => el("div", { class: "dlg-warn", text })));
+    $("bot-body").replaceChildren(...out, ...warn.map((text) => el("div", { class: "dlg-warn", text })), ...countryRuleSteps(r, waf));
+  }
+
+  // renderOnlyRule is the dialog for a rule that lets in some countries, and
+  // matches all others: first who it lets in, then whom it would turn away.
+  function renderOnlyRule(r, { counted, takeOut, letIn, codes, all, there, modes, waf }) {
+    const m = r.matched, others = r.others, n = others.length + (r.others_more || 0), list = r.countries, away = m.requests, share = r.requests ? (100 * away) / r.requests : 0;
+    const names = list.map((c) => el("li", {}, el("b", { text: countryName(c.code) }), el("span", { class: "muted", text: ` ${plural(c.requests, "request", "requests")}` }), ...(list.length > 1 ? [takeOut(c)] : [])));
+    const more = el("select", { id: "rule-more", "aria-label": "Let in another country" }, el("option", { value: "", text: "Let in another country…" }), ...[...new Set(world ? [...world.land.keys(), ...world.dot.keys()] : mapRows().map((x) => x.code))].filter((c) => /^[A-Z]{2}$/.test(c)).filter((c) => !codes.includes(c)).map((c) => [countryName(c), c]).sort((x, y) => x[0].localeCompare(y[0])).map(([text, value]) => el("option", { value, text })));
+    more.addEventListener("change", () => { if (more.value) openCountryRule([...codes, more.value], "#rule-more", true); });
+    const out = [modes, el("p", { text: `It lets in only the countries here, and matches every request from anywhere else${r.file ? ", and only counts: nobody is turned away until you change it" : ""}.` + (r.guessed ? ` It starts with ${countryName(codes[0])}, ${r.users_from ? "where most of your users are" : "where most requests come from"}: add the others you serve. --countries names them for good.` : "") }),
+      el("ul", { class: "rule-in", "aria-label": "The countries it lets in" }, ...names), ...(list.length < 50 ? [el("p", {}, more)] : []),
+      el("p", {}, el("b", { text: n ? `It would have matched ${fmtInt(away)} of ${fmtInt(r.requests)} requests (${share > 0 && share < 0.1 ? "<0.1" : share.toFixed(1)}%), from ${plural(n, "other country", "other countries")}. ` : "It would have matched nothing. " }), `That is in ${logName(r.table)}, ${rangeText(parseTs(r.from), parseTs(r.to))}, whatever the filters.`)];
+    if (n) out.push(el("div", { class: "mini-wrap rule-others", tabindex: "0", role: "region", "aria-label": "The countries it would turn away" }, counted([...(n > 1 ? [{ ...m, code: "", total: "All together" }] : []), ...others], (c) => !c.total && letIn(c))));
+    if (r.others_more) out.push(el("p", { class: "muted", text: `And ${plural(r.others_more, "country", "countries")} more, with fewer requests.` }));
+    const warn = [], served = others.filter((c) => c.served).map((c) => c.code);
+    if (r.users) warn.push(`${plural(r.users, "user", "users")} your application's log names ${r.users === 1 ? "was" : "were"} in from elsewhere in this range: with a Block ${r.users === 1 ? "that one" : "they"} couldn't get in from there any more.`);
+    if (served.length) warn.push(`${namesOf(served)} ${served.length === 1 ? "is" : "are"} among the countries you serve, by --countries, and not let in.`);
+    if (m.known_good) warn.push(`${plural(m.known_good, "address", "addresses")} elsewhere ${m.known_good === 1 ? "is" : "are"} on your allowlist, or a known crawler's, such as a search engine's, and a rule doesn't leave ${m.known_good === 1 ? "it" : "them"} out: put it after one that lets ${m.known_good === 1 ? "that" : "those"} in.`);
+    warn.push(...r.notes, `It keeps out your own people on a trip too, and doesn't stop an attacker who uses a VPN or a cloud in a country you let in. local-athena changes nothing in ${r.file ? "AWS" : "Cloudflare"}: you add the rule.`);
+    $("bot-body").replaceChildren(...out, ...warn.map((text) => el("div", { class: "dlg-warn", text })), ...countryRuleSteps(r, waf));
+  }
+
+  // countryRuleSteps are the rule's text and what to do with it.
+  function countryRuleSteps(r, waf) {
+    const out = [];
     if (r.file) {
       out.push(ruleText(r), el("ol", { class: "bot-steps" }, rulePaste(r.web_acls),
         el("li", {}, "After a day or so, pick the rule ", el("code", { text: r.name }), " on the AWS WAF dashboard, in What COUNT rules would block: those are the requests it would have turned away."),
@@ -8181,8 +8243,8 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
         el("li", {}, "Once it blocks, look at Visitors who may be blocked by mistake, on the dashboard: that has the rules that turn away people who look like real visitors.")));
     }
     out.push(el("div", { class: "unblock-row" }, el("span", { text: "Once it is in place:" }), el("button", { class: "btn small", type: "button", text: "Check that it works", title: "Whether requests from there still get in, what lets them in, and which of your users it turned away",
-      onclick: () => { botDlg.close(); openCheck(false, r.file ? r.file.text : r.cloudflare); } })));
-    $("bot-body").replaceChildren(...out);
+      onclick: () => { botDlg.close(); openCheck("", r.file ? r.file.text : r.cloudflare); } })));
+    return out;
   }
 
   // ---------------------------------------------------------- rate limit
@@ -10112,7 +10174,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   let world = null; // what draws it, once it was asked for
   // Logs by the names the page has for them, in what the engine says.
   const logsNamed = (s) => s.replace(/\b[a-z0-9]+(?:_[a-z0-9]+)+\b/g, (t) => logName(t));
-  const mapOn = () => mapData.layers.find((l) => l.id === mapData.layer) || {};
+  const mapOn = (d = mapData) => d.layers.find((l) => l.id === d.layer) || {};
   // mapDash is the dashboard the map is of: dash, or where that is of a log
   // without clients the one the engine took, whose filters are others.
   const mapDash = () => (mapData && mapData.note ? { ...DASH_DEFAULT, last: dash.last, from: dash.from, to: dash.to, compare: dash.compare, table: mapData.table,
@@ -10214,11 +10276,11 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return name && name !== code ? name : other || code;
   }
   // mapRows are the countries the map shades, the most first.
-  function mapRows() {
-    if (!mapData || !mapData.countries) return [];
-    const m = mapOn().measure, picked = mapPicked();
-    return rowsOf(mapData.countries.result).map((r) => ({ code: r.country, name: countryName(r.country, r.name), n: num(r[m]) || 0, was: num(r[m + "_before"]), clients: num(r.clients),
-      change: (mapData.changes[r.country] || {})[m] || "", picked: r.country === picked, r })).filter((x) => x.n > 0 || x.picked)
+  function mapRows(d = mapData, picked = mapPicked()) {
+    if (!d || !d.countries) return [];
+    const m = mapOn(d).measure;
+    return rowsOf(d.countries.result).map((r) => ({ code: r.country, name: countryName(r.country, r.name), n: num(r[m]) || 0, was: num(r[m + "_before"]), clients: num(r.clients),
+      change: (d.changes[r.country] || {})[m] || "", picked: r.country === picked, r })).filter((x) => x.n > 0 || x.picked)
       .sort((a, b) => b.n - a.n || (a.name < b.name ? -1 : 1));
   }
   // mapSteps are where the shades begin, at most five: by 1, 2 and 5 times
@@ -10299,9 +10361,9 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function outlines() {
     return outlined || (outlined = fetch("/world.json").then((res) => { if (!res.ok) throw new Error("no outlines"); return res.json(); }).catch((e) => { outlined = null; throw e; }));
   }
-  // loadWorld draws them.
-  async function loadWorld() {
-    const w = await outlines(), svg = svgEl("svg", { class: "world", role: "img" }), lands = svgEl("g"), marks = svgEl("g", { class: "marks" }), dots = svgEl("g");
+  // drawWorld draws them.
+  function drawWorld(w) {
+    const svg = svgEl("svg", { class: "world", role: "img" }), lands = svgEl("g"), marks = svgEl("g", { class: "marks" }), dots = svgEl("g");
     const out = { svg, marks, dots, w: w.w, h: w.h, at: { x: 0, y: 0, k: 1 }, land: new Map(), dot: new Map() };
     for (const [code, l] of Object.entries(w.land)) {
       if (l.d) {
@@ -10312,9 +10374,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       if (l.small || !l.d) out.dot.set(code, svgEl("circle", { cx: l.p[0], cy: l.p[1], "data-code": code }));
     }
     svg.append(lands, marks, dots);
-    $("map-box").replaceChildren(svg);
-    world = out;
-    readMap(svg);
+    return out;
+  }
+  async function loadWorld() {
+    world = drawWorld(await outlines());
+    $("map-box").replaceChildren(world.svg);
+    readMap(world.svg);
   }
   // frame shows the part of the world that is zoomed in on. The dots of the
   // small countries stay as large on the screen.
@@ -10457,20 +10522,12 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     return [fig];
   }
 
-  // renderWorld shades the countries and says in the legend what by.
-  function renderWorld(rows, steps, on) {
-    const legend = $("map-legend");
-    legend.replaceChildren();
-    if (!world) {
-      $("map-box").replaceChildren(el("div", { class: "panel-empty", text: "The outlines of the countries didn't load. The table has all of it." }));
-      return;
-    }
-    if (!world.svg.isConnected) $("map-box").replaceChildren(world.svg);
-    const { svg, land, dot, marks, dots } = world, hue = mapHue(on), seen = new Map(rows.filter((x) => x.n > 0).map((x) => [x.code, x])), picked = mapPicked();
-    world.steps = steps;
-    svg.setAttribute("class", "world" + hue + (picked && (land.has(picked) || dot.has(picked)) ? " has-pick" : ""));
+  // shadeWorld shades the countries of a map.
+  function shadeWorld({ svg, land, dot, marks, dots }, rows, steps, on, picked) {
+    const seen = new Map(rows.filter((x) => x.n > 0).map((x) => [x.code, x]));
+    svg.setAttribute("class", "world" + mapHue(on) + (picked && (land.has(picked) || dot.has(picked)) ? " has-pick" : ""));
     const top = rows.filter((x) => x.code !== "-" && x.n > 0).slice(0, 3).map((x) => `${x.name} ${fmtInt(x.n)}`).join(", ");
-    svg.setAttribute("aria-label", `Map of the world: ${on.name.replace(/^[A-Z](?![A-Z])/, (c) => c.toLowerCase())} by country${top ? ". The most: " + top : ""}. The table beside it has the same figures.`);
+    svg.setAttribute("aria-label", `Map of the world: ${on.name.replace(/^[A-Z](?![A-Z])/, (c) => c.toLowerCase())} by country${top ? ". The most: " + top : ""}. The table with it has the same figures.`);
     const cls = (x, code) => (x ? ` q q${shadeOf(x.n, steps)}${x.change ? " " + x.change : ""}` : "") + (code === picked ? " picked" : "");
     for (const [code, p] of land) p.setAttribute("class", "land" + cls(seen.get(code), code));
     // An outline is drawn over all the land, with an edge that sets it off
@@ -10482,14 +10539,83 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
       const c = dot.get(x.code);
       if (c) { c.setAttribute("class", "dot" + cls(x, x.code)); dots.append(c); }
     }
-    frame();
+  }
+  // mapLegend says what the shades and the outlines of d's map stand for.
+  function mapLegend(rows, steps, on, d) {
     const swatch = (c, text, title = "") => el("span", { class: "lg", title }, el("i", { class: c }), text);
     const n = (v) => (v >= 1e4 ? fmtCompact(v) : fmtInt(v));
-    legend.append(el("span", { class: "map-unit", text: on.unit.replace(/^[a-z]/, (c) => c.toUpperCase()) }), swatch("mq mq0", "none"),
-      ...steps.map((s, i) => { const to = steps[i + 1]; return swatch(`mq mq${5 - (steps.length - 1 - i)}${hue}`, to == null ? (i || Math.max(...rows.map((x) => x.n)) > s ? `${n(s)} or more` : n(s)) : to - 1 > s ? `${n(s)}–${n(to - 1)}` : n(s)); }));
-    if (!mapData.uncompared && rows.some((x) => x.was != null)) {
-      legend.append(swatch("mark new", "new", `None in ${compareName(mapData, true)}`), swatch("mark up", "well up", `At least ${MAP_TIMES} times as many as in ${compareName(mapData, true)}`));
+    return [el("span", { class: "map-unit", text: on.unit.replace(/^[a-z]/, (c) => c.toUpperCase()) }), swatch("mq mq0", "none"),
+      ...steps.map((s, i) => { const to = steps[i + 1]; return swatch(`mq mq${5 - (steps.length - 1 - i)}${mapHue(on)}`, to == null ? (i || Math.max(...rows.map((x) => x.n)) > s ? `${n(s)} or more` : n(s)) : to - 1 > s ? `${n(s)}–${n(to - 1)}` : n(s)); }),
+      ...(!d.uncompared && rows.some((x) => x.was != null) ? [swatch("mark new", "new", `None in ${compareName(d, true)}`), swatch("mark up", "well up", `At least ${MAP_TIMES} times as many as in ${compareName(d, true)}`)] : [])];
+  }
+  // renderWorld shades the countries and says in the legend what by.
+  function renderWorld(rows, steps, on) {
+    const legend = $("map-legend");
+    legend.replaceChildren();
+    if (!world) {
+      $("map-box").replaceChildren(el("div", { class: "panel-empty", text: "The outlines of the countries didn't load. The table has all of it." }));
+      return;
     }
+    if (!world.svg.isConnected) $("map-box").replaceChildren(world.svg);
+    world.steps = steps;
+    shadeWorld(world, rows, steps, on, mapPicked());
+    frame();
+    legend.append(...mapLegend(rows, steps, on, mapData));
+  }
+  // mapPanel is the map of an incident report: where the clients of the
+  // dashboard d were, in its range and with its filters, and the countries
+  // most of them were in. It is null for a log without their addresses, and
+  // without GeoIP data to say where those are.
+  async function mapPanel(d) {
+    const t = logTables().find((x) => x.table === d.table);
+    if (!t || !t.map) return null;
+    const MANY = 12, MOST = 30, iso = (s) => parseTs(s).toISOString(), filter = { ...d.filter }, picked = String(filter.country || "").toUpperCase();
+    const panel = { id: "map", wide: true, title: "Where the clients were", hint: "", empty: "", cols: [], rows: [], bars: -1, raw: [], sql: "", columns: [],
+      cell: (v) => (v == null ? NONE : typeof v === "number" ? fmtInt(v) : String(v)) };
+    let m, w = null;
+    try {
+      // Kept with the dashboard, for the next copy of its report.
+      m = await (d.mapAsked || (d.mapAsked = api("/api/map", { table: d.table, last: 0, from: iso(d.from), to: iso(d.to), filter: { ...filter, country: "" }, addresses: false,
+        compare: d.compare === "custom" ? iso(d.compare_from) : d.compare === "previous" ? "" : d.compare })));
+    } catch (e) {
+      d.mapAsked = null;
+      return { ...panel, empty: "The map failed: " + sentence(e.message) };
+    }
+    const on = mapOn(m);
+    if (!m.countries || on.missing || on.other) return null;
+    try { w = drawWorld(await outlines()); } catch { /* the table has all of it */ }
+    const rows = mapRows(m, picked), seen = rows.filter((x) => x.n > 0), known = seen.filter((x) => x.code !== "-"), who = m.kind === "cloudwatch" ? "users" : (m.layers.find((l) => l.id === "clients") || {}).unit || "clients";
+    panel.title = `Where the ${who} were`;
+    panel.sql = m.countries.sql;
+    panel.empty = `No ${on.unit} in this range.`;
+    if (!seen.length) return panel;
+    if (w && known.length) {
+      const steps = mapSteps(known.map((x) => x.n));
+      w.svg.setAttribute("viewBox", `0 0 ${w.w} ${w.h}`);
+      shadeWorld(w, rows, steps, on, picked);
+      for (const x of known) for (const at of [w.land.get(x.code), w.dot.get(x.code)]) {
+        if (!at) continue;
+        const says = svgEl("title");
+        says.textContent = `${x.name}: ${fmtInt(x.n)} ${on.unit}`;
+        at.append(says);
+        if (at.localName === "circle") at.setAttribute("r", "45");
+      }
+      panel.figure = el("div", {}, el("div", { class: "map-box" }, w.svg), el("div", { class: "map-legend" }, ...mapLegend(rows, steps, on, m)));
+    }
+    // The most, and those that are new or well up however few they have.
+    const listed = rows.filter((x, i) => i < MANY || x.change || x.picked).slice(0, MOST), rest = seen.filter((x) => !listed.includes(x));
+    const compared = !m.uncompared && rows.some((x) => x.was != null), people = on.measure !== "clients" && rows.some((x) => x.clients != null);
+    const cols = [["country_name", "Country", (x) => x.name], [on.measure, on.name, (x) => x.n], ...(people ? [["clients", "Addresses", (x) => x.clients]] : []),
+      ...(compared ? [["before", "Before", (x) => x.was], ["change", "Change", (x) => changeText(x)]] : [])];
+    panel.columns = cols.map(([k]) => k);
+    panel.cols = cols.map(([k, name], i) => ({ name, i, numeric: i > 0 }));
+    panel.raw = listed.map((x) => cols.map(([, , of]) => of(x)));
+    panel.rows = panel.raw.map((r) => r.map(panel.cell));
+    panel.bars = 1;
+    panel.hint = [picked ? `All countries, the filter's (${(rows.find((x) => x.picked) || { name: countryName(picked) }).name}) outlined.` : "", compared ? `Change: compared with ${compareName(m, true)}; new is none in it.` : logsNamed(m.uncompared || ""),
+      rest.length ? `${rest.length} more ${rest.length === 1 ? "country" : "countries"} had ${fmtInt(rest.reduce((n, x) => n + x.n, 0))} ${on.unit}.` : "",
+      m.attribution ? `An address says where a network is, which for a VPN or a cloud isn't where the person is. ${m.attribution}.` : ""].filter(Boolean).join(" ");
+    return panel;
   }
 
   // renderNews names the countries that are new or well up.
@@ -10511,7 +10637,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
   function renderCountries(rows, on) {
     const box = $("map-list"), old = box.querySelector(".mini-wrap"), top = old ? old.scrollTop : 0, had = box.contains(document.activeElement) && document.activeElement.dataset.code;
     box.replaceChildren(el("div", { class: "panel-head" }, el("h3", { text: "Countries" }), el("span", { class: "map-count", text: fmtInt(rows.filter((x) => x.code !== "-" && x.n > 0).length) }),
-      el("span", { class: "panel-tools" }, sqlButton(mapData.countries.sql, `${on.name} by country`, "Open this table's query in the SQL editor"))));
+      el("span", { class: "panel-tools" }, ...(mapData.rule_table ? [el("button", { type: "button", class: "btn ghost small", text: "Let in only…", title: "A rule for AWS WAF, or Cloudflare, that lets in only the countries you serve: whom it would turn away, and its text. local-athena changes nothing there", onclick: () => openCountryRule([], "", true) })] : []), sqlButton(mapData.countries.sql, `${on.name} by country`, "Open this table's query in the SQL editor"))));
     if (!rows.some((x) => x.n > 0)) { box.append(el("div", { class: "panel-empty", text: `No ${on.unit} in this range.` })); return; }
     const compared = !mapData.uncompared && rows.some((x) => x.was != null), people = on.measure !== "clients" && on.measure !== "suspects" && rows.some((x) => x.clients != null), most = Math.max(...rows.map((x) => x.n));
     const head = el("tr", {}, el("th", { ...colHead("country") }), el("th", { class: "n", ...colHead(on.measure) }), ...(people ? [el("th", { class: "n", text: "Addresses", title: "Different addresses" })] : []),
@@ -10529,11 +10655,14 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     wrap.scrollTop = top;
     if (had) { const b = body.querySelector(`[data-code="${had}"]`); if (b) b.focus({ preventScroll: true }); }
   }
-  function changeCell(x) {
-    const title = x.was == null ? "" : `${fmtInt(x.was)} in ${compareName(mapData, true)}`;
-    if (x.change) return el("td", { class: "n", title }, el("span", { class: "map-tag " + x.change, text: x.change === "new" ? "new" : timesUp(x) }));
+  function changeText(x) {
+    if (x.change) return x.change === "new" ? "new" : timesUp(x);
     const by = x.was ? (100 * (x.n - x.was)) / x.was : null;
-    return el("td", { class: "n muted", title, text: x.was == null ? NONE : by == null ? "from 0" : Math.abs(by) < 0.5 ? "same" : by >= 1000 ? timesUp(x) : `${by > 0 ? "+" : "−"}${Math.abs(by).toFixed(0)}%` });
+    return x.was == null ? NONE : by == null ? "from 0" : Math.abs(by) < 0.5 ? "same" : by >= 1000 ? timesUp(x) : `${by > 0 ? "+" : "−"}${Math.abs(by).toFixed(0)}%`;
+  }
+  function changeCell(x) {
+    const title = x.was == null ? "" : `${fmtInt(x.was)} in ${compareName(mapData, true)}`, text = changeText(x);
+    return x.change ? el("td", { class: "n", title }, el("span", { class: "map-tag " + x.change, text })) : el("td", { class: "n muted", title, text });
   }
 
   // renderWhere lists the addresses of the country picked, in a panel as the

@@ -200,6 +200,9 @@ func (d *Digest) sections() []DigestSection {
 	if in := append(foundLine(d.GotIn), d.Quiet.lines()...); len(in) > 0 {
 		out = append(out, DigestSection{Title: "Blocked addresses", Lines: in})
 	}
+	if rule := append(foundLine(d.CountriesIn), foundLine(d.TurnedAway)...); len(rule) > 0 {
+		out = append(out, DigestSection{Title: "Blocked countries", Lines: rule})
+	}
 	if rest := d.rest(); len(rest) > 0 {
 		out = append(out, DigestSection{Title: "Objectives", Lines: rest})
 	}

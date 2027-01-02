@@ -19,8 +19,8 @@ import (
 // findings or of the block list that is watched, at path in plain text for
 // good, if one of keys (EventsKey's) opens it: it is written where a run
 // without a key looks for it, read back, and the sealed one is deleted. What
-// such a run has there already is kept, next to it; of two block lists, the
-// one that was kept last. With look nothing is written.
+// such a run has there already is kept, next to it; of two block lists or
+// country rules, the one that was kept last. With look nothing is written.
 func UnsealNotes(path string, keys sealed.Keys, look bool, now time.Time) (u sealed.Unsealed, err error) {
 	name, most := notesName(path), int64(maxEventsFile)
 	switch name {
@@ -79,12 +79,23 @@ func writeNotes(to string, plain []byte, name string, most int64, now time.Time)
 		if err != nil {
 			return fmt.Errorf("%s is there already, and can't be read: %s", filepath.Base(to), withoutPath(err))
 		}
-		if was, err := parseKept(plain); err != nil {
+		was, err := parseKept(plain)
+		if err != nil {
 			return err
-		} else if there != nil && !was.kept.After(there.kept) {
+		}
+		list, n := joinKept(there, was)
+		if n == 0 {
 			return nil
 		}
-		return putNotes(to, plain, most)
+		if err := saveBlocked(to, list, nil); err != nil {
+			return err
+		}
+		if got, err := readBlocked(to, nil); err != nil {
+			return err
+		} else if !list.same(got) {
+			return errPlainCopy
+		}
+		return nil
 	}
 	return joinNotes(to, plain, now,
 		func(p string, k *sealed.Key, _ time.Time) ([]Event, int, error) { return readEvents(p, k) },

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -110,7 +111,7 @@ func (c *cli) blockFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.blockReported, "reported", false, "the addresses that were reported (local-athena abuse, or Report… on the page) and attacked again since")
 	fs.BoolVar(&c.blockBots, "bots", false, "a WAF rule that counts the requests with a bot's TLS fingerprint, from the WAF's logs")
 	fs.Var(&c.blockPrints, "fingerprint", "with --bots: this JA4 or JA3 `fingerprint`, instead of those that look like a bot; repeatable")
-	fs.Var(&c.blockCountries, "country", "a WAF rule that counts the requests from these `countries`, two-letter codes such as BR,VN; in Cloudflare's logs, the expression of a rule of its; repeatable")
+	fs.Var(&c.blockCountries, "country", "a WAF rule that counts the requests from these `countries`, two-letter codes such as BR,VN; in Cloudflare's logs, the expression of a rule of its; repeatable. 'only US,CA' makes one that lets in no others, and says who from elsewhere it would have turned away; only alone lets in those that --countries names")
 	fs.StringVar(&c.ratePage, "rate-limit", "", "a limit on how often one address may ask for this `page`, such as /login; auto for the one suspicious clients ask for most")
 	fs.StringVar(&c.rateCheck, "check-limit", "", "say whom a rate limit that is in place turned away at this `page`, and who of them looks like a real visitor; all for every page")
 	fs.Int64Var(&c.rateRequests, "requests", 0, "with --rate-limit: the most requests in the window (default: worked out from the logs); with --check-limit: those the limit takes")
@@ -228,7 +229,13 @@ func checkBlock(c *cli, in io.Reader) error {
 		if len(c.replayFilter) > 0 {
 			return errors.New("--country: a rule on countries has no filters, so its figures are of all requests: leave out --filter")
 		}
-		if _, err = engine.RuleCountries(c.ruleCountries()); err != nil {
+		codes, only := c.ruleCountries()
+		if only && len(codes) == 0 {
+			if codes = strings.FieldsFunc(c.countries, func(r rune) bool { return r == ',' || r == ' ' }); len(codes) == 0 {
+				return errors.New("--country only: say which to let in, as 'only US,CA', or give them with --countries")
+			}
+		}
+		if _, err = engine.RuleCountries(codes); err != nil {
 			err = fmt.Errorf("--country: %w", err)
 		}
 	}
@@ -559,7 +566,10 @@ func (c cli) putCheck(w io.Writer, b *engine.BlockCheck) error {
 	}
 	was := func(n int) string { return map[bool]string{true: "was", false: "were"}[n == 1] }
 	of := humanAddresses(len(b.Addresses)) + " on the list"
-	if b.Countries {
+	if b.Only != nil {
+		of = pluralOf(len(b.Addresses), "other country", "other countries") + " seen"
+		eprintf("The rule lets in only %s.\n", strings.Join(b.Only, ", "))
+	} else if b.Countries {
 		of = pluralOf(len(b.Addresses), "country", "countries") + " in the rule"
 	}
 	eprintf("Of the %s, %s: %s still got through, %s %s stopped, %s %sn't seen.\n", of, blockSpan(b.From, b.To),
@@ -624,7 +634,9 @@ func (c cli) putCheck(w io.Writer, b *engine.BlockCheck) error {
 // sayTurnedAway names the users a rule on countries may have turned away.
 func sayTurnedAway(b *engine.BlockCheck) {
 	n, from := len(b.Users)+b.UsersMore, "there"
-	if len(b.Addresses) > 1 {
+	if b.Only != nil {
+		from = "another country"
+	} else if len(b.Addresses) > 1 {
 		from = "these countries"
 	}
 	if n == 0 {
@@ -907,7 +919,7 @@ func blockWhere(list []engine.BotRuleACL) string {
 
 const (
 	blockKnown  = "%s on your allowlist, or of a known crawler, would be caught too, and a rule knows nothing of that list: put it after one that lets those in."
-	blockPaste  = "In the AWS console, open the web ACL %s, add a rule of your own to it with the JSON editor and paste the rule. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it."
+	blockPaste  = "In the AWS console, open the web ACL%s, add a rule of your own to it with the JSON editor and paste the rule. Put it before your other rules: one that lets a request in, or stops it, keeps those after it from counting it."
 	blockLookAt = "After a few days, pick the rule %s on the dashboard of the WAF's logs, in What COUNT rules would block: those are the requests it would have turned away."
 )
 
@@ -919,17 +931,22 @@ func blockSteps(steps ...string) {
 	}
 }
 
-// ruleCountries are the codes that --country has.
-func (c cli) ruleCountries() (codes []string) {
+// ruleCountries are the codes that --country has, and whether it is for a rule
+// that lets in only those.
+func (c cli) ruleCountries() (codes []string, only bool) {
 	for _, s := range c.blockCountries {
 		codes = append(codes, strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })...)
 	}
-	return codes
+	if len(codes) > 0 && strings.EqualFold(codes[0], "only") {
+		return codes[1:], true
+	}
+	return codes, false
 }
 
 // blockCountryRule writes the rule on countries.
 func (c cli) blockCountryRule(ctx context.Context, w io.Writer, e *engine.Engine, table string) error {
-	req := engine.CountryRuleRequest{Countries: c.ruleCountries()}
+	var req engine.CountryRuleRequest
+	req.Countries, req.Only = c.ruleCountries()
 	var err error
 	if req.DashboardRequest, err = blockRequest(c); err != nil {
 		return err
@@ -942,14 +959,22 @@ func (c cli) blockCountryRule(ctx context.Context, w io.Writer, e *engine.Engine
 	if c.format == "json" {
 		return blockJSON(w, r)
 	}
-	eprintf("A rule on these countries would have caught, of the %s in %s, %s:\n", humanRequests(r.Requests), termsafe.Line(r.Table), blockSpan(r.From, r.To))
+	caught, those := r.Countries, "A rule on these countries"
+	if r.Only {
+		var in []string
+		for _, x := range r.Countries {
+			in = append(in, fmt.Sprintf("%s (%s)", x.Code, humanRequests(x.Requests)))
+		}
+		caught, those = r.Others, "A rule that lets in only "+strings.Join(in, ", ")
+	}
+	eprintf("%s would have caught, of the %s in %s, %s:\n", those, humanRequests(r.Requests), termsafe.Line(r.Table), blockSpan(r.From, r.To))
 	let := "answered without an error"
 	if r.Kind == "waf" {
 		let = "let through"
 	}
 	var known int64
 	var served []string
-	for _, x := range r.Countries {
+	for i, x := range caught {
 		known += x.Known
 		if x.Served {
 			served = append(served, x.Code)
@@ -958,18 +983,39 @@ func (c cli) blockCountryRule(ctx context.Context, w io.Writer, e *engine.Engine
 		if r.UsersFrom != "" {
 			users = ", " + pluralOf(int(x.Users), "user", "users")
 		}
-		eprintf("  %s  %s, %s %s, from %s%s\n", x.Code, humanRequests(x.Requests), humanInt(x.Let), let, humanAddresses(int(x.Addresses)), users)
+		if i >= 20 {
+			continue
+		}
+		eprintf("  %s  %s, %s %s, from %s%s\n", cmp.Or(x.Code, "in no known country"), humanRequests(x.Requests), humanInt(x.Let), let, humanAddresses(int(x.Addresses)), users)
+	}
+	if r.Only {
+		if known = r.Matched.Known; len(caught) == 0 {
+			eprintln("  nothing: all of them are from there")
+		} else if len(caught) > 1 {
+			if n := len(caught) + r.OthersMore - 20; n > 0 {
+				eprintf("  and %s more\n", humanInt(int64(n)))
+			}
+			eprintf("  All together: %s, %s %s, from %s.\n", humanRequests(r.Matched.Requests), humanInt(r.Matched.Let), let, humanAddresses(int(r.Matched.Addresses)))
+		}
 	}
 	if len(served) > 0 {
 		eprintf("- %s: among the countries you serve, by --countries.\n", strings.Join(served, ", "))
 	}
 	if r.Users > 0 {
-		eprintf("- %s that %s names %s in from there in this range: with a Block they couldn't get in any more.\n", pluralOf(int(r.Users), "user", "users"), termsafe.Line(r.UsersFrom), map[bool]string{true: "was", false: "were"}[r.Users == 1])
+		where := "there"
+		if r.Only {
+			where = "elsewhere"
+		}
+		eprintf("- %s that %s names %s in from %s in this range: with a Block they couldn't get in from there any more.\n", pluralOf(int(r.Users), "user", "users"), termsafe.Line(r.UsersFrom), map[bool]string{true: "was", false: "were"}[r.Users == 1], where)
 	}
 	if known > 0 {
 		eprintf("- "+blockKnown+"\n", humanAddresses(int(known)))
 	}
-	eprintln("- It is for everybody there, your own people on a trip too, and doesn't stop an attacker who uses a VPN or a cloud elsewhere.")
+	there := "there"
+	if r.Only {
+		there = "elsewhere"
+	}
+	eprintln("- It is for everybody " + there + ", your own people on a trip too, and doesn't stop an attacker who uses a VPN or a cloud " + map[bool]string{true: "in a country you let in.", false: "elsewhere."}[r.Only])
 	for _, n := range r.Notes {
 		eprintf("- %s\n", termsafe.Line(n))
 	}
@@ -990,7 +1036,7 @@ func (c cli) blockCountryRule(ctx context.Context, w io.Writer, e *engine.Engine
 	}
 	acls := ""
 	if len(r.WebACLs) > 0 {
-		acls = "the requests came to, " + blockWhere(r.WebACLs)
+		acls = " the requests came to, " + blockWhere(r.WebACLs)
 	}
 	blockSteps(fmt.Sprintf(blockPaste, acls), fmt.Sprintf(blockLookAt, termsafe.Line(r.Name)),
 		"If nobody you want is among them, change its action from Count to Block; or to Challenge, a check that people's browsers pass by themselves, for pages rather than an API's calls.",
@@ -1076,7 +1122,7 @@ func (c cli) blockBotRule(ctx context.Context, w io.Writer, e *engine.Engine, ta
 	}
 	acls := ""
 	if len(r.WebACLs) > 0 {
-		acls = "the requests came to, " + blockWhere(r.WebACLs)
+		acls = " the requests came to, " + blockWhere(r.WebACLs)
 	}
 	blockSteps(fmt.Sprintf(blockPaste, acls), fmt.Sprintf(blockLookAt, termsafe.Line(r.Name)),
 		"If nobody you want is among them, change its action from Count to Block; or to Challenge, a check that people's browsers pass by themselves, for pages rather than an API's calls.")
@@ -1163,12 +1209,12 @@ func (c cli) putRate(w io.Writer, r *engine.RateLimit) error {
 		putSteps(how+". In the folder with the file:", r.Steps, r.Notes)
 		return nil
 	}
-	of := "of the " + r.WhereWhat + " " + blockWhere(r.Where)
+	of := " of the " + r.WhereWhat + " " + blockWhere(r.Where)
 	switch {
 	case len(r.Where) == 0 || r.WhereWhat == "host" || r.WhereWhat == "frontend":
-		of = "in front of it"
+		of = " in front of it"
 	case r.WhereWhat == "web ACL":
-		of = "the requests came to, " + blockWhere(r.Where)
+		of = " the requests came to, " + blockWhere(r.Where)
 	}
 	last := "If nobody you want is among them, change its action from Count to Block; or to Challenge or CAPTCHA, which people get past, for pages rather than an API's calls."
 	if prints {

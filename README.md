@@ -497,6 +497,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
 | `repeat` | a client is flagged for something serious in the newest hour that was on [2 or more earlier days](#risk-scores-and-repeat-offenders) too |
 | `cameback` | an address you [reported to its network](#when-one-comes-back) attacks again, in the newest hour of any of the logs a report is made from |
 | `blocklist` | an address on a [block list you have](#when-a-blocked-address-gets-in) still gets in, in the newest hour of any of the logs that can tell |
+| `blockedcountries` | somebody from a country [your rule blocks](#when-a-blocked-country-gets-in) still gets in, in the newest hour of any log of requests |
+| `turnedaway` | that rule [may have turned away one of your users](#when-a-blocked-country-gets-in), in the newest hour |
 | `countries` | a country you [don't serve](#unexpected-countries) (`--countries`) is answered 2xx, in the newest hour |
 | `countries:logins` | someone logs in from a country you don't serve, in the newest hour |
 | `newcountries` | [a country sends requests for the first time, or far more than it did](#an-alert-on-a-country), in the newest hour (`waf newcountries` and `nlb newcountries` for those logs alone) |
@@ -560,8 +562,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   unflagged. Paths the scanner asked for aren't in the message: they're
   its own words, and the panel shows them.
 - `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`,
-  `groups`, `smuggling`, `mistaken`, `repeat`, `cameback`, `blocklist`, `countries` and `newcountries` work the same way: each tells
-  once of a client (or a path, a group, a rule, a country), names the first three, and
+  `groups`, `smuggling`, `mistaken`, `repeat`, `cameback`, `blocklist`, `blockedcountries`, `turnedaway`, `countries` and `newcountries` work the same way: each tells
+  once of a client (or a path, a group, a rule, a country, a user), names the first three, and
   counts it as new again after a day without it. Give another window after a
   slash (`walking/6h`, `exposed/1h`). A scanner is news every day; these say
   that something was given out, or that it is after you:
@@ -579,6 +581,8 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   Alert repeat: 1 new client flagged on earlier days that is back: 203.0.113.13 (nuclei user agent, 6 probes, flagged on 3 of the last 30 days), in the newest 1 h of logs in alb_logs
   Alert cameback: 1 new reported address that attacked again: 198.51.100.23 (12 probes, 3 blocked requests; reported 28 Dec 2026), in the newest 1 h of logs in alb_logs
   Alert blocklist: 1 new blocked address that still gets in: 198.51.100.23 (14 requests let in: only counted by the rule BlockedAddresses, at `shop-acl`), in the newest 1 h of logs in waf_logs
+  Alert blockedcountries: 1 new blocked country that still gets in: Brazil (3 requests from 2 addresses let in: no web ACL is in front of this load balancer, at `app/legacy/50dc6c495c0c9188`; its country is by the GeoIP database here), in the newest 1 h of logs in alb_logs
+  Alert turnedaway: 1 new user your country rule may have turned away: user-39a8930d (in from Brazil before; 4 requests from the same address stopped since), in the newest 1 h of logs in alb_logs
   Alert countries:logins: 1 new country you don't serve that someone logged in from: Germany (1 of 1 login worked, most from 3.120.0.10), in the newest 1 h of logs in alb_logs
   ```
 
@@ -586,7 +590,7 @@ local-athena s3://my-bucket/AWSLogs/... --since 1d --follow --alert '5xx>2%,p95>
   [What got through, and who takes too much](#what-got-through-and-who-takes-too-much)
   and the sections after it.
   Your [allowlist](#known-good-clients-allowlist) has the last word on all of
-  them but `blocklist`, which goes by the block list alone.
+  them but `blocklist`, `blockedcountries` and `turnedaway`, which go by what you block alone.
 - `anomaly` needs no threshold: it compares the newest logs with the
   [normal range](#the-browser-ui) the charts shade, the same time of day on
   each of the previous 7 days. It looks at the newest whole 5-minute
@@ -650,7 +654,7 @@ local-athena ./logs --follow --alert '5xx>2%,security'
 |---|---|
 | HTTP logs | `suspects`, `exposed`, `attacks`, `guessed`, `walking`, `bulk`, `traps`, `steady`, `groups`, `smuggling`, `repeat`, `countries`, `countries:logins`, `newcountries` |
 | Every log a [report](#reporting-a-client-to-its-network) is made from | `cameback` |
-| Every log that shows [whether a block works](#checking-that-a-block-works) | `blocklist` |
+| Every log that shows [whether a block works](#checking-that-a-block-works) | `blocklist`, and of requests `blockedcountries` and `turnedaway` |
 | Cloudflare | `mistaken` too |
 | AWS WAF | `waf rotating`, `waf mistaken`, `newcountries` |
 | Network Load Balancer | `newcountries` |
@@ -672,7 +676,8 @@ local-athena ./logs --follow --alert '5xx>2%,security'
   [known-bad lists](#known-bad-addresses-and-tor-exits), `repeat` a record
   that `--lazy` doesn't keep, and `cameback` and `blocklist` addresses that aren't
   [hidden](#hidden-text-and-addresses). (`blocklist` waits for a
-  [list to be kept](#when-a-blocked-address-gets-in), and says nothing until then.) Without it the rule is left out, and the start
+  [list to be kept](#when-a-blocked-address-gets-in), `blockedcountries` and `turnedaway` for a
+  [country rule](#when-a-blocked-country-gets-in), and they say nothing until then.) Without it the rule is left out, and the start
   says so and what it needs, rather than stop as it does for a rule you name:
 
   ```text
@@ -833,8 +838,8 @@ local-athena ./logs --follow --alert 'cloudwatch function=checkout errors>5%' \
   [`cost`](#an-alert-on-cost) takes a `group` or a `source`
   (`group=app/web/50dc6c495c0c9188 cost>2/h`).
 - `security`, `suspects`, `newpaths`, and the rules from `exposed` to `countries:logins` in
-  [the table](#alerts) watch every client and path of a table, and `cameback`, `blocklist` and
-  `unhidden` all the logs, so they take no part.
+  [the table](#alerts) watch every client and path of a table, and `cameback`, `blocklist`, `blockedcountries`,
+  `turnedaway` and `unhidden` all the logs, so they take no part.
 - With several kinds of HTTP log, a rule for a load balancer or a source is
   only checked on the tables it is in. A name that isn't in the logs isn't an
   error, as a function may not have run yet, but local-athena warns of it at
@@ -1312,7 +1317,9 @@ Objective availability 99.9% on alb_logs: 72% of the error budget left
 - After the tables, the addresses you [reported](#when-one-comes-back) that
   attacked again over the day: one line for all the logs together. Then one for those on the
   [block list you gave it](#when-a-blocked-address-gets-in) that still got in, and one for
-  those on it that [went quiet](#taking-addresses-off-again), and can come off.
+  those on it that [went quiet](#taking-addresses-off-again), and can come off. And for a
+  [country rule](#when-a-blocked-country-gets-in), a line for the countries that got in
+  all the same and one for your users it may have turned away.
 - For each table with a [board](#boards-for-waf-network-dns-cloudtrail-and-cloudwatch-logs):
   how many log lines, the figures its [alert rules](#alerts) know (what the
   WAF blocked, denied calls, errors…) against the day before, and what most
@@ -1366,7 +1373,7 @@ local-athena digest s3://my-bucket/AWSLogs/... --since 3d --day 'yesterday Europ
 - There is no line about alerts in it: the command has watched for none. To see
   when a rule would have fired, [test it against the logs](#testing-a-rule-against-the-logs).
 - The security checks use the same [allowlist](#known-good-clients-allowlist),
-  `--trap-paths`, `--countries`, `--blocklist`, GeoIP database and address lists as the web UI.
+  `--trap-paths`, `--countries`, `--blocklist`, `--country-rule`, GeoIP database and address lists as the web UI.
 - `--format json` prints what JSON webhooks get as `digest`.
 - It names addresses and callers, as the daily one does. **`--redact`** makes one
   to pass on: addresses, callers, account IDs and access keys are
@@ -1988,7 +1995,7 @@ docker compose run --rm local-athena cache clear --all --plain
   backups of the volume alone, but not from anyone who has `.env` as well: someone who
   can read it or run Docker on this machine, or a backup of the whole disk.
 - What was there before is taken over: events, notes and silences you added on the
-  dashboard, closed findings, the block list that is watched, saved queries, the patterns and the allowlist in the volume, the team list,
+  dashboard, closed findings, the block list and the country rule that are watched, saved queries, the patterns and the allowlist in the volume, the team list,
   its access log, and the reports in `REPORTS`. That start encrypts them, checks that it
   can read them back, and deletes the plain copies. The log says how many.
 - Once the patterns or the allowlist are encrypted, it doesn't start without the key:
@@ -3355,6 +3362,8 @@ incident-alb_logs-2026-12-10T14-00-2026-12-10T15-00.html
   browser, a report made while a comparison is open has it too.
 - **`--tables`** picks the logs, such as `waf_logs`; several, or `all`, make
   a report each. Without it, it is the ones the dashboard opens with.
+- **A map** of [where the clients were](#a-map-in-the-report) is in it, if there is a
+  [GeoIP database](#where-clients-are-geoip).
 - **The file** goes in the current folder, named after the logs and the
   range, or where `--out` says: a file, a folder (ending in `/`, made if it
   isn't there), or `-` for stdout. It is a page (HTML), or Markdown with
@@ -3833,7 +3842,8 @@ log on show, so those two aren't narrowed by them.
   the table has the change for each country. If the logs begin in the middle of
   that earlier period, nothing is marked, and it says so.
 - **Block…**, over a country's addresses, writes [a rule for everybody from
-  there](#blocking-a-country).
+  there](#blocking-a-country), and **Let in only…**, over the table, one for everybody
+  [but the countries you serve](#letting-in-only-some-countries).
 - **Zoom** with **+** and **−**, or with `Ctrl/⌘` and the wheel over the map (a pinch on a
   trackpad), and drag to move it. Small countries such as Singapore have a dot.
 - **Map** on the dashboard's **Countries** panel leads here, and a link
@@ -3845,6 +3855,18 @@ right about the country, and says where a network is: with a VPN, a proxy or a c
 in between, that isn't where the person is. There are no cities on the map,
 because GeoIP is often wrong about those. The borders are those of the country codes
 GeoIP data goes by (ISO 3166), no opinion on them.
+
+<a id="a-map-in-the-report"></a>**In an incident report**, the one **Report** saves, `local-athena report` writes
+or an [alert sends](#a-report-with-each-alert), the same map is a panel of its own,
+*Where the clients were*. It is of the log's requests (or flows, calls or users), in the
+report's range and with its filters, with the countries that are new or well up outlined and
+a table of the first twelve and of all that changed:
+
+![The map in an incident report: each country shaded by its requests, India outlined as new, and a table of the countries with their addresses and the change on the day before](docs/images/report-map.png)
+
+It has countries and figures and no addresses, so a [redacted copy](#redacted-copies) has it
+too. The file is about 100 KB larger with it, and still opens without the internet. In
+Markdown it is the table alone.
 
 <a id="an-alert-on-a-country"></a>**An alert on a country.** The map marks a country that is new or well up when you
 look at it. The alert `newcountries` tells you when you don't, and takes no list of the
@@ -4677,6 +4699,8 @@ comes first. There are two alerts: `countries` when one is answered 2xx, and
 `countries:logins` when someone logs in from one, which is the quieter of the two.
 Another needs no list: `newcountries` tells of [one that is new, or sends far more than
 it did](#an-alert-on-a-country).
+To keep the others out, make [a rule that lets in only these](#letting-in-only-some-countries):
+it starts with the countries you list here.
 With [Docker Compose](#docker-compose), set `COUNTRIES`.
 
 The codes are the two-letter ones of ISO 3166 (`GB`, not `UK`). The addresses are
@@ -5736,6 +5760,26 @@ terminal makes the same files:
 local-athena block ./logs --country BR,VN --last 7d --out blocks/
 ```
 
+<a id="letting-in-only-some-countries"></a>**Letting in only some countries.** If you serve two countries, a rule that
+names those two and blocks everybody else is shorter than a list of all others, and has no gaps. **Let in
+only…**, over the map's table, or *Let in only some* in the same dialog, makes one. It starts with your
+[`--countries`](#unexpected-countries), or else with the country most of your users are in from. Under
+it is everybody it would have turned away, the most requests first, with a **Let in** button for
+each that belongs on your side:
+
+![Let in only the United States and Canada: the two countries it lets in, and a table of the countries it would have turned away, with their requests, addresses and users and a Let in button for each](docs/images/only-countries.png)
+
+```bash
+local-athena block ./logs --country 'only US,CA' --last 7d --out blocks/
+```
+
+- The file is `local-athena-only-countries.json`. It only counts as well, and here that matters
+  more: a payment provider's calls, an uptime check, a partner's server or a certificate
+  authority looking at `/.well-known/acme-challenge/` can come from anywhere. Look at a
+  week of what it counts, and put a rule that lets those in before it.
+- It also stops addresses that are in no country as far as AWS knows, such as private ones.
+- For Cloudflare's logs it is `(not ip.src.country in {"US" "CA"})`.
+
 A country is a blunt tool: your own people on a trip are in it, and an attacker with a VPN or
 a cloud server elsewhere isn't. To stop attackers alone, block [their
 addresses](#blocking-suspicious-clients). AWS WAF and Cloudflare look the country up in data
@@ -5844,9 +5888,12 @@ It says two things:
   names it, as that is what the rule goes by. For all other addresses it is your GeoIP
   database, which doesn't always agree: when only a few get in next to very many that
   are stopped (one for each 50), it takes them for those, and says so.
-- A rule that blocks everywhere *but* some countries can't be checked, and it says so.
-- A rule on countries can be checked and not [watched](#when-a-blocked-address-gets-in), as
-  that is for lists of addresses.
+- A rule that blocks everywhere *but* some countries, or `only US, CA` in the box, is checked
+  the same way: every other country that got in is listed, and your users who were in from one
+  before. Addresses in no known country, such as private ones, are left out, and it says so: to AWS
+  and Cloudflare they are elsewhere, so the rule stops them too.
+- **Watch this rule** keeps it, to tell you when [it stops
+  working](#when-a-blocked-country-gets-in).
 - `local-athena-country-check.csv` has the countries. The users' names are left out of it.
 
 In the terminal, `--check` takes the same, in a file or from stdin, and prints the countries
@@ -5855,6 +5902,67 @@ that still get in:
 ```bash
 local-athena block ./logs --check blocks/local-athena-country-rule.json --last 7d
 ```
+
+#### When a blocked country gets in
+
+A rule on countries stops working as quietly as a list of addresses does: somebody sets it
+back to *Count*, puts a rule that lets people in before it, or adds a load balancer with no web
+ACL. And while it works it can keep out someone it shouldn't: a user of yours on a trip sees an
+error, and you hear of it days later, if at all. local-athena can keep your rule and tell you of both,
+by two [alerts](#alerts) and two lines in the [daily digest](#daily-digest):
+
+| Alert | Tells of |
+|---|---|
+| `blockedcountries` | a country the rule blocks that got in: how many requests, from how many addresses, in which load balancer or web ACL, and what let them in |
+| `turnedaway` | a user your [application's log](#who-was-at-the-address) names who was in from such a country in the 30 days before, and then somebody at the address they had there was stopped |
+
+![The alert list under the Live badge: blockedcountries fires because Brazil still gets in through a load balancer with no web ACL, and turnedaway names two users by their labels, each with a Check the rule… button](docs/images/alert-rule.png)
+
+After [a check](#checking-that-a-country-rule-works), **Watch this rule** keeps the one you
+checked. On a server, say the countries when you start it, or name a file with the rule:
+
+```bash
+local-athena ./logs --follow --alert blockedcountries,turnedaway --country-rule BR,VN --notify env:SLACK_HOOK
+```
+
+```bash
+local-athena ./logs --follow --alert security --country-rule 'only US,CA' --notify env:SLACK_HOOK
+```
+
+```bash
+aws wafv2 get-web-acl --name WEB_ACL_NAME --id WEB_ACL_ID --scope REGIONAL > country-rule.json
+```
+
+```bash
+local-athena ./logs --follow --alert security --country-rule country-rule.json --notify env:SLACK_HOOK
+```
+
+`security` has both alerts in it, and the digest has its lines with or without them. With [Docker
+Compose](#docker-compose), set `COUNTRY_RULE`, such as `COUNTRY_RULE=BR,VN` or
+`COUNTRY_RULE=only US,CA`.
+
+- **From when on.** As for a [list](#when-a-blocked-address-gets-in), only what gets in after
+  the rule was there counts. On the page you say from when; on the command line it is ten minutes
+  after local-athena first had the country, or the file was written. A country that stays in the
+  rule keeps its time when you add another.
+- **Users are named by a label**, such as `user-39a8930d`, in both the alert and the digest, as those go
+  out of this machine. It is the label a [redacted copy](#redacted-copies) has for them, and the **Client**
+  view's box takes it; where there is none, as from the `digest` command, it is just "a user". **Check
+  the rule…** beside the alert on the page has their names.
+- `turnedaway` is a hint, and no proof. Somebody else at the same address, such as an
+  office's, can be who was stopped. It can't tell of a user whom no log of yours has seen there
+  before: that one was turned away before they could log in.
+- It tells of a country or a user once, and again after a day without it. A few requests that
+  get in next to very many that are stopped are addresses AWS has in another country than your
+  GeoIP database does, and don't count.
+- They need the logs of requests, a [GeoIP database](#where-clients-are-geoip) unless AWS WAF's
+  or Cloudflare's own logs are there, and `turnedaway` your application's log as well. With
+  [addresses hidden](#hidden-text-and-addresses) neither works, and it says so.
+- One rule is kept for each source, beside the block list and [encrypted](#encrypting-the-cache)
+  as that is. In [team mode](#team-mode) teammates can check it, and only the owner can change it.
+  [`check`](#checking-from-a-script), [`backtest`](#testing-a-rule-against-the-logs) and `digest` go by it too.
+- local-athena doesn't ask AWS for the rule. When you change it there, give it here again, or
+  write to the same file, which is read at the next look for new logs.
 
 #### When a blocked address gets in
 
@@ -5996,7 +6104,7 @@ local-athena block ./logs --out blocks/
 | `--scanners` | the files for [port scanners](#port-scanners) | VPC, Transit Gateway or Network Firewall logs |
 | `--network 198.51.100.0/24` | the files for those of [a network](#blocking-a-network) that acted, and who else is in it; `--whole` blocks all of it | HTTP logs |
 | `--reported` | the files for the addresses you reported that attacked again | all of the logs |
-| `--country BR,VN` | a [rule on countries](#blocking-a-country), with how many requests, addresses and users of yours are from there; for Cloudflare's logs, the expression of one | HTTP logs, or AWS WAF's |
+| `--country BR,VN` | a [rule on countries](#blocking-a-country), with how many requests, addresses and users of yours are from there; `'only US,CA'` for one that [lets in no others](#letting-in-only-some-countries); for Cloudflare's logs, the expression of one | HTTP logs, or AWS WAF's |
 | `--bots` | a rule on the fingerprints that look like a bot's; `--fingerprint` names one yourself | AWS WAF's logs |
 | `--rate-limit /login` | a rule on how often one address may ask for the page (`auto` picks one), with `--requests`, `--window` and `--by fingerprint` to choose, for AWS WAF or [what else limits](#rate-limits-beyond-aws) | ALB, CloudFront, AWS WAF, nginx, HAProxy, Envoy, Traefik or Cloudflare logs |
 | `--check-limit /login` | whom a rate limit that is in place [turned away](#checking-that-a-rate-limit-works), and who of them looks like a real visitor (`all` for every page); with the limit's `--requests` and `--window`, also whom it missed | the same |
@@ -6029,6 +6137,10 @@ local-athena block ./waf-logs --bots > rule.json
 
 ```bash
 local-athena block ./logs --country BR > rule.json
+```
+
+```bash
+local-athena block ./logs --country 'only US,CA' > rule.json
 ```
 
 ```bash
@@ -7657,6 +7769,7 @@ Flags take one dash or two: `--follow` and `-follow` are the same.
 | `--trap-paths` | | [paths nobody would open](#trap-paths), comma-separated, each exact or ending in `*` for the paths under it: whoever asks for one is a suspicious client, with a panel and the `traps` alert rule |
 | `--blocklist` | | a file with a [block list you have](#when-a-blocked-address-gets-in), in AWS or elsewhere, for the `blocklist` alert rule and the digest: what the AWS CLI or Cloudflare's API prints of it, a Terraform file, [nginx's or the like](#nginx-haproxy-envoy-traefik-and-cloudflare), or just the addresses; read again when it changes. Without it, **Watch this list** on the page keeps one |
 | `--countries` | | the [countries you serve](#unexpected-countries), as two-letter codes (`US,CA`): requests and logins from others get a panel and the `countries` and `countries:logins` alert rules; needs `geoip download` |
+| `--country-rule` | | a [rule for countries you have](#when-a-blocked-country-gets-in), for the `blockedcountries` and `turnedaway` alert rules and the digest: the codes of those it blocks (`BR,VN`), `'only US,CA'` for one that lets in no others, or a file with the rule as the AWS CLI, Terraform or Cloudflare has it, read again when it changes. Without it, **Watch this rule** on the page keeps one |
 | `--whois` | `on` | the web UI's [Whois](#who-holds-an-address-whois) buttons, which send the address you click (and nothing else) to its internet registry over HTTPS; `off` takes them away |
 | `--abuse-contact` | | who the [abuse reports](#reporting-a-client-to-its-network) you write on a client are from, and who is answered: `'Example Security <security@example.com>'` |
 | `--abuseipdb-key` | | where your [AbuseIPDB](#abuseipdb) API key comes from, `env:NAME` or a file: flags clients on its list of the most reported addresses, which is downloaded and compared with here, and adds the **AbuseIPDB** buttons, which send the address you click to it over HTTPS, and [reporting to it](#reporting-an-address-to-abuseipdb), which you confirm first |
@@ -7972,7 +8085,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   it, answering only requests signed with a key made for that run.
 - **What you add in the browser** is sealed too (AES-256-GCM, with keys derived
   from the cache's): events, timeline notes, [silences](#silences-and-maintenance-windows),
-  [closed findings](#closing-a-finding), the [block list that is watched](#when-a-blocked-address-gets-in) and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
+  [closed findings](#closing-a-finding), the [block list](#when-a-blocked-address-gets-in) and the [country rule](#when-a-blocked-country-gets-in) that are watched, and [saved queries](#saved-queries) with their names. A `--queries` folder of your own, such as one
   in git, stays as it is.
 - **The reports kept with alerts**, in `--alert-report-dir`, are sealed
   [with their names](#encrypted-reports).
@@ -7984,7 +8097,7 @@ local-athena ./logs --encrypt-cache=file:/run/secrets/key  # or from a file
   sealed, the log line by line.
 - **What was in plain text before** of these is taken over by the first run with
   the flag: written encrypted, read back to check, then deleted. It says how much.
-  Events, notes, silences, closed findings and the block list are kept per source, so each source's are taken over
+  Events, notes, silences, closed findings, the block list and the country rule are kept per source, so each source's are taken over
   when that source is next opened; reports, when it is started with their folder, and the
   team list, with `--team`. What can't be read, or is there twice, isn't
   thrown away: a warning says which file stays, and a saved query whose name is
@@ -8073,7 +8186,7 @@ browser:
 
 `local-athena cache rekey` gives all that is encrypted a new key: the cache
 databases, the events pulled from CloudWatch, dashboard events, notes, silences,
-closed findings and the block list that is watched, saved queries, the patterns to hide, the allowlist, the team list and its access log, and
+closed findings, the block list and the country rule that are watched, saved queries, the patterns to hide, the allowlist, the team list and its access log, and
 the kept reports. No logs are read again, and nothing is lost.
 
 ```bash
@@ -8115,7 +8228,7 @@ local-athena cache rekey --encrypt-cache=env:OLD_KEY --to env:NEW_KEY  # from a 
 `local-athena cache decrypt` writes what is encrypted to disk in plain text, where
 local-athena looks for it without `--encrypt-cache`: the patterns to hide, the allowlist,
 the team list and its access log, saved queries, dashboard events, notes, silences, closed findings, the
-block list that is watched, the events pulled from CloudWatch, and the kept reports. Everybody's team link goes on
+block list and the country rule that are watched, the events pulled from CloudWatch, and the kept reports. Everybody's team link goes on
 working.
 
 ```bash
@@ -8138,7 +8251,7 @@ Then start local-athena without `--encrypt-cache`, and without
   that is shared with one), and read back before the encrypted one is deleted. If it is
   cut short, run it again, and it goes on from there.
 - **What is there in plain text already** isn't lost: events, notes, silences and closed findings are put
-  together, of two block lists the one kept last stays, a saved query whose name is taken gets a number after it, and of two reports of
+  together, of two block lists or country rules the one kept last stays, a saved query whose name is taken gets a number after it, and of two reports of
   one name the newer is kept. Where a run without the key has pulled some of a log group
   too, the encrypted events stay, and it says what to do.
 - **The cache databases stay encrypted.** The next run without the key reads the logs again,

@@ -308,10 +308,11 @@ func TestCaughtWindows(t *testing.T) {
 		}
 		reportOn(t, e, lo.Add(-24*time.Hour), scanner)
 		keep(t, e, BlockCheckRequest{List: scanner, Last: -1})
+		keepRuleOf(t, e, BlockCheckRequest{List: "DE", Last: -1})
 		b := &btRun{e: e, t: tb, first: lo, from: lo, to: hi.Add(time.Microsecond)}
 		for rule, c := range caughtRules {
-			if c.kinds != nil {
-				continue // boardcaught_test.go
+			if c.kinds != nil || rule == "turnedaway" {
+				continue // boardcaught_test.go, and countrykept_test.go: it takes an application's log
 			}
 			w := max(time.Hour, c.least)
 			start := lo.UTC().Truncate(w)
@@ -348,7 +349,7 @@ func TestCaughtWindows(t *testing.T) {
 			}
 			// Five clients, and someone from elsewhere, are there most hours of
 			// the sample, and a day has few windows of three hours.
-			if len(maybe) > windows/2 && rule != "groups" && rule != "countries" && c.least == 0 {
+			if len(maybe) > windows/2 && rule != "groups" && rule != "countries" && rule != "blockedcountries" && c.least == 0 {
 				t.Errorf("%s, %s: %d of %d windows are read in full", name, rule, len(maybe), windows)
 			}
 		}

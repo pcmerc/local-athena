@@ -22,6 +22,9 @@ import (
 // little here, as a rule on a country sees thousands: each country counts as
 // one, in each web ACL or load balancer.
 //
+// A rule can also let in only the countries it names. Then it is all others
+// that are looked at, those the logs have.
+//
 // The rule goes by data of its own on where an address is, AWS's or
 // Cloudflare's, and not by the GeoIP database here. Their logs say what they
 // made of each address, which is used for the other logs too; only where they
@@ -43,8 +46,8 @@ const (
 var (
 	// ErrCountryList is for a rule on countries where addresses are asked for.
 	ErrCountryList = errors.New("that is a rule for countries, which has no addresses on it: Check a block… (block --check) says whether it works")
-	errOnlyThose   = errors.New("that rule blocks everywhere but the countries in it (NOT): local-athena checks one that blocks the countries it names")
-	errLetsThose   = errors.New("that rule lets the countries in it in (Allow): give one that blocks them")
+	errLetsThose   = errors.New("that rule lets the countries in it in (Allow): give one that blocks them, or one that blocks all others (NOT)")
+	errBothWays    = errors.New("that blocks some countries in one rule, and all but some in another: give one of the two")
 )
 
 // A countryList is the countries of a rule as it was given.
@@ -52,17 +55,41 @@ type countryList struct {
 	codes []string
 	kind  string // waf, blockCloudflare, or "" for just codes
 	also  bool   // the rule has other conditions besides
+	both  error  // it goes both ways
+	shut  bool   // the web ACL blocks what no rule lets in
+	only  bool   // it blocks all but these
+}
+
+// where is a condition on code, a country, for what the rule blocks, with the
+// codes as args.
+func (l *countryList) where() (sql string, args []any) {
+	for _, c := range l.codes {
+		args = append(args, c)
+	}
+	sql = "code IN (?" + strings.Repeat(", ?", len(args)-1) + ")"
+	if l.only {
+		sql = "NOT " + sql // and not what is in no country
+	}
+	return sql, args
+}
+
+// blocks says whether the rule blocks a country.
+func (l *countryList) blocks(code string) bool {
+	return code != "" && slices.Contains(l.codes, code) != l.only
 }
 
 var (
 	countryWord  = regexp.MustCompile(`^[A-Za-z]{2}$`)
 	tfCountries  = regexp.MustCompile(`(?s)\bcountry_codes\s*=\s*\[([^\]]*)\]`)
 	tfNot        = regexp.MustCompile(`\bnot_statement\s*\{`)
+	tfBrace      = regexp.MustCompile(`"(?:\\.|[^"\\])*"|[{}]`)
 	tfAlso       = regexp.MustCompile(`\band_statement\s*\{`)
 	tfAllow      = regexp.MustCompile(`\baction\s*\{\s*allow\s*\{`)
 	tfQuoted     = regexp.MustCompile(`"([A-Za-z]{2})"`)
 	cloudCountry = regexp.MustCompile(`(?i)(\bnot\s*\(*\s*)?\bip\.(?:src\.|geoip\.)country\s*(in\s*\{([^}]*)\}|(?:eq|==)\s*"[A-Z]{2}"|(?:ne|!=)\s*"[A-Z]{2}")`)
 	cloudAlso    = regexp.MustCompile(`(?i)\band\b|&&`)
+	cloudField   = regexp.MustCompile(`(?i)\b[a-z_]+\.[a-z]`)
+	onlyWord     = regexp.MustCompile(`(?i)^(?:only|not)$`)
 )
 
 // add takes c's code over if it is one.
@@ -78,7 +105,8 @@ func isCountry(c string) bool { return len(c) == 2 && strings.Contains(wafCountr
 
 // parseCountryRule reads a rule on countries: as AWS or the page here writes it,
 // a whole web ACL with one in it, Terraform's, the expression of one of
-// Cloudflare's, or just codes. nil when s is none of these.
+// Cloudflare's, or just codes, with "only" before those of one that lets in no
+// others. nil when s is none of these.
 func parseCountryRule(s string) (*countryList, error) {
 	l := &countryList{}
 	if j := strings.TrimSpace(s); strings.HasPrefix(j, "{") || strings.HasPrefix(j, "[") {
@@ -86,24 +114,19 @@ func parseCountryRule(s string) (*countryList, error) {
 		if json.Unmarshal([]byte(j), &v) != nil {
 			return nil, nil
 		}
-		err := l.walk(v, false)
+		err := l.walk(v, false, false)
 		if len(l.codes) > 0 {
 			l.kind = "waf"
-			return l, nil
+			return l, l.both
 		}
 		return nil, err
 	}
 	if m := cloudCountry.FindAllStringSubmatch(s, -1); m != nil {
-		l.kind, l.also = blockCloudflare, cloudAlso.MatchString(s)
+		l.kind, l.also = blockCloudflare, cloudAlso.MatchString(s) && cloudField.MatchString(cloudCountry.ReplaceAllString(s, ""))
 		for _, m := range m {
-			if m[1] != "" || strings.HasPrefix(strings.ToLower(m[2]), "ne") || strings.HasPrefix(m[2], "!=") {
-				return nil, errOnlyThose
-			}
-			for _, q := range tfQuoted.FindAllStringSubmatch(m[2], -1) {
-				l.add(q[1])
-			}
+			l.take(m[1] != "" || strings.HasPrefix(strings.ToLower(m[2]), "ne") || strings.HasPrefix(m[2], "!="), tfQuoted.FindAllStringSubmatch(m[2], -1))
 		}
-		return l.orNil(), nil
+		return l.orNil()
 	}
 	var lines []string
 	for _, line := range strings.Split(s, "\n") {
@@ -113,22 +136,21 @@ func parseCountryRule(s string) (*countryList, error) {
 		lines = append(lines, line)
 	}
 	s = strings.Join(lines, "\n")
-	if m := tfCountries.FindAllStringSubmatch(s, -1); m != nil {
-		switch {
-		case tfNot.MatchString(s):
-			return nil, errOnlyThose
-		case tfAllow.MatchString(s) && len(m) == 1:
+	if m := tfCountries.FindAllStringSubmatchIndex(s, -1); m != nil {
+		if tfAllow.MatchString(s) && len(m) == 1 {
 			return nil, errLetsThose
 		}
 		l.kind, l.also = "waf", tfAlso.MatchString(s)
+		not := tfNots(s)
 		for _, m := range m {
-			for _, q := range tfQuoted.FindAllStringSubmatch(m[1], -1) {
-				l.add(q[1])
-			}
+			l.take(slices.ContainsFunc(not, func(n [2]int) bool { return n[0] < m[0] && m[0] < n[1] }), tfQuoted.FindAllStringSubmatch(s[m[2]:m[3]], -1))
 		}
-		return l.orNil(), nil
+		return l.orNil()
 	}
-	words := strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\r\n,;\"'", r) })
+	words := strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\r\n,;:\"'", r) })
+	if len(words) > 1 && onlyWord.MatchString(words[0]) {
+		words, l.only = words[1:], true
+	}
 	if len(words) == 0 || slices.ContainsFunc(words, func(w string) bool { return !countryWord.MatchString(w) }) {
 		return nil, nil // it is something else
 	}
@@ -140,47 +162,91 @@ func parseCountryRule(s string) (*countryList, error) {
 	return l, nil
 }
 
-func (l *countryList) orNil() *countryList {
+// IsCountryRule says that s is a rule on countries, or is meant to be one, and
+// not a list of addresses.
+func IsCountryRule(s string) bool {
+	l, err := parseCountryRule(s)
+	return l != nil || err != nil
+}
+
+func (l *countryList) orNil() (*countryList, error) {
 	if len(l.codes) == 0 {
-		return nil
+		return nil, nil
 	}
-	return l
+	return l, l.both
+}
+
+// take adds the countries of a part of the rule: not is that they are those it
+// doesn't match.
+func (l *countryList) take(not bool, codes [][]string) {
+	if len(l.codes) > 0 && l.only != not {
+		l.both = errBothWays
+		return
+	}
+	l.only = not
+	for _, c := range codes {
+		l.add(c[1])
+	}
+}
+
+// tfNots are where each not_statement block of a Terraform file starts and
+// ends.
+func tfNots(s string) (out [][2]int) {
+	for _, m := range tfNot.FindAllStringIndex(s, -1) {
+		depth, end := 1, len(s)
+		for _, b := range tfBrace.FindAllStringIndex(s[m[1]:], -1) {
+			switch s[m[1]+b[0]] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+			if depth == 0 {
+				end = m[1] + b[1]
+				break
+			}
+		}
+		out = append(out, [2]int{m[0], end})
+	}
+	return out
 }
 
 // walk takes the countries out of a rule, or a web ACL, as AWS has it in JSON.
-// also: the statement is one of several that all have to match. The error is
-// for one that doesn't block those it names, and counts if there is no other.
-func (l *countryList) walk(v any, also bool) (err error) {
+// also: the statement is one of several that all have to match, and not: it is
+// one that mustn't. The error is for one that doesn't block those it names,
+// and counts if there is no other.
+func (l *countryList) walk(v any, also, not bool) (err error) {
 	switch v := v.(type) {
 	case []any:
 		for _, x := range v {
-			err = cmp.Or(l.walk(x, also), err)
+			err = cmp.Or(l.walk(x, also, not), err)
 		}
 	case map[string]any:
+		if a, ok := v["DefaultAction"].(map[string]any); ok {
+			l.shut = a["Block"] != nil
+		}
 		if a, ok := v["Action"].(map[string]any); ok && a["Allow"] != nil {
-			if (&countryList{}).has(v["Statement"]) {
+			switch {
+			case !(&countryList{}).has(v["Statement"]):
+				return nil
+			case !l.shut:
 				return errLetsThose
 			}
-			return nil
+			not = !not // what it doesn't let in, nothing else does
 		}
 		if g, ok := v["GeoMatchStatement"].(map[string]any); ok {
 			codes, _ := g["CountryCodes"].([]any)
+			var all [][]string
 			for _, c := range codes {
 				if c, ok := c.(string); ok {
-					l.add(c)
+					all = append(all, []string{"", c})
 				}
 			}
+			l.take(not, all)
 			l.also = l.also || also
 		}
 		for _, k := range slices.Sorted(maps.Keys(v)) {
-			switch {
-			case k == "NotStatement":
-				if (&countryList{}).has(v[k]) {
-					err = cmp.Or(err, errOnlyThose)
-				}
-			default:
-				err = cmp.Or(l.walk(v[k], also || k == "AndStatement"), err)
-			}
+			err = cmp.Or(l.walk(v[k], also || k == "AndStatement", not != (k == "NotStatement")), err)
 		}
 	}
 	return err
@@ -188,7 +254,7 @@ func (l *countryList) walk(v any, also bool) (err error) {
 
 // has says whether there are countries anywhere in v.
 func (l *countryList) has(v any) bool {
-	_ = l.walk(v, false)
+	_ = l.walk(v, false, false)
 	return len(l.codes) > 0
 }
 
@@ -214,7 +280,7 @@ type TurnedAway struct {
 
 // countryFixes are what to look at where a list of addresses has other advice.
 var countryFixes = map[string]string{
-	fixNoRule: "No rule stopped or counted these, so look at the web ACL they came to: is the rule with these countries in it, does it look at the source address rather than one in a header, and was the change saved more than a few minutes ago?",
+	fixNoRule: "No rule stopped or counted these, so look at the web ACL they came to: is the rule in it, does it look at the source address rather than one in a header, and was the change saved more than a few minutes ago?",
 	fixAll:    "AWS WAF can't be put in front of a Classic or Network Load Balancer, or of a bucket itself, and nothing else there goes by country: CloudFront, or an Application Load Balancer, in front of it can.",
 	fixEdge:   "For CloudFront, the web ACL is one of the scope CLOUDFRONT, in us-east-1: one for load balancers doesn't count there.",
 }
@@ -271,7 +337,7 @@ func ownCountry(t *tableSet) (client, country string) {
 
 // countryCheck is BlockCheck for a rule on countries.
 func (e *Engine) countryCheck(ctx context.Context, req BlockCheckRequest, list *countryList) (*BlockCheck, error) {
-	b := &BlockCheck{Kind: list.kind, Countries: true, Addresses: make([]CheckedAddress, len(list.codes)), Logs: []UnblockLog{},
+	b := &BlockCheck{Kind: list.kind, Countries: true, Addresses: []CheckedAddress{}, Logs: []UnblockLog{},
 		Files: []BlocklistFile{}, Fixes: []string{}, Notes: []string{}, Users: []TurnedAway{}}
 	eyes, _, err := e.blockEyes(ctx, cmp.Or(list.kind, blockAny))
 	if err != nil {
@@ -290,27 +356,43 @@ func (e *Engine) countryCheck(ctx context.Context, req BlockCheckRequest, list *
 		return nil, fmt.Errorf("the allowlist has a problem, so whether the rule turned somebody on it away can't be told; fix it first: %w", err)
 	}
 
-	at, codes, args := map[string]int{}, make([]string, len(list.codes)), make([]any, len(list.codes))
-	for i, c := range list.codes {
-		at[c], codes[i], args[i] = i, "?", c
-		b.Addresses[i] = CheckedAddress{Address: c, State: BlockNotSeen, Seen: []CheckedPlace{}}
+	at := map[string]int{}
+	entry := func(code string) *CheckedAddress {
+		i, ok := at[code]
+		if !ok {
+			i, at[code] = len(b.Addresses), len(b.Addresses)
+			b.Addresses = append(b.Addresses, CheckedAddress{Address: code, State: BlockNotSeen, Seen: []CheckedPlace{}})
+		}
+		return &b.Addresses[i]
 	}
-	in := "code IN (" + strings.Join(codes, ", ") + ")"
+	if list.only {
+		b.Only = list.codes
+	} else {
+		for _, c := range list.codes {
+			entry(c)
+		}
+	}
 	fixes := map[string]string{}
 	guessed, stray := false, false
 	for _, x := range eyes {
 		b.Logs = append(b.Logs, x.log)
-		look := countryLook{x: x, fixes: fixes, at: map[countryAt]*countrySeen{}}
-		if err := look.read(ctx, e, betweenSQL(from, to), in, args); err != nil {
+		look := countryLook{x: x, list: list, fixes: fixes, at: map[countryAt]*countrySeen{}}
+		if err := look.read(ctx, e, betweenSQL(from, to)); err != nil {
 			return nil, err
 		}
 		for k, s := range look.at {
 			p, off := s.place(k)
 			guessed, stray = guessed || s.guess > 0, stray || off
-			a := &b.Addresses[at[k.code]]
+			a := entry(k.code)
 			a.Seen = append(a.Seen, p)
 		}
 	}
+	slices.SortFunc(b.Addresses, func(x, y CheckedAddress) int {
+		if list.only {
+			return cmp.Compare(x.Address, y.Address)
+		}
+		return 0
+	})
 	b.settle()
 	b.advise(eyes, fixes, false)
 	if list.also {
@@ -322,11 +404,18 @@ func (e *Engine) countryCheck(ctx context.Context, req BlockCheckRequest, list *
 	case guessed:
 		note := "Where no log of AWS WAF's or Cloudflare's says which country an address is in, it is by the GeoIP database here. Theirs can have a few elsewhere."
 		if stray {
-			note += " The few that got in next to many that were stopped are taken for those."
+			next := "that were stopped"
+			if list.only {
+				next += ", or that the rule lets in,"
+			}
+			note += " The few that got in next to many " + next + " are taken for those."
 		}
 		b.Notes = append(b.Notes, note)
 	}
-	if err := e.turnedAway(ctx, b, eyes, from, to, in, args); err != nil {
+	if list.only {
+		b.Notes = append(b.Notes, "Addresses that are in no known country, such as private ones, were left out. AWS WAF and Cloudflare count those as elsewhere, so the rule stops them too.")
+	}
+	if err := e.turnedAway(ctx, b, eyes, from, to, list); err != nil {
 		return nil, err
 	}
 	return b, b.evidence()
@@ -340,6 +429,7 @@ type countrySeen struct {
 	table           string
 	in, out         int64
 	after           int64 // stopped since the last that got in
+	near            int64 // let in from where the rule, one on all others, lets in
 	guess           int64 // of those that got in, the ones that only GeoIP places there
 	lastIn, lastOut time.Time
 	clients, open   int
@@ -350,12 +440,18 @@ type countrySeen struct {
 
 type countryLook struct {
 	x     checkedEye
+	list  *countryList
 	fixes map[string]string // by why
 	at    map[countryAt]*countrySeen
 }
 
-// read looks at one log.
-func (l *countryLook) read(ctx context.Context, e *Engine, during, in string, args []any) error {
+// read looks at one log, in the range during.
+func (l *countryLook) read(ctx context.Context, e *Engine, during string) error {
+	in, args := l.list.where()
+	if l.list.only { // those it lets in too
+		in, args = "code IS NOT NULL", nil
+	}
+	near := map[string]int64{} // by part
 	rows, err := e.db.QueryContext(ctx, `WITH r AS (
   SELECT who AS client_ip, time, part, got_in, how FROM (
   `+strings.ReplaceAll(l.x.rows, "{range}", during)+`
@@ -393,6 +489,12 @@ GROUP BY GROUPING SETS ((code, part, got_in, how), (code, part, got_in), (code, 
 		if err := rows.Scan(&k.code, &k.part, &in, &how, &level, &n, &last, &after, &guess, &clients, &known, &some); err != nil {
 			return err
 		}
+		if !l.list.blocks(k.code) {
+			if level == 1 && in {
+				near[k.part] += n
+			}
+			continue
+		}
 		s := l.at[k]
 		if s == nil {
 			s = &countrySeen{table: l.x.log.Table, why: map[string]int64{}}
@@ -416,7 +518,17 @@ GROUP BY GROUPING SETS ((code, part, got_in, how), (code, part, got_in), (code, 
 			l.fixes[why] = cmp.Or(countryFixes[fix], fix)
 		}
 	}
+	for k, s := range l.at {
+		s.near = near[k.part]
+	}
 	return rows.Err()
+}
+
+// stray says whether the few that got in can be addresses that are elsewhere
+// for the rule: where they are is only known by GeoIP, and next to them are
+// very many that are told apart as they should be.
+func (s *countrySeen) stray() bool {
+	return s.in > 0 && s.guess == s.in && s.in*countryStray <= max(s.out, s.near)
 }
 
 // place says what became of it. off: what got in is taken for addresses that
@@ -432,7 +544,7 @@ func (s *countrySeen) place(k countryAt) (p CheckedPlace, off bool) {
 	if s.in == 0 || s.after >= blockSure {
 		return p, false
 	}
-	if s.guess == s.in && s.in*countryStray <= s.out {
+	if s.stray() {
 		return p, true
 	}
 	p.State, p.Open, p.Examples = BlockOpen, s.open, s.examples[:min(len(s.examples), 3)]
@@ -447,11 +559,12 @@ func (s *countrySeen) place(k countryAt) (p CheckedPlace, off bool) {
 // have turned away. They were in from one of its countries, in the range or
 // the month before. At an address they had there somebody was stopped after
 // that; or they were last in before the range, and nowhere since.
-func (e *Engine) turnedAway(ctx context.Context, b *BlockCheck, eyes []checkedEye, from, to time.Time, in string, args []any) error {
+func (e *Engine) turnedAway(ctx context.Context, b *BlockCheck, eyes []checkedEye, from, to time.Time, list *countryList) error {
 	t := e.logTable()
 	if t == nil {
 		return nil
 	}
+	in, args := list.where()
 	during := betweenSQL(from.Add(-turnedBack), to)
 	rows, err := e.db.QueryContext(ctx, `WITH s AS MATERIALIZED (
   SELECT split_part(s, chr(31), 2) AS client_ip, split_part(s, chr(31), 3) AS name, max(last) AS last
@@ -476,10 +589,6 @@ LIMIT 20000`, args...)
 		return err
 	}
 	defer rows.Close()
-	rule := map[any]bool{}
-	for _, c := range args {
-		rule[c] = true
-	}
 	type user struct {
 		TurnedAway
 		addrs []string
@@ -505,7 +614,7 @@ LIMIT 20000`, args...)
 			users, last = append(users, &user{TurnedAway: TurnedAway{User: name}}), who
 		}
 		u := users[len(users)-1]
-		if !rule[code] {
+		if !list.blocks(code) {
 			if u.apart == nil || at.After(*u.apart) {
 				u.apart, u.where = &at, code
 			}

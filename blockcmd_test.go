@@ -532,7 +532,24 @@ func TestBlockCountry(t *testing.T) {
 		t.Errorf("the evidence: %v\n%s", err, b)
 	}
 
+	// One that lets in no others.
+	if out, said, err = run("--country", "only us"); err != nil || !strings.Contains(out, `"NotStatement": {`) || !strings.Contains(out, `"US"`) {
+		t.Errorf("only: %v\n%s\n%s", err, out, said)
+	}
+	has("only", said, "open the web ACL, add a rule", "A rule that lets in only US (60 requests) would have caught, of the 180 requests in alb_logs, 2026-12-15 08:00 to 2026-12-15 09:58 UTC:\n",
+		"  BR  60 requests, 30 answered without an error, from 3 addresses, 1 user\n", "  All together: 120 requests, 90 answered without an error, from 4 addresses.\n", "- 2 users that cloudwatch_logs names were in from elsewhere",
+		"Then --check local-athena-only-countries.json says")
+	if out, said, err = run("--country", "only", "--countries", "US,DE", "--out", blocks); err != nil || !strings.Contains(said, "lets in only US (60 requests), DE (60 requests) would") {
+		t.Errorf("only, by --countries: %v\n%s\n%s", err, out, said)
+	}
+	if out, said, err = run("--check", filepath.Join(blocks, "local-athena-only-countries.json"), "--last", "1h"); err != nil || out != "" {
+		t.Errorf("only, checked: %v\n%s\n%s", err, out, said)
+	}
+	has("only, checked", said, "The rule lets in only US, DE.\nOf the 1 other country seen, 2026-12-15 08:58 to 2026-12-15 09:58 UTC: 0 still got through, 1 was stopped", "in from another country before or in this range, may have been turned away:\n  ana: in from BR")
+
 	for _, x := range []struct{ args, want string }{
+		{"--country only", "--country only: say which to let in"},
+		{"--country only,XX", `--country: "XX" is not a country`},
 		{"--country XX", `--country: "XX" is not a country`},
 		{"--country UK", "the United Kingdom's code is GB"},
 		{"--country ,", "--country: pick a country"},
