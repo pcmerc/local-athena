@@ -44,6 +44,9 @@ type CountryRule struct {
 	Requests int64 `json:"requests"`
 	// UsersFrom is the application's log that names the users, "" for none.
 	UsersFrom string `json:"users_from,omitempty"`
+	// Users are the different ones of all the countries together: someone can
+	// have been in from two.
+	Users int64 `json:"users"`
 	// WebACLs are where the requests came to, where the log says.
 	WebACLs []BotRuleACL `json:"web_acls"`
 	Name    string       `json:"name"`
@@ -229,7 +232,7 @@ GROUP BY 1`, args...)
 }
 
 // countryUsers counts the users an application's log names from each of the
-// countries: people a block would keep out.
+// countries, and from all of them: people a block would keep out.
 func (e *Engine) countryUsers(ctx context.Context, m *mapLook, r *CountryRule, at map[string]*RuleCountry, in string, args []any) error {
 	t := e.logTable()
 	if t == nil || e.placesNeed() != nil {
@@ -237,10 +240,10 @@ func (e *Engine) countryUsers(ctx context.Context, m *mapLook, r *CountryRule, a
 	}
 	s := m.source(MapLayer{Source: "traffic", Table: t.name, Other: true})
 	rows, err := e.db.QueryContext(ctx, "WITH "+s.ctes+`
-SELECT place, count(DISTINCT who)
+SELECT coalesce(place, ''), count(DISTINCT who)
 FROM (SELECT who, `+s.country+` AS place FROM c WHERE cur AND who <> '')
 WHERE place`+in+`
-GROUP BY 1`, args...)
+GROUP BY GROUPING SETS ((place), ())`, args...)
 	if err != nil {
 		return err
 	}
@@ -254,6 +257,8 @@ GROUP BY 1`, args...)
 		}
 		if c := at[code]; c != nil {
 			c.Users = n
+		} else if code == "" {
+			r.Users = n
 		}
 	}
 	return rows.Err()

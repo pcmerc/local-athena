@@ -8131,7 +8131,7 @@ body.report { display: block; overflow: visible; max-width: 1200px; margin: 0 au
     const out = [el("p", { text: `It matches every request from ${all}${r.file ? ", and only counts: nobody is turned away until you change it" : ""}. The figures are what it would have matched in ${logName(r.table)}, ${rangeText(parseTs(r.from), parseTs(r.to))}, whatever the filters.` }), el("div", { class: "mini-wrap" }, table),
       ...(rest.length && list.length < 50 ? [el("p", {}, more)] : [])];
 
-    const warn = [], users = sum("users"), known = sum("known_good"), served = list.filter((c) => c.served).map((c) => countryName(c.code));
+    const warn = [], users = r.users, known = sum("known_good"), served = list.filter((c) => c.served).map((c) => countryName(c.code));
     if (served.length) warn.push(`${served.join(", ")} ${served.length === 1 ? "is one" : "are some"} of the countries you serve, by --countries.`);
     if (users) warn.push(`${plural(users, "user", "users")} your application's log names ${users === 1 ? "was" : "were"} in from ${one ? "there" : "these countries"} in this range: with a Block ${users === 1 ? "that one" : "they"} couldn't get in any more.`);
     if (known) warn.push(`${plural(known, "address", "addresses")} ${there} ${known === 1 ? "is" : "are"} on your allowlist, or a known crawler's, and a rule doesn't leave ${known === 1 ? "it" : "them"} out: put it after one that lets ${known === 1 ? "that" : "those"} in.`);

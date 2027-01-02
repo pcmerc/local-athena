@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pcmerc/local-athena/internal/sample"
 )
@@ -90,6 +91,24 @@ func TestCountryRule(t *testing.T) {
 	}
 	if r, err := e.CountryRule(ctx, CountryRuleRequest{DashboardRequest{Table: "waf_logs", Last: -1}, []string{"FR"}}); err != nil || about(r) != "waf_logs waf 17\nFR 15 0 1 0 0 false" || r.UsersFrom != "" {
 		t.Errorf("no GeoIP, WAF: %v %v", r, err)
+	}
+}
+
+// Someone who was in from two of the countries is one user of them all.
+func TestCountryRuleUsers(t *testing.T) {
+	dir := mapLogs(t)
+	l := &loginLines{t: t}
+	l.worked(20*time.Minute, "jane", "198.51.100.1")
+	l.worked(21*time.Minute, "max", "198.51.100.1")
+	l.failed(22*time.Minute, "kim", "198.51.100.1")
+	l.write(dir, "more")
+	e := load(t, Options{Source: dir, GeoIP: mapGeo(t)})
+	r, err := e.CountryRule(context.Background(), CountryRuleRequest{DashboardRequest{Last: -1}, []string{"DE", "US", "BR"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(r.Countries[0].Users, r.Countries[1].Users, r.Countries[2].Users, r.Users); got != "2 1 0 2" {
+		t.Errorf("users %s, want 2 1 0 2", got)
 	}
 }
 
